@@ -49,6 +49,11 @@ fn tab_scrolls_the_focused_control_into_view() {
 }
 
 #[test]
+fn arrows_choose_among_radio_buttons() {
+    suites::arrows_choose_among_radio_buttons(&mut HeadlessHost);
+}
+
+#[test]
 fn a_shortcut_reaches_its_command_before_the_focused_field() {
     suites::a_shortcut_reaches_its_command_before_the_focused_field(&mut HeadlessHost);
 }
@@ -66,6 +71,11 @@ fn a_lifecycle_change_reaches_the_root() {
 #[test]
 fn a_close_request_reaches_the_root() {
     suites::a_close_request_reaches_the_root(&mut HeadlessHost);
+}
+
+#[test]
+fn a_refused_close_keeps_the_window() {
+    suites::a_refused_close_keeps_the_window(&mut HeadlessHost);
 }
 
 #[test]

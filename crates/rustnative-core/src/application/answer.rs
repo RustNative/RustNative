@@ -696,13 +696,14 @@ fn explain_style(tree: &ComponentTree, theme: &crate::style::Theme, name: &str) 
         for (index, declaration) in set.applied() {
             let value = &declaration.declaration.value;
             let written = set.source(index).map_or_else(|| declaration.to_string(), str::to_owned);
-            let resolved = theme
-                .tokens()
-                .resolve(value)
+            let used = crate::node::resolve::used(theme, declaration.declaration.property, value);
+            let condition = declaration.condition.to_string();
+            let applies = used.is_some() && declaration.condition.holds_in(&env);
+            // One the property does not take is shown as it is.
+            let resolved = used
+                .or_else(|| theme.tokens().resolve(value))
                 .map(|resolved| resolved.to_string())
                 .filter(|resolved| *resolved != value.to_string());
-            let condition = declaration.condition.to_string();
-            let applies = declaration.condition.holds_in(&env);
             if applies && declaration.condition.state.is_none() {
                 declared.insert(declaration.declaration.property);
             }

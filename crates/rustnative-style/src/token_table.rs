@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock};
 
-use crate::model::{Fixed, Length, StyleValue};
+use crate::model::{Fixed, Length, StyleProperty, StyleValue};
 use crate::vocabulary::{Vocabulary, faded};
 
 /// Named token values. Cloning one is cheap (the map is shared until
@@ -98,6 +98,27 @@ impl TokenTable {
         resolve_with(value, &|name| self.tokens.get(name))
     }
 
+    /// [`Self::resolve`], as `property`'s value: where a length cannot be
+    /// negative, a `calc()` that comes to one is 0, as in a browser. A
+    /// negative length that nobody computed stays, for the caller to ignore.
+    #[must_use]
+    pub fn resolve_for(&self, property: StyleProperty, value: &StyleValue) -> Option<StyleValue> {
+        let resolved = self.resolve(value)?;
+        let below = matches!(resolved, StyleValue::Length(length) if length.is_negative());
+        if !below || property.is_signed() {
+            return Some(resolved);
+        }
+        // It resolved, so the references end.
+        let mut next = Some(value);
+        while let Some(value) = next {
+            if matches!(value, StyleValue::Scaled(..) | StyleValue::Computed(_)) {
+                return Some(StyleValue::Length(Length::ZERO));
+            }
+            next = value.token().and_then(|name| self.tokens.get(name));
+        }
+        Some(resolved)
+    }
+
     /// A resolved length, if `value` resolves to one (`0` counts).
     #[must_use]
     pub fn length(&self, value: &StyleValue) -> Option<Length> {
@@ -127,6 +148,7 @@ pub(crate) fn resolve_with<'a>(
         }
         let follow = |name: &str| depth(lookup(name)?, lookup, level + 1);
         match value {
+            StyleValue::Computed(length) => Some(StyleValue::Length(*length)),
             StyleValue::Token(name) => follow(name),
             StyleValue::Scaled(name, factor) => match follow(name)? {
                 StyleValue::Length(length) => Some(StyleValue::Length(length.scaled(*factor))),

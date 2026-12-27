@@ -228,7 +228,7 @@ const WITNESSES: &[(Capability, &str, &str)] = &[
     (
         Capability::UrlLaunch,
         include_str!("../src/services.rs"),
-        "a_url_the_policy_refuses_never_reaches_an_opener",
+        "a_url_the_policy_allows_reaches_the_opener",
     ),
     (
         Capability::Hover,

@@ -12,7 +12,9 @@
 //!
 //! Tab traversal is GTK's own, except that a container visits its children
 //! in declarative order, as on the other backends, where GTK would sort them
-//! by position (`RnLayout`'s `focus`).
+//! by position (`RnLayout`'s `focus`). The arrow keys go among the radio
+//! buttons of a container by the portable rule
+//! (`rustnative_core::TreeSnapshot::next_radio`): GTK's own stops at the ends.
 
 mod drop;
 pub(crate) mod keys;
@@ -43,6 +45,8 @@ pub(crate) struct InputState {
     pub(crate) sequences: HashMap<usize, u32>,
     pub(crate) next_sequence_id: u32,
     pub(crate) focused: Option<NodeId>,
+    /// Where the next Tab goes on from when the focused node is gone.
+    pub(crate) focus_place: rustnative_core::FocusPlace,
     /// Back and Forward, while held.
     pub(crate) side_buttons: PointerButtons,
     /// Where each node said its caret is, in its own coordinates.
@@ -53,7 +57,7 @@ pub(crate) struct InputState {
     pub(crate) drop_effect: rustnative_core::DropEffect,
     /// The key controller, whose input method is switched on for custom
     /// text targets and off for GTK's own text widgets (which have theirs).
-    key_controller: Option<gtk::EventControllerKey>,
+    pub(crate) key_controller: Option<gtk::EventControllerKey>,
     /// The focused node's own ([`InputState::change_input_method`]).
     pub(crate) im: Option<gtk::IMContext>,
     clipboard: Option<(gtk::gdk::Clipboard, glib::SignalHandlerId)>,
@@ -70,6 +74,7 @@ impl Default for InputState {
             sequences: HashMap::new(),
             next_sequence_id: 1,
             focused: None,
+            focus_place: rustnative_core::FocusPlace::default(),
             side_buttons: PointerButtons::none(),
             carets: HashMap::new(),
             caret_told: None,
@@ -131,11 +136,17 @@ pub(crate) fn attach(
             let key = keys::key_code(keyval, keys::unshifted(&display, keycode, group));
             let held = keys::modifiers(modifier);
             if key == KeyCode::Tab {
-                // GTK's own focus traversal.
-                return glib::Propagation::Proceed;
+                // GTK's own focus traversal, unless the focus is nowhere.
+                let plain = !(held.ctrl || held.alt || held.meta);
+                let moved =
+                    plain && answer(id, |registry| Ok(registry.tab(id, held.shift))) == Some(true);
+                return if moved { glib::Propagation::Stop } else { glib::Propagation::Proceed };
             }
             let shortcut = answer(id, |registry| registry.shortcut(id, key, held)).unwrap_or(false);
             if shortcut {
+                return glib::Propagation::Stop;
+            }
+            if answer(id, |registry| registry.radio_key(id, key, held)).unwrap_or(false) {
                 return glib::Propagation::Stop;
             }
             post(Work::Key { window: id, key, modifiers: held, pressed: true });
@@ -293,7 +304,105 @@ impl InputState {
     }
 }
 
+/// What has the keyboard in the toplevel `root` is in. GTK may name a widget
+/// that has left the window until it handles the next event; that is none.
+fn focus_widget(root: &impl IsA<gtk::Widget>) -> Option<gtk::Widget> {
+    let toplevel = root.root()?;
+    RootExt::focus(&toplevel).filter(|focus| focus.root().as_ref() == Some(&toplevel))
+}
+
+impl WindowRuntime {
+    /// Notes where the keyboard is after a render, which also follows every
+    /// change of the focus that a node hears of.
+    pub(crate) fn follow_focus(&mut self) {
+        let focused = focus_widget(&self.root)
+            .and_then(|widget| self.renderer.registry.node_for_widget(&widget))
+            .or(self.input.focused);
+        self.input.focus_place.follow(&self.renderer.snapshot, focused);
+        let removed = focused.is_some_and(|node| !self.renderer.snapshot.contains(node));
+        if let Some(window) = self.window.as_ref().filter(|_| removed) {
+            // GTK plans to give the keyboard to another widget once the window
+            // is drawn, the first it finds. Asked for one that is there, it
+            // forgets that; then the focus is nowhere, as on every backend,
+            // and Tab goes on from here ([`WindowRegistry::tab`]).
+            RootExt::set_focus(window, Some(&self.root));
+            RootExt::set_focus(window, None::<&gtk::Widget>);
+        }
+    }
+}
+
 impl WindowRegistry {
+    /// Tab with the focus nowhere, as after the focused node was removed: GTK
+    /// would start over at the window's first widget, so the portable rule
+    /// ([`rustnative_core::FocusPlace`]) says where it goes on. Whether it
+    /// moved the focus; if not, GTK's own traversal does.
+    pub(crate) fn tab(&mut self, window: WindowId, backwards: bool) -> bool {
+        let Some(runtime) = self.windows.get(&window) else { return false };
+        if focus_widget(&runtime.root).is_some() {
+            return false;
+        }
+        let renderer = &runtime.renderer;
+        let next = renderer.snapshot.next_focus(&runtime.input.focus_place, backwards, |node| {
+            renderer.registry.get(node.id).is_some()
+        });
+        let Some(object) = next.and_then(|next| renderer.registry.get(next)) else { return false };
+        let direction = if backwards {
+            gtk::DirectionType::TabBackward
+        } else {
+            gtk::DirectionType::TabForward
+        };
+        let moved = object.widget.grab_focus() || object.widget.child_focus(direction);
+        // As GTK does when Tab moves it.
+        if let Some(toplevel) = runtime.root.root().and_downcast::<gtk::Window>() {
+            GtkWindowExt::set_focus_visible(&toplevel, moved);
+        }
+        moved
+    }
+
+    /// The radio button with the keyboard, and the one that `key` goes to.
+    fn next_radio(
+        &self,
+        window: WindowId,
+        key: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> Option<(NodeId, gtk::CheckButton)> {
+        let runtime = self.windows.get(&window)?;
+        let renderer = &runtime.renderer;
+        let focused = renderer.registry.node_for_widget(&focus_widget(&runtime.root)?)?;
+        let next = renderer
+            .snapshot
+            .next_radio(focused, key, modifiers, |node| renderer.registry.get(node.id).is_some())?;
+        Some((focused, renderer.registry.get(next)?.widget.downcast_ref().cloned()?))
+    }
+
+    /// An arrow key on a radio button: tells the component of the key, then
+    /// focuses and chooses the next one of its container
+    /// ([`rustnative_core::TreeSnapshot::next_radio`]), which GTK reports as
+    /// any choice. Whether the key was one.
+    pub(crate) fn radio_key(
+        &mut self,
+        window: WindowId,
+        key: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> Result<bool, crate::Error> {
+        let Some((pressed_on, _)) = self.next_radio(window, key, modifiers) else {
+            return Ok(false);
+        };
+        self.key(window, key, modifiers, true)?;
+        // Asked again: what the component did may have changed it, or taken
+        // the keyboard elsewhere.
+        let next = self.next_radio(window, key, modifiers);
+        let next = next.filter(|(focused, next)| *focused == pressed_on && next.grab_focus());
+        if let Some((_, next)) = next {
+            // As GTK does when a key moves it.
+            if let Some(toplevel) = next.root().and_downcast::<gtk::Window>() {
+                GtkWindowExt::set_focus_visible(&toplevel, true);
+            }
+            next.set_active(true);
+        }
+        Ok(true)
+    }
+
     /// Offers a key press to the window's command shortcuts; whether one
     /// took it.
     pub(crate) fn shortcut(

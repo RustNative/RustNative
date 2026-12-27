@@ -209,6 +209,14 @@ pub(crate) fn applying(node: &TreeNode) -> std::collections::BTreeSet<u64> {
     })
 }
 
+/// Whether a mapper has a say in `property` of `node`.
+#[cfg(windows)]
+pub(crate) fn has_a_say(node: &TreeNode, property: MappedProperty) -> bool {
+    [MapperMode::Replace, MapperMode::Extend]
+        .into_iter()
+        .any(|mode| !matching(node, property, mode).is_empty())
+}
+
 #[cfg_attr(not(windows), allow(dead_code, reason = "used only by the Win32 renderer"))]
 fn matching(node: &TreeNode, property: MappedProperty, mode: MapperMode) -> Vec<MapperFn> {
     let key = node.id.local_key();

@@ -38,13 +38,17 @@ attach to it and detach from it:
 | `onTrimMemory(RUNNING_LOW, RUNNING_CRITICAL, MODERATE, COMPLETE)`, `onLowMemory` | `Lifecycle::LowMemory` (caches dropped); `UI_HIDDEN` and `BACKGROUND` are not pressure — suspension already covered them |
 | `onMultiWindowModeChanged` | `keys::WINDOW_MODE` |
 | a folding feature (window extensions) | `keys::POSTURE` |
+| something was persisted 1.5 s ago | nothing; it is saved on a thread, with all that was changed since, and again after ever longer pauses while the store refuses it |
 
 ## Process death
 
 Android kills a backgrounded process when it needs the memory, without
 calling anything. Everything the application persists (`Persisted` state,
 navigation stacks) is flushed to `FileStateStore` at every `onPause` and
-`onSaveInstanceState`, so it is on disk before the process can die. When
+`onSaveInstanceState`, so it is on disk before the process can die. While
+the application is in front it is saved 1.5 s after it changed, on a
+thread, so a crash loses no more than that and no touch waits for the
+disk; a flush waits for that thread, and the newest value is written last. When
 the person returns, Android starts a new process, the launcher activity
 runs `main` again, and the state store restores what was flushed before
 the first frame. Nothing needs to be done for it beyond giving the

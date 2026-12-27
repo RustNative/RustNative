@@ -23,7 +23,7 @@ use crate::semantics::AccessibilityInfo;
 use crate::style::{ControlState, DeclarationSet, StateStyles, VisualStyle};
 
 mod children;
-mod resolve;
+pub(crate) mod resolve;
 pub use children::{Children, ChildrenIter};
 pub(crate) use resolve::{ResolveEnv, resolve_node};
 

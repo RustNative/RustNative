@@ -161,6 +161,12 @@ impl<T> HostRef<T> {
         Self { ptr: NonNull::from(Box::leak(value)), _owner: PhantomData }
     }
 
+    /// One of nothing, which must not be used.
+    #[cfg(test)]
+    pub(crate) const fn nowhere() -> Self {
+        Self { ptr: NonNull::dangling(), _owner: PhantomData }
+    }
+
     /// The pointer itself, for the owner of a referent made by
     /// [`HostRef::from_box`]: to read through it, and to free it.
     pub(crate) const fn as_ptr(self) -> *mut T {

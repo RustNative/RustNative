@@ -920,7 +920,7 @@ fn every_script_keeps_its_executable_bit() {
 /// Per backend: its host binding crates, and the top-level modules allowed
 /// to name them. Seeded with today's modules (Task 1.11 step 4); narrowing
 /// them to one ownership module each is wave-6 work (U42–U45).
-const OWNERS: [(&str, &[&str], &[&str]); 4] = [
+const OWNERS: [(&str, &[&str], &[&str]); 5] = [
     (
         "rustnative-windows",
         &["windows_sys", "windows", "windows_core", "windows_numerics"],
@@ -940,8 +940,9 @@ const OWNERS: [(&str, &[&str], &[&str]); 4] = [
             "toolkit",
         ],
     ),
-    ("rustnative-android", &["jni", "libc"], &["jni_host", "lib", "looper"]),
-    ("rustnative-tui", &["libc", "windows_sys"], &["services", "term"]),
+    ("rustnative-android", &["jni"], &["jni_host"]),
+    ("rustnative-android", &["libc"], &["looper"]),
+    ("rustnative-tui", &["libc", "windows_sys"], &["term"]),
 ];
 
 fn ownership_violations(root: &Path, owners: &[(&str, &[&str], &[&str])]) -> Vec<String> {
@@ -1011,6 +1012,146 @@ fn examples_name_no_backend() {
         "only {scanned} example files found: the walk is looking in the wrong place"
     );
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+// ---- No test sends real input to a person's desktop -------------------------
+
+/// What makes Windows send real mouse or keyboard input: its own calls, and
+/// what a UI Automation client asks an element to do, for which Windows
+/// presses keys that no keyboard has (U51k).
+const SENDS_INPUT: [&str; 4] = ["SendInput", "SetCursorPos", "mouse_event", "keybd_event"];
+const CLIENT_ACTS: [&str; 14] = [
+    "AddToSelection",
+    "Collapse",
+    "DoDefaultAction",
+    "Expand",
+    "Invoke",
+    "Realize",
+    "RemoveFromSelection",
+    "ScrollIntoView",
+    "Select",
+    "SetFocus",
+    "SetScrollPercent",
+    "SetValue",
+    "SetWindowVisualState",
+    "Toggle",
+];
+
+/// A function in a test file: what it names, and whether it is a test, and
+/// one that a plain `cargo test` leaves out. A method goes by its type's
+/// name, as whoever names the type may call it, or drop it. (A function
+/// that is handed on by its name, not called, goes unseen.)
+struct TestFn {
+    name: String,
+    at: String,
+    names: Vec<String>,
+    sends: bool,
+    is_test: bool,
+    ignored: bool,
+}
+
+/// Every test in the `*integration.rs` files of the Windows backend that may
+/// send real input, itself or through a function in those files, and is not
+/// ignored: a person who runs the tests has it on the desktop in front of
+/// them.
+fn input_violations(root: &Path) -> (usize, Vec<String>) {
+    let src = root.join("crates/rustnative-windows/src");
+    let mut functions = Vec::new();
+    for path in rust_files(&src) {
+        if !path.to_string_lossy().ends_with("integration.rs") {
+            continue;
+        }
+        let file = syn::parse_file(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let mut found = TestFns { root, path: &path, of: None, functions: &mut functions };
+        syn::visit::visit_file(&mut found, &file);
+    }
+    let mut senders: Vec<&TestFn> = functions.iter().filter(|function| function.sends).collect();
+    let mut at = 0;
+    while let Some(sender) = senders.get(at).copied() {
+        senders.extend(
+            functions
+                .iter()
+                .filter(|caller| caller.names.contains(&sender.name))
+                .filter(|caller| !senders.iter().any(|known| std::ptr::eq(*known, *caller)))
+                .collect::<Vec<_>>(),
+        );
+        at += 1;
+    }
+    let bad = senders
+        .iter()
+        .filter(|function| function.is_test && !function.ignored)
+        .map(|function| format!("`{}` may send real input, at {}", function.name, function.at))
+        .collect();
+    (senders.iter().filter(|function| function.is_test).count(), bad)
+}
+
+/// Collects a file's functions.
+struct TestFns<'a> {
+    root: &'a Path,
+    path: &'a Path,
+    /// The type whose methods are being read.
+    of: Option<String>,
+    functions: &'a mut Vec<TestFn>,
+}
+
+impl TestFns<'_> {
+    fn add(&mut self, attrs: &[Attribute], name: &syn::Ident, body: &syn::Block) {
+        let has = |wanted: &str| attrs.iter().any(|attr| attr.path().is_ident(wanted));
+        let (mut names, mut sends) = (Vec::new(), false);
+        // Tokens, as an action may be asked for in a macro.
+        each_token(body.to_token_stream(), &mut |tokens, at| {
+            let Some(TokenTree::Ident(word)) = tokens.get(at) else { return };
+            let word = word.to_string();
+            let is_method = at > 0 && is_punct(tokens.get(at - 1), '.', None);
+            let is_call = matches!(
+                tokens.get(at + 1),
+                Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Parenthesis
+            );
+            sends |= SENDS_INPUT.contains(&word.as_str())
+                || (is_method && is_call && CLIENT_ACTS.contains(&word.as_str()));
+            // A function that is called, or a type.
+            if !is_method && (is_call || word.starts_with(char::is_uppercase)) {
+                names.push(word);
+            }
+        });
+        self.functions.push(TestFn {
+            name: self.of.clone().unwrap_or_else(|| name.to_string()),
+            at: located(self.root, self.path, name.span().start().line),
+            names,
+            sends,
+            is_test: has("test"),
+            ignored: has("ignore"),
+        });
+    }
+}
+
+impl<'ast> syn::visit::Visit<'ast> for TestFns<'_> {
+    fn visit_item_fn(&mut self, function: &'ast syn::ItemFn) {
+        self.add(&function.attrs, &function.sig.ident, &function.block);
+    }
+
+    fn visit_item_impl(&mut self, block: &'ast syn::ItemImpl) {
+        if let syn::Type::Path(of) = &*block.self_ty {
+            self.of = of.path.segments.last().map(|segment| segment.ident.to_string());
+        }
+        syn::visit::visit_item_impl(self, block);
+        self.of = None;
+    }
+
+    fn visit_impl_item_fn(&mut self, function: &'ast syn::ImplItemFn) {
+        self.add(&function.attrs, &function.sig.ident, &function.block);
+    }
+}
+
+#[test]
+fn no_test_sends_real_input_unless_it_is_asked_for() {
+    let (found, bad) = input_violations(&repository());
+    assert!(found > 10, "only {found} tests that send input found: the walk misses them");
+    assert!(
+        bad.is_empty(),
+        "mark each `#[ignore = \"…: run it on a desktop of its own; CI runs it with --ignored\"]`: \
+         {bad:#?}"
+    );
 }
 
 // ---- E12: every check rejects the canary ----------------------------------
@@ -1096,6 +1237,15 @@ fn every_check_rejects_the_canary() {
         &["stray.rs:2", "stray.rs:5"],
     );
     expect("examples", &example_violations(&root).1, &["main.rs:3", "main.rs:7", "main.rs:8"]);
+    expect(
+        "real input",
+        &input_violations(&root).1,
+        &[
+            "`it_asks_through_a_function` may",
+            "`it_moves_the_cursor` may",
+            "`it_asks_in_a_macro` may",
+        ],
+    );
 }
 
 // ---- L0-F4: one reading of a rectangle's extent -----------------------------
@@ -1116,10 +1266,39 @@ fn is_extent(expr: &syn::Expr) -> bool {
     }
 }
 
+/// Whether `path` names `item` of a number type: `u32::default`,
+/// `<u32 as Default>::default`. A `Default::default` that leaves the type to
+/// where it stands does: beside an extent, that is the extent's.
+fn of_a_number(path: &syn::Expr, item: &str, unsigned: bool) -> bool {
+    let syn::Expr::Path(path) = path else { return false };
+    let mut names = path.path.segments.iter().rev().map(|segment| segment.ident.to_string());
+    if names.next().as_deref() != Some(item) {
+        return false;
+    }
+    let owner = match path.qself.as_ref().map(|of| &*of.ty) {
+        Some(syn::Type::Path(of)) => of.path.segments.last().map(|last| last.ident.to_string()),
+        Some(syn::Type::Infer(_)) => return true,
+        Some(_) => None,
+        None => names.next(),
+    };
+    let Some(owner) = owner else { return false };
+    let (sign, bits) = owner.split_at_checked(1).unwrap_or_default();
+    path.qself.is_none() && owner == "Default"
+        || (sign == "u" || !unsigned && matches!(sign, "i" | "f"))
+            && matches!(bits, "8" | "16" | "32" | "64" | "128" | "size")
+}
+
+/// `0`, however written: `{ 0 }`, `u32::MIN`, or the zero `i32::default()`
+/// makes. The default of anything but a number is no zero.
 fn is_zero(expr: &syn::Expr) -> bool {
     use syn::Expr as E;
     match expr {
         E::Lit(syn::ExprLit { lit: syn::Lit::Int(int), .. }) => int.base10_digits() == "0",
+        E::Call(call) => call.args.is_empty() && of_a_number(&call.func, "default", false),
+        E::Path(_) => of_a_number(expr, "MIN", true),
+        E::Block(inner) => {
+            matches!(inner.block.stmts.as_slice(), [syn::Stmt::Expr(value, None)] if is_zero(value))
+        }
         E::Paren(inner) => is_zero(&inner.expr),
         E::Group(inner) => is_zero(&inner.expr),
         _ => false,
@@ -1147,8 +1326,9 @@ fn clamps_at_zero(name: &str, operands: &[&syn::Expr]) -> bool {
 
 /// Whether `expr` converts an extent fallibly to an unsigned size:
 /// `u32::try_from(x.width)` (any unsigned target), or `x.width.try_into()`,
-/// whose target the source does not name. `i32::try_from(size.width)` reads
-/// an unsigned `Size` into layout's `i32`, which is not this clamp.
+/// whose target the source does not name, or either with `.ok()` or
+/// `.map(..)` after it. `i32::try_from(size.width)` reads an unsigned `Size`
+/// into layout's `i32`, which is not this clamp.
 fn converts_extent(expr: &syn::Expr) -> bool {
     match expr {
         syn::Expr::Call(call) => {
@@ -1162,14 +1342,36 @@ fn converts_extent(expr: &syn::Expr) -> bool {
                 && call.args.len() == 1
                 && is_extent(&call.args[0])
         }
-        syn::Expr::MethodCall(call) => {
-            call.method == "try_into" && call.args.is_empty() && is_extent(&call.receiver)
+        syn::Expr::MethodCall(call) if call.args.is_empty() => {
+            call.method == "try_into" && is_extent(&call.receiver)
+                || call.method == "ok" && converts_extent(&call.receiver)
         }
+        syn::Expr::MethodCall(call) => call.method == "map" && converts_extent(&call.receiver),
+        _ => false,
+    }
+}
+
+/// Whether `method` with `args` reads a failure as zero: `unwrap_or(0)`,
+/// `unwrap_or_default()`, `unwrap_or_else(|_| 0)`, `map_or(0, ..)`,
+/// `map_or_else(u32::default, ..)`.
+fn fails_as_zero(method: &str, args: &Punctuated<syn::Expr, Token![,]>) -> bool {
+    match (method, args.first()) {
+        ("unwrap_or_default", None) => true,
+        ("unwrap_or" | "map_or", Some(zero)) => is_zero(zero),
+        ("unwrap_or_else" | "map_or_else", Some(otherwise)) => match otherwise {
+            syn::Expr::Closure(otherwise) => is_zero(&otherwise.body),
+            named => of_a_number(named, "default", false),
+        },
         _ => false,
     }
 }
 
 /// Whether `expr` is one of the hand clamps L0-F4 removed.
+///
+/// Out of its reach, as they take following a value from one expression to
+/// another: a clamp written as a branch (`if rect.width < 0 { 0 } else { .. }`,
+/// or a `match` on the conversion), and one of an extent first bound to a name
+/// (`let Rect { width, .. } = rect; width.max(0)`).
 fn clamps_extent_by_hand(expr: &syn::Expr) -> bool {
     match expr {
         syn::Expr::MethodCall(call) => {
@@ -1178,9 +1380,7 @@ fn clamps_extent_by_hand(expr: &syn::Expr) -> bool {
                 std::iter::once(&*call.receiver).chain(&call.args).collect();
             clamps_at_zero(&method, &operands)
                 // A failed conversion read as zero is the same clamp.
-                || (method == "unwrap_or" && call.args.len() == 1 && is_zero(&call.args[0])
-                    || method == "unwrap_or_default" && call.args.is_empty())
-                    && converts_extent(&call.receiver)
+                || fails_as_zero(&method, &call.args) && converts_extent(&call.receiver)
         }
         syn::Expr::Call(call) => match called_name(&call.func).as_deref() {
             Some("dimension_to_u32") => call.args.len() == 1 && is_extent(&call.args[0]),
@@ -1243,8 +1443,10 @@ fn source_of(text: &str) -> Source {
 }
 
 /// Every spelling of the clamp the U30 re-review found the text match
-/// missing, beside the ones it found, and reads that are not a clamp of an
-/// extent (lines 18 to 24) or are test-only (28).
+/// missing, and those its re-review 2 found missing after it (lines 25 to 29)
+/// and U51k's after that (32 to 37, and 40 to 43 with a default whose type is
+/// not in its path), beside the ones it found, and reads that are not a clamp
+/// of an extent (lines 18 to 24, 30, 31, 38, 39 and 44) or are test-only (48).
 const CLAMP_SPELLINGS: &str = r#"fn f(rect: Rect, client: RECT, total: i32) {
     let a = rect.width.max(0);
     let b = Size::new(dimension_to_u32(rect.height), 0);
@@ -1269,6 +1471,26 @@ const CLAMP_SPELLINGS: &str = r#"fn f(rect: Rect, client: RECT, total: i32) {
     let r = rect.width.max(1);
     let s = u32::try_from(width).unwrap_or(0);
     let t = i32::try_from(size.height).unwrap_or(0);
+    let v = u32::try_from(rect.width).ok().unwrap_or(0);
+    let w = u32::try_from(rect.width).unwrap_or_else(|_| 0);
+    let x = u32::try_from(rect.height).map_or(0, |height| height + 1);
+    let y = rect.width.max(i32::default());
+    let z = rect.height.try_into().ok().unwrap_or_default();
+    let aa = u32::try_from(rect.width).unwrap_or_else(|_| 1);
+    let ab = u32::try_from(rect.width).ok().map_or(1, |width| width);
+    let ac = u32::try_from(rect.width).unwrap_or_else(|_| { 0 });
+    let ad = u32::try_from(rect.width).map_or_else(|_| 0, |width| width + 1);
+    let ae = u32::try_from(rect.width).ok().unwrap_or_else(u32::default);
+    let af = u32::try_from(rect.width).map(|width| width + 1).unwrap_or(0);
+    let ag = u32::try_from(rect.width).unwrap_or(u32::MIN);
+    let ah = rect.width.max({ 0 });
+    let ai = rect.width.max(Margin::default());
+    let aj = rect.width.max(i32::MIN);
+    let ak = rect.width.max(Default::default());
+    let al = u32::try_from(rect.width).unwrap_or_else(Default::default);
+    let am = rect.width.max(<i32 as Default>::default());
+    let an = rect.width.max(<_>::default());
+    let ao = rect.width.max(<Margin as Default>::default());
 }
 #[cfg(test)]
 mod tests {
@@ -1280,7 +1502,10 @@ fn hand_clamped_extents_are_found() {
     let found = hand_clamped_extents(&source_of(CLAMP_SPELLINGS));
     assert_eq!(
         found.iter().map(|(line, _)| *line).collect::<Vec<_>>(),
-        [2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17]
+        [
+            2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 25, 26, 27, 28, 29, 32, 33, 34, 35,
+            36, 37, 40, 41, 42, 43
+        ]
     );
 }
 

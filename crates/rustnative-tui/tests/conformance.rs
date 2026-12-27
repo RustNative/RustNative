@@ -85,10 +85,10 @@ impl Driver for TuiDriver {
     // U38 re-review 1 (R2): a terminal application's close is Ctrl+C, which
     // the session turns into the top window's close request
     // (`Session::close`), as a keypress from the terminal does.
-    fn request_close(&mut self) -> Result<(), Unsupported> {
+    fn request_close(&mut self) -> Result<bool, Unsupported> {
         self.0
             .press(KeyCode::Character('c'), KeyModifiers { ctrl: true, ..KeyModifiers::default() });
-        Ok(())
+        Ok(self.0.session().is_finished())
     }
 
     fn hover(&mut self, key: &str) -> Result<(), Unsupported> {

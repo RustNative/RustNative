@@ -43,9 +43,8 @@ pub(crate) fn dimension_to_u32(value: i32) -> u32 {
 /// wrapping if a `u32` dimension from this framework's layout types
 /// somehow exceeded it, which no real window or scroll range legitimately
 /// does.
-#[expect(clippy::cast_possible_wrap, reason = "the value is clamped to `i32::MAX` first")]
 pub(crate) fn dimension_to_i32(value: u32) -> i32 {
-    value.min(i32::MAX as u32) as i32
+    i32::try_from(value).unwrap_or(i32::MAX)
 }
 
 /// How finely a content host's base moves, in logical pixels: at most 8192

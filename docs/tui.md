@@ -115,7 +115,7 @@ events a native control reports, the same focus rules:
 | button | `[ text ]` | Enter, Space → `Click` | click → `Click` |
 | text field | its text, underlined across the field, scrolled to the caret | editing (below) → `TextChanged` | click places the caret, drag selects |
 | check box | `[x] label` | Space, Enter → `Toggled` | click |
-| radio | `(*) label` | Space, Enter → `Toggled { on: true }` | click |
+| radio | `(*) label` | Space, Enter → `Toggled { on: true }`; arrows go to the next one in its container and choose it, Tab leaves them all | click |
 | switch | `[on] label` | Space, Enter → `Toggled` | click |
 | slider | `───●───` and the value | arrows ±1, Page ±10 %, Home/End → `ValueChanged` | click and drag on the track |
 | progress | `[████░░░]  40%`, or a moving block while unknown | — | — |
@@ -335,6 +335,14 @@ of stops, so the program that started this one finds its own. State that
 could not be saved is said on the restored screen, not over the
 application's.
 `tests/real_terminal.rs` proves each path on a real pty and through ConPTY.
+
+What cannot be caught (`SIGKILL`, a power cut) costs little of the state:
+while the session goes on, what the application persisted is saved 1.5 s
+after it changed, on a thread, so no key waits for the disk. The save at a
+stop or at the end waits for that thread, and nothing is saved after the end.
+A value the store refuses is tried again 3 to 4.5 s later, then after pauses
+that double, up to 48 s and the same 1.5 s, until it is taken; the others do
+not wait for it.
 
 ## Services
 

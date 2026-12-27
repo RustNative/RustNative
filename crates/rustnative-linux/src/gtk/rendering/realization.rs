@@ -298,6 +298,8 @@ impl Renderer {
         let mut touched_parents: HashSet<Option<NodeId>> = HashSet::new();
         let mut replaced = false;
         let mut moved = false;
+        // Nodes with a widget that is new here: no group has it yet.
+        let mut made: Vec<NodeId> = Vec::new();
         let focus = Focus::of(&self.registry, window_root);
         // The snapshot answers "what are this node's children" while
         // operations run; the diff answers "what was it".
@@ -308,6 +310,7 @@ impl Renderer {
                     touched_parents.insert(node.parent);
                     if !self.reuse(node, window_root) {
                         self.insert(node, window_root)?;
+                        made.push(node.id);
                     }
                 }
                 TreeOp::Update(node) => {
@@ -318,6 +321,7 @@ impl Renderer {
                     if replace {
                         touched_parents.insert(node.parent);
                         self.replace(node, window_root)?;
+                        made.push(node.id);
                         replaced = true;
                     } else if let Some(object) = self.registry.get(node.id) {
                         let widget = object.widget.clone();
@@ -328,9 +332,19 @@ impl Renderer {
                     }
                 }
                 TreeOp::Move { id, parent, .. } => {
+                    let before = diff.previous(*id).and_then(|node| node.parent);
                     touched_parents.insert(*parent);
-                    touched_parents.insert(diff.previous(*id).and_then(|node| node.parent));
-                    self.reparent(*id, *parent, window_root);
+                    touched_parents.insert(before);
+                    let radio = self.snapshot.get(*id).filter(|node| is_radio(node)).cloned();
+                    if let Some(node) = radio.filter(|_| before != *parent) {
+                        // To another group, which only a new widget can join
+                        // ([`Self::group_radios`]).
+                        self.replace(&node, window_root)?;
+                        made.push(node.id);
+                        replaced = true;
+                    } else {
+                        self.reparent(*id, *parent, window_root);
+                    }
                     moved = true;
                 }
                 TreeOp::Remove(node) => {
@@ -367,7 +381,7 @@ impl Renderer {
         if let Some(focus) = focus.filter(|_| moved || replaced) {
             focus.restore(&self.registry, window_root);
         }
-        self.group_radios(&diff);
+        self.group_radios(&made);
         self.accessibility.commit(&self.snapshot, &diff, &self.registry, self.window);
         self.styles.borrow_mut().flush();
         let relayout = diff.invalidates_layout() || replaced || direction_changed || restyle_all;
@@ -540,52 +554,38 @@ impl Renderer {
         }
     }
 
-    /// Joins the radio buttons of each container into one GTK group, so
-    /// they draw as radios and AT-SPI reads them as one set: the
-    /// containers where `diff` inserted, changed, moved or removed a radio
-    /// (L3-F30).
-    fn group_radios(&self, diff: &rustnative_core::TreeDiff) {
-        let is_radio =
-            |node: &TreeNode| matches!(node.control, Some(rustnative_core::Control::Radio { .. }));
-        let mut parents: Vec<Option<NodeId>> = Vec::new();
-        for operation in diff.operations() {
-            rustnative_core::perf::visit(1);
-            match operation {
-                TreeOp::Insert(node) | TreeOp::Update(node) | TreeOp::Remove(node) => {
-                    if is_radio(node) || diff.previous(node.id).is_some_and(is_radio) {
-                        parents.push(node.parent);
-                    }
-                }
-                TreeOp::Move { id, parent, .. } => {
-                    if self.snapshot.get(*id).is_some_and(is_radio) {
-                        parents.push(*parent);
-                        parents.push(diff.previous(*id).and_then(|old| old.parent));
-                    }
-                }
+    /// Has the radio buttons among `made`, the nodes whose widget this render
+    /// made, join the GTK group of their container, so they draw as radios and
+    /// AT-SPI reads them as one set.
+    ///
+    /// A widget joins once and never leaves: GTK does not look whether it is
+    /// in a group already, and joining again ties the group's list into a ring
+    /// that the next choice goes round for ever. It takes a widget out when
+    /// that is disposed of; asked to, it also makes a check box of it.
+    fn group_radios(&self, made: &[NodeId]) {
+        let radio = |id: NodeId| {
+            let node = self.snapshot.get(id).filter(|node| is_radio(node))?;
+            let object = self.registry.get(id)?;
+            Some((node.parent?, object, object.widget.downcast_ref::<gtk::CheckButton>()?))
+        };
+        let mut waiting: HashSet<NodeId> = made.iter().copied().collect();
+        let mut groups: HashMap<NodeId, gtk::CheckButton> = HashMap::new();
+        for id in made {
+            let Some((parent, object, check)) = radio(*id) else { continue };
+            // A node may have been given two widgets; this is the last.
+            if !waiting.remove(id) {
+                continue;
             }
-        }
-        parents.sort_unstable();
-        parents.dedup();
-        for parent in parents {
-            let mut radios: Vec<&TreeNode> = match parent {
-                Some(parent) => {
-                    self.snapshot.children_of(parent).filter(|node| is_radio(node)).collect()
-                }
-                None => self.snapshot.root().filter(|node| is_radio(node)).into_iter().collect(),
-            };
-            radios.sort_by_key(|node| node.index);
-            let members = radios
-                .into_iter()
-                .filter_map(|node| {
-                    let object = self.registry.get(node.id)?;
-                    let check = object.widget.downcast_ref::<gtk::CheckButton>()?.clone();
-                    Some((object, check))
-                })
-                .collect::<Vec<_>>();
-            let Some(((_, first), rest)) = members.split_first() else { continue };
-            for (object, member) in rest {
-                object.quietly(|| member.set_group(Some(first)));
+            let member = groups.get(&parent).cloned().or_else(|| {
+                self.snapshot
+                    .children_of(parent)
+                    .filter(|node| node.id != *id && !waiting.contains(&node.id))
+                    .find_map(|node| radio(node.id).map(|(.., check)| check.clone()))
+            });
+            if let Some(member) = &member {
+                object.quietly(|| check.set_group(Some(member)));
             }
+            groups.entry(parent).or_insert_with(|| member.unwrap_or_else(|| check.clone()));
         }
     }
 
@@ -839,6 +839,10 @@ const fn slot(kind: NodeKind) -> NodeKind {
         NodeKind::Row => NodeKind::Column,
         other => other,
     }
+}
+
+fn is_radio(node: &TreeNode) -> bool {
+    matches!(node.control, Some(rustnative_core::Control::Radio { .. }))
 }
 
 /// Whether `node` is inside a virtual list in `snapshot`, and so

@@ -46,10 +46,10 @@ pub const GAPS: &[Gap] = &[
         reason: "an Android keyboard composes every word it types, and the field reports each step as its text (`TextWatcher`): holding the change back until the commit would keep live text from the component",
     },
     Gap {
-        backend: "linux",
-        suite: "a_composition_commits_into_the_field",
-        kind: Kind::Unwritten,
-        reason: "the field is a GtkEntry, whose input-method context is private to its GtkText; driving it needs a test input-method module loaded through GTK_IM_MODULE",
+        backend: "android",
+        suite: "arrows_choose_among_radio_buttons",
+        kind: Kind::Platform,
+        reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (its own `RadioGroup` does too), and chooses with Enter or a tap",
     },
     Gap {
         backend: "terminal",
@@ -92,24 +92,6 @@ pub const GAPS: &[Gap] = &[
         suite: "reduced_motion_ends_what_is_moving",
         kind: Kind::Platform,
         reason: "the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there",
-    },
-    Gap {
-        backend: "windows",
-        suite: "a_composition_commits_into_the_field",
-        kind: Kind::Unwritten,
-        reason: "an IME composition needs an input method installed for the test (a text-services test IME); WM_IME_COMPOSITION carries no text of its own",
-    },
-    Gap {
-        backend: "windows",
-        suite: "a_paste_inserts_into_the_field",
-        kind: Kind::Unwritten,
-        reason: "WM_PASTE reads the system clipboard, which is the session's; the harness must save every format on it and put them back, or own a clipboard of its own",
-    },
-    Gap {
-        backend: "windows",
-        suite: "hovering_enters_the_node",
-        kind: Kind::Unwritten,
-        reason: "Windows decides hover from where the real cursor is (WM_MOUSELEAVE tracking); a driver must move it with SendInput, which needs an interactive desktop the test owns; native_pointer_hover_follows_the_real_cursor covers it there",
     },
 ];
 

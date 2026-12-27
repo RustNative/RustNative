@@ -737,7 +737,7 @@ impl Renderer {
         }
         // A foreign object's accessibility is its own: no subclass.
         if let Some(object) = self.registry.get(node.id).filter(|_| node.foreign.is_none()) {
-            AccessibilityBridge::attach(object.hwnd(), node.kind);
+            AccessibilityBridge::attach(object, node);
         }
         self.apply_node(node, true)
     }

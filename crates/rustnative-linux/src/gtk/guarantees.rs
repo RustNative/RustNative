@@ -16,8 +16,11 @@
 //! stays a declared gap (`rustnative_conformance::gaps`). The composition
 //! suites are the exception, and say so: their steps enter where the
 //! backend's own input method hands them over, below an installed one
-//! (`OWED.md`).
+//! (`OWED.md`); in a `GtkEntry` GTK's own input method composes real key
+//! presses, from a compose file of the tests' own.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::prelude::*;
@@ -125,6 +128,10 @@ impl Driver for LinuxDriver<'_> {
             KeyCode::Tab => "Tab".to_owned(),
             KeyCode::Enter => "Return".to_owned(),
             KeyCode::Escape => "Escape".to_owned(),
+            KeyCode::ArrowDown => "Down".to_owned(),
+            KeyCode::ArrowUp => "Up".to_owned(),
+            KeyCode::ArrowLeft => "Left".to_owned(),
+            KeyCode::ArrowRight => "Right".to_owned(),
             KeyCode::Character(character) => character.to_ascii_lowercase().to_string(),
             _ => return Err(Unsupported),
         };
@@ -230,10 +237,10 @@ impl Driver for LinuxDriver<'_> {
 
     // GTK's own close: the window emits `close-request`, as for its close
     // button.
-    fn request_close(&mut self) -> Result<(), Unsupported> {
+    fn request_close(&mut self) -> Result<bool, Unsupported> {
         self.harness.gtk_window(WindowId::PRIMARY).ok_or(Unsupported)?.close();
         self.harness.pump();
-        Ok(())
+        Ok(self.harness.gtk_window(WindowId::PRIMARY).is_none())
     }
 
     fn hover(&mut self, key: &str) -> Result<(), Unsupported> {
@@ -251,6 +258,43 @@ impl Driver for LinuxDriver<'_> {
         self.pointer_to(x + f64::from(dx), y + f64::from(dy));
         xdotool(&["mouseup", "1"]);
         self.settle();
+        Ok(())
+    }
+
+    // GTK's own input method composes what is typed, by a compose file: its
+    // first key is one no text has and that needs no other held (xdotool
+    // holds Alt for F9), and Return commits, as with a real one.
+    fn compose(&mut self, key: &str, preedit: &str, commit: &str) -> Result<(), Unsupported> {
+        let letters = preedit.chars().map(|letter| letter.to_string()).collect::<Vec<_>>();
+        let keys = [&["Pause".to_owned()], &letters[..], &["Return".to_owned()]].concat();
+        let sequence = keys.iter().map(|key| format!("<{key}>")).collect::<Vec<_>>().join(" ");
+        // By one name, as GTK keeps what it read of each in the user's cache.
+        let file = gtk::glib::user_runtime_dir().join("rustnative-test-compose");
+        std::fs::write(&file, format!("{sequence} : \"{commit}\"\n")).expect("a compose file");
+        gtk::IMContextSimple::new().add_compose_file(file.to_str().expect("a path in UTF-8"));
+
+        let entry = self.harness.expect_as::<gtk::Entry>(key);
+        entry.set_im_module(Some("gtk-im-context-simple"));
+        let text = entry.delegate().and_downcast::<gtk::Text>().expect("an entry's text");
+        let composed = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&composed);
+        let handler = text.connect_preedit_changed(crate::gtk::callbacks::callback!(
+            "test preedit",
+            None,
+            || (),
+            move |_, preedit| seen.borrow_mut().push(preedit.to_owned())
+        ));
+        self.keyboard_to_window();
+        entry.grab_focus_without_selecting();
+        entry.set_position(-1);
+        self.settle();
+        let mut typed = vec!["key"];
+        typed.extend(keys.iter().map(String::as_str));
+        xdotool(&typed);
+        self.settle();
+        text.disconnect(handler);
+        let composed = composed.take();
+        assert!(composed.iter().any(|shown| shown == preedit), "the field composed: {composed:?}");
         Ok(())
     }
 

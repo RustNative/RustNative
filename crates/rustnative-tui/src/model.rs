@@ -15,10 +15,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
     AccessibilityInfo, AccessibilityTree, ContentSize, Control, DrawList, EdgeInsets, FocusPlace,
-    InputInterest, LayoutCache, LayoutDirection, LayoutEngine, Node, NodeId, NodeKind, Overflow,
-    Point, Rect, ScrollOffset, ScrollPort, Size, StyleOverride, Tabs, Theme, TreeError, TreeNode,
-    TreeOp, TreeSnapshot, VirtualListStyle, VirtualLists, VirtualRange, content_clip,
-    scroll_into_view,
+    InputInterest, KeyCode, KeyModifiers, LayoutCache, LayoutDirection, LayoutEngine, Node, NodeId,
+    NodeKind, Overflow, Point, Rect, ScrollOffset, ScrollPort, Size, StyleOverride, Tabs, Theme,
+    TreeError, TreeNode, TreeOp, TreeSnapshot, VirtualListStyle, VirtualLists, VirtualRange,
+    content_clip, scroll_into_view,
 };
 use rustnative_drawlist::{GridMapping, GridRect};
 
@@ -814,6 +814,17 @@ impl TuiModel {
         // What is wholly transparent, itself or by an ancestor, is not drawn
         // here at all.
         self.snapshot.next_focus(&self.focus_place, backwards, |node| self.is_shown(node.id))
+    }
+
+    /// The radio button that `key`, pressed on the radio button `focused`,
+    /// goes to and chooses ([`TreeSnapshot::next_radio`]).
+    pub(crate) fn next_radio(
+        &self,
+        focused: NodeId,
+        key: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> Option<NodeId> {
+        self.snapshot.next_radio(focused, key, modifiers, |node| self.is_shown(node.id))
     }
 
     pub(crate) fn set_hovered(&mut self, id: Option<NodeId>) {

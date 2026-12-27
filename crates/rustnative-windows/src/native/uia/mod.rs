@@ -6,8 +6,8 @@
 //! `WM_GETOBJECT` with `UiaRootObjectId`. This crate answers for every
 //! window that realizes a node: its own container windows handle the
 //! message in `container_proc`, and the system controls it creates
-//! (`BUTTON`, `EDIT`, `STATIC`) are subclassed ([`subclass`]) to do the
-//! same. The answer is a provider (see [`provider`]) that reads the node's
+//! are subclassed ([`subclass`]) to do the same, but for those whose own
+//! proxy says what the node does. The answer is a provider (see [`provider`]) that reads the node's
 //! semantics live from the window's `Runtime` on every call.
 //!
 //! # Threading and reentrancy
@@ -51,6 +51,7 @@ mod target;
 
 #[cfg(test)]
 pub(crate) use patterns::promised;
+pub(crate) use target::reachable;
 #[cfg(test)]
 pub(crate) use target::{
     UIA_E_ELEMENTNOTAVAILABLE, UIA_E_ELEMENTNOTENABLED, UIA_E_INVALIDOPERATION,
@@ -59,23 +60,27 @@ pub(crate) use target::{
 use std::collections::{HashMap, HashSet};
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityTree, AccessibleValue, Announcement, Clock, LiveAnnouncements,
-    NodeId, NodeKind, Point, SystemClock, TreeDiff, TreeSnapshot, VirtualElement,
+    AccessibilityInfo, AccessibilityRole, AccessibilityTree, Announcement, Clock,
+    LiveAnnouncements, NodeId, NodeKind, Point, SystemClock, TreeDiff, TreeSnapshot,
+    VirtualElement,
 };
 use windows::Win32::Foundation::{E_INVALIDARG, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Accessibility::{
     IRawElementProviderFragment, IRawElementProviderFragmentRoot, IRawElementProviderSimple,
-    StructureChangeType_ChildrenInvalidated, UIA_ExpandCollapseExpandCollapseStatePropertyId,
-    UIA_HelpTextPropertyId, UIA_LiveRegionChangedEventId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_RangeValueValuePropertyId, UIA_SelectionItemIsSelectedPropertyId,
-    UIA_ToggleToggleStatePropertyId, UIA_ValueValuePropertyId, UiaClientsAreListening,
-    UiaDisconnectProvider, UiaRaiseAutomationEvent, UiaRaiseAutomationPropertyChangedEvent,
-    UiaRaiseStructureChangedEvent, UiaReturnRawElementProvider, UiaRootObjectId,
+    StructureChangeType_ChildrenInvalidated, UIA_EVENT_ID,
+    UIA_ExpandCollapseExpandCollapseStatePropertyId, UIA_HelpTextPropertyId,
+    UIA_LiveRegionChangedEventId, UIA_NamePropertyId, UIA_PROPERTY_ID,
+    UIA_RangeValueValuePropertyId, UIA_SelectionItem_ElementSelectedEventId,
+    UIA_SelectionItemIsSelectedPropertyId, UIA_ToggleToggleStatePropertyId,
+    UIA_ValueValuePropertyId, UiaClientsAreListening, UiaDisconnectProvider,
+    UiaRaiseAutomationEvent, UiaRaiseAutomationPropertyChangedEvent, UiaRaiseStructureChangedEvent,
+    UiaReturnRawElementProvider, UiaRootObjectId,
 };
 use windows::core::{BSTR, Interface, Result};
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SetTimer, WM_APP};
 
+use self::patterns::Stated;
 use self::provider::{ElementProvider, HostProvider, NodeProvider, StructureProvider};
 use self::target::Target;
 use super::runtime::Runtime;
@@ -93,6 +98,7 @@ pub(crate) const ANNOUNCE_TIMER_ID: usize = 0x4652_0005;
 /// Something to tell UI Automation, once no runtime borrow is live.
 enum Pending {
     Property { target: Target, property: UIA_PROPERTY_ID, old: VARIANT, new: VARIANT },
+    Event(Target, UIA_EVENT_ID),
     ChildrenInvalidated(Target),
     Disconnect(IRawElementProviderSimple),
 }
@@ -106,14 +112,16 @@ pub(crate) struct Ready {
 
 enum ReadyKind {
     Property { property: UIA_PROPERTY_ID, old: VARIANT, new: VARIANT },
-    LiveRegion,
+    Event(UIA_EVENT_ID),
     ChildrenInvalidated,
     Disconnect,
 }
 
-/// A cached node provider, and whether it is the fragment-root kind.
+/// A cached node provider, what it was made for, and whether it is the
+/// fragment-root kind.
 struct NodeEntry {
     provider: IRawElementProviderSimple,
+    target: Target,
     host: bool,
 }
 
@@ -122,6 +130,8 @@ struct NodeEntry {
 pub(crate) struct UiaState {
     tree: AccessibilityTree,
     nodes: HashMap<NodeId, NodeEntry>,
+    /// The providers of spinners' fields.
+    fields: HashMap<NodeId, NodeEntry>,
     elements: HashMap<(NodeId, NodeId), IRawElementProviderSimple>,
     /// The nodes re-read every commit (see `AccessibilityTree::touched`).
     watched: HashSet<NodeId>,
@@ -152,6 +162,16 @@ impl UiaState {
         &self.tree
     }
 
+    /// The nodes named by another one, and those names: none while the other
+    /// is not there or says nothing.
+    pub(crate) fn labelled(&self) -> impl Iterator<Item = (NodeId, Option<String>)> + '_ {
+        self.watched.iter().filter_map(|id| {
+            let info = &self.tree.node(*id)?.info;
+            let labelled = info.name_hint().is_none() && info.labelled_by_node().is_some();
+            labelled.then(|| (*id, self.tree.name_of(*id)))
+        })
+    }
+
     /// Adopts a freshly rendered tree, which `diff` just brought to its
     /// current state: queues the notifications that turn the previous
     /// accessible state into the new one, and schedules disconnection of
@@ -179,22 +199,56 @@ impl UiaState {
             })
             .collect::<Vec<_>>();
         self.tree.update(snapshot, diff);
-        let hwnd_of = |id: NodeId| registry.get(id).map_or(0, |object| object.hwnd() as usize);
+        let hwnd_of = |id: NodeId| registry.get(id).map_or(0, |object| object.told_hwnd() as usize);
         for (id, info, old_name) in before {
             let Some(node) = snapshot.get(id) else { continue };
-            let target = Target { window, hwnd: hwnd_of(id), node: id, element: None };
-            let native_text =
-                matches!(node.kind, NodeKind::Label | NodeKind::Button | NodeKind::TextInput);
+            let target =
+                Target { window, hwnd: hwnd_of(id), node: id, element: None, is_field: false };
             let new_name = self.tree.name_of(id);
+            // The element that has the keyboard says it too: an error that
+            // appears is read where the person is.
+            if let Some(field) =
+                registry.get(id).and_then(super::registry::NativeObject::field_hwnd)
+            {
+                let mut changed = |property, old: Option<&str>, new: Option<&str>| {
+                    if old != new {
+                        let target = Target { hwnd: field as usize, is_field: true, ..target };
+                        let [old, new] = [old, new].map(text_variant);
+                        self.pending.push(Pending::Property { target, property, old, new });
+                    }
+                };
+                let info_now = &node.accessibility;
+                changed(UIA_NamePropertyId, old_name.as_deref(), new_name.as_deref());
+                changed(
+                    UIA_HelpTextPropertyId,
+                    info.description_hint(),
+                    info_now.description_hint(),
+                );
+                let held = diff.previous(id).map_or(node.told_text(), |before| before.told_text());
+                changed(UIA_ValueValuePropertyId, held, node.told_text());
+            }
+            let control = subclass::answered(node);
+            // A control's value may be in its accessibility metadata or not
+            // (`patterns::value_of`).
+            let old_control = diff.previous(id).map_or(control, subclass::answered);
+            let old_value = patterns::value_of(&info, old_control);
             queue_info_changes(
                 &mut self.pending,
                 target,
-                (&info, old_name.as_deref()),
-                (&node.accessibility, new_name.as_deref()),
-                // A system control announces its own caption changes.
-                !native_text,
-                // A masked field's contents are not announced (L6-F28).
-                !node.masked,
+                (&info, old_name.as_deref(), old_value),
+                (
+                    &node.accessibility,
+                    new_name.as_deref(),
+                    patterns::value_of(&node.accessibility, control),
+                ),
+                Announced {
+                    // A system control announces its own caption changes.
+                    name: !matches!(node.kind, NodeKind::Label | NodeKind::Button),
+                    // A masked field's contents are not announced (L6-F28).
+                    text: !node.masked,
+                    // A system radio button's proxy says it was chosen.
+                    choice: node.kind != NodeKind::Control || control.is_some(),
+                },
             );
             if info.elements() != node.accessibility.elements() {
                 diff_elements(
@@ -207,7 +261,7 @@ impl UiaState {
         }
 
         for id in &removed {
-            if let Some(entry) = self.nodes.remove(id) {
+            for entry in [self.nodes.remove(id), self.fields.remove(id)].into_iter().flatten() {
                 self.pending.push(Pending::Disconnect(entry.provider));
             }
         }
@@ -275,27 +329,40 @@ fn lost_elements<'a>(
     .collect()
 }
 
-/// Queues property-change notifications for the differences between two states of the same target.
+fn text_variant(value: Option<&str>) -> VARIANT {
+    VARIANT::from(BSTR::from(value.unwrap_or_default()))
+}
+
+/// Which changes of a target this crate announces, and not the system.
+#[derive(Clone, Copy)]
+struct Announced {
+    name: bool,
+    text: bool,
+    choice: bool,
+}
+
+/// Queues property-change and selection notifications for the differences
+/// between two states of the same target: its metadata, its
+/// computed name, and the value a client reads.
 fn queue_info_changes(
     pending: &mut Vec<Pending>,
     target: Target,
-    (old, old_name): (&AccessibilityInfo, Option<&str>),
-    (new, new_name): (&AccessibilityInfo, Option<&str>),
-    announce_name: bool,
-    announce_text: bool,
+    (old, old_name, old_value): (&AccessibilityInfo, Option<&str>, Option<Stated>),
+    (new, new_name, new_value): (&AccessibilityInfo, Option<&str>, Option<Stated>),
+    announced: Announced,
 ) {
     let mut changed = |property, old: VARIANT, new: VARIANT| {
         pending.push(Pending::Property { target, property, old, new });
     };
-    let text = |value: Option<&str>| VARIANT::from(BSTR::from(value.unwrap_or_default()));
+    let text = text_variant;
     let name_changed = old_name != new_name;
-    if announce_name && name_changed {
+    if announced.name && name_changed {
         changed(UIA_NamePropertyId, text(old_name), text(new_name));
     }
     if old.description_hint() != new.description_hint() {
         changed(UIA_HelpTextPropertyId, text(old.description_hint()), text(new.description_hint()));
     }
-    if old.checked_state() != new.checked_state() {
+    if new.role() != AccessibilityRole::RadioButton && old.checked_state() != new.checked_state() {
         if let (Some(before), Some(after)) = (old.checked_state(), new.checked_state()) {
             changed(
                 UIA_ToggleToggleStatePropertyId,
@@ -313,8 +380,12 @@ fn queue_info_changes(
             );
         }
     }
-    if let (Some(before), Some(after)) = (old.selected_state(), new.selected_state()) {
+    let mut chosen = false;
+    if let (Some(before), Some(after)) = (patterns::selected(old), patterns::selected(new)) {
         if before != after {
+            // The only choice of its group, which another item that is
+            // selected may not be.
+            chosen = after && announced.choice && new.role() == AccessibilityRole::RadioButton;
             changed(
                 UIA_SelectionItemIsSelectedPropertyId,
                 VARIANT::from(before),
@@ -322,21 +393,24 @@ fn queue_info_changes(
             );
         }
     }
-    let value_changed = old.value() != new.value();
-    match (old.value(), new.value()) {
-        (Some(AccessibleValue::Text(before)), Some(AccessibleValue::Text(after)))
-            if value_changed && announce_text =>
+    let value_changed = old_value != new_value;
+    match (old_value, new_value) {
+        (Some(Stated::Text(before)), Some(Stated::Text(after)))
+            if value_changed && announced.text =>
         {
-            changed(UIA_ValueValuePropertyId, text(Some(before)), text(Some(after)));
+            changed(UIA_ValueValuePropertyId, text(Some(&before)), text(Some(&after)));
         }
-        (before, after) if value_changed => {
-            if let (Some(before), Some(after)) =
-                (properties::range_current(before), properties::range_current(after))
-            {
-                changed(UIA_RangeValueValuePropertyId, VARIANT::from(before), VARIANT::from(after));
-            }
+        (Some(Stated::Range(before)), Some(Stated::Range(after))) if value_changed => {
+            changed(
+                UIA_RangeValueValuePropertyId,
+                VARIANT::from(before.current),
+                VARIANT::from(after.current),
+            );
         }
         _ => {}
+    }
+    if chosen {
+        pending.push(Pending::Event(target, UIA_SelectionItem_ElementSelectedEventId));
     }
 }
 
@@ -373,10 +447,17 @@ fn diff_elements(
                 queue_info_changes(
                     pending,
                     host.with_element(Some(*id)),
-                    (before.info(), before.info().name_hint()),
-                    (after.info(), after.info().name_hint()),
-                    true,
-                    true,
+                    (
+                        before.info(),
+                        before.info().name_hint(),
+                        patterns::value_of(before.info(), None),
+                    ),
+                    (
+                        after.info(),
+                        after.info().name_hint(),
+                        patterns::value_of(after.info(), None),
+                    ),
+                    Announced { name: true, text: true, choice: true },
                 );
             }
         }
@@ -396,24 +477,43 @@ pub(crate) fn provider_for_node(
     window: usize,
     node: NodeId,
 ) -> Option<IRawElementProviderSimple> {
+    provider_for(runtime, window, node, false)
+}
+
+/// [`provider_for_node`], or the one for its field if it is a spinner.
+fn provider_for(
+    runtime: &mut Runtime,
+    window: usize,
+    node: NodeId,
+    is_field: bool,
+) -> Option<IRawElementProviderSimple> {
     let renderer = &mut runtime.renderer;
-    let hwnd = renderer.registry.get(node)?.hwnd() as usize;
-    let host = !renderer.snapshot.get(node)?.accessibility.elements().is_empty();
+    let object = renderer.registry.get(node)?;
+    let hwnd = if is_field { object.field_hwnd()? } else { object.told_hwnd() } as usize;
+    let shown = renderer.snapshot.get(node)?;
+    // Its elements are the node's own.
+    let host = !is_field && !shown.accessibility.elements().is_empty();
+    let over = is_field || subclass::keeps_proxy(shown.kind, shown.control.as_ref());
     let uia = renderer.accessibility.uia_mut();
-    if let Some(entry) = uia.nodes.get(&node) {
-        if entry.host == host {
+    let cache = if is_field { &mut uia.fields } else { &mut uia.nodes };
+    let target = Target { window, hwnd, node, element: None, is_field };
+    if let Some(entry) = cache.get(&node) {
+        if entry.host == host && entry.target == target {
             return Some(entry.provider.clone());
         }
         // Elements appeared or disappeared: the provider's *kind* changes
-        // (see `provider`'s module docs), so the old one is retired.
-        if let Some(entry) = uia.nodes.remove(&node) {
+        // (see `provider`'s module docs), so the old one is retired. So is
+        // one for a window the node no longer has.
+        if let Some(entry) = cache.remove(&node) {
             uia.pending.push(Pending::Disconnect(entry.provider));
         }
     }
-    let target = Target { window, hwnd, node, element: None };
-    let provider: IRawElementProviderSimple =
-        if host { HostProvider { target }.into() } else { NodeProvider { target }.into() };
-    uia.nodes.insert(node, NodeEntry { provider: provider.clone(), host });
+    let provider: IRawElementProviderSimple = if host {
+        HostProvider { target, over }.into()
+    } else {
+        NodeProvider { target, over }.into()
+    };
+    cache.insert(node, NodeEntry { provider: provider.clone(), target, host });
     Some(provider)
 }
 
@@ -580,9 +680,11 @@ pub(crate) fn get_object(
     }
     let root = super::context::root_window(hwnd);
     let provider = super::context::with_runtime(root, |runtime| {
-        let node = runtime.renderer.registry.id_for_hwnd(hwnd)?;
-        let provider = if runtime.renderer.registry.get(node)?.hwnd() == hwnd {
-            provider_for_node(runtime, root as usize, node)?
+        let node = runtime.renderer.registry.id_for_told_hwnd(hwnd)?;
+        let object = runtime.renderer.registry.get(node)?;
+        let is_field = object.field_hwnd() == Some(hwnd);
+        let provider = if is_field || object.told_hwnd() == hwnd {
+            provider_for(runtime, root as usize, node, is_field)?
         } else {
             // A container's inner content window: structure, not semantics
             // (see `provider::StructureProvider`).
@@ -634,17 +736,20 @@ pub(crate) fn take_ready(runtime: &mut Runtime) -> Vec<Ready> {
             Pending::Property { target, property, old, new } => {
                 (target, ReadyKind::Property { property, old, new })
             }
+            Pending::Event(target, event) => (target, ReadyKind::Event(event)),
             Pending::ChildrenInvalidated(target) => (target, ReadyKind::ChildrenInvalidated),
         };
-        if let Some(provider) = provider_for(runtime, target) {
+        if let Some(provider) = provider_of(runtime, target) {
             ready.push(Ready { provider, kind });
         }
     }
     // The event carries no text: the client reads the region, as it is now.
     for Announcement { node, element, .. } in spoken.into_iter().filter(|_| listening) {
-        let hwnd = runtime.renderer.registry.get(node).map_or(0, |object| object.hwnd() as usize);
-        if let Some(provider) = provider_for(runtime, Target { window, hwnd, node, element }) {
-            ready.push(Ready { provider, kind: ReadyKind::LiveRegion });
+        let object = runtime.renderer.registry.get(node);
+        let hwnd = object.map_or(0, |object| object.told_hwnd() as usize);
+        let target = Target { window, hwnd, node, element, is_field: false };
+        if let Some(provider) = provider_of(runtime, target) {
+            ready.push(Ready { provider, kind: ReadyKind::Event(UIA_LiveRegionChangedEventId) });
             #[cfg(test)]
             {
                 runtime.renderer.accessibility.uia_mut().announced += 1;
@@ -654,9 +759,10 @@ pub(crate) fn take_ready(runtime: &mut Runtime) -> Vec<Ready> {
     ready
 }
 
-fn provider_for(runtime: &mut Runtime, target: Target) -> Option<IRawElementProviderSimple> {
+/// The provider of whatever `target` is.
+fn provider_of(runtime: &mut Runtime, target: Target) -> Option<IRawElementProviderSimple> {
     if target.is_native() {
-        provider_for_node(runtime, target.window, target.node)
+        provider_for(runtime, target.window, target.node, target.is_field)
     } else {
         element_provider(runtime, target)
     }
@@ -688,9 +794,7 @@ pub(crate) fn raise(ready: Vec<Ready>) {
                 ReadyKind::Property { property, old, new } => {
                     UiaRaiseAutomationPropertyChangedEvent(&provider, property, &old, &new)
                 }
-                ReadyKind::LiveRegion => {
-                    UiaRaiseAutomationEvent(&provider, UIA_LiveRegionChangedEventId)
-                }
+                ReadyKind::Event(event) => UiaRaiseAutomationEvent(&provider, event),
                 ReadyKind::ChildrenInvalidated => {
                     // A children-invalidated notification on a window-hosted
                     // root carries no runtime id of its own; UI Automation
@@ -731,6 +835,7 @@ pub(crate) fn release_window(runtime: &mut Runtime) -> Vec<Ready> {
     let mut ready: Vec<Ready> = uia
         .nodes
         .drain()
+        .chain(uia.fields.drain())
         .map(|(_, entry)| Ready { provider: entry.provider, kind: ReadyKind::Disconnect })
         .collect();
     ready.extend(
@@ -838,6 +943,74 @@ mod tests {
         }
     }
 
+    /// What a render that turned `before` into `after` announces: a range's
+    /// new value, or an event.
+    fn announced(before: Node, after: Node) -> Vec<(Option<f64>, Option<UIA_EVENT_ID>)> {
+        let page = |node| TreeSnapshot::from_node(&Node::column("page", [node])).unwrap();
+        let (before, after) = (page(before), page(after));
+        let registry = super::super::registry::NativeObjectRegistry::default();
+        let mut uia = UiaState::default();
+        for (from, to) in [(&TreeSnapshot::default(), &before), (&before, &after)] {
+            uia.pending.clear();
+            uia.commit(0, to, &TreeDiff::between(from, to), &registry);
+        }
+        uia.pending
+            .drain(..)
+            .map(|pending| match pending {
+                Pending::Property { property: UIA_RangeValueValuePropertyId, new, .. } => {
+                    (f64::try_from(&new).ok(), None)
+                }
+                Pending::Event(_, event) => (None, Some(event)),
+                _ => (None, None),
+            })
+            .collect()
+    }
+
+    // U51k review: a slider an application only named changed without a word.
+    #[test]
+    fn a_value_that_changed_is_announced_once_whoever_states_it() {
+        use rustnative_core::Control;
+        type Make = fn(i64) -> Control;
+        let slider: Make = |value| Control::Slider { value, min: 0, max: 20_000_000 };
+        let spinner: Make = |value| Control::Spinner { value, min: 0, max: 20_000_000 };
+        for make in [slider, spinner] {
+            let node = |value, named| {
+                let node = Node::control("count", make(value));
+                let info = AccessibilityInfo::new(AccessibilityRole::Slider).name("Count");
+                if named { node.with_accessibility(info) } else { node }
+            };
+            for named in [false, true] {
+                // The two are one number in `f32`.
+                let events = announced(node(16_777_216, named), node(16_777_217, named));
+                assert_eq!(events, [(Some(16_777_217.0), None)], "named: {named}");
+                assert_eq!(announced(node(3, named), node(3, named)), []);
+            }
+        }
+    }
+
+    // U51k review: a radio button this crate answers for was chosen and only
+    // its property said so; the system's own says it itself.
+    #[test]
+    fn a_radio_button_that_was_chosen_says_so() {
+        use rustnative_core::{CheckedState, Control};
+        let drawn = |role, checked| {
+            let info = AccessibilityInfo::new(role).checked(checked);
+            Node::column("choice", []).with_accessibility(info)
+        };
+        let said = (None, Some(UIA_SelectionItem_ElementSelectedEventId));
+        let chosen =
+            |before, after| announced(before, after).iter().filter(|event| **event == said).count();
+        let (off, on) = (CheckedState::Unchecked, CheckedState::Checked);
+        let radio = AccessibilityRole::RadioButton;
+        assert_eq!(chosen(drawn(radio, off), drawn(radio, on)), 1);
+        assert_eq!(chosen(drawn(radio, on), drawn(radio, off)), 0);
+        let check = AccessibilityRole::CheckBox;
+        assert_eq!(chosen(drawn(check, off), drawn(check, on)), 0);
+        let system =
+            |selected| Node::control("choice", Control::Radio { label: "A".into(), selected });
+        assert_eq!(chosen(system(false), system(true)), 0);
+    }
+
     // L6-F25: bounds the application gave, at the edge of the coordinates.
     #[test]
     fn a_point_is_found_in_bounds_that_end_past_the_last_coordinate() {
@@ -859,7 +1032,7 @@ mod tests {
         let chart = harness.expect_control(WindowId::PRIMARY, "chart");
         let window = harness.hwnd(WindowId::PRIMARY) as usize;
         let node = NodeId::from_key("chart");
-        let target = Target { window, hwnd: chart as usize, node, element: None };
+        let target = Target { window, hwnd: chart as usize, node, element: None, is_field: false };
         let origin = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
         let origin = super::super::util::client_to_screen(chart, origin).unwrap();
 

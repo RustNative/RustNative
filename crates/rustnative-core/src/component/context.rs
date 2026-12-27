@@ -33,7 +33,8 @@ pub(crate) struct QueuedMessage {
 /// its tree with what the window shares with the others.
 pub(crate) struct RootTree(MakeTree);
 
-type MakeTree = Box<dyn FnOnce(Services, Theme, Scheduler, String, StateCache) -> ComponentTree>;
+type MakeTree =
+    Box<dyn FnOnce(Services, Theme, Scheduler, String, Rc<RefCell<StateCache>>) -> ComponentTree>;
 
 impl RootTree {
     pub(crate) fn new<C: Component>(component: C) -> Self {
@@ -49,7 +50,7 @@ impl RootTree {
         theme: Theme,
         scheduler: Scheduler,
         state_root: String,
-        state: StateCache,
+        state: Rc<RefCell<StateCache>>,
     ) -> ComponentTree {
         (self.0)(services, theme, scheduler, state_root, state)
     }

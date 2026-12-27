@@ -4,16 +4,22 @@
 //! environment and the theme without a re-render of their component.
 //!
 //! A property added to the vocabulary without a case here fails
-//! `every_property_has_a_case`.
+//! `every_property_has_a_case`, and one without boundary values fails
+//! `every_property_is_equal_at_its_boundaries` (L4-F9). The boundary tables
+//! resolve their text with the `Vocabulary` the two macros call, so they can
+//! also name what is refused, which a macro would refuse to compile.
+
+#![allow(clippy::unwrap_used, reason = "a failed expectation in a test is the test failing")]
 
 use rustnative_core::environment::keys;
 use rustnative_core::layout::{Alignment, Constraints, Overflow};
-use rustnative_core::style::decl::StyleProperty;
+use rustnative_core::style::decl::{ConditionalDeclaration, Fixed, StyleProperty, ValueKind};
 use rustnative_core::{
     Color, ColorScheme, ColumnStyle, Component, ComponentContext, ComponentTree, ControlState,
-    EdgeInsets, Event, LayoutStyle, Node, PointerPrecision, SizeMode, StyleOverride, StyleValue,
-    Theme, Typography, VisualStyle, classes, styles,
+    DeclarationSet, EdgeInsets, Event, LayoutStyle, Node, PointerPrecision, ShadowLayer, SizeMode,
+    StyleOverride, StyleValue, Theme, Typography, VisualStyle, classes, styles,
 };
+use rustnative_style::Vocabulary;
 
 /// Renders a fixed node.
 struct Show(Node);
@@ -330,6 +336,502 @@ fn every_property_has_a_case() {
     distinct.dedup();
     assert_eq!(distinct.len(), covered.len(), "a property has two cases");
     assert_eq!(covered.len(), StyleProperty::ALL.len());
+}
+
+/// What the macros make of `resolved`, for text written in a table.
+fn set(resolved: Vec<ConditionalDeclaration>) -> DeclarationSet {
+    DeclarationSet::from_static(resolved.leak())
+}
+
+/// `property`'s utility prefix: `<prefix>-[<value>]` sets it alone.
+const fn prefix(property: StyleProperty) -> Option<&'static str> {
+    Some(match property {
+        StyleProperty::Foreground | StyleProperty::FontSize => "text",
+        StyleProperty::Background => "bg",
+        StyleProperty::BorderColor => "border",
+        StyleProperty::BorderRadius => "rounded",
+        StyleProperty::FontWeight | StyleProperty::FontFamily => "font",
+        StyleProperty::Shadow => "shadow",
+        StyleProperty::PaddingTop => "pt",
+        StyleProperty::PaddingEnd => "pe",
+        StyleProperty::PaddingBottom => "pb",
+        StyleProperty::PaddingStart => "ps",
+        StyleProperty::MarginTop => "mt",
+        StyleProperty::MarginEnd => "me",
+        StyleProperty::MarginBottom => "mb",
+        StyleProperty::MarginStart => "ms",
+        StyleProperty::Width => "w",
+        StyleProperty::Height => "h",
+        StyleProperty::MinWidth => "min-w",
+        StyleProperty::MinHeight => "min-h",
+        StyleProperty::MaxWidth => "max-w",
+        StyleProperty::MaxHeight => "max-h",
+        StyleProperty::Gap => "gap",
+        StyleProperty::Opacity => "opacity",
+        // Keywords, each a class of its own.
+        StyleProperty::AlignItems
+        | StyleProperty::AlignSelf
+        | StyleProperty::Overflow
+        | StyleProperty::Display => return None,
+    })
+}
+
+/// The node every spelling of `property` starts from.
+fn unstyled(property: StyleProperty) -> Node {
+    match property {
+        StyleProperty::PaddingTop
+        | StyleProperty::PaddingEnd
+        | StyleProperty::PaddingBottom
+        | StyleProperty::PaddingStart
+        | StyleProperty::Gap
+        | StyleProperty::AlignItems
+        | StyleProperty::Overflow => column(ColumnStyle::new()),
+        _ => label(),
+    }
+}
+
+/// `property` set to `px` logical pixels through the typed properties.
+fn typed_length(property: StyleProperty, px: i32) -> Node {
+    let edges = |all: i32| {
+        let mut edges = EdgeInsets::all(all);
+        match property {
+            StyleProperty::PaddingTop | StyleProperty::MarginTop => edges.top = px,
+            StyleProperty::PaddingEnd | StyleProperty::MarginEnd => edges.end = px,
+            StyleProperty::PaddingBottom | StyleProperty::MarginBottom => edges.bottom = px,
+            _ => edges.start = px,
+        }
+        edges
+    };
+    let narrow = u16::try_from(px).unwrap_or(u16::MAX);
+    let laid_out = |layout: LayoutStyle| Node::label_with_layout("l", "text", layout);
+    let layout = LayoutStyle::default();
+    let bounds = Constraints::new();
+    match property {
+        StyleProperty::BorderRadius => label().with_style(VisualStyle::new().border_radius(narrow)),
+        StyleProperty::FontSize => {
+            let d = Typography::default();
+            label()
+                .with_style(VisualStyle::new().typography(typography(narrow, d.weight, &d.family)))
+        }
+        StyleProperty::PaddingTop
+        | StyleProperty::PaddingEnd
+        | StyleProperty::PaddingBottom
+        | StyleProperty::PaddingStart => column(ColumnStyle::new().padding(edges(24))),
+        StyleProperty::MarginTop
+        | StyleProperty::MarginEnd
+        | StyleProperty::MarginBottom
+        | StyleProperty::MarginStart => laid_out(layout.margin(edges(0))),
+        StyleProperty::Width => laid_out(layout.width(SizeMode::Fixed(px.unsigned_abs()))),
+        StyleProperty::Height => laid_out(layout.height(SizeMode::Fixed(px.unsigned_abs()))),
+        StyleProperty::MinWidth => laid_out(layout.constraints(bounds.with_min_width(px))),
+        StyleProperty::MinHeight => laid_out(layout.constraints(bounds.with_min_height(px))),
+        StyleProperty::MaxWidth => laid_out(layout.constraints(bounds.with_max_width(px))),
+        StyleProperty::MaxHeight => laid_out(layout.constraints(bounds.with_max_height(px))),
+        StyleProperty::Gap => column(ColumnStyle::new().gap(px)),
+        other => panic!("`{other}` is not a length"),
+    }
+}
+
+/// `property`'s boundary values that are not lengths: the text of each, and
+/// the typed node it is.
+#[allow(clippy::too_many_lines, reason = "one block per kind of value: the table is the suite")]
+fn boundary_values(property: StyleProperty) -> Vec<(String, Node)> {
+    let d = Typography::default();
+    let rows = |rows: Vec<(&str, Node)>| {
+        rows.into_iter().map(|(text, node)| (text.to_owned(), node)).collect::<Vec<_>>()
+    };
+    let colored = |color: Color| {
+        let style = VisualStyle::new();
+        label().with_style(match property {
+            StyleProperty::Foreground => style.foreground(color),
+            StyleProperty::Background => style.background(color),
+            _ => style.border(color),
+        })
+    };
+    let styled =
+        |typography: Typography| label().with_style(VisualStyle::new().typography(typography));
+    let layout = LayoutStyle::default;
+    let laid_out = |layout: LayoutStyle| Node::label_with_layout("l", "text", layout);
+    let aligned = |alignment| laid_out(layout().align_self(alignment));
+    let items = |alignment| column(ColumnStyle::new().align_items(alignment));
+    let overflowing = |overflow| column(ColumnStyle::new().overflow(overflow));
+    match property.kind() {
+        ValueKind::Color => rows(vec![
+            ("#000", colored(Color::rgb(0, 0, 0))),
+            ("#ffffffff", colored(Color::rgb(255, 255, 255))),
+            ("transparent", colored(Color::rgba(0, 0, 0, 0))),
+            ("rgb(255 255 255 / 0%)", colored(Color::rgba(255, 255, 255, 0))),
+            // A channel is brought into range, as CSS does; an alpha is not.
+            ("rgb(-1 256 999999999999)", colored(Color::rgb(0, 255, 255))),
+        ]),
+        ValueKind::Weight => rows(vec![
+            ("1", styled(typography(d.size, 1, &d.family))),
+            ("1000", styled(typography(d.size, 1_000, &d.family))),
+        ]),
+        ValueKind::Ratio => rows(vec![
+            ("0", label().with_opacity(0.0)),
+            ("0%", label().with_opacity(0.0)),
+            ("0.001", label().with_opacity(0.001)),
+            ("1", label().with_opacity(1.0)),
+            ("100%", label().with_opacity(1.0)),
+        ]),
+        ValueKind::Family => {
+            let long = "x".repeat(10_000);
+            vec![
+                ("'x'".to_owned(), styled(typography(d.size, d.weight, "\"x\""))),
+                (format!("'{long}'"), styled(typography(d.size, d.weight, &format!("\"{long}\"")))),
+            ]
+        }
+        ValueKind::Shadow => {
+            let layer = |offset: i32, color| ShadowLayer {
+                x: Fixed::from_int(offset),
+                y: Fixed::from_int(offset),
+                blur: Fixed::ZERO,
+                spread: Fixed::from_int(offset),
+                color,
+                inset: false,
+            };
+            let shadowed =
+                |layers: Vec<ShadowLayer>| label().with_style(VisualStyle::new().shadow(layers));
+            rows(vec![
+                ("none", shadowed(Vec::new())),
+                ("0 0 #0000", shadowed(vec![layer(0, Color::rgba(0, 0, 0, 0))])),
+                ("-1px -1px 0 -1px #000", shadowed(vec![layer(-1, Color::rgb(0, 0, 0))])),
+            ])
+        }
+        ValueKind::Size if property == StyleProperty::Width => rows(vec![
+            ("auto", laid_out(layout().width(SizeMode::Auto))),
+            ("100%", laid_out(layout().width(SizeMode::Fill))),
+        ]),
+        ValueKind::Size => rows(vec![
+            ("auto", laid_out(layout().height(SizeMode::Auto))),
+            ("100%", laid_out(layout().height(SizeMode::Fill))),
+        ]),
+        ValueKind::Alignment => rows(vec![
+            ("start", items(Alignment::Start)),
+            ("center", items(Alignment::Center)),
+            ("end", items(Alignment::End)),
+            ("stretch", items(Alignment::Stretch)),
+        ]),
+        ValueKind::SelfAlignment => rows(vec![
+            ("auto", label()),
+            ("start", aligned(Alignment::Start)),
+            ("center", aligned(Alignment::Center)),
+            ("end", aligned(Alignment::End)),
+            ("stretch", aligned(Alignment::Stretch)),
+        ]),
+        ValueKind::Overflow => rows(vec![
+            ("visible", overflowing(Overflow::Visible)),
+            ("hidden", overflowing(Overflow::Clip)),
+            ("scroll", overflowing(Overflow::Scroll)),
+        ]),
+        ValueKind::Display => rows(vec![("none", label().hidden(true)), ("flex", label())]),
+        ValueKind::Length => Vec::new(),
+    }
+}
+
+/// `text` as a class setting `property`.
+fn class(property: StyleProperty, text: &str) -> String {
+    if let Some(prefix) = prefix(property) {
+        return format!("{prefix}-[{}]", text.replace(' ', "_"));
+    }
+    match property {
+        StyleProperty::AlignItems => format!("items-{text}"),
+        StyleProperty::AlignSelf => format!("self-{text}"),
+        StyleProperty::Overflow => format!("overflow-{text}"),
+        _ if text == "none" => "hidden".to_owned(),
+        _ => text.to_owned(),
+    }
+}
+
+// L4-F9: one typical value per property says nothing about its edges.
+#[test]
+fn every_property_is_equal_at_its_boundaries() {
+    let vocabulary = Vocabulary::defaults();
+    for property in StyleProperty::ALL.iter().copied() {
+        let mut values = boundary_values(property);
+        if matches!(property.kind(), ValueKind::Length | ValueKind::Size) {
+            // The greatest is the greatest thousandth of a pixel an `i32`
+            // holds, rounded.
+            for (text, px) in
+                [("0", 0), ("0px", 0), ("0.5px", 1), ("1px", 1), ("999999999999px", 2_147_484)]
+            {
+                values.push((text.to_owned(), typed_length(property, px)));
+            }
+        }
+        assert!(!values.is_empty(), "`{property}` has no boundary value");
+        for (text, typed) in values {
+            let typed = resolved(typed);
+            println!("{property}: {text:.60}");
+            let utility = vocabulary.resolve_classes(&class(property, &text)).unwrap();
+            assert_typed_eq(&resolved(unstyled(property).with_class(set(utility))), &typed);
+            let declared = vocabulary.resolve_declarations(&format!("{property}: {text}")).unwrap();
+            assert_typed_eq(&resolved(unstyled(property).with_declarations(set(declared))), &typed);
+        }
+    }
+}
+
+// L4-F9: `max-width: -4px` resolved to a width of nothing, and a negative
+// radius or font size to 0, where a browser ignores the declaration.
+#[test]
+fn a_negative_length_is_ignored_by_everything_but_a_margin() {
+    let vocabulary = Vocabulary::defaults();
+    let lengths = StyleProperty::ALL
+        .iter()
+        .copied()
+        .filter(|property| matches!(property.kind(), ValueKind::Length | ValueKind::Size));
+    for property in lengths {
+        println!("{property}");
+        let margin = property.css_name().starts_with("margin");
+        // The sign counts before the rounding.
+        for (text, px) in [("-4px", -4), ("-0.4px", 0)] {
+            let typed = resolved(typed_length(property, if margin { px } else { 40 }));
+            let classes = format!("{} {}", class(property, "40px"), class(property, text));
+            let utility = set(vocabulary.resolve_classes(&classes).unwrap());
+            assert_typed_eq(&resolved(unstyled(property).with_class(utility)), &typed);
+            let declared = format!("{property}: 40px; {property}: {text}");
+            let declared = set(vocabulary.resolve_declarations(&declared).unwrap());
+            assert_typed_eq(&resolved(unstyled(property).with_declarations(declared)), &typed);
+        }
+    }
+}
+
+// U51k review: a `calc()` that comes to a negative length is valid CSS, and
+// 0 where a length cannot be negative; it was ignored like a literal. What
+// the browser is sent comes to the same: `0px`, or a `calc()` it clamps.
+#[test]
+fn a_computed_negative_length_is_nothing_but_for_a_margin() {
+    let source = "@theme inline {\n  --spacing-edge: 4px;\n}\n";
+    let vocabulary = Vocabulary::with_style_file(source).unwrap();
+    let lengths = StyleProperty::ALL
+        .iter()
+        .copied()
+        .filter(|property| matches!(property.kind(), ValueKind::Length | ValueKind::Size));
+    for property in lengths {
+        for (text, sent) in [
+            ("calc(1px - 5px)", ["-4px", "0px"]),
+            ("calc(var(--spacing-edge) * -1)", ["-4px", "0px"]),
+            ("calc(var(--spacing) * -1)", ["calc(var(--spacing) * -1)"; 2]),
+        ] {
+            println!("{property}: {text}");
+            let margin = property.css_name().starts_with("margin");
+            let typed = resolved(typed_length(property, if margin { -4 } else { 0 }));
+            let declared = format!("{property}: 40px; {property}: {text}");
+            let declared = vocabulary.resolve_declarations(&declared).unwrap();
+            let last = declared.last().unwrap().declaration.value.to_string();
+            assert_eq!(last, sent[usize::from(!margin)]);
+            let node = unstyled(property).with_declarations(set(declared));
+            assert_typed_eq(&resolved(node), &typed);
+            // `text-[…]` with a token is a colour's.
+            if property != StyleProperty::FontSize || !text.contains("var") {
+                let classes = format!("{} {}", class(property, "40px"), class(property, text));
+                let utility = set(vocabulary.resolve_classes(&classes).unwrap());
+                assert_typed_eq(&resolved(unstyled(property).with_class(utility)), &typed);
+            }
+        }
+    }
+}
+
+// U51k third review 4: multiplied by nothing, or by 1, a token in a `calc()`
+// was the token itself, and a negative one ignored as if nobody computed it.
+#[test]
+fn a_negative_token_in_a_calc_is_nothing_but_for_a_margin() {
+    let lengths = StyleProperty::ALL
+        .iter()
+        .copied()
+        .filter(|property| matches!(property.kind(), ValueKind::Length | ValueKind::Size));
+    let themes = ["", " inline"].map(|inline| {
+        let source = format!("@theme{inline} {{\n  --spacing-edge: -4px;\n}}\n");
+        Vocabulary::with_style_file(&source).unwrap()
+    });
+    for property in lengths {
+        let margin = property.css_name().starts_with("margin");
+        for (value, px) in [
+            ("calc(var(--spacing-edge))", 0),
+            ("calc(var(--spacing-edge) * 1)", 0),
+            ("calc((var(--spacing-edge)))", 0),
+            ("var(--spacing-edge)", 40),
+        ] {
+            println!("{property}: {value}");
+            let typed = resolved(typed_length(property, if margin { -4 } else { px }));
+            for vocabulary in &themes {
+                let shown = |node| {
+                    let mut tree = ComponentTree::new(Show(node));
+                    let theme = Theme::default().with_tokens(vocabulary.token_table());
+                    tree.set_theme(theme).unwrap();
+                    tree.view()
+                };
+                let declared = format!("{property}: 40px; {property}: {value}");
+                let declared = set(vocabulary.resolve_declarations(&declared).unwrap());
+                let node = unstyled(property).with_declarations(declared);
+                assert_typed_eq(&shown(node), &typed);
+                // `text-[…]` with a token is a colour's.
+                if property != StyleProperty::FontSize {
+                    let classes = format!("{} {}", class(property, "40px"), class(property, value));
+                    let utility = set(vocabulary.resolve_classes(&classes).unwrap());
+                    assert_typed_eq(&shown(unstyled(property).with_class(utility)), &typed);
+                }
+            }
+        }
+    }
+}
+
+/// `property` after `40px` and then the token `--spacing-edge`, under a theme
+/// that defines the token as `value`.
+fn themed(property: StyleProperty, value: &str) -> Node {
+    let source = format!("@theme {{\n  --spacing-edge: {value};\n}}\n");
+    let vocabulary = Vocabulary::with_style_file(&source).unwrap();
+    let declared = format!("{property}: 40px; {property}: var(--spacing-edge)");
+    let declared = vocabulary.resolve_declarations(&declared).unwrap();
+    let mut tree = ComponentTree::new(Show(unstyled(property).with_declarations(set(declared))));
+    tree.set_theme(Theme::default().with_tokens(vocabulary.token_table())).unwrap();
+    tree.view()
+}
+
+// U51k: a theme's own `calc()` was folded to a literal before any property
+// was known, and so ignored where the same `calc()` in a declaration is 0.
+#[test]
+fn a_themes_computed_negative_length_is_nothing_but_for_a_margin() {
+    let lengths = StyleProperty::ALL
+        .iter()
+        .copied()
+        .filter(|property| matches!(property.kind(), ValueKind::Length | ValueKind::Size));
+    for property in lengths {
+        let margin = property.css_name().starts_with("margin");
+        for (value, px) in
+            [("calc(1px - 5px)", 0), ("calc(-4px)", 0), ("calc(-1 * 0.25rem)", 0), ("-4px", 40)]
+        {
+            println!("{property}: {value}");
+            let typed = resolved(typed_length(property, if margin { -4 } else { px }));
+            assert_typed_eq(&themed(property, value), &typed);
+        }
+    }
+}
+
+// U51k: `-m-[var(--x)]` was `m-[var(--x)]`: the minus was dropped, and
+// nothing said so.
+#[test]
+fn a_negative_margin_of_a_token_is_negative() {
+    let source = "@theme {\n  --spacing-edge: 4px;\n  --spacing-back: calc(1px - 5px);\n}\n\
+                  @theme inline {\n  --spacing-in: 4px;\n  --spacing-out: calc(1px - 5px);\n}\n";
+    let vocabulary = Vocabulary::with_style_file(source).unwrap();
+    let theme = Theme::default().with_tokens(vocabulary.token_table());
+    for (class, px) in [
+        ("-m-[4px]", -4),
+        ("-m-[calc(1px_-_5px)]", 4),
+        ("-m-[var(--spacing-edge)]", -4),
+        ("-m-(--spacing-edge)", -4),
+        ("-m-[calc(var(--spacing-edge)*2)]", -8),
+        ("-m-[calc(var(--spacing-edge)*-2)]", 8),
+        ("-m-[var(--spacing-back)]", 4),
+        ("-m-[var(--spacing-in)]", -4),
+        ("-m-[var(--spacing-out)]", 4),
+    ] {
+        println!("{class}");
+        let utility = set(vocabulary.resolve_classes(class).unwrap());
+        let mut tree = ComponentTree::new(Show(label().with_class(utility)));
+        tree.set_theme(theme.clone()).unwrap();
+        let layout = LayoutStyle::new().margin(EdgeInsets::all(px));
+        let typed = Node::label_with_layout("l", "text", layout);
+        assert_typed_eq(&tree.view(), &resolved(typed));
+    }
+    let refused = vocabulary.resolve_classes("-m-[auto]");
+    assert!(refused.is_err(), "`-m-[auto]` is {refused:?}");
+}
+
+// L4-F9 (L1-F11: `opacity: nan` was 0): what is not a value is refused, not
+// brought into range.
+#[test]
+fn a_value_out_of_range_is_refused_in_both_spellings() {
+    let vocabulary = Vocabulary::defaults();
+    for property in StyleProperty::ALL.iter().copied() {
+        let refused: &[&str] = match property.kind() {
+            ValueKind::Color => &["", "#12", "rgb(0 0)", "rgb(0 0 0 / 1.1)", "rgb(nan 0 0)"],
+            ValueKind::Length | ValueKind::Size => &["", "4", "nanpx", "infpx", "50%", "1vw"],
+            ValueKind::Weight => &["", "0", "1001", "0.5"],
+            ValueKind::Ratio => &["", "-0.1", "1.1", "101%", "nan", "inf", "-inf"],
+            ValueKind::Family => &["", "''", "A,,B", "inherit"],
+            ValueKind::Shadow => &["", "1px", "0 0 -1px #000", "1px 1px 1px 1px 1px", "1em 1em"],
+            ValueKind::Alignment
+            | ValueKind::SelfAlignment
+            | ValueKind::Overflow
+            | ValueKind::Display => &["", "nan", "-1"],
+        };
+        for text in refused {
+            let declared = vocabulary.resolve_declarations(&format!("{property}: {text}"));
+            assert!(declared.is_err(), "`{property}: {text}` is {declared:?}");
+            let class = class(property, text);
+            let utility = vocabulary.resolve_classes(&class);
+            // An empty class string is no class, and `text-[…]` and
+            // `font-[…]` spell two properties each.
+            let another = |set: &[ConditionalDeclaration]| {
+                set.iter().all(|one| one.declaration.property != property)
+            };
+            assert!(
+                utility.as_deref().map_or(true, another),
+                "`{class}` ({property}) is {utility:?}"
+            );
+        }
+    }
+    for class in [
+        "opacity-101",
+        "-opacity-50",
+        "-p-4",
+        "-w-4",
+        "-min-w-4",
+        "-min-h-4",
+        "-max-w-4",
+        "-max-h-4",
+        "p-1.3",
+        "w-1e2",
+    ] {
+        assert!(vocabulary.resolve_classes(class).is_err(), "`{class}` is not a class");
+    }
+}
+
+// L4-F9: a class and a declaration that set one property on one node: the
+// one added last wins, over the typed style below both.
+#[test]
+fn of_a_class_and_a_declaration_in_conflict_the_last_added_wins() {
+    let node = || label().with_style(VisualStyle::new().background(Color::rgb(1, 1, 1)));
+    let background = |node: Node| resolved(node).visual_style().background_override();
+    let (class, declaration) = (classes!("bg-[#020202]"), styles!("background: #030303"));
+    let classed = node().with_class(class);
+    let declared = node().with_declarations(declaration);
+    assert_eq!(
+        background(classed.clone().with_declarations(declaration)),
+        Some(Color::rgb(3, 3, 3))
+    );
+    assert_eq!(background(declared.with_class(class)), Some(Color::rgb(2, 2, 2)));
+    assert_eq!(background(classed), Some(Color::rgb(2, 2, 2)));
+
+    // Only what the later one names: the other edges keep the earlier one's.
+    let padded = resolved(
+        label().with_class(classes!("p-2")).with_declarations(styles!("padding-top: 20px")),
+    );
+    assert_eq!(
+        padded.visual_style().padding_override(),
+        Some(EdgeInsets { top: 20, ..EdgeInsets::all(8) })
+    );
+}
+
+// L4-F9, L1-F1: breakpoints apply narrowest first however they are written,
+// so the widest that holds wins, from the width it names on.
+#[test]
+fn breakpoints_apply_by_width_whatever_order_they_are_written_in() {
+    for set in [
+        classes!("w-10 md:w-20 lg:w-30"),
+        classes!("lg:w-30 md:w-20 w-10"),
+        classes!("md:w-20 w-10 lg:w-30"),
+    ] {
+        let mut tree = ComponentTree::new(Show(label().with_class(set)));
+        for (window, width) in
+            [(0, 40), (767, 40), (768, 80), (1_023, 80), (1_024, 120), (u32::MAX, 120)]
+        {
+            tree.set_environment(&keys::WINDOW_WIDTH, window);
+            assert_eq!(tree.view().layout().width, SizeMode::Fixed(width), "{set} at {window}");
+        }
+    }
 }
 
 #[test]

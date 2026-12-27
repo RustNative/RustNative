@@ -193,7 +193,7 @@ pub fn activate(root: &Path, version: &Version) -> Result<(), UpdateError> {
             write_atomically(&root.join("previous"), current.as_str().as_bytes())?;
         }
     }
-    forget_failures(root)?;
+    forget_failures(root);
     write_atomically(&root.join("current"), version.as_str().as_bytes())
 }
 
@@ -216,12 +216,37 @@ fn failures(root: &Path) -> Result<u32, UpdateError> {
     }
 }
 
-/// Forgets the launch failures; only a count that is already gone is not
-/// an error.
-fn forget_failures(root: &Path) -> Result<(), UpdateError> {
-    match std::fs::remove_file(root.join("failures")) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(io(error)),
-        _ => Ok(()),
+/// Counts one more launch failure, and returns how many there are.
+fn count_failure(root: &Path) -> Result<u32, UpdateError> {
+    let failures = failures(root)?.saturating_add(1);
+    set_failures(root, failures)?;
+    Ok(failures)
+}
+
+/// Makes `failures` the count, which is no file while it is none. One that
+/// can be neither removed nor replaced, because another process holds it
+/// open, is written over.
+fn set_failures(root: &Path, failures: u32) -> Result<(), UpdateError> {
+    let count = root.join("failures");
+    let set = match failures {
+        0 => std::fs::remove_file(&count).map_err(io),
+        _ => write_atomically(&count, failures.to_string().as_bytes()),
+    };
+    match set {
+        Err(_) if failures == 0 && !count.exists() => Ok(()),
+        Err(error) => std::fs::write(&count, failures.to_string()).map_err(|_| error),
+        Ok(()) => Ok(()),
+    }
+}
+
+/// Forgets the launch failures. What a launch or an update did is done, so a
+/// count that stays is logged and does not turn it into an error. The worst
+/// it does is to let one failure count for two.
+fn forget_failures(root: &Path) {
+    if let Err(error) = set_failures(root, 0) {
+        rustnative_core::log::error(&format!(
+            "the count of failed launches could not be removed: {error}"
+        ));
     }
 }
 
@@ -233,7 +258,8 @@ fn forget_failures(root: &Path) -> Result<(), UpdateError> {
 /// The marker cannot be written.
 pub fn mark_interactive(root: &Path, version: &Version) -> Result<(), UpdateError> {
     write_atomically(&version_directory(root, version).join(".interactive"), b"")?;
-    forget_failures(root)
+    forget_failures(root);
+    Ok(())
 }
 
 /// Reads the entries of a stored (uncompressed) ZIP archive — the format
@@ -336,15 +362,22 @@ impl Launcher {
             .map_err(io)?;
         let healthy = status.success() || directory.join(".interactive").exists();
         if healthy {
-            forget_failures(&self.root)?;
+            forget_failures(&self.root);
             return Ok(Launch::Ran { version, healthy });
         }
-        let failures = failures(&self.root)? + 1;
-        write_atomically(&self.root.join("failures"), failures.to_string().as_bytes())?;
+        // A failure that cannot be counted is taken for the second: rolling
+        // back one launch early costs less than never.
+        let failures = count_failure(&self.root).unwrap_or_else(|error| {
+            rustnative_core::log::error(&format!("a failed launch could not be counted: {error}"));
+            2
+        });
         if failures >= 2 {
-            if let Some(previous) = read_version(&self.root, "previous")? {
+            // After a rollback the two are one version, and there is none to
+            // go back to.
+            let previous = read_version(&self.root, "previous")?;
+            if let Some(previous) = previous.filter(|previous| *previous != version) {
                 write_atomically(&self.root.join("current"), previous.as_str().as_bytes())?;
-                forget_failures(&self.root)?;
+                forget_failures(&self.root);
                 return Ok(Launch::RolledBack { from: version, to: previous });
             }
         }
@@ -643,6 +676,140 @@ mod tests {
         updater.stage(&taken, &package[..]).unwrap();
         assert!(!root.join("versions/.2.0.0~1-0.new").exists(), "cleared once it can be");
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Opens `path` as an indexer does: others may read and write it, and
+    /// neither remove nor replace it.
+    fn hold(path: &Path) -> std::fs::File {
+        /// `FILE_SHARE_READ | FILE_SHARE_WRITE`, without `FILE_SHARE_DELETE`.
+        const SHARED: u32 = 3;
+        let mut options = std::fs::OpenOptions::new();
+        std::os::windows::fs::OpenOptionsExt::share_mode(options.read(true), SHARED);
+        options.open(path).unwrap()
+    }
+
+    // U51k second review 7: a held count could be cleared and not raised, so
+    // the first failure of a new version was taken for its second.
+    #[test]
+    fn a_first_failure_is_counted_as_one_while_another_process_reads_the_count() {
+        let root =
+            std::env::temp_dir().join(format!("rustnative-update-held-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(root.join("failures"), "0").unwrap();
+        let held = hold(&root.join("failures"));
+        assert_eq!(count_failure(&root).unwrap(), 1);
+        assert_eq!(count_failure(&root).unwrap(), 2);
+        assert_eq!(failures(&root).unwrap(), 2);
+        drop(held);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // U51k second review 7: nothing could be updated until the count went.
+    #[test]
+    fn an_update_is_activated_when_the_count_stays() {
+        let root =
+            std::env::temp_dir().join(format!("rustnative-update-stays-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(&root);
+        // A directory in its place is no file to remove or write.
+        std::fs::create_dir_all(root.join("failures")).unwrap();
+        for text in ["1.0.0", "2.0.0"] {
+            activate(&root, &version(text)).unwrap();
+        }
+        assert_eq!(read_version(&root, "current").unwrap(), Some(version("2.0.0")));
+        assert_eq!(read_version(&root, "previous").unwrap(), Some(version("1.0.0")));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn a_launch_that_went_well_is_no_error_when_the_count_stays() {
+        // U51 A30: the application had run and exited well, and the launcher
+        // reported an error because the count would not go.
+        let root =
+            std::env::temp_dir().join(format!("rustnative-update-count-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("versions/1.0.0")).unwrap();
+        std::fs::write(root.join("versions/1.0.0/app.exe"), system("whoami.exe")).unwrap();
+        std::fs::write(root.join("current"), "1.0.0").unwrap();
+        // A directory in its place is no file to remove.
+        std::fs::create_dir(root.join("failures")).unwrap();
+        assert!(set_failures(&root, 0).is_err());
+        assert_eq!(
+            Launcher::new(&root, "app.exe").launch().unwrap(),
+            Launch::Ran { version: version("1.0.0"), healthy: true }
+        );
+        std::fs::remove_dir(root.join("failures")).unwrap();
+
+        // Held open by another process: it cannot be removed, and holds no
+        // failure all the same.
+        std::fs::write(root.join("failures"), "1").unwrap();
+        let held = hold(&root.join("failures"));
+        assert!(std::fs::remove_file(root.join("failures")).is_err());
+        set_failures(&root, 0).unwrap();
+        assert_eq!(failures(&root).unwrap(), 0);
+        drop(held);
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // U51k review: a count that could not be read or written made every
+    // launch an error, and the broken version stayed for good.
+    #[test]
+    fn a_broken_version_is_rolled_back_when_its_failures_cannot_be_counted() {
+        let root =
+            std::env::temp_dir().join(format!("rustnative-update-stuck-{}", std::process::id()));
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(&root);
+        for version in ["1.0.0", "2.0.0"] {
+            let directory = root.join("versions").join(version);
+            std::fs::create_dir_all(&directory).unwrap();
+            // It fails without arguments.
+            std::fs::write(directory.join("app.exe"), system("findstr.exe")).unwrap();
+        }
+        std::fs::write(root.join("current"), "2.0.0").unwrap();
+        std::fs::write(root.join("previous"), "1.0.0").unwrap();
+        std::fs::create_dir(root.join("failures")).unwrap();
+        let launcher = Launcher::new(&root, "app.exe");
+        let (old, new) = (version("1.0.0"), version("2.0.0"));
+        assert_eq!(launcher.launch().unwrap(), Launch::RolledBack { from: new, to: old.clone() });
+        // Broken too, and what it would go back to is itself.
+        for _ in 0..3 {
+            assert_eq!(
+                launcher.launch().unwrap(),
+                Launch::Ran { version: old.clone(), healthy: false }
+            );
+        }
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "best-effort cleanup: the path may already be gone"
+        )]
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

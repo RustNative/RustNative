@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use rustnative_core::{
     AccessibleAction, Component, Composition, Event, KeyCode, KeyModifiers, Lifecycle,
-    MotionPreference, NodeId, Point, PointerEvent, PointerKind, Size, Window, WindowId,
+    MotionPreference, NodeId, Point, PointerEvent, PointerKind, Size, Window,
 };
 use rustnative_headless::{HeadlessApp, Query, QueryError};
 
@@ -81,12 +81,14 @@ pub trait Driver {
     fn lifecycle(&mut self, _lifecycle: Lifecycle) -> Result<(), Unsupported> {
         Err(Unsupported)
     }
-    /// Asks the primary window to close, as its close button does.
+    /// Asks the primary window to close, as its close button does, and
+    /// answers whether it closed, read from the host: a component may keep
+    /// its window open ([`rustnative_core::WindowRequests::keep_open`]).
     ///
     /// # Errors
     ///
     /// The driver cannot ask the window to close on its host.
-    fn request_close(&mut self) -> Result<(), Unsupported> {
+    fn request_close(&mut self) -> Result<bool, Unsupported> {
         Err(Unsupported)
     }
     /// Moves a mouse pointer onto the node whose key is `key`.
@@ -273,9 +275,8 @@ impl Driver for HeadlessDriver {
         Ok(())
     }
 
-    fn request_close(&mut self) -> Result<(), Unsupported> {
-        self.0.dispatch(Event::WindowCloseRequested { window: WindowId::PRIMARY });
-        Ok(())
+    fn request_close(&mut self) -> Result<bool, Unsupported> {
+        Ok(self.0.request_close())
     }
 
     fn hover(&mut self, key: &str) -> Result<(), Unsupported> {

@@ -638,13 +638,18 @@ mod platform {
         // A timer already set for this time is left: a region that changes
         // every frame would set one every frame.
         let next = bridge.live.next_deadline();
-        if bridge.announce.map(|(_, due)| due) != next {
-            bridge.announce = None;
-            if let Some(due) = next {
-                let wait = due.saturating_sub(now).max(Duration::from_millis(1));
-                let timer = crate::timers::Timer::Announce(window);
-                bridge.announce = Some((crate::timers::schedule(timer, wait)?, due));
-            }
+        if bridge.announce.map(|(_, due)| due) == next {
+            return Ok(());
+        }
+        bridge.announce = None;
+        let Some(due) = next else { return Ok(()) };
+        let wait = due.saturating_sub(now).max(Duration::from_millis(1));
+        let token =
+            crate::timers::schedule(registry, crate::timers::Timer::Announce(window), wait)?;
+        let renderer =
+            registry.windows.get_mut(&window).and_then(|runtime| runtime.renderer.as_mut());
+        if let Some(renderer) = renderer {
+            renderer.accessibility.announce = Some((token, due));
         }
         Ok(())
     }

@@ -665,7 +665,7 @@ mod platform {
                 }
                 registry.dispatch(window, Event::Gesture { target, gesture })?;
             }
-            arm_long_press(registry, window)?;
+            arm_long_press(registry, window);
         }
         Ok(())
     }
@@ -688,8 +688,8 @@ mod platform {
     }
 
     /// Points the long-press timer at the earliest pending deadline.
-    fn arm_long_press(registry: &mut WindowRegistry, window: WindowId) -> Result<(), Error> {
-        let Some(runtime) = registry.windows.get_mut(&window) else { return Ok(()) };
+    fn arm_long_press(registry: &mut WindowRegistry, window: WindowId) {
+        let Some(runtime) = registry.windows.get_mut(&window) else { return };
         let now = runtime
             .input
             .pointer
@@ -705,12 +705,17 @@ mod platform {
         runtime.input.pointer.long_press = None;
         if let Some(deadline) = next {
             let wait = deadline.saturating_sub(now).max(std::time::Duration::from_millis(1));
-            let token = crate::timers::schedule(crate::timers::Timer::LongPress(window), wait)?;
+            let timer = crate::timers::Timer::LongPress(window);
+            // Without it a long press goes unnoticed; the touch goes on.
+            let token = crate::timers::schedule(registry, timer, wait)
+                .inspect_err(|error| {
+                    rustnative_core::log::error(&format!("no timer for a long press: {error}"));
+                })
+                .ok();
             if let Some(runtime) = registry.windows.get_mut(&window) {
-                runtime.input.pointer.long_press = Some(token);
+                runtime.input.pointer.long_press = token;
             }
         }
-        Ok(())
     }
 
     fn current_timestamp(runtime: &mut crate::registry::WindowRuntime) -> std::time::Duration {
@@ -743,7 +748,8 @@ mod platform {
         for (target, gesture) in fired {
             registry.dispatch(window, Event::Gesture { target, gesture })?;
         }
-        arm_long_press(registry, window)
+        arm_long_press(registry, window);
+        Ok(())
     }
 
     /// Applies components' deferred input requests.

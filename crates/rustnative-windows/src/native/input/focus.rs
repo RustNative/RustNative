@@ -1,11 +1,29 @@
 //! The interaction-state machine (focus, hover, press) layered on top of
 //! native controls.
 
-use rustnative_core::{Event, NodeId, TreeSnapshot};
-use windows_sys::Win32::UI::WindowsAndMessaging::{UIS_CLEAR, UISF_HIDEACCEL, UISF_HIDEFOCUS};
+use std::cell::Cell;
 
+use rustnative_core::{Event, KeyCode, KeyModifiers, NodeId, TreeSnapshot};
+use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GA_ROOT, GW_ENABLEDPOPUP, GetWindow, UIS_CLEAR, UISF_HIDEACCEL, UISF_HIDEFOCUS,
+};
+
+use super::super::context::{ancestor, root_window};
 use super::super::runtime::Runtime;
+use super::super::uia::reachable;
 use super::super::util::{focus_window, focused_window};
+
+thread_local! {
+    /// The window and the node that a component of this thread was last told
+    /// has the keyboard, to be read while the state is held elsewhere.
+    static KEYBOARD: Cell<Option<(HWND, NodeId)>> = const { Cell::new(None) };
+}
+
+/// Where the keyboard is as far as any component here has been told.
+pub(crate) fn told_keyboard() -> Option<(HWND, NodeId)> {
+    KEYBOARD.with(Cell::get)
+}
 
 pub(crate) fn focused_node(runtime: &Runtime) -> Option<NodeId> {
     let focus = focused_window();
@@ -31,8 +49,38 @@ pub(crate) fn focus_next(runtime: &mut Runtime, backwards: bool) {
     let next = renderer.snapshot.next_focus(&runtime.input.focus_place, backwards, |node| {
         renderer.registry.get(node.id).is_some()
     });
-    let Some(next_id) = next else { return };
-    if let Some(object) = runtime.renderer.registry.get(next_id) {
+    if let Some(next) = next {
+        focus_by_key(runtime, next);
+    }
+}
+
+/// Goes from the radio button `focused`, which `key` was pressed on, to the
+/// next of its container's and has it chosen; whether there was one. Not when
+/// what the component did about the key took the keyboard elsewhere, as to a
+/// dialog: that keeps it.
+pub(crate) fn choose_next_radio(
+    runtime: &mut Runtime,
+    focused: NodeId,
+    key: KeyCode,
+    modifiers: KeyModifiers,
+) -> bool {
+    if focused_node(runtime) != Some(focused) {
+        return false;
+    }
+    let renderer = &runtime.renderer;
+    let next = renderer
+        .snapshot
+        .next_radio(focused, key, modifiers, |node| renderer.registry.get(node.id).is_some());
+    let Some(next) = next else { return false };
+    focus_by_key(runtime, next);
+    sync_focus(runtime);
+    runtime.dispatch_or_quit(Event::Toggled { target: next, on: true });
+    true
+}
+
+/// Gives `id` the keyboard, for a key that was pressed.
+fn focus_by_key(runtime: &Runtime, id: NodeId) {
+    if let Some(object) = runtime.renderer.registry.get(id) {
         focus_window(object.hwnd());
     }
     // Keyboard navigation shows the focus rectangle (and accelerator
@@ -50,8 +98,22 @@ pub(crate) fn focus_next(runtime: &mut Runtime, backwards: bool) {
     }
 }
 
+/// Tells the component where the keyboard is now.
+///
+/// Not in a window behind an open dialog, where no person can put it: an
+/// accessibility client did, and it goes back to the dialog.
 pub(crate) fn sync_focus(runtime: &mut Runtime) {
-    let next = focused_node(runtime);
+    let window = runtime.window;
+    let behind = !reachable(window).enabled && root_window(focused_window()) == window;
+    if behind {
+        // SAFETY: a live window; answers itself without a dialog, which
+        // takes no keyboard while it is disabled.
+        focus_window(unsafe { GetWindow(ancestor(window, GA_ROOT), GW_ENABLEDPOPUP) });
+    }
+    let next = if behind { None } else { focused_node(runtime) };
+    if next.is_some() || told_keyboard().is_some_and(|(at, _)| at == window) {
+        KEYBOARD.with(|keyboard| keyboard.set(next.map(|node| (window, node))));
+    }
     if next == runtime.focused {
         return;
     }

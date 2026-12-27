@@ -22,11 +22,11 @@
 //!   a map insert, never a disk write. The buffer is flushed by
 //!   [`crate::Application::flush_state`], which the platform backend calls
 //!   before delivering [`crate::Lifecycle::Suspending`] or
-//!   [`crate::Lifecycle::Terminating`], when the last window closes, and
-//!   shortly after a burst of writes goes quiet. That last one need not
-//!   hold the UI thread for the disk: [`crate::Application::take_state_writes`]
-//!   gives the writes to a thread, and every later flush waits for them, so
-//!   a value never overtakes a newer one and the end of a run misses none.
+//!   [`crate::Lifecycle::Terminating`] and when the last window closes. In
+//!   between, [`crate::Application::save_when_due`] saves a changed value
+//!   [`SAVE_DELAY`] after it changed, on a thread, so that no key press waits
+//!   for the disk; every later flush waits for that thread, so a value never
+//!   overtakes a newer one and the end of a run misses none.
 //!
 //! Values are serialized as JSON: readable when a state file needs
 //! debugging, and tolerant of a field added in a later version (with
@@ -44,6 +44,13 @@
 //!   default, but a write to that key is refused, so a value computed from
 //!   the default never replaces the real one, and the load is retried.
 //! - Both are reported as the error of the next flush, which backends log.
+//! - What a closing window could not store is kept and tried again, and a
+//!   window that opens with the same state key goes on with it: it shows the
+//!   latest value, not the older one that is stored.
+//! - A value the store refuses, or panics for, is tried again after 3 s,
+//!   then after pauses that double up to 48 s. Each pause may take
+//!   [`SAVE_DELAY`] more: the application may hear only then that the store
+//!   refused. Other values do not wait for it.
 //!
 //! # Several writers
 //!
@@ -88,11 +95,15 @@
 
 mod persisted;
 mod process;
+#[cfg(test)]
+mod saving_tests;
+mod schedule;
 mod store;
 
-pub(crate) use persisted::StateCache;
-pub use persisted::{Persisted, StateWrites};
+pub use persisted::Persisted;
+pub(crate) use persisted::{StateCache, StateWrites};
 #[doc(hidden)]
 pub use process::{begin_another_process, process_number};
+pub use schedule::SAVE_DELAY;
 pub use store::{MemoryStateStore, StateChange, StateStore};
 pub(crate) use store::{WRITER_WAIT, Writing, busy};

@@ -21,7 +21,6 @@ use windows_sys::Win32::UI::Controls::{
     ICC_TAB_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx, TCIF_TEXT, TCITEMW,
     TCM_DELETEALLITEMS, TCM_GETCURSEL, TCM_INSERTITEMW, TCM_SETCURSEL,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
 
 use super::super::win32::{best_effort, informational};
 use super::native_controls::send;
@@ -50,10 +49,9 @@ pub(crate) fn sync(hwnd: HWND, tabs: &Tabs) {
     for (index, label) in tabs.labels().iter().enumerate() {
         let mut text = menu_label(label);
         let item = TCITEMW { mask: TCIF_TEXT, pszText: text.as_mut_ptr(), ..TCITEMW::default() };
-        // SAFETY: `item` and the text it points to live for the call; the
-        // control copies the text.
-        let inserted =
-            unsafe { SendMessageW(hwnd, TCM_INSERTITEMW, index, (&raw const item) as isize) };
+        // `item` and the text it points to live for the call; the control
+        // copies the text.
+        let inserted = send(hwnd, TCM_INSERTITEMW, index, (&raw const item) as isize);
         best_effort(inserted >= 0, "TCM_INSERTITEMW", "the tab bar is missing a tab");
     }
     select(hwnd, tabs.selected());

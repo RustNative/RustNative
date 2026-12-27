@@ -15,6 +15,9 @@
 //!   ▼
 //! frame       at most one per frame interval (30 Hz), only when something
 //!             changed: realize, paint, and write the damage
+//!   ▼
+//! save        what the application persisted and is due, on a thread: no
+//!             key waits for the disk (`Application::save_when_due`)
 //! ```
 //!
 //! [`Session`] is used by [`crate::TuiPlatform`] on the process's own
@@ -212,6 +215,8 @@ pub struct Session<T: Terminal> {
     /// something changes: the same frame would fail the same way.
     failed: bool,
     last_frame: Option<Duration>,
+    /// When the application is to be asked again to save.
+    next_save: Option<Duration>,
     timelines: HashMap<WindowId, Timeline>,
     animated: HashMap<WindowId, HashMap<(NodeId, AnimatedProperty), AnimatedValue>>,
     channel: Arc<Channel>,
@@ -305,6 +310,7 @@ impl<T: Terminal> Session<T> {
             dirty: true,
             failed: false,
             last_frame: None,
+            next_save: None,
             timelines: HashMap::new(),
             animated: HashMap::new(),
             channel,
@@ -602,7 +608,7 @@ impl<T: Terminal> Session<T> {
     }
 
     /// When the loop must wake next, from now: a frame due, the Escape
-    /// timeout, the probe's deadline, or a clipboard read's.
+    /// timeout, the probe's deadline, a save, or a clipboard read's.
     #[must_use]
     pub fn next_timeout(&self) -> Option<Duration> {
         let now = self.now();
@@ -616,6 +622,9 @@ impl<T: Terminal> Session<T> {
         }
         if let Some(until) = self.probe_until {
             consider(until);
+        }
+        if let Some(due) = self.next_save {
+            consider(due);
         }
         if let Some(deadline) = self.channel.next_read_deadline() {
             let left = deadline.saturating_duration_since(Instant::now());
@@ -689,7 +698,7 @@ impl<T: Terminal> Session<T> {
     }
 
     /// Everything after input: the Escape timeout, the probe's deadline,
-    /// tasks, inspection, queued service output, and the frame.
+    /// tasks, inspection, queued service output, the frame, and the save.
     pub fn after_input(&mut self) {
         let now = self.now();
         let timeout = self.decoder.pending_timeout().unwrap_or(ESCAPE_TIMEOUT);
@@ -712,6 +721,17 @@ impl<T: Terminal> Session<T> {
         if self.wants_frame() && due {
             self.frame();
         }
+        // An ended session saves in `finish`, and never after it.
+        if self.entered && !self.quit {
+            self.contained(Self::save_when_due);
+        }
+    }
+
+    /// Saves what waits long enough, and has the loop wake for the next time
+    /// ([`rustnative_core::Application::save_when_due`]).
+    fn save_when_due(&mut self) {
+        let now = self.now();
+        self.next_save = self.app.save_when_due(now);
     }
 
     fn finish_probe(&mut self) {
@@ -1267,6 +1287,7 @@ impl<T: Terminal> Session<T> {
         if !std::mem::take(&mut self.entered) {
             return Ok(());
         }
+        self.next_save = None;
         let flushed =
             rustnative_core::panic::guarded("the final save", false, || self.app.flush_state());
         self.terminal.restore();
@@ -1522,6 +1543,16 @@ impl<T: Terminal> Session<T> {
             (_, Some(Control::Radio { .. })) if activate => {
                 self.dispatch(window, Event::Toggled { target, on: true });
                 true
+            }
+            (_, Some(Control::Radio { .. })) => {
+                let model = self.models.get(&window);
+                let next =
+                    model.and_then(|model| model.next_radio(target, key.code, key.modifiers));
+                if let Some(next) = next {
+                    self.move_focus(window, Some(next), false);
+                    self.dispatch(window, Event::Toggled { target: next, on: true });
+                }
+                next.is_some()
             }
             (_, Some(Control::Link { .. })) if key.code == KeyCode::Enter => {
                 self.dispatch(window, Event::Click { target });
@@ -2261,10 +2292,11 @@ mod tests {
     use std::cell::{Cell, RefCell};
     use std::io;
     use std::rc::Rc;
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::Duration;
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
 
+    use rustnative_core::persistence::SAVE_DELAY;
     use rustnative_core::{
         AccessibilityInfo, AccessibilityRole, Application, Component, ComponentContext, Control,
         Event, Lifecycle, ManualExecutor, Node, NodeId, PanicPolicy, Rect, ServiceError, Services,
@@ -2287,19 +2319,29 @@ mod tests {
     }
 
     struct Store {
-        write: Write,
+        write: Mutex<Write>,
+        asked: AtomicUsize,
         saved: AtomicUsize,
     }
 
     impl Store {
         fn new(write: Write) -> Arc<Self> {
-            Arc::new(Self { write, saved: AtomicUsize::new(0) })
+            Arc::new(Self {
+                write: Mutex::new(write),
+                asked: AtomicUsize::new(0),
+                saved: AtomicUsize::new(0),
+            })
+        }
+        fn asked(&self) -> usize {
+            self.asked.load(Ordering::Relaxed)
         }
         fn saves(&self) -> usize {
             self.saved.load(Ordering::Relaxed)
         }
         fn write(&self) -> Result<(), ServiceError> {
-            match self.write {
+            let write = *self.write.lock().unwrap();
+            self.asked.fetch_add(1, Ordering::Relaxed);
+            match write {
                 Write::Take => {
                     self.saved.fetch_add(1, Ordering::Relaxed);
                     Ok(())
@@ -2332,7 +2374,41 @@ mod tests {
         }
     }
 
-    /// Saves a value as soon as it renders, shows the text typed (beside a
+    /// A disk that answers no write until the test lets go of its end of the
+    /// gate, and what was written.
+    struct SlowDisk {
+        gate: Mutex<mpsc::Receiver<()>>,
+        saved: Mutex<Vec<String>>,
+    }
+
+    impl StateStore for SlowDisk {
+        fn load(&self, _key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+            Ok(None)
+        }
+        fn save(&self, _key: &str, value: &[u8]) -> Result<(), ServiceError> {
+            // An end, so that a loop that waits fails the test, and does not
+            // hang it.
+            let opened = self.gate.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            assert!(opened.is_err(), "nothing is sent, the end is dropped");
+            self.saved.lock().unwrap().push(String::from_utf8_lossy(value).into_owned());
+            Ok(())
+        }
+        fn remove(&self, _key: &str) -> Result<(), ServiceError> {
+            Ok(())
+        }
+        fn update(
+            &self,
+            key: &str,
+            change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+        ) -> Result<(), ServiceError> {
+            match change(None) {
+                StateChange::Save(value) => self.save(key, &value),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    /// Saves and shows the text typed as soon as it renders (beside a
     /// progress bar that never rests, if it is `busy`), and counts how often
     /// it was resumed.
     #[derive(Default)]
@@ -2356,7 +2432,7 @@ mod tests {
             Node::label("unused", "")
         }
         fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-            context.persisted("value", 0_u32).set(&1);
+            context.persisted("value", String::new()).set(&format!("<{}>", self.typed));
             let typed = Node::label("typed", format!("typed <{}>", self.typed));
             if self.busy {
                 let bar = Node::control("busy", Control::Progress { percent: None });
@@ -2488,16 +2564,16 @@ mod tests {
         }
     }
 
-    fn session<T: Terminal>(
+    fn session<T: Terminal, S: StateStore + 'static>(
         terminal: T,
         component: impl Component,
-        store: &Arc<Store>,
+        store: &Arc<S>,
         probe: bool,
     ) -> Session<T> {
         let executor = ManualExecutor::new();
         let services = Services::default()
             .with_clock(Arc::new(executor.clone()))
-            .with_state_store(Arc::<Store>::clone(store));
+            .with_state_store(Arc::<S>::clone(store));
         let app = Application::with_services(
             component,
             Window::new("saving", Size::new(40, 10)),
@@ -2567,6 +2643,97 @@ mod tests {
         let written = String::from_utf8_lossy(&terminal.take_written()).into_owned();
         assert!(written.contains(seq::RESTORE), "the terminal is given back: {written:?}");
         session.finish().expect("a finished session has nothing left to flush");
+    }
+
+    // U51 A33: nothing was saved while a person worked, so a process that was
+    // killed lost all of it; and a save must not keep a key waiting.
+    #[test]
+    fn state_is_saved_while_a_person_works_and_no_key_waits_for_the_disk() {
+        let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+        let (open, gate) = mpsc::channel();
+        let store = Arc::new(SlowDisk { gate: Mutex::new(gate), saved: Mutex::default() });
+        let saved = || store.saved.lock().unwrap().clone();
+        let mut session = session(terminal.clone(), Saving::default(), &store, false);
+        let clock = ManualExecutor::new();
+        session.clock = Arc::new(clock.clone());
+        session.start();
+        turn(&mut session);
+        assert_eq!(session.next_timeout(), Some(SAVE_DELAY), "the loop wakes to save");
+        clock.advance(SAVE_DELAY);
+        turn(&mut session);
+        assert!(saved().is_empty(), "the loop waited for the disk");
+
+        // Changed again while the first value is on its way.
+        terminal.send(b"a");
+        turn(&mut session);
+        let shown = terminal.with_emulator(|emulator| emulator.screen().text());
+        assert!(shown.contains("typed <a>"), "{shown}");
+        clock.advance(SAVE_DELAY);
+        turn(&mut session);
+        assert!(saved().is_empty(), "the loop waited for the disk");
+        assert_eq!(session.next_timeout(), Some(SAVE_DELAY), "and asks again");
+
+        drop(open);
+        session.finish().expect("saved");
+        assert_eq!(saved(), ["\"<>\"", "\"<a>\""], "both are written, the newest last");
+    }
+
+    // U51k review: a save the store refused waited for a person's next key.
+    #[test]
+    fn a_refused_save_is_made_again_with_growing_pauses_and_no_event() {
+        let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Refuse);
+        let mut session = session(terminal, Saving::default(), &store, false);
+        let clock = ManualExecutor::new();
+        session.clock = Arc::new(clock.clone());
+        session.start();
+        turn(&mut session);
+        let mut asked = Vec::new();
+        let started = Instant::now();
+        while asked.len() < 5 {
+            assert!(started.elapsed() < Duration::from_secs(20), "{asked:?}");
+            let wait = session.next_timeout().expect("the loop wakes to save");
+            clock.advance(wait);
+            let before = store.asked();
+            turn(&mut session);
+            // A save that is due starts a thread, which asks in its own time;
+            // a look at what became of one asks nothing.
+            let turned = Instant::now();
+            while store.asked() == before && turned.elapsed() < Duration::from_millis(200) {
+                std::thread::yield_now();
+            }
+            if store.asked() > before {
+                asked.push(clock.now());
+            }
+        }
+        let pauses =
+            asked.windows(2).map(|pair| pair[1].saturating_sub(pair[0])).collect::<Vec<_>>();
+        assert!(pauses.windows(2).all(|pair| pair[1] > pair[0]), "{pauses:?}");
+
+        *store.write.lock().unwrap() = Write::Take;
+        while session.next_timeout().is_some() {
+            assert!(started.elapsed() < Duration::from_secs(20), "it is never done");
+            clock.advance(SAVE_DELAY);
+            turn(&mut session);
+        }
+        assert_eq!(store.saves(), 1, "nothing is left to save");
+    }
+
+    // U51 A33: the end of a session is its last save, also of what a store
+    // refused.
+    #[test]
+    fn a_session_that_ended_saves_nothing_more() {
+        let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Refuse);
+        let mut session = session(terminal, Saving::default(), &store, false);
+        session.start();
+        turn(&mut session);
+        assert_eq!(session.next_timeout(), Some(SAVE_DELAY));
+        drop(session.finish().expect_err("the store refused the final save"));
+        assert!(session.application().has_unsaved_state());
+        assert_eq!(session.next_timeout(), None, "no save is due");
+        session.after_input();
+        assert_eq!(session.next_timeout(), None, "and none becomes due");
     }
 
     // L6-F3: a panic in a frame left `run`, so nothing was saved.
@@ -2692,7 +2859,8 @@ mod tests {
     }
 
     // L6-F3, L6-F8: a service that panics while the state is saved, at the
-    // end and at a signal.
+    // end and at a signal. The state was not saved, which is what is said
+    // (U51k third review 2).
     #[test]
     fn a_save_that_panics_still_gives_the_terminal_back() {
         for signalled in [false, true] {
@@ -2706,12 +2874,11 @@ mod tests {
                 turn(&mut session);
                 assert!(session.is_finished(), "a signal ends the run whatever saving did");
             }
-            drop(session.finish());
+            let error = session.finish().expect_err("the store panicked at the final save");
+            assert!(error.to_string().contains("the store panicked"), "{signalled}: {error}");
             assert!(terminal.is_given_back());
-            assert!(
-                matches!(session.take_failure(), Some(SessionError::ComponentPanicked(_))),
-                "signalled: {signalled}"
-            );
+            assert!(session.take_failure().is_none(), "signalled: {signalled}");
+            assert!(session.application().has_unsaved_state());
         }
     }
 

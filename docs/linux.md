@@ -184,7 +184,8 @@ answer assistive technology with the characters.
   window. GTK 4 exports only an application-wide menu to a global menu bar,
   so `Capability::GlobalMenuBar` is not advertised.
 - **Lifecycle**: logind's sleep and shutdown signals, GIO's memory monitor,
-  and an idle flush of persisted state; the primary window reopens at its
+  and a save of what was persisted while the application goes on (1.5 s after
+  it changed, on a thread); the primary window reopens at its
   saved size, maximized state, and (X11) position.
 - **One instance**: the app id is owned on the session bus with the
   `org.freedesktop.Application` interface; a second launch hands its URL to

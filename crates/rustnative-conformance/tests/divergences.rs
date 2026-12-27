@@ -82,7 +82,7 @@ fn the_gaps_are_exactly_these() {
         GAPS.iter().map(|gap| (gap.backend, gap.suite, gap.kind)).collect();
     let pinned = [
         ("android", "a_composition_commits_into_the_field", Kind::Platform),
-        ("linux", "a_composition_commits_into_the_field", Kind::Unwritten),
+        ("android", "arrows_choose_among_radio_buttons", Kind::Platform),
         ("terminal", "a_composition_commits_into_the_field", Kind::Platform),
         ("terminal", "a_focus_move_commits_what_was_composed", Kind::Platform),
         ("terminal", "an_accessibility_invoke_reaches_the_node", Kind::Platform),
@@ -90,9 +90,6 @@ fn the_gaps_are_exactly_these() {
         ("terminal", "composed_text_arrives_once", Kind::Platform),
         ("terminal", "reduced_motion_arrives_at_once", Kind::Platform),
         ("terminal", "reduced_motion_ends_what_is_moving", Kind::Platform),
-        ("windows", "a_composition_commits_into_the_field", Kind::Unwritten),
-        ("windows", "a_paste_inserts_into_the_field", Kind::Unwritten),
-        ("windows", "hovering_enters_the_node", Kind::Unwritten),
     ];
     assert_eq!(
         declared, pinned,

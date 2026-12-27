@@ -15,9 +15,11 @@ pub use input::{
     a_close_request_reaches_the_root, a_composition_commits_into_the_field,
     a_drag_reports_its_movement, a_focus_move_commits_what_was_composed,
     a_lifecycle_change_reaches_the_root, a_paste_inserts_into_the_field,
-    a_resize_reaches_the_window_width, a_shortcut_reaches_its_command_before_the_focused_field,
-    an_accessibility_invoke_reaches_the_node, composed_text_arrives_once, hovering_enters_the_node,
-    tab_moves_focus_in_order, tab_scrolls_the_focused_control_into_view,
+    a_refused_close_keeps_the_window, a_resize_reaches_the_window_width,
+    a_shortcut_reaches_its_command_before_the_focused_field,
+    an_accessibility_invoke_reaches_the_node, arrows_choose_among_radio_buttons,
+    composed_text_arrives_once, hovering_enters_the_node, tab_moves_focus_in_order,
+    tab_scrolls_the_focused_control_into_view,
 };
 
 use std::cell::{Cell, RefCell};
@@ -848,10 +850,12 @@ pub fn all(host: &mut impl ConformanceHost) {
     mount_unmount_returns_to_baseline(host);
     tab_moves_focus_in_order(host);
     tab_scrolls_the_focused_control_into_view(host);
+    arrows_choose_among_radio_buttons(host);
     a_shortcut_reaches_its_command_before_the_focused_field(host);
     a_resize_reaches_the_window_width(host);
     a_lifecycle_change_reaches_the_root(host);
     a_close_request_reaches_the_root(host);
+    a_refused_close_keeps_the_window(host);
     hovering_enters_the_node(host);
     a_drag_reports_its_movement(host);
     a_composition_commits_into_the_field(host);
@@ -874,10 +878,12 @@ pub const NAMES: &[&str] = &[
     "mount_unmount_returns_to_baseline",
     "tab_moves_focus_in_order",
     "tab_scrolls_the_focused_control_into_view",
+    "arrows_choose_among_radio_buttons",
     "a_shortcut_reaches_its_command_before_the_focused_field",
     "a_resize_reaches_the_window_width",
     "a_lifecycle_change_reaches_the_root",
     "a_close_request_reaches_the_root",
+    "a_refused_close_keeps_the_window",
     "hovering_enters_the_node",
     "a_drag_reports_its_movement",
     "a_composition_commits_into_the_field",

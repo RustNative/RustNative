@@ -391,6 +391,34 @@ fn receive(output: &mut impl std::io::BufRead) -> serde_json::Value {
     serde_json::from_slice(&body).unwrap()
 }
 
+/// `249fa09`, a suite whose macro takes the attribute's name: `fmt` stopped
+/// at it, and with it at every file named after it.
+#[test]
+fn fmt_says_nothing_of_a_pattern_for_markup_in_a_macros_body() {
+    let folder = std::env::temp_dir().join(format!("rustnative-fmt-body-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let pattern = "macro_rules! label {\n    ($attribute:ident) => {\n        \
+                   rsx! {<Label key=\"n\"  $attribute={1}/>}\n    };\n}\n";
+    let fmt = |name: &str, text: &str, arguments: &[&str]| {
+        let file = folder.join(name);
+        std::fs::write(&file, text).unwrap();
+        let output = rustnative().arg("fmt").arg(&file).args(arguments).output().unwrap();
+        (output, std::fs::read_to_string(&file).unwrap())
+    };
+    for arguments in [&["--check"][..], &[]] {
+        let (output, left) = fmt("body.rs", pattern, arguments);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert_eq!((stderr(&output).as_ref(), &*output.stdout), ("", &b""[..]));
+        assert_eq!(left, pattern);
+    }
+    let outside = "fn v() -> Node { rsx! {<Label key=\"n\"  $attribute={1}/>} }\n";
+    let (output, left) = fmt("outside.rs", outside, &["--check"]);
+    assert!(!output.status.success());
+    assert!(stderr(&output).contains("expected an attribute name"), "{}", stderr(&output));
+    assert_eq!(left, outside);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// The editor proxy, end to end: a `.rsx` document opened through
 /// `rustnative lsp` reaches the language server as its lowered file, and
 /// the server's diagnostic comes back at the `.rsx` position.

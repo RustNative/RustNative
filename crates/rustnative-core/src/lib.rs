@@ -554,6 +554,36 @@
 //! neither allows nor names one, and a redirect to or from one carries no
 //! credentials.
 //!
+//! # Migration notes (2026-12, `U51`)
+//!
+//! - **`AccessibilityTree::name_of`** answers `None` for a text field, slider,
+//!   spinner, progress bar, combo box or list that was given no name and no
+//!   label. It answered what the control holds, so a slider was called "3",
+//!   and something else each time it moved. Name or label the control.
+//! - **`Application::take_state_writes` and `StateWrites` are gone.** A
+//!   backend that saved persisted state while the application goes on drops
+//!   its own thread, counters and pauses. It calls
+//!   [`Application::save_when_due`] with [`Clock::now`] after every piece of
+//!   work, and once more at the time that answers; its timer is all it owns.
+//!   A host that makes its saves itself asks [`Application::next_save`].
+//! - **A changed value is saved [`persistence::SAVE_DELAY`] after its first
+//!   change**, also while events go on. One the store refuses, or panics
+//!   for, is tried again 3 to 4.5 s later, then after pauses that double, up
+//!   to 48 s and the same 1.5 s, and holds up no other.
+//! - **The radio buttons one container holds itself are one group for the
+//!   keyboard**, on every host that moves focus itself:
+//!   [`TreeSnapshot::next_focus`] stops at the chosen one, or the first, and
+//!   leaves them all. Such a host asks [`TreeSnapshot::next_radio`] what an
+//!   arrow key goes to and chooses, after it dispatched the `KeyDown`.
+//!   [`TreeSnapshot::tab_order`] is every stop. Give radio buttons that are
+//!   not one choice a container each.
+//!
+//! A negative length in a class or a declaration is ignored for every
+//! property but a margin, as a browser ignores it. A negative maximum or
+//! minimum size, corner radius or font size was read as 0 before, over any
+//! earlier value; write `0` where that is meant. A `calc()` that comes to a
+//! negative length is 0, as in a browser.
+//!
 //! # Documentation coverage
 //!
 //! Every public item — including individual struct fields and enum
@@ -880,7 +910,7 @@ pub use node::{
 };
 pub use panic::{PanicAction, PanicPolicy, PanicReport};
 pub use permission::{FixedPermissions, Permission, PermissionService, PermissionState};
-pub use persistence::{MemoryStateStore, Persisted, StateChange, StateStore, StateWrites};
+pub use persistence::{MemoryStateStore, Persisted, StateChange, StateStore};
 pub use platform::{Platform, UnsupportedPlatform};
 pub use reconcile::{FocusPlace, TreeDiff, TreeNode, TreeOp, TreeSnapshot};
 #[cfg(feature = "threads")]

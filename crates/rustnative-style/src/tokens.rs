@@ -107,7 +107,7 @@ pub fn value(value: &StyleValue, krate: &TokenStream) -> TokenStream {
             let c = color(*c, path);
             quote!(#path::StyleValue::Color(#c))
         }
-        StyleValue::Length(length) => {
+        StyleValue::Length(length) | StyleValue::Computed(length) => {
             let (unit, amount) = match length {
                 Length::Px(v) => ("Px", v),
                 Length::Rem(v) => ("Rem", v),
@@ -115,7 +115,11 @@ pub fn value(value: &StyleValue, krate: &TokenStream) -> TokenStream {
             };
             let unit = ident(unit);
             let amount = fixed(*amount, path);
-            quote!(#path::StyleValue::Length(#path::Length::#unit(#amount)))
+            let variant = match value {
+                StyleValue::Computed(_) => ident("Computed"),
+                _ => ident("Length"),
+            };
+            quote!(#path::StyleValue::#variant(#path::Length::#unit(#amount)))
         }
         StyleValue::Number(n) => {
             let n = fixed(*n, path);

@@ -29,6 +29,8 @@ rustnative-build.workspace = true
 [dev-dependencies]
 serde_json = "1"
 rustnative-markup.workspace = true
+# `style_equivalence.rs` resolves text the style macros would not compile.
+rustnative-style.workspace = true
 # `ffi_entries.rs` checks the interop generator's output, not its source text.
 rustnative-interop.workspace = true
 proptest = "1"
@@ -63,4 +65,4 @@ trybuild = "1"
 # test-only items dropped by their `cfg`, lines from spans.
 proc-macro2 = { version = "1", features = ["span-locations"] }
 quote = "1"
-syn = { version = "2", features = ["full", "visit-mut"] }
+syn = { version = "2", features = ["full", "visit", "visit-mut"] }

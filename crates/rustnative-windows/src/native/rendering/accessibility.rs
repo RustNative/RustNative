@@ -55,7 +55,7 @@
 //! and no control ever fails to appear, because an annotation could not be
 //! applied.
 
-use rustnative_core::{AccessibilityRole, AccessibilityTree, NodeKind, TreeNode, TreeSnapshot};
+use rustnative_core::{AccessibilityRole, AccessibilityTree, TreeNode, TreeSnapshot};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_STYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_TABSTOP,
@@ -170,9 +170,14 @@ impl AccessibilityBridge {
     /// system controls are subclassed for `WM_GETOBJECT` (this crate's own
     /// container, canvas, and surface windows answer it in their own window
     /// procedures).
-    pub(crate) fn attach(hwnd: HWND, kind: NodeKind) {
-        if crate::native::uia::subclass::answers_for(kind) {
-            crate::native::uia::subclass::install(hwnd);
+    pub(crate) fn attach(object: &crate::native::registry::NativeObject, node: &TreeNode) {
+        use crate::native::uia::subclass::{answers_for, install, tell_choices};
+        tell_choices(object.hwnd(), node);
+        if answers_for(node.kind, node.control.as_ref()) {
+            install(object.told_hwnd());
+            if let Some(field) = object.field_hwnd() {
+                install(field);
+            }
         }
     }
 
@@ -185,7 +190,21 @@ impl AccessibilityBridge {
         diff: &rustnative_core::TreeDiff,
         registry: &crate::native::registry::NativeObjectRegistry,
     ) -> bool {
-        self.uia.commit(window as usize, snapshot, diff, registry)
+        let queued = self.uia.commit(window as usize, snapshot, diff, registry);
+        // The label may have changed and not the field, so it is named here
+        // and not where the field is realized. The system names a field no
+        // one names after whatever text happens to be before it.
+        for (id, name) in self.uia.labelled() {
+            let node = snapshot.get(id).filter(|node| {
+                let property = crate::MappedProperty::Accessibility;
+                node.foreign.is_none() && !crate::mappers::has_a_say(node, property)
+            });
+            if let Some(object) = node.and_then(|node| registry.get(node.id)) {
+                // Without a name it says so, also after it had one.
+                self.annotations.name(object.hwnd(), name.as_deref().unwrap_or_default());
+            }
+        }
+        queued
     }
 
     /// The accessible projection of the most recent render.
@@ -287,7 +306,7 @@ fn set_tab_stop(hwnd: HWND, focusable: bool) {
 /// dependency has one home and the rest of the module stays testable
 /// without it.
 mod annotation {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     use windows::Win32::UI::Accessibility::{
         IAccPropServices, PROPID_ACC_DESCRIPTION, PROPID_ACC_NAME, PROPID_ACC_ROLE,
@@ -322,6 +341,9 @@ mod annotation {
         /// handle value, so [`Annotator::clear`] can skip the COM call for
         /// the overwhelming majority of controls that never had one.
         annotated: HashSet<usize>,
+        /// What [`Annotator::name`] called a window, so that a render that
+        /// changes nothing of it asks nothing.
+        names: HashMap<usize, String>,
         /// The annotation service, created on first use (see
         /// [`Annotator::services`]).
         services: ServiceState,
@@ -347,7 +369,22 @@ mod annotation {
             }
         }
 
+        /// Calls `hwnd` `name`, whatever else it is annotated with.
+        pub(super) fn name(&mut self, hwnd: HWND, name: &str) {
+            if self.names.get(&(hwnd as usize)).is_some_and(|before| before == name) {
+                return;
+            }
+            let named = self
+                .services()
+                .is_some_and(|services| set_string(services, hwnd, PROPID_ACC_NAME, name));
+            if named {
+                self.annotated.insert(hwnd as usize);
+                self.names.insert(hwnd as usize, name.to_owned());
+            }
+        }
+
         pub(super) fn clear(&mut self, hwnd: HWND) {
+            self.names.remove(&(hwnd as usize));
             if !self.annotated.remove(&(hwnd as usize)) {
                 return;
             }

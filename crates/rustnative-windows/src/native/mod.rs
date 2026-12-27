@@ -65,6 +65,7 @@ pub(crate) mod rendering;
 #[cfg(test)]
 mod responsiveness_integration;
 mod runtime;
+mod save_timer;
 pub(crate) mod single_instance;
 #[cfg(test)]
 mod stages_integration;
@@ -76,11 +77,15 @@ mod surfaces_integration;
 mod teardown;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod told_integration;
 pub(crate) mod uia;
 #[cfg(test)]
 mod uia_integration;
 #[cfg(test)]
 mod uia_kinds_integration;
+#[cfg(test)]
+mod uia_text_integration;
 mod user_data;
 pub(crate) mod util;
 mod virtual_list;

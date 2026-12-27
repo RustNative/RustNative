@@ -30,6 +30,46 @@ fn parse(kind: ValueKind, text: &str) -> Result<StyleValue, String> {
     parse_value(kind, text).map_err(|error| error.message)
 }
 
+/// `text` as `property`'s value.
+fn typed(property: StyleProperty, text: &str) -> Result<StyleValue, String> {
+    parse(property.kind(), text).map(|value| of_property(property, value))
+}
+
+/// `value` as a declaration of `property` holds it: a computed length is
+/// settled here, where the property is known.
+fn of_property(property: StyleProperty, value: StyleValue) -> StyleValue {
+    match value {
+        StyleValue::Computed(length) => computed(property, length),
+        value => value,
+    }
+}
+
+/// `value` with its sign turned, as `-m-[…]` writes it.
+fn negated(value: StyleValue) -> Result<StyleValue, String> {
+    let turned = Fixed::from_int(-1);
+    let opposite = |factor: Fixed| Fixed::from_milli(factor.milli().saturating_neg());
+    Ok(match value {
+        StyleValue::Length(length) | StyleValue::Computed(length) => {
+            StyleValue::Length(length.scaled(turned))
+        }
+        StyleValue::Number(number) => StyleValue::Number(opposite(number)),
+        StyleValue::Token(name) => StyleValue::Scaled(name, turned),
+        StyleValue::Scaled(name, factor) => StyleValue::Scaled(name, opposite(factor)),
+        value @ (StyleValue::Color(_)
+        | StyleValue::Keyword(_)
+        | StyleValue::Family(_)
+        | StyleValue::Shadow(_)
+        | StyleValue::Faded(..)) => return Err(format!("`{value}` has no negative")),
+    })
+}
+
+/// A length that came out of a `calc()`: 0 where a negative one is out of
+/// `property`'s range, as in a browser, which ignores only a literal.
+fn computed(property: StyleProperty, length: Length) -> StyleValue {
+    let below = length.is_negative() && !property.is_signed();
+    StyleValue::Length(if below { Length::ZERO } else { length })
+}
+
 /// The pinned upstream version the utility vocabulary is compatible with.
 pub const TAILWIND_VERSION: &str = "4.1.13";
 
@@ -548,8 +588,7 @@ impl Vocabulary {
         property: StyleProperty,
         value: &str,
     ) -> Result<ConditionalDeclaration, String> {
-        let value =
-            parse(property.kind(), value).map_err(|reason| format!("`{property}`: {reason}"))?;
+        let value = typed(property, value).map_err(|reason| format!("`{property}`: {reason}"))?;
         self.checked(property, value)
     }
 
@@ -561,7 +600,7 @@ impl Vocabulary {
         if let Some(name) = value.token() {
             self.check_token(name, property)?;
         }
-        let value = self.fold_inline(value);
+        let value = self.fold_inline(property, value);
         Ok(ConditionalDeclaration {
             condition: Condition::ALWAYS,
             declaration: Declaration { property, value },
@@ -626,16 +665,17 @@ impl Vocabulary {
     }
 
     /// Replaces a reference to an `inline` token with its value.
-    fn fold_inline(&self, value: StyleValue) -> StyleValue {
+    fn fold_inline(&self, property: StyleProperty, value: StyleValue) -> StyleValue {
         let Some(name) = value.token() else { return value };
         let Some(Token { value: Some(literal), inline: true }) = self.tokens.get(name) else {
             return value;
         };
         match (&value, literal) {
-            (StyleValue::Token(_), _) => literal.clone(),
-            (StyleValue::Scaled(_, factor), StyleValue::Length(length)) => {
-                StyleValue::Length(length.scaled(*factor))
-            }
+            (StyleValue::Token(_), _) => of_property(property, literal.clone()),
+            (
+                StyleValue::Scaled(_, factor),
+                StyleValue::Length(length) | StyleValue::Computed(length),
+            ) => computed(property, length.scaled(*factor)),
             (StyleValue::Faded(_, percent), StyleValue::Color(color)) => {
                 StyleValue::Color(faded(*color, *percent))
             }
@@ -809,7 +849,7 @@ impl Vocabulary {
                 .max_by_key(|(prefix, _, _)| prefix.len())
         });
         if let Some((prefix, properties, value)) = split {
-            if negative && !prefix.starts_with('m') {
+            if negative && !properties[0].is_signed() {
                 return Err(format!("`{utility}`: only margins can be negative"));
             }
             let value =
@@ -852,7 +892,7 @@ impl Vocabulary {
                 return one(P::FontSize, StyleValue::Token(format!("text-{value}").into()));
             }
             if let Some(arbitrary) = bracketed(value) {
-                if let Ok(StyleValue::Length(length)) = parse(ValueKind::Length, &arbitrary) {
+                if let Ok(StyleValue::Length(length)) = typed(P::FontSize, &arbitrary) {
                     return one(P::FontSize, StyleValue::Length(length));
                 }
             }
@@ -943,20 +983,12 @@ impl Vocabulary {
     ) -> Result<StyleValue, String> {
         let sign = if negative { -1 } else { 1 };
         if let Some(arbitrary) = bracketed(value) {
-            let parsed = parse(property.kind(), &arbitrary)?;
-            return Ok(match (negative, parsed) {
-                (true, StyleValue::Length(length)) => {
-                    StyleValue::Length(length.scaled(Fixed::from_int(-1)))
-                }
-                (_, parsed) => parsed,
-            });
+            let parsed = typed(property, &arbitrary)?;
+            return if negative { negated(parsed) } else { Ok(parsed) };
         }
         if let Some(name) = value.strip_prefix("(--").and_then(|rest| rest.strip_suffix(')')) {
-            return Ok(if negative {
-                StyleValue::Scaled(name.to_owned().into(), Fixed::from_int(-1))
-            } else {
-                StyleValue::Token(name.to_owned().into())
-            });
+            let token = StyleValue::Token(name.to_owned().into());
+            return if negative { negated(token) } else { Ok(token) };
         }
         let sized = matches!(property, StyleProperty::Width | StyleProperty::Height);
         match value {

@@ -357,13 +357,16 @@ pub struct StyleSource {
     pub property: String,
     /// Its value as written (a token reads `var(--name)`).
     pub value: String,
-    /// The value after the theme's tokens, when it differs.
+    /// The value the node has of it, after the theme's tokens, when it
+    /// differs: a `calc()` that came to less than nothing is `0px` where a
+    /// length cannot be negative.
     pub resolved: Option<String>,
     /// Where it came from.
     pub origin: Origin,
     /// The condition it is written under (`hover:`, `dark:`, `md:`…).
     pub condition: Option<String>,
-    /// Whether it applies now. A later applying source of the same
+    /// Whether it applies now: its condition holds and the property takes
+    /// its value. A later applying source of the same
     /// property, under the same state, wins.
     pub applies: bool,
 }

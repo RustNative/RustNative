@@ -539,6 +539,121 @@ fn tab_follows_the_declared_order_whatever_the_children_s_places() {
     });
 }
 
+/// Buttons `a` to `e`, `c` and `d` in a box of their own, without those a
+/// link names; `cd` takes the box too.
+struct Thinned {
+    gone: String,
+}
+
+impl Component for Thinned {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { gone: String::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn update(&mut self, event: Event) {
+        if let Event::DeepLink { url } = event {
+            self.gone = url;
+        }
+    }
+    fn view(&self) -> Node {
+        let buttons = |keys: &[&str]| {
+            keys.iter()
+                .filter(|key| !self.gone.contains(**key))
+                .map(|key| Node::button(*key, *key))
+                .collect::<Vec<_>>()
+        };
+        let mut rows = buttons(&["a", "b"]);
+        if self.gone != "cd" {
+            rows.push(Node::column("box", buttons(&["c", "d"])));
+        }
+        rows.extend(buttons(&["e"]));
+        Node::column("page", rows)
+    }
+}
+
+/// Focuses `on`, removes `gone`, and presses Tab or Shift+Tab: what the
+/// window said had the focus before the key, where GTK's own traversal would
+/// have gone, and where the key went.
+fn tab_after_removing(on: &str, gone: &str, backwards: bool) -> (bool, String, String) {
+    use gtk::glib::translate::IntoGlib as _;
+
+    let mut application =
+        Application::new(Thinned::new(()), Window::new("Tab", Size::new(320, 240)));
+    // SAFETY: `application` outlives `harness`.
+    let harness = unsafe { Harness::attach(&mut application) };
+    let window = harness.gtk_window(WindowId::PRIMARY).expect("a window");
+    let focused = || {
+        let focus = gtk::prelude::GtkWindowExt::focus(&window)?;
+        ["a", "b", "c", "d", "e"]
+            .into_iter()
+            .find(|key| harness.widget(WindowId::PRIMARY, key).as_ref() == Some(&focus))
+            .map(ToOwned::to_owned)
+    };
+    let remove = || {
+        post(Work::Event(WindowId::PRIMARY, Event::DeepLink { url: String::new() }));
+        harness.pump();
+        harness.settle();
+        assert!(harness.expect(on).grab_focus());
+        harness.settle();
+        assert_eq!(focused().as_deref(), Some(on));
+        post(Work::Event(WindowId::PRIMARY, Event::DeepLink { url: gone.to_owned() }));
+        harness.pump();
+        harness.settle();
+    };
+    let (direction, key, held) = if backwards {
+        let shift = gtk::gdk::ModifierType::SHIFT_MASK;
+        (gtk::DirectionType::TabBackward, gtk::gdk::Key::ISO_Left_Tab, shift)
+    } else {
+        let none = gtk::gdk::ModifierType::empty();
+        (gtk::DirectionType::TabForward, gtk::gdk::Key::Tab, none)
+    };
+    window.present();
+
+    remove();
+    window.child_focus(direction);
+    let own = focused().unwrap_or_default();
+
+    remove();
+    let nowhere = focused().is_none();
+    let keys = harness.with_registry(|registry| {
+        registry.windows[&WindowId::PRIMARY].input.key_controller.clone().expect("a controller")
+    });
+    // What GTK does with a key press: the window's controller first, and its
+    // own traversal if that lets the key through.
+    if !keys.emit_by_name::<bool>("key-pressed", &[&key.into_glib(), &0_u32, &held]) {
+        window.child_focus(direction);
+    }
+    harness.pump();
+    (nowhere, own, focused().unwrap_or_default())
+}
+
+// L5-F16, U51 A37: the probe of where GTK's traversal goes on from, and the
+// rule every other backend follows.
+#[test]
+fn tab_after_the_focused_node_was_removed_goes_to_its_neighbour() {
+    on_gtk(|| {
+        for (on, gone, backwards, expected) in [
+            ("c", "c", false, "d"),
+            ("c", "c", true, "b"),
+            ("d", "d", false, "e"),
+            ("c", "cd", false, "e"),
+            ("d", "cd", true, "b"),
+            ("e", "e", false, "a"),
+            ("a", "a", true, "e"),
+        ] {
+            let (nowhere, own, moved) = tab_after_removing(on, gone, backwards);
+            println!("{gone} removed, backwards {backwards}: GTK alone goes to {own:?}");
+            assert!(nowhere, "{gone} removed: GTK put the focus on another node");
+            assert_eq!(moved, expected, "{gone} removed, backwards: {backwards}");
+        }
+    });
+}
+
 // L6-F11
 #[test]
 fn a_shortcut_works_on_a_layout_without_latin_letters() {

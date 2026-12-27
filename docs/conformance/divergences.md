@@ -39,7 +39,7 @@ methods").
 | Backend | Suite | Kind | Why, and what closes it |
 | --- | --- | --- | --- |
 | android | `a_composition_commits_into_the_field` | platform | an Android keyboard composes every word it types, and the field reports each step as its text (`TextWatcher`): holding the change back until the commit would keep live text from the component |
-| linux | `a_composition_commits_into_the_field` | unwritten | the field is a GtkEntry, whose input-method context is private to its GtkText; driving it needs a test input-method module loaded through GTK_IM_MODULE |
+| android | `arrows_choose_among_radio_buttons` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (its own `RadioGroup` does too), and chooses with Enter or a tap |
 | terminal | `a_composition_commits_into_the_field` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `a_focus_move_commits_what_was_composed` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `an_accessibility_invoke_reaches_the_node` | platform | a terminal exposes no accessibility tree to assistive technology |
@@ -47,9 +47,6 @@ methods").
 | terminal | `composed_text_arrives_once` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `reduced_motion_arrives_at_once` | platform | the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there |
 | terminal | `reduced_motion_ends_what_is_moving` | platform | the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there |
-| windows | `a_composition_commits_into_the_field` | unwritten | an IME composition needs an input method installed for the test (a text-services test IME); WM_IME_COMPOSITION carries no text of its own |
-| windows | `a_paste_inserts_into_the_field` | unwritten | WM_PASTE reads the system clipboard, which is the session's; the harness must save every format on it and put them back, or own a clipboard of its own |
-| windows | `hovering_enters_the_node` | unwritten | Windows decides hover from where the real cursor is (WM_MOUSELEAVE tracking); a driver must move it with SendInput, which needs an interactive desktop the test owns; native_pointer_hover_follows_the_real_cursor covers it there |
 
 ## Behavioural differences
 
@@ -91,3 +88,12 @@ What the suites accept from more than one backend, and why:
   reads from right to left, and in a browser a field's does too. On Android a
   field goes by what is typed into it, as every field of the system does: its
   caret has to be where the next letter goes. No suite asks for either.
+- **On Windows, two quick choices of one item may be told as one.** One
+  `SelectionItem.Select` of a UI Automation client reaches a list box or a
+  combo box as two equal messages from the system's proxy, and the component
+  is told once. The older interface (`LegacyIAccessible.Select`) sends one
+  such message a call, so two of its calls for the same item within 250 ms
+  look the same and are told as one too. Both ask for the same choice. A
+  second `SelectionItem.Select` is always told, and so is a tab bar's, whose
+  two messages differ. Exact would need UI Automation elements of our own for
+  the items (`uia::subclass::once_a_call`).

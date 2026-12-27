@@ -897,13 +897,11 @@ impl HeadlessTree {
     }
 
     /// The keyboard traversal order: focusable, enabled, shown nodes in tree
-    /// order — the order Tab visits on every host this framework targets.
+    /// order, one for the radio buttons of a container — the order Tab visits
+    /// on every host this framework targets ([`TreeSnapshot::tab_order`]).
     #[must_use]
     pub fn tab_order(&self) -> Vec<NodeId> {
-        self.nodes()
-            .filter(|node| node.accessibility.is_focusable() && !node.disabled && !node.hidden)
-            .map(|node| node.id)
-            .collect()
+        self.snapshot.tab_order(|_| true)
     }
 
     /// The deepest interactable node under `point`, in window coordinates.

@@ -4,7 +4,7 @@
 
 use std::collections::HashMap;
 
-use rustnative_core::{Application, Event, NodeId, WindowId};
+use rustnative_core::{Application, Clock as _, Event, NodeId, SystemClock, WindowId};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CreateWindowExW, PostMessageW, SW_SHOW, SetMenu, SetTimer, ShowWindow,
@@ -260,7 +260,6 @@ impl Runtime {
             self.render()?;
         }
         self.apply_input_requests();
-        super::lifecycle::after_dispatch(self);
         super::surfaces::apply(self);
         self.schedule_deferred();
 
@@ -301,7 +300,6 @@ impl Runtime {
         }
         self.schedule_deferred();
         self.apply_input_requests();
-        super::lifecycle::after_dispatch(self);
         super::surfaces::apply(self);
         self.request_window_sync();
         Ok(())
@@ -358,7 +356,7 @@ impl Runtime {
 /// runtime borrowed. A failure is recorded on the registry, where
 /// `run_application` (and `ExternalLoop::error`) collect it, and ends the
 /// run.
-fn sync_registry(registry: HostRef<WindowRegistry>) {
+pub(super) fn sync_registry(registry: HostRef<WindowRegistry>) {
     // SAFETY: `registry` was built from the `&mut WindowRegistry`
     // `run_application` (or a guest loop, or the harness) owns for the whole
     // run (point 2 of `native::context`'s module docs), and postponed work
@@ -406,6 +404,8 @@ pub(crate) struct WindowRegistry {
     /// The first failure reconciling the window set, which no runtime was
     /// there to record (`sync_registry`).
     pub(crate) error: Option<Error>,
+    /// Has the application save what it persisted.
+    pub(crate) save_timer: super::save_timer::SaveTimer,
     /// The one pointer to this registry (`OwnedRegistry`), which every
     /// `Runtime` it creates keeps a copy of.
     this: Option<HostRef<WindowRegistry>>,
@@ -429,6 +429,7 @@ impl WindowRegistry {
             creating: std::collections::HashSet::new(),
             embed_parent: std::ptr::null_mut(),
             error: None,
+            save_timer: super::save_timer::SaveTimer::default(),
             this: None,
         }
     }
@@ -484,6 +485,15 @@ impl WindowRegistry {
         // as well as from input (review A2).
         if self.with_application(Application::take_quit_request) {
             super::inspect::close_primary();
+        }
+        // For the same reason, and so that a window that closed takes no
+        // timer with it.
+        let next =
+            self.with_application(|application| application.save_when_due(SystemClock.now()));
+        let window = self.runtimes.values().find(|runtime| !runtime.destroyed);
+        let window = window.map_or(std::ptr::null_mut(), |runtime| runtime.window);
+        if let Some(this) = self.this {
+            self.save_timer.set(next, this, window);
         }
         Ok(())
     }

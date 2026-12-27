@@ -12,7 +12,7 @@
 //! | the display server gone (a compositor or X server that stopped) | nothing: GDK ends the process with `_exit(1)` | what the last flush wrote |
 //! | GIO's memory monitor at `low` or worse (the kernel's pressure stall information) | `Lifecycle::LowMemory` | flushed before and after |
 //! | the last window closed (the loop ends) | `Lifecycle::Terminating` | flushed before and after (`gtk::app`, through `Application::lifecycle`) |
-//! | something was written [`IDLE_FLUSH`] ago | nothing | written on a thread, with all that was changed since |
+//! | a changed value has waited long enough | nothing | written on a thread, as `Application::save_when_due` decides ([`save_when_due`]) |
 //!
 //! "Before and after": before the event, so what was written is on disk
 //! even if the system does not wait; after it, so what the components
@@ -24,8 +24,8 @@
 //! A file store syncs each key it writes, and its directory, to the disk:
 //! milliseconds on a solid-state disk, a tenth of a second on a hard disk,
 //! seconds on one that is busy or is reached over a network. The save above
-//! that happens while a person types is therefore made by a thread
-//! ([`save_aside`]). The others are made on the GTK thread, because the
+//! that happens while a person types is therefore made by a thread, which the
+//! core starts. The others are made on the GTK thread, because the
 //! system, the desktop or the process waits for them. Each of them waits for
 //! the thread first, which `Application::flush_state` sees to, so the order
 //! of the writes and the end of a run do not depend on this module.
@@ -55,7 +55,7 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use rustnative_core::{Lifecycle, StateStore};
+use rustnative_core::{Clock as _, Lifecycle, StateStore, SystemClock};
 
 use super::backend::{Work, current, post};
 use super::callbacks::callback;
@@ -63,9 +63,6 @@ use super::registry::WindowRegistry;
 use super::session_end::SessionMonitor;
 use super::timer::Timer;
 use crate::desktop::held::Held;
-
-/// How long something written may wait to be saved.
-pub(crate) const IDLE_FLUSH: Duration = Duration::from_millis(1500);
 
 /// The key the primary window's placement is saved under (the Windows
 /// backend's key, so the meaning is the same).
@@ -142,7 +139,8 @@ impl Inhibitor {
 pub(crate) struct Watchers {
     subscriptions: Vec<gio::SignalSubscription>,
     memory: Option<(gio::MemoryMonitor, glib::SignalHandlerId)>,
-    flush: Timer,
+    /// Has the application save what it persisted ([`save_when_due`]).
+    save_timer: Timer,
     inhibitor: Inhibitor,
     session: Option<SessionMonitor>,
 }
@@ -193,24 +191,19 @@ pub(super) fn flush(registry: &WindowRegistry, when: &str) {
     );
 }
 
-/// Writes what waits to be written on a thread, so that no key press waits
-/// for the disk.
-fn save_aside(registry: &WindowRegistry) {
-    const WHEN: &str = "saving state when idle";
-    let Some(writes) = registry.with_application(rustnative_core::Application::take_state_writes)
-    else {
-        // The last ones are still being written: again in a while.
-        let unsaved = registry.with_application(|application| application.has_unsaved_state());
-        registry.lifecycle_watchers().after_change(unsaved);
-        return;
-    };
-    let started =
-        std::thread::Builder::new().name("rustnative-state".to_owned()).spawn(move || {
-            super::best_effort(writes.write(), WHEN, "the next flush retries");
-        });
-    if started.is_err() {
-        flush(registry, WHEN);
-    }
+/// Has the application save what is due
+/// (`Application::save_when_due`, which decides when), and the timer ask again
+/// at the next time. After every piece of work.
+pub(super) fn save_when_due(registry: &WindowRegistry) {
+    let now = SystemClock.now();
+    let next = registry.with_application(|application| application.save_when_due(now));
+    let timer = &registry.lifecycle_watchers().save_timer;
+    let Some(next) = next else { return timer.stop() };
+    // Rounded up: GLib counts in milliseconds, and one that fires early finds
+    // nothing due.
+    let wait = next.saturating_sub(now) + Duration::from_millis(1);
+    // The work itself has nothing to do: what follows every work saves.
+    timer.set(wait, || post(Work::Call(Box::new(|_| ()))));
 }
 
 /// logind's `PrepareForShutdown(true)`, and the session ending: what is
@@ -291,17 +284,6 @@ impl Watchers {
         self.inhibitor.clone()
     }
 
-    /// Arms the idle flush when anything waits to be written; called after
-    /// every change. One that is armed is left as it is, so a person who
-    /// types without a pause loses no more than [`IDLE_FLUSH`] of it when the
-    /// display server goes away (review A2).
-    pub(crate) fn after_change(&self, unsaved: bool) {
-        if !unsaved || self.flush.is_set() {
-            return;
-        }
-        self.flush.set(IDLE_FLUSH, || post(Work::Call(Box::new(|registry| save_aside(registry)))));
-    }
-
     /// Stops watching.
     pub(crate) fn release(&mut self) {
         self.subscriptions.clear();
@@ -309,7 +291,7 @@ impl Watchers {
         if let Some((monitor, handler)) = self.memory.take() {
             monitor.disconnect(handler);
         }
-        self.flush.stop();
+        self.save_timer.stop();
     }
 }
 

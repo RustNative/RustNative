@@ -32,8 +32,9 @@ use windows::Win32::UI::Accessibility::{
     IRawElementProviderFragment, IRawElementProviderFragmentRoot, IRawElementProviderSimple,
     NavigateDirection, NavigateDirection_FirstChild, NavigateDirection_LastChild,
     NavigateDirection_NextSibling, NavigateDirection_Parent, NavigateDirection_PreviousSibling,
-    ProviderOptions, ProviderOptions_ServerSideProvider, ProviderOptions_UseComThreading,
-    UIA_PATTERN_ID, UIA_PROPERTY_ID, UiaAppendRuntimeId, UiaHostProviderFromHwnd, UiaRect,
+    ProviderOptions, ProviderOptions_OverrideProvider, ProviderOptions_ServerSideProvider,
+    ProviderOptions_UseComThreading, UIA_PATTERN_ID, UIA_PROPERTY_ID, UiaAppendRuntimeId,
+    UiaHostProviderFromHwnd, UiaRect,
 };
 use windows::core::{IUnknown, Result};
 
@@ -41,17 +42,21 @@ use super::patterns;
 use super::properties::value;
 use super::target::{Target, invalid_operation};
 
-fn options() -> ProviderOptions {
+/// `over`: the provider answers over the system's own instead of in its
+/// place, which stays behind it for what this one does not offer. Without
+/// it UI Automation no longer asks the system's, and an `EDIT` has no Text.
+fn options(over: bool) -> ProviderOptions {
     // `UseComThreading`: calls reach these objects through COM, which
     // marshals them onto the UI thread that created them (an OLE
     // single-threaded apartment — see `native::app::OleApartment`), so a
     // provider only ever touches the runtime on the thread that owns it.
-    ProviderOptions(ProviderOptions_ServerSideProvider.0 | ProviderOptions_UseComThreading.0)
+    let options = ProviderOptions_ServerSideProvider.0 | ProviderOptions_UseComThreading.0;
+    ProviderOptions(if over { options | ProviderOptions_OverrideProvider.0 } else { options })
 }
 
 fn pattern(target: &Target, id: UIA_PATTERN_ID) -> Result<IUnknown> {
     let resolved = target.resolve()?;
-    if patterns::supports(&resolved, patterns::answered(target, &resolved), id) {
+    if patterns::supports(&resolved, id) {
         patterns::provider(*target, id).ok_or_else(windows::core::Error::empty)
     } else {
         // `NULL` is how a provider says "not supported here", letting UI
@@ -135,12 +140,14 @@ mod com {
     #[implement(IRawElementProviderSimple, Agile = false)]
     pub(crate) struct NodeProvider {
         pub(crate) target: Target,
+        /// Whether it answers over the system's own provider ([`options`]).
+        pub(crate) over: bool,
     }
 
     impl IRawElementProviderSimple_Impl for NodeProvider_Impl {
         fn ProviderOptions(&self) -> Result<ProviderOptions> {
             guarded_com("IRawElementProviderSimple::ProviderOptions", self.target.window, || {
-                Ok(options())
+                Ok(options(self.over))
             })
         }
         fn GetPatternProvider(&self, id: UIA_PATTERN_ID) -> Result<IUnknown> {
@@ -171,12 +178,14 @@ mod com {
     )]
     pub(crate) struct HostProvider {
         pub(crate) target: Target,
+        /// As [`NodeProvider::over`].
+        pub(crate) over: bool,
     }
 
     impl IRawElementProviderSimple_Impl for HostProvider_Impl {
         fn ProviderOptions(&self) -> Result<ProviderOptions> {
             guarded_com("IRawElementProviderSimple::ProviderOptions", self.target.window, || {
-                Ok(options())
+                Ok(options(self.over))
             })
         }
         fn GetPatternProvider(&self, id: UIA_PATTERN_ID) -> Result<IUnknown> {
@@ -284,7 +293,9 @@ mod com {
 
     impl IRawElementProviderSimple_Impl for StructureProvider_Impl {
         fn ProviderOptions(&self) -> Result<ProviderOptions> {
-            guarded_com("IRawElementProviderSimple::ProviderOptions", self.hwnd, || Ok(options()))
+            guarded_com("IRawElementProviderSimple::ProviderOptions", self.hwnd, || {
+                Ok(options(false))
+            })
         }
         fn GetPatternProvider(&self, _id: UIA_PATTERN_ID) -> Result<IUnknown> {
             guarded_com("IRawElementProviderSimple::GetPatternProvider", self.hwnd, || {
@@ -322,7 +333,7 @@ mod com {
     impl IRawElementProviderSimple_Impl for ElementProvider_Impl {
         fn ProviderOptions(&self) -> Result<ProviderOptions> {
             guarded_com("IRawElementProviderSimple::ProviderOptions", self.target.window, || {
-                Ok(options())
+                Ok(options(false))
             })
         }
         fn GetPatternProvider(&self, id: UIA_PATTERN_ID) -> Result<IUnknown> {

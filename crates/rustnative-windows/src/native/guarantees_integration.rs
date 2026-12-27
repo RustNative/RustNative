@@ -13,14 +13,24 @@ use rustnative_core::{
 };
 use windows::Win32::UI::Accessibility::{IUIAutomationInvokePattern, UIA_InvokePatternId};
 use windows_sys::Win32::Foundation::{HWND, RECT};
+use windows_sys::Win32::System::StationsAndDesktops::{
+    CloseWindowStation, CreateWindowStationW, GetProcessWindowStation, GetUserObjectInformationW,
+    HWINSTA, OpenWindowStationW, SetProcessWindowStation, UOI_NAME,
+};
+use windows_sys::Win32::UI::Controls::EM_SETSEL;
+use windows_sys::Win32::UI::Input::Ime::{
+    CPS_COMPLETE, ImmGetContext, ImmNotifyIME, ImmReleaseContext, ImmSetCompositionStringW,
+    NI_COMPOSITIONSTR, SCS_SETSTR,
+};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_MENU, VK_RETURN, VK_SHIFT,
-    VK_SPACE, VK_TAB,
+    GetFocus, GetKeyboardState, SetFocus, SetKeyboardState, VK_CONTROL, VK_DOWN, VK_LEFT, VK_MENU,
+    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_POWERBROADCAST,
+    SWP_NOMOVE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_CHAR, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_PASTE,
+    WM_POWERBROADCAST,
 };
 
 use super::dpi;
@@ -35,6 +45,109 @@ struct WindowsHost;
 
 struct WindowsDriver<'a> {
     harness: &'a mut NativeHarness,
+}
+
+/// The process on a window station of its logon session's that is not the
+/// person's, until dropped. A clipboard belongs to a window station, so what
+/// the process copies and pastes meanwhile is not theirs; the windows stay
+/// where they are.
+struct OwnClipboard {
+    persons: HWINSTA,
+    own: HWINSTA,
+}
+
+impl OwnClipboard {
+    fn new() -> Self {
+        /// `WINSTA_ALL_ACCESS`.
+        const ALL_ACCESS: u32 = 0x037F;
+        // SAFETY: a null name is the logon session's own station, made if it
+        // is not there; null attributes are the default ones.
+        let own =
+            unsafe { CreateWindowStationW(std::ptr::null(), 0, ALL_ACCESS, std::ptr::null()) };
+        Self::on(own)
+    }
+
+    /// The process on `own`, whose handle this closes, unless that is the
+    /// station it is on already.
+    fn on(own: HWINSTA) -> Self {
+        assert!(!own.is_null(), "a window station: {}", std::io::Error::last_os_error());
+        // SAFETY: no arguments; the handle is the process's and is not closed.
+        let persons = unsafe { GetProcessWindowStation() };
+        // From here on `Drop` puts the person's back.
+        let this = Self { persons, own };
+        // By their names: one station can have two handles.
+        assert_ne!(station_name(own), station_name(persons), "it is not the person's");
+        // SAFETY: `own` is a live window station handle.
+        let switched = unsafe { SetProcessWindowStation(own) } != 0;
+        assert!(switched, "using it: {}", std::io::Error::last_os_error());
+        this
+    }
+}
+
+fn station_name(station: HWINSTA) -> String {
+    let mut name = [0_u16; 256];
+    let size = u32::try_from(size_of_val(&name)).unwrap();
+    // SAFETY: a live window station handle, and a buffer of the size stated;
+    // the length needed is not asked for.
+    let told = unsafe {
+        GetUserObjectInformationW(
+            station,
+            UOI_NAME,
+            name.as_mut_ptr().cast(),
+            size,
+            std::ptr::null_mut(),
+        )
+    };
+    assert!(told != 0, "a window station's name: {}", std::io::Error::last_os_error());
+    String::from_utf16_lossy(name.split(|unit| *unit == 0).next().unwrap_or_default())
+}
+
+// U51k second review 9: the handles were compared, and two handles of one
+// station differ. Nothing here opens a clipboard.
+#[test]
+fn a_second_handle_to_the_persons_window_station_is_not_a_station_of_our_own() {
+    /// `WINSTA_READATTRIBUTES | WINSTA_ACCESSCLIPBOARD`.
+    const ACCESS: u32 = 0x0006;
+    let _exclusive = super::harness::exclusive();
+    // SAFETY: no arguments; the handle is the process's and is not closed.
+    let persons = unsafe { GetProcessWindowStation() };
+    let name: Vec<u16> = station_name(persons).encode_utf16().chain([0]).collect();
+    // SAFETY: `name` is terminated and lives through the call.
+    let second = unsafe { OpenWindowStationW(name.as_ptr(), 0, ACCESS) };
+    assert!(!second.is_null() && second != persons, "{}", std::io::Error::last_os_error());
+    let refused = std::panic::catch_unwind(|| drop(OwnClipboard::on(second)));
+    let refused = refused.expect_err("its clipboard would be the person's");
+    let why = refused.downcast_ref::<String>().map_or("", String::as_str);
+    assert!(why.contains("it is not the person's"), "{why}");
+    // SAFETY: no arguments.
+    assert_eq!(unsafe { GetProcessWindowStation() }, persons);
+}
+
+impl Drop for OwnClipboard {
+    fn drop(&mut self) {
+        // SAFETY: both are live window station handles; `own` is closed once,
+        // and only when the process no longer uses it.
+        let back = unsafe {
+            SetProcessWindowStation(self.persons) != 0 && CloseWindowStation(self.own) != 0
+        };
+        assert!(
+            back || std::thread::panicking(),
+            "back to the person's window station: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+}
+
+impl WindowsDriver<'_> {
+    /// The field `key`, with the keyboard and its caret at the end.
+    fn caret_at_the_end(&mut self, key: &str) -> HWND {
+        let field = self.harness.expect_control(WindowId::PRIMARY, key);
+        // SAFETY: a live window of this thread.
+        unsafe { SetFocus(field) };
+        // Past the end is the end.
+        self.harness.send(field, EM_SETSEL, 0x7FFF, 0x7FFF);
+        field
+    }
 }
 
 fn screen_rect(hwnd: HWND) -> RECT {
@@ -119,6 +232,10 @@ impl Driver for WindowsDriver<'_> {
             KeyCode::Tab => VK_TAB,
             KeyCode::Enter => VK_RETURN,
             KeyCode::Space => VK_SPACE,
+            KeyCode::ArrowDown => VK_DOWN,
+            KeyCode::ArrowUp => VK_UP,
+            KeyCode::ArrowLeft => VK_LEFT,
+            KeyCode::ArrowRight => VK_RIGHT,
             KeyCode::Character(character) if character.is_ascii_alphanumeric() => {
                 u16::from(character.to_ascii_uppercase() as u8)
             }
@@ -165,9 +282,9 @@ impl Driver for WindowsDriver<'_> {
         }))
     }
 
-    fn request_close(&mut self) -> Result<(), Unsupported> {
+    fn request_close(&mut self) -> Result<bool, Unsupported> {
         self.harness.request_close(WindowId::PRIMARY);
-        Ok(())
+        Ok(self.harness.is_destroyed(WindowId::PRIMARY))
     }
 
     // U38 fix round 1 (review H1): the window is really resized, so Windows
@@ -225,6 +342,68 @@ impl Driver for WindowsDriver<'_> {
         self.harness.post(target, WM_LBUTTONDOWN, 0x0001, client_point(x, y));
         self.harness.post(target, WM_MOUSEMOVE, 0x0001, client_point(to_x, to_y));
         self.harness.post(target, WM_LBUTTONUP, 0, client_point(to_x, to_y));
+        Ok(())
+    }
+
+    // The move Windows posts when a pointer comes over the node's window, as
+    // for `drag`. Whether hover ends when the pointer goes is up to where the
+    // real one is: `native_pointer_hover_follows_the_real_cursor`.
+    fn hover(&mut self, key: &str) -> Result<(), Unsupported> {
+        let target = self.harness.expect_control(WindowId::PRIMARY, key);
+        self.harness.post(target, WM_MOUSEMOVE, 0, client_point(10, 10));
+        self.harness.pump();
+        Ok(())
+    }
+
+    // `WM_PASTE`, which an `EDIT` sends itself for Ctrl+V: it reads the
+    // clipboard, a copy of `text` made for it on a window station that is not
+    // the person's.
+    fn paste(&mut self, key: &str, text: &str) -> Result<(), Unsupported> {
+        let field = self.caret_at_the_end(key);
+        {
+            let _own = OwnClipboard::new();
+            crate::ffi::Clipboard::open()
+                .and_then(|clipboard| crate::ffi::Clipboard::set_text(&clipboard, text))
+                .unwrap_or_else(|error| panic!("copying `{text}`: {error}"));
+            // SAFETY: a live window of this thread; `WM_PASTE` has no
+            // arguments.
+            unsafe { SendMessageW(field, WM_PASTE, 0, 0) };
+        }
+        self.harness.pump();
+        Ok(())
+    }
+
+    // Through Windows' own input-method manager: it keeps the composition and
+    // sends the field `WM_IME_STARTCOMPOSITION`, `WM_IME_COMPOSITION` and what
+    // follows, as for an installed input method, whose keys and candidates
+    // are not covered (`OWED.md`).
+    fn compose(&mut self, key: &str, preedit: &str, commit: &str) -> Result<(), Unsupported> {
+        let field = self.caret_at_the_end(key);
+        for text in [preedit, commit] {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let bytes = u32::try_from(std::mem::size_of_val(units.as_slice())).expect("short");
+            // SAFETY: the context is the live field's and is released; `units`
+            // is `bytes` long, and there is no reading string.
+            let set = unsafe {
+                let context = ImmGetContext(field);
+                let text = units.as_ptr().cast();
+                let set =
+                    ImmSetCompositionStringW(context, SCS_SETSTR, text, bytes, std::ptr::null(), 0);
+                ImmReleaseContext(field, context);
+                set
+            };
+            assert_ne!(set, 0, "Windows' input-method manager took no composition");
+            self.harness.pump();
+        }
+        // SAFETY: as above.
+        let committed = unsafe {
+            let context = ImmGetContext(field);
+            let committed = ImmNotifyIME(context, NI_COMPOSITIONSTR, CPS_COMPLETE, 0);
+            ImmReleaseContext(field, context);
+            committed
+        };
+        assert_ne!(committed, 0, "Windows' input-method manager committed nothing");
+        self.harness.pump();
         Ok(())
     }
 
@@ -303,6 +482,7 @@ impl ConformanceHost for WindowsHost {
 }
 
 #[test]
+#[ignore = "a UI Automation client's call sends real input to the desktop it is on: run it on a desktop of its own; CI runs it with --ignored"]
 fn the_shared_guarantee_suites_hold_on_windows() {
     rustnative_conformance::suites::all(&mut WindowsHost);
 }
@@ -689,6 +869,7 @@ impl Component for OneStop {
 /// With one stop, Tab goes to where the focus is, and moves nothing (U51c
 /// review 9).
 #[test]
+#[ignore = "its driver can send real input to the desktop it is on: run it on a desktop of its own; CI runs it with --ignored"]
 fn a_tab_that_leaves_the_focus_where_it_is_scrolls_nothing() {
     let mut application = Application::new(OneStop, window());
     // SAFETY: `application` outlives the harness.
@@ -712,6 +893,7 @@ fn a_tab_that_leaves_the_focus_where_it_is_scrolls_nothing() {
 /// A control that is given the focus back, as when its window is activated
 /// again, is where it was: the page stays where it was scrolled to (U51c).
 #[test]
+#[ignore = "its driver can send real input to the desktop it is on: run it on a desktop of its own; CI runs it with --ignored"]
 fn a_control_given_the_focus_back_scrolls_nothing() {
     let mut application = Application::new(OneStop, window());
     // SAFETY: `application` outlives the harness.

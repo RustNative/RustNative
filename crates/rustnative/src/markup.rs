@@ -38,6 +38,47 @@ pub struct MacroSite {
     pub body: TokenStream,
     /// 1-based line of the call.
     pub line: usize,
+    /// Whether a `macro_rules!` body has it and changes it before it is
+    /// expanded: a pattern for markup (`$attribute={value}`,
+    /// `$(<Label … />)*`), or an argument of another macro there. It need not
+    /// be markup before the macro is used.
+    pub is_pattern: bool,
+}
+
+impl MacroSite {
+    /// The markup, or why a pattern cannot be read, which is no error.
+    fn markup(&self) -> syn::Result<std::result::Result<Markup, syn::Error>> {
+        match parse_markup(self.body.clone()) {
+            Err(why) if self.is_pattern => Ok(Err(why)),
+            read => read.map(Ok),
+        }
+    }
+}
+
+/// Where in a `macro_rules!` a group of tokens stands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Within {
+    /// In none.
+    Nothing,
+    /// In what one is replaced with.
+    Body,
+    /// In the arguments of another macro there.
+    Arguments,
+}
+
+/// Whether a `$` is in `tokens`, at any depth.
+fn has_dollar(tokens: &TokenStream) -> bool {
+    let mut pending = vec![tokens.clone()];
+    while let Some(stream) = pending.pop() {
+        for token in stream {
+            match token {
+                TokenTree::Punct(punct) if punct.as_char() == '$' => return true,
+                TokenTree::Group(group) => pending.push(group.stream()),
+                _ => {}
+            }
+        }
+    }
+    false
 }
 
 /// Every call of a macro whose last path segment is `name` in `source`.
@@ -57,18 +98,42 @@ pub fn macro_sites(source: &str, name: &str) -> Result<Vec<MacroSite>> {
 /// Collects the calls of macro `name` in `tokens`, at any depth. A loop
 /// over pending groups, not a recursion: a file nested deeper than any
 /// stack is walked like any other (U32 fix round 1, M4); a call's body is
-/// left to [`parse_markup`], which bounds it.
+/// left to [`parse_markup`], which bounds it. What a `macro_rules!` matches
+/// is no call: it stands for the very tokens a caller writes.
 fn find_sites(tokens: TokenStream, name: &str, sites: &mut Vec<MacroSite>) {
-    let mut pending = vec![tokens];
-    while let Some(stream) = pending.pop() {
+    let is_punct = |token: Option<&TokenTree>, character| matches!(token, Some(TokenTree::Punct(punct)) if punct.as_char() == character);
+    let mut pending = vec![(tokens, Within::Nothing)];
+    while let Some((stream, within)) = pending.pop() {
         let tokens: Vec<TokenTree> = stream.into_iter().collect();
         for (index, token) in tokens.iter().enumerate() {
             let TokenTree::Group(group) = token else { continue };
-            let is_call = index >= 2
-                && matches!(&tokens[index - 1], TokenTree::Punct(p) if p.as_char() == '!')
-                && matches!(&tokens[index - 2], TokenTree::Ident(ident) if ident == name);
-            if !is_call {
-                pending.push(group.stream());
+            let called = (index >= 2 && is_punct(tokens.get(index - 1), '!'))
+                .then(|| &tokens[index - 2])
+                .and_then(|token| match token {
+                    TokenTree::Ident(called) => Some(called),
+                    _ => None,
+                });
+            if called.is_none_or(|called| called != name) {
+                // `macro_rules! name { (matched) => { body } … }`.
+                let defines = index >= 3
+                    && is_punct(tokens.get(index - 2), '!')
+                    && matches!(&tokens[index - 3], TokenTree::Ident(ident) if ident == "macro_rules");
+                if defines {
+                    let body = if within == Within::Arguments { within } else { Within::Body };
+                    let arms: Vec<TokenTree> = group.stream().into_iter().collect();
+                    for (index, arm) in arms.iter().enumerate() {
+                        if let TokenTree::Group(arm) = arm {
+                            let matched = is_punct(arms.get(index + 1), '=')
+                                && is_punct(arms.get(index + 2), '>');
+                            if !matched {
+                                pending.push((arm.stream(), body));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let passed = called.is_some() && within != Within::Nothing;
+                pending.push((group.stream(), if passed { Within::Arguments } else { within }));
                 continue;
             }
             // Walk back over a leading path (`::rustnative_core::rsx!`).
@@ -89,6 +154,11 @@ fn find_sites(tokens: TokenStream, name: &str, sites: &mut Vec<MacroSite>) {
                 start: start_span.byte_range().start,
                 end: group.span_close().byte_range().end,
                 body_start: group.span_open().byte_range().end,
+                is_pattern: match within {
+                    Within::Nothing => false,
+                    Within::Body => has_dollar(&group.stream()),
+                    Within::Arguments => true,
+                },
                 body: group.stream(),
                 line: start_span.start().line,
             });
@@ -122,7 +192,9 @@ fn pretty(expression: &TokenStream) -> String {
 }
 
 /// What `rustnative expand <file>` prints: the builder form of every markup
-/// tree in `path`, in source order.
+/// tree in `path`, in source order. A `macro_rules!` body can hold what
+/// cannot be read before the macro is used; that is said in its place, and
+/// why.
 ///
 /// # Errors
 ///
@@ -133,11 +205,13 @@ pub fn expand_file(path: &Path) -> Result<String> {
     let lowered_source = if is_rsx(path) { compile_rsx(path, &source, None)? } else { source };
     let mut out = String::new();
     for site in macro_sites(&lowered_source, "rsx")? {
-        let markup = parse_markup(site.body)
-            .map_err(|error| Error::Usage(format!("{}:{}: {error}", path.display(), site.line)))?;
-        let lowered = lower(&markup)
-            .map_err(|error| Error::Usage(format!("{}:{}: {error}", path.display(), site.line)))?;
-        let _ = write!(out, "// {}:{}\n{}\n\n", path.display(), site.line, pretty(&lowered));
+        let shown = match site.markup() {
+            Ok(Ok(markup)) => lower(&markup).map(|lowered| pretty(&lowered)),
+            Ok(Err(why)) => Ok(format!("// in a macro's body, and not expanded: {why}")),
+            Err(error) => Err(error),
+        }
+        .map_err(|error| Error::Usage(format!("{}:{}: {error}", path.display(), site.line)))?;
+        let _ = write!(out, "// {}:{}\n{shown}\n\n", path.display(), site.line);
     }
     if out.is_empty() {
         let _ = writeln!(out, "// {}: no markup", path.display());
@@ -281,6 +355,14 @@ fn compile_rsx(path: &Path, source: &str, wrapper: Option<&str>) -> Result<Strin
 /// Every comment in the file is in the result: the formatter carries
 /// them, and a result that lost one is refused rather than returned.
 ///
+/// An `rsx!` in the body of a `macro_rules!` that is no markup before the
+/// macro is used, as it has a `$` in it or is an argument of another macro,
+/// stays as it is, but for line endings where a file mixes them. One that is
+/// markup is formatted like any other, and one with neither that is none is
+/// an error like any other: it is expanded as it stands. In a `.rsx` file no
+/// such pattern stands: its compiler reads macro bodies too and refuses the
+/// file, as a build does.
+///
 /// # Errors
 ///
 /// The file does not read, compile, or format, or formatting would drop
@@ -341,8 +423,10 @@ fn format_macro_calls(source: &str, name: &str, unwrap: bool) -> Result<String> 
     let mut out = String::with_capacity(source.len());
     let mut cursor = 0;
     for site in sites {
-        let markup = parse_markup(site.body.clone())
-            .map_err(|error| Error::Usage(format!("line {}: {error}", site.line)))?;
+        let markup =
+            site.markup().map_err(|error| Error::Usage(format!("line {}: {error}", site.line)))?;
+        // Copied with the text up to the next one.
+        let Ok(markup) = markup else { continue };
         let line_start = source[..site.start].rfind('\n').map_or(0, |index| index + 1);
         let indent = source[line_start..site.start].chars().take_while(|c| *c == ' ').count();
         out.push_str(&source[cursor..site.start]);
@@ -550,6 +634,166 @@ mod tests {
         // Formatting is idempotent.
         std::fs::write(&rsx, &formatted).expect("write");
         assert_eq!(format_file(&rsx).expect("formats again"), formatted);
+    }
+
+    /// Macros whose bodies hold what is no markup yet, laid out as no
+    /// formatter would.
+    const PATTERNS: [&str; 4] = [
+        // U51: `249fa09`, the suite of every attribute.
+        r#"macro_rules! layout {
+    ($attribute:ident in $values:expr) => {
+        for value in $values {
+            same(&rsx!  {<Label key="n"   text="" $attribute={value}/>  /* as is */ });
+        }
+    };
+}
+"#,
+        // A repetition, by another path and in other delimiters.
+        r#"macro_rules! rows {
+    ($($key:literal)*) => { $crate::rsx!(<Column key="c">$(<Label key=$key  text="" />)*</Column>) };
+    ($($child:tt)+) => ($(rsx! [ <Row key="r">$child</Row >   ];)+);
+}
+"#,
+        // A macro that defines one, whose name is the outer one's to choose.
+        r#"macro_rules! outer {
+    ($name:ident, $d:tt) => {
+        macro_rules! $name { ($d element:ident) => {{ rsx! {<$d element key="e"  />} }}; }
+        macro_rules! inner {
+            ($d($d rest:tt)*) => { vec![{ rsx!{ <Label $d($d rest)*  /> } }] };
+        }
+    };
+}
+"#,
+        // A name of its own, as `rsx!`'s is.
+        "macro_rules! rsx { ($($t:tt)*) => { $crate::markup::rsx! {   $($t)*   } }; }\n",
+    ];
+
+    const UNTIDY: &str = "fn v() -> Node { rsx! { <Label key=\"a\"   text=\"A\" /> } }\n";
+    const TIDY: &str = "fn v() -> Node { rsx! {\n    <Label key=\"a\" text=\"A\" />\n} }\n";
+
+    #[test]
+    fn fmt_leaves_what_is_no_markup_yet_in_a_macros_body_as_it_is() {
+        for (index, pattern) in PATTERNS.into_iter().enumerate() {
+            let name = format!("pattern-{index}.rs");
+            let formatted = |text: &str| format_file(&scratch(&name, text)).expect("formats");
+            assert_eq!(formatted(pattern), pattern);
+            // The rest of the file is formatted all the same.
+            let around = format!("{UNTIDY}{pattern}{UNTIDY}");
+            assert_eq!(formatted(&around), format!("{TIDY}{pattern}{TIDY}"));
+            let crlf = pattern.replace('\n', "\r\n");
+            assert_eq!(formatted(&crlf), crlf);
+        }
+    }
+
+    #[test]
+    fn fmt_formats_markup_in_a_macros_body_and_changes_it_no_more() {
+        let source = "macro_rules! label {
+    ($text:expr, $($rest:tt)*) => {
+        $crate::rsx! { <Label key=\"a\"   text={$text} /> };
+        rsx! { <Label key=\"a\"   $($rest)* /> };
+    };
+}
+";
+        let formatted = format_file(&scratch("body.rs", source)).expect("formats");
+        assert_eq!(
+            formatted,
+            "macro_rules! label {
+    ($text:expr, $($rest:tt)*) => {
+        $crate::rsx! {
+            <Label key=\"a\" text={$text} />
+        };
+        rsx! { <Label key=\"a\"   $($rest)* /> };
+    };
+}
+"
+        );
+        assert_eq!(format_file(&scratch("body.rs", &formatted)).expect("again"), formatted);
+    }
+
+    #[test]
+    fn fmt_and_expand_refuse_what_is_no_markup_outside_a_macros_body() {
+        let pattern = PATTERNS[0];
+        let bad = "rsx! { <Label key=\"n\" $attribute={value} /> }";
+        for (source, line) in [
+            (format!("fn v() -> Node {{ {bad} }}\n"), 1),
+            // Beside a macro's body, before and after it.
+            (format!("{pattern}fn v() -> Node {{ {bad} }}\n"), 8),
+            (format!("fn v() -> Node {{ {bad} }}\n{pattern}"), 1),
+            // What a macro is given is no body of one.
+            (format!("same!({{ {bad} }});\n"), 1),
+            (format!("macro_rules!{{ {bad} }}\n"), 1),
+        ] {
+            let path = scratch("outside.rs", &source);
+            let error = format_file(&path).expect_err(&source).to_string();
+            assert!(error.contains(&format!("line {line}: expected an attribute")), "{error}");
+            let error = expand_file(&path).expect_err(&source).to_string();
+            assert!(error.contains(&format!("outside.rs:{line}: expected an attr")), "{error}");
+        }
+    }
+
+    // U51k third review 8: with no `$` in it nothing of it changes before it
+    // is expanded, so the mistake was a person's, and was passed over.
+    #[test]
+    fn fmt_and_expand_refuse_a_mistake_in_a_macros_body() {
+        let bad = "rsx! { <Label key=\"n\" text=\"A\" > }";
+        for (source, line) in [
+            (format!("macro_rules! m {{ () => {{ {bad} }}; }}\n"), 1),
+            (format!("macro_rules! m {{\n($a:expr) => {{ $a;\n{bad} }}; }}\n"), 3),
+            // As often as it is wanted, and as it stands.
+            (format!("macro_rules! m {{ ($($a:expr)*) => {{ $($a;\n{bad})* }}; }}\n"), 2),
+            // In a macro it defines, which is no argument.
+            (
+                format!(
+                    "macro_rules! m {{ () => {{ macro_rules! n {{ () => {{ {bad} }} }} }} }}\n"
+                ),
+                1,
+            ),
+        ] {
+            let path = scratch("mistake.rs", &source);
+            let error = format_file(&path).expect_err(&source).to_string();
+            assert!(error.contains(&format!("line {line}: ")), "{error}");
+            let error = expand_file(&path).expect_err(&source).to_string();
+            assert!(error.contains(&format!("mistake.rs:{line}: ")), "{error}");
+        }
+    }
+
+    #[test]
+    fn fmt_leaves_what_a_macro_matches_or_passes_on_as_it_is() {
+        let matched =
+            "macro_rules! m { (rsx! { <Label key=\"a\"   text=\"A\"></Label> }) => {}; }\n";
+        let words = "macro_rules! m { (rsx! { any words }) => {}; ($a:expr) => {}; }\n";
+        let passed = "macro_rules! m { () => { other! { ({ rsx! { any words } }) } }; }\n";
+        let inner = "macro_rules! m { () => { other! { macro_rules! n { () => { rsx! { any words } }; } } }; }\n";
+        for source in [matched, words, passed, inner] {
+            assert_eq!(format_file(&scratch("other.rs", source)).expect("formats"), source);
+            expand_file(&scratch("other.rs", source)).expect(source);
+        }
+    }
+
+    // U51k third review 8: every mistake was "no markup before the macro is
+    // used", also of what is markup and cannot be right in any use.
+    #[test]
+    fn expand_names_the_mistake_in_a_macros_body_that_is_markup() {
+        let twice = |text: &str| {
+            let markup = format!("<Label key=\"a\" key=\"b\" text={text} />");
+            format!("macro_rules! m {{ ($a:expr) => {{\nrsx! {{ {markup} }} }}; }}\n")
+        };
+        let expanded = expand_file(&scratch("twice.rs", &twice("{$a}"))).expect("a pattern");
+        assert!(expanded.contains("twice.rs:2\n// in a macro's body, and not expanded: "));
+        assert!(expanded.contains("`key`") && !expanded.contains("no markup"), "{expanded}");
+        let error = expand_file(&scratch("twice.rs", &twice("\"A\""))).expect_err("a mistake");
+        assert!(error.to_string().contains("twice.rs:2: "), "{error}");
+        assert!(error.to_string().contains("`key`"), "{error}");
+    }
+
+    #[test]
+    fn expand_says_where_a_macros_body_holds_no_markup_yet() {
+        let source = format!("{}{UNTIDY}", PATTERNS[0]);
+        let expanded = expand_file(&scratch("patterns.rs", &source)).expect("expands");
+        let shown = "patterns.rs:4\n// in a macro's body, and not expanded: expected an attribute";
+        assert!(expanded.contains(shown), "{expanded}");
+        assert!(expanded.contains("patterns.rs:8\n"), "{expanded}");
+        assert!(expanded.contains("label_with_layout(\"a\", \"A\""), "{expanded}");
     }
 
     const COMMENTED: &str = "fn v() -> Node {

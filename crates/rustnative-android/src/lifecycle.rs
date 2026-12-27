@@ -16,12 +16,17 @@
 //! | `onTrimMemory(RUNNING_LOW, RUNNING_CRITICAL, MODERATE, COMPLETE)`, `onLowMemory` | `Lifecycle::LowMemory` |
 //! | `onMultiWindowModeChanged` | `keys::WINDOW_MODE` |
 //! | the window extensions' folding features | `keys::POSTURE` |
+//! | a changed value has waited long enough | nothing: written on a thread, as `Application::save_when_due` decides |
 //!
 //! After process death the next process starts the application's `main`
 //! again, whose state store restores what was flushed. Recents may ask it for
 //! a window the application opened, whose task outlived the process; the
 //! windows themselves did not, so that task ends and the launcher opens
 //! instead ([`arriving`], L6-F68).
+//!
+//! The main thread waits for the disk only where Android waits for it: every
+//! flush in the table but the last, each of which waits for the thread too
+//! (`Application::flush_state`), so the newest value is written last.
 
 // `ComponentCallbacks2` trim levels.
 const TRIM_MEMORY_RUNNING_LOW: i32 = 10;
@@ -70,16 +75,47 @@ pub(crate) const fn is_low_memory(level: i32) -> bool {
 }
 
 #[cfg(target_os = "android")]
-pub(crate) use platform::step;
+pub(crate) use platform::{save_when_due, step};
 
 #[cfg(target_os = "android")]
 mod platform {
-    use rustnative_core::{Lifecycle, WindowId, WindowLifecycle};
+    use std::time::Duration;
+
+    use rustnative_core::{
+        Application, Clock as _, Lifecycle, SystemClock, WindowId, WindowLifecycle,
+    };
 
     use crate::Error;
     use crate::backend::Flow;
     use crate::protocol;
     use crate::registry::WindowRegistry;
+    use crate::timers::{Timer, schedule};
+
+    /// Has the application save what is due (`Application::save_when_due`,
+    /// which decides when), and a timer ask again at the next time. After
+    /// every piece of work.
+    pub(crate) fn save_when_due(registry: &mut WindowRegistry) {
+        let now = SystemClock.now();
+        let next = registry.with_application(|application| application.save_when_due(now));
+        let armed = registry.timers.iter().find_map(|(token, timer)| match timer {
+            Timer::SaveState(at) => Some((*token, *at)),
+            Timer::LongPress(_) | Timer::Announce(_) => None,
+        });
+        if armed.map(|(_, at)| at) == next {
+            return;
+        }
+        if let Some((token, _)) = armed {
+            // The looper still calls it, and nothing is found.
+            registry.timers.remove(&token);
+        }
+        let Some(at) = next else { return };
+        // Rounded up: one that fires early finds nothing due.
+        let wait = at.saturating_sub(now) + Duration::from_millis(1);
+        if let Err(error) = schedule(registry, Timer::SaveState(at), wait) {
+            // None is armed, so the next work asks again.
+            rustnative_core::log::error(&format!("no timer to save state: {error}"));
+        }
+    }
 
     /// One lifecycle step of `window`'s activity.
     pub(crate) fn step(
@@ -113,9 +149,7 @@ mod platform {
             protocol::LC_RESUME if primary => registry.lifecycle(Lifecycle::Resuming)?,
             protocol::LC_PAUSE if primary => registry.lifecycle(Lifecycle::Suspending)?,
             protocol::LC_SAVE => {
-                if let Err(error) =
-                    registry.with_application(rustnative_core::Application::flush_state)
-                {
+                if let Err(error) = registry.with_application(Application::flush_state) {
                     rustnative_core::log::error(&format!(
                         "state was not flushed before saving: {error}"
                     ));

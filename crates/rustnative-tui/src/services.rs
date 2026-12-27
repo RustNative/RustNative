@@ -30,6 +30,8 @@ use rustnative_core::{ClipboardService, ServiceError, Services, SystemService, U
 use crate::decode::base64_encode;
 use crate::probe::{ClipboardSupport, NotificationProtocol, TerminalProfile};
 use crate::term::Waker;
+#[cfg(windows)]
+use crate::term::shell_execute;
 
 /// How long a clipboard read waits for the terminal to answer.
 pub const CLIPBOARD_READ_TIMEOUT: Duration = Duration::from_millis(500);
@@ -266,65 +268,77 @@ pub fn url_opener(remote: bool) -> Option<UrlOpener> {
     }
 }
 
-#[cfg(windows)]
-fn shell_execute(url: &str) -> Result<(), ServiceError> {
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let wide = |text: &str| text.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-    let (operation, file) = (wide("open"), wide(url));
-    // SAFETY: NUL-terminated wide strings; no window, parameters, or
-    // directory.
-    let result = unsafe {
-        ShellExecuteW(
-            std::ptr::null_mut(),
-            operation.as_ptr(),
-            file.as_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            SW_SHOWNORMAL,
-        )
-    };
-    // Values above 32 are success (the documented convention).
-    if result as isize > 32 {
-        Ok(())
-    } else {
-        Err(ServiceError::new(format!(
-            "ShellExecute could not open the URL (code {})",
-            result as isize
-        )))
-    }
-}
-
 #[cfg(not(windows))]
 fn shell_execute(_url: &str) -> Result<(), ServiceError> {
     Err(ServiceError::new("ShellExecute is a Windows facility"))
 }
 
-#[async_trait::async_trait]
-impl SystemService for TerminalSystem {
-    async fn open_url(&self, url: String) -> Result<(), ServiceError> {
-        let url = self.url_policy.check(&url)?;
+fn launch(opener: UrlOpener, url: &str) -> Result<(), ServiceError> {
+    match opener {
+        UrlOpener::ShellExecute => shell_execute(url),
+        UrlOpener::Program(program) => start(program, url, |wait| {
+            std::thread::Builder::new().name("rustnative-opener".to_owned()).spawn(wait).map(drop)
+        }),
+    }
+}
+
+/// Starts `program` with `url`, and waits for it on a thread that `aside`
+/// starts: a program nobody waits for stays in the process table as long as
+/// this process runs, and an opener may be the browser itself.
+///
+/// Without that thread the URL is opened all the same, so it is no error of
+/// the caller's, who would open it once more.
+fn start(
+    program: &str,
+    url: &str,
+    aside: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+) -> Result<(), ServiceError> {
+    let mut child = std::process::Command::new(program)
+        .arg(url)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|error| ServiceError::new(format!("{program} could not be started: {error}")))?;
+    let waiting = aside(Box::new(move || {
+        if let Err(error) = child.wait() {
+            rustnative_core::log::error(&format!("rustnative-tui: the URL opener: {error}"));
+        }
+    }));
+    if let Err(error) = waiting {
+        rustnative_core::log::error(&format!(
+            "rustnative-tui: nothing waits for the URL opener, which was started: {error}"
+        ));
+    }
+    Ok(())
+}
+
+impl TerminalSystem {
+    /// Opens `url` with what `opener` finds (told whether the session is
+    /// remote), through `launch`: a test launches no browser.
+    fn open_with(
+        &self,
+        url: &str,
+        opener: impl FnOnce(bool) -> Option<UrlOpener>,
+        launch: impl FnOnce(UrlOpener, &str) -> Result<(), ServiceError>,
+    ) -> Result<(), ServiceError> {
+        let url = self.url_policy.check(url)?;
         let remote = self.channel.profile().is_some_and(|profile| profile.remote);
-        let Some(opener) = url_opener(remote) else {
+        let Some(opener) = opener(remote) else {
             return Err(ServiceError::new(if remote {
                 "the session runs over SSH: a URL opened here would open on the far machine"
             } else {
                 "there is no desktop session to open a URL in"
             }));
         };
-        match opener {
-            UrlOpener::ShellExecute => shell_execute(url),
-            UrlOpener::Program(program) => std::process::Command::new(program)
-                .arg(url)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-                .map(drop)
-                .map_err(|error| {
-                    ServiceError::new(format!("{program} could not be started: {error}"))
-                }),
-        }
+        launch(opener, url)
+    }
+}
+
+#[async_trait::async_trait]
+impl SystemService for TerminalSystem {
+    async fn open_url(&self, url: String) -> Result<(), ServiceError> {
+        self.open_with(&url, url_opener, launch)
     }
 
     async fn notify(&self, title: String, body: String) -> Result<(), ServiceError> {
@@ -466,6 +480,80 @@ mod tests {
             .with_url_policy(UrlPolicy::default().allow_scheme("notes").unwrap());
         let error = futures_lite_block_on(system.open_url("notes://items/7".into())).unwrap_err();
         assert!(error.to_string().contains("SSH"), "{error}");
+    }
+
+    // U45 review R14: only a refusal was tested, so an opener that was never
+    // called would have passed.
+    #[test]
+    fn a_url_the_policy_allows_reaches_the_opener() {
+        let system = TerminalSystem::new(channel(ClipboardSupport::None, None), "App");
+        for (url, reaches) in [
+            ("https://example.com/a?b=c&d", true),
+            ("mailto:someone@example.com", true),
+            ("file:///etc/passwd", false),
+        ] {
+            for opener in [UrlOpener::ShellExecute, UrlOpener::Program("xdg-open")] {
+                let mut opened = Vec::new();
+                let answer = system.open_with(
+                    url,
+                    |_| Some(opener),
+                    |opener, url| {
+                        opened.push((opener, url.to_owned()));
+                        Ok(())
+                    },
+                );
+                assert_eq!(answer.is_ok(), reaches, "{url}");
+                let expected = reaches.then(|| (opener, url.to_owned()));
+                assert_eq!(opened, Vec::from_iter(expected), "{url}");
+            }
+        }
+        let failed = system.open_with(
+            "https://example.com/",
+            |_| Some(UrlOpener::ShellExecute),
+            |_, _| Err(ServiceError::new("no handler")),
+        );
+        assert_eq!(failed, Err(ServiceError::new("no handler")), "its failure is the caller's");
+    }
+
+    // U51k review: nobody waited for the opener, so each URL left a dead
+    // process behind for as long as the application ran.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_opener_that_ended_is_waited_for() {
+        let mine = std::process::id().to_string();
+        // Its parent and its command, of a process in `/proc`.
+        let openers = || {
+            std::fs::read_dir("/proc")
+                .unwrap()
+                .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path().join("stat")).ok())
+                .filter(|stat| {
+                    let Some((head, rest)) = stat.rsplit_once(") ") else { return false };
+                    head.ends_with("(true") && rest.split(' ').nth(1) == Some(mine.as_str())
+                })
+                .count()
+        };
+        launch(UrlOpener::Program("true"), "https://example.com/").unwrap();
+        let started = Instant::now();
+        while openers() > 0 {
+            assert!(started.elapsed() < Duration::from_secs(10), "it was left behind");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    // U51k: the URL was open and the caller was told it was not.
+    #[test]
+    fn an_opener_nothing_can_wait_for_was_started_all_the_same() {
+        let no_thread = |_| Err(std::io::Error::from(std::io::ErrorKind::WouldBlock));
+        // A program there is on every host, and one there is on none.
+        let this = std::env::current_exe().unwrap();
+        let started = start(this.to_str().unwrap(), "--list", no_thread);
+        assert!(started.is_ok(), "{started:?}");
+        let mut asked = false;
+        let missing = start("rustnative-no-such-opener", "--list", |_| {
+            asked = true;
+            Ok(())
+        });
+        assert!(missing.is_err() && !asked, "{missing:?}");
     }
 
     #[test]

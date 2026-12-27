@@ -18,9 +18,8 @@ use crate::query::{Query, QueryError, describe};
 use crate::services::MockHttp;
 use crate::tree::HeadlessTree;
 
-/// How long a quiet application waits before flushing persisted state —
-/// the same debounce the Windows backend uses (`native::lifecycle`).
-pub const STATE_FLUSH_DELAY: Duration = Duration::from_millis(1_500);
+/// How long a changed value waits before it is saved, as on every backend.
+pub const STATE_FLUSH_DELAY: Duration = rustnative_core::persistence::SAVE_DELAY;
 
 type Factory = Box<dyn Fn(Services, Theme, Arc<dyn Executor>) -> Application>;
 
@@ -93,7 +92,6 @@ pub struct HeadlessApp {
     animators: HashMap<WindowId, Animator>,
     /// When the next frame is due, while anything animates.
     next_frame: Option<Duration>,
-    flush_due: Option<Duration>,
     exhaustive: bool,
     window: WindowId,
 }
@@ -166,7 +164,6 @@ impl HeadlessApp {
             animation_requests: Vec::new(),
             animators: HashMap::new(),
             next_frame: None,
-            flush_due: None,
             exhaustive: false,
             window: WindowId::PRIMARY,
         };
@@ -713,8 +710,9 @@ impl HeadlessApp {
     ///
     /// A declared command whose shortcut matches takes the key first.
     /// Tab and Shift+Tab move focus through [`HeadlessTree::tab_order`]
-    /// ([`HeadlessTree::next_focus`]); Enter and Space activate a focused
-    /// button — the host behaviours a native control provides, and which a
+    /// ([`HeadlessTree::next_focus`]), an arrow key goes from one radio button
+    /// of a container to the next and chooses it, and Enter and Space activate
+    /// a focused button — the host behaviours a native control provides, and which a
     /// component therefore never implements itself.
     pub fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) {
         let focused = self.realized().focused();
@@ -731,6 +729,12 @@ impl HeadlessApp {
             return;
         }
         self.dispatch(Event::KeyDown { target: focused, key, modifiers });
+        let snapshot = self.realized().snapshot();
+        let next = focused.and_then(|radio| snapshot.next_radio(radio, key, modifiers, |_| true));
+        if let Some(next) = next {
+            self.move_focus(Some(next), false);
+            self.dispatch(Event::Toggled { target: next, on: true });
+        }
         if matches!(key, KeyCode::Enter | KeyCode::Space) {
             if let Some(target) = focused {
                 if self
@@ -1192,16 +1196,11 @@ impl HeadlessApp {
     #[allow(clippy::panic, reason = "a lost flush must fail the test, as it loses state")]
     fn schedule_flush(&mut self) {
         let now = self.executor.now();
-        if let Some(due) = self.flush_due {
-            if now >= due {
-                self.flush_due = None;
-                if let Err(error) = self.app.flush_state() {
-                    panic!("persisting state after the debounce failed: {error}");
-                }
+        // Not `save_when_due`, whose thread no virtual time waits for.
+        if self.app.next_save(now).is_some_and(|due| due <= now) {
+            if let Err(error) = self.app.flush_state() {
+                panic!("persisting state after the debounce failed: {error}");
             }
-        }
-        if self.flush_due.is_none() && self.app.has_unsaved_state() {
-            self.flush_due = Some(now + STATE_FLUSH_DELAY);
         }
     }
 
@@ -1325,7 +1324,6 @@ impl HeadlessApp {
             animation_requests: Vec::new(),
             animators: HashMap::new(),
             next_frame: None,
-            flush_due: None,
             exhaustive,
             window: WindowId::PRIMARY,
         };

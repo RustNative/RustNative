@@ -251,7 +251,7 @@ fn a_guest_closed_long_after_it_finished_saves_and_does_not_panic() {
                     Event::DeepLink { url: "draft://typed".to_owned() },
                 ));
                 super::backend::current().expect("the running backend").quit();
-                super::testing::pump_for(super::lifecycle::IDLE_FLUSH * 2);
+                super::testing::pump_for(rustnative_core::persistence::SAVE_DELAY * 2);
                 assert!(guest.finished());
                 guest.close().expect("a memory store saves");
             })
@@ -444,7 +444,7 @@ fn a_slow_disk_holds_up_no_key_press_and_loses_nothing() {
         });
         // The run ends with a save on its way: it waits, and the last value
         // is written last.
-        super::testing::pump_for(super::lifecycle::IDLE_FLUSH);
+        super::testing::pump_for(rustnative_core::persistence::SAVE_DELAY);
         type_one();
         drop(harness);
         application.lifecycle(Lifecycle::Terminating).expect("saved");
@@ -454,6 +454,63 @@ fn a_slow_disk_holds_up_no_key_press_and_loses_nothing() {
         let numbers = saves.iter().map(|save| save.parse::<u32>().expect("a number"));
         assert!(numbers.is_sorted(), "an older value came after a newer one: {saves:?}");
         assert_eq!(saves.last(), Some(&(typed + 1).to_string()), "with the change at the end");
+    });
+}
+
+/// A store that refuses its first two writes, and when each was asked for.
+#[derive(Clone, Default)]
+struct FullDisk(Arc<std::sync::Mutex<Vec<std::time::Instant>>>);
+
+impl rustnative_core::StateStore for FullDisk {
+    fn load(&self, _key: &str) -> Result<Option<Vec<u8>>, rustnative_core::ServiceError> {
+        Ok(None)
+    }
+    fn save(&self, key: &str, _value: &[u8]) -> Result<(), rustnative_core::ServiceError> {
+        if key != "main#value" {
+            return Ok(());
+        }
+        let mut asked = self.0.lock().expect("no save panics");
+        asked.push(std::time::Instant::now());
+        if asked.len() < 3 {
+            return Err(rustnative_core::ServiceError::new("the disk is full"));
+        }
+        Ok(())
+    }
+    fn remove(&self, _key: &str) -> Result<(), rustnative_core::ServiceError> {
+        Ok(())
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> rustnative_core::StateChange,
+    ) -> Result<(), rustnative_core::ServiceError> {
+        match change(None) {
+            rustnative_core::StateChange::Save(value) => self.save(key, &value),
+            _ => Ok(()),
+        }
+    }
+}
+
+// U51k review: a save the store refused waited for a person's next key.
+#[test]
+fn a_refused_save_is_made_again_after_a_longer_pause_and_no_key() {
+    on_gtk(|| {
+        let store = FullDisk::default();
+        let asked = || store.0.lock().expect("no save panics").clone();
+        let mut application = Application::with_services(
+            Draft::new(Seen::default()),
+            Window::new("Full disk", Size::new(200, 120)),
+            Services::default().with_state_store(Arc::new(store.clone())),
+        );
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let _harness = unsafe { Harness::attach(&mut application) };
+        super::backend::post(super::backend::Work::Event(
+            WindowId::PRIMARY,
+            Event::DeepLink { url: "draft://typed".to_owned() },
+        ));
+        pump_until("the third try", Duration::from_secs(20), || asked().len() >= 3);
+        let asked = asked();
+        assert!(asked[2] - asked[1] > asked[1] - asked[0], "the pauses do not grow: {asked:?}");
     });
 }
 

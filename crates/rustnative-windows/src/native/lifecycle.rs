@@ -8,18 +8,17 @@
 //! | `WM_POWERBROADCAST` / `PBT_APMRESUMEAUTOMATIC` | `Lifecycle::Resuming` | — |
 //! | the low-memory resource notification (`native::memory_watch`) | `Lifecycle::LowMemory` | flushed before and after |
 //! | the last window closed (the loop ends) | `Lifecycle::Terminating` | flushed before and after |
-//! | a burst of writes went quiet for [`IDLE_FLUSH`] | nothing | written on a thread |
+//! | a changed value has waited long enough (`native::save_timer`) | nothing | written on a thread, as `Application::save_when_due` decides |
 //!
 //! "Before and after": before the event, so what was written is on disk
 //! even if Windows does not wait; after it, so what the components write
 //! in answer (a draft saved on `Terminating`) is too (L3-F4).
 //!
-//! The idle flush is what bounds how much a crash can lose: a component
-//! that saved something a second and a half ago has it on disk, without
-//! every keystroke costing a disk write. It happens while a person works, so
-//! a thread makes the writes and no key press waits for a slow disk. The
-//! other flushes are made here, because Windows or the process waits for
-//! them; each waits for the thread first (`Application::take_state_writes`).
+//! The save in the last row is what bounds how much a crash can lose: what a
+//! component saved a second and a half ago is on disk, without every
+//! keystroke costing a disk write, and no key press waits for a slow disk.
+//! The flushes are made here, because Windows or the process waits for them;
+//! each waits for that thread first.
 //!
 //! The primary window's placement (position, size, maximized) is saved in
 //! the same store when it closes and restored when it next opens — on the
@@ -30,73 +29,28 @@ use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowPlacement, KillTimer, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SW_SHOWMAXIMIZED,
-    SW_SHOWNORMAL, SetTimer, SetWindowPlacement, WINDOWPLACEMENT,
+    GetWindowPlacement, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SW_SHOWMAXIMIZED, SW_SHOWNORMAL,
+    SetWindowPlacement, WINDOWPLACEMENT,
 };
 
 use super::runtime::Runtime;
-use super::win32::{best_effort, ignored_by_contract};
-
-/// The timer that flushes persisted state once writes stop.
-pub(crate) const FLUSH_TIMER_ID: usize = 0x4652_0003;
-
-/// How long writes must stop before they are flushed.
-const IDLE_FLUSH: u32 = 1500;
+use super::win32::best_effort;
 
 /// The key the primary window's placement is saved under.
 const PLACEMENT_KEY: &str = "rust-native/window-placement/primary";
 
-/// Arms (or re-arms) the idle flush if anything is waiting to be written.
-///
-/// Called after every dispatch and task pump; re-arming on each one is what
-/// makes it a debounce — the flush happens once things go quiet.
-pub(crate) fn after_dispatch(runtime: &Runtime) {
-    if !runtime.with_application(|application| application.has_unsaved_state()) {
-        return;
-    }
-    // SAFETY: `runtime.window` is live; a null callback posts `WM_TIMER`.
-    let armed = unsafe { SetTimer(runtime.window, FLUSH_TIMER_ID, IDLE_FLUSH, None) } != 0;
-    best_effort(armed, "SetTimer(state flush)", "state is flushed at the next lifecycle point");
-}
-
-/// The idle flush timer fired: a thread writes what waits to be written.
-pub(crate) fn idle_flush(runtime: &Runtime) {
-    stop_timer(runtime);
-    let Some(writes) = runtime.with_application(rustnative_core::Application::take_state_writes)
-    else {
-        // The last ones may still be being written: again in a while.
-        after_dispatch(runtime);
-        return;
-    };
-    let started =
-        std::thread::Builder::new().name("rustnative-state".to_owned()).spawn(move || {
-            best_effort(
-                writes.write().is_ok(),
-                "flush_state(idle)",
-                "the writes stay buffered and are retried",
-            );
-        });
-    if started.is_err() {
-        flush(runtime);
-    }
-}
-
 /// Writes what waits to be written before it returns: the session may end.
 pub(crate) fn flush(runtime: &Runtime) {
-    stop_timer(runtime);
     let flushed = runtime.with_application(rustnative_core::Application::flush_state);
     best_effort(flushed.is_ok(), "flush_state", "the writes stay buffered and are retried");
-}
-
-fn stop_timer(runtime: &Runtime) {
-    // SAFETY: `runtime.window` is live; the timer is this module's.
-    ignored_by_contract(unsafe { KillTimer(runtime.window, FLUSH_TIMER_ID) });
+    // The session may go on, and what was refused with it: the timer is set.
+    runtime.request_window_sync();
 }
 
 /// Reports a lifecycle step to the application, flushing persisted state
 /// before it and again after the components answered it, as
 /// `Application::lifecycle` does (L3-F4): the system may not wait for the
-/// idle flush after a suspend or a session end.
+/// next save after a suspend or a session end.
 pub(crate) fn notify(runtime: &mut Runtime, lifecycle: Lifecycle) {
     let flushed = runtime.with_application(rustnative_core::Application::flush_state);
     best_effort(flushed.is_ok(), "flush_state(lifecycle)", "the writes stay buffered");

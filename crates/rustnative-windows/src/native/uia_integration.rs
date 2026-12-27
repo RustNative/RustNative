@@ -28,7 +28,7 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::UI::Accessibility::{
-    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationEventHandler,
+    CUIAutomation8, IUIAutomation, IUIAutomationElement, IUIAutomationEventHandler,
     IUIAutomationEventHandler_Impl, IUIAutomationInvokePattern, IUIAutomationRangeValuePattern,
     IUIAutomationTogglePattern, ToggleState_Off, ToggleState_On, TreeScope_Children,
     TreeScope_Subtree, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_CustomControlTypeId,
@@ -180,6 +180,31 @@ fn application(log: &Log) -> Application {
     )
 }
 
+/// Runs `client` on this thread, one that has no apartment yet.
+///
+/// A client that asks an element to do something has Windows press keys for
+/// it, for real, on the desktop the test runs on (two a call, codes that no
+/// keyboard has). Such a test is `#[ignore]`d for a desktop of its own, which
+/// `rustnative-conformance`'s `tests/architecture.rs` checks.
+///
+/// `CUIAutomation8`, as screen readers use since Windows 8: the older
+/// `CUIAutomation` finds no Text pattern on any `EDIT`, nor on one no
+/// application answers for.
+pub(super) fn client<R>(client: impl FnOnce(&IUIAutomation) -> R) -> R {
+    // SAFETY: first COM call on this new thread.
+    unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().expect("MTA");
+    // SAFETY: creates the in-process UI Automation client.
+    let automation: IUIAutomation =
+        unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) }
+            .expect("the UI Automation client");
+    let result = client(&automation);
+    drop(automation);
+    // SAFETY: pairs the initialization above, after every COM object
+    // this thread created has been released.
+    unsafe { CoUninitialize() };
+    result
+}
+
 /// Runs `client` on a fresh multithreaded-apartment thread with a UI
 /// Automation client, pumping the UI thread until it finishes.
 pub(super) fn with_client<R: Send + 'static>(
@@ -188,29 +213,25 @@ pub(super) fn with_client<R: Send + 'static>(
 ) -> R {
     let (sender, receiver) = channel();
     let worker = std::thread::spawn(move || {
-        // SAFETY: first COM call on this new thread.
-        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok().expect("MTA");
-        // SAFETY: creates the in-process UI Automation client.
-        let automation: IUIAutomation =
-            unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
-                .expect("the UI Automation client");
-        let result = client(&automation);
-        drop(automation);
-        // SAFETY: pairs the initialization above, after every COM object
-        // this thread created has been released.
-        unsafe { CoUninitialize() };
+        let result = self::client(client);
         #[expect(
             clippy::let_underscore_must_use,
             reason = "the receiver may have hung up, and then no one is waiting for the answer"
         )]
         let _ = sender.send(result);
     });
-    let result = pump_until(harness, &receiver, Duration::from_secs(30));
+    // On a desktop nobody looks at, each time a client gives a control the
+    // keyboard Windows waits seconds for the window to come to the front.
+    let result = pump_until(harness, &receiver, Duration::from_secs(180));
     worker.join().expect("the client thread must not panic");
     result
 }
 
-fn pump_until<T>(harness: &mut NativeHarness, receiver: &Receiver<T>, timeout: Duration) -> T {
+pub(super) fn pump_until<T>(
+    harness: &mut NativeHarness,
+    receiver: &Receiver<T>,
+    timeout: Duration,
+) -> T {
     let deadline = Instant::now() + timeout;
     loop {
         harness.pump();
@@ -300,6 +321,7 @@ fn native_uia_reads_names_types_relationships_and_positions() {
 /// that reports its own assumed state instead of the component's, and
 /// out-of-range values passed through.
 #[test]
+#[ignore = "a UI Automation client's call sends real input to the desktop it is on: run it on a desktop of its own; CI runs it with --ignored"]
 fn native_uia_patterns_round_trip_through_the_component() {
     let log = Log::default();
     let mut application = application(&log);
@@ -351,6 +373,7 @@ fn native_uia_patterns_round_trip_through_the_component() {
 /// actions that lose the element id, and a stale fragment that keeps
 /// answering for an element that no longer exists.
 #[test]
+#[ignore = "a UI Automation client's call sends real input to the desktop it is on: run it on a desktop of its own; CI runs it with --ignored"]
 fn native_uia_virtual_elements_are_navigable_invokable_and_disconnected() {
     let log = Log::default();
     let mut application = application(&log);
@@ -397,7 +420,7 @@ fn client_thread(
         // SAFETY: (whole block) UI Automation client calls on live objects.
         unsafe {
             let automation: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
             let chart = element(&automation, chart);
             // The control view — what assistive technology navigates.
             let all = automation.ControlViewCondition().unwrap();
@@ -461,7 +484,7 @@ fn hearing_live_regions<R>(
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok().expect("MTA");
             let automation: IUIAutomation =
-                CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER).unwrap();
+                CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER).unwrap();
             let root = element(&automation, top);
             let listener: IUIAutomationEventHandler =
                 Listener(std::sync::Mutex::new(events)).into();
@@ -717,6 +740,7 @@ impl Component for Fragile {
 /// same panic from a mouse click does, instead of aborting the process
 /// from inside a COM method (L6-F12).
 #[test]
+#[ignore = "a UI Automation client's call sends real input to the desktop it is on: run it on a desktop of its own; CI runs it with --ignored"]
 fn native_uia_an_action_that_panics_follows_the_panic_policy() {
     let mut application = Application::new(Fragile, Window::new("fragile", Size::new(320, 200)));
     application.set_panic_policy(rustnative_core::PanicPolicy::ReportAndContinue);

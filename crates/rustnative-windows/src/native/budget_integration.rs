@@ -198,6 +198,11 @@ fn one_click(depth: u32, mode: Mode) -> (usize, usize) {
     (nodes, most)
 }
 
+#[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
+fn times(large: usize, small: usize) -> f64 {
+    large as f64 / small as f64
+}
+
 fn ten_times_larger(mode: Mode) {
     let (small_nodes, small) = one_click(2, mode);
     let (large_nodes, large) = one_click(3, mode);
@@ -206,8 +211,7 @@ fn ten_times_larger(mode: Mode) {
     assert!(small > 0, "the click was counted");
     // Bounded by the click, not the window: a whole-tree pass would make
     // this about ten.
-    #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
-    let ratio = large as f64 / small as f64;
+    let ratio = times(large, small);
     assert!(
         ratio <= 1.5,
         "{mode:?}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"
@@ -347,8 +351,7 @@ fn list_ten_times_longer(declares: bool) {
     );
     assert!(large_nodes > 9 * small_nodes);
     assert!(small > 0, "the click was counted");
-    #[expect(clippy::cast_precision_loss, reason = "counts far below 2^52")]
-    let ratio = large as f64 / small as f64;
+    let ratio = times(large, small);
     assert!(
         (1.0 / 1.5..=1.5).contains(&ratio),
         "declares {declares}: {small} visits at {small_nodes} nodes, {large} at {large_nodes}"

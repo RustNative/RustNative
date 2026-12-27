@@ -2430,6 +2430,7 @@ dependencies = [
  "rustnative-headless",
  "rustnative-interop",
  "rustnative-markup",
+ "rustnative-style",
  "rustnative-sync",
  "rustnative-web",
  "serde",

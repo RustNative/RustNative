@@ -1,8 +1,14 @@
 //! Keyboard traversal: the one rule every host that moves focus itself
 //! follows, from the focused node or from where it stood before it went.
+//!
+//! The radio buttons that one container holds itself are one group, as in a
+//! browser and in GTK: Tab stops at one of them, and the arrow keys go from
+//! one to the next and choose it.
 
 use super::snapshot::{TreeNode, TreeSnapshot};
+use crate::control::Control;
 use crate::identity::NodeId;
+use crate::input::{KeyCode, KeyModifiers};
 use crate::node::Children;
 
 /// Where keyboard focus is in a window's tree, kept by its host from render
@@ -71,6 +77,11 @@ impl TreeSnapshot {
     /// nowhere it is the first or the last. `None` only when nothing can
     /// take focus.
     ///
+    /// Of the radio buttons in one container the chosen one is a stop, or
+    /// the first when none is chosen or the chosen one takes no focus. From
+    /// any of them the next stop is outside, unless nothing else takes focus;
+    /// [`Self::next_radio`] moves among them.
+    ///
     /// It walks from `place`, so a key press costs the distance to the next
     /// stop, not the window (L3-F30).
     ///
@@ -106,16 +117,124 @@ impl TreeSnapshot {
             Some(_) => self.resume(&place.path, backwards),
             None => None,
         };
+        let left = place.node.and_then(|node| self.radio_group(node));
+        let mut stops = self.stops(&accept);
         let mut at = from.unwrap_or(first);
         // One lap: at most every node once, ending where it began.
         for _ in 0..self.nodes.len() {
             let node = self.get(at)?;
-            if node.accessibility.is_focusable() && !node.disabled && accept(node) {
+            if (left.is_none() || self.radio_group(at) != left) && stops(node) {
                 return Some(at);
             }
             at = self.beside(at, backwards).unwrap_or(first);
         }
-        None
+        let stays = place.node.filter(|id| {
+            self.is_shown(*id)
+                && self.get(*id).is_some_and(|node| takes_focus(node) && accept(node))
+        });
+        stays.or_else(|| self.radio_stop(left?, &accept))
+    }
+
+    /// Every node Tab stops at ([`Self::next_focus`]), in order.
+    #[must_use]
+    pub fn tab_order(&self, accept: impl Fn(&TreeNode) -> bool) -> Vec<NodeId> {
+        let mut stops = self.stops(&accept);
+        self.ordered_nodes()
+            .into_iter()
+            .filter(|node| self.is_shown(node.id) && stops(node))
+            .map(|node| node.id)
+            .collect()
+    }
+
+    /// Whether Tab stops at a node that is shown, asked in tree order: the
+    /// last radio buttons met are remembered, so that many are read once.
+    fn stops<'a>(
+        &'a self,
+        accept: &'a impl Fn(&TreeNode) -> bool,
+    ) -> impl FnMut(&TreeNode) -> bool + 'a {
+        let mut met = None;
+        move |node| {
+            let Some(group) = self.radio_group(node.id) else {
+                return takes_focus(node) && accept(node);
+            };
+            if met.is_none_or(|(met, _)| met != group) {
+                met = Some((group, self.radio_stop(group, accept)));
+            }
+            met == Some((group, Some(node.id)))
+        }
+    }
+
+    /// The radio button that `key`, pressed on the radio button `focused`,
+    /// goes to and chooses: Down and Right the next one its container holds
+    /// that is enabled, shown and taken by `accept`, Up and Left the one
+    /// before, wrapping round. Left and Right mean the same from right to
+    /// left, as in a browser. `None` for any other key or node, with a
+    /// modifier held, and when there is no other to go to.
+    ///
+    /// A host that moves focus itself focuses it and dispatches
+    /// [`Event::Toggled`](crate::Event::Toggled) with `on: true` for it.
+    ///
+    /// ```
+    /// use rustnative_core::{KeyCode, KeyModifiers, Node, NodeId, TreeSnapshot};
+    ///
+    /// // single-syntax: the example is about a snapshot's order, not about writing a tree.
+    /// let sizes = ["small", "medium", "large"].map(|size| Node::radio(size, size, size == "small"));
+    /// let snapshot = TreeSnapshot::from_node(&Node::column("sizes", sizes))?;
+    /// let id = NodeId::from_key;
+    /// let press = |from, key| snapshot.next_radio(id(from), key, KeyModifiers::default(), |_| true);
+    /// assert_eq!(press("small", KeyCode::ArrowDown), Some(id("medium")));
+    /// assert_eq!(press("small", KeyCode::ArrowUp), Some(id("large")), "wraps");
+    /// assert_eq!(press("small", KeyCode::Home), None);
+    /// # Ok::<(), rustnative_core::TreeError>(())
+    /// ```
+    #[must_use]
+    pub fn next_radio(
+        &self,
+        focused: NodeId,
+        key: KeyCode,
+        modifiers: KeyModifiers,
+        accept: impl Fn(&TreeNode) -> bool,
+    ) -> Option<NodeId> {
+        let backwards = match key {
+            KeyCode::ArrowDown | KeyCode::ArrowRight => false,
+            KeyCode::ArrowUp | KeyCode::ArrowLeft => true,
+            _ => return None,
+        };
+        if modifiers != KeyModifiers::default() {
+            return None;
+        }
+        let group = self.radio_group(focused)?;
+        let index = self.get(focused)?.index;
+        let takes = |node: &&TreeNode| node.index != index && takes_focus(node) && accept(node);
+        let (mut before, mut after) = (Vec::new(), Vec::new());
+        for radio in self.radios(group).filter(takes) {
+            if radio.index < index { before.push(radio.id) } else { after.push(radio.id) }
+        }
+        if backwards {
+            before.pop().or_else(|| after.pop())
+        } else {
+            after.first().or_else(|| before.first()).copied()
+        }
+    }
+
+    /// The container whose radio buttons `id` is one of.
+    fn radio_group(&self, id: NodeId) -> Option<NodeId> {
+        self.get(id).filter(|node| is_radio(node))?.parent
+    }
+
+    /// The radio buttons `group` holds itself that are not hidden, in order.
+    fn radios(&self, group: NodeId) -> impl Iterator<Item = &TreeNode> + '_ {
+        self.shown(group).filter_map(|child| self.get(child)).filter(|node| is_radio(node))
+    }
+
+    /// Where Tab enters the radio buttons of `group`.
+    fn radio_stop(&self, group: NodeId, accept: impl Fn(&TreeNode) -> bool) -> Option<NodeId> {
+        let chosen =
+            |node: &TreeNode| matches!(node.control, Some(Control::Radio { selected: true, .. }));
+        let mut open =
+            self.radios(group).filter(|node| takes_focus(node) && accept(node)).peekable();
+        let first = open.peek().map(|node| node.id);
+        open.find(|node| chosen(node)).map(|node| node.id).or(first)
     }
 
     /// Whether `id` is in the tree, and neither it nor a container it is in
@@ -206,4 +325,12 @@ impl TreeSnapshot {
             id = parent;
         }
     }
+}
+
+fn takes_focus(node: &TreeNode) -> bool {
+    node.accessibility.is_focusable() && !node.disabled
+}
+
+fn is_radio(node: &TreeNode) -> bool {
+    matches!(node.control, Some(Control::Radio { .. }))
 }

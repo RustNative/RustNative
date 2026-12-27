@@ -108,6 +108,9 @@ windows-core = { version = "0.62", default-features = false }
 rustnative-update.workspace = true
 
 [dev-dependencies]
+# The clipboard of a window station of the tests' own
+# (`native::guarantees_integration`).
+windows-sys = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }
 # The shared guarantee suites (Milestone 41), run here over the native
 # harness.
 rustnative-conformance.workspace = true

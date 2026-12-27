@@ -3,21 +3,16 @@
 //!
 //! # What is overridden, and what is left alone
 //!
-//! A provider for a node backed by a *system* control (`BUTTON`, `EDIT`,
-//! `STATIC`) is merged with that control's own UI Automation proxy (see
-//! `provider`), and UI Automation takes a property from the proxy whenever
-//! this provider answers `VT_EMPTY`. So for those nodes this module answers
-//! only what the portable model says and the native control cannot know —
-//! an overridden name, a description, relationships, set position, live
-//! setting — and leaves everything the control already reports correctly
-//! (its enabled state, its own focusability, its value) to the control.
-//! For this crate's own container windows and for virtual elements there is
-//! no native proxy with any semantics, so everything the model states is
-//! answered here.
+//! A system control this crate does not answer for (see
+//! `subclass::answers_for`) keeps its own UI Automation proxy, which says
+//! whether it is enabled and takes the keyboard; this module leaves those to
+//! it. Everywhere else — a system control whose window answers with this
+//! crate's provider, which switches its proxy off but for an `EDIT`'s, this
+//! crate's own container windows, and virtual elements — everything the
+//! model states is answered here.
 
 use rustnative_core::{
-    AccessibilityRole, AccessibleActionKind, AccessibleValue, CheckedState, LiveRegion, NodeKind,
-    Relation,
+    AccessibilityRole, AccessibleActionKind, CheckedState, Control, LiveRegion, NodeKind, Relation,
 };
 use windows::Win32::System::Com::SAFEARRAY;
 use windows::Win32::System::Ole::{SafeArrayCreateVector, SafeArrayPutElement};
@@ -88,14 +83,10 @@ pub(crate) fn control_type(role: AccessibilityRole) -> Option<UIA_CONTROLTYPE_ID
     })
 }
 
-/// Whether the target's node is a system control whose own proxy already
-/// answers the basics (see the module documentation).
+/// Whether the target's node is a system control whose own proxy answers
+/// the basics (see the module documentation).
 pub(crate) fn has_native_proxy(target: &Target, resolved: &Resolved) -> bool {
-    target.is_native()
-        && matches!(
-            resolved.kind,
-            NodeKind::Label | NodeKind::Button | NodeKind::TextInput | NodeKind::Control
-        )
+    target.is_native() && resolved.kind == NodeKind::Control && !resolved.answered
 }
 
 pub(crate) fn toggle_state(state: CheckedState) -> ToggleState {
@@ -174,6 +165,9 @@ pub(crate) fn value(
     let native = has_native_proxy(target, resolved);
     let exposed = info.role() != AccessibilityRole::None;
     match property {
+        // A spinner's field is the system's `Edit`; its arrows are the
+        // spinner.
+        UIA_ControlTypePropertyId if target.is_field => None,
         UIA_ControlTypePropertyId => control_type(info.role()).map(|kind| VARIANT::from(kind.0)),
         // A masked field without a name says so: left to the system's proxy, a
         // client in this process is told the field's text for one (L6-F28).
@@ -187,13 +181,16 @@ pub(crate) fn value(
         }
         UIA_IsKeyboardFocusablePropertyId if !native => {
             let focusable = if target.is_native() {
-                info.is_focusable()
+                // A spinner's field takes the keyboard, not its arrows,
+                // where its own element is.
+                let arrows = matches!(resolved.control, Some(Control::Spinner { .. }));
+                info.is_focusable() && (target.is_field || !arrows)
             } else {
                 info.supports(AccessibleActionKind::Focus)
             };
-            Some(VARIANT::from(focusable && !resolved.disabled))
+            Some(VARIANT::from(focusable && resolved.reach.enabled))
         }
-        UIA_IsEnabledPropertyId if !native => Some(VARIANT::from(!resolved.disabled)),
+        UIA_IsEnabledPropertyId if !native => Some(VARIANT::from(resolved.reach.enabled)),
         UIA_IsPasswordPropertyId => resolved.masked.then(|| VARIANT::from(true)),
         UIA_IsRequiredForFormPropertyId => info.is_required().then(|| VARIANT::from(true)),
         // The state's name, not a word: a screen reader says it in the
@@ -237,15 +234,6 @@ pub(crate) fn value(
                 .collect();
             unknown_array(&providers)
         }
-        _ => None,
-    }
-}
-
-/// The value of the pattern-specific state properties UI Automation reads
-/// through a pattern's own getters, used when announcing that one changed.
-pub(crate) fn range_current(value: Option<&AccessibleValue>) -> Option<f64> {
-    match value {
-        Some(AccessibleValue::Range { current, .. }) => Some(f64::from(current.get())),
         _ => None,
     }
 }

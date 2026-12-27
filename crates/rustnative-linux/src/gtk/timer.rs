@@ -20,6 +20,7 @@ pub(crate) struct Timer(Rc<RefCell<Option<glib::SourceId>>>);
 
 impl Timer {
     /// Whether the call is still to come.
+    #[cfg(test)]
     pub(crate) fn is_set(&self) -> bool {
         self.0.borrow().is_some()
     }

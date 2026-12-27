@@ -87,6 +87,25 @@ impl NativeObject {
         }
     }
 
+    /// The window UI Automation finds the node's own element at: a spinner's
+    /// arrows, whose field stays an element of its own (see
+    /// `uia::subclass`), and otherwise [`Self::hwnd`].
+    pub(crate) fn told_hwnd(&self) -> HWND {
+        match self {
+            Self::Control { companion: Some(arrows), .. } => *arrows,
+            _ => self.hwnd(),
+        }
+    }
+
+    /// A spinner's field, which has the keyboard, and an element of its own
+    /// beside the node's.
+    pub(crate) fn field_hwnd(&self) -> Option<HWND> {
+        match self {
+            Self::Control { hwnd, companion: Some(_), .. } => Some(*hwnd),
+            _ => None,
+        }
+    }
+
     pub(crate) fn content_hwnd(&self) -> Option<HWND> {
         match self {
             Self::Container { content, .. } => Some(*content),
@@ -222,6 +241,16 @@ impl NativeObjectRegistry {
 
     pub(crate) fn id_for_hwnd(&self, hwnd: HWND) -> Option<NodeId> {
         self.by_hwnd.get(&hwnd).copied()
+    }
+
+    /// The node whose own element is at `hwnd` ([`NativeObject::told_hwnd`]).
+    // ponytail: a scan, made only when a client first asks a spinner's
+    // arrows for their provider; an index if it shows in a profile.
+    pub(crate) fn id_for_told_hwnd(&self, hwnd: HWND) -> Option<NodeId> {
+        self.id_for_hwnd(hwnd).or_else(|| {
+            let told = self.objects.iter().find(|(_, object)| object.told_hwnd() == hwnd);
+            told.map(|(id, _)| *id)
+        })
     }
 }
 

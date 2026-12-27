@@ -340,7 +340,8 @@ mod tests {
         // `Error::MenuCommandExhausted` is a defensive guard, not the
         // failure a real application meets first.
         const ITEMS: u32 = 1_500;
-        const ATTEMPTS: u32 = 64;
+        const ATTEMPTS: u32 = 16;
+        const ROUNDS: usize = 4;
         // The USER-object count is process-wide; window tests running
         // concurrently (the UI Automation ones create and release windows
         // on their own threads) would move it for reasons unrelated to
@@ -361,22 +362,32 @@ mod tests {
             reason = "only runs the code path once to settle the baseline handle count"
         )]
         let _ = build_native_menu(&oversized);
-        let baseline = live_user_objects();
 
-        for attempt in 0..ATTEMPTS {
-            let error = build_native_menu(&oversized)
-                .expect_err("a menu past Windows' own item limit must fail while being built");
-            assert!(
-                matches!(error, Error::MenuCommandExhausted { .. } | Error::WindowsApi { .. }),
-                "attempt {attempt} failed with an unexpected error: {error:?}"
-            );
-        }
-
-        let leaked = live_user_objects().saturating_sub(baseline);
-        assert_eq!(
-            leaked, 0,
-            "{ATTEMPTS} failed menu builds leaked {leaked} USER handles; every failure path in \
-             `build_native_menu` must return its handles (P1.14)"
+        // The count is the process's, and the system makes or drops an
+        // object of its own in it now and then (1 in an optimized run). A
+        // leak is there in every round; that is not.
+        let changes: Vec<i64> = (0..ROUNDS)
+            .map(|_| {
+                let before = i64::from(live_user_objects());
+                for attempt in 0..ATTEMPTS {
+                    let error = build_native_menu(&oversized)
+                        .expect_err("a menu past Windows' own item limit must fail");
+                    assert!(
+                        matches!(
+                            error,
+                            Error::MenuCommandExhausted { .. } | Error::WindowsApi { .. }
+                        ),
+                        "attempt {attempt} failed with an unexpected error: {error:?}"
+                    );
+                }
+                i64::from(live_user_objects()) - before
+            })
+            .collect();
+        assert!(
+            changes.contains(&0),
+            "every round of {ATTEMPTS} failed menu builds changed the count of USER handles: \
+             {changes:?}; every failure path in `build_native_menu` must return its handles \
+             (P1.14)"
         );
     }
 }

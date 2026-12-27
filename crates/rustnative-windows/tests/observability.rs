@@ -66,6 +66,13 @@ fn child_panics() {
     crash::record_tree(|| {
         r#"{"kind":"Column","children":[{"kind":"Button","text":"Save"}]}"#.to_owned()
     });
+    break_the_save_button();
+}
+
+/// The frame the report must name: a function of its own that an optimized
+/// build keeps, as it need not keep the test's.
+#[inline(never)]
+fn break_the_save_button() {
     panic!("the save button broke");
 }
 
@@ -109,7 +116,7 @@ fn a_panic_leaves_a_report_with_the_tree_and_a_dump() {
         "the tree at failure is kept"
     );
     assert!(
-        report.backtrace.contains("child_panics"),
+        report.backtrace.contains("break_the_save_button"),
         "symbolicated in process: {}",
         report.backtrace
     );

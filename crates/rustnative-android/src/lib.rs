@@ -68,6 +68,13 @@
 //! goes by Backspaces and the new one is typed. An editor whose `Backspace`
 //! removes one `char` leaves the rest of an emoji behind.
 //!
+//! # Migration notes (2026-12, `U51`)
+//!
+//! - **Persisted state is saved while the application is in front**, 1.5 s
+//!   after it changed, on a thread: a `StateStore` of your own is called
+//!   there too, no longer only from the main thread at a pause or a stop. A
+//!   save it refuses is made again after ever longer pauses, up to 49.5 s.
+//!
 //! # Migration notes (2026-12, `U44`)
 //!
 //! - **A surface's taps arrive only through the application's own

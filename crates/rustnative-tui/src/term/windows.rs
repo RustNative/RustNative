@@ -461,3 +461,32 @@ impl Drop for ProcessTerminal {
         HOLD.settle();
     }
 }
+
+/// Opens `url` with what the person chose for its scheme.
+pub(crate) fn shell_execute(url: &str) -> Result<(), rustnative_core::ServiceError> {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let wide = |text: &str| text.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
+    let (operation, file) = (wide("open"), wide(url));
+    // SAFETY: NUL-terminated wide strings; no window, parameters, or
+    // directory.
+    let result = unsafe {
+        ShellExecuteW(
+            std::ptr::null_mut(),
+            operation.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // Values above 32 are success (the documented convention).
+    if result as isize > 32 {
+        Ok(())
+    } else {
+        Err(rustnative_core::ServiceError::new(format!(
+            "ShellExecute could not open the URL (code {})",
+            result as isize
+        )))
+    }
+}

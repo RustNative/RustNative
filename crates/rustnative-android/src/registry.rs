@@ -139,6 +139,8 @@ pub(crate) struct WindowRegistry {
     pub(crate) idle_asked: Arc<AtomicBool>,
     /// Whether visible-range changes are being reported.
     reporting_ranges: bool,
+    /// What the backend waits for, by token.
+    pub(crate) timers: crate::timers::Timers,
 }
 
 impl WindowRegistry {
@@ -149,6 +151,7 @@ impl WindowRegistry {
             traits: crate::host_traits::HostTraits::default(),
             idle_asked: Arc::new(AtomicBool::new(false)),
             reporting_ranges: false,
+            timers: crate::timers::Timers::new(),
         }
     }
 
@@ -174,11 +177,16 @@ impl WindowRegistry {
         self.windows.values().find(opened).map(|runtime| runtime.id)
     }
 
-    /// Whether anything is left to run.
-    pub(crate) fn flow(&self) -> Flow {
+    /// What the backend does after a piece of work, whatever it was: says
+    /// whether anything is left to run, and if so has it save what is due.
+    pub(crate) fn flow(&mut self) -> Flow {
         let primary_gone =
             self.windows.get(&WindowId::PRIMARY).is_some_and(|runtime| runtime.destroyed);
-        if primary_gone { Flow::Finished } else { Flow::Continue }
+        if primary_gone {
+            return Flow::Finished;
+        }
+        crate::lifecycle::save_when_due(self);
+        Flow::Continue
     }
 
     // ---- Activities. ----

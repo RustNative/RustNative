@@ -77,13 +77,14 @@ fn traversal_visits_focusable_enabled_nodes_in_order_and_wraps() {
     assert_eq!(
         visited,
         [
-            "button", "text", "check", "radio-a", "radio-b", "toggle", "slider", "select", "list",
-            "date", "spin", "link", "tabs", "notes", "button", "text", "check",
+            "button", "text", "check", "radio-a", "toggle", "slider", "select", "list", "date",
+            "spin", "link", "tabs", "notes", "button", "text", "check", "radio-a",
         ],
-        "progress, the rule, the labels, and the disabled button are skipped"
+        "progress, the rule, the labels, and the disabled button are skipped, and the radio \
+         buttons are one stop"
     );
     terminal.press(KeyCode::Tab, KeyModifiers { shift: true, ..KeyModifiers::default() });
-    assert_eq!(terminal.focused_key().as_deref(), Some("text"), "Shift+Tab goes back");
+    assert_eq!(terminal.focused_key().as_deref(), Some("check"), "Shift+Tab goes back");
 }
 
 #[test]
@@ -173,7 +174,11 @@ fn check_box_radio_and_switch_toggle_by_key_and_click() {
     assert!(terminal.text().contains("[ ] Check"));
     terminal.click_key("radio-b");
     assert!(terminal.text().contains("( ) A") && terminal.text().contains("(*) B"));
-    focus(&mut terminal, "radio-a");
+    // The chosen one is where Tab stops; an arrow chooses the next.
+    focus(&mut terminal, "radio-b");
+    press(&mut terminal, KeyCode::ArrowUp);
+    assert_eq!(terminal.focused_key().as_deref(), Some("radio-a"));
+    assert!(terminal.text().contains("(*) A") && terminal.text().contains("( ) B"));
     press(&mut terminal, KeyCode::Space);
     assert!(terminal.text().contains("(*) A"));
     focus(&mut terminal, "toggle");

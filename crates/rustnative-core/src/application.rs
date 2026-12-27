@@ -26,6 +26,8 @@ use crate::services::Services;
 use crate::style::Theme;
 use crate::window::{Window, WindowState, apply_window_event, event_window_id};
 
+type SharedState = std::rc::Rc<std::cell::RefCell<crate::persistence::StateCache>>;
+
 struct WindowEntry {
     window: Window,
     state: WindowState,
@@ -136,8 +138,10 @@ pub struct Application {
     host_palette: Option<crate::style::HostPalette>,
     /// Persisted-state buffers of closed windows whose last flush failed:
     /// retried by every later [`Self::flush_state`] rather than dropped
-    /// with their trees.
-    orphaned_state: Vec<std::rc::Rc<std::cell::RefCell<crate::persistence::StateCache>>>,
+    /// with their trees. Each is under its window's state key, and the
+    /// next window that opens with that key takes it over: there is one
+    /// buffer for a key, and it holds the latest value.
+    orphaned_state: std::collections::BTreeMap<String, SharedState>,
     /// Windows a component asked to keep open in answer to the close
     /// request being handled ([`Self::close_answered`]).
     kept_open: HashSet<WindowId>,
@@ -275,7 +279,7 @@ impl Application {
                 theme.clone(),
                 Self::scheduler_for_new_window(schedulers.as_ref(), primary_window),
                 state_root.clone().unwrap_or_default(),
-                state,
+                SharedState::new(state.into()),
             ),
             window,
             state_root,
@@ -294,7 +298,7 @@ impl Application {
             environment: crate::environment::Environment::new(),
             inspection: crate::inspect::Inspection::default(),
             host_palette: None,
-            orphaned_state: Vec::new(),
+            orphaned_state: std::collections::BTreeMap::new(),
             kept_open: HashSet::new(),
         };
         application.update_size_class(WindowId::PRIMARY);
@@ -525,7 +529,7 @@ impl Application {
                 }
             }
         }
-        self.orphaned_state.retain(|cache| {
+        self.orphaned_state.retain(|_, cache| {
             let mut cache = cache.borrow_mut();
             if let Err(error) = cache.flush() {
                 first_error.get_or_insert(error);
@@ -535,30 +539,79 @@ impl Application {
         first_error.map_or(Ok(()), Err)
     }
 
-    /// Takes what waits to be written, so that a thread of the backend's
-    /// choosing makes the writes ([`crate::StateWrites::write`]) and the UI
-    /// thread does not wait for the disk. `None` when nothing waits, or what
-    /// was taken before is still being written; then
-    /// [`Self::has_unsaved_state`] says whether to ask again.
+    /// Saves what waits long enough to be saved, on a thread, and answers when
+    /// to call this again: a time on the clock `now` was read from, always the
+    /// same one, or `None` when nothing waits.
     ///
-    /// Every flush, and so every [`Self::lifecycle`] step that saves and the
-    /// closing of a window, waits for these writes first: a thread that still
-    /// holds them, neither written nor dropped, and flushes waits for itself,
-    /// for ever. Writes that failed, or were never made, are buffered again.
-    pub fn take_state_writes(&mut self) -> Option<crate::StateWrites> {
-        let mut ids = self.windows.keys().copied().collect::<Vec<_>>();
-        ids.sort();
-        let open = ids
-            .iter()
-            .filter_map(|id| Some(self.windows.get(id)?.components.state_cache()))
-            .collect::<Vec<_>>();
-        let writes = crate::StateWrites::new(
-            open.iter()
-                .chain(&self.orphaned_state)
-                .filter_map(|cache| cache.borrow_mut().take_writes()),
-        );
-        self.orphaned_state.retain(|cache| cache.borrow().is_dirty());
-        writes
+    /// A backend calls it after everything the application did, and has one
+    /// timer that calls it at the time answered last; that is the whole of a
+    /// backend's part. A changed value is saved
+    /// [`SAVE_DELAY`](crate::persistence::SAVE_DELAY) after it changed,
+    /// whatever happens in between, and one the store refuses is tried again
+    /// after ever longer pauses that hold up no other (up to 48 s, from when
+    /// this is called with the refusal known: up to 1.5 s after it).
+    ///
+    /// The calling thread waits for no disk, unless no thread can be started.
+    /// What suspends or ends the application, and the closing of a window,
+    /// calls [`Self::flush_state`] instead, which writes everything at once
+    /// and waits for the thread first.
+    pub fn save_when_due(&mut self, now: std::time::Duration) -> Option<std::time::Duration> {
+        if let Some(writes) = self.take_due_writes(now) {
+            Self::save_aside(writes);
+        }
+        self.next_save(now)
+    }
+
+    /// When [`Self::save_when_due`] has something to do next, without doing
+    /// it: for a host that makes its saves itself, with
+    /// [`Self::flush_state`].
+    pub fn next_save(&mut self, now: std::time::Duration) -> Option<std::time::Duration> {
+        self.orphaned_state.retain(|_, cache| cache.borrow().is_dirty());
+        let caches = self.state_caches();
+        caches.iter().filter_map(|cache| cache.borrow_mut().next_save(now)).min()
+    }
+
+    /// The writes that a save made now takes along, if one is due.
+    pub(crate) fn take_due_writes(
+        &mut self,
+        now: std::time::Duration,
+    ) -> Option<crate::persistence::StateWrites> {
+        let caches = self.state_caches();
+        crate::persistence::StateWrites::new(
+            caches.iter().filter_map(|cache| cache.borrow_mut().take_writes(now)),
+        )
+    }
+
+    /// Every buffer: the open windows' in a stable order, then what closed
+    /// ones left.
+    pub(crate) fn state_caches(&self) -> Vec<SharedState> {
+        let open = self.window_ids();
+        let open =
+            open.iter().filter_map(|id| Some(self.windows.get(id)?.components.state_cache()));
+        open.chain(self.orphaned_state.values().cloned()).collect()
+    }
+
+    fn save_aside(writes: crate::persistence::StateWrites) {
+        const WHEN: &str = "saving state";
+        // Shared, so that they are still there if no thread takes them.
+        let writes = std::sync::Arc::new(crate::lock::Lock::new(Some(writes)));
+        let write = {
+            let writes = std::sync::Arc::clone(&writes);
+            move || {
+                let taken = writes.lock().take();
+                let Some(taken) = taken else { return };
+                let saved = crate::panic::guarded(WHEN, true, || taken.write());
+                let saved = saved.unwrap_or_else(|panic| Err(crate::ServiceError::new(panic)));
+                if let Err(error) = saved {
+                    crate::log::error(&format!("{WHEN}: {error}; it is tried again"));
+                }
+            }
+        };
+        let thread = std::thread::Builder::new().name("rustnative-state".to_owned());
+        if let Err(error) = thread.spawn(write.clone()) {
+            crate::log::error(&format!("no thread to save state on: {error}"));
+            write();
+        }
     }
 
     /// Whether any window — or a window closed with writes its store
@@ -567,7 +620,7 @@ impl Application {
     #[must_use]
     pub fn has_unsaved_state(&self) -> bool {
         self.windows.values().any(|entry| entry.components.has_unsaved_state())
-            || self.orphaned_state.iter().any(|cache| cache.borrow().is_dirty())
+            || self.orphaned_state.values().any(|cache| cache.borrow().is_dirty())
     }
 
     /// Tells the application it is being suspended, resumed, or terminated.
@@ -847,24 +900,36 @@ impl Application {
         // A window persists under its own key, and only while no other open
         // window has the same one (see `Window::with_state_key`); otherwise
         // the first value one of its components uses is reported.
-        let why = match window.state_key() {
-            None => Some("it has no state key (`Window::with_state_key`)"),
+        let key = match window.state_key() {
+            None => Err("it has no state key (`Window::with_state_key`)"),
             Some(key) if !crate::window::usable_state_key(key) => {
-                Some("its state key is not usable")
+                Err("its state key is not usable")
             }
             Some(key)
                 if self.windows.values().any(|entry| entry.state_root.as_deref() == Some(key)) =>
             {
-                Some("another open window has its state key")
+                Err("another open window has its state key")
             }
-            Some(_) => None,
+            Some(key) => Ok(key.to_owned()),
         };
-        let (state_root, state) = match why {
-            None => (
-                window.state_key().map(str::to_owned),
-                crate::persistence::StateCache::new(self.services.state_store().cloned()),
-            ),
-            Some(why) => (None, Self::unpersisted(&self.services, &window, why)),
+        let (state_root, state) = match key {
+            Ok(key) => {
+                let state = self.orphaned_state.remove(&key).map_or_else(
+                    || {
+                        let store = self.services.state_store().cloned();
+                        SharedState::new(crate::persistence::StateCache::new(store).into())
+                    },
+                    |orphan| {
+                        orphan.borrow_mut().reopen();
+                        orphan
+                    },
+                );
+                (Some(key), state)
+            }
+            Err(why) => {
+                let state = Self::unpersisted(&self.services, &window, why);
+                (None, SharedState::new(state.into()))
+            }
         };
         self.windows.insert(
             id,
@@ -939,13 +1004,16 @@ impl Application {
         for window in closing {
             if let Some(entry) = self.windows.remove(&window) {
                 let cache = entry.components.state_cache();
+                let key = entry.state_root.clone();
                 drop(entry);
-                let refused = {
-                    let mut buffer = cache.borrow_mut();
-                    buffer.flush().is_err() || buffer.is_dirty()
-                };
-                if refused {
-                    self.orphaned_state.push(cache);
+                let flushed = cache.borrow_mut().flush();
+                if let Err(error) = flushed {
+                    crate::log::error(&format!("a closing window's state was not saved: {error}"));
+                }
+                // Without a key it has no store, so nothing waits.
+                let waits = cache.borrow().is_dirty();
+                if let Some(key) = key.filter(|_| waits) {
+                    self.orphaned_state.insert(key, cache);
                 }
             }
         }

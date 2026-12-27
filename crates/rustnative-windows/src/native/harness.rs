@@ -377,6 +377,12 @@ impl NativeHarness {
         ids
     }
 
+    /// When the application is asked again to save what it persisted, on
+    /// `SystemClock`.
+    pub(crate) fn next_save(&self) -> Option<std::time::Duration> {
+        self.registry(|registry| registry.save_timer.at())
+    }
+
     /// The window ids the backend still considers live.
     pub(crate) fn live_window_ids(&self) -> Vec<WindowId> {
         self.window_ids().into_iter().filter(|id| !self.is_destroyed(*id)).collect()

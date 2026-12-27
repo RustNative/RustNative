@@ -354,6 +354,22 @@ added for the browser alone.
   given the same list, quoted once. Fix the text the error names; a family name
   with punctuation goes in quotes.
 
+- A `calc()` that comes to a negative length is 0 for every property but a
+  margin (U51), also one that is a theme token's own value (U51k), and `-min-w-4`, `-max-h-4` and the like are refused, as
+  `-w-4` is.
+- A negative length is ignored for every property but a margin (U51), as a
+  browser ignores it: a negative maximum size, minimum size, corner radius
+  or font size was read as 0 on the native backends, over any earlier value.
+  A shadow with a negative blur is refused with an error. Write the length
+  you mean, or `0`.
+- `StyleValue::Computed` is new (U51k): the negative length a `calc()` of
+  literals came to, as a theme token holds it. A `match` on `StyleValue`
+  needs an arm for it; `TokenTable::resolve` and `resolve_for` never return
+  it.
+- `-m-[var(--x)]` is the opposite of `m-[var(--x)]` (U51k); the minus was
+  dropped without a word. Where the sign was not wanted, drop it. A minus
+  before a value that has no negative (`-m-[auto]`) is refused.
+
 ## Where each piece is specified
 
 - `PLAN.md` 2.2 (decorate the box), 2.14 (the five rules and the three ranges),

@@ -5,16 +5,19 @@
 //! host's; churn returns the census; and the shared guarantee suites hold.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
 use rustnative_core::{
     AccessibleAction, Alignment, Application, CalendarDate, ColumnStyle, Component,
     ComponentContext, Composition, Event, KeyCode, KeyModifiers, LayoutDirection, LayoutStyle,
-    Lifecycle, MotionPreference, Node, NodeId, Overflow, Size, SizeMode, Window, WindowId,
+    Lifecycle, MotionPreference, Node, NodeId, Overflow, ServiceError, Services, Size, SizeMode,
+    StateChange, StateStore, Window, WindowId,
 };
 
-use super::harness::{Harness, Instrumentation, java, on_main};
+use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
+use crate::backend::Work;
 use crate::jni_host::{Arg, Class, JavaRef, Ret};
 use crate::units::to_px;
 
@@ -310,6 +313,171 @@ pub(super) fn a_task_on_another_thread_wakes_the_main_looper(_: &Instrumentation
         harness.pump_until("the task's answer", Duration::from_secs(5), |harness| {
             harness.text("answer").as_deref() == Some("42")
         });
+    });
+}
+
+/// Persists how often its button was tapped.
+struct Tally {
+    taps: u32,
+}
+
+impl Component for Tally {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { taps: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::button("tap", self.taps.to_string())
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.persisted("taps", 0_u32).set(&self.taps);
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.taps += 1;
+        }
+    }
+}
+
+/// A disk that answers no write until the test lets go of its end of the
+/// gate, and what it was asked to write and wrote.
+struct SlowDisk {
+    gate: Mutex<mpsc::Receiver<()>>,
+    asked: Mutex<Vec<String>>,
+    saved: Mutex<Vec<String>>,
+}
+
+impl StateStore for SlowDisk {
+    fn load(&self, _key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        Ok(None)
+    }
+    fn save(&self, _key: &str, value: &[u8]) -> Result<(), ServiceError> {
+        let value = String::from_utf8_lossy(value).into_owned();
+        self.asked.lock().unwrap().push(value.clone());
+        // An end, so that a main thread that waits fails the test, and does
+        // not hang it.
+        let opened = self.gate.lock().unwrap().recv_timeout(Duration::from_secs(10));
+        assert!(opened.is_err(), "nothing is sent, the end is dropped");
+        self.saved.lock().unwrap().push(value);
+        Ok(())
+    }
+    fn remove(&self, _key: &str) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        match change(None) {
+            StateChange::Save(value) => self.save(key, &value),
+            _ => Ok(()),
+        }
+    }
+}
+
+// U51 A33: nothing was saved while a person worked, so a process that was
+// killed lost all of it; and a save must not keep a touch waiting.
+pub(super) fn state_is_saved_while_a_person_works_and_no_touch_waits_for_the_disk(
+    instrumentation: &Instrumentation,
+) {
+    let (open, gate) = mpsc::channel();
+    let disk = Arc::new(SlowDisk {
+        gate: Mutex::new(gate),
+        asked: Mutex::default(),
+        saved: Mutex::default(),
+    });
+    let store = Arc::<SlowDisk>::clone(&disk);
+    on_main(move || {
+        keep(Harness::launch(Application::with_services(
+            Tally::new(()),
+            Window::new("Tally", Size::new(200, 100)),
+            Services::default().with_state_store(store),
+        )));
+    });
+    let store = Arc::clone(&disk);
+    instrumentation.wait_for("a save nothing asked for", Duration::from_secs(8), move || {
+        !store.asked.lock().unwrap().is_empty()
+    });
+    assert!(disk.saved.lock().unwrap().is_empty(), "the main thread waited for the disk");
+    // Changed again while the first value is on its way.
+    on_main(|| {
+        with_kept(|harness| {
+            harness.click("tap");
+            assert_eq!(harness.text("tap").as_deref(), Some("1"));
+        });
+    });
+    assert!(disk.saved.lock().unwrap().is_empty(), "the main thread waited for the disk");
+    drop(open);
+    on_main(|| {
+        with_kept(|harness| {
+            harness.with_registry(|registry| {
+                let saving = Work::Lifecycle(WindowId::PRIMARY, crate::protocol::LC_SAVE, 0);
+                registry.handle(saving).expect("the state is saved");
+            });
+        });
+    });
+    assert_eq!(*disk.saved.lock().unwrap(), ["0", "1"], "both are written, the newest last");
+}
+
+/// A store that refuses its first two writes, and when each was asked for.
+#[derive(Default)]
+struct FullDisk {
+    asked: Mutex<Vec<std::time::Instant>>,
+}
+
+impl StateStore for FullDisk {
+    fn load(&self, _key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        Ok(None)
+    }
+    fn save(&self, _key: &str, _value: &[u8]) -> Result<(), ServiceError> {
+        let mut asked = self.asked.lock().unwrap();
+        asked.push(std::time::Instant::now());
+        if asked.len() < 3 { Err(ServiceError::new("the disk is full")) } else { Ok(()) }
+    }
+    fn remove(&self, _key: &str) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        match change(None) {
+            StateChange::Save(value) => self.save(key, &value),
+            _ => Ok(()),
+        }
+    }
+}
+
+// U51k review: a save the store refused waited for a person's next touch.
+pub(super) fn a_refused_save_is_made_again_after_a_longer_pause_and_no_touch(
+    instrumentation: &Instrumentation,
+) {
+    let disk = Arc::new(FullDisk::default());
+    let store = Arc::<FullDisk>::clone(&disk);
+    on_main(move || {
+        keep(Harness::launch(Application::with_services(
+            Tally::new(()),
+            Window::new("Tally", Size::new(200, 100)),
+            Services::default().with_state_store(store),
+        )));
+    });
+    let store = Arc::clone(&disk);
+    instrumentation.wait_for("the third try", Duration::from_secs(20), move || {
+        store.asked.lock().unwrap().len() >= 3
+    });
+    let asked = disk.asked.lock().unwrap().clone();
+    assert!(asked[2] - asked[1] > asked[1] - asked[0], "the pauses do not grow: {asked:?}");
+    // The timer that looks what became of the last one is the last.
+    instrumentation.wait_for("no save left to make", Duration::from_secs(20), || {
+        with_kept(|harness| harness.with_registry(|registry| registry.timers.is_empty()))
     });
 }
 
@@ -1213,7 +1381,7 @@ impl Driver for AndroidDriver<'_> {
 
     // The callback the system invokes for back. The suite's activity is not
     // the launcher's, so back asks its window to close.
-    fn request_close(&mut self) -> Result<(), Unsupported> {
+    fn request_close(&mut self) -> Result<bool, Unsupported> {
         let asked = java(
             Class::Probe,
             "back",
@@ -1223,7 +1391,9 @@ impl Driver for AndroidDriver<'_> {
         .bool();
         assert!(asked, "the activity keeps back while it would leave the window");
         self.harness.pump();
-        Ok(())
+        let (closed, error) = self.harness.ended();
+        assert!(error.is_none(), "closing the window failed: {error:?}");
+        Ok(closed)
     }
 
     fn hover(&mut self, key: &str) -> Result<(), Unsupported> {

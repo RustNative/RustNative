@@ -9,7 +9,7 @@ use rustnative_core::environment::keys;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibleAction, ColumnStyle, Command, CommandId,
     Component, ComponentContext, Composition, EdgeInsets, Event, InputInterest, KeyCode,
-    KeyModifiers, LayoutStyle, Lifecycle, Node, Overflow, Shortcut, Size, SizeMode,
+    KeyModifiers, LayoutStyle, Lifecycle, Node, Overflow, Shortcut, Size, SizeMode, WindowRequests,
 };
 
 use super::{Probe, is, run, window};
@@ -26,6 +26,9 @@ pub(crate) enum Scene {
     /// Eight buttons in a list lower than they are, at the end of a page
     /// lower than what it holds.
     Lists,
+    /// Three radio buttons in a container, the middle one chosen, between
+    /// two buttons.
+    Choices,
     /// A field, and a Ctrl+S command.
     Shortcut,
     /// The window's width, read from the environment.
@@ -38,11 +41,19 @@ pub(crate) enum Scene {
     Editors,
     /// A button.
     Action,
+    /// A button, in a window kept open until it is pressed.
+    Unsaved,
 }
 
 /// A component that records what reaches it, for the input suites.
 pub(crate) struct Recorder {
     props: (Probe, Scene),
+    /// Answers a close request in [`Scene::Unsaved`].
+    windows: Option<WindowRequests>,
+    /// Whether the button was pressed, so nothing keeps the window open.
+    saved: bool,
+    /// The radio button chosen in [`Scene::Choices`].
+    chosen: String,
 }
 
 fn key_of(target: rustnative_core::NodeId) -> String {
@@ -53,7 +64,7 @@ impl Component for Recorder {
     type Props = (Probe, Scene);
     type Message = ();
     fn new(props: (Probe, Scene)) -> Self {
-        Self { props }
+        Self { props, windows: None, saved: false, chosen: "middle".to_owned() }
     }
     fn props(&self) -> &(Probe, Scene) {
         &self.props
@@ -96,6 +107,18 @@ impl Component for Recorder {
                 let bare = ColumnStyle::new().padding(EdgeInsets::all(0));
                 Node::column_with_layout("root", [page], LayoutStyle::new(), bare)
             }
+            Scene::Choices => {
+                let radios = ["top", "middle", "bottom"]
+                    .map(|key| Node::radio(key, key, self.chosen == key));
+                Node::column(
+                    "root",
+                    [
+                        Node::button("before", "Before"),
+                        Node::column("choices", radios),
+                        Node::button("after", "After"),
+                    ],
+                )
+            }
             Scene::Shortcut => {
                 context.command(
                     Command::new(SAVE, "Save").shortcut(Shortcut::ctrl(KeyCode::Character('s'))),
@@ -131,6 +154,10 @@ impl Component for Recorder {
                     .with_accessibility(info.name(key).focusable(true))
                 }),
             ),
+            Scene::Unsaved => {
+                self.windows = Some(context.windows());
+                Node::column("root", [Node::button("go", "Go")])
+            }
             Scene::Action => Node::column("root", [Node::button("go", "Go")]),
         }
     }
@@ -143,7 +170,12 @@ impl Component for Recorder {
                 probe.record(format!("key:{character}"));
             }
             Event::Lifecycle(lifecycle) => probe.record(format!("lifecycle:{lifecycle:?}")),
-            Event::WindowCloseRequested { .. } => probe.record("close"),
+            Event::WindowCloseRequested { window } => {
+                probe.record("close");
+                if let Some(windows) = self.windows.as_ref().filter(|_| !self.saved) {
+                    windows.keep_open(window);
+                }
+            }
             Event::PointerEnter { target } => probe.record(format!("enter:{}", key_of(target))),
             Event::PointerDown { target, pointer } => {
                 let at = pointer.position();
@@ -166,7 +198,14 @@ impl Component for Recorder {
             Event::AccessibilityAction { target, action, .. } => {
                 probe.record(format!("action:{}:{action:?}", key_of(target)));
             }
-            Event::Click { target } if is(target, "go") => probe.record("click:go"),
+            Event::Toggled { target, on: true } => {
+                self.chosen = key_of(target);
+                probe.record(format!("chose:{}", self.chosen));
+            }
+            Event::Click { target } if is(target, "go") => {
+                probe.record("click:go");
+                self.saved = true;
+            }
             _ => {}
         }
     }
@@ -257,6 +296,51 @@ pub fn tab_scrolls_the_focused_control_into_view(host: &mut impl ConformanceHost
     });
 }
 
+/// The radio buttons of one container are one stop of Tab, the chosen one,
+/// and the arrow keys go from one to the next and choose it.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot press
+/// keys or read focus there and the gap is not declared.
+pub fn arrows_choose_among_radio_buttons(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    let suite = "arrows_choose_among_radio_buttons";
+    run_scene(host, suite, Scene::Choices, |driver, probe| {
+        use KeyCode::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Tab};
+        // The key, whether Shift is held, and where the keyboard is then.
+        let steps = [
+            (Tab, false, "before"),
+            (Tab, false, "middle"),
+            (ArrowDown, false, "bottom"),
+            (ArrowRight, false, "top"),
+            (ArrowUp, false, "bottom"),
+            (ArrowLeft, false, "middle"),
+            (Tab, false, "after"),
+            (Tab, true, "middle"),
+            (ArrowDown, false, "bottom"),
+            (Tab, true, "before"),
+            (Tab, false, "bottom"),
+        ];
+        let mut seen = Vec::new();
+        for (key, shift, _) in steps {
+            driver.press(key, KeyModifiers { shift, ..KeyModifiers::default() })?;
+            seen.push(driver.focused()?.unwrap_or_default());
+        }
+        assert_eq!(
+            probe.events(),
+            ["bottom", "top", "bottom", "middle", "bottom"].map(|key| format!("chose:{key}")),
+            "{name}: an arrow chooses the radio button it goes to, once, and Tab none"
+        );
+        assert_eq!(
+            seen,
+            steps.map(|(.., focused)| focused),
+            "{name}: Tab stops at the chosen one alone, and arrows go round"
+        );
+        Ok(())
+    });
+}
+
 /// A command's shortcut, pressed in a focused field, reaches the command
 /// and not the field.
 ///
@@ -340,7 +424,8 @@ pub fn a_lifecycle_change_reaches_the_root(host: &mut impl ConformanceHost) {
     });
 }
 
-/// Asking the window to close reaches the root component as a request.
+/// Asking the window to close reaches the root component as a request, and
+/// closes the window when the component does not refuse.
 ///
 /// # Panics
 ///
@@ -349,9 +434,36 @@ pub fn a_lifecycle_change_reaches_the_root(host: &mut impl ConformanceHost) {
 pub fn a_close_request_reaches_the_root(host: &mut impl ConformanceHost) {
     let name = host.name();
     run_scene(host, "a_close_request_reaches_the_root", Scene::Width, |driver, probe| {
-        driver.request_close()?;
-        let closes = probe.events().iter().filter(|event| *event == "close").count();
-        assert_eq!(closes, 1, "{name}: the root heard the close request once");
+        let closed = driver.request_close()?;
+        let heard = probe.events().iter().filter(|event| *event == "close").count();
+        assert_eq!(heard, 1, "{name}: the root heard the close request once");
+        assert!(closed, "{name}: nothing kept the window, and it closed");
+        Ok(())
+    });
+}
+
+/// A window its component keeps open ([`WindowRequests::keep_open`]) stays
+/// and goes on taking input, and closes once the component lets it (L6-F38).
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot ask
+/// the window to close there and the gap is not declared.
+pub fn a_refused_close_keeps_the_window(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "a_refused_close_keeps_the_window", Scene::Unsaved, |driver, probe| {
+        let closed = driver.request_close()?;
+        // A terminal is asked with a key, which the component hears too.
+        let heard = || {
+            let mut events = probe.events();
+            events.retain(|event| !event.starts_with("key:"));
+            events
+        };
+        assert_eq!(heard(), ["close"], "{name}: the component was asked");
+        assert!(!closed, "{name}: the window its component keeps stayed open");
+        driver.click("go");
+        assert_eq!(heard(), ["close", "click:go"], "{name}: the kept window takes input");
+        assert!(driver.request_close()?, "{name}: nothing keeps the window now, and it closed");
         Ok(())
     });
 }

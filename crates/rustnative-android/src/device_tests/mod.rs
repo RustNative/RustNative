@@ -89,6 +89,14 @@ const TESTS: &[(&str, Test)] = &[
         realization::a_task_on_another_thread_wakes_the_main_looper,
     ),
     (
+        "realization::state_is_saved_while_a_person_works_and_no_touch_waits_for_the_disk",
+        realization::state_is_saved_while_a_person_works_and_no_touch_waits_for_the_disk,
+    ),
+    (
+        "realization::a_refused_save_is_made_again_after_a_longer_pause_and_no_touch",
+        realization::a_refused_save_is_made_again_after_a_longer_pause_and_no_touch,
+    ),
+    (
         "realization::a_yielding_task_finishes_on_a_still_screen",
         realization::a_yielding_task_finishes_on_a_still_screen,
     ),

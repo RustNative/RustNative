@@ -12,6 +12,9 @@
 //!
 //! # Tests that need the interactive desktop
 //!
+//! (A test whose UI Automation client acts is ignored too: see
+//! `uia_integration::client`.)
+//!
 //! Two behaviors are decided by system state a test process cannot fake:
 //! hover (`WM_MOUSELEAVE` fires from where the *real* cursor is) and the
 //! system clipboard, which on a desktop holds what its user copied. Their
@@ -306,7 +309,7 @@ fn native_pointer_events_reach_only_the_interested_node_in_local_coordinates() {
 /// Catches: `WM_MOUSELEAVE` tracking never armed, and a hover that sticks
 /// after the pointer has moved on.
 #[test]
-#[ignore = "needs the interactive desktop: hover follows the real cursor (see module docs)"]
+#[ignore = "moves the real cursor, on a desktop its user's own, and needs the interactive one (see module docs)"]
 fn native_pointer_hover_follows_the_real_cursor() {
     let fixture = Fixture::new();
     let mut application = fixture.application(false);

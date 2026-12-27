@@ -119,6 +119,14 @@ impl Length {
         round_to_i32(self.to_px_f64(rem_px, em_px))
     }
 
+    /// Whether it is less than nothing, however little.
+    #[must_use]
+    pub fn is_negative(self) -> bool {
+        match self {
+            Self::Px(value) | Self::Rem(value) | Self::Em(value) => value.milli() < 0,
+        }
+    }
+
     /// In logical pixels, unrounded.
     #[must_use]
     pub fn to_px_f64(self, rem_px: f64, em_px: f64) -> f64 {
@@ -231,6 +239,11 @@ pub enum StyleValue {
     Color(Color),
     /// A length.
     Length(Length),
+    /// A negative length that a `calc()` of literals came to:
+    /// `calc(1px - 5px)`. It is 0 where a length cannot be negative, as in a
+    /// browser, which ignores only one written out
+    /// ([`TokenTable::resolve_for`](crate::TokenTable::resolve_for)).
+    Computed(Length),
     /// A number (a font weight, an opacity as a fraction).
     Number(Fixed),
     /// A keyword.
@@ -273,6 +286,7 @@ impl fmt::Display for StyleValue {
         match self {
             Self::Color(color) => f.write_str(&hex(*color)),
             Self::Length(length) => write!(f, "{length}"),
+            Self::Computed(length) => write!(f, "calc({length})"),
             Self::Number(number) => write!(f, "{number}"),
             Self::Keyword(keyword) => f.write_str(keyword.css()),
             Self::Family(family) => f.write_str(&font_families(family)),
@@ -374,6 +388,17 @@ macro_rules! properties {
                 match self {
                     $(Self::$variant => $visual,)*
                 }
+            }
+
+            /// Whether its length may be negative: only a margin's. For any
+            /// other property a browser ignores a negative length, and takes
+            /// a `calc()` that comes to one as 0.
+            #[must_use]
+            pub const fn is_signed(self) -> bool {
+                matches!(
+                    self,
+                    Self::MarginTop | Self::MarginEnd | Self::MarginBottom | Self::MarginStart
+                )
             }
         }
     };

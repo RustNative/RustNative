@@ -26,6 +26,15 @@
 //!
 //! # Migration
 //!
+//! Since U51: the radio buttons that one container holds are one stop for Tab,
+//! at the chosen one, and the arrow keys go from one to the next and choose it.
+//! Tab stopped at each, and the arrows did nothing.
+//!
+//! And persisted state is saved 1.5 s after it changed, on a thread,
+//! while the session goes on. A `StateStore` of your own is called there
+//! too, no longer only from the session's thread at a stop or the end. A
+//! save it refuses is made again after ever longer pauses, up to 49.5 s.
+//!
 //! Since U45, for an application:
 //!
 //! - A tree that cannot be realized (two nodes with one identity) ends the

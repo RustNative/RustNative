@@ -78,6 +78,7 @@ fn no_kind_of_value_ends_where_its_text_says() {
                 | StyleValue::Faded(..)
                 | StyleValue::Color(_)
                 | StyleValue::Length(_)
+                | StyleValue::Computed(_)
                 | StyleValue::Number(_)
                 | StyleValue::Keyword(_)
                 | StyleValue::Shadow(_) => {}

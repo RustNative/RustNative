@@ -17,9 +17,12 @@ use rustnative_core::inspect::{
     NoBackend, NodeInfo, Origin, OverlayMode, PROTOCOL_VERSION, Recording, Reply, Request,
     StyleExplanation, TraceEntry, TraceKind, send_request,
 };
+use rustnative_core::style::decl::{
+    Condition, ConditionalDeclaration, Declaration, Fixed, Length, StyleProperty,
+};
 use rustnative_core::{
-    Application, Color, Component, ComponentContext, Event, LayoutStyle, Node, NodeId, Size,
-    SizeMode, VisualStyle, Window, classes,
+    Application, Color, Component, ComponentContext, DeclarationSet, Event, LayoutStyle, Node,
+    NodeId, Size, SizeMode, StyleValue, Theme, VisualStyle, Window, classes,
 };
 use serde_json::{Value, json};
 
@@ -109,6 +112,27 @@ impl Component for Screen {
     fn inspect(&self) -> Option<Value> {
         Some(json!({ "name": self.name }))
     }
+}
+
+/// Renders a fixed node.
+struct Show(Node);
+
+impl Component for Show {
+    type Props = Node;
+    type Message = ();
+    fn new(node: Node) -> Self {
+        Self(node)
+    }
+    fn props(&self) -> &Node {
+        &self.0
+    }
+    fn set_props(&mut self, node: Node) {
+        self.0 = node;
+    }
+    fn view(&self) -> Node {
+        self.0.clone()
+    }
+    fn update(&mut self, _: Event) {}
 }
 
 fn screen() -> Application {
@@ -239,6 +263,41 @@ fn style_is_explained_by_precedence_level() {
             .iter()
             .any(|source| source.origin == Origin::ComponentDefault { kind: "Label".into() })
     );
+}
+
+// U51k: the explanation resolved a token without its property, and so showed
+// a padding of -4px on a node that has none.
+#[test]
+fn an_explained_style_shows_the_value_the_node_has() {
+    let theme = Theme::default()
+        .with_token("back", StyleValue::Computed(Length::Px(Fixed::from_int(-4))))
+        .with_token("edge", StyleValue::Length(Length::Px(Fixed::from_int(4))));
+    let scaled = |by| StyleValue::Scaled("edge".into(), Fixed::from_int(by));
+    let literal = StyleValue::Length(Length::Px(Fixed::from_int(-4)));
+    for (property, value, resolved, applies) in [
+        (StyleProperty::PaddingTop, StyleValue::Token("back".into()), "0px", true),
+        (StyleProperty::PaddingTop, scaled(-1), "0px", true),
+        (StyleProperty::PaddingTop, scaled(2), "8px", true),
+        (StyleProperty::MarginTop, scaled(-1), "-4px", true),
+        // Ignored, as a browser ignores it, and said to be.
+        (StyleProperty::PaddingTop, literal, "", false),
+    ] {
+        println!("{property}: {value}");
+        let declaration = ConditionalDeclaration {
+            condition: Condition::default(),
+            declaration: Declaration { property, value },
+        };
+        let declarations = DeclarationSet::from_static(vec![declaration].leak());
+        let heading = Node::label("heading", "Settings").with_declarations(declarations);
+        let mut app = Application::new(Show(heading), Window::new("Show", Size::new(400, 300)));
+        app.set_theme(theme.clone());
+        let heading: StyleExplanation =
+            ask(&mut app, &Request::ExplainStyle { node: "heading".into(), window: None });
+        let source =
+            heading.sources.iter().find(|source| source.property == property.css_name()).unwrap();
+        assert_eq!(source.resolved.as_deref().unwrap_or_default(), resolved);
+        assert_eq!(source.applies, applies);
+    }
 }
 
 #[test]

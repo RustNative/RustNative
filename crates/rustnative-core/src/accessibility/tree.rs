@@ -410,15 +410,32 @@ impl AccessibilityTree {
     }
 
     /// The accessible name of `id`: its explicit name, else the name of the
-    /// node it is labelled by, else its own visible text.
+    /// node it is labelled by, else its own visible text — which for a field
+    /// or a slider is its value, and no name.
     #[must_use]
     pub fn name_of(&self, id: NodeId) -> Option<String> {
         self.name_with_depth(id, 0)
     }
 
     fn name_with_depth(&self, id: NodeId, depth: usize) -> Option<String> {
-        let text = || self.nodes.get(&id)?.text.clone().filter(|text| !text.is_empty());
-        self.given_name(id, depth).or_else(text)
+        self.given_name(id, depth).or_else(|| {
+            let node = self.nodes.get(&id)?;
+            // The roles WAI-ARIA names "from author" alone, whose text is what
+            // they hold: a slider was called "3", and by another name each time
+            // it moved.
+            if matches!(
+                node.info.role(),
+                AccessibilityRole::TextInput
+                    | AccessibilityRole::Slider
+                    | AccessibilityRole::SpinButton
+                    | AccessibilityRole::ProgressBar
+                    | AccessibilityRole::ComboBox
+                    | AccessibilityRole::List
+            ) {
+                return None;
+            }
+            node.text.clone().filter(|text| !text.is_empty())
+        })
     }
 
     /// The name `id` was given: its own, or that of its label.
@@ -532,7 +549,7 @@ impl AccessibilityTree {
 
 /// Whether a person types in `element`: its text, and what is in it, is
 /// theirs and is not read out.
-fn typed_in(snapshot: &TreeSnapshot, element: &AccessibleNode) -> bool {
+pub(super) fn typed_in(snapshot: &TreeSnapshot, element: &AccessibleNode) -> bool {
     matches!(element.info.role(), AccessibilityRole::TextInput | AccessibilityRole::SpinButton)
         || snapshot.get(element.id).is_none_or(|node| {
             node.kind == NodeKind::TextInput
@@ -581,6 +598,24 @@ mod tests {
         assert_eq!(tree.name_of(NodeId::from_key("explicit")).as_deref(), Some("Named"));
         assert_eq!(tree.name_of(NodeId::from_key("labelled")).as_deref(), Some("Caption text"));
         assert_eq!(tree.name_of(NodeId::from_key("plain")).as_deref(), Some("Plain text"));
+    }
+
+    // U51k: an unnamed slider at 3 was called "3".
+    #[test]
+    fn what_a_control_holds_is_not_its_name() {
+        use crate::Control;
+        let spinner = Control::Spinner { value: 3, min: 0, max: 9 };
+        let list = Control::ListBox { items: vec!["One".into()], selected: Some(0) };
+        for node in [
+            Node::text_input("held", "text"),
+            Node::control("held", Control::Slider { value: 3, min: 0, max: 9 }),
+            Node::control("held", spinner),
+            Node::control("held", Control::Progress { percent: Some(3) }),
+            Node::control("held", list),
+            Node::control("held", Control::MultilineText { value: "text".into() }),
+        ] {
+            assert_eq!(project(&node).name_of(NodeId::from_key("held")), None, "{node:?}");
+        }
     }
 
     #[test]

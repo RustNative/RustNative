@@ -40,6 +40,8 @@ mod measure;
 pub(crate) mod menu;
 #[cfg(test)]
 mod menu_integration;
+#[cfg(test)]
+mod radio_integration;
 pub(crate) mod registry;
 pub(crate) mod rendering;
 #[cfg(test)]

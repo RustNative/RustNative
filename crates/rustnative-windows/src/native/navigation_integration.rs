@@ -4,24 +4,26 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use rustnative_core::persistence::SAVE_DELAY;
 use rustnative_core::{
-    Application, Component, ComponentContext, Event, KeyCode, LayoutStyle, Lifecycle,
+    Application, Clock as _, Component, ComponentContext, Event, KeyCode, LayoutStyle, Lifecycle,
     MemoryStateStore, Node, NodeId, Persisted, ServiceError, Services, Size, StateChange,
-    StateStore, Window, WindowId,
+    StateStore, SystemClock, Window, WindowId,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Controls::TCM_GETITEMRECT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_DELETE, VK_TAB};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_ENDSESSION,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUERYENDSESSION, WM_TIMER,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUERYENDSESSION,
 };
 
 use super::harness::NativeHarness;
-use super::lifecycle::{FLUSH_TIMER_ID, saved_placement};
+use super::lifecycle::saved_placement;
 use super::single_instance::{Launch, launch};
 
 #[derive(Clone, PartialEq, Default)]
@@ -248,27 +250,44 @@ fn low_memory_flushes_state_before_the_application_is_told() {
     assert!(log.events.borrow().contains(&format!("{:?}", Lifecycle::LowMemory)));
 }
 
+/// Pumps, with no event of a person, until `done`.
+fn pump_until(
+    harness: &mut NativeHarness,
+    what: &str,
+    mut done: impl FnMut(&NativeHarness) -> bool,
+) {
+    let started = Instant::now();
+    while !done(harness) {
+        assert!(started.elapsed() < Duration::from_secs(20), "waited for {what}");
+        harness.pump();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn stored(store: &MemoryStateStore, window: &str) -> Option<String> {
+    let value = store.load(&format!("{window}#choices")).unwrap()?;
+    Some(String::from_utf8(value).unwrap())
+}
+
+// U51k second review 10: an application that never rests never saved.
 #[test]
-fn writes_are_flushed_once_they_go_quiet() {
+fn writes_are_saved_while_the_application_goes_on() {
     let log = Log::default();
     let store = MemoryStateStore::new();
     let mut application = application(&log, &store);
     // SAFETY: `application` is declared first, so it outlives the harness.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     let tabs = harness.expect_control(WindowId::PRIMARY, "tabs");
-    click_tab(&mut harness, tabs, 1);
-
-    // What the idle-flush timer delivers once it elapses.
-    let window = harness.hwnd(WindowId::PRIMARY);
-    harness.send(window, WM_TIMER, FLUSH_TIMER_ID, 0);
-    // A thread writes them.
-    for _ in 0..500 {
-        if store.keys().iter().any(|key| key.ends_with("#choices")) {
-            return;
+    assert_eq!(harness.next_save(), None, "nothing waits");
+    let started = Instant::now();
+    for index in [1, 0].into_iter().cycle() {
+        click_tab(&mut harness, tabs, index);
+        if stored(&store, "main").is_some() {
+            break;
         }
-        std::thread::sleep(Duration::from_millis(10));
+        assert!(started.elapsed() < Duration::from_secs(10), "every event put the save off");
+        std::thread::sleep(Duration::from_millis(200));
     }
-    panic!("not written: {:?}", store.keys());
 }
 
 /// A store on a disk so slow that a save waits to be let through.
@@ -277,12 +296,14 @@ struct SlowDisk {
     inner: MemoryStateStore,
     /// Closed until the test lets go of its end.
     gate: Arc<Mutex<mpsc::Receiver<()>>>,
+    asked: Arc<AtomicBool>,
     saves: Arc<Mutex<Vec<String>>>,
 }
 
 impl SlowDisk {
     fn wait(&self, key: &str) {
         if key.ends_with("#choices") {
+            self.asked.store(true, Ordering::SeqCst);
             // An end, so that a window that waits fails the test, and does
             // not hang it.
             let opened = self.gate.lock().unwrap().recv_timeout(Duration::from_secs(5));
@@ -318,12 +339,13 @@ impl StateStore for SlowDisk {
 // U43 re-review 1: the idle flush made its writes on the window's thread, so
 // a person's next key press waited for the disk.
 #[test]
-fn the_idle_flush_does_not_wait_for_a_slow_disk_and_the_end_of_the_session_does() {
+fn a_save_does_not_wait_for_a_slow_disk_and_the_end_of_the_session_does() {
     let log = Log::default();
     let (open, gate) = mpsc::channel();
     let store = SlowDisk {
         inner: MemoryStateStore::new(),
         gate: Arc::new(Mutex::new(gate)),
+        asked: Arc::default(),
         saves: Arc::default(),
     };
     let mut application = application(&log, &store);
@@ -334,16 +356,106 @@ fn the_idle_flush_does_not_wait_for_a_slow_disk_and_the_end_of_the_session_does(
     let saves = || store.saves.lock().unwrap().clone();
 
     click_tab(&mut harness, tabs, 1);
-    harness.send(window, WM_TIMER, FLUSH_TIMER_ID, 0);
-    assert!(saves().is_empty(), "the window waited for the disk");
+    pump_until(&mut harness, "the save", |_| store.asked.load(Ordering::SeqCst));
     // Changed again while the first value is on its way.
     click_tab(&mut harness, tabs, 0);
-    harness.send(window, WM_TIMER, FLUSH_TIMER_ID, 0);
     assert!(saves().is_empty(), "the window waited for the disk");
 
     drop(open);
     harness.send(window, WM_QUERYENDSESSION, 0, 0);
     assert_eq!(saves(), ["1", "2"], "both are written, the newest last");
+}
+
+/// A store that refuses its first write of the count, and how many were
+/// asked for.
+#[derive(Clone, Default)]
+struct FullDisk {
+    inner: MemoryStateStore,
+    asked: Arc<AtomicUsize>,
+}
+
+impl StateStore for FullDisk {
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        self.inner.load(key)
+    }
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+        if key.ends_with("#choices") && self.asked.fetch_add(1, Ordering::SeqCst) == 0 {
+            return Err(ServiceError::new("the disk is full"));
+        }
+        self.inner.save(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<(), ServiceError> {
+        self.inner.remove(key)
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        self.inner.update(key, change)
+    }
+}
+
+// U51k review: a save the store refused waited for a person's next event.
+#[test]
+fn a_refused_save_is_made_again_after_a_longer_pause_and_no_event() {
+    let log = Log::default();
+    let store = FullDisk::default();
+    let mut application = application(&log, &store);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let tabs = harness.expect_control(WindowId::PRIMARY, "tabs");
+    click_tab(&mut harness, tabs, 1);
+    pump_until(&mut harness, "the first save", |_| store.asked.load(Ordering::SeqCst) == 1);
+    // Its pause is twice the first one.
+    pump_until(&mut harness, "a longer pause", |harness| {
+        let next = harness.next_save().unwrap_or_default();
+        next.saturating_sub(SystemClock.now()) > SAVE_DELAY.mul_f32(1.5)
+    });
+    pump_until(&mut harness, "the second save", |_| stored(&store.inner, "main").is_some());
+    pump_until(&mut harness, "nothing to save", |harness| harness.next_save().is_none());
+}
+
+// U51k second review 4: the timer was the window's, and went with it.
+#[test]
+fn what_a_closed_window_could_not_save_is_saved_without_it() {
+    let log = Log::default();
+    let store = FullDisk::default();
+    let mut application = application(&log, &store);
+    let second = application.open_window(
+        Tabbed::new(log.clone()),
+        Window::new("second", Size::new(360, 300)).with_state_key("second"),
+        None,
+    );
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let tabs = harness.expect_control(second, "tabs");
+    click_tab(&mut harness, tabs, 1);
+    harness.request_close(second);
+    assert!(harness.is_destroyed(second));
+    assert_eq!(store.asked.load(Ordering::SeqCst), 1, "refused as it closed");
+    pump_until(&mut harness, "the save", |_| stored(&store.inner, "second").is_some());
+}
+
+// U51k second review 4: one that was not set counted as one that is.
+#[test]
+fn a_timer_that_could_not_be_set_is_asked_for_with_the_next_event() {
+    let log = Log::default();
+    let store = MemoryStateStore::new();
+    let mut application = application(&log, &store);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let tabs = harness.expect_control(WindowId::PRIMARY, "tabs");
+    super::save_timer::NO_TIMERS.set(true);
+    click_tab(&mut harness, tabs, 1);
+    super::save_timer::NO_TIMERS.set(false);
+    let failures = super::win32::failures();
+    assert!(
+        !failures.is_empty() && failures.iter().all(|failed| failed.contains("SetTimer(save)"))
+    );
+    assert_eq!(harness.next_save(), None, "none is armed");
+    click_tab(&mut harness, tabs, 0);
+    pump_until(&mut harness, "the save", |_| stored(&store, "main").is_some());
 }
 
 #[test]

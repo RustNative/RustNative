@@ -7,7 +7,7 @@
 )]
 
 use proptest::prelude::*;
-use rustnative_core::{FocusPlace, Node, NodeId, TreeSnapshot, perf};
+use rustnative_core::{FocusPlace, KeyCode, KeyModifiers, Node, NodeId, TreeSnapshot, perf};
 
 /// A tree's shape: `(hidden, disabled, children)`; no children is a button.
 #[derive(Debug, Clone)]
@@ -181,5 +181,100 @@ fn crossing_ten_times_as_many_labels_visits_ten_times_as_many_nodes() {
             assert!(small >= 1_000, "the crossing was counted");
             assert!(large <= 11 * small, "{small} visits, {large} across ten times as many");
         }
+    }
+}
+
+// ---- Radio buttons ---------------------------------------------------------
+
+/// `flags` for each radio button: hidden, disabled, chosen.
+fn radios(name: &str, flags: &[(bool, bool, bool)]) -> Node {
+    let radio = |(at, (hidden, disabled, chosen)): (usize, &(bool, bool, bool))| {
+        Node::radio(format!("{name}{at}"), "x", *chosen).hidden(*hidden).disabled(*disabled)
+    };
+    Node::column(name, flags.iter().enumerate().map(radio).collect::<Vec<_>>())
+}
+
+fn tab(snapshot: &TreeSnapshot, from: &str, backwards: bool) -> Option<String> {
+    let mut place = FocusPlace::default();
+    place.follow(snapshot, Some(NodeId::from_key(from)));
+    snapshot.next_focus(&place, backwards, |_| true).and_then(NodeId::local_key)
+}
+
+const PLAIN: (bool, bool, bool) = (false, false, false);
+const CHOSEN: (bool, bool, bool) = (false, false, true);
+
+// U51k fourth review 3.
+#[test]
+fn tab_stops_at_the_chosen_radio_button_of_a_container_or_at_its_first() {
+    let hidden = (true, false, false);
+    let disabled = (false, true, true);
+    for (flags, stop) in [
+        (&[PLAIN, CHOSEN, PLAIN][..], "r1"),
+        (&[PLAIN, PLAIN, PLAIN], "r0"),
+        // What takes no focus is no stop, also when it is the chosen one.
+        (&[hidden, PLAIN, disabled, PLAIN], "r1"),
+    ] {
+        let tree = Node::column(
+            "root",
+            [
+                Node::button("a", "A"),
+                radios("r", flags),
+                radios("s", &[CHOSEN]),
+                Node::button("b", "B"),
+            ],
+        );
+        let snapshot = TreeSnapshot::from_node(&tree).unwrap();
+        let tab = |from: &str, backwards| tab(&snapshot, from, backwards).unwrap();
+        assert_eq!([tab("a", false), tab("s0", true)], [stop, stop]);
+        // From any of them, chosen or not, the group is left whole.
+        for from in (0..flags.len()).filter(|at| !flags[*at].0) {
+            let from = format!("r{from}");
+            assert_eq!([tab(&from, false), tab(&from, true)], ["s0", "a"], "{from}");
+        }
+        let order: Vec<_> =
+            snapshot.tab_order(|_| true).into_iter().filter_map(NodeId::local_key).collect();
+        assert_eq!(order, ["a", stop, "s0", "b"]);
+    }
+}
+
+#[test]
+fn tab_stays_where_radio_buttons_are_all_there_is() {
+    let snapshot = TreeSnapshot::from_node(&radios("r", &[PLAIN, CHOSEN])).unwrap();
+    assert_eq!(tab(&snapshot, "r0", false).as_deref(), Some("r0"));
+    let closed = [(false, true, true), PLAIN];
+    let snapshot = TreeSnapshot::from_node(&radios("r", &closed)).unwrap();
+    assert_eq!(tab(&snapshot, "r0", true).as_deref(), Some("r1"), "the disabled one gives it up");
+}
+
+proptest! {
+    /// The arrow keys go round the radio buttons that can be focused, in
+    /// order, and to nothing else.
+    #[test]
+    fn arrows_go_round_the_radio_buttons_of_one_container(
+        flags in prop::collection::vec(
+            (prop::bool::weighted(0.2), prop::bool::weighted(0.2), prop::bool::ANY), 1..8),
+        from in any::<prop::sample::Index>(),
+        backwards in prop::bool::ANY,
+    ) {
+        let tree = Node::column("root", [radios("q", &[PLAIN]), radios("r", &flags)]);
+        let snapshot = TreeSnapshot::from_node(&tree).unwrap();
+        let from = from.index(flags.len());
+        let open = |at: &usize| !flags[*at].0 && !flags[*at].1;
+        let round: Vec<usize> = (from + 1..flags.len()).chain(0..from).filter(open).collect();
+        let to = if backwards { round.last() } else { round.first() };
+        let keys = if backwards {
+            [KeyCode::ArrowUp, KeyCode::ArrowLeft]
+        } else {
+            [KeyCode::ArrowDown, KeyCode::ArrowRight]
+        };
+        let press = |key, modifiers| {
+            snapshot.next_radio(NodeId::from_key(&format!("r{from}")), key, modifiers, |_| true)
+        };
+        for key in keys {
+            let expected = to.map(|at| NodeId::from_key(&format!("r{at}")));
+            prop_assert_eq!(press(key, KeyModifiers::default()), expected);
+            prop_assert_eq!(press(key, KeyModifiers { ctrl: true, ..KeyModifiers::default() }), None);
+        }
+        prop_assert_eq!(press(KeyCode::Tab, KeyModifiers::default()), None);
     }
 }

@@ -428,9 +428,10 @@ pub fn size_value(value: &StyleValue) -> Option<SizeValue> {
     match value {
         StyleValue::Keyword(Keyword::Auto) => Some(SizeValue::Auto),
         StyleValue::Keyword(Keyword::Fill) => Some(SizeValue::Fill),
-        StyleValue::Length(_) | StyleValue::Token(_) | StyleValue::Scaled(..) => {
-            Some(SizeValue::Length(value.to_string()))
-        }
+        StyleValue::Length(_)
+        | StyleValue::Computed(_)
+        | StyleValue::Token(_)
+        | StyleValue::Scaled(..) => Some(SizeValue::Length(value.to_string())),
         _ => None,
     }
 }

@@ -6,10 +6,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
+use std::time::Duration;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+use super::schedule::{SAVE_DELAY, Waiting};
 use super::store::{StateChange, StateStore, busy};
 use crate::contracts::ServiceError;
 
@@ -32,7 +34,8 @@ pub(crate) struct StateCache {
     values: HashMap<String, Option<Vec<u8>>>,
     unreadable: BTreeSet<String>,
     undecodable: BTreeSet<String>,
-    dirty: BTreeSet<String>,
+    /// What is not known to be in the store, and when it goes there.
+    dirty: BTreeMap<String, Waiting>,
     /// What went wrong since the last flush, one report per key.
     problems: BTreeMap<String, ServiceError>,
     /// The key path root state is now under, and the one it was under
@@ -51,20 +54,18 @@ pub(crate) struct StateCache {
 
 /// Writes being made away from the cache they were buffered in.
 struct Writing {
-    keys: BTreeSet<String>,
-    /// What was made of them; closed without an answer if they never were.
+    keys: BTreeMap<String, Waiting>,
+    /// What was made of them; closed without an answer if the store panicked.
     made: mpsc::Receiver<StateCache>,
+    /// When to look what became of them.
+    look: Duration,
 }
 
-/// Buffered writes taken from an application
-/// ([`crate::Application::take_state_writes`]), to be made on any thread by
-/// [`Self::write`]. Dropped unwritten, they wait for the next flush again.
-///
-/// Until one or the other, every flush of that application waits. A thread
-/// that holds them and flushes waits for itself, for ever.
+/// Buffered writes taken from an application, to be made on any thread by
+/// [`Self::write`]. Until they are, every flush of that application waits.
 #[must_use = "the writes are made by `write`"]
 #[derive(Debug)]
-pub struct StateWrites(Vec<(StateCache, mpsc::Sender<StateCache>)>);
+pub(crate) struct StateWrites(Vec<(StateCache, mpsc::Sender<StateCache>)>);
 
 impl StateWrites {
     pub(crate) fn new(
@@ -80,8 +81,8 @@ impl StateWrites {
     /// # Errors
     ///
     /// The first write that failed. The rest were made, and the failed ones
-    /// wait for the next flush.
-    pub fn write(self) -> Result<(), ServiceError> {
+    /// wait again.
+    pub(crate) fn write(self) -> Result<(), ServiceError> {
         let mut first_error = None;
         for (mut part, made) in self.0 {
             if let Err(error) = part.flush() {
@@ -165,7 +166,7 @@ impl StateCache {
         }
         let old_key = format!("{old}{rest}");
         let Some(value) = store.load(&old_key)? else { return Ok(None) };
-        self.dirty.insert(key.to_owned());
+        self.dirty.entry(key.to_owned()).or_default().change();
         self.migrated.insert(key.to_owned(), (old_key, value.clone()));
         Ok(Some(value))
     }
@@ -212,7 +213,7 @@ impl StateCache {
             return;
         }
         self.values.insert(key.to_owned(), value);
-        self.dirty.insert(key.to_owned());
+        self.dirty.entry(key.to_owned()).or_default().change();
     }
 
     /// `key`'s stored value deserialized: writes to it are allowed again.
@@ -225,7 +226,7 @@ impl StateCache {
     fn set_aside(&mut self, key: &str, why: &str) {
         // Not while a write to the same key is on its way.
         self.settle(true);
-        if self.dirty.contains(key) && !self.migrated.contains_key(key) {
+        if self.dirty.contains_key(key) && !self.migrated.contains_key(key) {
             // Bytes this run wrote and has not stored: nothing to keep.
             return;
         }
@@ -268,6 +269,17 @@ impl StateCache {
         self.report(key, report);
     }
 
+    /// A window opens again on the buffer that the one before it left: only
+    /// what is not known to be stored counts. Everything else is read again,
+    /// as another process may have changed it.
+    pub(crate) fn reopen(&mut self) {
+        let Self { values, dirty, writing, .. } = self;
+        values.retain(|key, _| {
+            dirty.contains_key(key)
+                || writing.as_ref().is_some_and(|writing| writing.keys.contains_key(key))
+        });
+    }
+
     fn report(&mut self, key: &str, problem: String) {
         self.problems.insert(key.to_owned(), ServiceError::new(problem));
     }
@@ -277,28 +289,43 @@ impl StateCache {
         !self.dirty.is_empty() || self.writing.is_some()
     }
 
-    /// Takes the buffered writes, to be made without this cache: a part of
-    /// it with what they need. `None` when nothing waits, or the writes
-    /// taken before are still being made: there is one set at a time, so an
-    /// older value never follows a newer one into the store.
-    pub(crate) fn take_writes(&mut self) -> Option<(Self, mpsc::Sender<Self>)> {
-        if !self.settle(false) {
-            return None;
-        }
+    /// When something here has to be done next: a value saved, or a look at
+    /// what became of the writes taken before. `None` when nothing waits.
+    pub(crate) fn next_save(&mut self, now: Duration) -> Option<Duration> {
+        self.settle(false);
         if self.store.is_none() && self.problems.is_empty() {
             // Nowhere to write to: the buffer *is* the storage.
             self.dirty.clear();
         }
-        if self.dirty.is_empty() {
+        // Also while others are being written, so that what changes then
+        // does not wait longer.
+        let due = self.dirty.values_mut().map(|waiting| waiting.due(now)).min();
+        let Some(writing) = &mut self.writing else { return due };
+        if writing.look <= now {
+            writing.look = now.saturating_add(SAVE_DELAY);
+        }
+        Some(writing.look)
+    }
+
+    /// Takes the buffered writes once one of them is due, to be made without
+    /// this cache: a part of it with what they need. `None` when none is, or
+    /// the writes taken before are still being made: there is one set at a
+    /// time, so an older value never follows a newer one into the store.
+    pub(crate) fn take_writes(&mut self, now: Duration) -> Option<(Self, mpsc::Sender<Self>)> {
+        let due = self.next_save(now)? <= now;
+        if !due || self.writing.is_some() {
             return None;
         }
-        let keys = std::mem::take(&mut self.dirty);
+        let (keys, later) = std::mem::take(&mut self.dirty)
+            .into_iter()
+            .partition::<BTreeMap<_, _>, _>(|(_, waiting)| waiting.goes_along(now));
+        self.dirty = later;
         let mut part = Self {
             store: self.store.clone(),
             problems: std::mem::take(&mut self.problems),
             ..Self::default()
         };
-        for key in &keys {
+        for key in keys.keys() {
             if let Some(value) = self.values.get(key) {
                 part.values.insert(key.clone(), value.clone());
             }
@@ -308,7 +335,7 @@ impl StateCache {
         }
         part.dirty.clone_from(&keys);
         let (sender, made) = mpsc::channel();
-        self.writing = Some(Writing { keys, made });
+        self.writing = Some(Writing { keys, made, look: now.saturating_add(SAVE_DELAY) });
         Some((part, sender))
     }
 
@@ -329,17 +356,24 @@ impl StateCache {
                 }
             }
         };
-        match made {
+        let left = match made {
             Some(part) => {
-                for key in writing.keys {
-                    if !part.migrated.contains_key(&key) {
-                        self.migrated.remove(&key);
+                for key in writing.keys.keys() {
+                    if !part.migrated.contains_key(key) {
+                        self.migrated.remove(key);
                     }
                 }
-                self.dirty.extend(part.dirty);
+                part.dirty
             }
-            // Never made, or stopped half-way by a store that panicked.
-            None => self.dirty.extend(writing.keys),
+            // Nobody made them, though a thread was to: tried again later,
+            // and not at once.
+            None => writing.keys.into_iter().map(|(key, asked)| (key, asked.refuse())).collect(),
+        };
+        for (key, asked) in left {
+            self.dirty
+                .entry(key)
+                .and_modify(|waiting| *waiting = waiting.after(asked))
+                .or_insert(asked);
         }
         true
     }
@@ -349,7 +383,8 @@ impl StateCache {
     ///
     /// A key whose write fails stays buffered, so the next flush tries it
     /// again; the first error is reported after every other key has been
-    /// attempted, so one bad key does not hold back the rest. When another
+    /// attempted, so one bad key does not hold back the rest, nor does a
+    /// store that panics, which is an error like any other. When another
     /// writer has the store, the rest stay buffered too: this runs on the UI
     /// thread, and each key would wait for that writer again. Every load
     /// that failed, write refused, value set aside, or window that does not
@@ -367,11 +402,11 @@ impl StateCache {
             return first_error.map_or(Ok(()), Err);
         };
         let mut keys = std::mem::take(&mut self.dirty).into_iter();
-        while let Some(key) = keys.next() {
+        while let Some((key, waiting)) = keys.next() {
             // The migration record is kept until the old key is gone, so a
             // failed removal is tried again with the next flush.
             let migrated = self.migrated.get(&key).cloned();
-            let outcome = match (self.values.get(&key), &migrated) {
+            let write = || match (self.values.get(&key), &migrated) {
                 // Only moved here, not changed: what another process has
                 // stored here since is newer.
                 (Some(Some(value)), Some((_, read))) if value == read => {
@@ -383,18 +418,24 @@ impl StateCache {
                 (Some(Some(value)), _) => store.save(&key, value),
                 (Some(None) | None, _) => store.remove(&key),
             };
-            let outcome = outcome.and_then(|()| match migrated {
-                Some((old_key, _)) => store.remove(&old_key).map(|()| {
-                    self.migrated.remove(&key);
-                }),
-                None => Ok(()),
+            // The store is the application's. What it panicked over, and
+            // what comes after that, waits here and nowhere else.
+            let outcome = crate::panic::guarded("a save", true, || {
+                write()?;
+                migrated.as_ref().map_or(Ok(()), |(old_key, _)| store.remove(old_key))
+            })
+            .unwrap_or_else(|panic| {
+                Err(ServiceError::new(format!("the state store panicked: {panic}")))
             });
+            if outcome.is_ok() {
+                self.migrated.remove(&key);
+            }
             if let Err(error) = outcome {
-                self.dirty.insert(key);
+                self.dirty.insert(key, waiting.refuse());
                 let held = error == busy();
                 first_error.get_or_insert(error);
                 if held {
-                    self.dirty.extend(keys);
+                    self.dirty.extend(keys.map(|(key, waiting)| (key, waiting.put_back())));
                     break;
                 }
             }
@@ -567,6 +608,12 @@ mod tests {
         Rc::new(RefCell::new(StateCache::new(Some(Arc::new(store.clone())))))
     }
 
+    /// All that waits, whenever it is due.
+    fn taken(cache: &RefCell<StateCache>) -> Option<StateWrites> {
+        cache.borrow_mut().next_save(Duration::ZERO);
+        StateWrites::new(cache.borrow_mut().take_writes(Duration::MAX))
+    }
+
     #[test]
     fn writes_are_buffered_until_flushed() {
         let store = MemoryStateStore::new();
@@ -600,6 +647,20 @@ mod tests {
         value.cache.borrow_mut().flush().unwrap();
         assert_eq!(store.load("a/name").unwrap().as_deref(), Some(&b"8"[..]));
         assert!(store.quarantined("a/name").is_some(), "still kept");
+    }
+
+    #[test]
+    fn a_buffer_opened_again_reads_again_what_it_had_no_change_of() {
+        let store = MemoryStateStore::new();
+        let cache = cache(&store);
+        let [read, changed] =
+            ["read", "changed"].map(|key| Persisted::new(key.to_owned(), 0, Rc::clone(&cache)));
+        assert_eq!(read.get(), 0);
+        changed.set(&1);
+        cache.borrow_mut().reopen();
+        store.save("read", b"2").unwrap();
+        store.save("changed", b"3").unwrap();
+        assert_eq!((read.get(), changed.get()), (2, 1));
     }
 
     #[test]
@@ -779,17 +840,17 @@ mod tests {
         let cache = Rc::new(RefCell::new(StateCache::new(Some(store))));
         let value = Persisted::new("k".to_owned(), 0u8, Rc::clone(&cache));
         value.set(&1);
-        let writes = StateWrites::new(cache.borrow_mut().take_writes()).expect("one write");
-        let storing = std::thread::spawn(move || writes.write());
+        let writes = taken(&cache).expect("one write");
+        let thread = std::thread::spawn(move || writes.write());
         value.set(&2);
-        assert!(cache.borrow_mut().take_writes().is_none(), "one set at a time");
+        assert!(taken(&cache).is_none(), "one set at a time");
         assert!(cache.borrow().is_dirty());
         assert_eq!(inner.load("k").unwrap(), None, "nobody waited for the store");
         drop(open);
         cache.borrow_mut().flush().unwrap();
         assert_eq!(inner.load("k").unwrap().as_deref(), Some(&b"2"[..]));
         assert!(!cache.borrow().is_dirty());
-        storing.join().unwrap().unwrap();
+        thread.join().unwrap().unwrap();
     }
 
     // U43 re-review 1
@@ -799,12 +860,12 @@ mod tests {
         let store = Arc::new(FailingOnce { inner: inner.clone(), failed: false.into() });
         let cache = Rc::new(RefCell::new(StateCache::new(Some(store))));
         Persisted::new("k".to_owned(), 0u8, Rc::clone(&cache)).set(&9);
-        drop(StateWrites::new(cache.borrow_mut().take_writes()).expect("one write"));
-        let writes = StateWrites::new(cache.borrow_mut().take_writes()).expect("taken again");
+        drop(taken(&cache).expect("one write"));
+        let writes = taken(&cache).expect("taken again");
         assert!(writes.write().is_err());
-        let writes = StateWrites::new(cache.borrow_mut().take_writes()).expect("and again");
+        let writes = taken(&cache).expect("and again");
         writes.write().unwrap();
-        assert!(cache.borrow_mut().take_writes().is_none());
+        assert!(taken(&cache).is_none());
         assert!(!cache.borrow().is_dirty(), "settled");
         assert_eq!(inner.load("k").unwrap().as_deref(), Some(&b"9"[..]));
     }

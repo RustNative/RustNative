@@ -360,7 +360,14 @@ fn components(length: Length) -> [f64; 3] {
 }
 
 fn length_value(spans: &Spans, text: &str) -> Result<StyleValue, StyleError> {
+    if let Some(name) = var_name(text.trim()) {
+        return Ok(StyleValue::Token(name.to_owned().into()));
+    }
     Ok(match length_like(spans, text, 0)? {
+        // No length but a computed one has a bracket.
+        LengthLike::Length(length) if length.is_negative() && text.contains('(') => {
+            StyleValue::Computed(length)
+        }
         LengthLike::Length(length) => StyleValue::Length(length),
         LengthLike::Number(0.0) => StyleValue::Length(Length::ZERO),
         LengthLike::Number(_) => {
@@ -368,9 +375,8 @@ fn length_value(spans: &Spans, text: &str) -> Result<StyleValue, StyleError> {
                 spans.error(text.trim(), format!("`{}` needs a unit (px, rem, em)", text.trim()))
             );
         }
-        LengthLike::Token(name, factor) if (factor - 1.0).abs() < f64::EPSILON => {
-            StyleValue::Token(name.into())
-        }
+        // Also by 1: what a `calc()` comes to is computed, and a negative
+        // one is 0 where a negative token is ignored.
         LengthLike::Token(name, factor) => StyleValue::Scaled(name.into(), Fixed::from_f64(factor)),
     })
 }
@@ -541,6 +547,11 @@ fn shadow(spans: &Spans, text: &str) -> Result<Vec<ShadowLayer>, StyleError> {
                     return Err(spans.error(layer, format!("`{layer}` needs two to four lengths")));
                 }
             };
+            if blur < Fixed::ZERO {
+                return Err(
+                    spans.error(layer, format!("a shadow's blur cannot be negative: `{layer}`"))
+                );
+            }
             Ok(ShadowLayer {
                 x,
                 y,

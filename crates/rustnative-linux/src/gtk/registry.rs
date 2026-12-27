@@ -434,6 +434,7 @@ impl WindowRegistry {
         if self.with_application(Application::take_quit_request) {
             super::backend::quit_later();
         }
+        super::lifecycle::save_when_due(self);
         Flow::Continue
     }
 
@@ -469,8 +470,6 @@ impl WindowRegistry {
         self.apply_input_requests(window);
         self.apply_animation_requests(window);
         self.schedule_deferred(window);
-        let unsaved = self.with_application(|application| application.has_unsaved_state());
-        self.lifecycle.after_change(unsaved);
         self.sync()
     }
 
@@ -559,6 +558,7 @@ impl WindowRegistry {
             .renderer
             .render(&tree, &theme, direction, &runtime.root, runtime.size)
             .map_err(|error| error.or_context(NativeContext::none().with_window(window)))?;
+        runtime.follow_focus();
         super::input::pointer::prune(runtime);
         let snapshot = &runtime.renderer.snapshot;
         runtime.surfaces.retain(|node| snapshot.contains(node));

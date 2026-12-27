@@ -778,6 +778,7 @@ fn no_field_leaves_its_text_in_its_windows_caption() {
 
 // L6-F28: what a screen reader, or any other client, may learn of it.
 #[test]
+#[ignore = "a UI Automation client's call sends real input to the desktop it is on: run it on a desktop of its own; CI runs it with --ignored"]
 fn a_masked_field_tells_assistive_technology_it_is_one_and_nothing_else() {
     use windows::Win32::UI::Accessibility::{
         IUIAutomationValuePattern, UIA_ValuePatternId, UIA_ValueValuePropertyId,

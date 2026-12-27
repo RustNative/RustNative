@@ -679,8 +679,9 @@ jobs:
           path: crates/rustnative-windows/tests/goldens/**/*.actual.bmp
           if-no-files-found: ignore
       # Tests that need the interactive desktop's real cursor or the system
-      # clipboard are `#[ignore]`d so a restricted local shell reports them
-      # as not run instead of failing or silently passing; the runner's
+      # clipboard, or whose UI Automation client has real keys sent, are
+      # `#[ignore]`d so a restricted local shell reports them as not run
+      # instead of failing or silently passing; the runner's
       # interactive session can run them, so it does — all but the tests in
       # `tools/ratchets/quarantine.toml` (each with an owner and an expiry;
       # real-cursor hover is there) and the two Android packaging tests,

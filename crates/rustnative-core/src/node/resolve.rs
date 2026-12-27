@@ -11,7 +11,7 @@
 //! exist rather than new ones.
 
 use rustnative_style::family::{self, FontFamily};
-use rustnative_style::{ConditionEnv, Keyword, State, StyleProperty, StyleValue};
+use rustnative_style::{ConditionEnv, Keyword, State, StyleProperty, StyleValue, ValueKind};
 
 use super::Node;
 use crate::geometry::{Alignment, Constraints, EdgeInsets, Overflow, SizeMode};
@@ -62,10 +62,10 @@ fn apply(node: &mut Node, theme: &Theme, env: &ResolveEnv) -> bool {
             // nothing: the node keeps what it would have without the
             // declaration (the build already checked the name against the
             // theme it was compiled with).
-            let Some(value) = theme.tokens().resolve(&declaration.declaration.value) else {
+            let property = declaration.declaration.property;
+            let Some(value) = used(theme, property, &declaration.declaration.value) else {
                 continue;
             };
-            let property = declaration.declaration.property;
             match declaration.condition.state.map(control_state) {
                 Some(state) => {
                     let em = em_px(node.visual_style(), theme);
@@ -86,6 +86,42 @@ fn em_px(style: &VisualStyle, theme: &Theme) -> f64 {
     )
 }
 
+/// What a declaration of `property` as `value` comes to under `theme`, or
+/// `None` where it is ignored: a token the theme does not define or defines
+/// as something else, and a negative length. Only a margin can be negative:
+/// for every other property it is invalid CSS, so its declaration is
+/// ignored, as a browser ignores it (L0-F4, L4-F9), also one that would
+/// round to 0; a `calc()` that came to one is 0. The inspector explains a
+/// style by this too, so it cannot show another value than the node has.
+pub(crate) fn used(
+    theme: &Theme,
+    property: StyleProperty,
+    value: &StyleValue,
+) -> Option<StyleValue> {
+    let value = theme.tokens().resolve_for(property, value)?;
+    let length = match &value {
+        StyleValue::Length(length) => property.is_signed() || !length.is_negative(),
+        StyleValue::Number(number) => number.milli() == 0,
+        _ => false,
+    };
+    let is_taken = match property.kind() {
+        ValueKind::Color => matches!(value, StyleValue::Color(_)),
+        ValueKind::Length => length,
+        ValueKind::Size => {
+            length || matches!(value, StyleValue::Keyword(Keyword::Auto | Keyword::Fill))
+        }
+        ValueKind::Weight | ValueKind::Ratio => matches!(value, StyleValue::Number(_)),
+        ValueKind::Family => matches!(value, StyleValue::Family(_)),
+        ValueKind::Shadow => matches!(value, StyleValue::Shadow(_)),
+        ValueKind::Alignment
+        | ValueKind::SelfAlignment
+        | ValueKind::Overflow
+        | ValueKind::Display => matches!(value, StyleValue::Keyword(_)),
+    };
+    is_taken.then_some(value)
+}
+
+/// `value`, one that is [`used`], in logical pixels.
 fn px(value: &StyleValue, rem_px: f64, em_px: f64) -> Option<i32> {
     match value {
         StyleValue::Length(length) => Some(length.to_px(rem_px, em_px)),
@@ -186,13 +222,11 @@ const fn alignment(keyword: Keyword) -> Option<Alignment> {
     }
 }
 
-fn size(value: &StyleValue, rem_px: f64, em_px: f64) -> Option<SizeMode> {
+fn size(value: &StyleValue, length: Option<i32>) -> Option<SizeMode> {
     match value {
         StyleValue::Keyword(Keyword::Auto) => Some(SizeMode::Auto),
         StyleValue::Keyword(Keyword::Fill) => Some(SizeMode::Fill),
-        // A negative width or height is invalid CSS: the declaration is
-        // ignored, as a browser ignores it.
-        _ => px(value, rem_px, em_px).and_then(|px| u32::try_from(px).ok()).map(SizeMode::Fixed),
+        _ => length.and_then(|px| u32::try_from(px).ok()).map(SizeMode::Fixed),
     }
 }
 
@@ -214,10 +248,7 @@ fn apply_normal(
         | StyleProperty::PaddingEnd
         | StyleProperty::PaddingBottom
         | StyleProperty::PaddingStart => {
-            // A negative padding is invalid CSS: the declaration is
-            // ignored, as a browser ignores it (the rule `size` applies to
-            // a negative width or height).
-            let Some(length) = length.filter(|length| *length >= 0) else { return };
+            let Some(length) = length else { return };
             if matches!(node, Node::Column(_) | Node::Row(_)) {
                 node.with_container_fields(|padding, _, _, _| edge(padding, property, length));
             } else {
@@ -238,7 +269,7 @@ fn apply_normal(
             }
         }
         StyleProperty::Width | StyleProperty::Height => {
-            if let Some(mode) = size(value, rem_px, em) {
+            if let Some(mode) = size(value, length) {
                 let layout = node.layout_mut();
                 if property == StyleProperty::Width {
                     layout.width = mode;
@@ -263,8 +294,7 @@ fn apply_normal(
             }
         }
         StyleProperty::Gap => {
-            // A negative gap is invalid CSS too.
-            if let Some(length) = length.filter(|length| *length >= 0) {
+            if let Some(length) = length {
                 node.with_container_fields(|_, gap, _, _| *gap = length);
             }
         }

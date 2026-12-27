@@ -350,6 +350,7 @@ impl ComponentTree {
         scheduler: Scheduler,
     ) -> Self {
         let state = crate::persistence::StateCache::new(services.state_store().cloned());
+        let state = Rc::new(RefCell::new(state));
         Self::with_state(root, services, theme, scheduler, crate::window::MAIN.to_owned(), state)
     }
 
@@ -362,7 +363,7 @@ impl ComponentTree {
         theme: Theme,
         scheduler: Scheduler,
         state_root: String,
-        state: crate::persistence::StateCache,
+        state: Rc<RefCell<crate::persistence::StateCache>>,
     ) -> Self {
         root.mounted();
         let local: Rc<dyn crate::LocalExecutor> =
@@ -409,7 +410,7 @@ impl ComponentTree {
             // move between modules, and a new compiler (L3-F10), and
             // distinct per window (L3-RP4).
             paths: HashMap::from([(ComponentId::ROOT, state_root)]),
-            state: Rc::new(RefCell::new(state)),
+            state,
             parents: HashMap::new(),
             removed: HashMap::new(),
             dirty: HashMap::new(),

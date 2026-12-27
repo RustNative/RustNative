@@ -44,6 +44,7 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
+use super::tree::typed_in;
 use super::{
     AccessibilityInfo, AccessibilityRole, AccessibilityTree, AccessibleNode, AccessibleValue,
     LiveRegion,
@@ -224,7 +225,10 @@ fn regions_of(
     node: &AccessibleNode,
 ) -> Vec<Region> {
     let masked = snapshot.get(node.id).is_some_and(|node| node.masked);
-    let name = || tree.live_name_of(snapshot, node.id);
+    // Without a name and a value, what it holds is still said: a slider the
+    // application described by its role alone.
+    let held = || node.text.clone().filter(|_| !typed_in(snapshot, node));
+    let name = || tree.live_name_of(snapshot, node.id).or_else(held);
     let mut regions: Vec<_> = Region::new(None, &node.info, masked, name).into_iter().collect();
     let mut elements: Vec<_> = node.info.elements().iter().rev().collect();
     while let Some(element) = elements.pop() {
@@ -774,6 +778,22 @@ mod tests {
             host.show([own]);
             assert_eq!(host.tree.live_name_of(&host.snapshot, id), None, "{control:?}");
         }
+    }
+
+    // U51k: what a slider holds is not its name any more, and is still said.
+    #[test]
+    fn a_control_described_by_its_role_alone_says_what_it_holds() {
+        let slider = |value| {
+            let info = AccessibilityInfo::new(AccessibilityRole::Slider);
+            Node::control("held", crate::Control::Slider { value, min: 0, max: 9 })
+                .with_accessibility(info.live(LiveRegion::Polite))
+        };
+        let mut host = Host::default();
+        host.show([slider(3)]);
+        host.now += LiveAnnouncements::INTERVAL;
+        assert_eq!(host.show([slider(4)]), ["4"]);
+        let id = slider(4).id();
+        assert_eq!(host.tree.live_name_of(&host.snapshot, id), None);
     }
 
     // U36b re-review, M4.

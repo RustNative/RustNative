@@ -62,6 +62,60 @@
 //! assert!(services.clipboard().is_some());
 //! ```
 //!
+//! # Migration (2026-12, U51)
+//!
+//! For a UI Automation client (a screen reader, a test of an application's
+//! windows):
+//!
+//! - A slider's and a spinner's `RangeValue` is the node's value, and a date
+//!   picker's `Value` is an ISO date (`2026-01-02`); each can be set, which
+//!   the component hears as a person's own change. They were a percentage of
+//!   the slider's travel, no range at all, and the date as the locale writes
+//!   it. A date in any other form, or before 1601, is refused.
+//! - A spinner is two elements: its arrows are the `Spinner` with the
+//!   `RangeValue`, and its field stays the system's `Edit`, with `Value` and
+//!   `Text`. Both say what the node says: its name (also one from the node it
+//!   is labelled by), description, automation id, required state and
+//!   relationships.
+//! - A text field, a multi-line one and a spinner's field offer `Text`, by
+//!   character, word and line, as the system's `Edit` does (`CUIAutomation8`
+//!   finds it; the older `CUIAutomation` never does). A masked one has no
+//!   `Text`, and an empty name if it was given none.
+//! - `IsEnabled` and `IsKeyboardFocusable` of a control this crate answers
+//!   for come from the model and the windows above it, not from the system's
+//!   proxy: a node behind an open modal dialog says it is disabled, and it
+//!   refuses what a client does to it, as before.
+//! - A choice a client makes in a list box or a combo box reaches the
+//!   component as `SelectionChanged`; it changed the control alone. It is
+//!   told once, also where the component keeps its old choice.
+//! - A field, slider, spinner, progress bar, combo box or list that was given
+//!   no name has none (`AccessibilityTree::name_of`); it was called after its
+//!   value.
+//! - A virtual element or container with the role `RadioButton` offers
+//!   `SelectionItem`, as the system's own radio buttons do, and no longer
+//!   `Toggle`. Its component still hears the action it declared, `Select` or
+//!   `Toggle`.
+//!
+//! - While a modal dialog is open, nothing a client asks of a control behind
+//!   it reaches the component, also where the system's own proxy answers the
+//!   client: the control shows its value again. A list box, a tab bar and a
+//!   radio button told the component.
+//!
+//! For everybody:
+//!
+//! - A radio button is chosen by a click, a key or a client, and no longer by
+//!   the keyboard alone that reaches it (Tab, `SetFocus`), which chose it
+//!   without a word from the person, and told the component twice when a
+//!   client chose it.
+//! - The radio buttons that one container holds are one stop for Tab, at the
+//!   chosen one, and the arrow keys go from one to the next and choose it, as
+//!   in any window of Windows. Tab stopped at each, and the arrows did
+//!   nothing.
+//! - Persisted state a store refused is saved again without an event, after
+//!   3 to 4.5 s and then after ever longer pauses, up to 49.5 s: a
+//!   `StateStore` of your own may be called with the same value more than
+//!   once.
+//!
 //! # Migration (2026-12, U42)
 //!
 //! - `SurfaceHandle` is `Clone` and no longer `Copy`: each one keeps the

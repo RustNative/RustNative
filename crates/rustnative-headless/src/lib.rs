@@ -60,6 +60,13 @@
 //! - With reduced motion on, what would animate ends on the next frame.
 //! - After the focused node is removed, `tab` goes to its neighbour, not to
 //!   the first control ([`HeadlessTree::next_focus`]).
+//!
+//! # Migration (layer-solidity U51)
+//!
+//! The radio buttons that one container holds are one stop in
+//! [`HeadlessTree::tab_order`] and for [`HeadlessApp::press`]ed Tab, at the
+//! chosen one; a test that went from one to the next by Tab presses an arrow
+//! key, which chooses it too.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 

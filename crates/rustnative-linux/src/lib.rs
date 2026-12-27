@@ -86,6 +86,18 @@
 //! - A launch whose running instance does not answer shows a dialog and
 //!   returns `Error::InstanceNotAnswering`; it used to return `Ok(())`.
 //!
+//! Persisted state a store refused is saved again without an event, after
+//! 3 to 4.5 s and then after ever longer pauses, up to 49.5 s: a
+//! `StateStore` of your own may be called with the same value more than once.
+//!
+//! Tab after the focused node was removed goes on from where it stood, as on
+//! every backend that follows `rustnative_core::FocusPlace`, no longer from
+//! the window's first node.
+//!
+//! The arrow keys go round the radio buttons of a container; they stopped at
+//! the first and the last. A container may hold three or more: with that many
+//! the application stopped answering at the second choice.
+//!
 //! # Migration (2026-12, U15b)
 //!
 //! - `register_mapper` takes the application's proof of its thread first:

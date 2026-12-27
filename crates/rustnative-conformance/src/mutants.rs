@@ -110,6 +110,8 @@ pub enum Mutation {
     TabBackwards,
     /// Tab leaves the list it moves in scrolled to its start.
     TabUnseen,
+    /// An arrow key among radio buttons chooses the next one twice.
+    ArrowsChooseTwice,
     /// A key with a modifier goes to the focused field, never to a
     /// command's shortcut.
     ShortcutToField,
@@ -119,6 +121,8 @@ pub enum Mutation {
     LifecycleAsLowMemory,
     /// A close request is delivered twice.
     CloseTwice,
+    /// The window closes whatever its component answers.
+    CloseAnyway,
     /// Hovering enters the node's parent instead.
     HoverParent,
     /// A drag moves half as far as asked.
@@ -224,6 +228,12 @@ pub const ALL: &[Case] = &[
         "the list was scrolled to the last control",
     ),
     (
+        "arrows_choose_among_radio_buttons",
+        suites::arrows_choose_among_radio_buttons,
+        || MutantHost::new(Mutation::ArrowsChooseTwice),
+        "chooses the radio button it goes to, once",
+    ),
+    (
         "a_shortcut_reaches_its_command_before_the_focused_field",
         suites::a_shortcut_reaches_its_command_before_the_focused_field,
         || MutantHost::new(Mutation::ShortcutToField),
@@ -246,6 +256,12 @@ pub const ALL: &[Case] = &[
         suites::a_close_request_reaches_the_root,
         || MutantHost::new(Mutation::CloseTwice),
         "heard the close request once",
+    ),
+    (
+        "a_refused_close_keeps_the_window",
+        suites::a_refused_close_keeps_the_window,
+        || MutantHost::new(Mutation::CloseAnyway),
+        "the window its component keeps stayed open",
     ),
     (
         "hovering_enters_the_node",
@@ -477,6 +493,13 @@ impl Driver for MutantDriver {
                 self.inner.scroll("list", -10_000);
                 Ok(())
             }
+            Mutation::ArrowsChooseTwice if key != KeyCode::Tab => {
+                self.inner.press(key, modifiers)?;
+                if let Some(target) = self.inner.0.realized().focused() {
+                    self.inner.0.dispatch(Event::Toggled { target, on: true });
+                }
+                Ok(())
+            }
             Mutation::ShortcutToField if modifiers.ctrl || modifiers.alt || modifiers.meta => {
                 let focused = self.inner.0.realized().focused();
                 self.inner.0.dispatch(Event::KeyDown { target: focused, key, modifiers });
@@ -515,14 +538,15 @@ impl Driver for MutantDriver {
         self.inner.lifecycle(lifecycle)
     }
 
-    fn request_close(&mut self) -> Result<(), Unsupported> {
+    fn request_close(&mut self) -> Result<bool, Unsupported> {
         if self.skips(Action::RequestClose) {
-            return Ok(());
+            return Ok(false);
         }
         if self.mutation == Mutation::CloseTwice {
             self.inner.request_close()?;
         }
-        self.inner.request_close()
+        let closed = self.inner.request_close()?;
+        Ok(closed || self.mutation == Mutation::CloseAnyway)
     }
 
     fn hover(&mut self, key: &str) -> Result<(), Unsupported> {

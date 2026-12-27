@@ -9,7 +9,9 @@
 //! `UIA_E_ELEMENTNOTAVAILABLE`, which is UI Automation's contract for
 //! exactly that situation.
 
-use rustnative_core::{AccessibilityInfo, AccessibleAction, Event, NodeId, NodeKind, Rect};
+use rustnative_core::{
+    AccessibilityInfo, AccessibleAction, Control, Event, NodeId, NodeKind, Rect,
+};
 use windows::Win32::Foundation::E_FAIL;
 use windows::core::{Error, HRESULT, Result};
 use windows_sys::Win32::Foundation::HWND;
@@ -39,6 +41,34 @@ pub(crate) struct Target {
     pub(crate) hwnd: usize,
     pub(crate) node: NodeId,
     pub(crate) element: Option<NodeId>,
+    /// Whether this is a spinner's field, an element beside the node's own
+    /// (see `subclass::answers_for`).
+    pub(crate) is_field: bool,
+}
+
+/// An `EDIT` this crate answers for, by what its text is to the node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Edit {
+    Text,
+    /// A spinner's count.
+    Number,
+}
+
+/// What a person could do with a node now.
+///
+/// It is asked of the window of the node, which for a spinner is its field:
+/// the arrows are disabled at a count they cannot step from, which can still
+/// be set.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Reach {
+    /// Whether they could use it: a node disabled by itself is not, nor a
+    /// window disabled by itself or an ancestor (an open modal dialog
+    /// disables its owner, and `node.disabled` does not see that). What a
+    /// client is told and what [`Target::actionable`] refuses are this one
+    /// answer.
+    pub(crate) enabled: bool,
+    /// Whether they could see its window.
+    pub(crate) shown: bool,
 }
 
 /// A target's current semantics, read out of the runtime.
@@ -48,8 +78,14 @@ pub(crate) struct Resolved {
     pub(crate) info: AccessibilityInfo,
     /// The owning node's kind (an element is always "custom").
     pub(crate) kind: NodeKind,
-    /// Whether the owning node is disabled.
-    pub(crate) disabled: bool,
+    /// Whether the target is a system control's window this crate answers
+    /// for (`subclass::answers_for`).
+    pub(crate) answered: bool,
+    /// What such a window shows, if its node is a [`Control`].
+    pub(crate) control: Option<Control>,
+    /// Which `EDIT` the target is, if it is one.
+    pub(crate) edit: Option<Edit>,
+    pub(crate) reach: Reach,
     /// Whether the target is a masked text input, whose contents no reader
     /// is told (L6-F28).
     pub(crate) masked: bool,
@@ -91,18 +127,16 @@ impl Target {
     /// [`Self::resolve`], refusing a target a person could not act on now.
     ///
     /// Every pattern operation goes through here, so assistive technology
-    /// can do nothing mouse and keyboard cannot: a disabled node, a window
-    /// disabled by itself or an ancestor (an open modal dialog disables its
-    /// owner, and `node.disabled` does not see that), and a hidden window
-    /// are all refused. UI Automation does not filter these for a provider
-    /// (it refuses only a disabled window's Value before asking).
+    /// can do nothing mouse and keyboard cannot: what is not
+    /// [`Reach::enabled`] and a hidden window are refused. UI Automation
+    /// does not filter these for a provider (it refuses only a disabled
+    /// window's Value before asking).
     pub(crate) fn actionable(&self) -> Result<Resolved> {
         let resolved = self.resolve()?;
-        let (enabled, visible) = reachable(self.hwnd as HWND);
-        if resolved.disabled || !enabled {
+        if !resolved.reach.enabled {
             return Err(Error::from_hresult(UIA_E_ELEMENTNOTENABLED));
         }
-        if !visible {
+        if !resolved.reach.shown {
             return Err(invalid_operation());
         }
         Ok(resolved)
@@ -111,11 +145,24 @@ impl Target {
     /// [`Self::resolve`], for a caller already holding the runtime.
     pub(crate) fn resolve_in(&self, runtime: &Runtime) -> Option<Resolved> {
         let node = runtime.renderer.snapshot.get(self.node)?;
+        let window = runtime.renderer.registry.get(self.node)?.hwnd();
+        let mut reach = reachable(window);
+        reach.enabled &= !node.disabled;
         let Some(element_id) = self.element else {
+            let control = node.control.as_ref();
+            let answered = super::subclass::answers_for(node.kind, control);
+            let edit = if self.is_field {
+                Some(Edit::Number)
+            } else {
+                super::subclass::is_edit(node.kind, control).then_some(Edit::Text)
+            };
             return Some(Resolved {
                 info: node.accessibility.clone(),
                 kind: node.kind,
-                disabled: node.disabled,
+                answered,
+                control: super::subclass::answered(node).cloned(),
+                edit,
+                reach,
                 masked: node.masked,
                 text: node.told_text().map(ToOwned::to_owned),
                 // A client told that a live region changed reads its name.
@@ -128,11 +175,13 @@ impl Target {
             });
         };
         let element = node.accessibility.find_element(element_id)?;
-        runtime.renderer.registry.get(self.node)?;
         Some(Resolved {
             info: element.info().clone(),
             kind: node.kind,
-            disabled: node.disabled,
+            answered: false,
+            control: None,
+            edit: None,
+            reach,
             masked: false,
             text: None,
             name: element.info().name_hint().map(ToOwned::to_owned),
@@ -159,16 +208,16 @@ impl Target {
 
 /// Whether `hwnd` and every window above it are enabled, and whether it is
 /// shown (`IsWindowVisible` already looks at its ancestors).
-fn reachable(hwnd: HWND) -> (bool, bool) {
-    let (_, visible) = window_state(hwnd);
+pub(crate) fn reachable(hwnd: HWND) -> Reach {
+    let (_, shown) = window_state(hwnd);
     let mut current = hwnd;
     while !current.is_null() {
         if !window_state(current).0 {
-            return (false, visible);
+            return Reach { enabled: false, shown };
         }
         current = ancestor(current, GA_PARENT);
     }
-    (true, visible)
+    Reach { enabled: true, shown }
 }
 
 /// An `Err` meaning "this operation is not available on this element".

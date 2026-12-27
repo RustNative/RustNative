@@ -29,11 +29,11 @@ use windows_sys::Win32::UI::Controls::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, BS_CHECKBOX, BS_MULTILINE, BS_RADIOBUTTON, CB_ADDSTRING,
-    CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBS_DROPDOWNLIST, CreateWindowExW, ES_AUTOVSCROLL,
-    ES_LEFT, ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT,
-    LB_SETCURSEL, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, SendMessageW, SetWindowTextW, WS_BORDER,
-    WS_CHILD, WS_VISIBLE, WS_VSCROLL,
+    BM_GETCHECK, BM_SETCHECK, BM_SETDONTCLICK, BS_CHECKBOX, BS_MULTILINE, BS_RADIOBUTTON,
+    CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBS_DROPDOWNLIST, CreateWindowExW,
+    ES_AUTOVSCROLL, ES_LEFT, ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, LB_ADDSTRING, LB_GETCURSEL,
+    LB_RESETCONTENT, LB_SETCURSEL, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, SendMessageW, SetWindowTextW,
+    WS_BORDER, WS_CHILD, WS_VISIBLE, WS_VSCROLL,
 };
 
 use super::super::util::{module_instance, wide, window_text};
@@ -199,6 +199,12 @@ pub(crate) fn create(control: &Control, parent: HWND) -> Option<(HWND, Option<HW
     } else {
         None
     };
+    if let Control::Radio { .. } = control {
+        // Windows' radio button says it was clicked whenever it gets the
+        // keyboard: with Tab, or before the click of an accessibility
+        // client, which was then two.
+        send(hwnd, BM_SETDONTCLICK, 1, 0);
+    }
     show(hwnd, companion, control);
     Some((hwnd, companion))
 }
@@ -292,7 +298,7 @@ pub(crate) fn follow(hwnd: HWND, companion: HWND, control: Option<&Control>) {
     super::realization::set_visible(companion, super::realization::is_shown(hwnd));
 }
 
-pub(super) fn send(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
+pub(crate) fn send(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
     // SAFETY: `hwnd` is a live control of this thread; every message sent
     // through here takes plain values, or a pointer valid for the call.
     unsafe { SendMessageW(hwnd, message, wparam, lparam) }
@@ -311,13 +317,16 @@ fn set_items(hwnd: HWND, reset: u32, add: u32, items: &[String]) {
     }
 }
 
-fn system_time(date: CalendarDate) -> SYSTEMTIME {
-    SYSTEMTIME {
-        wYear: u16::try_from(date.year()).unwrap_or(1601),
+/// `date` as a date picker takes it, or `None` before 1601, where Windows'
+/// calendar starts: it can show no such day.
+pub(crate) fn system_time(date: CalendarDate) -> Option<SYSTEMTIME> {
+    let year = u16::try_from(date.year()).ok().filter(|year| *year >= 1601)?;
+    Some(SYSTEMTIME {
+        wYear: year,
         wMonth: u16::from(date.month()),
         wDay: u16::from(date.day()),
         ..SYSTEMTIME::default()
-    }
+    })
 }
 
 /// Makes the window show `control`. Idempotent: an unchanged control is
@@ -376,8 +385,10 @@ fn sync_loudly(hwnd: HWND, companion: Option<HWND>, control: &Control) {
             send(hwnd, LB_SETCURSEL, selected.unwrap_or(usize::MAX), 0);
         }
         Control::DatePicker { date } => {
-            let time = system_time(*date);
-            send(hwnd, DTM_SETSYSTEMTIME, GDT_VALID as usize, (&raw const time) as isize);
+            let shown = system_time(*date).is_some_and(|time| {
+                send(hwnd, DTM_SETSYSTEMTIME, GDT_VALID as usize, (&raw const time) as isize) != 0
+            });
+            best_effort(shown, "DTM_SETSYSTEMTIME", "the date picker shows another date");
         }
         Control::Spinner { value, min, max } => {
             if let Some(updown) = companion {
@@ -516,6 +527,16 @@ mod tests {
             assert!(control.wrapping_text().is_some());
             assert_ne!(class_of(&control).2 & style(BS_MULTILINE), 0, "{control:?}");
         }
+    }
+
+    // U51k review: a day before Windows' calendar was sent as one of 1601.
+    #[test]
+    fn a_date_before_windows_calendar_is_none_of_its_dates() {
+        let time = |year, month, day| system_time(CalendarDate::new(year, month, day).unwrap());
+        assert!(time(1600, 12, 31).is_none());
+        let first = time(1601, 1, 1).expect("its first day");
+        assert_eq!((first.wYear, first.wMonth, first.wDay), (1601, 1, 1));
+        assert!(time(9999, 12, 31).is_some());
     }
 
     // L6-F29: `i64` bounds were cut to the trackbar's 32 bits.

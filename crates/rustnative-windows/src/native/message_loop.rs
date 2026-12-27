@@ -32,8 +32,8 @@ use super::input::pointer::{
     LONG_PRESS_TIMER_ID, MOUSE_POINTER_ID, WM_FRAMEWORK_CAPTURE_LOST, WM_POINTERCAPTURECHANGED,
 };
 use super::input::{
-    self, clipboard, focus_next, focused_node, key_code, modifiers, set_hovered, set_pressed,
-    sync_focus,
+    self, choose_next_radio, clipboard, focus_next, focused_node, key_code, modifiers, set_hovered,
+    set_pressed, sync_focus,
 };
 use super::registry::NativeObject;
 use super::runtime::Runtime;
@@ -241,6 +241,14 @@ enum MessageFlow {
 /// `container_proc`. Neither can see the owning `Runtime` at the moment the
 /// message arrives; the loop can, because it has just resolved the root.
 fn pre_dispatch(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
+    let is_key =
+        matches!(message.message, WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP | WM_CHAR);
+    if is_key && !super::uia::reachable(runtime.window).enabled {
+        // An accessibility client left the keyboard behind an open dialog,
+        // which gets it back, and with it the next key.
+        sync_focus(runtime);
+        return MessageFlow::Consumed;
+    }
     match message.message {
         WM_MOUSEMOVE => {
             let hovered = runtime.renderer.registry.id_for_hwnd(message.hwnd);
@@ -391,6 +399,9 @@ fn key_down(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
     }
     if runtime.dispatch_or_quit(Event::KeyDown { target, key, modifiers: held }) {
         clipboard::shortcut(runtime, key, held);
+        if target.is_some_and(|radio| choose_next_radio(runtime, radio, key, held)) {
+            return MessageFlow::Consumed;
+        }
     }
     MessageFlow::Dispatch
 }
@@ -893,7 +904,7 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
                         menu_command(runtime, command);
                     });
                 }
-            } else if !quiet() {
+            } else if let Some(told) = Told::by_command(notification_code) {
                 // Read when it runs: postponed, the control has its state of
                 // then (L6-F21). A manual check box's click is the one
                 // exception: what it means is the opposite of what the box
@@ -901,16 +912,8 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
                 // change, so that is read now.
                 let shown_checked = notification_code == BN_CLICKED
                     && super::rendering::native_controls::is_checked(control);
-                with_runtime_when_free("control", hwnd, move |runtime| {
-                    if let Some(id) = runtime.renderer.registry.id_for_hwnd(control) {
-                        control_notification(
-                            runtime,
-                            id,
-                            notification_code,
-                            control,
-                            shown_checked,
-                        );
-                    }
+                control_tells("control", hwnd, control, told, move |runtime, id| {
+                    control_notification(runtime, id, notification_code, control, shown_checked);
                 });
             }
             0
@@ -936,20 +939,30 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             // for the duration of this sent message.
             let header = unsafe { &*(lparam as *const NMHDR) };
             let (code, from) = (header.code, header.hwndFrom);
-            if quiet() {
-            } else if code == TCN_SELCHANGE {
-                with_runtime_when_free("tab", hwnd, move |runtime| tab_selected(runtime, from));
-            } else if matches!(code, DTN_DATETIMECHANGE | NM_CLICK | NM_RETURN) {
-                with_runtime_when_free("notify", hwnd, move |runtime| {
-                    control_notify(runtime, code, from);
+            if code == TCN_SELCHANGE {
+                control_tells("tab", hwnd, from, Told::Chosen, move |runtime, id| {
+                    tab_selected(runtime, id, from);
+                });
+            } else if code == DTN_DATETIMECHANGE {
+                control_tells("date", hwnd, from, Told::Written, move |runtime, id| {
+                    if let Some(date) = super::rendering::native_controls::date(from) {
+                        control_changed(runtime, id, Event::DateChanged { target: id, date });
+                    }
+                });
+            } else if matches!(code, NM_CLICK | NM_RETURN) {
+                control_tells("notify", hwnd, from, Told::Chosen, |runtime, id| {
+                    runtime.dispatch_or_quit(Event::Click { target: id });
                 });
             }
             default()
         }
         WM_HSCROLL => {
-            if !quiet() {
-                slider_moved(hwnd, lparam as HWND);
-            }
+            // A trackbar moved (a scroll bar sends no control handle).
+            let control = lparam as HWND;
+            control_tells("slider", hwnd, control, Told::Chosen, move |runtime, id| {
+                let value = super::rendering::native_controls::slider_value(control);
+                control_changed(runtime, id, Event::ValueChanged { target: id, value });
+            });
             0
         }
         WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT | WM_CTLCOLORBTN => {
@@ -1030,11 +1043,6 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             match wparam {
                 LONG_PRESS_TIMER_ID => {
                     with_runtime_when_free("WM_TIMER", hwnd, input::pointer::long_press_timer);
-                }
-                super::lifecycle::FLUSH_TIMER_ID => {
-                    with_runtime_when_free("WM_TIMER", hwnd, |runtime| {
-                        super::lifecycle::idle_flush(runtime);
-                    });
                 }
                 input::gamepad::GAMEPAD_TIMER_ID => {
                     with_runtime_when_free("WM_TIMER", hwnd, input::gamepad::poll);
@@ -1178,12 +1186,9 @@ fn destroyed(hwnd: HWND, runtime: super::context::RuntimeRef) {
         super::animation::release(runtime);
         input::drop_target::forget(runtime);
         clipboard::stop_listening(runtime);
-        for timer in [
-            LONG_PRESS_TIMER_ID,
-            input::gamepad::GAMEPAD_TIMER_ID,
-            super::lifecycle::FLUSH_TIMER_ID,
-            super::runtime::TASKS_TIMER_ID,
-        ] {
+        for timer in
+            [LONG_PRESS_TIMER_ID, input::gamepad::GAMEPAD_TIMER_ID, super::runtime::TASKS_TIMER_ID]
+        {
             kill_timer(hwnd, timer);
         }
         if runtime.input.pointer.captured(MOUSE_POINTER_ID).is_some() {
@@ -1228,8 +1233,6 @@ fn menu_command(runtime: &mut Runtime, command_id: u16) {
     runtime.dispatch_or_quit(Event::MenuAction { window, item });
 }
 
-/// Routes a native control's notification (a button click, an edit
-/// control's text change) back to the component that owns the control.
 /// The window's conversation with the desktop shell: the cursor over it,
 /// a menu about to open, and a system setting changing.
 fn shell_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -1346,78 +1349,112 @@ fn session_message(hwnd: HWND, message: u32, wparam: WPARAM) -> LRESULT {
     }
 }
 
+/// How a native control came to what it tells of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Told {
+    /// It was clicked, or something in it was chosen.
+    Chosen,
+    /// Something was written into it. What a person wrote last, a date's
+    /// half-typed day or text still being composed, is told only as the
+    /// keyboard leaves, which may be because a dialog opened.
+    Written,
+}
+
+impl Told {
+    /// What a `WM_COMMAND` tells of, or `None` if nothing a component hears.
+    const fn by_command(code: u32) -> Option<Self> {
+        match code {
+            // A list box's; a combo box's (`CBN_SELCHANGE`) is the same.
+            BN_CLICKED | LBN_SELCHANGE => Some(Self::Chosen),
+            EN_CHANGE => Some(Self::Written),
+            _ => None,
+        }
+    }
+}
+
+/// Lets `tell` say to the component what `control` sent `hwnd`, its window:
+/// the one place every notification of a native control passes on that way.
+///
+/// A control that a person could not use now (`uia::Reach`) tells nothing,
+/// and shows what its node says again: an accessibility client asked it. The
+/// system's own proxies click, choose and write behind an open modal dialog,
+/// also where they then answer that they did not (U51k third review 1). Only
+/// what a person wrote before that is still told, and it is known by its place:
+/// the keyboard was there until now. (Not by the thread it comes from, as a
+/// message another thread posted is handled like this one's own.)
+fn control_tells(
+    entry: &'static str,
+    hwnd: HWND,
+    control: HWND,
+    told: Told,
+    tell: impl FnOnce(&mut Runtime, rustnative_core::NodeId) + 'static,
+) {
+    if quiet() {
+        return;
+    }
+    // Decided now, both: postponed, a dialog may have opened since a person's
+    // click, and have the keyboard.
+    let reach = super::uia::reachable(control);
+    let usable = reach.enabled && reach.shown;
+    let written = if told == Told::Written { input::told_keyboard() } else { None };
+    with_runtime_when_free(entry, hwnd, move |runtime| {
+        let Some(id) = runtime.renderer.registry.id_for_hwnd(control) else { return };
+        if usable || written == Some((hwnd, id)) {
+            tell(runtime, id);
+        } else {
+            show_again(runtime, id);
+        }
+    });
+}
+
 /// The person chose a tab: report it, then make the control show whatever
 /// the component decided (see `rendering::tabs` on why the control is
 /// controlled).
-fn tab_selected(runtime: &mut Runtime, control: HWND) {
-    let Some(id) = runtime.renderer.registry.id_for_hwnd(control) else {
-        return;
-    };
-    let Some(index) = super::rendering::tabs::selection(control) else {
-        return;
-    };
-    if !runtime.dispatch_or_quit(Event::TabSelected { target: id, index }) {
-        return;
-    }
-    let selected = runtime.renderer.snapshot.get(id).and_then(|node| node.tabs.as_ref());
-    if let Some(tabs) = selected {
-        if tabs.selected() != index {
-            super::rendering::tabs::select(control, tabs.selected());
-        }
+fn tab_selected(runtime: &mut Runtime, id: rustnative_core::NodeId, control: HWND) {
+    if let Some(index) = super::rendering::tabs::selection(control) {
+        control_changed(runtime, id, Event::TabSelected { target: id, index });
     }
 }
 
 /// A person's change to a native control (`rendering::native_controls`):
 /// report it, then put the control back to whatever the component decided.
 fn control_changed(runtime: &mut Runtime, id: rustnative_core::NodeId, event: Event) {
-    if !runtime.dispatch_or_quit(event) {
-        return;
+    if runtime.dispatch_or_quit(event) {
+        show_again(runtime, id);
     }
-    resync_control(runtime, id);
 }
 
-fn resync_control(runtime: &mut Runtime, id: rustnative_core::NodeId) {
-    let Some(NativeObject::Control { hwnd, companion, .. }) = runtime.renderer.registry.get(id)
-    else {
+/// Makes a native control show what its node says, after something else
+/// changed it. The framework's own write: what the control sends about it is
+/// muted.
+fn show_again(runtime: &mut Runtime, id: rustnative_core::NodeId) {
+    let renderer = &runtime.renderer;
+    let (Some(object), Some(node)) = (renderer.registry.get(id), renderer.snapshot.get(id)) else {
         return;
     };
-    let (hwnd, companion) = (*hwnd, *companion);
-    if let Some(control) = runtime.renderer.snapshot.get(id).and_then(|node| node.control.clone()) {
-        // The person changed the control since it was shown. The framework's
-        // own write: the `EN_CHANGE` a spinner or multiline field sends about
-        // it is muted.
-        super::rendering::native_controls::show(hwnd, companion, &control);
+    match object {
+        NativeObject::TabBar(hwnd) => {
+            let shown = super::rendering::tabs::selection(*hwnd);
+            if let Some(tabs) = node.tabs.as_ref().filter(|tabs| Some(tabs.selected()) != shown) {
+                super::rendering::tabs::select(*hwnd, tabs.selected());
+            }
+        }
+        NativeObject::Control { hwnd, companion, .. } => {
+            if let Some(control) = &node.control {
+                super::rendering::native_controls::show(*hwnd, *companion, control);
+            }
+        }
+        NativeObject::TextInput(_) => {
+            let written = super::rendering::controls::update_text(&renderer.registry, node);
+            best_effort(written.is_ok(), "SetWindowTextW", "the field shows what was refused");
+        }
+        _ => {}
     }
 }
 
 /// The person changed their accent color (`WM_DWMCOLORIZATIONCOLORCHANGED`):
 /// handled with the other settings changes, which re-read the host palette.
 const WM_DWMCOLORIZATIONCOLORCHANGED: u32 = 0x0320;
-
-/// A trackbar moved (a scroll bar sends no control handle).
-fn slider_moved(hwnd: HWND, control: HWND) {
-    if control.is_null() {
-        return;
-    }
-    with_runtime_when_free("slider", hwnd, move |runtime| {
-        if let Some(id) = runtime.renderer.registry.id_for_hwnd(control) {
-            let value = super::rendering::native_controls::slider_value(control);
-            control_changed(runtime, id, Event::ValueChanged { target: id, value });
-        }
-    });
-}
-
-/// A `WM_NOTIFY` from a native control: a date picked, a link followed.
-fn control_notify(runtime: &mut Runtime, code: u32, control: HWND) {
-    let Some(id) = runtime.renderer.registry.id_for_hwnd(control) else { return };
-    if code == DTN_DATETIMECHANGE {
-        if let Some(date) = super::rendering::native_controls::date(control) {
-            control_changed(runtime, id, Event::DateChanged { target: id, date });
-        }
-    } else {
-        runtime.dispatch_or_quit(Event::Click { target: id });
-    }
-}
 
 /// A `WM_COMMAND` from a native control; `true` when it was one.
 fn native_control_command(
@@ -1471,6 +1508,8 @@ fn native_control_command(
     true
 }
 
+/// Routes a native control's notification (a button click, an edit
+/// control's text change) back to the component that owns the control.
 fn control_notification(
     runtime: &mut Runtime,
     id: rustnative_core::NodeId,

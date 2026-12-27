@@ -19,7 +19,8 @@ mod keys;
 pub(crate) mod pointer;
 
 pub(crate) use focus::{
-    focus_next, focused_node, set_hovered, set_pressed, sync_focus, takes_keys,
+    choose_next_radio, focus_next, focused_node, set_hovered, set_pressed, sync_focus, takes_keys,
+    told_keyboard,
 };
 pub(crate) use keys::{key_code, modifiers};
 

@@ -74,6 +74,23 @@
 //!   Implement the methods, or declare a gap for each suite.
 //! - **`a_composition_commits_into_the_field`** also fails a host whose native
 //!   field reports the composition, or its text as typed, beside the change.
+//!
+//! # Migration (layer-solidity U51)
+//!
+//! - **`Driver::request_close` returns `Result<bool, Unsupported>`** (was
+//!   `Result<(), Unsupported>`): whether the window is closed after the
+//!   request. Read it from the host, not from what was asked.
+//! - **New suite:** `a_refused_close_keeps_the_window`. A window whose
+//!   component calls `WindowRequests::keep_open` must stay open and take
+//!   input, and close at the next request nothing refuses.
+//!   `a_close_request_reaches_the_root` now also fails a host that leaves
+//!   the window open when nothing refused.
+//! - **[`gaps::GAPS`] is shorter:** Windows' drivers compose, paste and hover,
+//!   and GTK's composes, so [`gaps::declared`] answers `false` for
+//!   `a_composition_commits_into_the_field` on `windows` and `linux`, and for
+//!   `a_paste_inserts_into_the_field` and `hovering_enters_the_node` on
+//!   `windows`. A backend of your own under one of those names has to run
+//!   the suites; only the terminal's rows are left.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 

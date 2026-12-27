@@ -95,6 +95,15 @@
 //! - A design token's `fontFamily` string is read as a CSS family list by the
 //!   same parser (an array still holds one name per entry); one that is not
 //!   a family list is skipped with a warning instead of written as given.
+//!
+//! ## Migration (layer-solidity unit U51)
+//!
+//! - Newly refused: a shadow with a negative blur (`0 0 -1px #000`), which
+//!   CSS does not allow and a browser drops. Write `0`.
+//! - Newly refused: a minus before a minimum or maximum size (`-min-w-4`).
+//!   Only a margin can be negative ([`StyleProperty::is_signed`]).
+//! - A `calc()` that comes to a negative length is lowered to `0px` for
+//!   every property but a margin, as a browser computes it.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
