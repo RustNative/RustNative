@@ -26,6 +26,7 @@ use rustnative_data::{
     Revalidate,
 };
 use rustnative_server::AppService;
+use rustnative_server::auth::session::{EndedSessions, MemoryEnded};
 
 thread_local! {
     static BACKGROUND: RefCell<Option<Background>> = const { RefCell::new(None) };
@@ -1052,13 +1053,13 @@ type RanAs = Arc<Mutex<Vec<Option<String>>>>;
 impl Backend {
     /// `/add` counts the writes it runs; `/rename` answers 409 unless the
     /// payload says `force`; `/refuse` always answers 422; `/break` counts
-    /// the write and panics; `/busy` answers 429 once, then as `/add`.
+    /// the write and panics; `/busy` answers 429 once, then counts the write.
     fn start() -> (Arc<Self>, Arc<AtomicU32>) {
         use rustnative_server::{Json, ServerApp, post};
         let effects = Arc::new(AtomicU32::new(0));
         let (added, renamed) = (Arc::clone(&effects), Arc::clone(&effects));
-        let broken = Arc::clone(&effects);
-        let (late, busy) = (Arc::clone(&effects), Arc::new(AtomicBool::new(true)));
+        let (broken, late) = (Arc::clone(&effects), Arc::clone(&effects));
+        let busy = Arc::new(AtomicBool::new(true));
         let service = ServerApp::new()
             .route(
                 "/add",
@@ -1110,13 +1111,13 @@ impl Backend {
             .route(
                 "/busy",
                 post(move || {
-                    let (late, busy) = (Arc::clone(&late), Arc::clone(&busy));
+                    let (busy, late) = (Arc::clone(&busy), Arc::clone(&late));
                     async move {
                         if busy.swap(false, Ordering::SeqCst) {
                             return (http::StatusCode::TOO_MANY_REQUESTS, "not now");
                         }
                         late.fetch_add(1, Ordering::SeqCst);
-                        (http::StatusCode::OK, "added")
+                        (http::StatusCode::OK, "done")
                     }
                 })
                 .csrf_exempt()
@@ -1132,66 +1133,30 @@ impl Backend {
         Arc::new(Self { service, runtime, silent, seen, session: Mutex::default() })
     }
 
-    /// A server with sessions, and someone signed in to it. `/out` signs
-    /// them out and counts that it ran; the session cannot be ended while the
-    /// store of ended ones is down.
-    fn signed_in() -> (Arc<Self>, Arc<AtomicU32>, Arc<EndedStore>) {
-        use rustnative_server::auth::Authentication;
-        use rustnative_server::auth::session::{Session, Sessions};
-        use rustnative_server::{ServerApp, config::Secret, post};
-        let (ran, ended) = (Arc::new(AtomicU32::new(0)), Arc::new(EndedStore::default()));
-        let runs = Arc::clone(&ran);
-        let (before, after) = Sessions::new(&Secret::new([1; 32]), Duration::from_secs(3600))
-            .with_ended(Arc::clone(&ended) as _)
-            .middleware();
-        let service = ServerApp::new()
-            .before(before)
-            .after(after)
-            .before(Authentication::<String>::sessions().middleware())
-            .route(
-                "/in",
-                post(|session: Session| async move {
-                    session.sign_in(&"Ada");
-                    "in"
-                })
-                .csrf_exempt()
-                .public(),
-            )
-            .route(
-                "/out",
-                post(move |session: Session| {
-                    runs.fetch_add(1, Ordering::SeqCst);
-                    async move {
-                        session.clear();
-                        "out"
-                    }
-                })
-                .csrf_exempt()
-                .public(),
-            )
-            .into_service();
-        let backend = Self::serving(service);
-        let call = http::Request::post("/in").body(bytes::Bytes::new()).unwrap();
-        let answer = backend.runtime.block_on(backend.service.handle(call, None));
-        let mut cookies = answer.headers().get_all("set-cookie").iter();
-        let session = cookies.rfind(|cookie| cookie.as_bytes().starts_with(b"__Host-session="));
-        let session = session.expect("signed in").to_str().unwrap();
-        *backend.session.lock() = session.split(';').next().map(str::to_owned);
-        (backend, ran, ended)
+    /// With the framework's sessions; `/add` and `/sign-out` say who they ran
+    /// as.
+    fn with_sessions() -> (Arc<Self>, RanAs) {
+        Self::with_ended(Arc::new(MemoryEnded::default()))
     }
 
-    /// With the framework's sessions; `/add` says who it ran as.
-    fn with_sessions() -> (Arc<Self>, RanAs) {
+    /// The same, with `ended` told of each session that is signed out.
+    fn with_ended(ended: Arc<dyn EndedSessions>) -> (Arc<Self>, RanAs) {
         use rustnative_server::auth::PRINCIPAL_KEY;
         use rustnative_server::auth::session::{Session, Sessions};
         use rustnative_server::{ServerApp, config::Secret, post};
         let ran_as = RanAs::default();
-        let log = Arc::clone(&ran_as);
-        let sessions = Sessions::new(&Secret::new([7; 32]), Duration::from_secs(3600));
+        let (log, out) = (Arc::clone(&ran_as), Arc::clone(&ran_as));
+        let sessions =
+            Sessions::new(&Secret::new([7; 32]), Duration::from_secs(3600)).with_ended(ended);
         let (before, after) = sessions.middleware();
         let add = move |session: Session| {
             log.lock().push(session.get::<String>(PRINCIPAL_KEY));
             async { "added" }
+        };
+        let sign_out = move |session: Session| {
+            out.lock().push(session.get::<String>(PRINCIPAL_KEY));
+            session.clear();
+            async { "signed out" }
         };
         let sign_in = |session: Session| async move {
             session.set(PRINCIPAL_KEY, &"Ada");
@@ -1202,18 +1167,21 @@ impl Backend {
             .after(after)
             .route("/add", post(add).csrf_exempt().public())
             .route("/sign-in", post(sign_in).csrf_exempt().public())
+            .route("/sign-out", post(sign_out).csrf_exempt().public())
             .into_service();
         (Self::serving(service), ran_as)
     }
 
-    /// Ada signs in to the session, and no client is told.
-    fn sign_in(&self) {
+    /// Ada signs in to the session, and no client is told. The answer names
+    /// whom a client is to call her.
+    fn sign_in(&self) -> Owner {
         let request = http::Request::post("/sign-in").body(bytes::Bytes::new()).unwrap();
         let answer = self.runtime.block_on(self.service.handle(request, None));
         let cookies = answer.headers().get_all("set-cookie").iter();
         let mut cookies = cookies.map(|cookie| cookie.to_str().unwrap());
         let session = cookies.find(|cookie| cookie.starts_with("__Host-session=")).unwrap();
         *self.session.lock() = session.split(';').next().map(str::to_owned);
+        Owner::Principal(answer.headers()["x-rn-owner"].to_str().unwrap().to_owned())
     }
 
     fn keys(&self) -> Vec<String> {
@@ -1222,25 +1190,6 @@ impl Backend {
 
     fn answers(&self) -> Vec<u16> {
         self.seen.lock().iter().map(|(_, status)| *status).collect()
-    }
-}
-
-/// A store of ended sessions that can be down.
-#[derive(Default)]
-struct EndedStore {
-    down: AtomicBool,
-}
-
-impl rustnative_server::auth::session::EndedSessions for EndedStore {
-    fn end(&self, _: &str, _: u64) -> Result<(), rustnative_server::ServerError> {
-        if self.down.load(Ordering::SeqCst) {
-            return Err(rustnative_server::ServerError::internal("down"));
-        }
-        Ok(())
-    }
-
-    fn has_ended(&self, _: &str) -> Result<bool, rustnative_server::ServerError> {
-        Ok(false)
     }
 }
 
@@ -1277,8 +1226,8 @@ const ADD: Endpoint<serde_json::Value, ()> = Endpoint::post("add");
 const RENAME: Endpoint<serde_json::Value, ()> = Endpoint::post("rename");
 
 /// A run of an application whose handlers know nothing of keys.
-fn run_with(
-    store: &Arc<MemoryStateStore>,
+fn run_with<S: StateStore + 'static>(
+    store: &Arc<S>,
     backend: &Arc<Backend>,
     policy: ConflictPolicy,
 ) -> (Harness, QueryClient) {
@@ -1286,7 +1235,7 @@ fn run_with(
     let client = client().with_offline_queue(store.clone(), policy);
     let http = HttpClient::new(backend.clone(), "https://api.example.com");
     let rename = http.clone();
-    for path in ["refuse", "break", "busy", "out"] {
+    for path in ["refuse", "break", "busy", "sign-out"] {
         let http = http.clone();
         client.register_mutation(path, move |request| {
             let http = http.clone();
@@ -1411,68 +1360,6 @@ fn a_refusal_lost_in_a_crash_is_still_a_refusal_for_the_next_run() {
     assert_eq!(run.1.queued_mutations(), []);
 }
 
-#[test]
-fn a_sign_out_that_did_not_hold_is_not_taken_for_one_that_did() {
-    // U47 re-review 2 S1: the handler signed out, and then the session could
-    // not be ended, so a 5xx left. Asked again, the server says 409 and that
-    // the first answer was a 500.
-    let (backend, ran, ended) = Backend::signed_in();
-    let store = Arc::new(MemoryStateStore::new());
-    let mut run = run_with(&store, &backend, ConflictPolicy::ServerWins);
-    ended.down.store(true, Ordering::SeqCst);
-    run.1.mutate(Mutation::new("out", ()));
-    run.0.settle();
-    assert_eq!(backend.answers(), [500]);
-    assert_eq!((status(&run.1).unknown, run.1.queued_mutations().len()), (0, 1), "not yet");
-
-    ended.down.store(false, Ordering::SeqCst);
-    run.0.advance(Duration::from_secs(6));
-    assert_eq!(backend.answers(), [500, 409]);
-    assert_eq!((status(&run.1).unknown, status(&run.1).rejected), (1, 0));
-    assert_eq!(ran.load(Ordering::SeqCst), 1, "not run again");
-    assert_eq!(run.1.queued_mutations(), []);
-}
-
-#[test]
-fn a_conflict_lost_in_a_crash_still_brings_the_servers_version() {
-    // U47 re-review 2 S1: only with the server's version can the next run
-    // merge.
-    let merge = ConflictPolicy::Merge(|client, server| {
-        server.filter(|theirs| theirs.as_str() == Some("theirs")).map(|_| client.clone())
-    });
-    let (backend, effects) = Backend::start();
-    let store = Arc::new(MemoryStateStore::new());
-    let mut run = run_with(&store, &backend, merge);
-    backend.silent.store(true, Ordering::SeqCst);
-    run.1.mutate(Mutation::new("rename", "mine"));
-    run.0.settle();
-    end(run);
-
-    let mut run = run_with(&store, &backend, merge);
-    run.0.settle();
-    assert_eq!(backend.answers(), [409, 409, 200], "lost, given again, and merged");
-    assert_eq!(effects.load(Ordering::SeqCst), 1);
-    assert_eq!((status(&run.1).rejected, status(&run.1).unknown), (0, 0));
-    assert_eq!(run.1.queued_mutations(), []);
-}
-
-#[test]
-fn a_handler_that_was_busy_runs_the_write_when_it_is_asked_again() {
-    // U47 re-review 2 S1: a handler's 429 releases the key; kept, every
-    // repeat would be told 429.
-    let (backend, effects) = Backend::start();
-    let store = Arc::new(MemoryStateStore::new());
-    let mut run = run_with(&store, &backend, ConflictPolicy::ServerWins);
-    run.1.mutate(Mutation::new("busy", "eggs"));
-    run.0.settle();
-    assert_eq!((backend.answers(), effects.load(Ordering::SeqCst)), (vec![429], 0));
-    run.0.advance(Duration::from_secs(6));
-    let keys = backend.keys();
-    assert_eq!((backend.answers(), effects.load(Ordering::SeqCst)), (vec![429, 200], 1));
-    assert_eq!(keys[0], keys[1], "one write, under one key");
-    assert_eq!((status(&run.1).rejected, run.1.queued_mutations()), (0, vec![]));
-}
-
 /// Keeps, of each request, whether it carried a key, and an owner, and
 /// whether [`Next::to_own_origin`] called it the client's own.
 #[derive(Clone, Default)]
@@ -1595,6 +1482,157 @@ fn a_write_the_server_was_cut_off_in_is_neither_taken_for_sent_nor_sent_again() 
     assert_eq!(effects.load(Ordering::SeqCst), 2, "one effect each");
     assert_eq!(run.1.queued_mutations(), []);
     assert!(!stored(&store).contains("eggs"));
+}
+
+/// A run whose queue is in the files of `directory`, which it opens anew, as
+/// an application that has just started does.
+fn run_on_disk(
+    directory: &std::path::Path,
+    backend: &Arc<Backend>,
+    policy: ConflictPolicy,
+) -> (Harness, QueryClient) {
+    let store = rustnative_core::services::FileStateStore::in_directory(directory).unwrap();
+    run_with(&Arc::new(store), backend, policy)
+}
+
+#[test]
+fn a_queue_in_a_file_is_sent_to_the_server_by_the_next_run_and_runs_once() {
+    // Queue, file and server together: what the file keeps of a mutation is
+    // what the server knows it by.
+    let (backend, effects) = Backend::start();
+    let directory = shared_directory("server");
+    let mut run = run_on_disk(&directory, &backend, ConflictPolicy::ServerWins);
+    backend.silent.store(true, Ordering::SeqCst);
+    run.1.mutate(Mutation::new("add", "eggs"));
+    run.1.mutate(Mutation::new("add", "bread"));
+    run.0.settle();
+    assert_eq!((effects.load(Ordering::SeqCst), run.1.queued_mutations().len()), (1, 2));
+    end(run);
+
+    let mut run = run_on_disk(&directory, &backend, ConflictPolicy::ServerWins);
+    run.0.settle();
+    let keys = backend.keys();
+    assert_eq!(keys.len(), 3, "the first again, then the second: {keys:?}");
+    assert!(keys[0] == keys[1] && keys[1] != keys[2], "{keys:?}");
+    assert_eq!(effects.load(Ordering::SeqCst), 2, "one effect each");
+    assert_eq!((status(&run.1).rejected, run.1.queued_mutations()), (0, vec![]));
+    end(run);
+
+    // The file has nothing left either.
+    let mut run = run_on_disk(&directory, &backend, ConflictPolicy::ServerWins);
+    run.0.settle();
+    assert_eq!((run.1.queued_mutations(), backend.keys().len()), (vec![], 3));
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+#[test]
+fn a_conflict_whose_answer_was_lost_is_a_conflict_for_the_next_run() {
+    // The repeated answer says `409` and has the server's version, which is
+    // what the merge is given.
+    let merge = ConflictPolicy::Merge(|client, server| {
+        assert_eq!(
+            (client.as_str(), server.and_then(serde_json::Value::as_str)),
+            (Some("mine"), Some("theirs"))
+        );
+        Some(client.clone())
+    });
+    for policy in [ConflictPolicy::ClientWins, merge] {
+        let (backend, effects) = Backend::start();
+        let directory = shared_directory("conflict");
+        let mut run = run_on_disk(&directory, &backend, policy);
+        backend.silent.store(true, Ordering::SeqCst);
+        run.1.mutate(Mutation::new("rename", "mine"));
+        run.0.settle();
+        assert_eq!(backend.answers(), [409], "{policy:?}");
+        end(run);
+
+        let mut run = run_on_disk(&directory, &backend, policy);
+        run.0.settle();
+        assert_eq!(backend.answers(), [409, 409, 200], "{policy:?}");
+        let keys = backend.keys();
+        assert_eq!(keys[1], keys[0], "the same request, which did not run again");
+        assert_eq!(keys[2], format!("{}-forced", keys[0]));
+        assert_eq!(effects.load(Ordering::SeqCst), 1, "{policy:?}");
+        assert_eq!((status(&run.1).rejected, run.1.queued_mutations()), (0, vec![]));
+        assert_eq!(status(&run.1).unknown, 0, "{policy:?}");
+        end(run);
+        std::fs::remove_dir_all(&directory).ok();
+    }
+}
+
+#[test]
+fn a_handler_that_answers_not_now_runs_when_it_is_asked_again() {
+    // A handler's `429` settles nothing: were it kept, the client that waits
+    // and repeats would never get another answer.
+    let (backend, effects) = Backend::start();
+    let store = Arc::new(MemoryStateStore::new());
+    let mut run = run_with(&store, &backend, ConflictPolicy::ServerWins);
+    run.1.mutate(Mutation::new("busy", "eggs"));
+    run.0.settle();
+    assert_eq!((backend.answers(), effects.load(Ordering::SeqCst)), (vec![429], 0));
+    assert_eq!(run.1.queued_mutations().len(), 1, "it waits");
+    run.0.advance(Duration::from_secs(6));
+    assert_eq!((backend.answers(), effects.load(Ordering::SeqCst)), (vec![429, 200], 1));
+    let keys = backend.keys();
+    assert_eq!(keys[0], keys[1]);
+    assert_eq!((status(&run.1).rejected, run.1.queued_mutations()), (0, vec![]));
+}
+
+/// Fails to record the first session that ends, or records it and still
+/// says that it failed.
+struct Unsure {
+    records: bool,
+    fails: AtomicBool,
+    ended: MemoryEnded,
+}
+
+impl EndedSessions for Unsure {
+    fn end(&self, key: &str, until: u64) -> Result<(), rustnative_server::ServerError> {
+        let fails = self.fails.swap(false, Ordering::SeqCst);
+        if !fails || self.records {
+            self.ended.end(key, until)?;
+        }
+        if fails { Err(rustnative_server::ServerError::internal("down")) } else { Ok(()) }
+    }
+
+    fn has_ended(&self, key: &str) -> Result<bool, rustnative_server::ServerError> {
+        self.ended.has_ended(key)
+    }
+}
+
+#[test]
+fn a_sign_out_whose_first_answer_was_an_error_is_never_taken_for_done_while_it_is_not() {
+    for records in [false, true] {
+        let ended = Unsure { records, fails: AtomicBool::new(true), ended: MemoryEnded::default() };
+        let (backend, ran_as) = Backend::with_ended(Arc::new(ended));
+        let owner = backend.sign_in();
+        let store = Arc::new(MemoryStateStore::new());
+        let mut run = run_with(&store, &backend, ConflictPolicy::ClientWins);
+        run.1.set_owner(owner);
+        run.1.mutate(Mutation::new("sign-out", ()));
+        run.0.settle();
+        assert_eq!(backend.answers(), [500], "recorded {records}");
+        assert_eq!((status(&run.1).unknown, run.1.queued_mutations().len()), (0, 1), "not yet");
+        run.0.advance(Duration::from_secs(6));
+        let keys = backend.keys();
+        assert!(keys.len() == 2 && keys[0] == keys[1], "{keys:?}");
+        let ada = || Some("Ada".to_owned());
+        if records {
+            // The session had ended: the repeat comes from someone signed
+            // out, and is refused as hers. She is not told that it went well.
+            assert_eq!(backend.answers(), [500, 403]);
+            assert_eq!(*ran_as.lock(), [ada()], "it ran once");
+            assert_eq!((status(&run.1).unknown, status(&run.1).rejected), (0, 1));
+        } else {
+            // It had not: she is still signed in, and is told that no one
+            // knows, not that she is signed out.
+            assert_eq!(backend.answers(), [500, 409]);
+            assert_eq!(*ran_as.lock(), [ada()], "it ran once");
+            assert_eq!((status(&run.1).unknown, status(&run.1).rejected), (1, 0));
+        }
+        assert_eq!(run.1.queued_mutations(), []);
+        end(run);
+    }
 }
 
 #[test]
