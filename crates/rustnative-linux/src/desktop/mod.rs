@@ -6,6 +6,8 @@
 //! Nothing here names GTK. A second toolkit behind `crate::toolkit` reuses
 //! all of it.
 
+#[cfg(target_os = "linux")]
+mod error;
 #[cfg(all(test, target_os = "linux"))]
 pub(crate) mod fake_bus;
 #[cfg(target_os = "linux")]
@@ -25,6 +27,8 @@ pub mod single_instance;
 #[cfg(target_os = "linux")]
 pub mod tray;
 
+#[cfg(target_os = "linux")]
+pub use error::DesktopError;
 pub use session::{DesktopEnvironment, DisplayServer, Session};
 
 /// `label` as the label of an item in a `GMenu` or a dbusmenu, both of

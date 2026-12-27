@@ -26,9 +26,8 @@ pub use rustnative_update::{
     Version, public_key,
 };
 
-#[allow(clippy::needless_pass_by_value, reason = "used as `map_err(io)`")]
 fn io(error: std::io::Error) -> UpdateError {
-    UpdateError::Io(error.to_string())
+    UpdateError::Io(error.into())
 }
 
 /// An installation's updater.
@@ -66,8 +65,7 @@ impl AndroidUpdater {
         keys: &[TrustedKey],
         current: &str,
     ) -> Result<Self, UpdateError> {
-        let files =
-            crate::services::files_dir().map_err(|error| UpdateError::Io(error.to_string()))?;
+        let files = crate::services::files_dir().map_err(|error| UpdateError::Io(error.into()))?;
         Self::new(files.join("rustnative").join("update"), app, keys, current)
     }
 
@@ -184,9 +182,9 @@ impl AndroidUpdater {
             "([B)Ljava/lang/String;",
             &[crate::jni_host::Arg::Bytes(&apk)],
         )
-        .map_err(|error| UpdateError::Io(error.to_string()))?
+        .map_err(|error| UpdateError::Io(error.into()))?
         .string();
-        message.map_or(Ok(()), |message| Err(UpdateError::Io(message)))
+        message.map_or(Ok(()), |message| Err(UpdateError::Io(message.into())))
     }
 }
 
@@ -206,7 +204,8 @@ pub fn from_play() -> Result<bool, UpdateError> {
         &[],
     )
     .map_err(|error| {
-        UpdateError::Io(format!("it is not known who installed the application: {error}"))
+        let said = format!("it is not known who installed the application: {error}");
+        UpdateError::Io(rustnative_core::ServiceError::new(said).with_source(error).into())
     })?;
     Ok(installer.string().is_some_and(|installer| installer == "com.android.vending"))
 }

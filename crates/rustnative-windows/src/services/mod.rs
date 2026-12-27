@@ -42,9 +42,9 @@ where
     F: FnOnce() -> Result<T, rustnative_core::ServiceError> + Send + 'static,
     T: Send + 'static,
 {
-    tokio::task::spawn_blocking(f)
-        .await
-        .unwrap_or_else(|_| Err(rustnative_core::ServiceError::new("blocking task panicked")))
+    tokio::task::spawn_blocking(f).await.unwrap_or_else(|error| {
+        Err(rustnative_core::ServiceError::new("blocking task panicked").with_source(error))
+    })
 }
 
 /// Runs a shell-dialog request on a newly-created STA thread. Tokio's
@@ -75,6 +75,7 @@ where
         })
         .map_err(|error| {
             rustnative_core::ServiceError::new(format!("failed to start dialog STA: {error}"))
+                .with_source(error)
         })?;
     receiver.await.map_err(|_| {
         rustnative_core::ServiceError::new("dialog STA terminated before returning a result")

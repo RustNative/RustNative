@@ -24,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use rustnative_core::{Permission, PermissionService, PermissionState, ServiceError};
 
 use super::on_gtk;
+use crate::desktop::DesktopError;
 use crate::desktop::portal::{self, Response};
 
 /// Linux's permission service.
@@ -57,7 +58,7 @@ impl LinuxPermissions {
 }
 
 /// Asks the portal for `permission`.
-async fn ask(permission: Permission) -> Result<Response, String> {
+async fn ask(permission: Permission) -> Result<Response, DesktopError> {
     use gio::prelude::*;
     let options = |token: &str| {
         let mut options: HashMap<String, glib::Variant> = HashMap::new();
@@ -72,9 +73,7 @@ async fn ask(permission: Permission) -> Result<Response, String> {
             .await
         }
         Permission::Location => {
-            let connection = gio::bus_get_future(gio::BusType::Session)
-                .await
-                .map_err(|error| error.to_string())?;
+            let connection = gio::bus_get_future(gio::BusType::Session).await?;
             // Asking is the point: the session is closed however this ends,
             // by a caller that goes away while the person is asked too.
             let (session, _open) = portal::open_session(
@@ -84,7 +83,7 @@ async fn ask(permission: Permission) -> Result<Response, String> {
             )
             .await?;
             let session = glib::variant::ObjectPath::try_from(session)
-                .map_err(|_| "the Location portal's session has no path")?;
+                .map_err(|_| DesktopError::UnexpectedAnswer)?;
             portal::request("org.freedesktop.portal.Location", "Start", |token| {
                 (session, "", options(token)).to_variant()
             })
@@ -109,7 +108,8 @@ impl PermissionService for LinuxPermissions {
             return Ok(PermissionState::Granted);
         }
         let response =
-            on_gtk(move || async move { ask(permission).await.map_err(ServiceError::new) }).await?;
+            on_gtk(move || async move { ask(permission).await.map_err(ServiceError::from_error) })
+                .await?;
         let state = match response {
             Response::Granted(_) => PermissionState::Granted,
             Response::Denied => PermissionState::Denied,

@@ -22,7 +22,8 @@ use windows_sys::Win32::Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, Sta
 use crate::native::util::wide;
 
 fn error(what: &str) -> ServiceError {
-    ServiceError::new(format!("{what}: {}", std::io::Error::last_os_error()))
+    let error = std::io::Error::last_os_error();
+    ServiceError::new(format!("{what}: {error}")).with_source(error)
 }
 
 /// Windows printing.
@@ -158,13 +159,11 @@ fn open_port(name: &str, write: bool) -> std::io::Result<std::fs::File> {
 
 impl SerialPort for Port {
     fn write(&mut self, bytes: &[u8]) -> Result<usize, ServiceError> {
-        std::io::Write::write(&mut self.0, bytes)
-            .map_err(|failure| ServiceError::new(failure.to_string()))
+        std::io::Write::write(&mut self.0, bytes).map_err(ServiceError::from_error)
     }
 
     fn read(&mut self, buffer: &mut [u8]) -> Result<usize, ServiceError> {
-        std::io::Read::read(&mut self.0, buffer)
-            .map_err(|failure| ServiceError::new(failure.to_string()))
+        std::io::Read::read(&mut self.0, buffer).map_err(ServiceError::from_error)
     }
 }
 
@@ -186,8 +185,9 @@ impl SerialService for WindowsSerial {
         port: &str,
         settings: SerialSettings,
     ) -> Result<Box<dyn SerialPort>, ServiceError> {
-        let file = open_port(port, true)
-            .map_err(|error| ServiceError::new(format!("open {port}: {error}")))?;
+        let file = open_port(port, true).map_err(|error| {
+            ServiceError::new(format!("open {port}: {error}")).with_source(error)
+        })?;
         let mut dcb = DCB {
             DCBlength: u32::try_from(std::mem::size_of::<DCB>()).unwrap_or(0),
             ..DCB::default()

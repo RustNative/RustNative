@@ -17,6 +17,7 @@ use std::rc::Rc;
 
 use gio::prelude::*;
 
+use super::DesktopError;
 use super::held::{Held, Method, ask};
 
 const SERVER: &str = "org.freedesktop.Notifications";
@@ -188,9 +189,8 @@ pub async fn notify(
     title: &str,
     body: &str,
     on_click: Option<Box<dyn Fn()>>,
-) -> Result<Delivered, String> {
-    let connection =
-        gio::bus_get_future(gio::BusType::Session).await.map_err(|error| error.to_string())?;
+) -> Result<Delivered, DesktopError> {
+    let connection = gio::bus_get_future(gio::BusType::Session).await?;
     let on_click: Option<Rc<dyn Fn()>> = on_click.map(Rc::from);
     if on_click.is_some() {
         CLICKS.with_borrow_mut(|clicks| clicks.listen(&connection));
@@ -251,7 +251,7 @@ pub async fn notify(
         move |_| Some(Held::by_call(&bus, remove, Some(&(name,).to_variant()))),
     )
     .await
-    .map_err(|error| format!("no notification server, and the portal refused: {error}"))?;
+    .map_err(|cause| DesktopError::NotNotified(Box::new(cause)))?;
     shown.keep();
     let id = Delivered::Portal(id);
     kept(&id);

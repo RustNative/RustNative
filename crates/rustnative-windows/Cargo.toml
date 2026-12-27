@@ -105,8 +105,9 @@ windows-numerics = { version = "0.3", default-features = false }
 # *to* the OS (the OLE drop target in `native::input::drop_target`) —
 # expands to paths rooted at `::windows_core`, so the crate that uses the
 # macro must depend on it by that name. Version-locked to `windows` above,
-# which re-exports it.
-windows-core = { version = "0.62", default-features = false }
+# which re-exports it. Under `std` its `Error` is a `std::error::Error`, which
+# a service's error keeps as its source.
+windows-core = { version = "0.62", default-features = false, features = ["std"] }
 # Signed update manifests (Milestone 50), shared with every self-updating host.
 rustnative-update.workspace = true
 

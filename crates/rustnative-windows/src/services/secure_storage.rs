@@ -62,18 +62,19 @@ fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
 }
 
 fn last(what: &str) -> ServiceError {
-    refused(what, &std::io::Error::last_os_error())
+    refused(what, std::io::Error::last_os_error())
 }
 
-fn refused(what: &str, error: &std::io::Error) -> ServiceError {
+fn refused(what: &str, error: std::io::Error) -> ServiceError {
     let message = format!("{what}: {error}");
     // A logon that has no credentials (a service, a remote command): the
     // Credential Manager answers so to every call.
-    if error.raw_os_error() == i32::try_from(ERROR_NO_SUCH_LOGON_SESSION).ok() {
+    let said = if error.raw_os_error() == i32::try_from(ERROR_NO_SUCH_LOGON_SESSION).ok() {
         ServiceError::unavailable(message)
     } else {
         ServiceError::new(message)
-    }
+    };
+    said.with_source(error)
 }
 
 /// Encrypts `plain` for the current user (DPAPI).
@@ -248,7 +249,7 @@ mod tests {
     fn a_logon_without_credentials_has_no_store_and_a_refusal_is_not_that() {
         let kind = |code: u32| {
             let error = std::io::Error::from_raw_os_error(i32::try_from(code).unwrap());
-            refused("CredReadW", &error).kind()
+            refused("CredReadW", error).kind()
         };
         assert_eq!(kind(ERROR_NO_SUCH_LOGON_SESSION), ServiceErrorKind::Unavailable);
         assert_eq!(kind(ERROR_ACCESS_DENIED), ServiceErrorKind::Other);

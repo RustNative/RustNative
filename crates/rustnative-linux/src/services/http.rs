@@ -343,10 +343,9 @@ async fn exchange(
             drop(done.send(outcome));
         }),
     );
-    let stream = result
-        .await
-        .map_err(|_| dropped())?
-        .map_err(|error| ServiceError::new(format!("the request to {host} failed: {error}")))?;
+    let stream = result.await.map_err(|_| dropped())?.map_err(|error| {
+        ServiceError::new(format!("the request to {host} failed: {error}")).with_source(error)
+    })?;
     // Nothing is refused above where no handshake was seen: a proxy that
     // does not let the request through answers it itself (F-42). So the
     // connection the answer came over is asked for its key.
@@ -388,10 +387,9 @@ async fn read_body(
                 drop(done.send(outcome));
             }),
         );
-        let chunk = result
-            .await
-            .map_err(|_| dropped())?
-            .map_err(|error| ServiceError::new(format!("the response stopped: {error}")))?;
+        let chunk = result.await.map_err(|_| dropped())?.map_err(|error| {
+            ServiceError::new(format!("the response stopped: {error}")).with_source(error)
+        })?;
         if chunk.is_empty() {
             return Ok(body);
         }

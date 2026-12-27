@@ -10,6 +10,8 @@ use std::time::Duration;
 
 use gio::prelude::*;
 
+use super::DesktopError;
+
 /// Something of another process's, given back when dropped.
 #[must_use = "dropping it gives the thing back"]
 pub(crate) struct Held(Option<Box<dyn FnOnce() + Send>>);
@@ -116,7 +118,7 @@ pub(crate) async fn ask<T: 'static>(
     arguments: &glib::Variant,
     patience: Duration,
     made: impl FnOnce(&glib::Variant) -> Option<T> + 'static,
-) -> Result<T, String> {
+) -> Result<T, DesktopError> {
     let (tell, told) = tokio::sync::oneshot::channel();
     connection.call(
         Some(method.service),
@@ -135,9 +137,9 @@ pub(crate) async fn ask<T: 'static>(
     );
     match glib::future_with_timeout(patience, told).await {
         Ok(Ok(Ok(Some(made)))) => Ok(made),
-        Ok(Ok(Ok(None))) => Err("an unexpected answer".to_owned()),
-        Ok(Ok(Err(error))) => Err(error.to_string()),
-        Ok(Err(_)) | Err(_) => Err(format!("no answer within {patience:?}")),
+        Ok(Ok(Ok(None))) => Err(DesktopError::UnexpectedAnswer),
+        Ok(Ok(Err(error))) => Err(error.into()),
+        Ok(Err(_)) | Err(_) => Err(DesktopError::NoAnswer(patience)),
     }
 }
 

@@ -322,7 +322,7 @@ fn resolve_file_system_path(
     // pairing `GetDisplayName`'s documented "caller must free with
     // `CoTaskMemFree`" contract exactly once.
     let text = unsafe { path.to_string() }.map_err(|error| {
-        rustnative_core::ServiceError::new(format!("PWSTR::to_string: {error}"))
+        rustnative_core::ServiceError::new(format!("PWSTR::to_string: {error}")).with_source(error)
     })?;
     // SAFETY: `path.0` is the same `CoTaskMemAlloc`-allocated pointer
     // `GetDisplayName` returned, freed here exactly once, after its last
@@ -339,6 +339,7 @@ fn to_service_error(
     error: &windows::core::Error,
 ) -> rustnative_core::ServiceError {
     rustnative_core::ServiceError::new(format!("{operation} failed: {error}"))
+        .with_source(error.clone())
 }
 
 #[cfg(all(test, windows))]

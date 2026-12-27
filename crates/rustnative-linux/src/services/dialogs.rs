@@ -48,7 +48,9 @@ fn chosen(file: Result<gtk::gio::File, gtk::glib::Error>) -> Result<Option<Strin
         {
             Ok(None)
         }
-        Err(error) => Err(ServiceError::new(format!("the file dialog failed: {error}"))),
+        Err(error) => {
+            Err(ServiceError::new(format!("the file dialog failed: {error}")).with_source(error))
+        }
     }
 }
 

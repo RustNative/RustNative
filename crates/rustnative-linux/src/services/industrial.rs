@@ -112,13 +112,11 @@ struct Port(std::fs::File);
 
 impl SerialPort for Port {
     fn write(&mut self, bytes: &[u8]) -> Result<usize, ServiceError> {
-        std::io::Write::write(&mut self.0, bytes)
-            .map_err(|failure| ServiceError::new(failure.to_string()))
+        std::io::Write::write(&mut self.0, bytes).map_err(ServiceError::from_error)
     }
 
     fn read(&mut self, buffer: &mut [u8]) -> Result<usize, ServiceError> {
-        std::io::Read::read(&mut self.0, buffer)
-            .map_err(|failure| ServiceError::new(failure.to_string()))
+        std::io::Read::read(&mut self.0, buffer).map_err(ServiceError::from_error)
     }
 }
 
@@ -142,8 +140,10 @@ fn speed(baud: u32) -> Option<libc::speed_t> {
 /// Raw mode with `settings`, reads waiting up to half a second (as on
 /// Windows).
 fn configure(file: &std::fs::File, settings: SerialSettings) -> Result<(), ServiceError> {
-    let error =
-        |what: &str| ServiceError::new(format!("{what}: {}", std::io::Error::last_os_error()));
+    let error = |what: &str| {
+        let error = std::io::Error::last_os_error();
+        ServiceError::new(format!("{what}: {error}")).with_source(error)
+    };
     let speed = speed(settings.baud).ok_or_else(|| {
         ServiceError::new(format!("{} baud is not a standard rate", settings.baud))
     })?;
@@ -220,7 +220,9 @@ impl SerialService for LinuxSerial {
             .write(true)
             .custom_flags(libc::O_NOCTTY)
             .open(&path)
-            .map_err(|failure| ServiceError::new(format!("open {path}: {failure}")))?;
+            .map_err(|failure| {
+                ServiceError::new(format!("open {path}: {failure}")).with_source(failure)
+            })?;
         configure(&file, settings)?;
         Ok(Box::new(Port(file)))
     }

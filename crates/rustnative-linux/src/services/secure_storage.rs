@@ -122,7 +122,7 @@ impl From<Failure> for ServiceError {
 impl Failure {
     fn new(what: &str, error: &glib::Error) -> Self {
         let locked = gio::DBusError::remote_error(error).is_some_and(|name| name == IS_LOCKED);
-        Self { error: self::error(what, error), locked }
+        Self { error: self::error(what, error).with_source(error.clone()), locked }
     }
 
     fn too_slow(what: &str) -> Self {
@@ -164,7 +164,7 @@ impl Session {
     fn open(service: &'static str) -> Result<Self, ServiceError> {
         let started = Instant::now();
         let connection = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
-            .map_err(|e| absent("be reached", e))?;
+            .map_err(|e| absent("be reached", &e).with_source(e))?;
         let mut this = Self {
             connection,
             service,
@@ -180,7 +180,9 @@ impl Session {
                 &("plain", "".to_variant()).to_variant(),
                 "open a session",
             )
-            .map_err(|failure| ServiceError::unavailable(failure.error.to_string()))?;
+            .map_err(|Failure { error, .. }| {
+                ServiceError::unavailable(error.to_string()).with_source(error)
+            })?;
         this.until.set(started + OPERATION_LIMIT);
         Ok(this)
     }
@@ -313,7 +315,7 @@ impl Session {
                 self.until.set(Instant::now() + OPERATION_LIMIT);
                 Ok(outcome.get().unwrap_or(false))
             })
-            .map_err(|e| error("prompt", e))?
+            .map_err(|e| error("prompt", &e).with_source(e))?
     }
 
     /// Unlocks `objects`, prompting if the service must.

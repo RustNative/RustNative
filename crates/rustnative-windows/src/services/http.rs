@@ -51,7 +51,8 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 fn last_error(what: &str) -> ServiceError {
-    ServiceError::new(format!("{what} failed: {}", std::io::Error::last_os_error()))
+    let error = std::io::Error::last_os_error();
+    ServiceError::new(format!("{what} failed: {error}")).with_source(error)
 }
 
 /// A `WinHTTP` handle, closed when dropped.

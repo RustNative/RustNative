@@ -189,7 +189,7 @@ pub(super) fn an_update_is_refused_while_nobody_knows_who_installed_the_applicat
     let asked = from_play();
     drop(unknown);
     let Err(UpdateError::Io(why)) = &refused else { panic!("not refused for that: {refused:?}") };
-    assert!(why.contains("who installed"), "{why}");
+    assert!(why.to_string().contains("who installed"), "{why}");
     assert_eq!(asked, Err(UpdateError::Io(why.clone())), "neither yes nor no");
     std::fs::remove_dir_all(root).expect("removed");
 }

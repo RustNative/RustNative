@@ -46,6 +46,10 @@
 //!   expected only the page's own messages filters them.
 //! - [`StaticServer`] refuses a malformed or oversized request (400, 413,
 //!   431) instead of reading it to the end.
+//!
+//! # Migration (2026-12, typed errors)
+//!
+//! [`Error::Io`] answers `source()` with the system's error.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -99,7 +103,14 @@ impl std::fmt::Display for Error {
     }
 }
 
-impl std::error::Error for Error {}
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Socket(_) | Self::Protocol(_) | Self::Script(_) | Self::Timeout(_) => None,
+        }
+    }
+}
 
 impl From<std::io::Error> for Error {
     fn from(error: std::io::Error) -> Self {

@@ -192,8 +192,7 @@ mod plumbing {
         signature: &str,
         args: &[Arg<'_>],
     ) -> Result<Ret, ServiceError> {
-        call_static(class, name, signature, args)
-            .map_err(|error| ServiceError::new(error.to_string()))
+        call_static(class, name, signature, args).map_err(ServiceError::from_error)
     }
 
     /// A Java method's error message (a non-null `String` result) as an error.
@@ -217,6 +216,7 @@ mod plumbing {
             })
             .map_err(|error| {
                 ServiceError::new(format!("could not start a service thread: {error}"))
+                    .with_source(error)
             })?;
         answer.await.map_err(|_| ServiceError::new("the service thread ended without answering"))
     }

@@ -10,6 +10,7 @@
 
 use std::sync::{Mutex, PoisonError};
 
+use rustnative_core::ServiceError;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Shell::{
     NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -69,7 +70,7 @@ fn copy(text: &str, into: &mut [u16]) {
 ///
 /// The icon is updated in place when it is there, so it does not flicker,
 /// and added when it is not: the first time, and after Explorer restarted.
-pub(crate) fn notify(title: &str, body: &str) -> Result<(), String> {
+pub(crate) fn notify(title: &str, body: &str) -> Result<(), ServiceError> {
     // Held throughout: of two first notifications, one adds the icon.
     static WINDOW: Mutex<Option<usize>> = Mutex::new(None);
     let mut window = WINDOW.lock().unwrap_or_else(PoisonError::into_inner);
@@ -83,13 +84,13 @@ pub(crate) fn notify(title: &str, body: &str) -> Result<(), String> {
     if tell(NIM_MODIFY, &data) || tell(NIM_ADD, &data) {
         Ok(())
     } else {
-        Err("Shell_NotifyIconW failed to post the notification".to_owned())
+        Err(ServiceError::new("Shell_NotifyIconW failed to post the notification"))
     }
 }
 
 /// Creates an invisible window that lasts as long as the process, on a
 /// thread that answers what it is sent and does nothing else.
-fn lasting_window() -> Result<usize, String> {
+fn lasting_window() -> Result<usize, ServiceError> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE,
     };
@@ -118,7 +119,9 @@ fn lasting_window() -> Result<usize, String> {
                 )
             };
             let window = if window.is_null() {
-                Err(format!("CreateWindowExW failed: {}", std::io::Error::last_os_error()))
+                let error = std::io::Error::last_os_error();
+                Err(ServiceError::new(format!("CreateWindowExW failed: {error}"))
+                    .with_source(error))
             } else {
                 Ok(window as usize)
             };
@@ -137,8 +140,11 @@ fn lasting_window() -> Result<usize, String> {
                 unsafe { DispatchMessageW(&raw const message) };
             }
         })
-        .map_err(|error| format!("starting the notification thread failed: {error}"))?;
-    created.recv().map_err(|_| "the notification thread ended".to_owned())?
+        .map_err(|error| {
+            ServiceError::new(format!("starting the notification thread failed: {error}"))
+                .with_source(error)
+        })?;
+    created.recv().map_err(|_| ServiceError::new("the notification thread ended"))?
 }
 
 #[cfg(test)]

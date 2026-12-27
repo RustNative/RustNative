@@ -78,12 +78,13 @@ impl UnsettledDocument {
     ///
     /// A file could not be deleted.
     pub fn discard(self) -> Result<(), ServiceError> {
-        Entry::of(&self.new.with_extension("")).remove().map_err(|error| kept_failed(&error))
+        Entry::of(&self.new.with_extension("")).remove().map_err(kept_failed)
     }
 }
 
-fn kept_failed(error: &std::io::Error) -> ServiceError {
+fn kept_failed(error: std::io::Error) -> ServiceError {
     ServiceError::new(format!("the application's own copy of the document: {error}"))
+        .with_source(error)
 }
 
 /// The files of one write.
@@ -171,13 +172,13 @@ impl<P: Provider> Documents<P> {
     /// Replaces the document at `uri` with `bytes`. After an error it has
     /// its old bytes, or what was kept says which it should have.
     pub(crate) fn write(&self, uri: &str, bytes: &[u8]) -> Result<(), ServiceError> {
-        std::fs::create_dir_all(&self.directory).map_err(|error| kept_failed(&error))?;
-        let _lock = Lock::wait(&self.directory, &name(uri)).map_err(|error| kept_failed(&error))?;
+        std::fs::create_dir_all(&self.directory).map_err(kept_failed)?;
+        let _lock = Lock::wait(&self.directory, &name(uri)).map_err(kept_failed)?;
         let entry = self.entry(uri);
         if entry.record.exists() && self.settle(&entry).is_err() {
             // This write is what the document is to hold now; what an
             // earlier one kept is out of its way.
-            self.set_aside(&entry).map_err(|error| kept_failed(&error))?;
+            self.set_aside(&entry).map_err(kept_failed)?;
         }
         let record = match self.keep(&entry, uri, bytes) {
             Ok(record) => record,
@@ -195,23 +196,25 @@ impl<P: Provider> Documents<P> {
         log_failure(entry.write(&back));
         if back.old && self.provider.copy_in(uri, &entry.old).is_ok() {
             log_failure(entry.remove());
-            return Err(ServiceError::new(format!("{error}; the document has its old contents")));
+            let said = format!("{error}; the document has its old contents");
+            return Err(ServiceError::new(said).with_source(error));
         }
         self.bound();
         Err(ServiceError::new(format!(
             "{error}; the document may hold a part of what was written, and what it should hold \
              is kept (`unsettled_documents`)"
-        )))
+        ))
+        .with_source(error))
     }
 
     /// Both versions on the disk, and the record of them last.
     fn keep(&self, entry: &Entry, uri: &str, bytes: &[u8]) -> Result<Record, ServiceError> {
-        write_atomic_private(&entry.new, bytes).map_err(|error| kept_failed(&error))?;
+        write_atomic_private(&entry.new, bytes).map_err(kept_failed)?;
         let old = match self.provider.copy_out(uri, &entry.old) {
             Ok(()) => true,
             // A grant to write alone, or a document that is only now made.
             Err(Unread::Closed(_)) => {
-                remove(&entry.old).map_err(|error| kept_failed(&error))?;
+                remove(&entry.old).map_err(kept_failed)?;
                 false
             }
             Err(Unread::Broken(error)) => {
@@ -221,7 +224,7 @@ impl<P: Provider> Documents<P> {
             }
         };
         let record = Record { uri: uri.to_owned(), old, back: false, time: seconds() };
-        entry.write(&record).map_err(|error| kept_failed(&error))?;
+        entry.write(&record).map_err(kept_failed)?;
         Ok(record)
     }
 
@@ -232,7 +235,7 @@ impl<P: Provider> Documents<P> {
         if !entry.record.exists() {
             return Ok(());
         }
-        let _lock = Lock::wait(&self.directory, &name(uri)).map_err(|error| kept_failed(&error))?;
+        let _lock = Lock::wait(&self.directory, &name(uri)).map_err(kept_failed)?;
         if entry.record.exists() { self.settle(&entry) } else { Ok(()) }
     }
 
@@ -279,7 +282,7 @@ impl<P: Provider> Documents<P> {
     fn settle(&self, entry: &Entry) -> Result<(), ServiceError> {
         let Some(record) = entry.read() else {
             // Not a record: no write of ours came to touching a document.
-            return entry.remove().map_err(|error| kept_failed(&error));
+            return entry.remove().map_err(kept_failed);
         };
         let uri = &record.uri;
         let read = self.provider.copy_out(uri, &entry.now);
@@ -301,9 +304,9 @@ impl<P: Provider> Documents<P> {
         } else {
             cut_off(&entry.now, &entry.new, None)
         };
-        if !ours.map_err(|error| kept_failed(&error))? {
+        if !ours.map_err(kept_failed)? {
             // Somebody has written it since. It is theirs.
-            self.set_aside(entry).map_err(|error| kept_failed(&error))?;
+            self.set_aside(entry).map_err(kept_failed)?;
             rustnative_core::log::error(
                 "rustnative: a document has changed since a write to it was cut off; it stays as \
                  it is, and both earlier versions are kept (`unsettled_documents`)",
@@ -321,7 +324,7 @@ impl<P: Provider> Documents<P> {
             log_failure(entry.write(&record));
             written = self.provider.copy_in(&record.uri, &entry.old);
         }
-        written.and_then(|()| entry.remove().map_err(|error| kept_failed(&error)))
+        written.and_then(|()| entry.remove().map_err(kept_failed))
     }
 
     /// Keeps `entry` under a name that no write uses or settles again.

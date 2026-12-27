@@ -302,10 +302,15 @@ fn a_model_current_read_error_is_an_error_not_version_zero() {
     // signed model became an update.
     let here = installation("model-read", "1.0.0");
     std::fs::create_dir_all(here.model_directory("ranker").unwrap().join("current")).unwrap();
-    assert!(matches!(
-        here.check_at(&model("2.0.0", "ranker", "1.0").sign(&SECRET), at(NOW)),
-        Err(UpdateError::Io(_))
-    ));
+    let error = here.check_at(&model("2.0.0", "ranker", "1.0").sign(&SECRET), at(NOW));
+    let error = error.unwrap_err();
+    assert!(matches!(error, UpdateError::Io(_)), "{error}");
+    // ERR-1: what the system said is still there.
+    let mut cause = std::error::Error::source(&error);
+    while let Some(next) = cause.and_then(std::error::Error::source) {
+        cause = Some(next);
+    }
+    assert!(cause.is_some_and(<dyn std::error::Error>::is::<std::io::Error>), "{error:?}");
 }
 
 #[test]

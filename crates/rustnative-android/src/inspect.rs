@@ -234,7 +234,7 @@ pub(crate) fn enable_from_intent(
                         .and_then(|()| {
                             std::fs::write(directory.join("inspect.json"), endpoint.to_file()?)
                         })
-                        .map_err(|error| rustnative_core::ServiceError::new(error.to_string()))
+                        .map_err(rustnative_core::ServiceError::from_error)
                 });
             match written {
                 Ok(()) => crate::log::info(&format!(

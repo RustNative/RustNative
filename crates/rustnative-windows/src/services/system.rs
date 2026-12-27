@@ -76,10 +76,7 @@ impl rustnative_core::SystemService for WindowsSystem {
         title: String,
         body: String,
     ) -> Result<(), rustnative_core::ServiceError> {
-        run_blocking(move || {
-            notifications::notify(&title, &body).map_err(rustnative_core::ServiceError::new)
-        })
-        .await
+        run_blocking(move || notifications::notify(&title, &body)).await
     }
 }
 

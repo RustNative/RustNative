@@ -427,7 +427,9 @@ fn start(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|error| ServiceError::new(format!("{program} could not be started: {error}")))?;
+        .map_err(|error| {
+            ServiceError::new(format!("{program} could not be started: {error}")).with_source(error)
+        })?;
     let waiting = aside(Box::new(move || {
         if let Err(error) = child.wait() {
             rustnative_core::log::error(&format!("rustnative-tui: the URL opener: {error}"));
@@ -501,8 +503,7 @@ impl SystemService for TerminalSystem {
 /// `app_id` is not a reverse domain name
 /// ([`rustnative_core::app_id::check`]), or no base folder is known.
 pub fn state_directory(app_id: &str) -> Result<PathBuf, ServiceError> {
-    let app_id = rustnative_core::app_id::checked(app_id)
-        .map_err(|error| ServiceError::new(error.to_string()))?;
+    let app_id = rustnative_core::app_id::checked(app_id).map_err(ServiceError::from_error)?;
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {

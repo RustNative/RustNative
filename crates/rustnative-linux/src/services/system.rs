@@ -46,7 +46,7 @@ impl LinuxSystem {
             open_uri::open_with(&url, &policy, open_uri::LIMIT_MS, handler)
                 .await
                 .map(|_| ())
-                .map_err(ServiceError::new)
+                .map_err(ServiceError::from_error)
         })
         .await
     }
@@ -64,7 +64,7 @@ impl SystemService for LinuxSystem {
             notifications::notify(&application, &title, &body, None)
                 .await
                 .map(|_| ())
-                .map_err(ServiceError::new)
+                .map_err(ServiceError::from_error)
         })
         .await
     }

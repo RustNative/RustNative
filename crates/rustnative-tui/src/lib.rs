@@ -131,6 +131,11 @@
 //! `AppIdentity::new` does: add `?`. It, [`services()`] and
 //! [`services::state_directory`] take a reverse domain name
 //! (`com.example.notes`) and nothing else.
+//!
+//! # Migration (2026-12, typed errors)
+//!
+//! [`TuiError`] and [`session::SessionError`] answer `source()` with the error they
+//! hold.
 #![deny(missing_docs)]
 
 pub mod color;

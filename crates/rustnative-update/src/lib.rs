@@ -45,6 +45,11 @@
 //! version in it sorts below every real one), renames the entry it names to
 //! match, and rewrites it strictly, so an installation from before the
 //! strict parser keeps updating and launching.
+//!
+//! # Migration (2026-12, typed errors)
+//!
+//! [`UpdateError::Io`] holds a `rustnative_core::AppError` instead of a
+//! `String`: it prints the same, and the system's own error is its source.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -56,6 +61,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
+use rustnative_core::{AppError, ServiceError};
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
 
@@ -511,8 +517,9 @@ pub enum UpdateError {
     /// This installation may not update its own code (on Android, it came
     /// from Google Play, which updates it).
     Forbidden,
-    /// A file could not be read or written, or the installer refused.
-    Io(String),
+    /// A file could not be read or written, or the installer refused: what
+    /// the system said is its source.
+    Io(AppError),
 }
 
 impl std::fmt::Display for UpdateError {
@@ -549,11 +556,32 @@ impl std::fmt::Display for UpdateError {
     }
 }
 
-impl std::error::Error for UpdateError {}
+impl std::error::Error for UpdateError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error.as_error()),
+            Self::BadSignature
+            | Self::BadDigest
+            | Self::WrongSize { .. }
+            | Self::BadManifest(_)
+            | Self::BadVersion(_)
+            | Self::WrongApplication { .. }
+            | Self::Expired
+            | Self::Downgrade { .. }
+            | Self::BadPackage(_)
+            | Self::Forbidden => None,
+        }
+    }
+}
 
-#[allow(clippy::needless_pass_by_value, reason = "used as `map_err(io)`")]
 fn io(error: std::io::Error) -> UpdateError {
-    UpdateError::Io(error.to_string())
+    UpdateError::Io(error.into())
+}
+
+/// [`io`], naming the file.
+fn io_at(path: &Path, error: std::io::Error) -> UpdateError {
+    let said = format!("{}: {error}", path.display());
+    UpdateError::Io(ServiceError::new(said).with_source(error).into())
 }
 
 /// Replaces the file at `path` with `contents` through
@@ -573,7 +601,7 @@ fn read_record(path: &Path) -> Result<Option<String>, UpdateError> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(Some(text.trim().to_owned())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(error) => Err(UpdateError::Io(format!("{}: {error}", path.display()))),
+        Err(error) => Err(io_at(path, error)),
     }
 }
 
@@ -619,7 +647,7 @@ fn turn(models: &Path) -> Result<Option<File>, UpdateError> {
             Err(error) => return Err(io(error)),
         }
     }
-    Err(UpdateError::Io(format!("{}: another update does not end", models.display())))
+    Err(UpdateError::Io(format!("{}: another update does not end", models.display()).into()))
 }
 
 /// The newest version that lies in `versions`, a model's folder: `None` when
@@ -627,7 +655,7 @@ fn turn(models: &Path) -> Result<Option<File>, UpdateError> {
 /// (`current`, a temporary file, a partial download) is passed over by its
 /// name; a folder that cannot be read is an error, not an empty one.
 fn newest_in(versions: &Path) -> Result<Option<Version>, UpdateError> {
-    let unread = |error| UpdateError::Io(format!("{}: {error}", versions.display()));
+    let unread = |error| io_at(versions, error);
     let entries = match std::fs::read_dir(versions) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -740,7 +768,7 @@ impl Installation {
         let id = match std::fs::read(&path) {
             Ok(bytes) => std::str::from_utf8(&bytes).ok().and_then(|text| text.trim().parse().ok()),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-            Err(error) => return Err(UpdateError::Io(format!("{}: {error}", path.display()))),
+            Err(error) => return Err(io_at(&path, error)),
         };
         if let Some(id) = id {
             return Ok(bucket_of(id));

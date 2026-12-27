@@ -35,8 +35,7 @@ impl FileStateStore {
     /// `app_id` is no such name, no home directory is known, or the
     /// directory could not be created.
     pub fn for_app(app_id: &str) -> Result<Self, ServiceError> {
-        let app_id = rustnative_core::app_id::checked(app_id)
-            .map_err(|error| ServiceError::new(error.to_string()))?;
+        let app_id = rustnative_core::app_id::checked(app_id).map_err(ServiceError::from_error)?;
         let base = state_home(|name| std::env::var_os(name))
             .ok_or_else(|| ServiceError::new("neither XDG_STATE_HOME nor HOME is set"))?;
         Self::in_directory(base.join(app_id).join("state"))

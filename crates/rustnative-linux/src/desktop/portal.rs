@@ -18,6 +18,7 @@ use std::time::Duration;
 
 use gio::prelude::*;
 
+use super::DesktopError;
 use super::held::{Held, Method, ask};
 
 /// The portal service.
@@ -71,7 +72,7 @@ fn object_path(connection: &gio::DBusConnection, kind: &str, token: &str) -> Str
 const REQUEST_INTERFACE: &str = "org.freedesktop.portal.Request";
 const SESSION_INTERFACE: &str = "org.freedesktop.portal.Session";
 
-type Outcome = Result<Response, String>;
+type Outcome = Result<Response, DesktopError>;
 type Answer = std::rc::Rc<std::cell::RefCell<Option<tokio::sync::oneshot::Sender<Outcome>>>>;
 
 /// Gives the request its one outcome; a later one is no news.
@@ -133,7 +134,7 @@ fn hear_loss(connection: &gio::DBusConnection, answer: &Answer) -> gio::SignalSu
                 // The call itself may start it: an owner where none was.
                 let last = signal.parameters.child_value(1).get::<String>();
                 if last.is_some_and(|last| !last.is_empty()) {
-                    finish(&answer, Err("the portal stopped before the person answered".into()));
+                    finish(&answer, Err(DesktopError::PortalStopped));
                 }
             }
         ),
@@ -173,7 +174,7 @@ pub(crate) async fn open_session(
     connection: &gio::DBusConnection,
     interface: &str,
     method: &str,
-) -> Result<(String, Held), String> {
+) -> Result<(String, Held), DesktopError> {
     let options: HashMap<String, glib::Variant> =
         HashMap::from([("session_handle_token".to_owned(), token().to_variant())]);
     let bus = connection.clone();
@@ -185,7 +186,10 @@ pub(crate) async fn open_session(
         move |reply| opened(&bus, reply, SESSION_INTERFACE),
     )
     .await
-    .map_err(|error| format!("the portal opened no session for {interface}: {error}"))
+    .map_err(|cause| DesktopError::NoSession {
+        interface: interface.to_owned(),
+        cause: Box::new(cause),
+    })
 }
 
 /// Calls `interface.method` on the portal with `arguments(token)` (whose
@@ -203,7 +207,7 @@ pub async fn request(
     interface: &str,
     method: &str,
     arguments: impl FnOnce(&str) -> glib::Variant,
-) -> Result<Response, String> {
+) -> Result<Response, DesktopError> {
     request_within(OPENING, interface, method, arguments).await
 }
 
@@ -212,9 +216,8 @@ async fn request_within(
     interface: &str,
     method: &str,
     arguments: impl FnOnce(&str) -> glib::Variant,
-) -> Result<Response, String> {
-    let connection =
-        gio::bus_get_future(gio::BusType::Session).await.map_err(|error| error.to_string())?;
+) -> Result<Response, DesktopError> {
+    let connection = gio::bus_get_future(gio::BusType::Session).await?;
     let token = token();
     let path = request_path(&connection, &token);
     let (answer, answered) = tokio::sync::oneshot::channel();
@@ -230,9 +233,13 @@ async fn request_within(
         move |reply| opened(&bus, reply, REQUEST_INTERFACE),
     )
     .await
-    .map_err(|error| format!("the portal opened no request for {interface}.{method}: {error}"))?;
+    .map_err(|cause| DesktopError::NoRequest {
+        interface: interface.to_owned(),
+        method: method.to_owned(),
+        cause: Box::new(cause),
+    })?;
     let _returned = (handle != path).then(|| hear(&connection, &handle, &answer));
-    let outcome = answered.await.map_err(|_| "the portal's answer was lost".to_owned())?;
+    let outcome = answered.await.map_err(|_| DesktopError::PortalStopped)?;
     // Answered, or gone with its portal: there is no dialog to take back.
     shown.keep();
     outcome

@@ -95,7 +95,7 @@ fn read<T>(
         ERROR_FILE_NOT_FOUND => Ok(false),
         status => {
             let error = std::io::Error::from_raw_os_error(i32::try_from(status).unwrap_or(0));
-            Err(ServiceError::new(format!("reading {subkey}: {error}")))
+            Err(ServiceError::new(format!("reading {subkey}: {error}")).with_source(error))
         }
     }
 }

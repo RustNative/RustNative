@@ -48,9 +48,8 @@ use rustnative_update::{read_version_record, write_atomically};
 
 mod folders;
 
-#[allow(clippy::needless_pass_by_value, reason = "used as `map_err(io)`")]
 fn io(error: std::io::Error) -> UpdateError {
-    UpdateError::Io(error.to_string())
+    UpdateError::Io(error.into())
 }
 
 /// An installation's updater: the shared decision, and how Windows stages
@@ -442,7 +441,7 @@ impl Launcher {
         // A launcher has no console, and starts nothing else that sets this.
         rustnative_core::log::set_error_log(crate::crash::log);
         let version = read_version(&self.root, "current")?
-            .ok_or_else(|| UpdateError::Io("no version is current".to_owned()))?;
+            .ok_or_else(|| UpdateError::Io("no version is current".into()))?;
         let (version, mut program) = match self.start(&version) {
             Ok(program) => (version, program),
             Err(reason) => self.start_previous(&version, &reason)?,
@@ -494,7 +493,7 @@ impl Launcher {
         version: &Version,
         reason: &NotStarted,
     ) -> Result<(Version, Child), UpdateError> {
-        let also = |more: &str| UpdateError::Io(format!("{reason}; {more}"));
+        let also = |more: &str| UpdateError::Io(format!("{reason}; {more}").into());
         let previous = read_version(&self.root, "previous")
             .map_err(|error| also(&format!("the version before it cannot be read: {error}")))?
             .filter(|previous| previous != version)
@@ -1050,6 +1049,7 @@ mod tests {
         std::fs::create_dir_all(installed.0.join("versions/1.0.0/app.exe")).unwrap();
         for _ in 0..2 {
             let Err(UpdateError::Io(error)) = installed.launch() else { panic!("it started") };
+            let error = error.to_string();
             let reasons: Vec<&str> = error.split("; ").collect();
             assert_eq!(reasons.len(), 2, "{error}");
             for (reason, version) in reasons.iter().zip(["2.0.0", "1.0.0"]) {
@@ -1074,6 +1074,7 @@ mod tests {
                 Some(same) => std::fs::write(installed.0.join("previous"), same).unwrap(),
             }
             let Err(UpdateError::Io(error)) = installed.launch() else { panic!("it started") };
+            let error = error.to_string();
             assert!(error.contains("2.0.0") && error.contains("no version before it"), "{error}");
         }
     }

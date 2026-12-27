@@ -37,7 +37,9 @@ impl ClipboardService for LinuxClipboard {
                 .await
                 .map_err(|_| ServiceError::new("the clipboard's owner does not answer"))?
                 .map(|text| text.map(|text| text.to_string()))
-                .map_err(|error| ServiceError::new(format!("reading the clipboard: {error}")))
+                .map_err(|error| {
+                    ServiceError::new(format!("reading the clipboard: {error}")).with_source(error)
+                })
         })
         .await
     }

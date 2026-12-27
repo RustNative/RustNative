@@ -105,6 +105,12 @@
 //!   built. To register during the run, give a component a clone of the
 //!   proof. A mapper registered on another thread used to be kept and never
 //!   run; it no longer compiles.
+//!
+//! # Migration (2026-12, typed errors)
+//!
+//! `desktop::open_uri::open` returns a [`desktop::DesktopError`] that says
+//! which step ended it and with which `glib::Error`. An error of a service
+//! keeps the one it came from (`std::error::Error::source`).
 #![deny(missing_docs)]
 
 pub mod desktop;

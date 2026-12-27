@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use gio::prelude::*;
 use rustnative_core::UrlPolicy;
 
+use super::DesktopError;
 use super::held::refused;
 
 const PORTAL: &str = "org.freedesktop.portal.Desktop";
@@ -33,7 +34,7 @@ pub enum Opened {
 ///
 /// `policy` refuses `url`, neither the portal nor a default handler could
 /// open it, or the portal did not say whether it did.
-pub async fn open(url: &str, policy: &UrlPolicy) -> Result<Opened, String> {
+pub async fn open(url: &str, policy: &UrlPolicy) -> Result<Opened, DesktopError> {
     open_with(url, policy, LIMIT_MS, default_handler).await
 }
 
@@ -49,11 +50,11 @@ pub(crate) async fn open_with<F>(
     policy: &UrlPolicy,
     limit_ms: i32,
     handler: impl FnOnce(String) -> F,
-) -> Result<Opened, String>
+) -> Result<Opened, DesktopError>
 where
     F: Future<Output = Result<(), glib::Error>>,
 {
-    policy.check(url).map_err(|refused| refused.to_string())?;
+    policy.check(url).map_err(DesktopError::Policy)?;
     if let Ok(connection) = gio::bus_get_future(gio::BusType::Session).await {
         let options: HashMap<String, glib::Variant> = HashMap::new();
         let opened = connection
@@ -75,13 +76,13 @@ where
             Err(error) if refused(&error) => {}
             // It may open the link yet, and a second handler would open it
             // twice (review A16).
-            Err(error) => return Err(format!("the portal did not answer for {url}: {error}")),
+            Err(cause) => return Err(DesktopError::MaybeOpened { url: url.to_owned(), cause }),
         }
     }
     handler(url.to_owned())
         .await
         .map(|()| Opened::DefaultHandler)
-        .map_err(|error| format!("no handler opened {url}: {error}"))
+        .map_err(|cause| DesktopError::NotOpened { url: url.to_owned(), cause })
 }
 
 #[cfg(test)]
@@ -128,7 +129,7 @@ mod tests {
             open("file:///etc/passwd", Ok(())).expect_err("the policy refuses it");
             let none = glib::Error::new(gio::IOErrorEnum::NotSupported, "no browser");
             let failed = open("https://example.com/", Err(none)).expect_err("its failure is ours");
-            assert!(failed.contains("no browser"), "{failed}");
+            assert!(failed.to_string().contains("no browser"), "{failed}");
             assert_eq!(
                 opened,
                 [
@@ -156,7 +157,7 @@ mod tests {
             let opened = glib::MainContext::default()
                 .block_on(open_with(link, &UrlPolicy::default(), 200, handler))
                 .expect_err("nobody said that it opened");
-            assert!(opened.contains("did not answer"), "{opened}");
+            assert!(matches!(opened, DesktopError::MaybeOpened { .. }), "{opened}");
             assert_eq!(portal.calls_to("OpenURI").len(), 1);
         });
     }

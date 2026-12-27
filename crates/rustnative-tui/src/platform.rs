@@ -42,7 +42,16 @@ impl fmt::Display for TuiError {
     }
 }
 
-impl std::error::Error for TuiError {}
+impl std::error::Error for TuiError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Terminal(error) => Some(error),
+            Self::State(error) => Some(error),
+            Self::Tree(error) => Some(error),
+            Self::ComponentPanicked(_) => None,
+        }
+    }
+}
 
 /// Runs an [`Application`] in the terminal the process was started in.
 ///

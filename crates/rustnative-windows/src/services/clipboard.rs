@@ -33,7 +33,7 @@ impl rustnative_core::ClipboardService for WindowsClipboard {
 pub(crate) fn read_text_now() -> Result<Option<String>, rustnative_core::ServiceError> {
     Clipboard::open()
         .and_then(|clipboard| Clipboard::text(&clipboard))
-        .map_err(|error| unavailable("reading", &error))
+        .map_err(|error| unavailable("reading", error))
 }
 
 /// Replaces the clipboard's content with `text`, synchronously. See
@@ -42,12 +42,13 @@ pub(crate) fn read_text_now() -> Result<Option<String>, rustnative_core::Service
 pub(crate) fn write_text_now(text: &str) -> Result<(), rustnative_core::ServiceError> {
     Clipboard::open()
         .and_then(|clipboard| Clipboard::set_text(&clipboard, text))
-        .map_err(|error| unavailable("writing", &error))
+        .map_err(|error| unavailable("writing", error))
 }
 
 #[cfg(windows)]
-fn unavailable(doing: &str, error: &std::io::Error) -> rustnative_core::ServiceError {
+fn unavailable(doing: &str, error: std::io::Error) -> rustnative_core::ServiceError {
     rustnative_core::ServiceError::new(format!("{doing} the clipboard failed: {error}"))
+        .with_source(error)
 }
 
 /// Serializes every test that touches the system clipboard: it is one

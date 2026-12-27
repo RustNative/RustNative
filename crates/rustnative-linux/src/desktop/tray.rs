@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use gio::prelude::*;
 
+use super::DesktopError;
 use super::held::Held;
 
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
@@ -152,9 +153,8 @@ impl Tray {
         tooltip: &str,
         menu: Vec<(String, String)>,
         action: impl Fn(String) + 'static,
-    ) -> Result<Self, String> {
-        let connection = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
-            .map_err(|error| error.to_string())?;
+    ) -> Result<Self, DesktopError> {
+        let connection = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)?;
         let state = Rc::new(RefCell::new(State {
             id: id.to_owned(),
             tooltip: tooltip.to_owned(),
@@ -165,8 +165,8 @@ impl Tray {
         let action: Rc<dyn Fn(String)> = Rc::new(action);
         let mut objects = Vec::new();
 
-        let item = gio::DBusNodeInfo::for_xml(ITEM_XML).map_err(|error| error.to_string())?;
-        let item = item.lookup_interface(ITEM_INTERFACE).ok_or("the item interface")?;
+        let item = gio::DBusNodeInfo::for_xml(ITEM_XML)?;
+        let item = item.lookup_interface(ITEM_INTERFACE).ok_or(DesktopError::UnexpectedAnswer)?;
         let (properties, activate) = (Rc::clone(&state), Rc::clone(&action));
         objects.push(Held::object(
             &connection,
@@ -207,12 +207,11 @@ impl Tray {
                         }
                     }
                 ))
-                .build()
-                .map_err(|error| error.to_string())?,
+                .build()?,
         ));
 
-        let menu = gio::DBusNodeInfo::for_xml(MENU_XML).map_err(|error| error.to_string())?;
-        let menu = menu.lookup_interface(MENU_INTERFACE).ok_or("the menu interface")?;
+        let menu = gio::DBusNodeInfo::for_xml(MENU_XML)?;
+        let menu = menu.lookup_interface(MENU_INTERFACE).ok_or(DesktopError::UnexpectedAnswer)?;
         let (calls, chosen) = (Rc::clone(&state), Rc::clone(&action));
         objects.push(Held::object(
             &connection,
@@ -299,8 +298,7 @@ impl Tray {
                         _ => Vec::<String>::new().to_variant(),
                     }
                 ))
-                .build()
-                .map_err(|error| error.to_string())?,
+                .build()?,
         ));
 
         let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
