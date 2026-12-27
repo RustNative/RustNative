@@ -245,7 +245,7 @@ fn problems(terminal: &TuiHarness, context: &str) -> Vec<String> {
     }
     let mut reachable = BTreeSet::new();
     let mut place = rustnative_core::FocusPlace::default();
-    while let Some(stop) = model.snapshot().next_focus(&place, false, |_| true) {
+    while let Some(stop) = model.snapshot().next_focus(&place, false, |_| true, |_| true) {
         if !reachable.insert(stop) {
             break;
         }

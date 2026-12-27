@@ -49,6 +49,16 @@ fn tab_scrolls_the_focused_control_into_view() {
 }
 
 #[test]
+fn an_arrow_key_follows_what_its_component_did() {
+    suites::an_arrow_key_follows_what_its_component_did(&mut HeadlessHost);
+}
+
+#[test]
+fn arrows_stay_among_the_rows_in_view() {
+    suites::arrows_stay_among_the_rows_in_view(&mut HeadlessHost);
+}
+
+#[test]
 fn arrows_choose_among_radio_buttons() {
     suites::arrows_choose_among_radio_buttons(&mut HeadlessHost);
 }

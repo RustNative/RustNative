@@ -20,7 +20,7 @@ pub(crate) mod pointer;
 
 pub(crate) use focus::{
     choose_next_radio, focus_next, focused_node, set_hovered, set_pressed, sync_focus, takes_keys,
-    told_keyboard,
+    told_keyboard, window_enabled,
 };
 pub(crate) use keys::{key_code, modifiers};
 

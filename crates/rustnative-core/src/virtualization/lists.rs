@@ -14,7 +14,7 @@ use super::{Axis, ExtentCache, ScrollAnchor, VirtualListStyle, VirtualRange};
 use crate::geometry::beyond_place;
 use crate::identity::NodeId;
 use crate::layout::{MeasuredItem, Rect, ScrollOffset};
-use crate::reconcile::TreeSnapshot;
+use crate::reconcile::{TreeNode, TreeSnapshot};
 
 /// What one virtual list is, beyond its measured extents.
 #[derive(Debug, Clone)]
@@ -149,10 +149,7 @@ impl VirtualLists {
             let offset = along(meta.style.axis, offset_of(*id));
             let anchor = extents.take_anchor();
             extents.scrolled_to(offset, anchor);
-            let length = match meta.style.axis {
-                Axis::Vertical => viewport.size().height,
-                Axis::Horizontal => viewport.size().width,
-            };
+            let length = length(meta.style.axis, viewport);
             let range = VirtualRange::compute(offset, length, extents, meta.style.overscan);
             if range == meta.range {
                 continue;
@@ -161,6 +158,35 @@ impl VirtualLists {
             self.pending.retain(|(pending, _)| pending != id);
             self.pending.push((*id, range));
         }
+    }
+
+    /// Whether a person sees `node`, as far as the virtual lists it is in
+    /// tell: whether the item it is, or is in, has any part in the viewport
+    /// of each. The items beyond, which a list builds ahead
+    /// ([`VirtualListStyle::overscan`]) or keeps, are not seen.
+    ///
+    /// `viewport_of` and `offset_of` are [`Self::update_ranges`]'s, asked
+    /// now, as a list may have been scrolled since.
+    #[must_use]
+    pub fn shows(
+        &self,
+        snapshot: &TreeSnapshot,
+        node: NodeId,
+        viewport_of: impl Fn(NodeId) -> Option<Rect>,
+        offset_of: impl Fn(NodeId) -> ScrollOffset,
+    ) -> bool {
+        let up = |node: &&TreeNode| snapshot.get(node.parent?);
+        std::iter::successors(snapshot.get(node), up).all(|item| {
+            let list = item.parent.and_then(|list| {
+                Some((self.extents.get(&list)?, self.meta.get(&list)?, viewport_of(list)?, list))
+            });
+            list.is_none_or(|(extents, meta, viewport, list)| {
+                let axis = meta.style.axis;
+                let offset = along(axis, offset_of(list));
+                VirtualRange::compute(offset, length(axis, viewport), extents, 0)
+                    .contains(item.item_index.unwrap_or(item.index))
+            })
+        })
     }
 
     /// The range changes not yet reported to a component.
@@ -291,6 +317,14 @@ const fn along(axis: Axis, offset: ScrollOffset) -> u64 {
     }
 }
 
+/// How much of a list a viewport shows along the list's own axis.
+fn length(axis: Axis, viewport: Rect) -> u32 {
+    match axis {
+        Axis::Vertical => viewport.size().height,
+        Axis::Horizontal => viewport.size().width,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -314,6 +348,32 @@ mod tests {
 
     fn viewport(height: i32) -> impl Fn(NodeId) -> Option<Rect> {
         move |_| Some(Rect::new(0, 0, 100, height))
+    }
+
+    #[test]
+    fn a_list_shows_an_item_with_any_part_in_its_viewport_and_none_it_built_ahead() {
+        let rows = (0..8).map(|index| {
+            let inside = [Node::label(format!("in-{index}"), "x")];
+            Node::column(format!("row-{index}"), inside).with_item_index(index)
+        });
+        let style = VirtualListStyle::new(100, ItemExtent::Fixed(20));
+        let tree = Node::column("root", [Node::virtual_list("list", style, rows)]);
+        let snapshot = TreeSnapshot::from_node(&tree).expect("a valid tree");
+        let mut lists = VirtualLists::default();
+        let shows = |lists: &VirtualLists, key: &str, offset| {
+            let at = |_| ScrollOffset::new(0, offset);
+            lists.shows(&snapshot, NodeId::from_key(key), viewport(60), at)
+        };
+        assert!(shows(&lists, "row-7", 0), "nothing is known of the list yet");
+        lists.sync(&snapshot);
+        for (offset, seen) in [(0, 0..3), (30, 1..5), (40, 2..5)] {
+            for index in 0..8 {
+                let expected = seen.contains(&index);
+                assert_eq!(shows(&lists, &format!("row-{index}"), offset), expected, "{index}");
+                assert_eq!(shows(&lists, &format!("in-{index}"), offset), expected, "in {index}");
+            }
+        }
+        assert!(shows(&lists, "list", 40) && shows(&lists, "root", 40));
     }
 
     #[test]

@@ -1020,14 +1020,18 @@ fn examples_name_no_backend() {
 /// what a UI Automation client asks an element to do, for which Windows
 /// presses keys that no keyboard has (U51k).
 const SENDS_INPUT: [&str; 4] = ["SendInput", "SetCursorPos", "mouse_event", "keybd_event"];
-const CLIENT_ACTS: [&str; 14] = [
+const CLIENT_ACTS: [&str; 18] = [
     "AddToSelection",
+    "Close",
     "Collapse",
     "DoDefaultAction",
     "Expand",
     "Invoke",
+    "Move",
     "Realize",
     "RemoveFromSelection",
+    "Resize",
+    "Scroll",
     "ScrollIntoView",
     "Select",
     "SetFocus",
@@ -1040,7 +1044,8 @@ const CLIENT_ACTS: [&str; 14] = [
 /// A function in a test file: what it names, and whether it is a test, and
 /// one that a plain `cargo test` leaves out. A method goes by its type's
 /// name, as whoever names the type may call it, or drop it. (A function
-/// that is handed on by its name, not called, goes unseen.)
+/// that is handed on by its name, not called, goes unseen; so does what a
+/// `macro_rules!` of the file does.)
 struct TestFn {
     name: String,
     at: String,
@@ -1244,6 +1249,10 @@ fn every_check_rejects_the_canary() {
             "`it_asks_through_a_function` may",
             "`it_moves_the_cursor` may",
             "`it_asks_in_a_macro` may",
+            "`it_scrolls` may",
+            "`it_closes` may",
+            "`it_moves` may",
+            "`it_resizes` may",
         ],
     );
 }

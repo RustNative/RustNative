@@ -328,6 +328,40 @@ impl NativeHarness {
         );
     }
 
+    /// Handles one message after another until `done`, and leaves the rest
+    /// in the queue: what is asked then finds the application between two.
+    /// `by_host` dispatches the framework's own message as a host's loop that
+    /// knows nothing of it does.
+    pub(crate) fn pump_until(by_host: bool, done: impl Fn() -> bool) {
+        let mut message = MSG::default();
+        for _ in 0..MAX_MESSAGES_PER_PUMP {
+            if done() {
+                return;
+            }
+            // SAFETY: as in `try_pump`.
+            let available =
+                unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) }
+                    != 0;
+            if !available {
+                // A task is run by another thread, which posts a message.
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                continue;
+            }
+            if by_host && message.message == super::WM_FRAMEWORK_SCHEDULE {
+                // SAFETY: a message just taken off this thread's queue.
+                unsafe {
+                    windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(
+                        &raw const message,
+                    )
+                };
+                continue;
+            }
+            let step = handle_message(&message).expect("pumping must not fail");
+            assert_ne!(step, LoopStep::Quit, "the application goes on");
+        }
+        panic!("it did not come about within {MAX_MESSAGES_PER_PUMP} messages");
+    }
+
     /// Whether a live window has deferred work or a resume outstanding: its
     /// next pump is still to come (S3).
     fn work_still_coming(&self) -> bool {

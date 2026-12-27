@@ -10,9 +10,10 @@ use std::fmt::Write as _;
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibilityTree, AnimatedProperty, AnimatedValue,
-    ContentSize, FocusPlace, LayoutCache, LayoutDirection, LayoutEngine, Node, NodeId, NodeKind,
-    Point, Rect, ResolvedStyle, ScrollOffset, ScrollPort, Size, Tabs, Theme, TreeDiff, TreeNode,
-    TreeOp, TreeSnapshot, VirtualLists, VirtualRange, content_clip, scroll_into_view,
+    ContentSize, FocusPlace, KeyCode, KeyModifiers, LayoutCache, LayoutDirection, LayoutEngine,
+    Node, NodeId, NodeKind, Point, Rect, ResolvedStyle, ScrollOffset, ScrollPort, Size, Tabs,
+    Theme, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange, content_clip,
+    scroll_into_view,
     virtualization::{index_of, item_at},
 };
 
@@ -791,7 +792,30 @@ impl HeadlessTree {
     /// where it stood before it went.
     #[must_use]
     pub fn next_focus(&self, backwards: bool) -> Option<NodeId> {
-        self.snapshot.next_focus(&self.focus_place, backwards, |_| true)
+        let in_view = |node: &TreeNode| self.in_view(node.id);
+        self.snapshot.next_focus(&self.focus_place, backwards, |_| true, in_view)
+    }
+
+    /// The radio button that `key`, pressed on the radio button `focused`,
+    /// goes to and chooses ([`TreeSnapshot::next_radio`]).
+    pub(crate) fn next_radio(
+        &self,
+        focused: NodeId,
+        key: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> Option<NodeId> {
+        let in_view = |node: &TreeNode| self.in_view(node.id);
+        self.snapshot.next_radio(focused, key, modifiers, |_| true, in_view)
+    }
+
+    /// Whether the virtual lists `id` is in show it.
+    fn in_view(&self, id: NodeId) -> bool {
+        self.lists.shows(
+            &self.snapshot,
+            id,
+            |list| self.nodes.get(&list).map(|node| node.rect),
+            |list| self.nodes.get(&list).map(|node| node.scroll).unwrap_or_default(),
+        )
     }
 
     /// The focused node, if any.
@@ -901,7 +925,7 @@ impl HeadlessTree {
     /// on every host this framework targets ([`TreeSnapshot::tab_order`]).
     #[must_use]
     pub fn tab_order(&self) -> Vec<NodeId> {
-        self.snapshot.tab_order(|_| true)
+        self.snapshot.tab_order(|_| true, |node| self.in_view(node.id))
     }
 
     /// The deepest interactable node under `point`, in window coordinates.

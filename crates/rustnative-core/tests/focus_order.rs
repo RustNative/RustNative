@@ -7,7 +7,10 @@
 )]
 
 use proptest::prelude::*;
-use rustnative_core::{FocusPlace, KeyCode, KeyModifiers, Node, NodeId, TreeSnapshot, perf};
+use rustnative_core::{
+    FocusPlace, ItemExtent, KeyCode, KeyModifiers, Node, NodeId, TreeNode, TreeSnapshot,
+    VirtualListStyle, perf,
+};
 
 /// A tree's shape: `(hidden, disabled, children)`; no children is a button.
 #[derive(Debug, Clone)]
@@ -57,7 +60,7 @@ fn step(
     let mut place = FocusPlace::default();
     place.follow(before, from);
     place.follow(after, from.filter(|node| after.contains(*node)));
-    after.next_focus(&place, backwards, |_| true)
+    after.next_focus(&place, backwards, |_| true, |_| true)
 }
 
 /// `shape` without the subtrees whose nodes are not in `kept`.
@@ -141,8 +144,8 @@ fn focus_that_fell_to_a_removed_nodes_container_stays_where_the_node_was() {
         // After the render, and again at the key press.
         place.follow(&after, id(container));
         place.follow(&after, id(container));
-        assert_eq!(after.next_focus(&place, false, |_| true), id("d"), "{container}");
-        assert_eq!(after.next_focus(&place, true, |_| true), id("b"), "{container}");
+        assert_eq!(after.next_focus(&place, false, |_| true, |_| true), id("d"), "{container}");
+        assert_eq!(after.next_focus(&place, true, |_| true, |_| true), id("b"), "{container}");
     }
 }
 
@@ -154,7 +157,7 @@ fn stepping_after_focus_was_given_up_starts_from_the_first_stop() {
     let mut place = FocusPlace::default();
     place.follow(&snapshot, Some(NodeId::from_key("b")));
     place.follow(&snapshot, None);
-    assert_eq!(snapshot.next_focus(&place, false, |_| true), Some(NodeId::from_key("a")));
+    assert_eq!(snapshot.next_focus(&place, false, |_| true, |_| true), Some(NodeId::from_key("a")));
 }
 
 // U36 L3: crossing a run of nodes that take no focus searched the whole run
@@ -171,7 +174,7 @@ fn crossing_ten_times_as_many_labels_visits_ten_times_as_many_nodes() {
         let mut place = FocusPlace::default();
         place.follow(&snapshot, Some(from));
         let _before_these = perf::take_visits();
-        assert_eq!(snapshot.next_focus(&place, backwards, |_| true), Some(to));
+        assert_eq!(snapshot.next_focus(&place, backwards, |_| true, |_| true), Some(to));
         perf::take_visits()
     };
     for backwards in [false, true] {
@@ -197,7 +200,7 @@ fn radios(name: &str, flags: &[(bool, bool, bool)]) -> Node {
 fn tab(snapshot: &TreeSnapshot, from: &str, backwards: bool) -> Option<String> {
     let mut place = FocusPlace::default();
     place.follow(snapshot, Some(NodeId::from_key(from)));
-    snapshot.next_focus(&place, backwards, |_| true).and_then(NodeId::local_key)
+    snapshot.next_focus(&place, backwards, |_| true, |_| true).and_then(NodeId::local_key)
 }
 
 const PLAIN: (bool, bool, bool) = (false, false, false);
@@ -231,8 +234,11 @@ fn tab_stops_at_the_chosen_radio_button_of_a_container_or_at_its_first() {
             let from = format!("r{from}");
             assert_eq!([tab(&from, false), tab(&from, true)], ["s0", "a"], "{from}");
         }
-        let order: Vec<_> =
-            snapshot.tab_order(|_| true).into_iter().filter_map(NodeId::local_key).collect();
+        let order: Vec<_> = snapshot
+            .tab_order(|_| true, |_| true)
+            .into_iter()
+            .filter_map(NodeId::local_key)
+            .collect();
         assert_eq!(order, ["a", stop, "s0", "b"]);
     }
 }
@@ -259,8 +265,11 @@ proptest! {
         let tree = Node::column("root", [radios("q", &[PLAIN]), radios("r", &flags)]);
         let snapshot = TreeSnapshot::from_node(&tree).unwrap();
         let from = from.index(flags.len());
+        // One that is disabled goes nowhere.
+        let on = !flags[from].1;
         let open = |at: &usize| !flags[*at].0 && !flags[*at].1;
-        let round: Vec<usize> = (from + 1..flags.len()).chain(0..from).filter(open).collect();
+        let round: Vec<usize> =
+            (from + 1..flags.len()).chain(0..from).filter(open).filter(|_| on).collect();
         let to = if backwards { round.last() } else { round.first() };
         let keys = if backwards {
             [KeyCode::ArrowUp, KeyCode::ArrowLeft]
@@ -268,7 +277,7 @@ proptest! {
             [KeyCode::ArrowDown, KeyCode::ArrowRight]
         };
         let press = |key, modifiers| {
-            snapshot.next_radio(NodeId::from_key(&format!("r{from}")), key, modifiers, |_| true)
+            snapshot.next_radio(NodeId::from_key(&format!("r{from}")), key, modifiers, |_| true, |_| true)
         };
         for key in keys {
             let expected = to.map(|at| NodeId::from_key(&format!("r{at}")));
@@ -276,5 +285,74 @@ proptest! {
             prop_assert_eq!(press(key, KeyModifiers { ctrl: true, ..KeyModifiers::default() }), None);
         }
         prop_assert_eq!(press(KeyCode::Tab, KeyModifiers::default()), None);
+    }
+}
+
+/// `built` of `count` rows of a virtual list, each a radio button, the
+/// `chosen` one chosen and the `disabled` ones disabled.
+fn rows(
+    count: usize,
+    built: impl IntoIterator<Item = usize>,
+    chosen: usize,
+    disabled: &[usize],
+) -> TreeSnapshot {
+    let rows = built.into_iter().map(|index| {
+        Node::radio(format!("r{index}"), "x", index == chosen)
+            .disabled(disabled.contains(&index))
+            .with_item_index(index)
+    });
+    let style = VirtualListStyle::new(count, ItemExtent::Fixed(20));
+    let list = Node::virtual_list("list", style, rows);
+    let tree = Node::column("root", [Node::button("a", "A"), list, Node::button("b", "B")]);
+    TreeSnapshot::from_node(&tree).unwrap()
+}
+
+// U51k fifth review 2.
+#[test]
+fn arrows_choose_no_radio_button_of_a_virtual_list_out_of_view_or_past_the_built_ones() {
+    use KeyCode::{ArrowDown, ArrowUp};
+    let any = 0..usize::MAX;
+    for (what, count, built, disabled, seen, from, key, to) in [
+        ("the next", 100, vec![4, 5, 6, 7], &[][..], 5..7, 5, ArrowDown, Some(6)),
+        ("built ahead", 100, vec![4, 5, 6, 7], &[], 5..7, 6, ArrowDown, None),
+        ("built ahead, up", 100, vec![4, 5, 6, 7], &[], 5..7, 5, ArrowUp, None),
+        ("the last built", 100, vec![4, 5, 6, 7], &[], any.clone(), 7, ArrowDown, None),
+        ("the first built", 100, vec![4, 5, 6, 7], &[], any.clone(), 4, ArrowUp, None),
+        ("past a disabled one", 100, vec![4, 5, 6, 7], &[5], any.clone(), 4, ArrowDown, Some(6)),
+        ("a disabled one, then unseen", 100, vec![4, 5, 6], &[5], 4..6, 4, ArrowDown, None),
+        ("kept, far from the rest", 100, vec![4, 50, 51], &[], 50..52, 4, ArrowDown, None),
+        ("the end, and not the start", 100, vec![98, 99], &[], any.clone(), 99, ArrowDown, None),
+        ("round a list built whole", 3, vec![0, 1, 2], &[], any.clone(), 2, ArrowDown, Some(0)),
+        ("round it, up", 3, vec![0, 1, 2], &[], any.clone(), 0, ArrowUp, Some(2)),
+        ("not round one half in view", 3, vec![0, 1, 2], &[], 1..3, 2, ArrowDown, None),
+    ] {
+        let snapshot = rows(count, built, from, disabled);
+        let in_view = |node: &TreeNode| node.item_index.is_some_and(|index| seen.contains(&index));
+        let id = |index| NodeId::from_key(&format!("r{index}"));
+        let next = snapshot.next_radio(id(from), key, KeyModifiers::default(), |_| true, in_view);
+        assert_eq!(next, to.map(id), "{what}");
+    }
+}
+
+// U51k fifth review 2.
+#[test]
+fn tab_enters_a_virtual_list_of_radio_buttons_at_the_chosen_one_or_the_first_in_view() {
+    for (chosen, seen, stop) in [
+        (5, 6..8, "r5"),
+        (50, 6..8, "r6"),
+        // Nothing of it is in view: it is reached all the same.
+        (50, 0..0, "r4"),
+    ] {
+        let snapshot = rows(100, 4..10, chosen, &[]);
+        let in_view = |node: &TreeNode| node.item_index.is_some_and(|index| seen.contains(&index));
+        for (from, backwards) in [("a", false), ("b", true)] {
+            let mut place = FocusPlace::default();
+            place.follow(&snapshot, Some(NodeId::from_key(from)));
+            let to = snapshot.next_focus(&place, backwards, |_| true, in_view);
+            assert_eq!(to.and_then(NodeId::local_key).as_deref(), Some(stop), "{chosen}");
+        }
+        let order = snapshot.tab_order(|_| true, in_view);
+        let order: Vec<_> = order.into_iter().filter_map(NodeId::local_key).collect();
+        assert_eq!(order, ["a", stop, "b"]);
     }
 }

@@ -813,7 +813,12 @@ impl TuiModel {
     pub fn next_focus(&self, backwards: bool) -> Option<NodeId> {
         // What is wholly transparent, itself or by an ancestor, is not drawn
         // here at all.
-        self.snapshot.next_focus(&self.focus_place, backwards, |node| self.is_shown(node.id))
+        self.snapshot.next_focus(
+            &self.focus_place,
+            backwards,
+            |node| self.is_shown(node.id),
+            |node| self.in_view(node.id),
+        )
     }
 
     /// The radio button that `key`, pressed on the radio button `focused`,
@@ -824,7 +829,23 @@ impl TuiModel {
         key: KeyCode,
         modifiers: KeyModifiers,
     ) -> Option<NodeId> {
-        self.snapshot.next_radio(focused, key, modifiers, |node| self.is_shown(node.id))
+        self.snapshot.next_radio(
+            focused,
+            key,
+            modifiers,
+            |node| self.is_shown(node.id),
+            |node| self.in_view(node.id),
+        )
+    }
+
+    /// Whether the virtual lists `id` is in show it.
+    fn in_view(&self, id: NodeId) -> bool {
+        self.lists.shows(
+            &self.snapshot,
+            id,
+            |list| self.nodes.get(&list).map(|node| node.rect),
+            |list| self.nodes.get(&list).map(|node| node.scroll).unwrap_or_default(),
+        )
     }
 
     pub(crate) fn set_hovered(&mut self, id: Option<NodeId>) {

@@ -28,8 +28,8 @@ use crate::node::Children;
 /// // The row is deleted: the host sees no node focused now.
 /// let after = rows(&["a", "b", "d"])?;
 /// place.follow(&after, None);
-/// assert_eq!(after.next_focus(&place, false, |_| true), id("d"));
-/// assert_eq!(after.next_focus(&place, true, |_| true), id("b"));
+/// assert_eq!(after.next_focus(&place, false, |_| true, |_| true), id("d"));
+/// assert_eq!(after.next_focus(&place, true, |_| true, |_| true), id("b"));
 /// # Ok::<(), rustnative_core::TreeError>(())
 /// ```
 #[derive(Debug, Clone, Default)]
@@ -77,10 +77,12 @@ impl TreeSnapshot {
     /// nowhere it is the first or the last. `None` only when nothing can
     /// take focus.
     ///
-    /// Of the radio buttons in one container the chosen one is a stop, or
-    /// the first when none is chosen or the chosen one takes no focus. From
-    /// any of them the next stop is outside, unless nothing else takes focus;
-    /// [`Self::next_radio`] moves among them.
+    /// Of the radio buttons in one container the chosen one is a stop. With
+    /// none chosen, or a chosen one that takes no focus or that a virtual
+    /// list has not built, it is the first that `in_view` says a person sees
+    /// ([`VirtualLists::shows`](crate::VirtualLists::shows)), or else the
+    /// first. From any of them the next stop is outside, unless nothing else
+    /// takes focus; [`Self::next_radio`] moves among them.
     ///
     /// It walks from `place`, so a key press costs the distance to the next
     /// stop, not the window (L3-F30).
@@ -94,10 +96,10 @@ impl TreeSnapshot {
     /// let ok = Some(NodeId::from_key("ok"));
     /// let no = Some(NodeId::from_key("no"));
     /// let mut place = FocusPlace::default();
-    /// assert_eq!(snapshot.next_focus(&place, false, |_| true), ok);
+    /// assert_eq!(snapshot.next_focus(&place, false, |_| true, |_| true), ok);
     /// place.follow(&snapshot, ok);
-    /// assert_eq!(snapshot.next_focus(&place, false, |_| true), no);
-    /// assert_eq!(snapshot.next_focus(&place, true, |_| true), no, "wraps");
+    /// assert_eq!(snapshot.next_focus(&place, false, |_| true, |_| true), no);
+    /// assert_eq!(snapshot.next_focus(&place, true, |_| true, |_| true), no, "wraps");
     /// # Ok::<(), rustnative_core::TreeError>(())
     /// ```
     #[must_use]
@@ -106,6 +108,7 @@ impl TreeSnapshot {
         place: &FocusPlace,
         backwards: bool,
         accept: impl Fn(&TreeNode) -> bool,
+        in_view: impl Fn(&TreeNode) -> bool,
     ) -> Option<NodeId> {
         let root = self.children.get(&None).and_then(|roots| roots.first()).copied()?;
         if self.get(root)?.hidden {
@@ -118,7 +121,7 @@ impl TreeSnapshot {
             None => None,
         };
         let left = place.node.and_then(|node| self.radio_group(node));
-        let mut stops = self.stops(&accept);
+        let mut stops = self.stops(&accept, &in_view);
         let mut at = from.unwrap_or(first);
         // One lap: at most every node once, ending where it began.
         for _ in 0..self.nodes.len() {
@@ -132,13 +135,17 @@ impl TreeSnapshot {
             self.is_shown(*id)
                 && self.get(*id).is_some_and(|node| takes_focus(node) && accept(node))
         });
-        stays.or_else(|| self.radio_stop(left?, &accept))
+        stays.or_else(|| self.radio_stop(left?, &accept, &in_view))
     }
 
     /// Every node Tab stops at ([`Self::next_focus`]), in order.
     #[must_use]
-    pub fn tab_order(&self, accept: impl Fn(&TreeNode) -> bool) -> Vec<NodeId> {
-        let mut stops = self.stops(&accept);
+    pub fn tab_order(
+        &self,
+        accept: impl Fn(&TreeNode) -> bool,
+        in_view: impl Fn(&TreeNode) -> bool,
+    ) -> Vec<NodeId> {
+        let mut stops = self.stops(&accept, &in_view);
         self.ordered_nodes()
             .into_iter()
             .filter(|node| self.is_shown(node.id) && stops(node))
@@ -151,6 +158,7 @@ impl TreeSnapshot {
     fn stops<'a>(
         &'a self,
         accept: &'a impl Fn(&TreeNode) -> bool,
+        in_view: &'a impl Fn(&TreeNode) -> bool,
     ) -> impl FnMut(&TreeNode) -> bool + 'a {
         let mut met = None;
         move |node| {
@@ -158,7 +166,7 @@ impl TreeSnapshot {
                 return takes_focus(node) && accept(node);
             };
             if met.is_none_or(|(met, _)| met != group) {
-                met = Some((group, self.radio_stop(group, accept)));
+                met = Some((group, self.radio_stop(group, accept, in_view)));
             }
             met == Some((group, Some(node.id)))
         }
@@ -169,7 +177,13 @@ impl TreeSnapshot {
     /// that is enabled, shown and taken by `accept`, Up and Left the one
     /// before, wrapping round. Left and Right mean the same from right to
     /// left, as in a browser. `None` for any other key or node, with a
-    /// modifier held, and when there is no other to go to.
+    /// modifier held, when `focused` is disabled, and when there is no other
+    /// to go to.
+    ///
+    /// In a virtual list it goes to no radio button that `in_view` says a
+    /// person does not see ([`VirtualLists::shows`](crate::VirtualLists::shows)),
+    /// and past none that the list has not built: it stops at the last one in
+    /// view, and goes round only a list that is built whole.
     ///
     /// A host that moves focus itself focuses it and dispatches
     /// [`Event::Toggled`](crate::Event::Toggled) with `on: true` for it.
@@ -181,7 +195,9 @@ impl TreeSnapshot {
     /// let sizes = ["small", "medium", "large"].map(|size| Node::radio(size, size, size == "small"));
     /// let snapshot = TreeSnapshot::from_node(&Node::column("sizes", sizes))?;
     /// let id = NodeId::from_key;
-    /// let press = |from, key| snapshot.next_radio(id(from), key, KeyModifiers::default(), |_| true);
+    /// let press = |from, key| {
+    ///     snapshot.next_radio(id(from), key, KeyModifiers::default(), |_| true, |_| true)
+    /// };
     /// assert_eq!(press("small", KeyCode::ArrowDown), Some(id("medium")));
     /// assert_eq!(press("small", KeyCode::ArrowUp), Some(id("large")), "wraps");
     /// assert_eq!(press("small", KeyCode::Home), None);
@@ -194,6 +210,7 @@ impl TreeSnapshot {
         key: KeyCode,
         modifiers: KeyModifiers,
         accept: impl Fn(&TreeNode) -> bool,
+        in_view: impl Fn(&TreeNode) -> bool,
     ) -> Option<NodeId> {
         let backwards = match key {
             KeyCode::ArrowDown | KeyCode::ArrowRight => false,
@@ -204,17 +221,24 @@ impl TreeSnapshot {
             return None;
         }
         let group = self.radio_group(focused)?;
-        let index = self.get(focused)?.index;
-        let takes = |node: &&TreeNode| node.index != index && takes_focus(node) && accept(node);
-        let (mut before, mut after) = (Vec::new(), Vec::new());
-        for radio in self.radios(group).filter(takes) {
-            if radio.index < index { before.push(radio.id) } else { after.push(radio.id) }
+        let mut last = self.get(focused).filter(|node| !node.disabled)?;
+        let items = self.get(group)?.virtualization.map(|list| list.item_count.max(1));
+        let siblings = self.child_ids(group);
+        let from = last.index;
+        for step in 1..siblings.len() {
+            let ahead = if backwards { siblings.len() - step } else { step };
+            let node = self.get(*siblings.get((from + ahead) % siblings.len())?)?;
+            // What a list has not built between the two may be one as well.
+            let (first, second) = if backwards { (node, last) } else { (last, node) };
+            if items.is_some_and(|items| (item(first) + 1) % items != item(second)) {
+                return None;
+            }
+            if is_radio(node) && !node.hidden && takes_focus(node) && accept(node) {
+                return in_view(node).then_some(node.id);
+            }
+            last = node;
         }
-        if backwards {
-            before.pop().or_else(|| after.pop())
-        } else {
-            after.first().or_else(|| before.first()).copied()
-        }
+        None
     }
 
     /// The container whose radio buttons `id` is one of.
@@ -228,13 +252,23 @@ impl TreeSnapshot {
     }
 
     /// Where Tab enters the radio buttons of `group`.
-    fn radio_stop(&self, group: NodeId, accept: impl Fn(&TreeNode) -> bool) -> Option<NodeId> {
-        let chosen =
-            |node: &TreeNode| matches!(node.control, Some(Control::Radio { selected: true, .. }));
-        let mut open =
-            self.radios(group).filter(|node| takes_focus(node) && accept(node)).peekable();
-        let first = open.peek().map(|node| node.id);
-        open.find(|node| chosen(node)).map(|node| node.id).or(first)
+    fn radio_stop(
+        &self,
+        group: NodeId,
+        accept: impl Fn(&TreeNode) -> bool,
+        in_view: impl Fn(&TreeNode) -> bool,
+    ) -> Option<NodeId> {
+        let (mut first, mut first_seen) = (None, None);
+        for node in self.radios(group).filter(|node| takes_focus(node) && accept(node)) {
+            if matches!(node.control, Some(Control::Radio { selected: true, .. })) {
+                return Some(node.id);
+            }
+            first = first.or(Some(node.id));
+            if first_seen.is_none() && in_view(node) {
+                first_seen = Some(node.id);
+            }
+        }
+        first_seen.or(first)
     }
 
     /// Whether `id` is in the tree, and neither it nor a container it is in
@@ -329,6 +363,11 @@ impl TreeSnapshot {
 
 fn takes_focus(node: &TreeNode) -> bool {
     node.accessibility.is_focusable() && !node.disabled
+}
+
+/// Which item of its list `node` is.
+fn item(node: &TreeNode) -> usize {
+    node.item_index.unwrap_or(node.index)
 }
 
 fn is_radio(node: &TreeNode) -> bool {

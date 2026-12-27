@@ -574,9 +574,16 @@
 //!   keyboard**, on every host that moves focus itself:
 //!   [`TreeSnapshot::next_focus`] stops at the chosen one, or the first, and
 //!   leaves them all. Such a host asks [`TreeSnapshot::next_radio`] what an
-//!   arrow key goes to and chooses, after it dispatched the `KeyDown`.
+//!   arrow key goes to and chooses, after it dispatched the `KeyDown` and
+//!   brought its tree up to what the component made of it.
 //!   [`TreeSnapshot::tab_order`] is every stop. Give radio buttons that are
 //!   not one choice a container each.
+//! - **Of radio buttons that are the items of a virtual list the keyboard
+//!   reaches those in view**, which [`VirtualLists::shows`] tells a host: an
+//!   arrow key stops at the last of them, as it would otherwise choose one
+//!   that nobody sees, and Tab enters at the first when the chosen one is not
+//!   built. A person scrolls for the others. A long choice is better a
+//!   [`Control::ListBox`] or [`Control::Select`].
 //!
 //! A negative length in a class or a declaration is ignored for every
 //! property but a margin, as a browser ignores it. A negative maximum or

@@ -800,6 +800,16 @@ impl Renderer {
             .update_ranges(|id| layout.get(&id).copied(), |id| scroll_offset(registry, id));
     }
 
+    /// Whether the virtual lists `id` is in show it.
+    pub(crate) fn in_view(&self, id: NodeId) -> bool {
+        self.virtual_lists.shows(
+            &self.snapshot,
+            id,
+            |list| self.layout.get(&list).copied(),
+            |list| scroll_offset(&self.registry, list),
+        )
+    }
+
     /// Virtual lists that need a different window of items, for the
     /// registry to report to their components.
     pub(crate) fn take_range_changes(&mut self) -> Vec<(NodeId, VirtualRange)> {

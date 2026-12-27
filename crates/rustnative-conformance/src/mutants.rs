@@ -112,6 +112,9 @@ pub enum Mutation {
     TabUnseen,
     /// An arrow key among radio buttons chooses the next one twice.
     ArrowsChooseTwice,
+    /// An arrow key among radio buttons chooses the next one built as they
+    /// were before it, seen or not.
+    ArrowsIgnoreWhatShows,
     /// A key with a modifier goes to the focused field, never to a
     /// command's shortcut.
     ShortcutToField,
@@ -232,6 +235,18 @@ pub const ALL: &[Case] = &[
         suites::arrows_choose_among_radio_buttons,
         || MutantHost::new(Mutation::ArrowsChooseTwice),
         "chooses the radio button it goes to, once",
+    ),
+    (
+        "an_arrow_key_follows_what_its_component_did",
+        suites::an_arrow_key_follows_what_its_component_did,
+        || MutantHost::new(Mutation::ArrowsIgnoreWhatShows),
+        "as Disables left them",
+    ),
+    (
+        "arrows_stay_among_the_rows_in_view",
+        suites::arrows_stay_among_the_rows_in_view,
+        || MutantHost::new(Mutation::ArrowsIgnoreWhatShows),
+        "Tab and the arrows keep to the rows in view",
     ),
     (
         "a_shortcut_reaches_its_command_before_the_focused_field",
@@ -496,6 +511,20 @@ impl Driver for MutantDriver {
             Mutation::ArrowsChooseTwice if key != KeyCode::Tab => {
                 self.inner.press(key, modifiers)?;
                 if let Some(target) = self.inner.0.realized().focused() {
+                    self.inner.0.dispatch(Event::Toggled { target, on: true });
+                }
+                Ok(())
+            }
+            Mutation::ArrowsIgnoreWhatShows if key != KeyCode::Tab => {
+                let realized = self.inner.0.realized();
+                let focused = realized.focused();
+                let next = focused.and_then(|radio| {
+                    let snapshot = realized.snapshot();
+                    snapshot.next_radio(radio, key, modifiers, |_| true, |_| true)
+                });
+                self.inner.press(key, modifiers)?;
+                let stayed = self.inner.0.realized().focused() == focused;
+                if let Some(target) = next.filter(|_| stayed) {
                     self.inner.0.dispatch(Event::Toggled { target, on: true });
                 }
                 Ok(())

@@ -729,8 +729,8 @@ impl HeadlessApp {
             return;
         }
         self.dispatch(Event::KeyDown { target: focused, key, modifiers });
-        let snapshot = self.realized().snapshot();
-        let next = focused.and_then(|radio| snapshot.next_radio(radio, key, modifiers, |_| true));
+        let tree = self.realized();
+        let next = focused.and_then(|radio| tree.next_radio(radio, key, modifiers));
         if let Some(next) = next {
             self.move_focus(Some(next), false);
             self.dispatch(Event::Toggled { target: next, on: true });

@@ -19,7 +19,6 @@
 use rustnative_core::{
     Event, GamepadAxis, GamepadButton, GamepadPoller, GamepadSource, GamepadState,
 };
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetActiveWindow;
 use windows_sys::Win32::UI::Input::XboxController::{
     XINPUT_GAMEPAD, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK,
     XINPUT_GAMEPAD_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_RIGHT,
@@ -30,6 +29,7 @@ use windows_sys::Win32::UI::Input::XboxController::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
 use super::super::runtime::Runtime;
+use super::super::util::active_window;
 use super::super::win32::{best_effort, ignored_by_contract};
 
 /// `SetTimer` id for gamepad polling on a top-level window.
@@ -237,8 +237,7 @@ pub(crate) fn poll(runtime: &mut Runtime) {
         IDLE_INTERVAL_MS
     };
     set_interval(runtime, Some(interval));
-    // SAFETY: `GetActiveWindow` takes no arguments.
-    if changes.is_empty() || unsafe { GetActiveWindow() } != runtime.window {
+    if changes.is_empty() || active_window() != runtime.window {
         return;
     }
     let Some(target) = first_interested(runtime) else {

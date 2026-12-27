@@ -1545,6 +1545,18 @@ impl<T: Terminal> Session<T> {
                 true
             }
             (_, Some(Control::Radio { .. })) => {
+                use KeyCode::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+                if !matches!(key.code, ArrowDown | ArrowLeft | ArrowRight | ArrowUp) {
+                    return false;
+                }
+                // Among what the component shows now, which the key can have
+                // changed since the last frame.
+                if !matches!(
+                    self.contained_in(window, |session| session.realize_and_animate(window)),
+                    Some(Ok(()))
+                ) {
+                    return false;
+                }
                 let model = self.models.get(&window);
                 let next =
                     model.and_then(|model| model.next_radio(target, key.code, key.modifiers));

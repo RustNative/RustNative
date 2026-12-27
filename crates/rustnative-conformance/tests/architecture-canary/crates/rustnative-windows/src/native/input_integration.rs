@@ -1,4 +1,4 @@
-//! Tests that send real input, three of them without saying so.
+//! Tests that send real input, all but one of them without saying so.
 
 fn choose(item: &Item) {
     item.Select();
@@ -25,6 +25,26 @@ fn it_moves_the_cursor() {
 #[test]
 fn it_asks_in_a_macro() {
     ask!(item, |it| it.Toggle());
+}
+
+#[test]
+fn it_scrolls() {
+    item().Scroll();
+}
+
+#[test]
+fn it_closes() {
+    item().Close();
+}
+
+#[test]
+fn it_moves() {
+    item().Move();
+}
+
+#[test]
+fn it_resizes() {
+    item().Resize();
 }
 
 #[test]

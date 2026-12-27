@@ -4,11 +4,12 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rustnative_core::{
-    Application, CalendarDate, Component, ComponentContext, Control, Event, KeyCode, LayoutStyle,
-    Node, NodeId, Size, SizeMode, Window, WindowId, WindowRequests,
+    Application, CalendarDate, Command, CommandId, Component, ComponentContext, Control, Event,
+    KeyCode, KeyModifiers, LayoutStyle, Node, NodeId, PanicPolicy, Shortcut, Size, SizeMode,
+    Window, WindowId, WindowRequests,
 };
 use windows::Win32::UI::Accessibility::{
     IUIAutomationLegacyIAccessiblePattern, IUIAutomationSelectionItemPattern,
@@ -16,12 +17,16 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Controls::{EM_SETSEL, EM_UNDO, UDM_SETPOS32};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, VK_DOWN, VK_ESCAPE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, VK_DOWN, VK_ESCAPE, VK_F2, VK_F3, VK_UP,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    PostMessageW, WM_CHAR, WM_CLEAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    GW_ENABLEDPOPUP, GetWindow, LB_SETCURSEL, MB_OK, MessageBoxW, PostMessageW, SendMessageW,
+    WM_CHAR, WM_CLEAR, WM_CLOSE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_SETTEXT,
 };
 
 use super::harness::NativeHarness;
+use super::uia::subclass::list_of;
 use super::uia_integration::with_client;
 use super::uia_kinds_integration::second_item;
 
@@ -196,20 +201,125 @@ fn native_uia_a_choice_in_a_combo_box_is_told_once() {
     told_once("select");
 }
 
-/// Fields that show what is written in them, and Escape opens a dialog; so
-/// does Down, among the radio buttons.
+/// Catches: a client's choice taken for the second half of the one before,
+/// though a person chose something else in between.
+// U51k fifth review 4.
+#[test]
+fn native_a_choice_made_again_after_a_person_chose_another_is_told() {
+    for key in ["list", "select"] {
+        let told = Told::default();
+        let mut application = Application::new(
+            Choices::new(Props { told: told.clone(), keeps: false }),
+            Window::new("choices", Size::new(320, 400)),
+        );
+        // SAFETY: `application` outlives `harness`.
+        let mut harness = unsafe { NativeHarness::attach(&mut application) };
+        let hwnd = harness.expect_control(WindowId::PRIMARY, key);
+        let list = if key == "select" { list_of(hwnd).expect("its list") } else { hwnd };
+        super::util::focus_window(hwnd);
+        let started = Instant::now();
+        // As the older interface chooses, twice, and a person's Up between.
+        harness.send(list, LB_SETCURSEL, 1, 0);
+        harness.post(hwnd, WM_KEYDOWN, usize::from(VK_UP), 0);
+        harness.send(list, LB_SETCURSEL, 1, 0);
+        let took = started.elapsed();
+        let target = NodeId::from_key(key);
+        assert_eq!(*told.borrow(), [1, 0, 1].map(|item| (target, item)), "{key}, in {took:?}");
+    }
+}
+
+/// Fields that show what is written in them, and a dialog that a key in them
+/// opens, each in its own way ([`OPENS`]); so does Down, among the radio
+/// buttons.
 struct Writes {
     log: Rc<RefCell<Vec<Event>>>,
     windows: Option<WindowRequests>,
     text: String,
+    /// How many tasks were asked for that open the dialog when they are done.
+    tasks: u32,
+    dialog: Dialog,
+}
+
+/// What [`Writes`] opens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dialog {
+    /// A window of the application's own.
+    Own,
+    /// One whose component panics as it is first rendered.
+    Panics,
+    /// A message box, which runs a loop of its own inside the callback.
+    Box,
+    /// One of another thread, as the system's pickers are.
+    Elsewhere,
+    /// One that disables the window, and then cannot be shown.
+    Fails,
+}
+
+/// Panics as it is rendered.
+struct Broken;
+
+impl Component for Broken {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        panic!("the dialog's own")
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+/// Shows a message box over `owner` until it is closed.
+fn message_box(owner: HWND) {
+    let text = super::util::wide("Go on?");
+    // SAFETY: a live window, and texts that outlive the call.
+    unsafe { MessageBoxW(owner, text.as_ptr(), text.as_ptr(), MB_OK) };
+}
+
+/// The keys that open the dialog of [`Writes`]: Escape as the component hears
+/// of it, F2 as a command's shortcut, and F3 by a task that ends later, which
+/// is handled in this backend's loop or, where that is `true`, in a host's.
+const OPENS: [(u16, bool); 4] = [(VK_ESCAPE, false), (VK_F2, false), (VK_F3, false), (VK_F3, true)];
+
+const OPEN: CommandId = CommandId::new("told.open");
+
+impl Writes {
+    fn open(&self) {
+        let window = Window::new("dialog", Size::new(320, 400));
+        let windows = self.windows.as_ref().expect("it was rendered");
+        let owner = super::window_handles::get(WindowId::PRIMARY).expect("it is open");
+        match self.dialog {
+            Dialog::Own => {
+                let dialog = Choices::new(Props { told: Told::default(), keeps: true });
+                windows.open(dialog, window, Some(WindowId::PRIMARY));
+            }
+            Dialog::Panics => {
+                windows.open(Broken, window, Some(WindowId::PRIMARY));
+            }
+            Dialog::Box => message_box(owner as HWND),
+            Dialog::Elsewhere => drop(std::thread::spawn(move || message_box(owner as HWND))),
+            // SAFETY: a live window of this thread.
+            Dialog::Fails => unsafe {
+                EnableWindow(owner as HWND, 0);
+                EnableWindow(owner as HWND, 1);
+            },
+        }
+    }
 }
 
 impl Component for Writes {
     type Props = ();
-    type Message = ();
+    /// A task has ended.
+    type Message = u32;
 
     fn new((): ()) -> Self {
-        Self { log: Rc::default(), windows: None, text: "typed".to_owned() }
+        let text = "typed".to_owned();
+        Self { log: Rc::default(), windows: None, text, tasks: 0, dialog: Dialog::Own }
     }
 
     fn props(&self) -> &() {
@@ -232,20 +342,30 @@ impl Component for Writes {
         )
     }
 
-    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+    fn render(&mut self, context: &mut ComponentContext<'_, u32>) -> Node {
         self.windows = Some(context.windows());
+        let key = Shortcut::new(KeyCode::Function(2), KeyModifiers::default());
+        context.command(Command::new(OPEN, "Open").shortcut(key));
+        let task = self.tasks;
+        context.effect("task", task, move |effects| {
+            if task > 0 {
+                effects.spawn(async move { task });
+            }
+            Box::new(|| {})
+        });
         self.view()
+    }
+
+    fn message(&mut self, _: u32) {
+        self.open();
     }
 
     fn update(&mut self, event: Event) {
         match &event {
             Event::TextChanged { value, .. } => self.text.clone_from(value),
-            Event::KeyDown { key: KeyCode::Escape | KeyCode::ArrowDown, .. } => {
-                let dialog = Choices::new(Props { told: Told::default(), keeps: true });
-                let window = Window::new("dialog", Size::new(320, 400));
-                let windows = self.windows.as_ref().expect("it was rendered");
-                windows.open(dialog, window, Some(WindowId::PRIMARY));
-            }
+            Event::KeyDown { key: KeyCode::Escape | KeyCode::ArrowDown, .. } => self.open(),
+            Event::Command { id } if *id == OPEN => self.open(),
+            Event::KeyDown { key: KeyCode::Function(3), .. } => self.tasks += 1,
             _ => {}
         }
         self.log.borrow_mut().push(event);
@@ -254,9 +374,16 @@ impl Component for Writes {
 
 /// Runs `test` with a [`Writes`], and what it heard.
 fn with_writes(test: impl FnOnce(&mut NativeHarness, &RefCell<Vec<Event>>)) {
-    let component = Writes::new(());
+    with_writes_and(Dialog::Own, test);
+}
+
+/// [`with_writes`], where what it opens is a `dialog`.
+fn with_writes_and(dialog: Dialog, test: impl FnOnce(&mut NativeHarness, &RefCell<Vec<Event>>)) {
+    let mut component = Writes::new(());
+    component.dialog = dialog;
     let log = component.log.clone();
     let mut application = Application::new(component, Window::new("writes", Size::new(320, 320)));
+    application.set_panic_policy(PanicPolicy::ReportAndContinue);
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     test(&mut harness, &log);
@@ -271,14 +398,158 @@ fn write(harness: &mut NativeHarness, key: &str, text: u8) -> HWND {
     hwnd
 }
 
-/// Has the component open its dialog, as `key` pressed in `hwnd` does.
-fn open_dialog(harness: &mut NativeHarness, hwnd: HWND, key: u16) {
-    for message in [WM_KEYDOWN, WM_KEYUP] {
-        harness.post(hwnd, message, usize::from(key), 0);
-    }
-    harness.pump();
+/// Has the component open its dialog, as `key` pressed in `hwnd` does, and
+/// leaves the application as it is right after that.
+fn just_open_dialog(harness: &mut NativeHarness, hwnd: HWND, (key, by_host): (u16, bool)) {
+    // SAFETY: a live window of this thread, and plain values.
+    let posted = unsafe { PostMessageW(hwnd, WM_KEYDOWN, usize::from(key), 0) };
+    assert_ne!(posted, 0);
     let owner = harness.hwnd(WindowId::PRIMARY);
-    assert!(!super::uia::reachable(owner).enabled, "the dialog is open");
+    NativeHarness::pump_until(by_host, || !super::uia::reachable(owner).enabled);
+}
+
+/// [`just_open_dialog`], and whatever comes of it.
+fn open_dialog(harness: &mut NativeHarness, hwnd: HWND, how: (u16, bool)) {
+    just_open_dialog(harness, hwnd, how);
+    harness.post(hwnd, WM_KEYUP, usize::from(how.0), 0);
+}
+
+// U51k fifth review 1. (What another thread sends is handled as what this one
+// does, and this one is sure to be in time.)
+#[test]
+fn native_what_is_written_as_a_dialog_opens_is_undone_and_untold() {
+    for how in OPENS {
+        with_writes(|harness, log| {
+            let input = write(harness, "input", b'a');
+            let shown = super::util::window_text(input);
+            just_open_dialog(harness, input, how);
+            log.borrow_mut().clear();
+            let text: Vec<u16> = "by a client\0".encode_utf16().collect();
+            harness.send(input, WM_SETTEXT, 0, text.as_ptr() as isize);
+            let told = |event: &&Event| matches!(event, Event::TextChanged { .. });
+            assert_eq!(log.borrow().iter().find(told), None, "{how:?}");
+            assert_eq!(super::util::window_text(input), shown, "{how:?}");
+        });
+    }
+}
+
+/// Catches: a kind of dialog the window behind does not hear of. A client
+/// writes there while it is open, and closes it.
+// U51k fifth review 1.
+#[test]
+fn native_no_kind_of_dialog_opens_without_the_window_behind_it_hearing() {
+    for dialog in [Dialog::Box, Dialog::Elsewhere] {
+        for (key, by_host) in OPENS {
+            let case = format!("{dialog:?}, by {key:#x}, in a host's loop: {by_host}");
+            with_writes_and(dialog, |harness, log| {
+                let owner = harness.hwnd(WindowId::PRIMARY) as usize;
+                let input = write(harness, "input", b'a') as usize;
+                let shown = super::util::window_text(input as HWND);
+                log.borrow_mut().clear();
+                let client = std::thread::spawn(move || {
+                    let until = Instant::now() + Duration::from_secs(20);
+                    let (owner, input) = (owner as HWND, input as HWND);
+                    let text: Vec<u16> = "by a client\0".encode_utf16().collect();
+                    let mut wrote = false;
+                    while Instant::now() < until {
+                        let behind = !super::uia::reachable(owner).enabled;
+                        if wrote && !behind {
+                            return true;
+                        }
+                        // SAFETY: (whole block) windows that are live, or
+                        // refused; a text that outlives the call it is for.
+                        unsafe {
+                            if behind && !wrote {
+                                SendMessageW(input, WM_SETTEXT, 0, text.as_ptr() as isize);
+                                wrote = true;
+                            }
+                            // Until it closes: at first it may not be there.
+                            let over = GetWindow(owner, GW_ENABLEDPOPUP);
+                            if behind && !over.is_null() && over != owner {
+                                PostMessageW(over, WM_CLOSE, 0, 0);
+                            }
+                        }
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    false
+                });
+                // SAFETY: a live window of this thread, and plain values.
+                unsafe { PostMessageW(input as HWND, WM_KEYDOWN, usize::from(key), 0) };
+                NativeHarness::pump_until(by_host, || client.is_finished());
+                assert!(client.join().expect("the client"), "{case}: it opened and closed");
+                harness.pump();
+                let heard = log.borrow();
+                let told = |event: &&Event| matches!(event, Event::TextChanged { .. });
+                assert_eq!(heard.iter().find(told), None, "{case}");
+                let left = Event::FocusLost { target: NodeId::from_key("input") };
+                assert!(heard.contains(&left), "{case}: {heard:?}");
+                assert_eq!(super::util::window_text(input as HWND), shown, "{case}");
+            });
+        }
+    }
+}
+
+/// Catches: a window left without its keyboard, or taken to be without it, by
+/// a dialog that did not come up.
+// U51k fifth review 1.
+#[test]
+fn native_a_dialog_that_does_not_open_leaves_the_keyboard_where_it_was() {
+    for dialog in [Dialog::Fails, Dialog::Panics] {
+        for (key, by_host) in OPENS {
+            let case = format!("{dialog:?}, by {key:#x}, in a host's loop: {by_host}");
+            with_writes_and(dialog, |harness, log| {
+                let input = write(harness, "input", b'a');
+                // SAFETY: a live window of this thread, and plain values.
+                unsafe { PostMessageW(input, WM_KEYDOWN, usize::from(key), 0) };
+                let until = Instant::now() + Duration::from_millis(100);
+                NativeHarness::pump_until(by_host, || Instant::now() > until);
+                assert_eq!(super::util::focused_window(), input, "{case}");
+                log.borrow_mut().clear();
+                harness.post(input, WM_CHAR, usize::from(b'b'), 0);
+                harness.pump();
+                let told = |event: &Event| matches!(event, Event::TextChanged { .. });
+                assert!(log.borrow().iter().any(told), "{case}: {:?}", log.borrow());
+            });
+        }
+    }
+}
+
+/// Catches: a tree in a host's window left without the keyboard for good once
+/// the host has disabled its window and enabled it again.
+// U51k review 7.
+#[test]
+fn native_a_tree_its_host_disables_and_enables_keeps_the_keyboard() {
+    let host = super::test_support::TestWindow::new_top_level();
+    let component = Writes::new(());
+    let log = component.log.clone();
+    let mut application = Application::new(component, Window::new("tree", Size::new(320, 320)));
+    let embedded = crate::WindowsPlatform::new().embed(host.hwnd, &mut application, |tree| {
+        let input = super::context::with_runtime(tree.hwnd(), |runtime| {
+            let object = runtime.renderer.registry.get(NodeId::from_key("input"));
+            object.expect("a window").hwnd()
+        });
+        let input = input.expect("it is open");
+        let pump = || {
+            let until = Instant::now() + Duration::from_millis(50);
+            NativeHarness::pump_until(false, || Instant::now() > until);
+        };
+        super::util::focus_window(input);
+        pump();
+        // SAFETY: a live window of this thread.
+        unsafe { EnableWindow(tree.hwnd(), 0) };
+        assert_ne!(super::util::focused_window(), input, "while it is disabled");
+        // SAFETY: as above.
+        unsafe { EnableWindow(tree.hwnd(), 1) };
+        assert_eq!(super::util::focused_window(), input);
+        pump();
+        log.borrow_mut().clear();
+        // SAFETY: a live window of this thread, and plain values.
+        unsafe { PostMessageW(input, WM_CHAR, usize::from(b'b'), 0) };
+        pump();
+        let told = |event: &Event| matches!(event, Event::TextChanged { .. });
+        assert!(log.borrow().iter().any(told), "{:?}", log.borrow());
+    });
+    embedded.expect("it runs");
 }
 
 // U51k fourth review 2: a posted message is handled as this thread's own, as
@@ -288,7 +559,7 @@ fn native_what_is_posted_behind_a_dialog_is_undone_and_untold() {
     with_writes(|harness, log| {
         let input = write(harness, "input", b'a');
         assert!(log.borrow().iter().any(|event| matches!(event, Event::TextChanged { .. })));
-        open_dialog(harness, input, VK_ESCAPE);
+        open_dialog(harness, input, OPENS[0]);
         let shown = super::util::window_text(input);
         let spin = harness.expect_control(WindowId::PRIMARY, "spin");
         let arrows = harness.with_runtime(WindowId::PRIMARY, |runtime| {
@@ -320,14 +591,17 @@ fn native_what_is_posted_behind_a_dialog_is_undone_and_untold() {
 /// the control tells of it only as the dialog takes the keyboard.
 #[test]
 fn native_a_date_being_typed_when_its_component_opens_a_dialog_is_told() {
-    with_writes(|harness, log| {
-        // Half of a day or a month, whichever this person's dates begin with.
-        let date = write(harness, "date", b'1');
-        log.borrow_mut().clear();
-        open_dialog(harness, date, VK_ESCAPE);
-        let told = |event: &&Event| matches!(event, Event::DateChanged { .. });
-        assert_eq!(log.borrow().iter().filter(told).count(), 1, "{:?}", log.borrow());
-    });
+    for how in OPENS {
+        with_writes(|harness, log| {
+            // Half of a day or a month, whichever this person's dates begin with.
+            let date = write(harness, "date", b'1');
+            log.borrow_mut().clear();
+            open_dialog(harness, date, how);
+            let told = |event: &&Event| matches!(event, Event::DateChanged { .. });
+            let log = log.borrow();
+            assert_eq!(log.iter().filter(told).count(), 1, "{how:?}: {log:?}");
+        });
+    }
 }
 
 /// Catches: what a person wrote refused because the keyboard had left by the
@@ -363,7 +637,7 @@ fn native_an_arrow_key_that_opens_a_dialog_chooses_no_radio_button() {
         super::util::focus_window(one);
         harness.pump();
         log.borrow_mut().clear();
-        open_dialog(harness, one, VK_DOWN);
+        open_dialog(harness, one, (VK_DOWN, false));
         let chosen = |event: &&Event| matches!(event, Event::Toggled { .. });
         assert_eq!(log.borrow().iter().find(chosen), None);
         let owner = harness.hwnd(WindowId::PRIMARY);

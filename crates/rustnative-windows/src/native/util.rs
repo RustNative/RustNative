@@ -9,7 +9,7 @@ use std::os::windows::ffi::OsStrExt;
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect, ScreenToClient};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild,
     IsWindow,
@@ -84,7 +84,13 @@ pub(crate) fn focused_window() -> HWND {
     unsafe { GetFocus() }
 }
 
-/// Gives the keyboard to `hwnd`.
+/// The window of this thread that is active; null when none is.
+pub(crate) fn active_window() -> HWND {
+    // SAFETY: `GetActiveWindow` takes no arguments.
+    unsafe { GetActiveWindow() }
+}
+
+/// Gives the keyboard to `hwnd`, or to nothing where that is null.
 pub(crate) fn focus_window(hwnd: HWND) {
     // SAFETY: any handle value; it answers the window that had the keyboard.
     informational(unsafe { SetFocus(hwnd) });

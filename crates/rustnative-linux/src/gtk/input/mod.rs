@@ -342,9 +342,12 @@ impl WindowRegistry {
             return false;
         }
         let renderer = &runtime.renderer;
-        let next = renderer.snapshot.next_focus(&runtime.input.focus_place, backwards, |node| {
-            renderer.registry.get(node.id).is_some()
-        });
+        let next = renderer.snapshot.next_focus(
+            &runtime.input.focus_place,
+            backwards,
+            |node| renderer.registry.get(node.id).is_some(),
+            |node| renderer.in_view(node.id),
+        );
         let Some(object) = next.and_then(|next| renderer.registry.get(next)) else { return false };
         let direction = if backwards {
             gtk::DirectionType::TabBackward
@@ -359,20 +362,53 @@ impl WindowRegistry {
         moved
     }
 
-    /// The radio button with the keyboard, and the one that `key` goes to.
+    /// The node with the keyboard.
+    fn focused_node(&self, window: WindowId) -> Option<NodeId> {
+        let runtime = self.windows.get(&window)?;
+        runtime.renderer.registry.node_for_widget(&focus_widget(&runtime.root)?)
+    }
+
+    /// The radio button that `key`, pressed on `focused`, goes to.
     fn next_radio(
         &self,
         window: WindowId,
+        focused: NodeId,
         key: KeyCode,
         modifiers: KeyModifiers,
-    ) -> Option<(NodeId, gtk::CheckButton)> {
-        let runtime = self.windows.get(&window)?;
-        let renderer = &runtime.renderer;
-        let focused = renderer.registry.node_for_widget(&focus_widget(&runtime.root)?)?;
-        let next = renderer
-            .snapshot
-            .next_radio(focused, key, modifiers, |node| renderer.registry.get(node.id).is_some())?;
-        Some((focused, renderer.registry.get(next)?.widget.downcast_ref().cloned()?))
+    ) -> Option<gtk::CheckButton> {
+        let renderer = &self.windows.get(&window)?.renderer;
+        let next = renderer.snapshot.next_radio(
+            focused,
+            key,
+            modifiers,
+            |node| renderer.registry.get(node.id).is_some(),
+            |node| renderer.in_view(node.id),
+        )?;
+        renderer.registry.get(next)?.widget.downcast_ref().cloned()
+    }
+
+    /// Whether `key`, pressed on `focused`, is an arrow key that goes among
+    /// radio buttons, or that finds no other where a virtual list has them:
+    /// GTK would go on to one that nobody sees, and choose it.
+    fn goes_among_radios(
+        &self,
+        window: WindowId,
+        focused: NodeId,
+        key: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> bool {
+        let Some(runtime) = self.windows.get(&window) else { return false };
+        let snapshot = &runtime.renderer.snapshot;
+        let arrows =
+            [KeyCode::ArrowDown, KeyCode::ArrowUp, KeyCode::ArrowLeft, KeyCode::ArrowRight];
+        let radio = snapshot.get(focused).filter(|node| {
+            matches!(node.control, Some(rustnative_core::Control::Radio { .. }))
+                && arrows.contains(&key)
+                && modifiers == KeyModifiers::default()
+        });
+        let list = radio.and_then(|radio| snapshot.get(radio.parent?));
+        list.is_some_and(|list| list.virtualization.is_some())
+            || snapshot.next_radio(focused, key, modifiers, |_| true, |_| true).is_some()
     }
 
     /// An arrow key on a radio button: tells the component of the key, then
@@ -385,15 +421,19 @@ impl WindowRegistry {
         key: KeyCode,
         modifiers: KeyModifiers,
     ) -> Result<bool, crate::Error> {
-        let Some((pressed_on, _)) = self.next_radio(window, key, modifiers) else {
+        let Some(pressed_on) = self.focused_node(window) else { return Ok(false) };
+        if !self.goes_among_radios(window, pressed_on, key, modifiers) {
             return Ok(false);
-        };
+        }
         self.key(window, key, modifiers, true)?;
-        // Asked again: what the component did may have changed it, or taken
-        // the keyboard elsewhere.
-        let next = self.next_radio(window, key, modifiers);
-        let next = next.filter(|(focused, next)| *focused == pressed_on && next.grab_focus());
-        if let Some((_, next)) = next {
+        // Asked now: what the component did may have changed it, or taken
+        // the keyboard elsewhere. (GTK leaves it on a button that was hidden
+        // until later.)
+        if self.focused_node(window) != Some(pressed_on) {
+            return Ok(true);
+        }
+        let next = self.next_radio(window, pressed_on, key, modifiers);
+        if let Some(next) = next.filter(gtk::prelude::WidgetExt::grab_focus) {
             // As GTK does when a key moves it.
             if let Some(toplevel) = next.root().and_downcast::<gtk::Window>() {
                 GtkWindowExt::set_focus_visible(&toplevel, true);

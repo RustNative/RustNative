@@ -102,21 +102,26 @@ pub(crate) fn tell_choices(hwnd: HWND, node: &TreeNode) {
         _ if node.kind == NodeKind::TabBar => hwnd,
         Some(Control::ListBox { .. }) => hwnd,
         Some(Control::Select { .. }) => {
-            // A size too large for the field would be refused, and logged.
-            let mut info = COMBOBOXINFO {
-                cbSize: u32::try_from(size_of::<COMBOBOXINFO>()).unwrap_or_default(),
-                ..Default::default()
-            };
-            // SAFETY: a live combo box, and its size-stamped description.
-            if unsafe { GetComboBoxInfo(hwnd, &raw mut info) } == 0 {
+            let Some(list) = list_of(hwnd) else {
                 best_effort(false, "GetComboBoxInfo", "a client's choice is not told");
                 return;
-            }
-            info.hwndList
+            };
+            list
         }
         _ => return,
     };
     subclass(list, hwnd as usize);
+}
+
+/// The list that the combo box `hwnd` opens.
+pub(crate) fn list_of(hwnd: HWND) -> Option<HWND> {
+    // A size too large for the field would be refused, and logged.
+    let mut info = COMBOBOXINFO {
+        cbSize: u32::try_from(size_of::<COMBOBOXINFO>()).unwrap_or_default(),
+        ..Default::default()
+    };
+    // SAFETY: a live combo box, and its size-stamped description.
+    (unsafe { GetComboBoxInfo(hwnd, &raw mut info) } != 0).then_some(info.hwndList)
 }
 
 fn subclass(hwnd: HWND, data: usize) {
@@ -152,13 +157,15 @@ const ONE_CALL: Duration = Duration::from_millis(250);
 
 thread_local! {
     /// The choice a client's call has made, which it will ask for once more:
-    /// where, which item, and when this thread was done with it.
-    static CHOSE: Cell<Option<(HWND, WPARAM, Instant)>> = const { Cell::new(None) };
+    /// where, which item, what was shown chosen after it, and when this
+    /// thread was done with it.
+    static CHOSE: Cell<Option<(HWND, WPARAM, LRESULT, Instant)>> = const { Cell::new(None) };
 }
 
 /// Runs `choose`, which handles `message`, a client's choice of an item, and
 /// returns what it answers; or `None` where the client's call has already
-/// made that choice, and the control is left as it is.
+/// made that choice, and the control is left as it is. `shown` is the item
+/// the control shows chosen now.
 ///
 /// One `SelectionItem.Select` reaches the control as two choices of the same
 /// item, whatever became of the first (Windows 11 26100): one that takes the
@@ -169,24 +176,26 @@ thread_local! {
 /// The older interface asks once, and with the same message a list box and a
 /// combo box get twice from the other. So there the second is known by when
 /// it comes, and two of the older interface's own calls for one item within
-/// [`ONE_CALL`] are told as one.
+/// [`ONE_CALL`] are told as one, unless the control shows another item by
+/// then: a person chose in between, so the second asks for something new.
 fn once_a_call(
     list: HWND,
     message: u32,
     item: WPARAM,
+    shown: impl Fn() -> LRESULT,
     choose: impl FnOnce() -> LRESULT,
 ) -> Option<LRESULT> {
     let before = CHOSE.take();
     let again = message != TCM_SETCURFOCUS
-        && before.is_some_and(|(at, chosen, when)| {
-            (at, chosen) == (list, item) && when.elapsed() < ONE_CALL
+        && before.is_some_and(|(at, chosen, left, when)| {
+            (at, chosen, left) == (list, item, shown()) && when.elapsed() < ONE_CALL
         });
     if again {
         return None;
     }
     let answer = choose();
     if message != TCM_SETCURSEL {
-        CHOSE.set(Some((list, item, Instant::now())));
+        CHOSE.set(Some((list, item, shown(), Instant::now())));
     }
     Some(answer)
 }
@@ -221,7 +230,7 @@ fn subclass_proc_impl(
         match message {
             // The tab bar tells of this one itself.
             TCM_SETCURFOCUS => {
-                return once_a_call(hwnd, message, wparam, forward).unwrap_or_default();
+                return once_a_call(hwnd, message, wparam, current, forward).unwrap_or_default();
             }
             LB_SETCURSEL | TCM_SETCURSEL => {
                 let choose = || {
@@ -233,7 +242,7 @@ fn subclass_proc_impl(
                     answer
                 };
                 // What the control answers: a list the item, a tab bar the last.
-                return once_a_call(hwnd, message, wparam, choose).unwrap_or_else(|| {
+                return once_a_call(hwnd, message, wparam, current, choose).unwrap_or_else(|| {
                     let item = LRESULT::try_from(wparam).ok();
                     item.filter(|_| message == LB_SETCURSEL).unwrap_or_else(current)
                 });

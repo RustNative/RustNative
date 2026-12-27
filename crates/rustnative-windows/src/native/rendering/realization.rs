@@ -559,6 +559,16 @@ impl Renderer {
         virtual_lists.update_ranges(|id| layout.get(&id).copied(), |id| scroll.offset(id));
     }
 
+    /// Whether the virtual lists `id` is in show it.
+    pub(crate) fn in_view(&self, id: NodeId) -> bool {
+        self.virtual_lists.shows(
+            &self.snapshot,
+            id,
+            |list| self.layout.get(&list).copied(),
+            |list| self.scroll.offset(list),
+        )
+    }
+
     /// Virtual lists that need a different window of items realized, for
     /// the runtime to report to their components.
     ///

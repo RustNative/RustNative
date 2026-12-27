@@ -8,8 +8,9 @@ use std::time::Duration;
 use rustnative_core::environment::keys;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibleAction, ColumnStyle, Command, CommandId,
-    Component, ComponentContext, Composition, EdgeInsets, Event, InputInterest, KeyCode,
-    KeyModifiers, LayoutStyle, Lifecycle, Node, Overflow, Shortcut, Size, SizeMode, WindowRequests,
+    Component, ComponentContext, Composition, EdgeInsets, Event, InputInterest, ItemExtent,
+    KeyCode, KeyModifiers, LayoutStyle, Lifecycle, Node, Overflow, Shortcut, Size, SizeMode,
+    VirtualListStyle, VirtualRange, WindowRequests,
 };
 
 use super::{Probe, is, run, window};
@@ -29,6 +30,12 @@ pub(crate) enum Scene {
     /// Three radio buttons in a container, the middle one chosen, between
     /// two buttons.
     Choices,
+    /// [`Scene::Choices`], where the component answers an arrow key pressed
+    /// on the middle one before anything is chosen.
+    Changes(Change),
+    /// A virtual list of radio buttons, higher than what shows of it, the
+    /// first one chosen, between two buttons.
+    Rows,
     /// A field, and a Ctrl+S command.
     Shortcut,
     /// The window's width, read from the environment.
@@ -45,6 +52,24 @@ pub(crate) enum Scene {
     Unsaved,
 }
 
+/// What a component does about an arrow key on a radio button.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Change {
+    /// Disables that one.
+    Disables,
+    /// Removes that one.
+    Removes,
+    /// Hides that one.
+    Hides,
+    /// Disables the one after it.
+    DisablesNext,
+}
+
+/// How many radio buttons [`Scene::Rows`] has, and how high each is: three
+/// show at a time.
+const ROWS: usize = 100;
+const ROW: u32 = 48;
+
 /// A component that records what reaches it, for the input suites.
 pub(crate) struct Recorder {
     props: (Probe, Scene),
@@ -52,8 +77,49 @@ pub(crate) struct Recorder {
     windows: Option<WindowRequests>,
     /// Whether the button was pressed, so nothing keeps the window open.
     saved: bool,
-    /// The radio button chosen in [`Scene::Choices`].
+    /// The radio button chosen among several.
     chosen: String,
+    /// Whether the key of [`Scene::Changes`] was pressed.
+    changed: bool,
+    /// The rows of [`Scene::Rows`] to build.
+    range: VirtualRange,
+}
+
+impl Recorder {
+    /// What [`Scene::Changes`] shows.
+    fn changes(&self, change: Change) -> Node {
+        let did = |what| self.changed && change == what;
+        let shown = |key: &&str| *key != "middle" || !did(Change::Removes);
+        let radios = ["top", "middle", "bottom"].into_iter().filter(shown).map(|key| {
+            let disabled = match key {
+                "middle" => did(Change::Disables),
+                "bottom" => did(Change::DisablesNext),
+                _ => false,
+            };
+            Node::radio(key, key, self.chosen == key)
+                .disabled(disabled)
+                .hidden(key == "middle" && did(Change::Hides))
+        });
+        let choices = Node::column("choices", radios);
+        Node::column("root", [Node::button("before", "Before"), choices])
+    }
+
+    /// What [`Scene::Rows`] shows.
+    fn rows(&self) -> Node {
+        let rows = self.range.indices().map(|index| {
+            let key = format!("row-{index}");
+            Node::radio(&key, &key, self.chosen == key).with_item_index(index)
+        });
+        let list = Node::virtual_list_with_layout(
+            "list",
+            VirtualListStyle::new(ROWS, ItemExtent::Fixed(ROW)),
+            LayoutStyle::new().width(SizeMode::Fixed(160)).height(SizeMode::Fixed(3 * ROW)),
+            rows,
+        );
+        let buttons = [("before", "Before"), ("after", "After")];
+        let [before, after] = buttons.map(|(key, label)| Node::button(key, label));
+        Node::column("root", [before, list, after])
+    }
 }
 
 fn key_of(target: rustnative_core::NodeId) -> String {
@@ -64,7 +130,9 @@ impl Component for Recorder {
     type Props = (Probe, Scene);
     type Message = ();
     fn new(props: (Probe, Scene)) -> Self {
-        Self { props, windows: None, saved: false, chosen: "middle".to_owned() }
+        let chosen = if props.1 == Scene::Rows { "row-0" } else { "middle" }.to_owned();
+        let range = VirtualRange::EMPTY;
+        Self { props, windows: None, saved: false, chosen, changed: false, range }
     }
     fn props(&self) -> &(Probe, Scene) {
         &self.props
@@ -119,6 +187,8 @@ impl Component for Recorder {
                     ],
                 )
             }
+            Scene::Changes(change) => self.changes(*change),
+            Scene::Rows => self.rows(),
             Scene::Shortcut => {
                 context.command(
                     Command::new(SAVE, "Save").shortcut(Shortcut::ctrl(KeyCode::Character('s'))),
@@ -169,6 +239,12 @@ impl Component for Recorder {
             Event::KeyDown { key: KeyCode::Character(character), .. } => {
                 probe.record(format!("key:{character}"));
             }
+            Event::KeyDown { target: Some(target), key: KeyCode::ArrowDown, .. }
+                if is(target, "middle") =>
+            {
+                self.changed = true;
+            }
+            Event::VisibleRangeChanged { range, .. } => self.range = range,
             Event::Lifecycle(lifecycle) => probe.record(format!("lifecycle:{lifecycle:?}")),
             Event::WindowCloseRequested { window } => {
                 probe.record("close");
@@ -336,6 +412,105 @@ pub fn arrows_choose_among_radio_buttons(host: &mut impl ConformanceHost) {
             seen,
             steps.map(|(.., focused)| focused),
             "{name}: Tab stops at the chosen one alone, and arrows go round"
+        );
+        Ok(())
+    });
+}
+
+/// An arrow key on a radio button goes by what its component did about the
+/// key, as in a browser: from one that was disabled or removed nowhere, and
+/// past one that was disabled.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot press
+/// keys or read focus there and the gap is not declared.
+pub fn an_arrow_key_follows_what_its_component_did(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    let suite = "an_arrow_key_follows_what_its_component_did";
+    for (change, chosen) in [
+        (Change::Disables, None),
+        (Change::Removes, None),
+        (Change::Hides, Some("bottom")),
+        (Change::DisablesNext, Some("top")),
+    ] {
+        run_scene(host, suite, Scene::Changes(change), |driver, probe| {
+            for _ in 0..2 {
+                driver.press(KeyCode::Tab, KeyModifiers::default())?;
+            }
+            assert_eq!(driver.focused()?.as_deref(), Some("middle"), "{name}: Tab enters there");
+            driver.press(KeyCode::ArrowDown, KeyModifiers::default())?;
+            let expected: Vec<String> = chosen.iter().map(|key| format!("chose:{key}")).collect();
+            assert_eq!(
+                probe.events(),
+                expected,
+                "{name}: an arrow goes among the radio buttons as {change:?} left them"
+            );
+            if chosen.is_some() {
+                assert_eq!(driver.focused()?.as_deref(), chosen, "{name}: {change:?}");
+            }
+            Ok(())
+        });
+    }
+}
+
+/// Among the radio buttons of a virtual list an arrow key stops at the last
+/// one a person sees, whatever the list has built beyond it, and Tab enters at
+/// the chosen one, or at the first in view when that one is not built.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot press
+/// keys or read focus there and the gap is not declared.
+pub fn arrows_stay_among_the_rows_in_view(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    let suite = "arrows_stay_among_the_rows_in_view";
+    run_scene(host, suite, Scene::Rows, |driver, probe| {
+        use KeyCode::{ArrowDown, ArrowUp, Tab};
+        let walk = |driver: &mut dyn Driver,
+                    steps: &[(KeyCode, bool, &str)]|
+         -> Result<(), Unsupported> {
+            let mut seen = Vec::new();
+            for (key, shift, _) in steps {
+                driver.press(*key, KeyModifiers { shift: *shift, ..KeyModifiers::default() })?;
+                seen.push(driver.focused()?.unwrap_or_default());
+            }
+            let expected: Vec<&str> = steps.iter().map(|(.., focused)| *focused).collect();
+            assert_eq!(seen, expected, "{name}: Tab and the arrows keep to the rows in view");
+            Ok(())
+        };
+        walk(
+            driver,
+            &[
+                (Tab, false, "before"),
+                (Tab, false, "row-0"),
+                (ArrowDown, false, "row-1"),
+                (ArrowDown, false, "row-2"),
+                (ArrowDown, false, "row-2"),
+                (ArrowUp, false, "row-1"),
+                (ArrowUp, false, "row-0"),
+                (ArrowUp, false, "row-0"),
+            ],
+        )?;
+        // Five rows on, which every driver can do: the chosen one, which has
+        // the keyboard, goes.
+        driver.scroll("list", 240);
+        walk(
+            driver,
+            &[
+                (Tab, false, "row-5"),
+                (ArrowDown, false, "row-6"),
+                (ArrowDown, false, "row-7"),
+                (ArrowDown, false, "row-7"),
+                (Tab, true, "before"),
+                (Tab, false, "row-7"),
+                (Tab, false, "after"),
+            ],
+        )?;
+        assert_eq!(
+            probe.events(),
+            [1, 2, 1, 0, 6, 7].map(|row| format!("chose:row-{row}")),
+            "{name}: an arrow chooses only what it goes to, and Tab nothing"
         );
         Ok(())
     });
