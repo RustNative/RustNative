@@ -80,6 +80,13 @@ pub enum Error {
         /// Which window and node it was realizing.
         context: NativeContext,
     },
+    /// The application is single-instance (`LinuxPlatform::with_app_id`) and
+    /// its running instance does not answer, so this launch started nothing.
+    /// The person has been told, in a dialog.
+    InstanceNotAnswering {
+        /// The application's id.
+        app_id: String,
+    },
     /// A foreign node's widget could not be made.
     ForeignUnavailable {
         /// The node's foreign kind.
@@ -136,6 +143,7 @@ impl Error {
             Self::UnsupportedHost
             | Self::NoDisplay { .. }
             | Self::ComponentPanicked { .. }
+            | Self::InstanceNotAnswering { .. }
             | Self::TreeTooDeep { .. } => NativeContext::none(),
         }
     }
@@ -161,6 +169,11 @@ impl fmt::Display for Error {
                 }
                 Ok(())
             }
+            Self::InstanceNotAnswering { app_id } => write!(
+                f,
+                "`{app_id}` is already running and does not answer; close it, or end its \
+                 process, and start it again"
+            ),
             Self::ForeignUnavailable { kind, reason, context } => {
                 write!(f, "no widget for foreign kind `{kind}`: {reason}")?;
                 if !context.is_empty() {

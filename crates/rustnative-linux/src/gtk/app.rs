@@ -8,7 +8,7 @@ use rustnative_core::Application;
 use super::backend::Backend;
 use crate::Error;
 use crate::desktop::Session;
-use crate::desktop::single_instance::{Claim, claim, forward, launch_token};
+use crate::desktop::single_instance::{Launch, launch, launch_token};
 use crate::toolkit::RunOptions;
 
 /// Initializes GTK on this thread, answering a missing display server as
@@ -37,6 +37,27 @@ pub(crate) fn refuse_nested() -> Result<(), Error> {
     })
 }
 
+/// What the person knows the application as: its window's title, or its id
+/// when that has none.
+pub(super) fn known_as<'a>(application: &'a Application, app_id: &'a str) -> &'a str {
+    let title = application.window().title().trim();
+    if title.is_empty() { app_id } else { title }
+}
+
+/// Says on the screen that the application `name` runs and does not answer,
+/// and returns once that is closed. A launch from the desktop has no terminal to read an
+/// error in, so without this nothing at all would be seen to happen.
+fn tell_the_person(name: &str) {
+    let dialog = gtk::AlertDialog::builder()
+        .modal(false)
+        .message(format!("{name} is already running, but it does not answer."))
+        .detail("Close it, or end its process, and then start it again.")
+        .build();
+    // How it was closed makes no difference.
+    let closed = dialog.choose_future(gtk::Window::NONE);
+    drop(gtk::glib::MainContext::default().block_on(closed));
+}
+
 pub(crate) fn run_application(
     application: &mut Application,
     options: &RunOptions,
@@ -49,7 +70,7 @@ pub(crate) fn run_application(
     let mut _instance = None;
     if let Some(app_id) = options.app_id.as_deref() {
         gtk::glib::set_prgname(Some(app_id));
-        match claim(app_id, |activation| {
+        let activated = |activation: crate::desktop::single_instance::Activation| {
             if let Some(window) = super::registry::gtk_window(rustnative_core::WindowId::PRIMARY) {
                 if let Some(token) = &activation.token {
                     window.set_startup_id(token);
@@ -62,19 +83,17 @@ pub(crate) fn run_application(
                     rustnative_core::Event::DeepLink { url },
                 ));
             }
-        }) {
-            // Another instance runs: it gets this launch's link (or just
+        };
+        let url = options.launch_url.as_deref();
+        match launch(app_id, url, launch_token().as_deref(), activated) {
+            Ok(Launch::Run(instance)) => _instance = instance,
+            // Another instance runs: it got this launch's link (or just
             // comes forward) and this one ends.
-            Claim::AlreadyRunning => {
-                if !forward(app_id, options.launch_url.as_deref(), launch_token().as_deref()) {
-                    rustnative_core::log::error(
-                        "rustnative: the running instance could not be reached; this launch ends",
-                    );
-                }
-                return Ok(());
+            Ok(Launch::HandedOver) => return Ok(()),
+            Err(error) => {
+                tell_the_person(known_as(application, app_id));
+                return Err(error);
             }
-            Claim::First(instance) => _instance = Some(instance),
-            Claim::Unavailable => {}
         }
     }
     rustnative_core::dev::capture_panics();

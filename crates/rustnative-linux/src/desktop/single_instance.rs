@@ -8,18 +8,27 @@
 //! directly. A later launch finds the name owned, calls `Open` (with its
 //! URL) or `Activate` (without one) on it, passing the launch's activation
 //! token so the compositor lets the first instance's window come forward,
-//! and exits.
+//! and exits. When the running instance does not answer, the launch fails and
+//! the person is told ([`launch`]).
 //!
 //! The session bus is per login session, so two people signed in to one
 //! machine each get their own instance. A bus whose policy lets another
 //! user in changes nothing: a call from another user is refused, and a name
 //! another user holds is not our running instance.
+//!
+//! Another program of the *same* user can take the name first, and is then
+//! sent this application's links. Nothing here prevents that: programs of one
+//! user trust each other on their session bus, where any of them could also
+//! read the messages. `docs/linux.md` says what an application does about it.
 
 use std::collections::HashMap;
 
 use gio::prelude::*;
 
 use super::held::Held;
+
+/// How long a launch waits for the running instance's answer, as on Windows.
+const PATIENCE_MS: i32 = 10_000;
 
 const INTERFACE: &str = "org.freedesktop.Application";
 const XML: &str = r#"<node><interface name="org.freedesktop.Application">
@@ -182,6 +191,54 @@ fn claim_on(
     Claim::Unavailable
 }
 
+/// How a launch of a single-instance application goes on.
+#[derive(Debug)]
+pub(crate) enum Launch {
+    /// This process runs the application: as its one instance, or on its own
+    /// where there is no telling ([`Claim::Unavailable`]).
+    Run(Option<Instance>),
+    /// The running instance has the link; this process is done.
+    HandedOver,
+}
+
+/// Becomes the instance of `app_id`, or hands `url` (or just "come forward")
+/// to the one that is running. `activated` hears every later launch.
+///
+/// # Errors
+///
+/// The running instance does not answer within ten seconds. Starting beside it
+/// would give two processes one state store, so the launch fails, as on
+/// Windows. The link stays queued at that instance, which opens it if it
+/// recovers.
+pub(crate) fn launch(
+    app_id: &str,
+    url: Option<&str>,
+    token: Option<&str>,
+    activated: impl Fn(Activation) + 'static,
+) -> Result<Launch, crate::Error> {
+    let activated = std::rc::Rc::new(activated);
+    let claimed = || {
+        let activated = std::rc::Rc::clone(&activated);
+        claim(app_id, move |activation| activated(activation))
+    };
+    match claimed() {
+        Claim::First(instance) => return Ok(Launch::Run(Some(instance))),
+        Claim::Unavailable => return Ok(Launch::Run(None)),
+        Claim::AlreadyRunning => {}
+    }
+    if forward(app_id, url, token) {
+        return Ok(Launch::HandedOver);
+    }
+    // It may have been ending, and then the name is free now. Nothing less
+    // will do: an instance did run, and where there is no telling, it may still.
+    match claimed() {
+        Claim::First(instance) => Ok(Launch::Run(Some(instance))),
+        Claim::AlreadyRunning | Claim::Unavailable => {
+            Err(crate::Error::InstanceNotAnswering { app_id: app_id.to_owned() })
+        }
+    }
+}
+
 /// This launch's activation token, from the environment the launcher set.
 #[must_use]
 pub fn launch_token() -> Option<String> {
@@ -235,7 +292,7 @@ fn forward_on(
                 Some(&arguments),
                 None,
                 gio::DBusCallFlags::NO_AUTO_START,
-                5_000,
+                PATIENCE_MS,
                 gio::Cancellable::NONE,
             )
             .is_ok()
@@ -370,6 +427,106 @@ mod tests {
                 assert!(matches!(claim("NotABusName", |_| {}), Claim::Unavailable));
             })
             .expect("a free context");
+    }
+
+    /// A connection of its own to the session bus, as another process has.
+    fn own_connection() -> gio::DBusConnection {
+        let address =
+            gio::dbus_address_get_for_bus_sync(gio::BusType::Session, gio::Cancellable::NONE)
+                .expect("the session bus address");
+        gio::DBusConnection::for_address_sync(
+            &address,
+            gio::DBusConnectionFlags::AUTHENTICATION_CLIENT
+                | gio::DBusConnectionFlags::MESSAGE_BUS_CONNECTION,
+            None,
+            gio::Cancellable::NONE,
+        )
+        .expect("a connection")
+    }
+
+    /// Launches `app_id` beside an instance that leaves the bus when it is
+    /// called. With `untold`, the launch cannot claim the name after that:
+    /// something else is served at the application's object path.
+    fn launched_as_the_instance_ends(app_id: &str, untold: bool) -> Result<Launch, crate::Error> {
+        let id = app_id.to_owned();
+        let (say, holds) = std::sync::mpsc::channel();
+        let (called, ended) = std::sync::mpsc::channel();
+        let ending = std::thread::spawn(move || {
+            let context = glib::MainContext::new();
+            context
+                .with_thread_default(|| {
+                    let connection = own_connection();
+                    let closing = connection.clone();
+                    let served = std::rc::Rc::new(std::cell::RefCell::new(None));
+                    let (serve, path) = (std::rc::Rc::clone(&served), object_path(&id));
+                    let claimed = claim_on(&connection, &id, move |_| {
+                        if untold {
+                            // The connection that the launch uses.
+                            let shared =
+                                gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+                                    .expect("the session bus");
+                            let info = gio::DBusNodeInfo::for_xml(XML).expect("the interface");
+                            let interface = info.lookup_interface(INTERFACE).expect("in it");
+                            let object = shared.register_object(&path, &interface).build();
+                            let object = object.expect("the launch withdrew its own");
+                            serve.replace(Some(Held::object(&shared, object)));
+                        }
+                        // Gone from the bus before it answers.
+                        let closed = closing.close_sync(gio::Cancellable::NONE);
+                        called.send(closed.is_ok()).expect("the test waits");
+                    });
+                    assert!(matches!(claimed, Claim::First(_)), "{claimed:?}");
+                    say.send(()).expect("the test waits");
+                    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                    let gone = loop {
+                        if let Ok(gone) = ended.try_recv() {
+                            break gone;
+                        }
+                        assert!(std::time::Instant::now() < until, "no launch came");
+                        if !context.iteration(false) {
+                            std::thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                    };
+                    assert!(gone, "it left the bus");
+                    served.take()
+                })
+                .expect("a free context")
+        });
+        holds.recv().expect("the name is held");
+        let launched = glib::MainContext::new()
+            .with_thread_default(|| launch(app_id, None, None, |_| {}))
+            .expect("a free context");
+        drop(ending.join().expect("the instance that ended"));
+        launched
+    }
+
+    // L6-F56: the launch found an instance that was ending. It used to end
+    // too, and then nothing ran.
+    #[test]
+    fn an_instance_that_ends_while_it_is_called_is_replaced() {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            crate::skip::skip("no session bus (run under tools/linux-session.sh)");
+            return;
+        }
+        let app_id = format!("dev.rustnative.Ending{}", std::process::id());
+        let launched = launched_as_the_instance_ends(&app_id, false);
+        assert!(matches!(launched, Ok(Launch::Run(Some(_)))), "{launched:?}");
+    }
+
+    // Review: where there was no telling any more whether the instance ran,
+    // the launch ran beside it, on the same state store.
+    #[test]
+    fn a_launch_that_was_not_answered_never_runs_without_the_name() {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            crate::skip::skip("no session bus (run under tools/linux-session.sh)");
+            return;
+        }
+        let app_id = format!("dev.rustnative.Untold{}", std::process::id());
+        let launched = launched_as_the_instance_ends(&app_id, true);
+        assert!(
+            matches!(&launched, Err(crate::Error::InstanceNotAnswering { app_id: of }) if *of == app_id),
+            "{launched:?}"
+        );
     }
 
     /// What a process of another user is to do to the session bus:

@@ -83,6 +83,8 @@
 //! - `LinuxPlatform::with_app_id` returns a `Result`, as `AppIdentity::new`
 //!   does: add `?`. It and `FileStateStore::for_app` take a reverse domain
 //!   name (`com.example.Notes`) and nothing else.
+//! - A launch whose running instance does not answer shows a dialog and
+//!   returns `Error::InstanceNotAnswering`; it used to return `Ok(())`.
 //!
 //! # Migration (2026-12, U15b)
 //!

@@ -188,7 +188,14 @@ answer assistive technology with the characters.
   saved size, maximized state, and (X11) position.
 - **One instance**: the app id is owned on the session bus with the
   `org.freedesktop.Application` interface; a second launch hands its URL to
-  the first, with its activation token so the window may come forward.
+  the first, with its activation token so the window may come forward. If the
+  first does not answer within ten seconds, the second launch shows a dialog
+  and `run` returns `Error::InstanceNotAnswering`; the first still opens the
+  link if it recovers. Another program of the same user can take the name
+  first and then receives the links, which the framework does not prevent,
+  since programs of one user trust each other on the session bus. A sign-in
+  link must therefore carry a state value that the application made, checks,
+  and accepts once.
 - **Tray**: a StatusNotifierItem where a tray host runs (Plasma, GNOME with
   the AppIndicator extension, xfce, waybar); the capability is answered by
   whether one does. **Taskbar progress** is the `LauncherEntry` API (Plasma,

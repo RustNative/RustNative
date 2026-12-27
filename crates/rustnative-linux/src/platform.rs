@@ -119,7 +119,9 @@ impl LinuxPlatform {
     /// `com.example.Notes`), which is also its desktop entry's name. A
     /// second launch does not open a second copy: it hands the URL it was
     /// launched with to the running instance as
-    /// [`rustnative_core::Event::DeepLink`] and exits.
+    /// [`rustnative_core::Event::DeepLink`] and exits. If that instance does
+    /// not answer, the launch says so in a dialog and `run` fails with
+    /// [`Error::InstanceNotAnswering`].
     ///
     /// # Errors
     ///

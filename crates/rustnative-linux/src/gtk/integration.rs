@@ -1047,6 +1047,105 @@ fn starting_again_without_a_display_is_refused_again() {
     assert!(output.status.success() && said.contains("1 passed"), "{said}");
 }
 
+#[test]
+fn an_application_is_named_by_its_window_and_without_a_title_by_its_id() {
+    for (title, name) in [("Notes", "Notes"), (" ", "com.example.notes")] {
+        let application =
+            Application::new(Exploder::new(()), Window::new(title, Size::new(200, 100)));
+        assert_eq!(super::app::known_as(&application, "com.example.notes"), name);
+    }
+}
+
+/// The application id whose instance hangs, in the child below.
+const HUNG_INSTANCE: &str = "RUSTNATIVE_TEST_HUNG_INSTANCE";
+
+/// Only does something as the child of the test below: a launch of an
+/// application whose running instance does not answer.
+#[test]
+fn child_launches_beside_an_instance_that_hangs() {
+    fn texts(widget: &gtk::Widget, into: &mut Vec<String>) {
+        if let Some(label) = widget.downcast_ref::<gtk::Label>() {
+            into.push(label.text().to_string());
+        }
+        let mut child = widget.first_child();
+        while let Some(one) = child {
+            texts(&one, into);
+            child = one.next_sibling();
+        }
+    }
+    let Ok(app_id) = std::env::var(HUNG_INSTANCE) else { return };
+    on_gtk(move || {
+        // The person: reads what is on the screen, and closes it.
+        let read = Rc::new(RefCell::new(Vec::new()));
+        let reading = Rc::clone(&read);
+        let person = gtk::glib::timeout_add_local(
+            Duration::from_millis(50),
+            super::callbacks::callback!(
+                @unbound "test person",
+                None,
+                || gtk::glib::ControlFlow::Break,
+                move || {
+                    for window in gtk::Window::list_toplevels() {
+                        if let Some(window) = window.downcast_ref::<gtk::Window>() {
+                            if window.is_mapped() {
+                                texts(window.upcast_ref(), &mut reading.borrow_mut());
+                                window.close();
+                            }
+                        }
+                    }
+                    gtk::glib::ControlFlow::Continue
+                }
+            ),
+        );
+        let mut application =
+            Application::new(Exploder::new(()), Window::new("Second", Size::new(200, 100)));
+        let ended = rustnative_core::Platform::run(
+            &mut crate::LinuxPlatform::new().with_app_id(&app_id).expect("a good id"),
+            &mut application,
+        );
+        person.remove();
+        assert!(
+            matches!(&ended, Err(crate::Error::InstanceNotAnswering { app_id: of }) if *of == app_id),
+            "it ended as if all were well: {ended:?}"
+        );
+        let read = read.borrow();
+        assert!(
+            read.iter()
+                .any(|text| text.starts_with("Second is") && text.contains("does not answer")),
+            "nothing on the screen said so: {read:?}"
+        );
+    });
+}
+
+// L6-F56: a second launch beside a hung instance ended with success after
+// five seconds, and nothing was seen to happen.
+#[test]
+fn a_launch_beside_an_instance_that_hangs_says_so_and_fails() {
+    use crate::desktop::single_instance::{Claim, claim};
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+        crate::skip::skip("no session bus (run under tools/linux-session.sh)");
+        return;
+    }
+    let app_id = format!("dev.rustnative.Hung{}", std::process::id());
+    gtk::glib::MainContext::new()
+        .with_thread_default(|| {
+            // It has the name, and its main loop does not turn.
+            let hung = claim(&app_id, |_| {});
+            assert!(matches!(hung, Claim::First(_)), "{hung:?}");
+            let output =
+                std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                    .args(["gtk::integration::child_launches_beside_an_instance_that_hangs"])
+                    .args(["--exact", "--test-threads=1"])
+                    .env(HUNG_INSTANCE, &app_id)
+                    .output()
+                    .expect("the child runs");
+            let said = String::from_utf8_lossy(&output.stdout);
+            let errors = String::from_utf8_lossy(&output.stderr);
+            assert!(output.status.success() && said.contains("1 passed"), "{said}\n{errors}");
+        })
+        .expect("a free context");
+}
+
 fn reports_of(child: &str) -> Vec<rustnative_core::crash::CrashReport> {
     let directory =
         std::env::temp_dir().join(format!("rustnative-gtk-crashes-{child}-{}", std::process::id()));
