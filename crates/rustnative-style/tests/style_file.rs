@@ -10,8 +10,8 @@
 
 use rustnative_style::sheet::{self, Item};
 use rustnative_style::{
-    Condition, ConditionalDeclaration, Declaration, DeclarationSet, Fixed, SetKind, StyleError,
-    StyleProperty, StyleValue, Vocabulary,
+    Condition, ConditionalDeclaration, Declaration, DeclarationSet, Fixed, Pointer, SetKind,
+    StyleError, StyleProperty, StyleValue, Vocabulary,
 };
 
 fn errors(source: &str) -> Vec<StyleError> {
@@ -92,6 +92,30 @@ fn a_definition_never_silently_shadows_another() {
             errors.iter().any(|error| error.message.contains(expected)),
             "{source}: {errors:?}"
         );
+    }
+}
+
+// L1-F6: a breakpoint is a variant wherever in the file it stands. One written
+// after the custom variant of its name was replaced in silence.
+#[test]
+fn a_custom_variant_and_a_breakpoint_of_one_name_are_refused_in_either_order() {
+    let variant = "@custom-variant tablet (@media (pointer: coarse));\n";
+    let breakpoint = "@theme {\n  --breakpoint-tablet: 50rem;\n}\n";
+    for source in [format!("{variant}{breakpoint}"), format!("{breakpoint}{variant}")] {
+        let errors = errors(&source);
+        assert_eq!(errors.len(), 1, "{source}: {errors:?}");
+        assert!(errors[0].message.contains("`tablet:` is a built-in variant"), "{errors:?}");
+        let at = &source[errors[0].range.clone()];
+        assert_eq!(at, "@media (pointer: coarse)", "at the custom variant");
+    }
+    // A breakpoint the file takes away leaves its name free, in either order.
+    let variant = "@custom-variant md (@media (pointer: coarse));\n";
+    let gone = "@theme {\n  --breakpoint-md: initial;\n}\n";
+    for source in [format!("{variant}{gone}"), format!("{gone}{variant}")] {
+        let vocabulary = Vocabulary::with_style_file(&source).expect("no breakpoint `md` is left");
+        let declarations = vocabulary.resolve_classes("md:hidden").expect("the custom variant");
+        assert_eq!(declarations[0].condition.pointer, Some(Pointer::Coarse), "{source}");
+        assert_eq!(declarations[0].condition.min_width, None, "{source}");
     }
 }
 

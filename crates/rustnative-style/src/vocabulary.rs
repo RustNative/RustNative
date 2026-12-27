@@ -165,6 +165,7 @@ impl Vocabulary {
         let mut vocabulary = Self::defaults();
         let mut errors = Vec::new();
         let mut pending = Vec::new();
+        let mut custom_variants = Vec::new();
         for item in sheet.items {
             match item {
                 Item::Theme { inline, tokens } => {
@@ -173,8 +174,8 @@ impl Vocabulary {
                     }
                 }
                 Item::CustomVariant { name, condition, range } => {
-                    // L1-F6: a name is defined once, and never over a
-                    // built-in one, rather than one silently winning.
+                    // L1-F6: a name is defined once, rather than one
+                    // silently winning.
                     if vocabulary.variants.contains_key(&name) {
                         errors.push(StyleError::new(
                             format!("`@custom-variant {name}` is defined twice"),
@@ -182,15 +183,7 @@ impl Vocabulary {
                         ));
                         continue;
                     }
-                    if vocabulary.is_builtin_variant(&name) {
-                        errors.push(StyleError::new(
-                            format!(
-                                "`{name}:` is a built-in variant; a custom variant needs a name of its own"
-                            ),
-                            range,
-                        ));
-                        continue;
-                    }
+                    custom_variants.push((name.clone(), range.clone()));
                     match custom_condition(&condition) {
                         Ok(condition) => {
                             vocabulary.variants.insert(name, condition);
@@ -223,7 +216,19 @@ impl Vocabulary {
                 }
             }
         }
-        // Every token is known now, so a built-in utility is known too.
+        // Every token is known now, so every breakpoint is, wherever in the
+        // file it stands, and a built-in utility is known too. Neither is
+        // replaced (L1-F6).
+        for (name, range) in custom_variants {
+            if vocabulary.is_builtin_variant(&name) {
+                errors.push(StyleError::new(
+                    format!(
+                        "`{name}:` is a built-in variant; a custom variant needs a name of its own"
+                    ),
+                    range,
+                ));
+            }
+        }
         pending.retain(|(name, range, _)| {
             let builtin = vocabulary.utility(name).is_ok();
             if builtin {
