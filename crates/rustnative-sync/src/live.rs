@@ -2586,7 +2586,9 @@ struct ClientState {
     session: Option<String>,
     /// The session's secret, which a resume presents.
     secret: Option<String>,
-    snapshot: Option<Value>,
+    /// Shared with each look at it ([`Seen`]): it is as large as the
+    /// application makes it.
+    snapshot: Option<Arc<Value>>,
     /// The last sealed state, offered when the server no longer has the
     /// session.
     sealed: Option<String>,
@@ -2687,7 +2689,7 @@ impl ClientState {
 
     /// Takes what a frame answers.
     fn answer(&mut self, Answer { acknowledged, snapshot, sealed }: Answer) {
-        self.snapshot = snapshot;
+        self.snapshot = snapshot.map(Arc::new);
         if sealed.is_some() {
             self.sealed = sealed;
         }
@@ -2828,6 +2830,20 @@ impl ClientState {
             .map(|(_, event)| event)
             .chain(&self.waiting)
             .filter(|event| event.value_of().is_some())
+    }
+
+    /// The latest tree, with local echoes applied.
+    fn view(&self) -> Option<Node> {
+        let mut tree = self.tree.clone()?;
+        for event in self.values() {
+            echo(&mut tree, event);
+        }
+        Some(tree.into_node())
+    }
+
+    /// Whether the server has done all that was done here.
+    fn is_settled(&self) -> bool {
+        self.unacknowledged.is_empty() && self.waiting.is_empty()
     }
 }
 
@@ -3034,7 +3050,7 @@ impl LiveClient {
 
     /// The nodes whose laid-out size the session reads, by wire key:
     /// [`rustnative_core::wire::arrived_key`] is the key of a node of
-    /// [`view`](Self::view). [`changed`](Self::changed) answers when they
+    /// [`view`](Self::view). The wait of [`now`](Self::now) ends when they
     /// change.
     #[must_use]
     pub fn watched(&self) -> Vec<String> {
@@ -3044,28 +3060,16 @@ impl LiveClient {
     /// How many events were refused since the client connected, because the
     /// server had not answered [`MAX_UNACKNOWLEDGED`] before them. Nothing on
     /// screen says so, so an application should, when this grows:
-    /// [`changed`](Self::changed) answers then too.
+    /// the wait of [`now`](Self::now) ends then too.
     #[must_use]
     pub fn refused(&self) -> u64 {
         self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).refused
     }
 
-    /// Whether the server has done all that was done here: its state then
-    /// has everything.
-    fn is_settled(&self) -> bool {
-        let state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.unacknowledged.is_empty() && state.waiting.is_empty()
-    }
-
     /// The latest tree, with local echoes applied.
     #[must_use]
     pub fn view(&self) -> Option<Node> {
-        let state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut tree = state.tree.clone()?;
-        for event in state.values() {
-            echo(&mut tree, event);
-        }
-        Some(tree.into_node())
+        self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).view()
     }
 
     /// Whether the connection is up.
@@ -3080,15 +3084,51 @@ impl LiveClient {
         self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).session.clone()
     }
 
-    /// Waits until something changes.
-    pub async fn changed(&self) {
+    /// What there is at this moment, and the wait for what comes after it.
+    ///
+    /// The two come together because they belong together: a frame that
+    /// arrives between a look and the start of a wait would be shown by
+    /// neither. Look again when the wait is over, by calling this again.
+    ///
+    /// Migration (2026-12): this is in place of `changed`, which counted from
+    /// the first poll of its future and so missed what came before that:
+    /// `let (seen, changed) = client.now();`, then show `seen` and await
+    /// `changed`.
+    pub fn now(&self) -> (Seen, impl Future<Output = ()> + Send + use<>) {
+        // One lock over both. Whatever changes the state takes it too, and
+        // tells of the change after that: to this receiver, if the change is
+        // not in what is seen here.
+        let state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut receiver = self.inner.changed.subscribe();
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a closed channel means no further change will come, which also ends the wait"
-        )]
-        let _ = receiver.changed().await;
+        let seen = Seen {
+            view: state.view(),
+            snapshot: state.snapshot.clone(),
+            settled: state.is_settled(),
+        };
+        drop(state);
+        let changed = async move {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "a closed channel means no further change will come, which also ends the wait"
+            )]
+            let _ = receiver.changed().await;
+        };
+        (seen, changed)
     }
+}
+
+/// What a [`LiveClient`] has at one moment ([`LiveClient::now`]), all of the
+/// same frame.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Seen {
+    /// [`LiveClient::view`].
+    pub view: Option<Node>,
+    /// [`LiveClient::snapshot`].
+    pub snapshot: Option<Arc<Value>>,
+    /// Whether the server has done all that was done here: its state then has
+    /// everything.
+    pub settled: bool,
 }
 
 /// Shows the new value `event` is in its control in `tree`.
@@ -3180,19 +3220,24 @@ impl Component for RemoteView {
         self.client = client;
     }
     fn view(&self) -> Node {
-        self.client.view().unwrap_or_else(|| Node::label("connecting", "Connecting…"))
+        connected(self.client.view())
     }
     fn update(&mut self, event: Event) {
         self.client.send(&event);
     }
     fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, Changed>) -> Node {
-        let client = self.client.clone();
+        let (seen, changed) = self.client.now();
         context.spawn(async move {
-            client.changed().await;
+            changed.await;
             Changed
         });
-        self.view()
+        connected(seen.view)
     }
+}
+
+/// The server's tree, once there is one.
+fn connected(view: Option<Node>) -> Node {
+    view.unwrap_or_else(|| Node::label("connecting", "Connecting…"))
 }
 
 impl PartialEq for LiveClient {
@@ -3206,7 +3251,7 @@ impl LiveClient {
     /// ([`LiveApp::handoff`]), as last received.
     #[must_use]
     pub fn snapshot(&self) -> Option<Value> {
-        self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).snapshot.clone()
+        self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).snapshot.as_deref().cloned()
     }
 }
 
@@ -3326,44 +3371,38 @@ impl Component for Subtree {
                 self.local.get_or_insert(Carried(None));
                 self.props.modules.get(&self.props.name)
             }
-            RenderMode::Auto => {
-                let mount = self.props.modules.get(&self.props.name);
-                if mount.is_some() && self.local.is_none() {
-                    // The switch: take over the server session's state. A
-                    // session on screen that hands over none keeps going, and
-                    // so does one that has yet to do what was done here.
-                    let state = self.props.client.snapshot();
-                    if (state.is_some() && self.props.client.is_settled())
-                        || self.props.client.view().is_none()
-                    {
-                        self.local = Some(Carried(state));
-                    }
-                }
-                mount
-            }
+            RenderMode::Auto => self.props.modules.get(&self.props.name),
             RenderMode::Static | RenderMode::ServerInteractive => None,
         };
-        if let (Some(mount), Some(snapshot)) = (mount, &self.local) {
-            return Node::column("subtree", [mount(context, snapshot.0.clone())]);
+        if let (Some(mount), Some(carried)) = (&mount, &self.local) {
+            return Node::column("subtree", [mount(context, carried.0.clone())]);
         }
-        let client = self.props.client.clone();
-        if self.props.mode == RenderMode::Static {
-            if self.frozen.is_none() {
-                self.frozen = client.view();
-                if self.frozen.is_none() {
-                    context.spawn(async move {
-                        client.changed().await;
-                        Changed
-                    });
-                }
+        let still = self.props.mode == RenderMode::Static;
+        if let Some(frozen) = self.frozen.as_ref().filter(|_| still) {
+            return frozen.clone();
+        }
+        let (seen, changed) = self.props.client.now();
+        if let Some(mount) = mount {
+            // The switch: take over the server session's state. A session on
+            // screen that hands over none keeps going, and so does one that
+            // has yet to do what was done here.
+            if (seen.snapshot.is_some() && seen.settled) || seen.view.is_none() {
+                let state = seen.snapshot.as_deref().cloned();
+                self.local = Some(Carried(state.clone()));
+                return Node::column("subtree", [mount(context, state)]);
             }
-            return self.frozen.clone().unwrap_or_else(|| Node::label("loading", "Loading…"));
+        }
+        if still {
+            self.frozen.clone_from(&seen.view);
+            if let Some(frozen) = seen.view {
+                return frozen;
+            }
         }
         context.spawn(async move {
-            client.changed().await;
+            changed.await;
             Changed
         });
-        self.props.client.view().unwrap_or_else(|| Node::label("connecting", "Connecting…"))
+        if still { Node::label("loading", "Loading…") } else { connected(seen.view) }
     }
 }
 
@@ -3374,7 +3413,8 @@ mod session_tests;
 mod tests {
     use rustnative_core::environment::{SizeClass, keys};
     use rustnative_core::{
-        Component, ComponentContext, ComponentTree, Control, EdgeInsets, Event, Node,
+        Component, ComponentContext, ComponentTree, Control, EdgeInsets, Event, Node, Services,
+        Theme,
     };
 
     use super::{
@@ -4471,7 +4511,7 @@ mod tests {
     fn a_subtree_stays_on_the_server_until_all_done_there_is_acknowledged() {
         let mut state = ClientState {
             tree: Some(WireNode::from_node(&Node::label("there", "on the server"))),
-            snapshot: Some(serde_json::json!(7)),
+            snapshot: Some(Arc::new(serde_json::json!(7))),
             ..ClientState::default()
         };
         state.send(click());
@@ -4491,6 +4531,48 @@ mod tests {
         assert!(shown().contains("on the server"), "the click is on its way");
         live.inner.state.lock().unwrap_or_else(PoisonError::into_inner).acknowledge(1);
         assert!(shown().contains("here with Some(Number(7))"), "{}", shown());
+    }
+
+    // Found by group 2's run of `examples/live-counter`, 1 of 400: a frame that
+    // came after a render read the view, and before the task of that render
+    // first ran, was not shown until the one after it.
+    #[test]
+    fn a_frame_that_comes_before_a_renders_task_first_runs_is_shown() {
+        let modes = [RenderMode::Static, RenderMode::ServerInteractive, RenderMode::Auto];
+        for mode in std::iter::once(None).chain(modes.map(Some)) {
+            let live = client(ClientState::default());
+            let frame = |text: &str| {
+                live.inner.state.lock().unwrap_or_else(PoisonError::into_inner).tree =
+                    Some(WireNode::from_node(&Node::label("count", text)));
+                live.inner.changed.send_modify(|version| *version += 1);
+            };
+            let executor = rustnative_core::ManualExecutor::new();
+            let scheduler = Scheduler::with_executor(Arc::new(executor.clone()));
+            let (services, theme) = (Services::default(), Theme::default());
+            let mut tree = if let Some(mode) = mode {
+                let root = Subtree::new(SubtreeProps {
+                    name: "count".into(),
+                    mode,
+                    client: live.clone(),
+                    modules: ClientModules::new(),
+                });
+                ComponentTree::with_scheduler(root, services, theme, scheduler)
+            } else {
+                let root = super::RemoteView::new(live.clone());
+                ComponentTree::with_scheduler(root, services, theme, scheduler)
+            };
+            tree.render().unwrap();
+            // A static subtree keeps the first one.
+            let frames = if mode == Some(RenderMode::Static) { 1 } else { 3 };
+            for frame_number in 1..=frames {
+                let text = format!("Count {frame_number}");
+                frame(&text);
+                executor.run_until_stalled();
+                tree.pump_tasks();
+                let shown = format!("{:?}", tree.view());
+                assert!(shown.contains(&text), "{mode:?}, {text}: {shown}");
+            }
+        }
     }
 
     #[test]

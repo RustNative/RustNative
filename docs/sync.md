@@ -303,8 +303,9 @@ Application::new(RemoteView::new(client), window)
     client resends its unacknowledged events after `welcome`, only to the
     session they were for, and keeps at most `MAX_UNACKNOWLEDGED` of them;
     past that the last value of each control waits for room, and anything
-    else (a click) is refused: `LiveClient::refused` counts those, `changed`
-    answers when it grows, and a development run says so on standard error.
+    else (a click) is refused: `LiveClient::refused` counts those, the wait of
+    `LiveClient::now` ends when it grows, and a development run says so on
+    standard error.
     An application should show it. `LiveClient::view` has every value not yet
     acknowledged, where it had only text. `sealed` is left out of a frame when
     it is the one that connection was sent last. `ServerFrame::Acknowledged` is new: a client of
@@ -373,6 +374,13 @@ Application::new(RemoteView::new(client), window)
     hear of the change, by a task that sends it a message
     (`context.sleep`, a channel) or by a `Store`. Work left for later
     (`Priority::Deferrable`) is delivered in a session too.
+  - **Migration (layer-solidity, live-guard).** `LiveClient::changed` is gone,
+    and `LiveClient::now` in its place gives what there is and the wait for
+    what comes after it in one step. `changed` counted from the first poll of
+    its future, so a frame between a look at `view` and that poll was not
+    shown until the next one. Write `let (seen, changed) = client.now();`,
+    show `seen.view`, await `changed`, and begin again. `RemoteView` and
+    `Subtree` do so.
   - The browser client is built (Web milestone H): `LiveIsland` in the
     runtime, with reconnect and the automatic hand-over to the client
     module (`docs/web/wire-format.md`, `pages_in_a_browser`).
