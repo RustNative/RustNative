@@ -110,10 +110,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+mod casing;
+mod formats;
 #[doc(hidden)]
 pub mod panicking;
 mod plural;
 
+pub use casing::{lowercase, uppercase};
+pub use formats::{Formats, minor_digits};
 pub use plural::{PluralCategory, plural_categories, plural_category};
 
 /// How deep placeables may nest in selectors, and terms in terms.

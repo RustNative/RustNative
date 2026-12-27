@@ -1,0 +1,839 @@
+# How CLDR 48.0 writes numbers, money, times and dates. Written by
+# tools/cldr/formats.mjs, which says what each part is; not by hand.
+[number]
+0|,| |3|3|1|-	af agq bas blo br bua cs cv de-AT dua dyo en-CZ en-EE en-FI en-HU en-LT en-LV en-NO en-PT en-SE en-SK en-UA en-ZA es-CR ewo ff fr-CA kab kea kk ksf ky nmg oc os prg pt-AO ru sah shi shi-Latn sk smn szl tg tk tt tzm uk uz uz-Cyrl yav zgh
+0|.|,|3|3|1|-	ak am asa bem bez bm bo ce ceb cgg chr csw cy dav doi ebu en es-419 es-BR es-BZ es-CU es-DO es-GT es-HN es-MX es-NI es-PA es-PE es-PR es-SV es-US fil ga gaa gd guz gv ha haw ig ii ja ji jmc kam kde ki kk-CN kk-Arab kln km kn ko ks-Deva ksb ku-IQ kw lg luo luy mai mas mer mg mi mn ms mt naq nd nso nus nyn om pcm qu rof rwk saq sbp sd-IN sd-Deva shn si sn so st sw syr ta-MY ta-SG teo th ti tl to ug vai vai-Latn vun xog yi yo yue yue-CN yue-Hans zh zh-HK zh-MO zh-TW zh-Hant zu
+0|.|,|3|3|1|‎-	ar he iw ur
+٠|٫|٬|3|3|1|؜-	ar-BH ar-DJ ar-EG ar-ER ar-IL ar-IQ ar-JO ar-KM ar-KW ar-LB ar-MR ar-OM ar-PS ar-QA ar-SA ar-SD ar-SO ar-SS ar-SY ar-TD ar-YE ars
+0|,|.|3|3|1|‎-	ar-DZ ar-LY ar-MA ar-TN
+০|.|,|3|2|1|-	as bn
+0|,|.|3|3|1|-	ast az az-Cyrl bs bs-Cyrl ca da de dsb el en-AT en-BE en-DE en-DK en-ES en-ID en-IT en-NL en-PL en-RO en-SI es-AR es-BO es-CL es-CO es-EC es-PY es-UY es-VE fr-LU fr-MA fur fy gl hsb id in is jgo jv jw kgp kkj kl ku lb lij ln lo lu mgh mk mo ms-BN ms-ID mua nds nl nnh pms pt qu-BO rn ro rw sc scn seh sg sr sr-ME sr-Latn su sw-CD tr vi vmw wo yrl
+0|.| |3|3|1|-	ba dje khq mfe ses twq tyv xh
+0|,| |3|3|2|-	be bg hu hy ie ka lv pl pt-CH pt-CV pt-GQ pt-GW pt-LU pt-MO pt-MZ pt-PT pt-ST pt-TL ru-UA sq
+०|.|,|3|3|1|-	bgc bho raj
+0|.|,|3|2|1|-	brx en-IN gu hi hi-Latn kok kok-Latn kxv kxv-Deva kxv-Orya kxv-Telu ml or pa ta te xnr
+𑄶|.|,|3|2|1|-	ccp
+٠|٫|٬|3|3|1|‏-	ckb
+0|.|'|3|3|1|-	de-CH de-LI en-CH tn
+༠|.|,|3|2|1|-	dz
+0|.|,|3|3|2|-	ee
+0|,| |3|3|1|-	en-FR en-GE eo fr rm vec
+0|,|.|3|3|2|-	es ia it
+0|,| |3|3|2|−	et
+0|,|.|3|3|1|−	eu fo hr
+۰|٫|٬|3|3|1|‎−	fa
+𞥐|.|⹁|3|3|1|-	ff-Adlm
+0|,| |3|3|1|−	fi ksh lt nb nn no se sv
+0|,|'|3|3|1|-	fr-CH lmo wae
+0|.|'|3|3|1|−	gsw
+0|.|'|3|3|2|-	it-CH
+۰|٫|٬|3|3|1|‎-‎	ks lrc mzn pa-PK pa-Arab ps ur-IN uz-AF uz-Arab
+০|.|,|3|3|1|-	mni
+०|.|,|3|2|1|-	mr ne sa
+၀|.|,|3|3|1|-	my
+߀|.|،|3|3|1|-	nqo
+᱐|.|,|3|3|1|-	sat
+٠|.|٬|3|3|1|؜-	sd
+0|,|.|3|3|2|−	sl
+0|,| |2|2|1|-	tok
+[percent]
+#%|-#%	af agq ak am as asa ast az az-Cyrl ba bem bez bg bgc bho bm bo brx bs bs-Cyrl ceb cgg chr csw cy dav de-CH de-LI dje doi dyo ebu ee el en eo es-419 es-AR es-BO es-BR es-BZ es-CL es-CO es-CR es-CU es-DO es-EC es-GT es-HN es-MX es-NI es-PA es-PE es-PR es-PY es-SV es-US es-UY es-VE ewo ff ff-Adlm fil fr-CH fur fy ga gaa gd gu guz gv ha haw hi hi-Latn hu hy ia id ie ig ii in is it ja jgo ji jmc jv jw ka kab kam kde kea kgp khq ki kk kk-CN kk-Arab kkj kln km kn ko ks-Deva ksb ksf ku-IQ kw ky lg lij lmo ln lo lu luo luy lv mai mas mer mfe mg mgh mi mn mni ms mt mua my naq nd ne nl nmg nnh nqo nso nus nyn om os pa pcm pl pms prg pt raj rm rof rw rwk sa sah saq sat sbp sc scn sd-IN sd-Deva seh ses sg shi shi-Latn shn si sn so sq sr sr-ME sr-Latn st su sw syr szl ta teo tg th ti tl tn to twq tyv tzm ug uk uz uz-Cyrl vai vai-Latn vec vi vmw vun wae wo xh xnr xog yav yi yo yrl yue yue-CN yue-Hans zh zh-HK zh-MO zh-TW zh-Hant zu
+#‎%‎|‎-#‎%‎	ar
+#٪؜|؜-#٪؜	ar-BH ar-DJ ar-EG ar-ER ar-IL ar-IQ ar-JO ar-KM ar-KW ar-LB ar-MR ar-OM ar-PS ar-QA ar-SA ar-SD ar-SO ar-SS ar-SY ar-TD ar-YE ars sd
+# %|-# %	bas be br bua ca ce cs cv da de dsb dua dz en-AT en-DE en-DK en-FI en-NO en-SE es fr gl hsb kl lb mk mo nds qu rn ro ru sk smn tk tt zgh
+% #|% -#|2|2|1	blo
+#%|-#%|3|3|1	bn ccp kok kok-Latn kxv kxv-Deva kxv-Orya kxv-Telu ml mr or te tok
+# ٪|‏-# ٪	ckb
+#%|−#%	et
+% #|−% #	eu
+#٪|‎−#٪	fa
+# %|−# %	fi fo gsw hr ksh lt nb nn no se sl sv
+#%|‎-#%	he iw ur
+#٪|‎-‎#٪	ks lrc mzn pa-PK pa-Arab ps uz-AF uz-Arab
+%#|-%#	ku tr
+# %|-# %	oc
+#%|‎-‎#%	ur-IN
+[currency]
+¤#|-¤#|,| |3|3|1	af en-ZA es-CR
+#¤|-#¤|,| |3|3|1	agq kab oc shi shi-Latn zgh
+¤#|-¤#|.|,|3|3|1	ak am bem bho bm ceb cgg chr cy dav doi ebu en es-BR es-BZ es-CU es-DO es-MX es-NI es-PR es-SV es-US fil ga gd guz gv haw ig ja jmc kam kde ki kln kn ko kw mas mer ml mr ms mt naq nd nus nyn om or pcm rof saq si sn so st teo th ti tl ug vai vai-Latn vun yo yue yue-CN yue-Hans zh zh-HK zh-MO zh-TW zh-Hant zu
+‏# ¤|‏‎-# ¤|.|,|3|3|1	ar
+‏# ¤|؜-‏# ¤|٫|٬|3|3|1	ar-BH ar-DJ ar-EG ar-ER ar-IL ar-IQ ar-JO ar-KM ar-KW ar-LB ar-MR ar-OM ar-PS ar-QA ar-SA ar-SD ar-SO ar-SS ar-SY ar-TD ar-YE ars
+‏# ¤|‏‎-# ¤|,|.|3|3|1	ar-DZ ar-LY ar-MA ar-TN
+¤ #|-¤ #|.|,|3|2|1	as brx ne
+# ¤|-# ¤|.|,|3|3|1	asa ce my xog
+# ¤|-# ¤|,|.|3|3|1	ast az az-Cyrl bs bs-Cyrl ca da de dsb el fr-LU fr-MA gl hsb is ku lb lij ln mk mo nds pms ro sc sr sr-ME sr-Latn vi vmw
+# ¤|-# ¤|.| |3|3|1	ba
+# ¤|-# ¤|,| |3|3|1	bas br bua cs cv dua dyo ewo ff fr-CA kk ksf ky nmg prg pt-AO ru sah sk smn szl tg tk tt tzm uk uz uz-Cyrl yav
+# ¤|-# ¤|,| |3|3|2	be bg hu hy ka lv pl pt-CH pt-GQ pt-GW pt-LU pt-MO pt-MZ pt-PT pt-ST pt-TL ru-UA sq
+#¤|-#¤|.|,|3|3|1	bez km ksb lg luo rwk sbp
+¤ #|-¤ #|.|,|3|3|1	bgc bo csw en-MV es-419 es-GT es-HN es-PA es-PE gaa ha ii ji kk-CN kk-Arab ks-Deva ku-IQ mai mg mi mn mni nso qu raj sat sd-IN sd-Deva shn sw syr ta-MY ta-SG to yi
+¤ #|¤ -#|,| |3|3|1	blo
+#¤|-#¤|.|,|3|2|1	bn ccp
+¤#|-¤#|.|,|3|2|1	bn-IN dz en-IN gu hi hi-Latn kok kok-Latn kxv kxv-Deva kxv-Orya kxv-Telu pa sa ta te xnr
+# ¤|‏-# ¤|٫|٬|3|3|1	ckb
+¤ #|-¤ #|,|.|3|3|1	de-AT en-AT es-AR es-BO es-CO es-UY fur jgo jv jw kgp kkj mgh ms-BN nnh pt qu-BO rw scn sw-CD wo yrl
+¤ #|¤-#|.|'|3|3|1	de-CH
+¤ #|-¤ #|.|'|3|3|1	de-LI
+#¤|-#¤|.| |3|3|1	dje khq ses twq
+¤#|-¤#|.|,|3|3|2	ee
+# ¤|-# ¤|.|,|3|3|1|EUR|¤#|-¤#|.|,	en-150
+¤ #|¤-#|.|'|3|3|1|EUR|¤#|-¤#|.|,	en-CH
+# ¤|-# ¤|,| |3|3|1|EUR|¤#|-¤#|.|,	en-CZ en-HU en-NO en-SE en-UA
+# ¤|-# ¤|,|.|3|3|1|EUR|¤#|-¤#|.|,	en-DK en-PL en-RO
+# ¤|-# ¤|,| |3|3|1|EUR|¤#|-¤#|.|,	en-GE
+¤#|-¤#|,|.|3|3|1	en-ID id in ms-ID mua su tr
+# ¤|-# ¤|,| |3|3|1	eo vec
+# ¤|-# ¤|,|.|3|3|2	es it
+¤#|¤-#|,|.|3|3|1	es-CL es-EC kl lo sg
+¤#|-¤#|,|.|3|3|2	es-GQ
+¤ #|¤ -#|,|.|3|3|1	es-PY nl
+¤ #|¤-#|,|.|3|3|1	es-VE
+# ¤|−# ¤|,| |3|3|2	et
+# ¤|−# ¤|,|.|3|3|1	eu fo hr
+‎¤#|‎−‎¤#|٫|٬|3|3|1	fa
+¤ #|‎−¤ #|٫|٬|3|3|1	fa-AF
+¤ #|-¤ #|.|⹁|3|3|1	ff-Adlm
+# ¤|−# ¤|,| |3|3|1	fi ksh lt nb nn no se sv
+# ¤|-# ¤|,| |3|3|1	fr
+# ¤|-# ¤|.|'|3|3|1	fr-CH
+¤ #|¤ #-|,|.|3|3|1	fy
+# ¤|−# ¤|.|'|3|3|1	gsw
+‏# ‏¤|‏‎-# ‏¤|.|,|3|3|1	he iw
+¤ #|-¤ #|,|.|3|3|2	ia
+¤ #|¤ -#|,| |3|3|2	ie
+¤ #|¤-#|.|'|3|3|2	it-CH
+# ¤|-# ¤|,| |3|3|1|CVE|# ¤|-# ¤|$| 	kea
+# ¤|-# ¤|$| |3|3|1	kea-CV
+¤#|‎-‎¤#|٫|٬|3|3|1	ks ur-IN
+¤ #|-¤ #|,|'|3|3|1	lmo wae
+¤ #|‎-‎¤ #|٫|٬|3|3|1	lrc mzn pa-PK pa-Arab ps uz-AF uz-Arab
+#¤|-#¤|,|.|3|3|1	lu rn seh
+¤#|¤- #|.|,|3|3|1	luy
+¤ #|-¤ #|.| |3|3|1	mfe tyv
+¤ #|-¤ #|.|،|3|3|1	nqo
+¤ #|-¤ #|,| |3|3|1	os
+# ¤|-# ¤|$| |3|3|2	pt-CV
+¤#|-¤#|,| |3|3|1	rm
+# ¤|؜-# ¤|.|٬|3|3|1	sd
+# ¤|−# ¤|,|.|3|3|2	sl
+¤#|-¤#|.|'|3|3|1	tn
+¤#|-¤#|,| |2|2|1	tok
+¤#|‎-¤#|.|,|3|3|1	ur
+¤#|-¤#|.| |3|3|1	xh
+[time]
+{HH}:{mm}:{ss}|	af agq ar-KM ar-MA asa ast az az-Cyrl ba bas be bez blo bm bo br bs bs-Cyrl bua ce cgg ckb-IR cv cy dav de dje dua dyo ebu ee-TG en-150 en-AI en-AT en-BE en-BI en-BW en-BZ en-CC en-CH en-CK en-CM en-CX en-CZ en-DE en-DG en-EE en-ES en-FK en-FR en-GB en-GE en-GG en-GI en-GS en-HU en-IE en-IM en-IO en-IT en-JE en-KE en-LT en-LV en-MG en-MS en-MT en-MU en-MV en-NF en-NG en-NL en-NO en-NR en-NU en-PL en-PN en-PT en-RO en-RW en-SC en-SE en-SH en-SI en-SK en-SX en-TK en-TV en-TZ en-UA en-UG en-ZA en-ZW eo es-BR es-BZ et eu ewo ff ff-Adlm fo fr fur fy ga gd gl gsw guz gv ha hr hy ia ie ig ii is it jgo ji jmc jv jw ka kam kde kea kgp khq ki kk kk-CN kk-Arab kkj kln ko-CN ksb ksf ksh ku kw ky lb lg lij lmo ln lrc lt lu luo luy lv mas mer mfe mg mgh mk mn mo mt mua mzn nb nd nds ne nl nmg nn nnh no nqo nso nyn oc om-KE os pcm pl pms prg pt rm rn ro rof ru rw rwk sah saq sbp sc scn se seh ses sg shi shi-Latn shn sl sn so-KE sq-MK sq-XK sr sr-ME sr-Latn st sv sw szl ta-LK teo tg th tk tn tok tr twq tyv tzm ug uk uz uz-AF uz-Arab uz-Cyrl vec vi vmw vun wae wo xh xog yav yi yrl yue-CN yue-Hans yue-Hant-CN zgh zh zu
+{h}:{mm}:{ss} {a}|0vm.,12nm.	af-NA
+{h}:{mm}:{ss} {a}|0AN,12ANW	ak
+{h}:{mm}:{ss} {a}|0ጥዋት,12ከሰዓት	am
+{h}:{mm}:{ss} {a}|0ص,12م	ar ars
+{H}:{mm}:{ss}|	ar-IL bg ca cs dsb en-IL en-JP es fa he hsb hu iw ja lo my ps sk tt
+{a} {h}.{mm}.{ss}|0পূৰ্বাহ্ন,12অপৰাহ্ন	as
+{h}:{mm}:{ss} {a}|0uluchelo,12akasuba	bem
+{h}:{mm}:{ss} {a}|0AM,12PM	bgc bho bn ccp ceb en fil fr-DJ fr-DZ fr-MR fr-SY fr-TD fr-TN fr-VU gaa haw hi-Latn km kok kok-Deva-IN ks ku-IQ lrc-IQ mi ml mr or pa pa-PK pa-Arab raj sa sat sd-IN sd-Deva st-LS ta te tl ur vai vai-Latn
+{h}:{mm}:{ss} {a}|0སྔ་དྲོ་,12ཕྱི་དྲོ་	bo-IN
+{a} {h}:{mm}:{ss}|0फुं,12बेलासे	brx
+{h}:{mm}:{ss} {a}|0ᏌᎾᎴ,12ᏒᎯᏱᎢ	chr
+{h}:{mm}:{ss} {a}|0ب.ن,12د.ن	ckb
+{h}:{mm}:{ss} {a}|0ᐊᒼ,12ᐲᒼ	csw
+{HH}.{mm}.{ss}|	da en-DK en-ID id in kl ms-ID si
+{h}:{mm}:{ss} {a}|0सवेर,12स’ञ	doi
+ཆུ་ཚོད་{h}:{mm}:{ss} {a}|0སྔ་ཆ་,12ཕྱི་ཆ་	dz
+{a} ga {h}:{mm}:{ss}|0ŋdi,12ɣetrɔ	ee
+{h}:{mm}:{ss} {a}|0π.μ.,12μ.μ.	el
+{h}:{mm}:{ss} {a}|0am,12pm	en-001 en-AG en-AU en-BB en-BM en-BS en-CY en-DM en-ER en-FJ en-FM en-GD en-GH en-GM en-GY en-HK en-IN en-JM en-KI en-KN en-KY en-LC en-LR en-LS en-MO en-MW en-MY en-NA en-NZ en-PG en-PK en-PW en-SB en-SD en-SG en-SL en-SS en-SZ en-TC en-TO en-TT en-VC en-VG en-VU en-WS en-ZM hi kxv
+{h}:{mm}:{ss} {a}|0a.m.,12p.m.	en-CA es-419 es-CU es-MX es-US pt-MO qu
+{H}.{mm}.{ss}|	en-FI fi smn su sv-FI
+{h}:{mm}:{ss} {a}|0a. m.,12p. m.	es-AR es-BO es-CL es-CO es-CR es-DO es-EC es-GT es-HN es-NI es-PA es-PE es-PH es-PR es-PY es-SV es-UY es-VE yrl-CO yrl-VE
+{h}:{mm}:{ss} {a}|0subaka,12kikiiɗe	ff-GH ff-GM ff-LR ff-MR ff-SL
+{h}:{mm}:{ss} {a}|0𞤀𞤎,12𞤇𞤎	ff-Adlm-GH ff-Adlm-GM ff-Adlm-LR ff-Adlm-MR ff-Adlm-SL
+{HH} h {mm} min {ss} s|	fr-CA
+{hh}:{mm}:{ss} {a}|0AM,12PM	gu kn
+{h}:{mm}:{ss} {a}|0SF,12YM	ha-GH
+{h}:{mm}:{ss} {a}|0n tufat,12n tmeddit	kab
+{a} {h}:{mm}:{ss}|0오전,12오후	ko
+{a} {h}:{mm}:{ss}|0AM,12PM	kok-IN kok-Latn ks-Deva
+{hh}:{mm}:{ss} {a}|0BN,12PN	ku-Latn-IQ
+{h}:{mm}:{ss} {a}|0ए एम,12पी एम	kxv-Deva
+{h}:{mm}:{ss} {a}|0ଏ ଏମ,12ପି ଏମ	kxv-Orya
+{h}:{mm}:{ss} {a}|0ఎ ఎమ్,12పి ఎమ్	kxv-Telu
+{h}:{mm}:{ss} {a}|0भोर,12सांझ	mai
+{h}:{mm}:{ss} {a}|0নুমাং,12PM	mni
+{h}:{mm}:{ss} {a}|0PG,12PTG	ms
+{h}:{mm}:{ss} {a}|0ǁgoagas,12ǃuias	naq
+{h}:{mm}:{ss} {a}|0पूर्वाह्न,12अपराह्न	ne-IN
+{h}:{mm}:{ss} {a}|0RW,12TŊ	nus
+{h}:{mm}:{ss} {a}|0WD,12WB	om
+{h}:{mm}:{ss} {a}|0غ.م.,12غ.و.	ps-PK
+{h}:{mm}:{ss} {a}|0صبح,12شام	sd
+{h}:{mm}:{ss} {a}|0GH,12GD	so
+{h}:{mm}:{ss} {a}|0p.d.,12m.d.	sq
+{h}:{mm}:{ss} {a}|0܏ܩܛ‌,12܏ܒܛ‌	syr
+{h}:{mm}:{ss} {a}|0ቅ.ቀ.,12ድ.ቀ.	ti
+{h}:{mm}:{ss} {a}|0HH,12EA	to
+{h}:{mm}:{ss} {a}|0ÖÖ,12ÖS	tr-CY
+{h}:{mm}:{ss} {a}|0भ्यागा,12दपेहरा/संजा	xnr
+{H}:{m}:{s}|	yo
+{a}{h}:{mm}:{ss}|0上晝,12下晝	yue
+{a}{h}:{mm}:{ss}|0上午,12下午	zh-HK zh-MO zh-MY zh-SG zh-Hans-HK zh-Hans-MO zh-Hant-MY
+{a}{h}:{mm}:{ss}|0凌晨,5清晨,8上午,12中午,13下午,19晚上	zh-TW zh-Hant
+[short]
+{y}-{MM}-{dd}	af bgc bho bo bua ce ckb csw dz en-CA en-SE fr-CA gaa gv ii jgo kl ku-IQ kw lij lmo lrc lt mg mzn nds nqo nso oc pms prg raj rw sd se shn si sn st sv szl tn tok tyv ug uz-AF uz-Arab vmw wae
+{d}/{M}/{y}	agq bas bm dje dua dyo en-HK en-ZW es-US ewo ff kab khq ksf ln lo lu mfe mua nmg rn seh ses sg shi shi-Latn twq yav yo zgh zh-HK zh-MO
+{d}/{M}/{yy}	ak ast bn ca ccp doi el en-AU en-SG es ga gu ha hi ig km kn ks-Deva kxv kxv-Deva kxv-Orya kxv-Telu ky mai ml mni mr my pa qu sa sat scn su ta th to ur vi xnr zh-Hans-HK zh-Hans-MO
+{dd}/{MM}/{y}	am asa bem bez br cgg dav ebu en-001 en-150 en-AE en-AG en-AI en-AT en-BB en-BM en-BS en-CC en-CK en-CM en-CX en-CY en-CZ en-DE en-DG en-DK en-DM en-EE en-ER en-ES en-FI en-FJ en-FK en-FM en-FR en-GB en-GD en-GE en-GG en-GH en-GI en-GM en-GS en-GY en-HU en-ID en-IE en-IL en-IM en-IO en-IT en-JE en-JM en-KE en-KI en-KN en-KY en-LC en-LR en-LS en-LT en-LV en-MG en-MO en-MS en-MT en-MU en-MW en-MY en-NA en-NF en-NG en-NL en-NO en-NR en-NU en-NZ en-PG en-PK en-PL en-PN en-PT en-PW en-RO en-RW en-SB en-SC en-SD en-SH en-SI en-SK en-SL en-SS en-SX en-SZ en-TC en-TK en-TO en-TT en-TV en-TZ en-UA en-UG en-VC en-VG en-VU en-WS en-ZM fr gd guz hi-Latn jmc kam kde kea kgp ki kln ksb lg luo luy mas mer mgh mt naq nd nyn pa-PK pa-Arab pcm pt rof rwk saq sbp sc sw teo tzm vai vai-Latn vun xog yrl
+{d}‏/{M}‏/{y}	ar ars
+{d}-{M}-{y}	as ff-Adlm
+{dd}.{MM}.{yy}	az az-Cyrl cs de et fo fr-CH gsw hy it-CH ka kk lb lv os uk
+{dd}.{MM}.{y}	ba da en-CH ku mo nb nn no ro ru se-FI tk tt
+{d}.{MM}.{yy}	be
+{d}.{MM}.{yy} г.	bg
+{M}/{d}/{y}	blo
+{dd}-{MM}-{y}	brx ia jv jw kk-CN kk-Arab mi nl wo
+{d}. {M}. {y}.	bs sr sr-ME sr-Latn
+{d}.{M}.{yy}.	bs-Cyrl
+{M}/{d}/{yy}	ceb chr ee en fil ks om or sd-IN sd-Deva ti tl xh zu
+{y}.{MM}.{dd}	cv mn
+{dd}/{MM}/{yy}	cy en-BE en-BW en-BZ en-IN es-MX fur gl id in it ji ms-ID nnh pt-AO pt-CH pt-CV pt-GQ pt-GW pt-LU pt-MO pt-MZ pt-PT pt-ST pt-TL so tg uz uz-Cyrl vec yi zh-SG
+{d}.{M}.{yy}	dsb hsb ie sq
+{y}/{MM}/{dd}	en-JP en-ZA ja
+{d}-{M}-{yy}	en-MV kok kok-Latn
+{yy}-{MM}-{dd}	eo
+{dd}-{MM}-{yy}	es-CL fy rm te
+{d}/{MM}/{yy}	es-CO es-GT es-PE fr-BE ms
+{MM}/{dd}/{yy}	es-PA es-PR
+{yy}/{M}/{d}	eu ne sah
+{y}/{M}/{d}	fa ps yue yue-CN yue-Hans zh zh-TW zh-Hant
+{d}.{M}.{y}	fi he is iw smn sv-AX sv-FI
+	haw
+{dd}. {MM}. {y}.	hr
+{d}. {M}. {yy}.	hr-BA
+{y}. {MM}. {dd}.	hu
+{dd}/{MM} {y}	kkj
+{yy}. {M}. {d}.	ko
+{d}. {M}. {y}	ksh sk sl
+{d}.{M}.{y} г.	mk
+{d}/{MM}/{y}	nl-BE nus
+{d}.{MM}.{y}	pl tr
+{d}-{MM}-{y}	syr
+[long]
+{EEEE} {dd} {MMMM} {y}	af kkj
+{EEEE} {d} {MMMM} {y}	agq am bas bm br dje dua dyo el en-IE en-MV ewo fa ff fr fy ga ie it kab khq km kok ksf ln lu mfe mg mua nl nmg nus rn scn se-FI ses sg shi shi-Latn sv to twq vec yav zgh
+{EEEE}, {d}, {MMMM}, {y}	ak
+{EEEE}، {d} {MMMM} {y}	ar ars
+{EEEE}, {d} {MMMM}, {y}	as bn ccp gu kok-Latn mr qu ta vi wo
+{EEEE}, {d} {MMMM} {y}	asa bem bez cgg cy dav ebu en-001 en-150 en-AE en-AG en-AI en-AT en-AU en-BB en-BE en-BM en-BS en-CC en-CH en-CK en-CM en-CX en-CY en-CZ en-DE en-DG en-DK en-DM en-EE en-ER en-ES en-FI en-FJ en-FK en-FM en-FR en-GB en-GD en-GE en-GG en-GH en-GI en-GM en-GS en-GY en-HK en-HU en-ID en-IL en-IM en-IN en-IO en-IT en-JE en-JM en-KE en-KI en-KN en-KY en-LC en-LR en-LS en-LT en-LV en-MG en-MO en-MS en-MT en-MU en-MW en-MY en-NA en-NF en-NG en-NL en-NO en-NR en-NU en-NZ en-PG en-PK en-PL en-PN en-PT en-PW en-RO en-RW en-SB en-SC en-SD en-SE en-SG en-SH en-SI en-SK en-SL en-SS en-SX en-SZ en-TC en-TK en-TO en-TT en-TV en-TZ en-UA en-UG en-VC en-VG en-VU en-WS en-ZM fr-CH guz haw hi hi-Latn ig it-CH jmc jv jw kam kde ki kln ks-Deva ksb kxv kxv-Deva kxv-Orya kxv-Telu lg lo luo luy mai mas mer mgh mi mo ms naq nd nyn pa pcm pl ro rof rwk sa saq sat sbp sq su sw teo tzm vai vai-Latn vun xnr xog yo yrl
+{EEEE}, {d} {MMMM} de {y}	ast
+{d} {MMMM} {y}, {EEEE}	az az-Cyrl brx
+{d} {MMMM}, {EEEE}, {y} й.	ba
+{EEEE}, {d} {MMMM} {y} г.	be bg mk ru
+{y} {MMMM} {d}, {EEEE}	bgc bho bua ce ckb csw gaa gv ii kl ku-IQ kw lij lmo lrc ml mzn nds ne nqo nso oc pms prg raj rw se si sn st szl tn uz-AF uz-Arab vmw
+{EEEE}, {MMMM} {d}/{y}	blo
+{y} {MMMM}འི་ཚེས་{d}, {EEEE}	bo
+{EEEE}, {d}. {MMMM} {y}.	bs hr sr sr-ME sr-Latn
+{EEEE}, {dd}. {MMMM} {y}.	bs-Cyrl
+{EEEE}, {d} {MMMM} del {y}	ca
+{EEEE}, {MMMM} {d}, {y}	ceb chr en fil kn ks om or sd sd-IN sd-Deva so tl xh zu
+{EEEE} {d}. {MMMM} {y}	cs fi nb nn no sk
+{y}, {MMMM}, {d}, {EEEE}	cv
+{EEEE} den {d}. {MMMM} {y}	da
+{EEEE}, {d}. {MMMM} {y}	de dsb et fo gsw hsb is lb sl wae
+{EEEE}, {d}, {MMMM} {y}	doi
+{EEEE}, སྤྱི་ལོ་{y} {MMMM} ཚེས་{dd}	dz
+{EEEE}, {MMMM} {d} lia {y}	ee
+{EEEE}, {dd} {MMMM} {y}	en-BW en-BZ en-ZA en-ZW id in ms-ID pa-PK pa-Arab tg
+{EEEE}, la {d}-a de {MMMM} {y}	eo
+{EEEE}, {d} de {MMMM} de {y}	es gl pt seh
+{EEEE} {dd} de {MMMM} de {y}	es-HN
+{y}(e)ko {MMMM}ren {d}(a), {EEEE}	eu
+{EEEE} {d} {MMMM}⹁ {y}	ff-Adlm
+{EEEE} {d} di {MMMM} dal {y}	fur
+{EEEE}, {d}mh {MMMM} {y}	gd
+{EEEE} {d} {MMMM}, {y}	ha
+{EEEE}, {d} ב{MMMM} {y}	he iw
+{y}. {MMMM} {d}., {EEEE}	hu
+{y} թ. {MMMM} {d}, {EEEE}	hy
+{EEEE} le {d} de {MMMM} {y}	ia
+{y}年{M}月{d}日{EEEE}	ja zh zh-HK zh-MO
+{EEEE}, {y} {MMMM} {dd}	jgo
+{EEEE}, {d}טן {MMMM} {y}	ji yi
+{EEEE}, {dd} {MMMM}, {y}	ka uz-Cyrl
+{EEEE}, {d} di {MMMM} di {y}	kea
+{EEEE}, {d} ne {MMMM}, {y}	kgp
+{y} ж. {d} {MMMM}, {EEEE}	kk
+{y}، {d}- {MMMM}، {EEEE}	kk-CN kk-Arab
+{y}년 {MMMM} {d}일 {EEEE}	ko
+{EEEE}, dä {d}. {MMMM} {y}	ksh
+{EEEE}, {d}ê {MMMM}a {y}an	ku
+{y}-ж., {d}-{MMMM}, {EEEE}	ky
+{y} m. {MMMM} {d} d., {EEEE}	lt
+{EEEE}, {y}. gada {d}. {MMMM}	lv
+{y} оны {MMMM}ын {d}, {EEEE} гараг	mn
+{MMMM} {d}, {y}, {EEEE}	mni
+{dd} {MMMM} {y}	ms-BN
+{EEEE}, {d} ta’ {MMMM} {y}	mt
+{y} {MMMM} {d} {EEEE}	my
+{EEEE} , lyɛ̌ʼ {d} na {MMMM}, {y}	nnh
+{EEEE}, {d} {MMMM}, {y} аз	os
+{EEEE} د {y} د {MMMM} {d}	ps
+{EEEE}, ils {d} {MMMM} {y}	rm
+{y} сыл {MMMM} {d} күнэ, {EEEE}	sah
+{EEEE} {d} de {MMMM} de su {y}	sc
+{y} {MMMM} {d} - {EEEE}	shn
+{EEEE}, {MMMM} {d}. {y}	smn
+{EEEE}، {d} ܒ{MMMM} {y}	syr
+{d}, {MMMM} {y}, {EEEE}	te
+{EEEE}ที่ {d} {MMMM} ค.ศ. {y}	th
+{EEEE}፣ {d} {MMMM} {y}	ti
+{d} {MMMM} {y} {EEEE}	tk tr
+sike #{y} la {MMMM} la suno #{d}	tok
+{d} {MMMM}, {y} ел, {EEEE}	tt
+{y}ч {MMMM} {d}, {EEEE}	tyv
+{y} {d}-{MMMM}، {EEEE}	ug
+{EEEE}, {d} {MMMM} {y} р.	uk
+{EEEE}، {d} {MMMM}، {y}	ur
+{EEEE}, {d}-{MMMM}, {y}	uz
+{y}年{M}月{d}日 {EEEE}	yue yue-CN yue-Hans zh-TW zh-Hant
+[names]
+Januarie;Februarie;Maart;April;Mei;Junie;Julie;Augustus;September;Oktober;November;Desember|Sondag;Maandag;Dinsdag;Woensdag;Donderdag;Vrydag;Saterdag	af
+ndzɔ̀ŋɔ̀nùm;ndzɔ̀ŋɔ̀kƗ̀zùʔ;ndzɔ̀ŋɔ̀tƗ̀dʉ̀ghà;ndzɔ̀ŋɔ̀tǎafʉ̄ghā;ndzɔ̀ŋèsèe;ndzɔ̀ŋɔ̀nzùghò;ndzɔ̀ŋɔ̀dùmlo;ndzɔ̀ŋɔ̀kwîfɔ̀e;ndzɔ̀ŋɔ̀tƗ̀fʉ̀ghàdzughù;ndzɔ̀ŋɔ̀ghǔuwelɔ̀m;ndzɔ̀ŋɔ̀chwaʔàkaa wo;ndzɔ̀ŋèfwòo|tsuʔntsɨ;tsuʔukpà;tsuʔughɔe;tsuʔutɔ̀mlò;tsuʔumè;tsuʔughɨ̂m;tsuʔndzɨkɔʔɔ	agq
+Ɔpɛpɔn;Ɔgyefoɔ;Ɔbɛnem;Oforisuo;Kɔtɔnimma;Ayɛwohomumu;Kutawonsa;Ɔsanaa;Ɛbɔ;Ahinime;Obubuo;Ɔpɛnimma|Kwa;Dwo;Ben;Wuk;Yaw;Fia;Mem	ak
+ጃንዋሪ;ፌብሩዋሪ;ማርች;ኤፕሪል;ሜይ;ጁን;ጁላይ;ኦገስት;ሴፕቴምበር;ኦክቶበር;ኖቬምበር;ዲሴምበር|እሑድ;ሰኞ;ማክሰኞ;ረቡዕ;ሐሙስ;ዓርብ;ቅዳሜ	am
+يناير;فبراير;مارس;أبريل;مايو;يونيو;يوليو;أغسطس;سبتمبر;أكتوبر;نوفمبر;ديسمبر|الأحد;الاثنين;الثلاثاء;الأربعاء;الخميس;الجمعة;السبت	ar ars
+جانفي;فيفري;مارس;أفريل;ماي;جوان;جويلية;أوت;سبتمبر;أكتوبر;نوفمبر;ديسمبر|الأحد;الاثنين;الثلاثاء;الأربعاء;الخميس;الجمعة;السبت	ar-DZ ar-TN
+كانون الثاني;شباط;آذار;نيسان;أيار;حزيران;تموز;آب;أيلول;تشرين الأول;تشرين الثاني;كانون الأول|الأحد;الاثنين;الثلاثاء;الأربعاء;الخميس;الجمعة;السبت	ar-IQ ar-JO ar-LB ar-PS ar-SY
+يناير;فبراير;مارس;أبريل;ماي;يونيو;يوليوز;غشت;شتنبر;أكتوبر;نونبر;دجنبر|الأحد;الاثنين;الثلاثاء;الأربعاء;الخميس;الجمعة;السبت	ar-MA
+يناير;فبراير;مارس;إبريل;مايو;يونيو;يوليو;أغشت;شتمبر;أكتوبر;نوفمبر;دجمبر|الأحد;الاثنين;الثلاثاء;الأربعاء;الخميس;الجمعة;السبت	ar-MR
+জানুৱাৰী;ফেব্ৰুৱাৰী;মাৰ্চ;এপ্ৰিল;মে’;জুন;জুলাই;আগষ্ট;ছেপ্তেম্বৰ;অক্টোবৰ;নৱেম্বৰ;ডিচেম্বৰ|দেওবাৰ;সোমবাৰ;মঙ্গলবাৰ;বুধবাৰ;বৃহস্পতিবাৰ;শুক্ৰবাৰ;শনিবাৰ	as
+Januari;Februari;Machi;Aprili;Mei;Juni;Julai;Agosti;Septemba;Oktoba;Novemba;Desemba|Jumapili;Jumatatu;Jumanne;Jumatano;Alhamisi;Ijumaa;Jumamosi	asa sw
+de xineru;de febreru;de marzu;d’abril;de mayu;de xunu;de xunetu;d’agostu;de setiembre;d’ochobre;de payares;d’avientu|domingu;llunes;martes;miércoles;xueves;vienres;sábadu	ast
+yanvar;fevral;mart;aprel;may;iyun;iyul;avqust;sentyabr;oktyabr;noyabr;dekabr|bazar;bazar ertəsi;çərşənbə axşamı;çərşənbə;cümə axşamı;cümə;şənbə	az
+јанвар;феврал;март;апрел;май;ијун;ијул;август;сентјабр;октјабр;нојабр;декабр|базар;базар ертәси;чәршәнбә ахшамы;чәршәнбә;ҹүмә ахшамы;ҹүмә;шәнбә	az-Cyrl
+ғинуар;февраль;март;апрель;май;июнь;июль;август;сентябрь;октябрь;ноябрь;декабрь|йәкшәмбе;дүшәмбе;шишәмбе;шаршамбы;кесаҙна;йома;шәмбе	ba
+Kɔndɔŋ;Màcɛ̂l;Màtùmb;Màtop;M̀puyɛ;Hìlòndɛ̀;Njèbà;Hìkaŋ;Dìpɔ̀s;Bìòôm;Màyɛsèp;Lìbuy li ńyèe|ŋgwà nɔ̂y;ŋgwà njaŋgumba;ŋgwà ûm;ŋgwà ŋgê;ŋgwà mbɔk;ŋgwà kɔɔ;ŋgwà jôn	bas
+студзеня;лютага;сакавіка;красавіка;мая;чэрвеня;ліпеня;жніўня;верасня;кастрычніка;лістапада;снежня|нядзеля;панядзелак;аўторак;серада;чацвер;пятніца;субота	be
+Januari;Februari;Machi;Epreo;Mei;Juni;Julai;Ogasti;Septemba;Oktoba;Novemba;Disemba|Pa Mulungu;Palichimo;Palichibuli;Palichitatu;Palichine;Palichisano;Pachibelushi	bem
+pa mwedzi gwa hutala;pa mwedzi gwa wuvili;pa mwedzi gwa wudatu;pa mwedzi gwa wutai;pa mwedzi gwa wuhanu;pa mwedzi gwa sita;pa mwedzi gwa saba;pa mwedzi gwa nane;pa mwedzi gwa tisa;pa mwedzi gwa kumi;pa mwedzi gwa kumi na moja;pa mwedzi gwa kumi na mbili|pa mulungu;pa shahuviluha;pa hivili;pa hidatu;pa hitayi;pa hihanu;pa shahulembela	bez
+януари;февруари;март;април;май;юни;юли;август;септември;октомври;ноември;декември|неделя;понеделник;вторник;сряда;четвъртък;петък;събота	bg
+जनवरी;फरवरी;मार्च;अप्रैल;मई;जून;जुलाई;अगस्त;सितम्बर;अक्टूबर;नवम्बर;दिसंबर|ऐतवार;सोमवार;मंगलवार;बुधवार;बृहस्पतवार;शुक्रवार;शनिवार	bgc
+जनवरी;फरवरी;मार्च;अप्रैल;मई;जून;जुलाई;अगस्त;सितम्बर;अक्टूबर;नवंबर;दिसंबर|रबीबार;सोमबार;मंगलबार;बुधबार;बृहस्पतिबार;शुक्रबार;सनीचर	bho
+ɩjikawǝrka kaŋɔrɔ;ɩjikpaka kaŋɔrɔ;arɛ́cika kaŋɔrɔ;njɩbɔ nɖʊka kaŋɔrɔ;acafʊnɖuka kaŋɔrɔ;anɔɔɖuka kaŋɔrɔ;alàlaka kaŋɔrɔ;ɩjikǝuka kaŋɔrɔ;abofʊmka kaŋɔrɔ;ɩjicimka kaŋɔrɔ;acapomka kaŋɔrɔ;anɔɔbʊnka kaŋɔrɔ|alahaɖɩ;aɖɩtɛnɛɛ;atalaata;alaarba;alaamɩshɩ;arɩsǝma;asiibi	blo
+zanwuye;feburuye;marisi;awirili;mɛ;zuwɛn;zuluye;uti;sɛtanburu;ɔkutɔburu;nowanburu;desanburu|kari;ntɛnɛ;tarata;araba;alamisa;juma;sibiri	bm
+জানুয়ারি;ফেব্রুয়ারি;মার্চ;এপ্রিল;মে;জুন;জুলাই;আগস্ট;সেপ্টেম্বর;অক্টোবর;নভেম্বর;ডিসেম্বর|রবিবার;সোমবার;মঙ্গলবার;বুধবার;বৃহস্পতিবার;শুক্রবার;শনিবার	bn
+ཟླ་བ་དང་པོ;ཟླ་བ་གཉིས་པ;ཟླ་བ་གསུམ་པ;ཟླ་བ་བཞི་པ;ཟླ་བ་ལྔ་པ;ཟླ་བ་དྲུག་པ;ཟླ་བ་བདུན་པ;ཟླ་བ་བརྒྱད་པ;ཟླ་བ་དགུ་པ;ཟླ་བ་བཅུ་པ;ཟླ་བ་བཅུ་གཅིག་པ;ཟླ་བ་བཅུ་གཉིས་པ|གཟའ་ཉི་མ་;གཟའ་ཟླ་བ་;གཟའ་མིག་དམར་;གཟའ་ལྷག་པ་;གཟའ་ཕུར་བུ་;གཟའ་པ་སངས་;གཟའ་སྤེན་པ་	bo
+Genver;Cʼhwevrer;Meurzh;Ebrel;Mae;Mezheven;Gouere;Eost;Gwengolo;Here;Du;Kerzu|Sul;Lun;Meurzh;Mercʼher;Yaou;Gwener;Sadorn	br
+जानुवारी;फेब्रूवारी;मार्च;एप्रिल;मे;जुन;जुलाई;आगष्ट;सेप्थेम्बर;अक्ट’बर;नवेम्बर;डिसेम्बर|रबिबार;समबार;मंगलबार;बुधबार;बिस्थिबार;सुखुरबार;सनिबार	brx
+januar;februar;mart;april;maj;juni;juli;august;septembar;oktobar;novembar;decembar|nedjelja;ponedjeljak;utorak;srijeda;četvrtak;petak;subota	bs
+јануар;фебруар;март;април;мај;јуни;јули;аугуст;септембар;октобар;новембар;децембар|недјеља;понедјељак;уторак;сриједа;четвртак;петак;субота	bs-Cyrl
+нэгэдүгээр һара;хоёрдугаар һара;гурбадугаар һара;дүрбэдүгээр һара;табадугаар һара;зургадугаар һара;долодугаар һара;наймадугаар һара;юһэдүгээр һара;арбадугаар һара;арбан нэгэдүгээр һара;арбан хоёрдугаар һара|нима;дабаа;мигмар;һарба;пүрбэ;баасан;бимба	bua
+de gener;de febrer;de març;d’abril;de maig;de juny;de juliol;d’agost;de setembre;d’octubre;de novembre;de desembre|diumenge;dilluns;dimarts;dimecres;dijous;divendres;dissabte	ca
+𑄎𑄚𑄪𑄠𑄢𑄨;𑄜𑄬𑄛𑄴𑄝𑄳𑄢𑄪𑄠𑄢𑄨;𑄟𑄢𑄴𑄌𑄧;𑄃𑄬𑄛𑄳𑄢𑄨𑄣𑄴;𑄟𑄬;𑄎𑄪𑄚𑄴;𑄎𑄪𑄣𑄭;𑄃𑄉𑄧𑄌𑄴𑄑𑄴;𑄥𑄬𑄛𑄴𑄑𑄬𑄟𑄴𑄝𑄧𑄢𑄴;𑄃𑄧𑄇𑄴𑄑𑄬𑄝𑄧𑄢𑄴;𑄚𑄧𑄞𑄬𑄟𑄴𑄝𑄧𑄢𑄴;𑄓𑄨𑄥𑄬𑄟𑄴𑄝𑄧𑄢𑄴|𑄢𑄧𑄝𑄨𑄝𑄢𑄴;𑄥𑄧𑄟𑄴𑄝𑄢𑄴;𑄟𑄧𑄁𑄉𑄧𑄣𑄴𑄝𑄢𑄴;𑄝𑄪𑄖𑄴𑄝𑄢𑄴;𑄝𑄳𑄢𑄨𑄥𑄪𑄛𑄴𑄝𑄢𑄴;𑄥𑄪𑄇𑄴𑄇𑄮𑄢𑄴𑄝𑄢𑄴;𑄥𑄧𑄚𑄨𑄝𑄢𑄴	ccp
+январь;февраль;март;апрель;май;июнь;июль;август;сентябрь;октябрь;ноябрь;декабрь|кӀира;оршот;шинара;кхаара;еара;пӀераска;шуот	ce
+Enero;Pebrero;Marso;Abril;Mayo;Hunyo;Hulyo;Agosto;Septiyembre;Oktubre;Nobyembre;Disyembre|Domingo;Lunes;Martes;Miyerkules;Huwebes;Biyernes;Sabado	ceb
+Okwokubanza;Okwakabiri;Okwakashatu;Okwakana;Okwakataana;Okwamukaaga;Okwamushanju;Okwamunaana;Okwamwenda;Okwaikumi;Okwaikumi na kumwe;Okwaikumi na ibiri|Sande;Orwokubanza;Orwakabiri;Orwakashatu;Orwakana;Orwakataano;Orwamukaaga	cgg nyn
+ᎤᏃᎸᏔᏅ;ᎧᎦᎵ;ᎠᏅᏱ;ᎧᏬᏂ;ᎠᏂᏍᎬᏘ;ᏕᎭᎷᏱ;ᎫᏰᏉᏂ;ᎦᎶᏂ;ᏚᎵᏍᏗ;ᏚᏂᏅᏗ;ᏅᏓᏕᏆ;ᎥᏍᎩᏱ|ᎤᎾᏙᏓᏆᏍᎬ;ᎤᎾᏙᏓᏉᏅᎯ;ᏔᎵᏁᎢᎦ;ᏦᎢᏁᎢᎦ;ᏅᎩᏁᎢᎦ;ᏧᎾᎩᎶᏍᏗ;ᎤᎾᏙᏓᏈᏕᎾ	chr
+کانوونی دووەم;شوبات;ئازار;نیسان;ئایار;حوزەیران;تەمووز;ئاب;ئەیلوول;تشرینی یەکەم;تشرینی دووەم;کانونی یەکەم|یەکشەممە;دووشەممە;سێشەممە;چوارشەممە;پێنجشەممە;ھەینی;شەممە	ckb
+ledna;února;března;dubna;května;června;července;srpna;září;října;listopadu;prosince|neděle;pondělí;úterý;středa;čtvrtek;pátek;sobota	cs
+ᐅᒉᒥᑮᓯᑳᐏᐲᓯᒼ;ᐸᐚᐦᒐᑭᓇᓰᐢ;ᒥᑭᓯᐏᐲᓯᒼ;ᓂᐢᑭᐲᓯᒼ;ᐊᓃᑭᐲᓯᒼ;ᐚᐏᐲᓯᒼ;ᐹᐢᑲᐦᐋᐏᐲᓯᒼ;ᐅᐸᐦᐅᐏᐲᓯᒼ;ᓄᒌᑐᐏᐲᓯᒼ;ᐱᓈᐢᑯᐏᐲᓯᒼ;ᐋᕽᐘᑎᓄᐏᐲᓯᒼ;ᒪᑯᓭᑮᓭᑳᐏᐲᓯᒼ|ᐊᔭᒥᐦᐁᑮᓯᑳᐤ;ᐴᓂ ᐊᔭᒥᐦᐁᑮᓯᑳᐤ;ᓃᓱᑮᓯᑳᐤ;ᐋᐱᐦᑕᐘᐣ;ᐴᓂᐋᐱᐦᑕᐘᐣ;ᑫᑳᐨ ᒫᑎᓇᐍᑮᓯᑳᐤ;ᒫᑎᓇᐍᑮᓯᑳᐤ	csw
+кӑрлач;нарӑс;пуш;ака;ҫу;ҫӗртме;утӑ;ҫурла;авӑн;юпа;чӳк;раштав|вырсарни кун;тунти кун;ытлари кун;юн кун;кӗҫнерни кун;эрне кун;шӑмат кун	cv
+Ionawr;Chwefror;Mawrth;Ebrill;Mai;Mehefin;Gorffennaf;Awst;Medi;Hydref;Tachwedd;Rhagfyr|Dydd Sul;Dydd Llun;Dydd Mawrth;Dydd Mercher;Dydd Iau;Dydd Gwener;Dydd Sadwrn	cy
+januar;februar;marts;april;maj;juni;juli;august;september;oktober;november;december|søndag;mandag;tirsdag;onsdag;torsdag;fredag;lørdag	da
+Mori ghwa imbiri;Mori ghwa kawi;Mori ghwa kadadu;Mori ghwa kana;Mori ghwa kasanu;Mori ghwa karandadu;Mori ghwa mfungade;Mori ghwa wunyanya;Mori ghwa ikenda;Mori ghwa ikumi;Mori ghwa ikumi na imweri;Mori ghwa ikumi na iwi|Ituku ja jumwa;Kuramuka jimweri;Kuramuka kawi;Kuramuka kadadu;Kuramuka kana;Kuramuka kasanu;Kifula nguwo	dav
+Januar;Februar;März;April;Mai;Juni;Juli;August;September;Oktober;November;Dezember|Sonntag;Montag;Dienstag;Mittwoch;Donnerstag;Freitag;Samstag	de
+Jänner;Februar;März;April;Mai;Juni;Juli;August;September;Oktober;November;Dezember|Sonntag;Montag;Dienstag;Mittwoch;Donnerstag;Freitag;Samstag	de-AT de-IT
+Žanwiye;Feewiriye;Marsi;Awiril;Me;Žuweŋ;Žuyye;Ut;Sektanbur;Oktoobur;Noowanbur;Deesanbur|Alhadi;Atinni;Atalaata;Alarba;Alhamisi;Alzuma;Asibti	dje
+जनवरी;फरवरी;मार्च;अप्रैल;मेई;जून;जुलाई;अगस्त;सितंबर;अक्तूबर;नवंबर;दिसंबर|ऐतबार;सोमबार;मंगलबार;बुधबार;बीरबार;शुक्रबार;शनिबार	doi
+januara;februara;měrca;apryla;maja;junija;julija;awgusta;septembra;oktobra;nowembra;decembra|njeźela;pónjeźele;wałtora;srjoda;stwórtk;pětk;sobota	dsb
+dimɔ́di;ŋgɔndɛ;sɔŋɛ;diɓáɓá;emiasele;esɔpɛsɔpɛ;madiɓɛ́díɓɛ́;diŋgindi;nyɛtɛki;mayésɛ́;tiníní;eláŋgɛ́|éti;mɔ́sú;kwasú;mukɔ́sú;ŋgisú;ɗónɛsú;esaɓasú	dua
+Sanvie;Fébirie;Mars;Aburil;Mee;Sueŋ;Súuyee;Ut;Settembar;Oktobar;Novembar;Disambar|Dimas;Teneŋ;Talata;Alarbay;Aramisay;Arjuma;Sibiti	dyo
+ཟླ་དངཔ་;ཟླ་གཉིས་པ་;ཟླ་གསུམ་པ་;ཟླ་བཞི་པ་;ཟླ་ལྔ་པ་;ཟླ་དྲུག་པ;ཟླ་བདུན་པ་;ཟླ་བརྒྱད་པ་;ཟླ་དགུ་པ་;ཟླ་བཅུ་པ་;ཟླ་བཅུ་གཅིག་པ་;ཟླ་བཅུ་གཉིས་པ་|གཟའ་ཟླ་བ་;གཟའ་མིག་དམར་;གཟའ་ལྷག་པ་;གཟའ་ཕུར་བུ་;གཟའ་པ་སངས་;གཟའ་སྤེན་པ་;གཟའ་ཉི་མ་	dz
+Mweri wa mbere;Mweri wa kaĩri;Mweri wa kathatũ;Mweri wa kana;Mweri wa gatano;Mweri wa gatantatũ;Mweri wa mũgwanja;Mweri wa kanana;Mweri wa kenda;Mweri wa ikũmi;Mweri wa ikũmi na ũmwe;Mweri wa ikũmi na Kaĩrĩ|Kiumia;Njumatatu;Njumaine;Njumatano;Aramithi;Njumaa;NJumamothii	ebu
+dzove;dzodze;tedoxe;afɔfĩe;dame;masa;siamlɔm;deasiamime;anyɔnyɔ;kele;adeɛmekpɔxe;dzome|kɔsiɖa;dzoɖa;blaɖa;kuɖa;yawoɖa;fiɖa;memleɖa	ee
+Ιανουαρίου;Φεβρουαρίου;Μαρτίου;Απριλίου;Μαΐου;Ιουνίου;Ιουλίου;Αυγούστου;Σεπτεμβρίου;Οκτωβρίου;Νοεμβρίου;Δεκεμβρίου|Κυριακή;Δευτέρα;Τρίτη;Τετάρτη;Πέμπτη;Παρασκευή;Σάββατο	el
+January;February;March;April;May;June;July;August;September;October;November;December|Sunday;Monday;Tuesday;Wednesday;Thursday;Friday;Saturday	en
+Januaro;Februaro;Marto;Aprilo;Majo;Junio;Julio;Aŭgusto;Septembro;Oktobro;Novembro;Decembro|dimanĉo;lundo;mardo;merkredo;ĵaŭdo;vendredo;sabato	eo
+enero;febrero;marzo;abril;mayo;junio;julio;agosto;septiembre;octubre;noviembre;diciembre|domingo;lunes;martes;miércoles;jueves;viernes;sábado	es
+enero;febrero;marzo;abril;mayo;junio;julio;agosto;setiembre;octubre;noviembre;diciembre|domingo;lunes;martes;miércoles;jueves;viernes;sábado	es-PE es-UY
+jaanuar;veebruar;märts;aprill;mai;juuni;juuli;august;september;oktoober;november;detsember|pühapäev;esmaspäev;teisipäev;kolmapäev;neljapäev;reede;laupäev	et
+urtarrila;otsaila;martxoa;apirila;maiatza;ekaina;uztaila;abuztua;iraila;urria;azaroa;abendua|igandea;astelehena;asteartea;asteazkena;osteguna;ostirala;larunbata	eu
+ngɔn osú;ngɔn bɛ̌;ngɔn lála;ngɔn nyina;ngɔn tána;ngɔn saməna;ngɔn zamgbála;ngɔn mwom;ngɔn ebulú;ngɔn awóm;ngɔn awóm ai dziá;ngɔn awóm ai bɛ̌|sɔ́ndɔ;mɔ́ndi;sɔ́ndɔ məlú mə́bɛ̌;sɔ́ndɔ məlú mə́lɛ́;sɔ́ndɔ məlú mə́nyi;fúladé;séradé	ewo
+ژانویهٔ;فوریهٔ;مارس;آوریل;مهٔ;ژوئن;ژوئیهٔ;اوت;سپتامبر;اکتبر;نوامبر;دسامبر|یکشنبه;دوشنبه;سه‌شنبه;چهارشنبه;پنجشنبه;جمعه;شنبه	fa
+جنوری;فبروری;مارچ;اپریل;می;جون;جولای;اگست;سپتمبر;اکتوبر;نومبر;دسمبر|یکشنبه;دوشنبه;سه‌شنبه;چهارشنبه;پنجشنبه;جمعه;شنبه	fa-AF uz-AF uz-Arab
+siilo;colte;mbooy;seeɗto;duujal;korse;morso;juko;siilto;yarkomaa;jolal;bowte|dewo;aaɓnde;mawbaare;njeslaare;naasaande;mawnde;hoore-biir	ff
+𞤅𞤭𞥅𞤤𞤮;𞤕𞤮𞤤𞤼𞤮;𞤐𞤦𞤮𞥅𞤴𞤮;𞤅𞤫𞥅𞤼𞤮;𞤁𞤵𞥅𞤶𞤮;𞤑𞤮𞤪𞤧𞤮;𞤃𞤮𞤪𞤧𞤮;𞤔𞤵𞤳𞤮;𞤅𞤭𞤤𞤼𞤮;𞤒𞤢𞤪𞤳𞤮;𞤔𞤮𞤤𞤮;𞤄𞤮𞤱𞤼𞤮|𞤈𞤫𞤬𞤦𞤭𞤪𞥆𞤫;𞤀𞥄𞤩𞤵𞤲𞥋𞤣𞤫;𞤃𞤢𞤱𞤦𞤢𞥄𞤪𞤫;𞤐𞤶𞤫𞤧𞤤𞤢𞥄𞤪𞤫;𞤐𞤢𞥄𞤧𞤢𞥄𞤲𞤣𞤫;𞤃𞤢𞤱𞤲𞤣𞤫;𞤖𞤮𞤪𞤦𞤭𞤪𞥆𞤫	ff-Adlm
+tammikuuta;helmikuuta;maaliskuuta;huhtikuuta;toukokuuta;kesäkuuta;heinäkuuta;elokuuta;syyskuuta;lokakuuta;marraskuuta;joulukuuta|sunnuntai;maanantai;tiistai;keskiviikko;torstai;perjantai;lauantai	fi
+Enero;Pebrero;Marso;Abril;Mayo;Hunyo;Hulyo;Agosto;Setyembre;Oktubre;Nobyembre;Disyembre|Linggo;Lunes;Martes;Miyerkules;Huwebes;Biyernes;Sabado	fil tl
+januar;februar;mars;apríl;mai;juni;juli;august;september;oktober;november;desember|sunnudagur;mánadagur;týsdagur;mikudagur;hósdagur;fríggjadagur;leygardagur	fo
+janvier;février;mars;avril;mai;juin;juillet;août;septembre;octobre;novembre;décembre|dimanche;lundi;mardi;mercredi;jeudi;vendredi;samedi	fr
+Zenâr;Fevrâr;Març;Avrîl;Mai;Jugn;Lui;Avost;Setembar;Otubar;Novembar;Dicembar|domenie;lunis;martars;miercus;joibe;vinars;sabide	fur
+Jannewaris;Febrewaris;Maart;April;Maaie;Juny;July;Augustus;Septimber;Oktober;Novimber;Desimber|snein;moandei;tiisdei;woansdei;tongersdei;freed;sneon	fy
+Eanáir;Feabhra;Márta;Aibreán;Bealtaine;Meitheamh;Iúil;Lúnasa;Meán Fómhair;Deireadh Fómhair;Samhain;Nollaig|Dé Domhnaigh;Dé Luain;Dé Máirt;Dé Céadaoin;Déardaoin;Dé hAoine;Dé Sathairn	ga
+Aharabata;Oflɔ;Otsokrikri;Abɛibe;Agbiɛnaa;Otukwajaŋ;Maawɛ;Manyawale;Gbo;Antɔŋ;Alemle;Afuabe|Hɔgbaa;Ju;Jufɔ;Shɔ;Soo;Sohaa;Hɔɔ	gaa
+dhen Fhaoilleach;dhen Ghearran;dhen Mhàrt;dhen Ghiblean;dhen Chèitean;dhen Ògmhios;dhen Iuchar;dhen Lùnastal;dhen t-Sultain;dhen Dàmhair;dhen t-Samhain;dhen Dùbhlachd|DiDòmhnaich;DiLuain;DiMàirt;DiCiadain;DiarDaoin;DihAoine;DiSathairne	gd
+xaneiro;febreiro;marzo;abril;maio;xuño;xullo;agosto;setembro;outubro;novembro;decembro|domingo;luns;martes;mércores;xoves;venres;sábado	gl
+Januar;Februar;März;April;Mai;Juni;Juli;Auguscht;Septämber;Oktoober;Novämber;Dezämber|Sunntig;Määntig;Ziischtig;Mittwuch;Dunschtig;Friitig;Samschtig	gsw
+જાન્યુઆરી;ફેબ્રુઆરી;માર્ચ;એપ્રિલ;મે;જૂન;જુલાઈ;ઑગસ્ટ;સપ્ટેમ્બર;ઑક્ટોબર;નવેમ્બર;ડિસેમ્બર|રવિવાર;સોમવાર;મંગળવાર;બુધવાર;ગુરુવાર;શુક્રવાર;શનિવાર	gu
+Chanuari;Feburari;Machi;Apiriri;Mei;Juni;Chulai;Agosti;Septemba;Okitoba;Nobemba;Disemba|Chumapiri;Chumatato;Chumaine;Chumatano;Aramisi;Ichuma;Esabato	guz
+Jerrey-geuree;Toshiaght-arree;Mayrnt;Averil;Boaldyn;Mean-souree;Jerrey-souree;Luanistyn;Mean-fouyir;Jerrey-fouyir;Mee Houney;Mee ny Nollick|Jedoonee;Jelhein;Jemayrt;Jercean;Jerdein;Jeheiney;Jesarn	gv
+Janairu;Faburairu;Maris;Afirilu;Mayu;Yuni;Yuli;Agusta;Satumba;Oktoba;Nuwamba;Disamba|Lahadi;Litinin;Talata;Laraba;Alhamis;Jummaʼa;Asabar	ha
+Ianuali;Pepeluali;Malaki;ʻApelila;Mei;Iune;Iulai;ʻAukake;Kepakemapa;ʻOkakopa;Nowemapa;Kekemapa|Lāpule;Poʻakahi;Poʻalua;Poʻakolu;Poʻahā;Poʻalima;Poʻaono	haw
+ינואר;פברואר;מרץ;אפריל;מאי;יוני;יולי;אוגוסט;ספטמבר;אוקטובר;נובמבר;דצמבר|יום ראשון;יום שני;יום שלישי;יום רביעי;יום חמישי;יום שישי;יום שבת	he iw
+जनवरी;फ़रवरी;मार्च;अप्रैल;मई;जून;जुलाई;अगस्त;सितंबर;अक्टूबर;नवंबर;दिसंबर|रविवार;सोमवार;मंगलवार;बुधवार;गुरुवार;शुक्रवार;शनिवार	hi
+January;February;March;April;May;June;July;August;September;October;November;December|Raviwaar;Somwaar;Mangalwaar;Budhwaar;Guruwaar;Shukrawaar;Shaniwaar	hi-Latn
+siječnja;veljače;ožujka;travnja;svibnja;lipnja;srpnja;kolovoza;rujna;listopada;studenoga;prosinca|nedjelja;ponedjeljak;utorak;srijeda;četvrtak;petak;subota	hr
+januara;februara;měrca;apryla;meje;junija;julija;awgusta;septembra;oktobra;nowembra;decembra|njedźela;póndźela;wutora;srjeda;štwórtk;pjatk;sobota	hsb
+január;február;március;április;május;június;július;augusztus;szeptember;október;november;december|vasárnap;hétfő;kedd;szerda;csütörtök;péntek;szombat	hu
+հունվարի;փետրվարի;մարտի;ապրիլի;մայիսի;հունիսի;հուլիսի;օգոստոսի;սեպտեմբերի;հոկտեմբերի;նոյեմբերի;դեկտեմբերի|կիրակի;երկուշաբթի;երեքշաբթի;չորեքշաբթի;հինգշաբթի;ուրբաթ;շաբաթ	hy
+januario;februario;martio;april;maio;junio;julio;augusto;septembre;octobre;novembre;decembre|dominica;lunedi;martedi;mercuridi;jovedi;venerdi;sabbato	ia
+Januari;Februari;Maret;April;Mei;Juni;Juli;Agustus;September;Oktober;November;Desember|Minggu;Senin;Selasa;Rabu;Kamis;Jumat;Sabtu	id in
+januar;februar;marte;april;may;junio;julí;august;septembre;octobre;novembre;decembre|soledí;lunedí;mardí;mercurdí;jovedí;venerdí;saturdí	ie
+Jenụwarị;Febrụwarị;Maachị;Epreel;Mee;Jun;Julaị;Ọgọọst;Septemba;Ọktoba;Novemba;Disemba|Sọndee;Mọnde;Tiuzdee;Wenezdee;Tọọzdee;Fraịdee;Satọdee	ig
+ꋍꆪ;ꑍꆪ;ꌕꆪ;ꇖꆪ;ꉬꆪ;ꃘꆪ;ꏃꆪ;ꉆꆪ;ꈬꆪ;ꊰꆪ;ꊯꊪꆪ;ꊰꑋꆪ|ꑬꆏꑍ;ꆏꊂꋍ;ꆏꊂꑍ;ꆏꊂꌕ;ꆏꊂꇖ;ꆏꊂꉬ;ꆏꊂꃘ	ii
+janúar;febrúar;mars;apríl;maí;júní;júlí;ágúst;september;október;nóvember;desember|sunnudagur;mánudagur;þriðjudagur;miðvikudagur;fimmtudagur;föstudagur;laugardagur	is
+gennaio;febbraio;marzo;aprile;maggio;giugno;luglio;agosto;settembre;ottobre;novembre;dicembre|domenica;lunedì;martedì;mercoledì;giovedì;venerdì;sabato	it
+|日曜日;月曜日;火曜日;水曜日;木曜日;金曜日;土曜日	ja
+Nduŋmbi Saŋ;Pɛsaŋ Pɛ́pá;Pɛsaŋ Pɛ́tát;Pɛsaŋ Pɛ́nɛ́kwa;Pɛsaŋ Pataa;Pɛsaŋ Pɛ́nɛ́ntúkú;Pɛsaŋ Saambá;Pɛsaŋ Pɛ́nɛ́fɔm;Pɛsaŋ Pɛ́nɛ́pfúꞋú;Pɛsaŋ Nɛgɛ́m;Pɛsaŋ Ntsɔ̌pmɔ́;Pɛsaŋ Ntsɔ̌ppá|Sɔ́ndi;Mɔ́ndi;Ápta Mɔ́ndi;Wɛ́nɛsɛdɛ;Tɔ́sɛdɛ;Fɛlâyɛdɛ;Sásidɛ	jgo
+יאַנואַר;פֿעברואַר;מערץ;אַפּריל;מיי;יוני;יולי;אויגוסט;סעפּטעמבער;אקטאבער;נאוועמבער;דעצעמבער|זונטיק;מאָנטיק;דינסטיק;מיטוואך;דאנערשטיק;פֿרײַטיק;שבת	ji yi
+Januari;Februari;Machi;Aprilyi;Mei;Junyi;Julyai;Agusti;Septemba;Oktoba;Novemba;Desemba|Jumapilyi;Jumatatuu;Jumanne;Jumatanu;Alhamisi;Ijumaa;Jumamosi	jmc rwk vun
+Januari;Februari;Maret;April;Mei;Juni;Juli;Agustus;September;Oktober;November;Desember|Ahad;Senin;Selasa;Rabu;Kamis;Jumat;Sabtu	jv jw
+იანვარი;თებერვალი;მარტი;აპრილი;მაისი;ივნისი;ივლისი;აგვისტო;სექტემბერი;ოქტომბერი;ნოემბერი;დეკემბერი|კვირა;ორშაბათი;სამშაბათი;ოთხშაბათი;ხუთშაბათი;პარასკევი;შაბათი	ka
+Yennayer;Fuṛar;Meɣres;Yebrir;Mayyu;Yunyu;Yulyu;Ɣuct;Ctembeṛ;Tubeṛ;Nunembeṛ;Duǧembeṛ|Acer;Arim;Aram;Ahad;Amhad;Sem;Sed	kab
+Mwai wa mbee;Mwai wa kelĩ;Mwai wa katatũ;Mwai wa kana;Mwai wa katano;Mwai wa thanthatũ;Mwai wa muonza;Mwai wa nyaanya;Mwai wa kenda;Mwai wa ĩkumi;Mwai wa ĩkumi na ĩmwe;Mwai wa ĩkumi na ilĩ|Wa kyumwa;Wa kwambĩlĩlya;Wa kelĩ;Wa katatũ;Wa kana;Wa katano;Wa thanthatũ	kam
+Mwedi Ntandi;Mwedi wa Pili;Mwedi wa Tatu;Mwedi wa Nchechi;Mwedi wa Nnyano;Mwedi wa Nnyano na Umo;Mwedi wa Nnyano na Mivili;Mwedi wa Nnyano na Mitatu;Mwedi wa Nnyano na Nchechi;Mwedi wa Nnyano na Nnyano;Mwedi wa Nnyano na Nnyano na U;Mwedi wa Nnyano na Nnyano na M|Liduva lyapili;Liduva lyatatu;Liduva lyanchechi;Liduva lyannyano;Liduva lyannyano na linji;Liduva lyannyano na mavili;Liduva litandi	kde
+Janeru;Febreru;Marsu;Abril;Maiu;Junhu;Julhu;Agostu;Setenbru;Otubru;Nuvenbru;Dizenbru|dumingu;sigunda-fera;tersa-fera;kuarta-fera;kinta-fera;sesta-fera;sábadu	kea
+1-Kysã;2-Kysã;3-Kysã;4-Kysã;5-Kysã;6-Kysã;7-Kysã;8-Kysã;9-Kysã;10-Kysã;11-Kysã;12-Kysã|numĩggu;pir-kurã-há;régre-kurã-há;tẽgtũ-kurã-há;vẽnhkãgra-kurã-há;pénkar-kurã-há;savnu	kgp
+Žanwiye;Feewiriye;Marsi;Awiril;Me;Žuweŋ;Žuyye;Ut;Sektanbur;Oktoobur;Noowanbur;Deesanbur|Alhadi;Atini;Atalata;Alarba;Alhamiisa;Aljuma;Assabdu	khq
+Njenuarĩ;Mwere wa kerĩ;Mwere wa gatatũ;Mwere wa kana;Mwere wa gatano;Mwere wa gatandatũ;Mwere wa mũgwanja;Mwere wa kanana;Mwere wa kenda;Mwere wa ikũmi;Mwere wa ikũmi na ũmwe;Ndithemba|Kiumia;Njumatatũ;Njumaine;Njumatana;Aramithi;Njumaa;Njumamothi	ki
+қаңтар;ақпан;наурыз;сәуір;мамыр;маусым;шілде;тамыз;қыркүйек;қазан;қараша;желтоқсан|жексенбі;дүйсенбі;сейсенбі;сәрсенбі;бейсенбі;жұма;сенбі	kk
+قاڭتار;اقپان;ناۋرىز;ءساۋىر;مامىر;ماۋسىم;شىلدە;تامىز;قىركۇيەك;قازان;قاراشا;جەلتوقسان|جەكسەنبى;دۇيسەنبى;سەيسەنبى;سارسەنبى;بەيسەنبى;جۇما;سەنبى	kk-CN kk-Arab
+pamba;wanja;mbiyɔ mɛndoŋgɔ;Nyɔlɔmbɔŋgɔ;Mɔnɔ ŋgbanja;Nyaŋgwɛ ŋgbanja;kuŋgwɛ;fɛ;njapi;nyukul;M11;ɓulɓusɛ|sɔndi;lundi;mardi;mɛrkɛrɛdi;yedi;vaŋdɛrɛdi;mɔnɔ sɔndi	kkj
+januaarip;februaarip;marsip;apriilip;maajip;juunip;juulip;aggustip;septembarip;oktobarip;novembarip;decembarip|sapaat;ataasinngorneq;marlunngorneq;pingasunngorneq;sisamanngorneq;tallimanngorneq;arfininngorneq	kl
+Mulgul;Ng’atyaato;Kiptaamo;Iwootkuut;Mamuut;Paagi;Ng’eiyeet;Rooptui;Bureet;Epeeso;Kipsuunde ne taai;Kipsuunde nebo aeng’|Kotisap;Kotaai;Koaeng’;Kosomok;Koang’wan;Komuut;Kolo	kln
+មករា;កុម្ភៈ;មីនា;មេសា;ឧសភា;មិថុនា;កក្កដា;សីហា;កញ្ញា;តុលា;វិច្ឆិកា;ធ្នូ|អាទិត្យ;ច័ន្ទ;អង្គារ;ពុធ;ព្រហស្បតិ៍;សុក្រ;សៅរ៍	km
+ಜನವರಿ;ಫೆಬ್ರವರಿ;ಮಾರ್ಚ್;ಏಪ್ರಿಲ್;ಮೇ;ಜೂನ್;ಜುಲೈ;ಆಗಸ್ಟ್;ಸೆಪ್ಟೆಂಬರ್;ಅಕ್ಟೋಬರ್;ನವೆಂಬರ್;ಡಿಸೆಂಬರ್|ಭಾನುವಾರ;ಸೋಮವಾರ;ಮಂಗಳವಾರ;ಬುಧವಾರ;ಗುರುವಾರ;ಶುಕ್ರವಾರ;ಶನಿವಾರ	kn
+1월;2월;3월;4월;5월;6월;7월;8월;9월;10월;11월;12월|일요일;월요일;화요일;수요일;목요일;금요일;토요일	ko
+जानेवारी;फेब्रुवारी;मार्च;एप्रील;मे;जून;जुलय;ऑगस्ट;सप्टेंबर;ऑक्टोबर;नोव्हेंबर;डिसेंबर|आयतार;सोमार;मंगळार;बुधवार;बिरेस्तार;शुक्रार;शेनवार	kok
+Janer;Febrer;Mars;Abril;Mai;Jun;Julai;Agost;Setembr;Otubr;Novembr;Dezembr|Aitar;Somar;Mongllar;Budhvar;Birestar;Sukrar;Sonvar	kok-Latn
+جنؤری;فرؤری;مارٕچ;اپریل;مئی;جوٗن;جُلَے;اگست;ستمبر;اکتوٗبر;نومبر;دَسَمبَر|اَتھوار;ژٔندرٕروار;بۆموار;بودوار;برؠسوار;جُمہ;بٹوار	ks
+जनवरी;फ़रवरी;मार्च;अप्रैल;मई;जून;जुलाई;अगस्त;सतमबर;अक्तूबर;नवमबर;दसमबर|आथवार;च़ंदिरवार;बोमवार;बोदवार;ब्रेसवार;जुमा;बटवार	ks-Deva
+Januali;Febluali;Machi;Aplili;Mei;Juni;Julai;Agosti;Septemba;Oktoba;Novemba;Desemba|Jumaapii;Jumaatatu;Jumaane;Jumaatano;Alhamisi;Ijumaa;Jumaamosi	ksb
+ŋwíí a ntɔ́ntɔ;ŋwíí akǝ bɛ́ɛ;ŋwíí akǝ ráá;ŋwíí akǝ nin;ŋwíí akǝ táan;ŋwíí akǝ táafɔk;ŋwíí akǝ táabɛɛ;ŋwíí akǝ táaraa;ŋwíí akǝ táanin;ŋwíí akǝ ntɛk;ŋwíí akǝ ntɛk di bɔ́k;ŋwíí akǝ ntɛk di bɛ́ɛ|sɔ́ndǝ;lǝndí;maadí;mɛkrɛdí;jǝǝdí;júmbá;samdí	ksf
+Jannewa;Fäbrowa;Määz;Aprell;Mai;Juuni;Juuli;Oujoß;Septämber;Oktohber;Novämber;Dezämber|Sunndaach;Mohndaach;Dinnsdaach;Metwoch;Dunnersdaach;Friidaach;Samsdaach	ksh
+rêbendan;sibat;adar;nîsan;gulan;hezîran;tîrmeh;tebax;îlon;cotmeh;mijdar;berfanbar|yekşem;duşem;sêşem;çarşem;pêncşem;înî;şemî	ku
+M01;M02;M03;M04;M05;M06;M07;M08;M09;M10;M11;M12|Sun;Mon;Tue;Wed;Thu;Fri;Sat	ku-IQ
+mis Genver;mis Hwevrer;mis Meurth;mis Ebrel;mis Me;mis Metheven;mis Gortheren;mis Est;mis Gwynngala;mis Hedra;mis Du;mis Kevardhu|dy Sul;dy Lun;dy Meurth;dy Merher;dy Yow;dy Gwener;dy Sadorn	kw
+pusu lenju;maha lenju;pagu lenju;hire lenju;bese lenju;jaṭṭa lenju;aasaḍi lenju;srabĩ lenju;bado lenju;dasara lenju;divi lenju;pande lenju|aadi vara;smbara;mangaḍa;pudara;laki vara;sukru vara;sani vara	kxv
+पुसु लेञ्जु;माहाका लेञ्जु;पागुणी लेञ्जु;हिरे लेञ्जु;बेसे लेञ्जु;जाटा लेञ्जु;आसाड़ी लेञ्जु;स्राबाँ लेञ्जु;बोदो लेञ्जु;दसारा लेञ्जु;दिवी लेञ्जु;पान्डे लेञ्जु|आदि वारा;साॅम्वारा;मंगाड़ा;पुद्दारा;लाक्कि वारा;सुकुरु वारा;सान्नि वारा	kxv-Deva
+ପୁସୁ ଲେଞ୍ଜୁ;ମାହାକା ଲେଞ୍ଜୁ;ପାଗୁଣି ଲେଞ୍ଜୁ;ହିରେ ଲେଞ୍ଜୁ;ବେସେ ଲେଞ୍ଜୁ;ଜାଟା ଲେଞ୍ଜୁ;ଆସାଡ଼ି ଲେଞ୍ଜୁ;ସ୍ରାବାଁ ଲେଞ୍ଜୁ;ବଦ ଲେଞ୍ଜୁ;ଦାସାରା ଲେଞ୍ଜୁ;ଦିୱିଡ଼ି ଲେଞ୍ଜୁ;ପାଣ୍ଡେ ଲେଞ୍ଜୁ|ଆଦି ୱାରା;ସମ୍ବାରା;ମାଙ୍ଗାଡ଼ା;ପୁଦାରା;ଲାକି ୱାରା;ସୁକ୍ରୁ ୱାରା;ସାନି ୱାରା	kxv-Orya
+మాగ;గుండు;హిరెఇ;బెసెకి;లండి;రాత;బాన్దపాణా;బార్సి;అస్ర;దివెడి;పాండు;పుసు|వారమి;నమారా;మాంగాడా;వుదారా;లాకివరా;నుక్ వరా;సానివరా	kxv-Telu
+январь;февраль;март;апрель;май;июнь;июль;август;сентябрь;октябрь;ноябрь;декабрь|жекшемби;дүйшөмбү;шейшемби;шаршемби;бейшемби;жума;ишемби	ky
+Januar;Februar;Mäerz;Abrëll;Mee;Juni;Juli;August;September;Oktober;November;Dezember|Sonndeg;Méindeg;Dënschdeg;Mëttwoch;Donneschdeg;Freideg;Samschdeg	lb
+Janwaliyo;Febwaliyo;Marisi;Apuli;Maayi;Juuni;Julaayi;Agusito;Sebuttemba;Okitobba;Novemba;Desemba|Sabbiiti;Balaza;Lwakubiri;Lwakusatu;Lwakuna;Lwakutaano;Lwamukaaga	lg
+de zenâ;de frevâ;de marso;d’arvî;de mazzo;de zugno;de luggio;d’agosto;de settembre;d’ottobre;de novembre;de dexembre|domenega;lunesdì;mätesdì;mäcordì;zeuggia;venardì;sabbo	lij
+sginer;fevrer;marz;avril;masg;sgiugn;luj;avost;setember;otover;november;dicember|domenega;lundì;mardì;mercoldì;sgiovedì;venerdì;sabet	lmo
+sánzá ya yambo;sánzá ya míbalé;sánzá ya mísáto;sánzá ya mínei;sánzá ya mítáno;sánzá ya motóbá;sánzá ya nsambo;sánzá ya mwambe;sánzá ya libwa;sánzá ya zómi;sánzá ya zómi na mɔ̌kɔ́;sánzá ya zómi na míbalé|eyenga;mokɔlɔ mwa yambo;mokɔlɔ mwa míbalé;mokɔlɔ mwa mísáto;mokɔlɔ ya mínéi;mokɔlɔ ya mítáno;mpɔ́sɔ	ln
+ມັງກອນ;ກຸມພາ;ມີນາ;ເມສາ;ພຶດສະພາ;ມິຖຸນາ;ກໍລະກົດ;ສິງຫາ;ກັນຍາ;ຕຸລາ;ພະຈິກ;ທັນວາ|ວັນອາທິດ;ວັນຈັນ;ວັນອັງຄານ;ວັນພຸດ;ວັນພະຫັດ;ວັນສຸກ;ວັນເສົາ	lo
+جانڤیە;فئڤریە;مارس;آڤریل;مئی;جوٙأن;جوٙلا;آگوست;سئپتامر;ئوکتوڤر;نوڤامر;دئسامر|Sun;Mon;Tue;Wed;Thu;Fri;Sat	lrc
+sausio;vasario;kovo;balandžio;gegužės;birželio;liepos;rugpjūčio;rugsėjo;spalio;lapkričio;gruodžio|sekmadienis;pirmadienis;antradienis;trečiadienis;ketvirtadienis;penktadienis;šeštadienis	lt
+Ciongo;Lùishi;Lusòlo;Mùuyà;Lumùngùlù;Lufuimi;Kabàlàshìpù;Lùshìkà;Lutongolo;Lungùdi;Kaswèkèsè;Ciswà|Lumingu;Nkodya;Ndàayà;Ndangù;Njòwa;Ngòvya;Lubingu	lu
+Dwe mar Achiel;Dwe mar Ariyo;Dwe mar Adek;Dwe mar Ang’wen;Dwe mar Abich;Dwe mar Auchiel;Dwe mar Abiriyo;Dwe mar Aboro;Dwe mar Ochiko;Dwe mar Apar;Dwe mar gi achiel;Dwe mar Apar gi ariyo|Jumapil;Wuok Tich;Tich Ariyo;Tich Adek;Tich Ang’wen;Tich Abich;Ngeso	luo
+Januari;Februari;Machi;Aprili;Mei;Juni;Julai;Agosti;Septemba;Oktoba;Novemba;Desemba|Jumapiri;Jumatatu;Jumanne;Jumatano;Murwa wa Kanne;Murwa wa Katano;Jumamosi	luy
+janvāris;februāris;marts;aprīlis;maijs;jūnijs;jūlijs;augusts;septembris;oktobris;novembris;decembris|svētdiena;pirmdiena;otrdiena;trešdiena;ceturtdiena;piektdiena;sestdiena	lv
+जनवरी;फरवरी;मार्च;अप्रैल;मई;जून;जुलाई;अगस्त;सितंबर;अक्तूबर;नवंबर;दिसंबर|रवि दिन;सोम दिन;मंगल दिन;बुध दिन;बृहस्पति दिन;शुक्र दिन;शनि दिन	mai
+Oladalʉ́;Arát;Ɔɛnɨ́ɔɨŋɔk;Olodoyíóríê inkókúâ;Oloilépūnyīē inkókúâ;Kújúɔrɔk;Mórusásin;Ɔlɔ́ɨ́bɔ́rárɛ;Kúshîn;Olgísan;Pʉshʉ́ka;Ntʉ́ŋʉ́s|Jumapílí;Jumatátu;Jumane;Jumatánɔ;Alaámisi;Jumáa;Jumamósi	mas
+Januarĩ;Feburuarĩ;Machi;Ĩpurũ;Mĩĩ;Njuni;Njuraĩ;Agasti;Septemba;Oktũba;Novemba;Dicemba|Kiumia;Muramuko;Wairi;Wethatu;Wena;Wetano;Jumamosi	mer
+zanvie;fevriye;mars;avril;me;zin;zilye;out;septam;oktob;novam;desam|dimans;lindi;mardi;merkredi;zedi;vandredi;samdi	mfe
+Janoary;Febroary;Martsa;Aprily;Mey;Jona;Jolay;Aogositra;Septambra;Oktobra;Novambra;Desambra|Alahady;Alatsinainy;Talata;Alarobia;Alakamisy;Zoma;Asabotsy	mg
+Mweri wo kwanza;Mweri wo unayeli;Mweri wo uneraru;Mweri wo unecheshe;Mweri wo unethanu;Mweri wo thanu na mocha;Mweri wo saba;Mweri wo nane;Mweri wo tisa;Mweri wo kumi;Mweri wo kumi na moja;Mweri wo kumi na yel’li|Sabato;Jumatatu;Jumanne;Jumatano;Arahamisi;Ijumaa;Jumamosi	mgh
+Hānuere;Pēpuere;Māehe;Āpereira;Mei;Hune;Hūrae;Ākuhata;Hepetema;Oketopa;Noema;Tīhema|Rātapu;Mane;Tūrei;Wenerei;Tāite;Paraire;Rāhoroi	mi
+јануари;февруари;март;април;мај;јуни;јули;август;септември;октомври;ноември;декември|недела;понеделник;вторник;среда;четврток;петок;сабота	mk
+ജനുവരി;ഫെബ്രുവരി;മാർച്ച്;ഏപ്രിൽ;മേയ്;ജൂൺ;ജൂലൈ;ഓഗസ്റ്റ്;സെപ്റ്റംബർ;ഒക്‌ടോബർ;നവംബർ;ഡിസംബർ|ഞായറാഴ്‌ച;തിങ്കളാഴ്‌ച;ചൊവ്വാഴ്ച;ബുധനാഴ്‌ച;വ്യാഴാഴ്‌ച;വെള്ളിയാഴ്‌ച;ശനിയാഴ്‌ച	ml
+нэгдүгээр сар;хоёрдугаар сар;гуравдугаар сар;дөрөвдүгээр сар;тавдугаар сар;зургаадугаар сар;долоодугаар сар;наймдугаар сар;есдүгээр сар;аравдугаар сар;арван нэгдүгээр сар;арван хоёрдугаар сар|ням;даваа;мягмар;лхагва;пүрэв;баасан;бямба	mn
+জনুৱারী;ফেব্রুৱারি;মার্চ;এপ্রিল;মে;জুন;জুলাই;‌ওগষ্ট;সেপ্টেম্বর;ওক্টোবর;নভেম্বর;ডিসেম্বর|নোংমাইজিং;নিংথৌকাবা;লৈবাকপোকপা;য়ুমশকৈশা;শগোলশেন;ইরাই;থাংজ	mni
+ianuarie;februarie;martie;aprilie;mai;iunie;iulie;august;septembrie;octombrie;noiembrie;decembrie|duminică;luni;marți;miercuri;joi;vineri;sâmbătă	mo ro
+जानेवारी;फेब्रुवारी;मार्च;एप्रिल;मे;जून;जुलै;ऑगस्ट;सप्टेंबर;ऑक्टोबर;नोव्हेंबर;डिसेंबर|रविवार;सोमवार;मंगळवार;बुधवार;गुरुवार;शुक्रवार;शनिवार	mr
+Januari;Februari;Mac;April;Mei;Jun;Julai;Ogos;September;Oktober;November;Disember|Ahad;Isnin;Selasa;Rabu;Khamis;Jumaat;Sabtu	ms
+Januari;Februari;Mac;April;Mei;Jun;Julai;Ogos;September;Oktober;November;Disember|;;;;;;	ms-BN
+Jannar;Frar;Marzu;April;Mejju;Ġunju;Lulju;Awwissu;Settembru;Ottubru;Novembru;Diċembru|Il-Ħadd;It-Tnejn;It-Tlieta;L-Erbgħa;Il-Ħamis;Il-Ġimgħa;Is-Sibt	mt
+Fĩi Loo;Cokcwaklaŋne;Cokcwaklii;Fĩi Marfoo;Madǝǝuutǝbijaŋ;Mamǝŋgwãafahbii;Mamǝŋgwãalii;Madǝmbii;Fĩi Dǝɓlii;Fĩi Mundaŋ;Fĩi Gwahlle;Fĩi Yuru|Com’yakke;Comlaaɗii;Comzyiiɗii;Comkolle;Comkaldǝɓlii;Comgaisuu;Comzyeɓsuu	mua
+ဇန်နဝါရီ;ဖေဖော်ဝါရီ;မတ်;ဧပြီ;မေ;ဇွန်;ဇူလိုင်;ဩဂုတ်;စက်တင်ဘာ;အောက်တိုဘာ;နိုဝင်ဘာ;ဒီဇင်ဘာ|တနင်္ဂနွေ;တနင်္လာ;အင်္ဂါ;ဗုဒ္ဓဟူး;ကြာသပတေး;သောကြာ;စနေ	my
+ژانویه;فوریه;مارس;آوریل;مه;ژوئن;ژوئیه;اوت;سپتامبر;اکتبر;نوامبر;دسامبر|Sun;Mon;Tue;Wed;Thu;Fri;Sat	mzn
+ǃKhanni;ǃKhanǀgôab;ǀKhuuǁkhâb;ǃHôaǂkhaib;ǃKhaitsâb;Gamaǀaeb;ǂKhoesaob;Aoǁkhuumûǁkhâb;Taraǀkhuumûǁkhâb;ǂNûǁnâiseb;ǀHooǂgaeb;Hôasoreǁkhâb|Sontaxtsees;Mantaxtsees;Denstaxtsees;Wunstaxtsees;Dondertaxtsees;Fraitaxtsees;Satertaxtsees	naq
+januar;februar;mars;april;mai;juni;juli;august;september;oktober;november;desember|søndag;mandag;tirsdag;onsdag;torsdag;fredag;lørdag	nb no
+Zibandlela;Nhlolanja;Mbimbitho;Mabasa;Nkwenkwezi;Nhlangula;Ntulikazi;Ncwabakazi;Mpandula;Mfumfu;Lwezi;Mpalakazi|Sonto;Mvulo;Sibili;Sithathu;Sine;Sihlanu;Mgqibelo	nd
+Januaar;Februaar;März;April;Mai;Juni;Juli;August;September;Oktover;November;Dezember|Sünndag;Maandag;Dingsdag;Middeweken;Dunnersdag;Freedag;Sünnavend	nds
+जनवरी;फेब्रुअरी;मार्च;अप्रिल;मे;जुन;जुलाई;अगस्ट;सेप्टेम्बर;अक्टोबर;नोभेम्बर;डिसेम्बर|आइतबार;सोमबार;मङ्गलबार;बुधबार;बिहिबार;शुक्रबार;शनिबार	ne
+januari;februari;maart;april;mei;juni;juli;augustus;september;oktober;november;december|zondag;maandag;dinsdag;woensdag;donderdag;vrijdag;zaterdag	nl
+ngwɛn matáhra;ngwɛn ńmba;ngwɛn ńlal;ngwɛn ńna;ngwɛn ńtan;ngwɛn ńtuó;ngwɛn hɛmbuɛrí;ngwɛn lɔmbi;ngwɛn rɛbvuâ;ngwɛn wum;ngwɛn wum navǔr;krísimin|sɔ́ndɔ;mɔ́ndɔ;sɔ́ndɔ mafú mába;sɔ́ndɔ mafú málal;sɔ́ndɔ mafú mána;mabágá má sukul;sásadi	nmg
+januar;februar;mars;april;mai;juni;juli;august;september;oktober;november;desember|søndag;måndag;tysdag;onsdag;torsdag;fredag;laurdag	nn
+saŋ tsetsɛ̀ɛ lùm;saŋ kàg ngwóŋ;saŋ lepyè shúm;saŋ cÿó;saŋ tsɛ̀ɛ cÿó;saŋ njÿoláʼ;saŋ tyɛ̀b tyɛ̀b mbʉ̀ŋ;saŋ mbʉ̀ŋ;saŋ ngwɔ̀ʼ mbÿɛ;saŋ tàŋa tsetsáʼ;saŋ mejwoŋó;saŋ lùm|lyɛʼɛ́ sẅíŋtè;mvfò lyɛ̌ʼ;mbɔ́ɔntè mvfò lyɛ̌ʼ;tsètsɛ̀ɛ lyɛ̌ʼ;mbɔ́ɔntè tsetsɛ̀ɛ lyɛ̌ʼ;mvfò màga lyɛ̌ʼ;màga lyɛ̌ʼ	nnh
+ߓߌ߲ߠߊߥߎߟߋ߲;ߞߏ߲ߞߏߜߍ;ߕߙߊߓߊ;ߞߏ߲ߞߏߘߌ߬ߓߌ;ߘߓߊ߬ߕߊ;ߥߊ߬ߛߌ߬ߥߙߊ;ߞߊ߬ߙߌߝߐ߭;ߘߓߊ߬ߓߌߟߊ;ߕߎߟߊߝߌ߲;ߞߏ߲ߓߌߕߌ߮;ߣߍߣߍߓߊ;ߞߏߟߌ߲ߞߏߟߌ߲|ߞߊ߯ߙߌߟߏ߲;ߞߐ߬ߓߊ߬ߟߏ߲;ߞߐ߬ߟߏ߲;ߞߎߣߎ߲ߟߏ߲;ߓߌߟߏ߲;ߛߌ߬ߣߌ߲߬ߟߏ߲;ߞߍ߲ߘߍߟߏ߲	nqo
+Janeware;Febereware;Matšhe;Aporele;Mei;June;Julae;Agosetose;Setemere;Oktobore;Nofemere;Disemere|Lamorena;Mošupologo;Labobedi;Laboraro;Labone;Labohlano;Mokibelo	nso
+Tiop thar pɛt;Pɛt;Duɔ̱ɔ̱ŋ;Guak;Duät;Kornyoot;Pay yie̱tni;Tho̱o̱r;Tɛɛr;Laath;Kur;Tio̱p in di̱i̱t|Cäŋ kuɔth;Jiec la̱t;Rɛw lätni;Diɔ̱k lätni;Ŋuaan lätni;Dhieec lätni;Bäkɛl lätni	nus
+de genièr;de febrièr;de març;d’abril;de mai;de junh;de julhet;d’agost;de setembre;d’octòbre;de novembre;de decembre|dimenge;diluns;dimars;dimècres;dijòus;divendres;dissabte	oc
+Amajjii;Guraandhala;Bitootessa;Eebila;Caamsaa;Waxabajjii;Adoolessa;Hagayya;Fulbaana;Onkoloolessa;Sadaasa;Mudde|Dilbata;Wiixata;Kibxata;Roobii;Kamisa;Jimaata;Sanbata	om
+ଜାନୁଆରୀ;ଫେବୃଆରୀ;ମାର୍ଚ୍ଚ;ଅପ୍ରେଲ;ମଇ;ଜୁନ;ଜୁଲାଇ;ଅଗଷ୍ଟ;ସେପ୍ଟେମ୍ବର;ଅକ୍ଟୋବର;ନଭେମ୍ବର;ଡିସେମ୍ବର|ରବିବାର;ସୋମବାର;ମଙ୍ଗଳବାର;ବୁଧବାର;ଗୁରୁବାର;ଶୁକ୍ରବାର;ଶନିବାର	or
+январы;февралы;мартъийы;апрелы;майы;июны;июлы;августы;сентябры;октябры;ноябры;декабры|хуыцаубон;къуырисӕр;дыццӕг;ӕртыццӕг;цыппӕрӕм;майрӕмбон;сабат	os
+ਜਨਵਰੀ;ਫ਼ਰਵਰੀ;ਮਾਰਚ;ਅਪ੍ਰੈਲ;ਮਈ;ਜੂਨ;ਜੁਲਾਈ;ਅਗਸਤ;ਸਤੰਬਰ;ਅਕਤੂਬਰ;ਨਵੰਬਰ;ਦਸੰਬਰ|ਐਤਵਾਰ;ਸੋਮਵਾਰ;ਮੰਗਲਵਾਰ;ਬੁੱਧਵਾਰ;ਵੀਰਵਾਰ;ਸ਼ੁੱਕਰਵਾਰ;ਸ਼ਨੀਵਾਰ	pa
+جنوری;فروری;مارچ;اپریل;مئ;جون;جولائی;اگست;ستمبر;اکتوبر;نومبر;دسمبر|اتوار;پیر;منگل;بُدھ;جمعرات;جمعہ;ہفتہ	pa-PK pa-Arab
+Jénúári;Fẹ́búári;Mach;Éprel;Mee;Jun;Julai;Ọgọst;Sẹptẹ́mba;Ọktóba;Nọvẹ́mba;Disẹ́mba|Sọ́ndè;Mọ́ndè;Tiúzdè;Wẹ́nẹ́zdè;Tọ́zdè;Fraídè;Sátọdè	pcm
+stycznia;lutego;marca;kwietnia;maja;czerwca;lipca;sierpnia;września;października;listopada;grudnia|niedziela;poniedziałek;wtorek;środa;czwartek;piątek;sobota	pl
+gené;fërvé;mars;avril;magg;giugn;lugn;agost;stèmber;utuber;novèmber;dzèmber|dumìnica;lun-es;màrtes;merco;giòbia;vënner;saba	pms
+rags;wassarins;pūlis;sakkis;zallaws;sīmenis;līpa;daggis;sillins;spallins;lapkrūtis;sallaws|nadīli;panadīli;wisasīdis;pussisawaiti;ketwirtiks;pēntniks;sabattika	prg
+جنوري;فبروري;مارچ;اپریل;مۍ;جون;جولای;اګست;سېپتمبر;اکتوبر;نومبر;دسمبر|يونۍ;دونۍ;درېنۍ;څلرنۍ;پينځنۍ;جمعه;اونۍ	ps
+janeiro;fevereiro;março;abril;maio;junho;julho;agosto;setembro;outubro;novembro;dezembro|domingo;segunda-feira;terça-feira;quarta-feira;quinta-feira;sexta-feira;sábado	pt
+Enero;Febrero;Marzo;Abril;Mayo;Junio;Julio;Agosto;Setiembre;Octubre;Noviembre;Diciembre|Domingo;Lunes;Martes;Miércoles;Jueves;Viernes;Sábado	qu
+जनवरी;फरवरी;मार्च;अप्रैल;मई;जून;जुलाई;अगस्त;सितम्बर;अक्टूबर;नवंबर;दिसंबर|रविवार;सोमवार;मंगलवार;बुधवार;गुरुवार;शुक्रवार;शनिवार	raj
+da schaner;da favrer;da mars;d’avrigl;da matg;da zercladur;da fanadur;d’avust;da settember;d’october;da november;da december|dumengia;glindesdi;mardi;mesemna;gievgia;venderdi;sonda	rm
+Nzero;Ruhuhuma;Ntwarante;Ndamukiza;Rusama;Ruheshi;Mukakaro;Nyandagaro;Nyakanga;Gitugutu;Munyonyo;Kigarama|Ku w’indwi;Ku wa mbere;Ku wa kabiri;Ku wa gatatu;Ku wa kane;Ku wa gatanu;Ku wa gatandatu	rn
+Mweri wa kwanza;Mweri wa kaili;Mweri wa katatu;Mweri wa kaana;Mweri wa tanu;Mweri wa sita;Mweri wa saba;Mweri wa nane;Mweri wa tisa;Mweri wa ikumi;Mweri wa ikumi na moja;Mweri wa ikumi na mbili|Ijumapili;Ijumatatu;Ijumanne;Ijumatano;Alhamisi;Ijumaa;Ijumamosi	rof
+января;февраля;марта;апреля;мая;июня;июля;августа;сентября;октября;ноября;декабря|воскресенье;понедельник;вторник;среда;четверг;пятница;суббота	ru
+Mutarama;Gashyantare;Werurwe;Mata;Gicurasi;Kamena;Nyakanga;Kanama;Nzeri;Ukwakira;Ugushyingo;Ukuboza|Ku cyumweru;Kuwa mbere;Kuwa kabiri;Kuwa gatatu;Kuwa kane;Kuwa gatanu;Kuwa gatandatu	rw
+जनवरीमासः;फरवरीमासः;मार्चमासः;अप्रैलमासः;मईमासः;जूनमासः;जुलाईमासः;अगस्तमासः;सितंबरमासः;अक्तूबरमासः;नवंबरमासः;दिसंबरमासः|रविवासरः;सोमवासरः;मंगलवासरः;बुधवासरः;गुरुवासर:;शुक्रवासरः;शनिवासरः	sa
+Тохсунньу;Олунньу;Кулун тутар;Муус устар;Ыам ыйын;Бэс ыйын;От ыйын;Атырдьых ыйын;Балаҕан ыйын;Алтынньы;Сэтинньи;ахсынньы|баскыһыанньа;бэнидиэнньик;оптуорунньук;сэрэдэ;чэппиэр;Бээтиҥсэ;субуота	sah
+Lapa le obo;Lapa le waare;Lapa le okuni;Lapa le ong’wan;Lapa le imet;Lapa le ile;Lapa le sapa;Lapa le isiet;Lapa le saal;Lapa le tomon;Lapa le tomon obo;Lapa le tomon waare|Mderot ee are;Mderot ee kuni;Mderot ee ong’wan;Mderot ee inet;Mderot ee ile;Mderot ee sapa;Mderot ee kwe	saq
+ᱡᱟᱱᱣᱟᱨᱤ;ᱯᱷᱟᱨᱣᱟᱨᱤ;ᱢᱟᱨᱪ;ᱟᱯᱨᱮᱞ;ᱢᱮ;ᱡᱩᱱ;ᱡᱩᱞᱟᱭ;ᱟᱜᱟᱥᱛ;ᱥᱮᱯᱴᱮᱢᱵᱟᱨ;ᱚᱠᱴᱚᱵᱟᱨ;ᱱᱟᱣᱟᱢᱵᱟᱨ;ᱫᱤᱥᱟᱢᱵᱟᱨ|ᱥᱤᱸᱜᱮ;ᱚᱛᱮ;ᱵᱟᱞᱮ;ᱥᱟᱹᱜᱩᱱ;ᱥᱟᱹᱨᱫᱤ;ᱡᱟᱹᱨᱩᱢ;ᱧᱩᱦᱩᱢ	sat
+Mupalangulwa;Mwitope;Mushende;Munyi;Mushende Magali;Mujimbi;Mushipepo;Mupuguto;Munyense;Mokhu;Musongandembwe;Muhaano|Mulungu;Jumatatu;Jumanne;Jumatano;Alahamisi;Ijumaa;Jumamosi	sbp
+ghennàrgiu;freàrgiu;martzu;abrile;maju;làmpadas;trìulas;austu;cabudanni;santugaine;santandria;nadale|domìniga;lunis;martis;mèrcuris;giòbia;chenàbura;sàbadu	sc
+jinnaru;frivaru;marzu;aprili;maju;giugnu;giugnettu;agustu;sittèmmiru;uttùviru;nuvèmmiru;dicèmmiru|dumìnica;lunnidìa;martidìa;mercuridìa;jovidìa;venniridìa;sàbbatu	scn
+جنوري;فيبروري;مارچ;اپريل;مئي;جون;جولاءِ;آگسٽ;سيپٽمبر;آڪٽوبر;نومبر;ڊسمبر|آچر;سومر;اڱارو;اربع;خميس;جمعو;ڇنڇر	sd
+जनवरी;फेबरवरी;मार्चु;अप्रेल;मई;जून;जुलाई;आगस्ट;सप्टेंबर;आक्टोबर;नवंबर;डिसंबर|आर्तवार;सूमर;मंगलु;ॿुधर;विस्पत;जुमो;छंछर	sd-IN sd-Deva
+ođđajagemánnu;guovvamánnu;njukčamánnu;cuoŋománnu;miessemánnu;geassemánnu;suoidnemánnu;borgemánnu;čakčamánnu;golggotmánnu;skábmamánnu;juovlamánnu|sotnabeaivi;vuossárga;maŋŋebárga;gaskavahkku;duorasdat;bearjadat;lávvardat	se
+ođđajagemánnu;guovvamánnu;njukčamánnu;cuoŋománnu;miessemánnu;geassemánnu;suoidnemánnu;borgemánnu;čakčamánnu;golggotmánnu;skábmamánnu;juovlamánnu|sotnabeaivi;mánnodat;disdat;gaskavahkku;duorastat;bearjadat;lávvordat	se-FI
+Janeiro;Fevreiro;Marco;Abril;Maio;Junho;Julho;Augusto;Setembro;Otubro;Novembro;Decembro|Dimingu;Chiposi;Chipiri;Chitatu;Chinai;Chishanu;Sabudu	seh
+Žanwiye;Feewiriye;Marsi;Awiril;Me;Žuweŋ;Žuyye;Ut;Sektanbur;Oktoobur;Noowanbur;Deesanbur|Alhadi;Atinni;Atalaata;Alarba;Alhamiisa;Alzuma;Asibti	ses twq
+Nyenye;Fulundïgi;Mbängü;Ngubùe;Bêläwü;Föndo;Lengua;Kükürü;Mvuka;Ngberere;Nabändüru;Kakauka|Bikua-ôko;Bïkua-ûse;Bïkua-ptâ;Bïkua-usïö;Bïkua-okü;Lâpôsö;Lâyenga	sg
+ⵉⵏⵏⴰⵢⵔ;ⴱⵕⴰⵢⵕ;ⵎⴰⵕⵚ;ⵉⴱⵔⵉⵔ;ⵎⴰⵢⵢⵓ;ⵢⵓⵏⵢⵓ;ⵢⵓⵍⵢⵓⵣ;ⵖⵓⵛⵜ;ⵛⵓⵜⴰⵏⴱⵉⵔ;ⴽⵜⵓⴱⵔ;ⵏⵓⵡⴰⵏⴱⵉⵔ;ⴷⵓⵊⴰⵏⴱⵉⵔ|ⴰⵙⴰⵎⴰⵙ;ⴰⵢⵏⴰⵙ;ⴰⵙⵉⵏⴰⵙ;ⴰⴽⵕⴰⵙ;ⴰⴽⵡⴰⵙ;ⵙⵉⵎⵡⴰⵙ;ⴰⵙⵉⴹⵢⴰⵙ	shi
+innayr;bṛayṛ;maṛṣ;ibrir;mayyu;yunyu;yulyuz;ɣuct;cutanbir;ktubr;nuwanbir;dujanbir|asamas;aynas;asinas;akṛas;akwas;asimwas;asiḍyas	shi-Latn
+ၸၼ်ႇဝႃႇရီႇ;ၾႅပ်ႇဝႃႇရီႇ;မၢတ်ႉၶ်ျ;ဢေႇပရႄႇ;မေႇ;ၸုၼ်ႇ;ၸူႇလၢႆႇ;ဢေႃးၵၢတ်ႉ;သႅပ်ႇထႅမ်ႇပႃႇ;ဢွၵ်ႇထူဝ်ႇပႃႇ;ၼူဝ်ႇဝႅမ်ႇပႃႇ;တီႇသႅမ်ႇပႃႇ|ဝၼ်းဢႃးတိတ်ႉ;ဝၼ်းၸၼ်;ဝၼ်းဢင်းၵၢၼ်း;ဝၼ်းပုတ်ႉ;ဝၼ်းၽတ်း;ဝၼ်းသုၵ်း;ဝၼ်းသဝ်	shn
+දුරුතු;නවම්;මැදින්;බක්;වෙසක්;පොසොන්;ඇසළ;නිකිණි;බිනර;වප්;ඉල්;උඳුවප්|ඉරිදා;සඳුදා;අඟහරුවාදා;බදාදා;බ්‍රහස්පතින්දා;සිකුරාදා;සෙනසුරාදා	si
+januára;februára;marca;apríla;mája;júna;júla;augusta;septembra;októbra;novembra;decembra|nedeľa;pondelok;utorok;streda;štvrtok;piatok;sobota	sk
+januar;februar;marec;april;maj;junij;julij;avgust;september;oktober;november;december|nedelja;ponedeljek;torek;sreda;četrtek;petek;sobota	sl
+uđđâivemáánu;kuovâmáánu;njuhčâmáánu;cuáŋuimáánu;vyesimáánu;kesimáánu;syeinimáánu;porgemáánu;čohčâmáánu;roovvâdmáánu;skammâmáánu;juovlâmáánu|pasepeivi;vuossargâ;majebargâ;koskokko;tuorâstâh;vástuppeivi;lávurdâh	smn
+Ndira;Kukadzi;Kurume;Kubvumbi;Chivabvu;Chikumi;Chikunguru;Nyamavhuvhu;Gunyana;Gumiguru;Mbudzi;Zvita|Svondo;Muvhuro;Chipiri;Chitatu;China;Chishanu;Mugovera	sn
+Janaayo;Febraayo;Maarso;Abriil;Maayo;Juun;Luulyo;Agosto;Sebtembar;Oktoobar;Noofeembar;Diseembar|Axad;Isniin;Talaado;Arbaco;Khamiis;Jimco;Sabti	so
+janar;shkurt;mars;prill;maj;qershor;korrik;gusht;shtator;tetor;nëntor;dhjetor|e diel;e hënë;e martë;e mërkurë;e enjte;e premte;e shtunë	sq
+јануар;фебруар;март;април;мај;јун;јул;август;септембар;октобар;новембар;децембар|недеља;понедељак;уторак;среда;четвртак;петак;субота	sr
+јануар;фебруар;март;април;мај;јун;јул;август;септембар;октобар;новембар;децембар|недјеља;понедјељак;уторак;сриједа;четвртак;петак;субота	sr-BA
+januar;februar;mart;april;maj;jun;jul;avgust;septembar;oktobar;novembar;decembar|nedjelja;ponedeljak;utorak;srijeda;četvrtak;petak;subota	sr-ME
+јануар;фебруар;март;април;мај;јун;јул;август;септембар;октобар;новембар;децембар|недјеља;понедељак;уторак;сриједа;четвртак;петак;субота	sr-Cyrl-ME
+januar;februar;mart;april;maj;jun;jul;avgust;septembar;oktobar;novembar;decembar|nedelja;ponedeljak;utorak;sreda;četvrtak;petak;subota	sr-Latn
+januar;februar;mart;april;maj;jun;jul;avgust;septembar;oktobar;novembar;decembar|nedjelja;ponedjeljak;utorak;srijeda;četvrtak;petak;subota	sr-Latn-BA
+Pherekgong;Hlakola;Hlakubele;Mmesa;Motsheanong;Phupjane;Phupu;Phato;Lwetse;Mphalane;Pudungwana;Tshitwe|Sontaha;Mantaha;Labobedi;Laboraro;Labone;Labohlano;Moqebelo	st
+Januari;Pébruari;Maret;April;Méi;Juni;Juli;Agustus;Séptémber;Oktober;Nopémber;Désémber|Minggu;Senén;Salasa;Rebo;Kemis;Jumaah;Saptu	su
+januari;februari;mars;april;maj;juni;juli;augusti;september;oktober;november;december|söndag;måndag;tisdag;onsdag;torsdag;fredag;lördag	sv
+ܟܢܘܢ ܐܚܪܝܐ;ܫܒܛ;ܐܕܪ;ܢܝܣܢ;ܐܝܪ;ܚܙܝܪܢ;ܬܡܘܙ;ܐܒ;ܐܝܠܘܠ;ܬܫܪܝܢ ܩܕܡܝܐ;ܬܫܪܝܢ ܐܚܪܝܐ;ܟܢܘܢ ܩܕܡܝܐ|ܚܕܒܫܒܐ;ܬܪܝܢܒܫܒܐ;ܬܠܬܒܫܒܐ;ܐܪܒܥܒܫܒܐ;ܚܡܫܒܫܒܐ;ܥܪܘܒܬܐ;ܫܒܬܐ	syr
+stycznia;lutego;marca;kwietnia;moja;czyrwca;lipca;siyrpnia;września;października;listopada;grudnia|niydziela;pyńdziałek;wtorek;strzoda;sztwortek;piōntek;sobota	szl
+ஜனவரி;பிப்ரவரி;மார்ச்;ஏப்ரல்;மே;ஜூன்;ஜூலை;ஆகஸ்ட்;செப்டம்பர்;அக்டோபர்;நவம்பர்;டிசம்பர்|ஞாயிறு;திங்கள்;செவ்வாய்;புதன்;வியாழன்;வெள்ளி;சனி	ta
+జనవరి;ఫిబ్రవరి;మార్చి;ఏప్రిల్;మే;జూన్;జులై;ఆగస్టు;సెప్టెంబర్;అక్టోబర్;నవంబర్;డిసెంబర్|ఆదివారం;సోమవారం;మంగళవారం;బుధవారం;గురువారం;శుక్రవారం;శనివారం	te
+Orara;Omuk;Okwamg’;Odung’el;Omaruk;Omodok’king’ol;Ojola;Opedel;Osokosokoma;Otibar;Olabor;Opoo|Nakaejuma;Nakaebarasa;Nakaare;Nakauni;Nakaung’on;Nakakany;Nakasabiti	teo
+Январ;Феврал;Март;Апрел;Май;Июн;Июл;Август;Сентябр;Октябр;Ноябр;Декабр|Якшанбе;Душанбе;Сешанбе;Чоршанбе;Панҷшанбе;Ҷумъа;Шанбе	tg
+มกราคม;กุมภาพันธ์;มีนาคม;เมษายน;พฤษภาคม;มิถุนายน;กรกฎาคม;สิงหาคม;กันยายน;ตุลาคม;พฤศจิกายน;ธันวาคม|วันอาทิตย์;วันจันทร์;วันอังคาร;วันพุธ;วันพฤหัสบดี;วันศุกร์;วันเสาร์	th
+ጥሪ;ለካቲት;መጋቢት;ሚያዝያ;ጉንበት;ሰነ;ሓምለ;ነሓሰ;መስከረም;ጥቅምቲ;ሕዳር;ታሕሳስ|ሰንበት;ሰኑይ;ሰሉስ;ረቡዕ;ሓሙስ;ዓርቢ;ቀዳም	ti
+ýanwar;fewral;mart;aprel;maý;iýun;iýul;awgust;sentýabr;oktýabr;noýabr;dekabr|ýekşenbe;duşenbe;sişenbe;çarşenbe;penşenbe;anna;şenbe	tk
+Ferikgong;Tlhakole;Mopitlo;Moranang;Motsheganang;Seetebosigo;Phukwi;Phatwe;Lwetse;Diphalane;Ngwanatsele;Sedimonthole|Tshipi;Mosupologo;Labobedi;Laboraro;Labone;Labotlhano;Matlhatso	tn
+Sānuali;Fēpueli;Maʻasi;ʻEpeleli;Mē;Sune;Siulai;ʻAokosi;Sēpitema;ʻOkatopa;Nōvema;Tīsema|Sāpate;Mōnite;Tūsite;Pulelulu;Tuʻapulelulu;Falaite;Tokonaki	to
+tenpo mun #1;tenpo mun #2;tenpo mun #3;tenpo mun #4;tenpo mun #5;tenpo mun #6;tenpo mun #7;tenpo mun #8;tenpo mun #9;tenpo mun #10;tenpo mun #11;tenpo mun #12|;;;;;;	tok
+Ocak;Şubat;Mart;Nisan;Mayıs;Haziran;Temmuz;Ağustos;Eylül;Ekim;Kasım;Aralık|Pazar;Pazartesi;Salı;Çarşamba;Perşembe;Cuma;Cumartesi	tr
+гыйнвар;февраль;март;апрель;май;июнь;июль;август;сентябрь;октябрь;ноябрь;декабрь|якшәмбе;дүшәмбе;сишәмбе;чәршәмбе;пәнҗешәмбе;җомга;шимбә	tt
+Январь;Февраль;Март;Апрель;Май;Июнь;Июль;Август;Сентябрь;Октябрь;Ноябрь;Декабрь|Улуг-хүн;Понедельник;Вторник;Среда;Четверг;Пятница;Суббота	tyv
+Yennayer;Yebrayer;Mars;Ibrir;Mayyu;Yunyu;Yulyuz;Ɣuct;Cutanbir;Kṭuber;Nwanbir;Dujanbir|Asamas;Aynas;Asinas;Akras;Akwas;Asimwas;Asiḍyas	tzm
+يانۋار;فېۋرال;مارت;ئاپرېل;ماي;ئىيۇن;ئىيۇل;ئاۋغۇست;سېنتەبىر;ئۆكتەبىر;نويابىر;دېكابىر|يەكشەنبە;دۈشەنبە;سەيشەنبە;چارشەنبە;پەيشەنبە;جۈمە;شەنبە	ug
+січня;лютого;березня;квітня;травня;червня;липня;серпня;вересня;жовтня;листопада;грудня|неділя;понеділок;вівторок;середа;четвер;пʼятниця;субота	uk
+جنوری;فروری;مارچ;اپریل;مئی;جون;جولائی;اگست;ستمبر;اکتوبر;نومبر;دسمبر|اتوار;پیر;منگل;بدھ;جمعرات;جمعہ;ہفتہ	ur
+yanvar;fevral;mart;aprel;may;iyun;iyul;avgust;sentabr;oktabr;noyabr;dekabr|yakshanba;dushanba;seshanba;chorshanba;payshanba;juma;shanba	uz
+январ;феврал;март;апрел;май;июн;июл;август;сентябр;октябр;ноябр;декабр|якшанба;душанба;сешанба;чоршанба;пайшанба;жума;шанба	uz-Cyrl
+ꖨꖕ ꕪꕴ ꔞꔀꕮꕊ;ꕒꕡꖝꖕ;ꕾꖺ;ꖢꖕ;ꖑꕱ;ꖱꘋ;ꖱꕞꔤ;ꗛꔕ;ꕢꕌ;ꕭꖃ;ꔞꘋꕔꕿ ꕸꖃꗏ;ꖨꖕ ꕪꕴ ꗏꖺꕮꕊ|ꕞꕌꔵ;ꗳꗡꘉ;ꕚꕞꕚ;ꕉꕞꕒ;ꕉꔤꕆꕢ;ꕉꔤꕀꕮ;ꔻꔬꔳ	vai
+M01;M02;M03;M04;M05;M06;M07;M08;M09;M10;M11;M12|lahadi;tɛɛnɛɛ;talata;alaba;aimisa;aijima;siɓiti	vai-Latn
+jenaro;febraro;marso;aprile;majo;jugno;lujo;agosto;setenbre;otobre;novenbre;dezenbre|doménega;luni;marti;mèrcore;zoba;vènare;sabo	vec
+tháng 1;tháng 2;tháng 3;tháng 4;tháng 5;tháng 6;tháng 7;tháng 8;tháng 9;tháng 10;tháng 11;tháng 12|Chủ Nhật;Thứ Hai;Thứ Ba;Thứ Tư;Thứ Năm;Thứ Sáu;Thứ Bảy	vi
+janeiru;fevereiru;marsu;abril;maiu;junyu;julyu;agostu;setembru;outubru;novembru;dezembru|ettiminku;nihiku noolempwa;namaanli;namararu;namaxexe;namathanu;esaabadu	vmw
+Jenner;Hornig;Märze;Abrille;Meije;Bráčet;Heiwet;Öigšte;Herbštmánet;Wímánet;Wintermánet;Chrištmánet|Sunntag;Mäntag;Zištag;Mittwuč;Fróntag;Fritag;Samštag	wae
+Sam;Few;Mar;Awr;Mee;Suw;Sul;Ut;Sàt;Okt;Now;Des|Dibéer;Altine;Talaata;Àlarba;Alxamis;Àjjuma;Aseer	wo
+Janyuwari;Februwari;Matshi;Epreli;Meyi;Juni;Julayi;Agasti;Septemba;Okthobha;Novemba;Disemba|Cawe;Mvulo;Lwesibini;Lwesithathu;Lwesine;Lwesihlanu;Mgqibelo	xh
+जनवरी;फ़रवरी;मार्च;अप्रैल;मई;जून;जुलाई;अगस्त;सितंबर;अक्तूबर;नवंबर;दिसंबर|तोआर;सोआर;मंगलवार;बुधवार;वीरवार;शुक्करवार;शनिच्चरवार	xnr
+Janwaliyo;Febwaliyo;Marisi;Apuli;Maayi;Juuni;Julaayi;Agusito;Sebuttemba;Okitobba;Novemba;Desemba|Sabiiti;Balaza;Owokubili;Owokusatu;Olokuna;Olokutaanu;Olomukaaga	xog
+pikítíkítie, oólí ú kutúan;siɛyɛ́, oóli ú kándíɛ;ɔnsúmbɔl, oóli ú kátátúɛ;mesiŋ, oóli ú kénie;ensil, oóli ú kátánuɛ;ɔsɔn;efute;pisuyú;imɛŋ i puɔs;imɛŋ i putúk,oóli ú kátíɛ;makandikɛ;pilɔndɔ́|sɔ́ndiɛ;móndie;muányáŋmóndie;metúkpíápɛ;kúpélimetúkpiapɛ;feléte;séselé	yav
+Oṣù Ṣẹ́rẹ́;Oṣù Èrèlè;Oṣù Ẹrẹ̀nà;Oṣù Ìgbé;Oṣù Ẹ̀bibi;Oṣù Òkúdu;Oṣù Agẹmọ;Oṣù Ògún;Oṣù Owewe;Oṣù Ọ̀wàrà;Oṣù Bélú;Oṣù Ọ̀pẹ̀|Ọjọ́ Àìkú;Ọjọ́ Ajé;Ọjọ́ Ìsẹ́gun;Ọjọ́rú;Ọjọ́bọ;Ọjọ́ Ẹtì;Ọjọ́ Àbámẹ́ta	yo
+Oshù Shɛ́rɛ́;Oshù Èrèlè;Oshù Ɛrɛ̀nà;Oshù Ìgbé;Oshù Ɛ̀bibi;Oshù Òkúdu;Oshù Agɛmɔ;Oshù Ògún;Oshù Owewe;Oshù Ɔ̀wàrà;Oshù Bélú;Oshù Ɔ̀pɛ̀|Ɔjɔ́ Àìkú;Ɔjɔ́ Ajé;Ɔjɔ́ Ìsɛ́gun;Ɔjɔ́rú;Ɔjɔ́bɔ;Ɔjɔ́ Ɛtì;Ɔjɔ́ Àbámɛ́ta	yo-BJ
+yepé;mukũi;musapíri;irũdí;pú;pú-yepé;pú-mukũi;pú-musapíri;pú-irũdí;yepé-putimaã;yepé-yepé;yepé-mukũi|mituú;murakipí;murakí-mukũi;murakí-musapíri;supapá;yukuakú;saurú	yrl
+|星期日;星期一;星期二;星期三;星期四;星期五;星期六	yue yue-CN yue-Hans zh zh-HK zh-MO zh-TW zh-Hant
+ⵉⵏⵏⴰⵢⵔ;ⴱⵕⴰⵢⵕ;ⵎⴰⵕⵚ;ⵉⴱⵔⵉⵔ;ⵎⴰⵢⵢⵓ;ⵢⵓⵏⵢⵓ;ⵢⵓⵍⵢⵓⵣ;ⵖⵓⵛⵜ;ⵛⵓⵜⴰⵏⴱⵉⵔ;ⴽⵜⵓⴱⵔ;ⵏⵓⵡⴰⵏⴱⵉⵔ;ⴷⵓⵊⴰⵏⴱⵉⵔ|ⴰⵙⴰⵎⴰⵙ;ⴰⵢⵏⴰⵙ;ⴰⵙⵉⵏⴰⵙ;ⴰⴽⵕⴰⵙ;ⴰⴽⵡⴰⵙ;ⴰⵙⵉⵎⵡⴰⵙ;ⴰⵙⵉⴹⵢⴰⵙ	zgh
+Januwari;Februwari;Mashi;Ephreli;Meyi;Juni;Julayi;Agasti;Septhemba;Okthoba;Novemba;Disemba|ISonto;UMsombuluko;ULwesibili;ULwesithathu;ULwesine;ULwesihlanu;UMgqibelo	zu
+[symbols]
+AUDA$,BRLR$,CADCA$,CNYCN¥,EUR€,GBP£,HKDHK$,ILS₪,INR₹,JPYJP¥,KRW₩,MXNMX$,NZDNZ$,PHP₱,TWDNT$,USDUS$,VND₫,XAFFCFA,XCDEC$,XCGCg.,XOFF CFA,XPFCFPF	root
+CADCAD,MXNMXN,PHPPHP,THB฿,USDUSD,ZARR	af
+NAD$	af-NA naq
+GHSGH₵,IQDIrak dinaa,XOFAAS	ak
+AUDAU$,ETBብር,PHPPHP,THB฿	am
+AEDد.إ.‏,AUDAU$,BHDد.ب.‏,DZDد.ج.‏,EGPج.م.‏,GBPUK£,IQDد.ع.‏,IRRر.إ.,JODد.أ.‏,KWDد.ك.‏,LBPل.ل.‏,LYDد.ل.‏,MADد.م.‏,MRUأ.م.,OMRر.ع.‏,PHPPHP,QARر.ق.‏,SARر.س.‏,SDGج.س.,SYPل.س.‏,THB฿,TNDد.ت.‏,YERر.ي.‏	ar ars
+DJFFdj	ar-DJ fr-DJ so-DJ
+ERNNfk	ar-ER ti-ER
+KMFCF	ar-KM fr-KM
+SDGSDG	ar-LB
+SOSS	ar-SO
+GBPGB£,SSP£	ar-SS nus
+PHPPHP	as mt
+TZSTSh	asa bez jmc kde ksb mas-TZ rof rwk sbp vun
+JPY¥,PHPPHP,THB฿,USD$	ast ml ta
+AZN₼,PHPPHP,THB฿	az
+AZN₼	az-Cyrl
+USD$,XOFF CFA	ba
+BRLBRL,BYNBr,CADCAD,JPY¥,NZDNZD,PHPPHP,RUB₽,USD$	be
+ZMWK	bem
+AUDAUD,BGNлв.,BRLBRL,CADCAD,CNYCNY,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USDщ.д.,VNDVND,XCDXCD	bg
+BDT৳,PHPPHP,THB฿	bn ccp
+USD$	bn-IN haw hi-Latn ks-Deva mai mni nl-BQ rm sw-KE
+CNY¥	bo ii
+CNYCN¥	bo-IN zh-Hans-HK
+AUD$A,BRLBRL,CAD$CA,CNYCNY,GBP£ RU,HKD$ HK,ILSILS,JPYJPY,KRWKRW,NZD$ ZN,PHPPHP,TWDTWD,USD$ SU,VNDVND,XCDXCD	br
+AEDए.इ.दि,ALLअल,AMDए.एम.दि,ANGए.एन.जि,AOAए.अ.ए,ARSए.आर.एस,AWGए.दब्ल्यु.जि,AZNए.जेत.एन,BAMबि.ए.एम,BBDबि.बि.दि,BGNबि.जि.एन,BHDबि.ऐत्स.दि,BIFबि.आइ.एफ,BMDबि.एम.डि,BOBबि.अ.बि,BSDबि.एस.दि,BWPबि.दब्ल्यु.पि,BYNबि.वाई.एन,BZDबि.जेद.डि,CADसि.ए $,CDFसि.दि.एफ,CHFसि.ऐत्स.एफ,CLPसि.एल.पि,CNYसिएन¥,COPसि.अ.पि,CRCसि.आर.सि,CUCसि.इउ.सि,CUPसि.इउ.पि,CVEसि.भि.इ,CZKसि.जेद.के,DJFदि.जे.एफ,DKKदि.के.के,DOPडि.अ.पि,DZDदि.जेत.दि,EGPई.जि.पि,ERNइ.आर.एन,ETBइ.ति.बि,FKPएफ.के.पि,GELजि.इ.एल,GHSजि.ऐत्स.एस,GIPजि.आइ.पि,GMDजि.एम.दि,GNFजि.एन.एफ,GTQजि.ति.किउ,GYDजि.वाई.दि,HKDऐत्स.के$,HNLऐत्स.एन.एल,HRKऐत्स.आर.के,HTGऐत्स.ति.जि,HUFऐत्स.इउ.एफ,IQDआइ.किउ.दि,ISKआई.एस.के,JMDजे.एम.दि,JODजे.अ.दि,KESके.इ.एस,KGSके.जि.एस,KMFके.एम.एफ,KPWके.पि.दब्ल्यु,KWDके.दब्ल्यु.दि,KYDके.वाई.दि,KZTके.जेत.ति,LBPएल.बि.पि,LRDएल.आर.दि,LSLएल.एस.एल,LYDएल.वाई.दि,MADएम.ए.दि,MDLएम.डि.एल,MGAएम.जि.ए,MKDएम.के.दि,MNTएम.एन.ति,MOPएम.अ.पि,MRUएम.आर.इउ,MURएम.इउ.आर,MWKएम.दब्ल्यु.के,MXNएम.एक्स $,MZNएम.जेत.एन,NADएन.ए.दि,NGNएन.जि.एन,NIOएन.आई.अ,NOKएन.अ.के,OMRअ.एम.आर,PABपि.ए.बि,PENपि.इ.एन,PLNपि.एल.एन,PYGपि.आई.जि,QARकिउ.ए.आर,RONआर.अ.एन,RSDआर.एस.दि,RUBरूब,SARएस.ए.आर,SCRएस.सि.आर,SDGएस.दि.जि,SEKएस.इ.के,SHPएस.ऐत्स.पि,SLEएस.एल.इ,SLLएस.एल.एल,SOSएस.अ.एस,SRDएस.आर.डि,SSPएस.एस.पि,STNएस.ति.एन,SYPएस.वाई.पि,SZLएस.जेत.एल,TJSति.जे.एस,TMTति.एम.ति,TNDति.एन.दि,TRYति.आर.वाई,TTDति.ति.डि,TWDएन.ति$,TZSति.जेत.एस,UAHइउ.ए.ऐत्स,UGXइउ.जि.एक्स,USD$,UYUइउ.वाई.इउ,UZSइउ.जेत.एस,VESभि.इ.एस,XCDइ.सि $,YERवाई.इ.आर,ZARजेत.ए.आर	brx
+AUDAUD,BAMKM,BRLBRL,CADCAD,CNYCNY,GBPGBP,HKDHKD,HRKkn,ILSILS,JPY¥,MXNMXN,NZDNZD,PHPPHP,RSDdin.,THB฿,USDUSD,XCDXCD,XPFXPF	bs
+BAMКМ,CZKКч,JPY¥,PLNзл,RSDдин.,TRYТл	bs-Cyrl
+AUDAU$,BRLBRL,CADCAD,CNYCNY,JPY¥,MXNMXN,PHPPHP,THB฿,USDUSD,XCDXCD,XCGXCG	ca
+PHPPHP,RUB₽	ce
+USDUS $	ceb
+UGXUSh	cgg lg nyn sw-UG teo xog
+PHPPHP,USD$	chr mzn
+IQDد.ع.‏	ckb lrc
+AUDAU$,CZKKč,ILSILS,INRINR,PHPPHP,VNDVND	cs
+RUB₽,USD$	cv tt
+KRWKRW,PHPPHP,THB฿	cy
+AUDAU$,DKKkr.,PHPPHP,THB฿	da
+KESKsh	dav ebu guz kam ki kln luo luy mas mer om-KE saq so-KE teo-KE
+AUDAU$,JPY¥,PHPPHP,THB฿,USD$	de et lb lv
+EUREUR	de-CH de-LI
+JPY¥,USD$	doi en gsw ks sd-IN sd-Deva wae
+AUDAUD,JPY¥,PLNzł,THB฿,USD$	dsb hsb
+AUDAU$,BTNNu.,ILSILS,KRWKR₩,THBTH฿,XAFXAF	dz
+AUDAU$,GHSGH₵,THB฿	ee
+PHPPHP,THB฿,USD$	el gd hi kn mr te
+JPYJP¥,USDUS$	en-001 en-150 en-AT en-BE en-CH en-CM en-CY en-CZ en-DE en-DG en-EE en-ES en-FI en-FM en-FR en-GB en-GG en-GS en-HK en-HU en-IE en-IL en-IM en-IO en-IT en-JE en-LT en-LV en-NL en-PL en-PT en-PW en-RO en-SD en-SI en-SK en-TC en-UA en-VG en-ZW
+JPYJP¥,USDUS$,XCD$	en-AG en-AI en-DM en-GD en-KN en-LC en-MS en-VC
+AUD$,BRLBRL,CADCAD,CNYCNY,EUREUR,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,SCRRs,TWDTWD,USDUSD,VNDVND,XAFXAF,XCDXCD,XOFXOF,XPFCFP	en-AU
+BBD$,JPYJP¥,USDUS$	en-BB
+BIFFBu	en-BI fr-BI rn
+BMD$,JPYJP¥,USDUS$	en-BM
+BSD$,JPYJP¥,USDUS$	en-BS
+BWPP,JPYJP¥,USDUS$	en-BW
+BZD$,JPYJP¥,USDUS$	en-BZ
+CAD$,JPYJP¥,USDUS$,XCGCg	en-CA
+AUD$,JPYJP¥,USDUS$	en-CC en-CX en-KI en-NF en-NR en-TV
+JPYJP¥,NZD$,USDUS$	en-CK en-NU en-NZ en-PN en-TK
+DKKkr.,JPYJP¥,USDUS$	en-DK
+ERNNfk,JPYJP¥,USDUS$	en-ER
+FJD$,JPYJP¥,USDUS$	en-FJ
+FKP£,GBPGB£,JPYJP¥,USDUS$	en-FK
+GEL₾,JPYJP¥,USDUS$	en-GE
+GHSGH₵,JPYJP¥,USDUS$	en-GH
+GBPGB£,GIP£,JPYJP¥,USDUS$	en-GI
+GMDD,JPYJP¥,USDUS$	en-GM
+GYD$,JPYJP¥,USDUS$	en-GY
+IDRRp,JPYJP¥,USDUS$	en-ID
+JPYJP¥	en-IN
+JMD$,JPYJP¥,USDUS$	en-JM
+JPYJP¥,KESKsh,USDUS$	en-KE
+JPYJP¥,KYD$,USDUS$	en-KY
+JPYJP¥,LRD$,USDUS$	en-LR
+JPYJP¥,USDUS$,ZARR	en-LS en-ZA
+JPYJP¥,MGAAr,USDUS$	en-MG
+JPYJP¥,MOPMOP$,USDUS$	en-MO
+GBPGB£,JPYJP¥,USDUS$	en-MT
+JPYJP¥,MURRs,USDUS$	en-MU
+JPYJP¥,MVRRf,USDUS$	en-MV
+JPYJP¥,MWKMK,USDUS$	en-MW
+JPYJP¥,MYRRM,USDUS$	en-MY
+JPYJP¥,NAD$,USDUS$	en-NA
+JPYJP¥,NGN₦,USDUS$	en-NG
+JPYJP¥,NOKkr,USDUS$	en-NO
+JPYJP¥,PGKK,USDUS$	en-PG
+JPYJP¥,PKRRs,USDUS$	en-PK
+JPYJP¥,RWFRF,USDUS$	en-RW
+JPYJP¥,SBD$,USDUS$	en-SB
+JPYJP¥,SCRSR,USDUS$	en-SC
+JPYJP¥,SEKkr,USDUS$	en-SE
+JPYJP¥,SGD$,USDUS$	en-SG
+GBPGB£,JPYJP¥,SHP£,USDUS$	en-SH
+JPYJP¥,SLELe,USDUS$	en-SL
+GBPGB£,JPYJP¥,SSP£,USDUS$	en-SS
+ANGNAf.,JPYJP¥,USDUS$	en-SX
+JPYJP¥,SZLE,USDUS$	en-SZ
+JPYJP¥,TOPT$,USDUS$	en-TO
+JPYJP¥,TTD$,USDUS$	en-TT
+JPYJP¥,TZSTSh,USDUS$	en-TZ
+JPYJP¥,UGXUSh,USDUS$	en-UG
+JPYJP¥,USDUS$,VUVVT	en-VU
+JPYJP¥,USDUS$,WSTWS$	en-WS
+JPYJP¥,USDUS$,ZMWK	en-ZM
+AUDAUD,BRLBRL,CADCAD,CNYCNY,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XAFXAF,XCDXCD,XCGXCG,XOFXOF,XPFXPF	eo
+AUDAUD,BRLBRL,CADCAD,CNYCNY,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,THB฿,TWDTWD,XAFXAF,XCDXCD,XOFXOF	es
+EUREUR,THBTHB,USDUSD,VNDVND	es-419
+ARS$,EUREUR,THBTHB,VNDVND	es-AR
+BOBBs,EUREUR,THBTHB,USDUSD,VNDVND	es-BO
+BRLR$,EUREUR,THBTHB,USDUSD,VNDVND	es-BR
+BZD$,EUREUR,THBTHB,USDUSD,VNDVND	es-BZ
+CLP$,EUREUR,THBTHB,VNDVND	es-CL
+COP$,EUREUR,THBTHB,VNDVND	es-CO
+CRC₡,EUREUR,THBTHB,USDUSD,VNDVND	es-CR
+CUP$,EUREUR,THBTHB,VNDVND	es-CU
+DOPRD$,EUREUR,THBTHB,VNDVND	es-DO
+EUREUR,THBTHB,USD$,VNDVND	es-EC es-PR es-SV
+XAFFCFA	es-GQ
+EUREUR,GTQQ,THBTHB,USDUSD,VNDVND	es-GT
+EUREUR,HNLL,THBTHB,USDUSD,VNDVND	es-HN
+EUREUR,MRUUM,MXN$,THBTHB,USDUSD,VNDVND	es-MX
+EUREUR,NIOC$,THBTHB,USDUSD,VNDVND	es-NI
+EUREUR,PABB/.,THBTHB,USDUSD,VNDVND	es-PA
+EUREUR,PENS/,THBTHB,USDUSD,VNDVND	es-PE
+PHP₱	es-PH
+EUREUR,PYGGs.,THBTHB,USDUSD,VNDVND	es-PY
+EUREUR,JPY¥,THBTHB,USD$,VNDVND	es-US
+EUREUR,THBTHB,UYU$,VNDVND	es-UY
+EUREUR,THBTHB,USDUSD,VESBs.S,VNDVND	es-VE
+PHPPHP,THB฿	eu gu pa
+AFN؋,CAD$CA,CNY¥CN,HKD$HK,IRRریال,JPY¥,MXN$MX,NZD$NZ,PHPPHP,THB฿,USD$,XCD$EC,XOFفرانک CFA	fa
+GNFFG	ff-GN fr-GN
+MRUUM	ff-MR fr-MR
+GNFFG,NGN𞤐𞤐𞤘,PGK𞤑𞤆𞤘,PHP𞤆𞤆𞤖,XAF𞤊𞤅𞤊𞤀,XOF𞤅𞤊𞤀	ff-Adlm
+GNFGNF	ff-Adlm-BF ff-Adlm-CM ff-Adlm-GW ff-Adlm-NE ff-Adlm-SN
+GHSGH₵,GNFGNF	ff-Adlm-GH
+GMDD,GNFGNF	ff-Adlm-GM
+GNFGNF,LRD$	ff-Adlm-LR
+GNFGNF,MRUUM	ff-Adlm-MR
+GNFGNF,NGN₦	ff-Adlm-NG
+GNFGNF,SLELe	ff-Adlm-SL
+GHSGH₵	ff-Latn-GH ha-GH
+GMDD	ff-Latn-GM
+LRD$	ff-Latn-LR vai vai-Latn
+NGN₦	ff-Latn-NG
+SLELe	ff-Latn-SL
+AUDAUD,BRLBRL,CADCAD,CNYCNY,HKDHKD,ILSILS,INRINR,JPY¥,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USD$,VNDVND,XCDXCD,XPFXPF	fi
+JPY¥,THB฿,USD$	fil ga tl
+DKKkr,PHPPHP	fo
+DKKkr.	fo-DK kl
+ARS$AR,AUD$AU,BMD$BM,BND$BN,BZD$BZ,CAD$CA,CLP$CL,CNYCNY,COP$CO,FJD$FJ,FKP£FK,GBP£GB,GIP£GI,HKDHKD,JPYJPY,LBP£LB,MXN$MX,NAD$NA,NZD$NZ,PHPPHP,SBD$SB,SGD$SG,SRD$SR,TTD$TT,TWDTWD,USD$US,UYU$UY,WST$WS,XCDXCD,XPFFCFP	fr
+ARSARS,AUD$ AU,BMDBMD,BNDBND,BZDBZD,CAD$,CLPCLP,CNYCN¥,COPCOP,FJDFJD,FKPFKP,GBP£,GIPGIP,HKD$ HK,ILSILS,INRINR,JPY¥,KRWKRW,LBPLBP,MXNMXN,NADNAD,NZD$ NZ,SBDSBD,SGD$ SG,SRDSRD,TTDTTD,USD$ US,UYUUYU,VNDVND,WSTWST,XAFXAF,XOFXOF,XPFXPF	fr-CA
+CDFFC	fr-CD ln lu sw-CD
+DZDDA	fr-DZ kab
+HTGG	fr-HT
+MGAAr	fr-MG mg
+MURRs	fr-MU mfe
+RWFRF	fr-RW rw
+SCRSR	fr-SC
+SYPLS	fr-SY
+TNDDT	fr-TN
+VUVVT	fr-VU
+AUDAU$,CADC$,FJDFJ$,SBDSI$,THB฿,XPFXPF	fy
+MXN$MX,PHPPHP,THB฿,USD$,XCDXCD,XCGƒ	gl
+JPY¥,NGN₦,USD$	ha ig
+CNY‎CN¥‎,JPY¥,PHPPHP,THB฿,USD$	he iw
+AUDAUD,BRLBRL,CADCAD,CNYCNY,GBPGBP,HKDHKD,HRKkn,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XCDXCD,XPFXPF	hr
+BAMKM	hr-BA sr-Cyrl-ME
+AUDAUD,BRLBRL,CADCAD,CNYCNY,EUREUR,GBPGBP,HKDHKD,HUFFt,ILSILS,INRINR,JPY¥,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XCDXCD	hu
+AMD֏,PHPPHP,THB฿,USD$	hy
+RUB₽	ia sah
+AUDAU$,IDRRp,INRRs,PHPPHP,THB฿	id in
+AUDAUD,BRLBRL,CADCAD,EUREUR,GBPGBP,INRINR,ISKkr.,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XCGXCG	is
+BRLBRL,HKDHKD,INRINR,JPYJPY,KRWKRW,MXNMXN,THB฿,TWDTWD,USDUSD,VNDVND,XCGCf	it
+CNY元,JPY￥,PHPPHP,USD$,XCGCg	ja
+IDRRp	jv jw ms-ID
+AUDAUD,CNYCNY,GEL₾,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,NZDNZD,PHPPHP,VNDVND	ka
+AUDAU$,CVE​,THB฿	kea
+AUDAU$,FJDFJC,PHPPHP,THB฿,XOFCFA	kgp
+KZT₸,LSLЛСЛ,PHPPHP,RUB₽,THB฿,USD$	kk
+KZT₸	kk-CN kk-Arab ru-KZ
+KHR៛,LSLឡូទី,PHPPHP,THB฿,USD$	km
+AUDAU$,PHPPHP	ko
+PHPPHP,RONरॉन	kok
+TRY₺,USD$	ku
+AUDAUD,BRLBRL,CADCAD,GBPGBP,HKDHKD,ILSILS,INRINR,KGSсом,KRWKRW,MXNMXN,NZDNZD,PHPPHP,THB฿,TWDTWD,USDUSD,XCDXCD	ky
+AOAKz	ln-AO pt-AO
+LAK₭,PHPPHP,THB฿	lo
+AUDAUD,BRLBRL,CADCAD,CNYCNY,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XAFXAF,XCDXCD,XOFXOF,XPFXPF	lt
+MZNMTn	mgh pt-MZ seh
+JPY¥,NZD$	mi
+AUDAUD,CNYCNY,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MKDден.,NZDNZD,PHPPHP,TWDTWD,VNDVND	mk
+MNT₮,PHPPHP,THB฿,USD$	mn
+AUDAUD,BRLBRL,CADCAD,CNYCNY,EUREUR,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XCDXCD	mo ro
+CADCAD,MXNMXN,MYRRM,PHPPHP,USDUSD	ms
+BND$	ms-BN
+SGD$	ms-SG
+ANGNAf,AWGAfl,HTGG,MMKK,PABB/.,THB฿,TTDTT$	my
+AUDAUD,BRLBRL,CADCAD,CNYCNY,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NOKkr,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XAFXAF,XCDXCD,XPFXPF	nb no
+NPRनेरू,PHPPHP,THB฿	ne
+AUDAU$,CADC$,FJDFJ$,PHPPHP,SBDSI$,THB฿,XPFXPF,ZWGZiG	nl
+AWGAfl.	nl-AW
+ANGNAf.	nl-CW nl-SX
+SRD$	nl-SR
+AUDAUD,BRLBRL,CADCAD,CNYCNY,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NOKkr,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XAFXAF,XCDXCD,XPFXPF	nn
+AEDߊߐߘ,AFNߊߝߊ,ALLߊߟߟ,AMDߊߡߘ,ANGߊ߲ߕߝ,AOAߊ߲ߜ߭ߎ,ARSߊߖ߭ߔ,AUD$ߐ,AWGߊߥߖ߭,AZNߊߖߣ,BAMߓߍߡ,BBDߓߓߘ,BDTߓߘߕ,BGNߓߜ߭ߟ,BHDߓߤߘ,BIFߓߙߝ,BMDߓߡߘ,BNDߓߣߘ,BOBߓߏߓ,BSDߓߛߘ,BTNߓߕߒ,BWPߓߥߔ,BYNߓߌߙ,CDFߞߝ,CHFߛߥߝ,CLPߛߟߔ,CNYߛߣߦ,COPߞߐߔ,CRCߞߙߞ,CUCߞߎ߳ߞ,CUPߞߎ߳ߔ,CVEߍߛߞ,CZKߗߞߞ,DJFߖߓߝ,DKKߘߞߞ,DOPߘߏߔ,DZDߊߟߘ,EGPߡߛߔ,ERNߋߙߝ,ETBߋߗߓ,FJD$ ߝߖ,FKPߝߞߔ,GELߖ߭ߐߟ,GHSߜ߭ߛߘ,GIPߖ߭ߓߔ£,GMDߜ߭ߓߘ,GNF߿,GTQߜ߭ߕߞ,GYDߜ߭ߎ߳ߘ,HKDߤߞߘ,HNLߤߘߟ,HRKߞߛߞ,HTGߤߕߜ߭,HUFߤߜ߭ߝ,IDRߍ߲ߘߙ,IQDߌߞߘ,IRRߌߙߙ,ISKߌߛߞ,JMDߖߡߘ,JODߖߐߘ,JPYߗ߭ߔߦ,KESߞߋߛ,KGSߞߜ߭ߛ,KHRߞߓߙ,KMFߞߡߝ,KPWߞߞߥ,KWDߞߥߘ,KYDߞߌߘ,KZTߞߗ߭ߕ,LAKߟߊߞ,LBPߟߓ£,LKRߟߞߙ,LRDߟ߾,LSLߟߛߟ,LYDߟߓߘ,MADߡߘߤ,MDLߡߘߟ,MGAߡߘߙ,MKDߡߞߘ,MMKߡߡߞ,MNTߡߣߕ,MOPߡߏߔ,MRUߡߎߜ߭,MURߡߙߔ,MVRߡߝ߭ߙ,MWKߡߟߞ,MXNߡߞ$,MYRߡߦߙ,MZNߡߖ߭ߡ,NADߣߡߘ,NGNߖߣ,NIOߣߌߏ,NOKߣߐߞ,NPRߣߔߙ,NZD$ߣߖ߭,OMRߏߡߙ,PABߔߊߓ,PENߔߋߛ,PGKߔߖߞ,PKRߔߞߙ,PLNߔߟߗ߭,PYGߔߙߜ߭,QARߞߊߙ,RONߙߎߟ,RSDߙߛߘ,RUBߌߎߙ,RWFߙߥߝ,SARߛߊߙ,SBDߛߓߘ,SCRߛߛߥ,SDGߛߘߜ߭,SEKߛߥߞ,SGDߛߜ߭ߘ,SHPߛߤߔ,SLEߛߙߔ,SLLߛߟߟ,SOSߛߡߛ,SRDߛߎߘ,SSPߛߛߔ,STNߛߔߘ,SYPߛߌߔ,SZLߛߖ߭ߟ,THBߕߘߓ,TJSߕߖߛ,TMTߕߡߕ,TNDߕߣߘ,TOPߕߏߔ,TRYߕߎߟ,TTDߕߕߘ,TWDߕߥߘ,TZSߕߖ߭ߛ,UAHߌߞߤ,UGXߎߜ߭ߛ,USDߊߞߘ$,UYUߎ߳ߔ,UZSߎߗ߭ߛ,VESߝ߭ߋߓ,VUVߝ߭ߕߝ߭,WST$ߥߛ,XAFߝߛߝ,XCDߛߟߘ,XOF߾,XPF߾ ߝߛߝ,YERߦߡߙ,ZARߥߝߙ,ZMWߖ߭ߓߥ,ZWLߖ߭ߥߟ	nqo
+ZARR	nso st tn
+ETBBr	om so-ET
+JPY¥,PHPPHP,USD$	or
+GEL₾,USD$	os
+GELGEL,RUB₽	os-RU
+PKRر	pa-PK pa-Arab
+CADKA$,NGN₦,PHPPHP	pcm
+AUDAUD,CADCAD,CNYCNY,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,PLNzł,TWDTWD,USDUSD,VNDVND,XCGXCG	pl
+AFN؋,USD$	ps
+PKRRs	ps-PK
+AUDAU$,PHPPHP,THB฿	pt
+CVE​	pt-CV
+MOPMOP$	pt-MO
+STNDb	pt-ST
+BBDBBG,BMDDBM,BZDDBZ,CAD$CA,PENS/,PHPPHP,USD$US	qu
+BOBBs,PENPEN	qu-BO
+PENPEN,USD$	qu-EC
+MDLL	ro-MD ru-MD
+JPY¥,PHPPHP,RUB₽,THB฿,TMTТМТ,UAH₴,USD$,XCGCg	ru
+BYNBr	ru-BY
+KGSсом	ru-KG
+XDRDIP	sc
+PHPPHP,PKRRs	sd
+DKKDkr,NOKkr,SEKSkr,THB฿	se
+NOKNkr,SEKkr	se-SE
+LKRරු.,PHPPHP,THB฿,XOFසිෆ්එ	si
+AUDAUD,BRLBRL,CADCAD,CNYCNY,GBPGBP,HKDHKD,ILSNIS,INRINR,JPYJPY,KRWKRW,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XCGCg	sk
+AUDAUD,BRLBRL,CADCAD,GBPGBP,JPY¥,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USD$,XCDXCD	sl
+BBDDBB,SOSS	so
+ALLLekë,BRLBRL,PHPPHP,THB฿,XCGANG	sq
+MKDden	sq-MK
+AUDAUD,BAMКМ,JPY¥,KRWKRW,NZDNZD,PHPPHP,VNDVND	sr
+AUDAUD,BAMKM,JPY¥,KRWKRW,NZDNZD,PHPPHP,VNDVND	sr-ME sr-Latn
+LSLM	st-LS
+IDRRp,JPY¥,USD$	su
+AUDAUD,BBDBds$,BMDBM$,BRLBR$,BSDBS$,BZDBZ$,CNYCNY,DKKDkr,DOPRD$,EGPEG£,GBPGBP,HKDHKD,INRINR,ISKIkr,JMDJM$,JPYJPY,KRWKRW,NOKNkr,NZDNZD,PHPPHP,SEKkr,TWDTWD,VNDVND,XCGXCG	sv
+KESKsh,PHPPHP,THB฿,TZSTSh	sw
+SYPل.س.‏	syr
+PLNzł	szl
+LKRRs.	ta-LK
+MYRRM,SGDS$	ta-MY
+MYRRM,SGD$,USDUS$	ta-SG
+TJSсом.,USD$	tg
+AUDAU$,JPY¥,PHPPHP,THB฿	th vi
+CNYCNY,ETBBr,JPYJPY	ti
+EUREUR,GBPGBP,PHPPHP,XCGKg.	tk
+BWPP	tn-BW
+AUDAUD$,NZDNZD$,TOPT$	to
+AUDAU$,JPY¥,PHPPHP,THB฿,TRY₺,USD$	tr
+CNY￥,USD$	ug
+AUDAUD,BRLBRL,CADCAD,CNYCNY,EUREUR,GBPGBP,HKDHKD,ILSILS,INRINR,JPY¥,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,UAH₴,USDUSD,VNDVND,XCDXCD	uk
+PHPPHP,PKRRs,THB฿,USD$	ur
+PKRPKR	ur-IN
+PHPPHP,UZSsoʻm	uz
+AFN؋	uz-AF uz-Arab
+THB฿,UZSсўм	uz-Cyrl
+AUDAUD,BRLBRL,CADCAD,CNYCNY,EUREUR,GBPGBP,HKDHKD,ILSILS,INRINR,JPYJPY,KRWKRW,MXNMXN,NZDNZD,PHPPHP,TWDTWD,USDUSD,VNDVND,XAFXAF,XCDXCD,XCGCf,XOFXOF,XPFXPF	vec
+EGPEGPP,GHSGHS.,GIPGIIP,GTQGT Q,HRKHRKS,MDLVote MDL,NGNNGN.,USD$	wo
+JPY¥,USD$,XCGICg.,ZARR,ZWGIZWG	xh
+NGN₦,RUB₽,USD$	yo
+AUDAU$,BOBBUB,COP$,PHPPHP,SCRSCRu,THB฿,VESBs.S,XAFFCF,XOFCFA,XPFCFP	yrl
+AUDAU$,JPY¥,KRW￦,PHPPHP	yue yue-CN yue-Hans
+AUDAU$,CNY¥,PHPPHP	zh
+AUDAU$,JPY¥,PHPPHP	zh-HK
+AUDAU$,JPY¥,MOPMOP$,PHPPHP	zh-MO
+CNYCN¥,SGD$	zh-SG
+AUDAU$,JPY¥,KRW￦,PHPPHP,TWD$	zh-TW zh-Hant
+CNYCN¥,MOPMOP$	zh-Hans-MO
+KRW₩,TWDNT$	zh-Hant-HK zh-Hant-MO
+PHPPHP,THB฿,USD$,ZARR	zu

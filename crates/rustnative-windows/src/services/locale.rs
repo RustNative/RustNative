@@ -18,7 +18,7 @@
 use std::cmp::Ordering;
 
 use rustnative_core::Locale;
-use rustnative_core::i18n::{Date, DateStyle, LocaleService, Time};
+use rustnative_core::i18n::{Date, DateStyle, LocaleService, Time, minor_digits};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::Globalization::{
     COMPARESTRING_RESULT, CSTR_GREATER_THAN, CSTR_LESS_THAN, CURRENCYFMTW, CompareStringEx,
@@ -78,16 +78,6 @@ fn grouping(locale: &[u16], kind: u32) -> u32 {
         None => (sizes.as_str(), "0"),
     };
     format!("{}{last}", sizes.replace(';', "")).parse().unwrap_or(3)
-}
-
-/// How many digits `currency` has after the point (ISO 4217).
-fn minor_digits(currency: &str) -> u8 {
-    match currency.to_ascii_uppercase().as_str() {
-        "BIF" | "CLP" | "DJF" | "GNF" | "ISK" | "JPY" | "KMF" | "KRW" | "PYG" | "RWF" | "UGX"
-        | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
-        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
-        _ => 2,
-    }
 }
 
 fn number_text(value: f64, decimals: u8) -> Vec<u16> {

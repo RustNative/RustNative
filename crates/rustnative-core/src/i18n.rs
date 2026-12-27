@@ -56,11 +56,14 @@
 //!
 //! <!-- single-syntax: the example is about message resolution, which is the same in both syntaxes -->
 
+mod cldr;
+
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
-pub use rustnative_i18n::{Arg, Bundle, Catalogues, PluralCategory, plural_category};
+pub use cldr::CldrLocale;
+pub use rustnative_i18n::{Arg, Bundle, Catalogues, PluralCategory, minor_digits, plural_category};
 
 use crate::environment::Locale;
 

@@ -28,6 +28,14 @@ embeds `src/default-scripts.txt` (66 KB) instead of the whole file (0.9 MB).
 `tests/vendored.rs` derives that table from this file and fails if they
 differ.
 
+## `src/formats.txt`
+
+How each locale writes numbers, percentages, money, times, and dates: CLDR
+48's data as Node.js's `Intl` writes it, collected by
+`tools/cldr/formats.mjs` (`docs/vendored-data.md`). It is not copied from a
+file of CLDR's, so it has no digest: `tests/formats.rs` makes it anew and
+compares.
+
 ## Updating
 
 Replace a file with a newer release's, update the version, URL, and digest

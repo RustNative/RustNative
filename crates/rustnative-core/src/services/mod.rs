@@ -439,6 +439,14 @@ impl Services {
         self
     }
 
+    /// Uses `service` for locale-aware formatting unless one was given: a
+    /// host's choice, which the application's own goes before.
+    #[must_use]
+    pub fn or_locale_service(mut self, service: Arc<dyn crate::i18n::LocaleService>) -> Self {
+        self.locale.get_or_insert(service);
+        self
+    }
+
     /// Locale-aware formatting: the host's, or — when none was provided —
     /// the deterministic [`crate::i18n::InvariantLocale`].
     #[must_use]

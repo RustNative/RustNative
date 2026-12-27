@@ -17,8 +17,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use rustnative_core::i18n::{Catalogues, InvariantLocale, Message};
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, Node,
+    AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, Locale, Node,
+    Services, keys,
 };
 use rustnative_web::form::form;
 use rustnative_web::live::{Live, LiveProps};
@@ -1318,6 +1320,72 @@ fn a_document_carries_its_language_direction_and_alternates() {
     assert!(
         html.contains("<link rel=\"alternate\" hreflang=\"fr\" href=\"https://example.com/fr/\">")
     );
+}
+
+/// A page in the locale it is given: a message with a number, and what the
+/// component formats itself.
+struct Balance(String);
+impl Component for Balance {
+    type Props = String;
+    type Message = ();
+    fn new(locale: String) -> Self {
+        Self(locale)
+    }
+    fn props(&self) -> &String {
+        &self.0
+    }
+    fn set_props(&mut self, _: String) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let locale = Locale::new(self.0.clone());
+        context.provide_env(&keys::LOCALE, locale.clone());
+        let service = context.services().locale_service();
+        let sum = service.format_currency(&locale, 1234.5, "EUR");
+        let count = context.child_with_props::<Count, _>("messages", (), Count::new);
+        Node::column("page", [count, Node::label("sum", sum)])
+    }
+}
+
+/// The message, in a component below the one that says the locale.
+struct Count;
+impl Component for Count {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("count", Message::new("messages").arg("n", 1234))
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+// L2-F15, the web's half: a page wrote `1,234` in every language.
+#[test]
+fn a_page_writes_numbers_as_its_locale_does() {
+    let files = [("en", "messages = { $n } messages\n"), ("de", "messages = { $n } Nachrichten\n")];
+    let catalogues = Catalogues::parse("en", &files).expect("two catalogues");
+    let services = Services::default().with_catalogues(Arc::new(catalogues));
+    for (locale, count, sum) in [
+        ("en", "1,234\u{2069} messages", "€1,234.50"),
+        ("de-DE", "1.234\u{2069} Nachrichten", "1.234,50\u{a0}€"),
+        ("ar-EG", "١٬٢٣٤\u{2069} messages", "\u{200f}١٬٢٣٤٫٥٠\u{a0}€"),
+    ] {
+        let page = || Page::new::<Balance>(head(), locale.to_owned());
+        let html = render(page(), &cx("/").services(services.clone())).html;
+        assert!(html.contains(count) && html.contains(sum), "{locale}: {html}");
+        // An application's own service goes before the table.
+        let own = services.clone().with_locale_service(Arc::new(InvariantLocale));
+        let html = render(page(), &cx("/").services(own)).html;
+        assert!(html.contains("EUR 1,234.50"), "{locale}: {html}");
+    }
 }
 
 // L9-F8: a reader that left stops the render after the chunk it refused.

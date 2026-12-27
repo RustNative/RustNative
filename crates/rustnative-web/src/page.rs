@@ -448,7 +448,11 @@ impl Session {
             ),
         );
         let render = Arc::new(ServerRender::new());
-        let mut services = cx.services.clone().with_extension(Arc::clone(&render));
+        // The table, not the server's system: a page is the same whichever
+        // machine renders it.
+        let mut services = (cx.services.clone())
+            .or_locale_service(Arc::new(rustnative_core::i18n::CldrLocale::new()))
+            .with_extension(Arc::clone(&render));
         if let Some(request) = &cx.request {
             services = services.with_extension(Arc::new(request.clone()));
         }

@@ -398,11 +398,16 @@ pub fn services(
     channel: &Arc<Channel>,
 ) -> Result<Services, ServiceError> {
     let store = rustnative_core::services::FileStateStore::in_directory(state_directory(app_id)?)?;
-    Ok(Services::default()
+    Ok(without_store(display_name, channel).with_state_store(Arc::new(store)))
+}
+
+/// The services that need no folder.
+fn without_store(display_name: &str, channel: &Arc<Channel>) -> Services {
+    Services::default()
         .with_clipboard(Arc::new(Osc52Clipboard::new(Arc::clone(channel))))
         .with_system(Arc::new(TerminalSystem::new(Arc::clone(channel), display_name)))
         .with_documents(Arc::new(rustnative_core::services::FileDocuments))
-        .with_state_store(Arc::new(store)))
+        .with_locale_service(Arc::new(rustnative_core::i18n::CldrLocale::new()))
 }
 
 #[cfg(test)]
@@ -431,6 +436,14 @@ mod tests {
         assert!(!unsupported.copy("hi"));
         assert_eq!(unsupported.take_outbox(), b"");
         assert_eq!(unsupported.local_clipboard().as_deref(), Some("hi"), "still pasteable inside");
+    }
+
+    // L2-F15: a terminal application wrote `1,234.5` in every language.
+    #[test]
+    fn numbers_are_written_as_the_locale_does() {
+        let services = without_store("App", &channel(ClipboardSupport::None, None));
+        let german = rustnative_core::Locale::new("de");
+        assert_eq!(services.locale_service().format_number(&german, 1234.5, 1), "1.234,5");
     }
 
     #[test]
