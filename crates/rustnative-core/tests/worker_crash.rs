@@ -20,6 +20,7 @@ use rustnative_core::crash;
 const CHILD: &str = "RUSTNATIVE_TEST_WORKER_CRASH_DIR";
 
 #[test]
+#[cfg_attr(miri, ignore = "it starts a process")]
 fn a_worker_panic_leaves_one_report_and_the_previous_hook_still_runs() {
     let scratch =
         std::env::temp_dir().join(format!("rustnative-worker-crash-{}", std::process::id()));

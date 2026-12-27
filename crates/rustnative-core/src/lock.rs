@@ -18,6 +18,14 @@ use std::ops::{Deref, DerefMut};
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::time::Duration;
 
+// Miri refuses the system call with which `parking_lot_core` 0.9.12 waits
+// for a lock another thread holds, so under Miri these are the standard
+// library's locks and the core's threads are checked too (TST-15).
+#[cfg(not(any(miri, all(test, loom))))]
+use parking_lot::{Mutex, MutexGuard};
+#[cfg(all(miri, not(all(test, loom))))]
+use std::sync::{Mutex, MutexGuard};
+
 #[cfg(all(debug_assertions, not(all(test, loom))))]
 thread_local! {
     static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
@@ -32,11 +40,11 @@ loom::thread_local! {
 /// It is not poisoned by a panic: what it holds is what the panic left.
 #[cfg(not(all(test, loom)))]
 #[derive(Default)]
-pub(crate) struct Lock<T: ?Sized>(parking_lot::Mutex<T>);
+pub(crate) struct Lock<T: ?Sized>(Mutex<T>);
 
 /// A held [`Lock`].
 #[cfg(not(all(test, loom)))]
-pub(crate) struct Guard<'a, T: ?Sized>(parking_lot::MutexGuard<'a, T>);
+pub(crate) struct Guard<'a, T: ?Sized>(MutexGuard<'a, T>);
 
 #[cfg(all(test, loom))]
 pub(crate) use modelled::{Guard, Lock};
@@ -44,21 +52,46 @@ pub(crate) use modelled::{Guard, Lock};
 #[cfg(not(all(test, loom)))]
 impl<T> Lock<T> {
     pub(crate) const fn new(value: T) -> Self {
-        Self(parking_lot::Mutex::new(value))
+        Self(Mutex::new(value))
     }
 }
 
 #[cfg(not(all(test, loom)))]
 impl<T: ?Sized> Lock<T> {
     pub(crate) fn lock(&self) -> Guard<'_, T> {
-        Guard::counted(self.0.lock())
+        let guard = self.0.lock();
+        #[cfg(miri)]
+        let guard = guard.unwrap_or_else(std::sync::PoisonError::into_inner);
+        Guard::counted(guard)
     }
 
     /// The lock, or `None` if another holds it for all of `wait`. Only a
     /// lock another holds is waited for by the clock, which
     /// `wasm32-unknown-unknown` has none of: reading it there is a panic.
     pub(crate) fn try_lock_for(&self, wait: Duration) -> Option<Guard<'_, T>> {
-        self.0.try_lock_for(wait).map(Guard::counted)
+        #[cfg(not(miri))]
+        let guard = self.0.try_lock_for(wait);
+        #[cfg(miri)]
+        let guard = self.try_during(wait);
+        guard.map(Guard::counted)
+    }
+
+    /// The standard library's lock does not wait for a time.
+    #[cfg(miri)]
+    fn try_during(&self, mut wait: Duration) -> Option<MutexGuard<'_, T>> {
+        use std::sync::TryLockError;
+        loop {
+            match self.0.try_lock() {
+                Ok(guard) => return Some(guard),
+                Err(TryLockError::Poisoned(guard)) => return Some(guard.into_inner()),
+                Err(TryLockError::WouldBlock) if wait.is_zero() => return None,
+                Err(TryLockError::WouldBlock) => {
+                    let nap = wait.min(Duration::from_millis(1));
+                    std::thread::sleep(nap);
+                    wait -= nap;
+                }
+            }
+        }
     }
 }
 
@@ -76,7 +109,7 @@ impl<T: ?Sized + std::fmt::Debug> std::fmt::Debug for Lock<T> {
 
 #[cfg(not(all(test, loom)))]
 impl<'a, T: ?Sized> Guard<'a, T> {
-    fn counted(guard: parking_lot::MutexGuard<'a, T>) -> Self {
+    fn counted(guard: MutexGuard<'a, T>) -> Self {
         #[cfg(debug_assertions)]
         HELD.with(|held| held.set(held.get() + 1));
         Self(guard)

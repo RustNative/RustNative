@@ -421,6 +421,7 @@ fn the_overlay_outlines_the_targets_of_the_last_events_the_newest_brightest() {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
 fn the_transport_answers_with_the_token_and_refuses_without_it() {
     let mut app = screen();
     let endpoint = app.enable_inspection(None).unwrap();
@@ -504,6 +505,7 @@ fn first_line(stream: std::net::TcpStream) -> String {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
 fn a_line_over_the_limit_is_refused_before_the_token_and_the_server_keeps_serving() {
     use std::io::Write;
     let mut app = screen();
@@ -527,6 +529,7 @@ fn a_line_over_the_limit_is_refused_before_the_token_and_the_server_keeps_servin
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
 fn clients_that_hold_every_connection_open_keep_nobody_out() {
     let mut app = screen();
     let endpoint = app.enable_inspection(None).unwrap();

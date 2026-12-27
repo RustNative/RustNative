@@ -658,6 +658,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
     fn the_published_endpoint_is_readable_by_its_user_alone() {
         let mut server = InspectServer::start(([127, 0, 0, 1], 0).into(), Arc::new(|| {})).unwrap();
         let path = server.publish().unwrap();
@@ -721,6 +722,7 @@ mod tests {
     // L9-F45: the deadline was per read, so a client that sent a byte, or
     // an empty line, now and then held its slot for good.
     #[test]
+    #[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
     fn clients_that_drip_bytes_or_empty_lines_do_not_keep_the_inspector_from_others() {
         for bytes in [&b"x"[..], b"\n"] {
             let server = InspectServer::listen(
@@ -779,6 +781,7 @@ mod tests {
 
     // L9-F45: idle clients held every slot until their deadline.
     #[test]
+    #[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
     fn a_new_client_takes_the_place_of_the_oldest_without_the_token() {
         let server = InspectServer::start(([127, 0, 0, 1], 0).into(), Arc::new(|| {})).unwrap();
         let addr = server.endpoint().addr;
@@ -793,6 +796,7 @@ mod tests {
 
     // U36 R13: a client displaced before its first line was read failed.
     #[test]
+    #[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
     fn a_request_displaced_before_it_was_read_is_asked_again() {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let endpoint = Endpoint {
@@ -816,6 +820,7 @@ mod tests {
 
     // L9-F45
     #[test]
+    #[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
     fn a_client_with_the_token_is_never_displaced() {
         let server = InspectServer::start(([127, 0, 0, 1], 0).into(), Arc::new(|| {})).unwrap();
         // A version it does not speak is answered without the application.
@@ -850,6 +855,7 @@ mod tests {
     // L9-F45: the short first line does not limit what the token's holder
     // may ask.
     #[test]
+    #[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
     fn a_request_longer_than_the_first_line_is_answered() {
         let server = InspectServer::start(([127, 0, 0, 1], 0).into(), Arc::new(|| {})).unwrap();
         let endpoint = server.endpoint().clone();
@@ -871,6 +877,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
     fn a_line_over_the_limit_after_the_token_ends_the_connection() {
         let server = InspectServer::start(([127, 0, 0, 1], 0).into(), Arc::new(|| {})).unwrap();
         let mut stream = TcpStream::connect(server.endpoint().addr).unwrap();
@@ -896,6 +903,7 @@ mod tests {
 
     // L3-F20
     #[test]
+    #[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
     fn a_client_without_the_token_is_closed_after_its_first_bad_line() {
         let server = InspectServer::start(([127, 0, 0, 1], 0).into(), Arc::new(|| {})).unwrap();
         let mut stream = TcpStream::connect(server.endpoint().addr).unwrap();

@@ -190,29 +190,49 @@ jobs:
 
   miri:
     # Plan task 1.14: the pure-Rust crates' tests under Miri, which reports
-    # undefined behaviour in unsafe code (and in what it calls). Interop's
-    # runtime tests call no C (its `extern "C"` functions are Rust), so
-    # none is skipped; a test Miri cannot run (a socket, a process) gets
-    # `#[cfg_attr(miri, ignore = "<why>")]`. Blocking for core after its
-    # first green week (`tools/ratchets/quarantine.toml`).
-    name: Miri (types, core, interop)
+    # undefined behaviour in unsafe code (and in what it calls). One leg a
+    # crate, and one process a test (nextest): Miri ends the process at the
+    # first call it does not know, which used to keep every test after it,
+    # and the crates after that one, from running. What Miri cannot run is
+    # marked where it stands, `#[cfg_attr(miri, ignore = "<why>")]`: tests
+    # that start a process or a compiler, that talk over a socket, or whose
+    # threads wait for a `parking_lot` lock. Blocking after its first green
+    # week (`tools/ratchets/quarantine.toml`).
+    name: Miri (${{ matrix.package }})
     if: github.event.schedule != '0 3 * * 0'
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      # One of the night's twelve slots (docs/quality/ci-budget.md).
+      max-parallel: 1
+      matrix:
+        package: [rustnative-types, rustnative-interop, rustnative-core]
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-12-01
       # The tests read files, the clock and the environment.
       MIRIFLAGS: -Zmiri-disable-isolation
+      # A case costs a thousand times what it does natively; the property
+      # tests' own job runs the many.
+      PROPTEST_CASES: 4
+      PACKAGE: ${{ matrix.package }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: nightly-2026-12-01
           components: miri, rust-src
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with:
+          tool: cargo-nextest
       - run: cargo miri setup
-      - name: cargo miri test
-        run: cargo miri test -p rustnative-types -p rustnative-core -p rustnative-interop
+      - name: cargo miri nextest run -p ${{ matrix.package }}
+        run: cargo miri nextest run -p "$PACKAGE" --no-fail-fast
+      # nextest runs no documentation tests.
+      - name: cargo miri test --doc -p ${{ matrix.package }}
+        if: always()
+        run: cargo miri test --doc -p "$PACKAGE"
 
   asan:
     # Plan task 1.14: use-after-free, overflow and leaks in the crates

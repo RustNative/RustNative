@@ -2144,12 +2144,16 @@ machine happened to route HTTPS through a proxy.
 
 **TST-15 — Miri runs in CI.** A nightly job runs `cargo miri test` over
 every crate Miri can execute, extended as crates are made Miri-compatible.
-- *Enforcement:* E3 **[Owed]**. `rustnative-types`, `-drawlist`, `-i18n`,
-  and `-interop` pass today. The core's identity and layout tests pass
-  until the first test that parks a thread, where Miri rejects
-  `parking_lot_core` 0.9.12's Linux `futex` call (an argument-type check in
-  a dependency, not this code). The core's Miri job needs that upstream
-  issue tracked or a Miri-specific lock path.
+- *Enforcement:* E3 **[Partial]**. The nightly `miri` job runs
+  `rustnative-types`, `-interop` and `-core`, each in a leg of its own and
+  each test in a process of its own, so one test Miri cannot run stops no
+  other. Such a test says why (`#[cfg_attr(miri, ignore = "<why>")]`): it
+  starts a process, talks over a socket, or has a thread wait for a
+  `parking_lot` lock, where Miri rejects `parking_lot_core` 0.9.12's Linux
+  `futex` call (an argument-type check in a dependency, not this code). The
+  core's scheduler takes the standard library's locks under Miri, so its
+  threads are checked. The job has not run yet, so it does not block.
+  `rustnative-drawlist` and `-i18n` passed by hand and are in no job.
 
 **TST-16 — The suite fits its machines.** A full test run fits the disk and
 memory of CI's runners and of a contributor's documented machine, with

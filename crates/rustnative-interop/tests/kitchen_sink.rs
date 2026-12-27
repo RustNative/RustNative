@@ -396,6 +396,7 @@ fn the_generated_header_compiles_strictly_with_msvc() {
 /// C11 and C++, pedantic.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+#[cfg_attr(miri, ignore = "it starts the C compiler")]
 fn the_generated_header_compiles_strictly_with_cc() {
     support::compile_header_with_cc(&support::scratch("sink-cc", "kitchen_sink", ""));
 }

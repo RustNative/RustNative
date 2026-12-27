@@ -43,6 +43,7 @@ const CLOSED: &str = "RUSTNATIVE_TEST_CLOSED_STDERR";
 
 // U36 R14: an error said to nobody ended the application.
 #[test]
+#[cfg_attr(miri, ignore = "it starts a process")]
 fn an_error_nobody_can_read_does_not_panic() {
     if std::env::var_os(CLOSED).is_some() {
         // Once the other end is closed.

@@ -917,6 +917,10 @@ mod tests {
 
     // U43 re-review 1
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a thread waits for a `parking_lot` lock, whose system call Miri refuses"
+    )]
     fn a_flush_waits_for_the_writes_given_out_and_the_newest_value_stays() {
         let inner = MemoryStateStore::new();
         let (open, gate) = mpsc::channel();

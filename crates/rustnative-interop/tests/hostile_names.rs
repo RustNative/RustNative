@@ -234,6 +234,7 @@ fn the_header_compiles_after_the_c_library_headers_with_msvc() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+#[cfg_attr(miri, ignore = "it starts the C and Rust compilers")]
 fn the_header_compiles_after_the_c_library_headers_with_cc() {
     support::compile_header_with_cc(&support::scratch("hostile-cc", "hostile_names", PRELUDE));
 }
@@ -566,6 +567,7 @@ fn compile_every_binding(name: &str, source: &str, idl: &rustnative_interop::Idl
 /// int8_t;` (and, for `library INT32`, now refused, `typedef uint64_t
 /// INT32_MAX;`) — compile in every binding.
 #[test]
+#[cfg_attr(miri, ignore = "it starts the C and Rust compilers")]
 fn a_library_and_service_that_spell_a_platform_name_compile_in_every_binding() {
     for (library, service) in
         [("int32", "MAX"), ("size", "MAX"), ("status", "Gate"), ("error", "Gate"), ("int8", "t")]
@@ -582,6 +584,7 @@ fn a_library_and_service_that_spell_a_platform_name_compile_in_every_binding() {
 /// names — each that parses is generated in all three languages and every
 /// binding compiled: C (after the C library headers), C#, and Rust.
 #[test]
+#[cfg_attr(miri, ignore = "it starts the C and Rust compilers")]
 fn a_random_sample_of_descriptions_compiles_in_every_binding() {
     let mut seed = Seed(0x5eed_1239);
     let mut accepted = 0;

@@ -523,6 +523,10 @@ mod tests {
 
     // L3-RP5
     #[test]
+    #[cfg_attr(
+        miri,
+        ignore = "a thread waits for a `parking_lot` lock, whose system call Miri refuses"
+    )]
     fn concurrent_saves_of_one_key_never_fail_or_leave_it_unreadable() {
         let store = FileStateStore::in_directory(scratch("concurrent")).unwrap();
         store.save("key", b"0").unwrap();
@@ -600,6 +604,7 @@ mod tests {
 
     // U46 (H2): a load and a save lost what another process saved between.
     #[test]
+    #[cfg_attr(miri, ignore = "it starts a process")]
     fn updates_from_threads_and_processes_lose_nothing() {
         let directory = scratch("updates");
         let store = FileStateStore::in_directory(&directory).unwrap();
@@ -640,6 +645,7 @@ mod tests {
     // U46 (H2): the wait is bounded, and a process that dies with the lock
     // does not keep it.
     #[test]
+    #[cfg_attr(miri, ignore = "it starts a process")]
     fn a_process_killed_while_it_holds_the_lock_gives_it_up() {
         let directory = scratch("killed-with-lock");
         let store = FileStateStore::in_directory(&directory).unwrap();
@@ -683,6 +689,7 @@ mod tests {
     // req: C80-1 — a process killed in the middle of a save leaves a whole
     // value, and the store opens and reads it.
     #[test]
+    #[cfg_attr(miri, ignore = "it starts a process")]
     fn a_process_killed_mid_save_leaves_a_whole_value() {
         let directory = scratch("power-cut");
         for attempt in 0..8u64 {

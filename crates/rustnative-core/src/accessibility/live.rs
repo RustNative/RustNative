@@ -579,6 +579,7 @@ mod tests {
 
     // U36b review, L2: a toast is a row with a label in it.
     #[test]
+    #[cfg_attr(miri, ignore = "it takes minutes there")]
     fn a_region_without_a_name_says_what_is_in_it() {
         let toast = |children: Vec<Node>| {
             let info = AccessibilityInfo::new(AccessibilityRole::Status).live(LiveRegion::Polite);

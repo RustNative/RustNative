@@ -237,6 +237,7 @@ fn millis(duration: Duration) -> String {
 }
 
 #[test]
+#[cfg_attr(miri, ignore = "it starts a process")]
 fn the_documented_costs_hold() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/performance/core-costs.md");
