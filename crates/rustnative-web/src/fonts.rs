@@ -12,9 +12,9 @@
 //! ```
 
 use std::collections::BTreeSet;
-use std::fmt::Write as _;
 use std::sync::Arc;
 
+use rustnative_style::web::css_string;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, MetadataProvider, Tag};
 
@@ -236,6 +236,18 @@ fn average_width(font: &FontRef<'_>) -> f64 {
     if advances.is_empty() { 0.5 } else { advances.iter().sum::<f64>() / count }
 }
 
+/// The `@font-face` rules of `family`: its file at `url`, and its fallback
+/// with `measures`. The name is any text, written as every other family is
+/// (`L7-F2`), so it is also the name a style asks for.
+fn face_css(family: &str, weight: u16, url: &str, measures: &str) -> String {
+    let (name, fallback) = (css_string(family), css_string(&format!("{family} fallback")));
+    format!(
+        "@font-face{{font-family:{name};src:url({url}) format(\"truetype\");font-weight:{weight};font-display:swap}}\
+         @font-face{{font-family:{fallback};src:local(\"{}\");{measures}}}",
+        FALLBACK.0,
+    )
+}
+
 impl Font {
     /// `bytes` (TrueType or OpenType) as family `family` at `weight`.
     ///
@@ -300,21 +312,11 @@ impl Font {
         let ascent = f64::from(metrics.ascent) / units / adjust * 100.0;
         let descent = f64::from(-metrics.descent) / units / adjust * 100.0;
         let gap = f64::from(metrics.leading) / units / adjust * 100.0;
-        let family = self.family.replace(['"', '\\'], "");
-        let mut css = String::new();
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "formatting into a `String` cannot fail"
-        )]
-        let _ = write!(
-            css,
-            "@font-face{{font-family:\"{family}\";src:url({url}) format(\"truetype\");font-weight:{};font-display:swap}}\
-             @font-face{{font-family:\"{family} fallback\";src:local(\"{}\");size-adjust:{:.2}%;ascent-override:{ascent:.2}%;\
-             descent-override:{descent:.2}%;line-gap-override:{gap:.2}%}}",
-            self.weight,
-            FALLBACK.0,
-            adjust * 100.0,
+        let measures = format!(
+            "size-adjust:{:.2}%;ascent-override:{ascent:.2}%;descent-override:{descent:.2}%;line-gap-override:{gap:.2}%",
+            adjust * 100.0
         );
+        let css = face_css(&self.family, self.weight, &url, &measures);
         Ok(FontFace { url, bytes, css })
     }
 }
@@ -346,6 +348,32 @@ mod tests {
                 assert_eq!(found, Some(u32::from(*glyph)), "{character:?}");
             }
             assert!(font.charmap().map('A').is_none());
+        }
+    }
+
+    // L7-F2: a line break ended the name, and what followed was CSS.
+    #[test]
+    fn a_fonts_name_stays_inside_its_font_face_rules() {
+        for name in ["x\n}*{color:red}y{", "a\"b\\", "</style>", "x\u{c};src:url(//evil)"] {
+            let css = face_css(name, 400, "/f/a.ttf", "size-adjust:100%");
+            assert!(!css.contains(|c: char| c.is_control() || c == '<'), "{css}");
+            // Outside of its strings, two rules and nothing else.
+            let (mut quoted, mut escaped, mut outside) = (false, false, String::new());
+            for c in css.chars() {
+                match c {
+                    _ if escaped => escaped = false,
+                    '\\' => escaped = true,
+                    '"' => quoted = !quoted,
+                    _ if !quoted => outside.push(c),
+                    _ => {}
+                }
+            }
+            let none = "@font-face{font-family:;src:url(/f/a.ttf) format();font-weight:400;font-display:swap}\
+                        @font-face{font-family:;src:local();size-adjust:100%}";
+            assert_eq!(outside, none, "{name:?}");
+            // A style that asks for the font by its name asks for this one.
+            let asked = rustnative_style::family::FontFamily::Named(name.to_owned()).css();
+            assert!(css.starts_with(&format!("@font-face{{font-family:{asked};")), "{css}");
         }
     }
 
