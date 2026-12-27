@@ -90,6 +90,16 @@ engine.signal("order-42", "approve", &true)?;
 - **Divergence parks.** A replay that disagrees with the journal parks the
   execution: nothing is compensated for what is a deploy bug. Fix the
   code, then `LocalEngine::resume(id)` replays it.
+- **So does what the code cannot read.** A new version that reads an input,
+  a step's result, or a signal as another type meets those the version
+  before stored (`WorkflowError::Unreadable`). The execution is parked,
+  nothing is compensated, and a signal is kept. Make the new type read the
+  old text too (`#[serde(default)]`, an untagged `enum`), then resume it.
+- **What a workflow may handle.** Only `WorkflowError::Failed`, a step that
+  failed. After `Divergence`, `Unreadable`, or `Interrupted` the run is
+  over, even if the workflow turns the error into a failure or goes on
+  without the step: every later call answers the same error, nothing is
+  compensated, and the engine parks the execution or tries it again.
 - **Retention.** A completed or failed execution and its journal are
   deleted 30 days after it finished (`LocalEngine::retain`). Starting the
   same id again within that window does nothing; after it, the id starts a
@@ -115,7 +125,9 @@ rather than failed and compensated.
 
 Migrating code (breaking, 2026-12): `WorkflowContext::compensate` takes a
 closure that gets an idempotency key: `|| refund()` is now `|key| refund(key)`,
-or `|_| refund()` where a refund made twice does no harm.
+or `|_| refund()` where a refund made twice does no harm. `WorkflowError`
+gained `Unreadable`: an input, a step's result, or a signal that does not
+decode parks the execution, where it failed and compensated it before.
 
 ### Determinism
 

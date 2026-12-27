@@ -167,7 +167,7 @@ async fn a_signal_that_does_not_decode_is_not_quoted_in_the_failure() {
     engine.signal("a", "approve", &"typed").unwrap();
     engine.run_until_idle().await;
     let status = engine.status("a").unwrap();
-    assert!(matches!(&status, Some(Status::Failed(why)) if why.contains("Data error at line 1")));
+    assert!(matches!(&status, Some(Status::Parked(why)) if why.contains("Data error at line 1")));
     assert!(!format!("{status:?}").contains("typed"), "{status:?}");
 }
 
@@ -178,7 +178,7 @@ async fn an_input_that_does_not_decode_is_not_quoted_in_the_failure() {
     engine.start_raw(Approve::KIND, "a", r#""typed""#).unwrap();
     engine.run_until_idle().await;
     let status = engine.status("a").unwrap();
-    assert!(matches!(&status, Some(Status::Failed(why)) if why.contains("Data error at line 1")));
+    assert!(matches!(&status, Some(Status::Parked(why)) if why.contains("Data error at line 1")));
     assert!(!format!("{status:?}").contains("typed"), "{status:?}");
 }
 
@@ -812,10 +812,8 @@ async fn refunding(
     let saga = SlowRefund::default();
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let db = Db::memory(name, 4).unwrap();
-    let engine = LocalEngine::new(db.clone())
-        .unwrap()
-        .with_clock(Arc::clone(&clock))
-        .register(saga.clone());
+    let engine =
+        LocalEngine::new(db.clone()).unwrap().with_clock(Arc::clone(&clock)).register(saga.clone());
     engine.start::<SlowRefund>("o", &()).unwrap();
     let slow = engine.clone();
     let first = tokio::spawn(async move { slow.run_until_idle().await });
@@ -908,4 +906,202 @@ async fn an_undo_that_panics_before_it_returns_a_future_is_retried() {
         matches!(engine.status("a").unwrap(), Some(Status::Compensating(why)) if why.contains("panicked"))
     );
     assert_eq!(engine.status("b").unwrap(), Some(Status::Completed("\"shipped\"".into())));
+}
+
+/// What a workflow makes of what a call to its context answered.
+type Handled<T> = fn(Result<T, WorkflowError>) -> Result<T, WorkflowError>;
+
+/// Reserves (undone by releasing), charges an amount held as a `T`, waits
+/// an hour, and takes a decision held as a `T`. Two versions of it differ in
+/// `T`.
+struct Priced<T> {
+    released: Arc<AtomicU32>,
+    handled: Handled<T>,
+}
+
+#[async_trait::async_trait]
+impl<T> Workflow for Priced<T>
+where
+    T: serde::Serialize + serde::de::DeserializeOwned + Default + Send + Sync + 'static,
+{
+    const KIND: &'static str = "priced";
+    type Input = T;
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, _: T) -> Result<(), WorkflowError> {
+        context.step("reserve", |_| async { Ok(()) }).await?;
+        let released = Arc::clone(&self.released);
+        context.compensate("release", move |_| async move {
+            released.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        (self.handled)(context.step("charge", |_| async { Ok(T::default()) }).await)?;
+        context.sleep(Duration::from_secs(3600)).await?;
+        (self.handled)(context.signal("decide").await)?;
+        Ok(())
+    }
+}
+
+/// The three ways to handle an error that is not the workflow's to handle.
+fn ways<T: Default>() -> [Handled<T>; 3] {
+    [
+        |answer| answer,
+        |answer| answer.map_err(|error| WorkflowError::Failed(error.to_string())),
+        |answer| Ok(answer.unwrap_or_default()),
+    ]
+}
+
+// L9-F52: a new version that reads a stored input, step result or signal as
+// another type failed the executions under way, and undid them. They are
+// parked, whatever the workflow makes of the error, and the version that
+// reads them goes on where they were.
+#[tokio::test]
+async fn what_a_new_version_cannot_read_parks_the_execution_and_undoes_nothing() {
+    for (way, handled) in ways::<Vec<u8>>().into_iter().enumerate() {
+        for (version, changed) in ["its input", "`charge`", "`decide`"].into_iter().enumerate() {
+            let released = Arc::new(AtomicU32::new(0));
+            let clock = Arc::new(AtomicU64::new(1_000_000));
+            let db = Db::memory(&format!("workflow-retyped-{way}-{version}"), 2).unwrap();
+            let engine = |db| LocalEngine::new(db).unwrap().with_clock(Arc::clone(&clock));
+            let old = engine(db.clone())
+                .register(Priced::<u32> { released: Arc::clone(&released), handled: ways()[0] });
+            let new = engine(db.clone())
+                .register(Priced::<Vec<u8>> { released: Arc::clone(&released), handled });
+            old.start::<Priced<u32>>("p", &7).unwrap();
+            old.run_until_idle().await;
+            old.signal("p", "decide", &7_u32).unwrap();
+            // What is not to be looked at is written as the new version has it.
+            let writer = db.writer().unwrap();
+            for (what, sql) in [
+                ("its input", "UPDATE _workflows SET input = '[]'"),
+                ("`charge`", "UPDATE _workflow_steps SET result = '[]' WHERE name = 'charge'"),
+                ("`decide`", "UPDATE _workflow_signals SET payload = '[]'"),
+            ] {
+                if what != changed {
+                    writer.execute(sql, []).unwrap();
+                }
+            }
+            drop(writer);
+            clock.fetch_add(3_600_000, Ordering::SeqCst);
+            new.run_until_idle().await;
+            let status = new.status("p").unwrap();
+            assert!(
+                matches!(&status, Some(Status::Parked(why)) if why.contains(changed)),
+                "way {way}, {changed}: {status:?}"
+            );
+            assert_eq!(released.load(Ordering::SeqCst), 0, "way {way}, {changed}: undone");
+            // Mended: here, by storing what this version reads.
+            for sql in [
+                "UPDATE _workflows SET input = '[]'",
+                "UPDATE _workflow_steps SET result = '[]' WHERE name = 'charge'",
+                "UPDATE _workflow_signals SET payload = '[]'",
+            ] {
+                db.writer().unwrap().execute(sql, []).unwrap();
+            }
+            assert!(new.resume("p").unwrap());
+            new.run_until_idle().await;
+            assert_eq!(new.status("p").unwrap(), Some(Status::Completed("null".into())));
+        }
+    }
+}
+
+/// The step before the last was another one when it was recorded.
+struct Reordered(Arc<AtomicU32>, Handled<()>);
+
+#[async_trait::async_trait]
+impl Workflow for Reordered {
+    const KIND: &'static str = "priced";
+    type Input = u32;
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, _: u32) -> Result<(), WorkflowError> {
+        context.step("reserve", |_| async { Ok(()) }).await?;
+        let released = Arc::clone(&self.0);
+        context.compensate("release", move |_| async move {
+            released.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        (self.1)(context.step("audit", |_| async { Ok(()) }).await)?;
+        // Not where the journal is any more: it must not run.
+        let released = Arc::clone(&self.0);
+        let sent = context.step("send", |_| async move {
+            released.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        (self.1)(sent.await)
+    }
+}
+
+// L9-F52, one step beside: a workflow that took a divergence for a failure
+// of its own was undone, and one that went on without the step ran the next
+// ones against a journal that was not theirs.
+#[tokio::test]
+async fn a_divergence_is_not_the_workflows_to_handle() {
+    for (way, handled) in ways::<()>().into_iter().enumerate() {
+        let touched = Arc::new(AtomicU32::new(0));
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let db = Db::memory(&format!("workflow-swallowed-divergence-{way}"), 2).unwrap();
+        let engine = |db| LocalEngine::new(db).unwrap().with_clock(Arc::clone(&clock));
+        let old = engine(db.clone())
+            .register(Priced::<u32> { released: Arc::clone(&touched), handled: ways()[0] });
+        old.start::<Priced<u32>>("p", &7).unwrap();
+        old.run_until_idle().await;
+        clock.fetch_add(3_600_000, Ordering::SeqCst);
+        let new = engine(db).register(Reordered(Arc::clone(&touched), handled));
+        new.run_until_idle().await;
+        let status = new.status("p").unwrap();
+        assert!(
+            matches!(&status, Some(Status::Parked(why)) if why.contains("`audit`")),
+            "way {way}: {status:?}"
+        );
+        assert_eq!(touched.load(Ordering::SeqCst), 0, "way {way}: undone, or gone on with");
+    }
+}
+
+/// Reserves, then pays while the journal loses the table it is written to.
+struct Unwritable(Db, Arc<AtomicU32>, Handled<()>);
+
+#[async_trait::async_trait]
+impl Workflow for Unwritable {
+    const KIND: &'static str = "unwritable";
+    type Input = ();
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
+        context.step("reserve", |_| async { Ok(()) }).await?;
+        let released = Arc::clone(&self.1);
+        context.compensate("release", move |_| async move {
+            released.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        let db = self.0.clone();
+        let paid = context.step("pay", |_| async move {
+            let away = "ALTER TABLE _workflow_steps RENAME TO away";
+            db.writer().unwrap().execute_batch(away).unwrap();
+            Ok(())
+        });
+        let paid = (self.2)(paid.await);
+        // The database is well again before the engine looks at the outcome.
+        let back = "ALTER TABLE away RENAME TO _workflow_steps";
+        self.0.writer().unwrap().execute_batch(back).unwrap();
+        paid
+    }
+}
+
+// L9-F52, one step beside: nor is a journal that could not be written.
+#[tokio::test]
+async fn a_journal_that_failed_for_a_moment_undoes_nothing() {
+    for (way, handled) in ways::<()>().into_iter().enumerate() {
+        let released = Arc::new(AtomicU32::new(0));
+        let db = Db::memory(&format!("workflow-swallowed-failure-{way}"), 2).unwrap();
+        let engine = LocalEngine::new(db.clone()).unwrap().register(Unwritable(
+            db,
+            Arc::clone(&released),
+            handled,
+        ));
+        engine.start::<Unwritable>("p", &()).unwrap();
+        engine.run_until_idle().await;
+        assert_eq!(engine.status("p").unwrap(), Some(Status::Running), "way {way}: tried again");
+        assert_eq!(released.load(Ordering::SeqCst), 0, "way {way}: undone");
+    }
 }

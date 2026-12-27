@@ -38,7 +38,9 @@
 //! [`WorkflowError::Divergence`] ([`Status::Parked`]): nothing is undone,
 //! and [`LocalEngine::resume`] runs it again once the code is fixed. A
 //! workflow diverges when a step's name differs from the one recorded at
-//! its position. `docs/durable.md` gives the `clippy.toml` that forbids the
+//! its position. One whose stored input, step result or signal the code no
+//! longer reads ([`WorkflowError::Unreadable`]) is parked the same way.
+//! `docs/durable.md` gives the `clippy.toml` that forbids the
 //! standard library's clock and randomness in workflow modules.
 //!
 //! **Journal versions.** Version 1 journals (before leases) are migrated in
@@ -75,6 +77,10 @@ pub enum WorkflowError {
         /// What the code asked for now.
         requested: String,
     },
+    /// The engine holds an input, a step's result or a signal for it that
+    /// this code cannot read, with which and why: its type changed while the
+    /// execution was under way. The execution is parked.
+    Unreadable(String),
     /// It failed (after compensation).
     Failed(String),
     /// This run stopped without an outcome: another runner holds the
@@ -91,6 +97,7 @@ impl std::fmt::Display for WorkflowError {
                 formatter,
                 "the workflow diverged from its journal at step {position}: recorded `{recorded}`, now `{requested}`"
             ),
+            Self::Unreadable(what) => write!(formatter, "this code cannot read {what}"),
             Self::Failed(error) => write!(formatter, "failed: {error}"),
             Self::Interrupted(why) => write!(formatter, "interrupted: {why}"),
         }
@@ -146,6 +153,8 @@ pub struct WorkflowContext {
     position: u64,
     compensations: Vec<(String, Compensation)>,
     now: u64,
+    /// Why this run is over, whatever the workflow makes of it.
+    over: Option<WorkflowError>,
 }
 
 fn as_i64(value: u64) -> i64 {
@@ -199,6 +208,19 @@ fn record(
     }
 }
 
+/// `text`, which the engine stores for an execution. That it does not decode
+/// is a fault between two versions of the application, not a failure of the
+/// workflow (`L9-F52`).
+fn decode<T: DeserializeOwned>(
+    text: &str,
+    what: impl FnOnce() -> String,
+) -> Result<T, WorkflowError> {
+    serde_json::from_str(text).map_err(|error| {
+        let why = rustnative_core::log::json_error(&error);
+        WorkflowError::Unreadable(format!("{}: {why}", what()))
+    })
+}
+
 impl WorkflowContext {
     /// The execution's id.
     #[must_use]
@@ -206,7 +228,29 @@ impl WorkflowContext {
         &self.id
     }
 
+    /// `result`, noting an error that ends the run. Only a failure is the
+    /// workflow's to handle: one that took a journal it cannot follow, or
+    /// could not read, for a failure of its own would be undone for a fault
+    /// of a deploy or of the database.
+    fn noted<T>(&mut self, result: Result<T, WorkflowError>) -> Result<T, WorkflowError> {
+        if let Err(
+            error @ (WorkflowError::Divergence { .. }
+            | WorkflowError::Unreadable(_)
+            | WorkflowError::Interrupted(_)),
+        ) = &result
+        {
+            self.over.get_or_insert_with(|| error.clone());
+        }
+        result
+    }
+
+    /// The error that ended this run, if one has.
+    fn going_on(&self) -> Result<(), WorkflowError> {
+        self.over.clone().map_or(Ok(()), Err)
+    }
+
     fn next(&mut self, name: &str) -> Result<(u64, Option<(String, bool)>), WorkflowError> {
+        self.going_on()?;
         self.position += 1;
         match recorded(&self.db, &self.id, self.position)? {
             Some((recorded_name, result, ok)) if recorded_name == name => {
@@ -221,17 +265,16 @@ impl WorkflowContext {
         }
     }
 
-    fn replayed<T: DeserializeOwned>((result, ok): (String, bool)) -> Result<T, WorkflowError> {
-        if ok { Self::decode(&result) } else { Err(WorkflowError::Failed(result)) }
-    }
-
-    fn decode<T: DeserializeOwned>(result: &str) -> Result<T, WorkflowError> {
-        serde_json::from_str(result).map_err(|error| {
-            WorkflowError::Failed(format!(
-                "a recorded result: {}",
-                rustnative_core::log::json_error(&error)
-            ))
-        })
+    fn replayed<T: DeserializeOwned>(
+        &self,
+        name: &str,
+        (result, ok): (String, bool),
+    ) -> Result<T, WorkflowError> {
+        if ok {
+            decode(&result, || format!("the result of step {}, `{name}`", self.position))
+        } else {
+            Err(WorkflowError::Failed(result))
+        }
     }
 
     fn encode<T: Serialize>(value: &T) -> Result<String, WorkflowError> {
@@ -247,9 +290,21 @@ impl WorkflowContext {
     ///
     /// # Errors
     ///
-    /// `work` failed (now or when it was recorded), or the journal
-    /// disagrees.
+    /// `work` failed (now or when it was recorded): the one error a
+    /// workflow may handle. Or the journal disagrees, or was not readable
+    /// or writable: the run is over then, whatever the workflow answers,
+    /// and every later call says the same.
     pub async fn step<T, F, Fut>(&mut self, name: &str, work: F) -> Result<T, WorkflowError>
+    where
+        T: Serialize + DeserializeOwned,
+        F: FnOnce(String) -> Fut,
+        Fut: Future<Output = Result<T, String>>,
+    {
+        let result = self.run_step(name, work).await;
+        self.noted(result)
+    }
+
+    async fn run_step<T, F, Fut>(&mut self, name: &str, work: F) -> Result<T, WorkflowError>
     where
         T: Serialize + DeserializeOwned,
         F: FnOnce(String) -> Fut,
@@ -257,7 +312,7 @@ impl WorkflowContext {
     {
         let (position, entry) = self.next(name)?;
         if let Some(entry) = entry {
-            return Self::replayed(entry);
+            return self.replayed(name, entry);
         }
         match work(format!("{}:{position}", self.id)).await {
             Ok(value) => {
@@ -279,15 +334,24 @@ impl WorkflowContext {
     /// # Errors
     ///
     /// `work` failed (nothing of it is committed; the failure is recorded),
-    /// or the journal disagrees.
+    /// or the run is over, as for [`Self::step`].
     pub fn transactional_step<T, F>(&mut self, name: &str, work: F) -> Result<T, WorkflowError>
+    where
+        T: Serialize + DeserializeOwned,
+        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String>,
+    {
+        let result = self.run_transactional(name, work);
+        self.noted(result)
+    }
+
+    fn run_transactional<T, F>(&mut self, name: &str, work: F) -> Result<T, WorkflowError>
     where
         T: Serialize + DeserializeOwned,
         F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String>,
     {
         let (position, entry) = self.next(name)?;
         if let Some(entry) = entry {
-            return Self::replayed(entry);
+            return self.replayed(name, entry);
         }
         let mut connection = self.db.writer()?;
         // Immediate: `work` may read before it writes, and would then fail
@@ -374,6 +438,11 @@ impl WorkflowContext {
     /// [`WorkflowError::Suspended`] until the time has come. The engine
     /// resumes the workflow then.
     pub async fn sleep(&mut self, duration: Duration) -> Result<(), WorkflowError> {
+        let result = self.run_sleep(duration).await;
+        self.noted(result)
+    }
+
+    async fn run_sleep(&mut self, duration: Duration) -> Result<(), WorkflowError> {
         let now = self.now;
         let length = ms(duration);
         let wake: u64 =
@@ -397,7 +466,9 @@ impl WorkflowContext {
     ///
     /// # Errors
     ///
-    /// [`WorkflowError::Suspended`] until it arrives.
+    /// [`WorkflowError::Suspended`] until it arrives. A payload that is not
+    /// a `T` is [`WorkflowError::Unreadable`]: the signal is kept, for the
+    /// code that reads it.
     #[allow(unknown_lints, reason = "`unused_async_trait_impl` is newer than some clippy versions")]
     #[allow(
         clippy::unused_async,
@@ -408,10 +479,15 @@ impl WorkflowContext {
         &mut self,
         name: &str,
     ) -> Result<T, WorkflowError> {
+        let result = self.receive(name);
+        self.noted(result)
+    }
+
+    fn receive<T: DeserializeOwned>(&mut self, name: &str) -> Result<T, WorkflowError> {
         let step = format!("signal:{name}");
         let (position, entry) = self.next(&step)?;
         if let Some(entry) = entry {
-            return Self::replayed(entry);
+            return self.replayed(&step, entry);
         }
         let mut connection = self.db.writer()?;
         // Immediate, so a signal sent meanwhile either is seen here or
@@ -440,10 +516,11 @@ impl WorkflowContext {
             }
             Err(error) => return Err(error.into()),
         };
+        let value = decode(&payload, || format!("the signal `{name}`"))?;
         transaction.execute("DELETE FROM _workflow_signals WHERE rowid = ?1", [rowid])?;
         record(&transaction, self, position, &step, &payload, true)?;
         transaction.commit()?;
-        Self::decode(&payload)
+        Ok(value)
     }
 
     /// Which version of a changed behaviour this execution uses. A new
@@ -461,6 +538,12 @@ impl WorkflowContext {
         oldest: u32,
         newest: u32,
     ) -> Result<u32, WorkflowError> {
+        let result = self.choose_version(change, oldest, newest);
+        self.noted(result)
+    }
+
+    fn choose_version(&self, change: &str, oldest: u32, newest: u32) -> Result<u32, WorkflowError> {
+        self.going_on()?;
         let connection = self.db.get()?;
         let marker = connection.query_row(
             "SELECT version FROM _workflow_versions WHERE workflow = ?1 AND change = ?2",
@@ -510,8 +593,8 @@ pub enum Status {
     /// Failed (and compensated), with why.
     Failed(String),
     /// Stopped without an outcome and without compensation, until a person
-    /// acts ([`LocalEngine::resume`]): it diverged from its journal, it
-    /// crashed its runner on every attempt, or a compensation failed on
+    /// acts ([`LocalEngine::resume`]): it diverged from its journal, this
+    /// code cannot read what is stored for it, it crashed its runner on every attempt, or a compensation failed on
     /// every attempt. With why.
     Parked(String),
 }
@@ -659,15 +742,12 @@ impl LocalEngine {
         let erased: Erased = Arc::new(move |mut context, input| {
             let workflow = Arc::clone(&workflow);
             Box::pin(async move {
-                let result = match serde_json::from_str::<W::Input>(&input) {
+                let result = match decode::<W::Input>(&input, || "its input".into()) {
                     Ok(input) => workflow
                         .run(&mut context, input)
                         .await
                         .and_then(|output| WorkflowContext::encode(&output)),
-                    Err(error) => Err(WorkflowError::Failed(format!(
-                        "input: {}",
-                        rustnative_core::log::json_error(&error)
-                    ))),
+                    Err(error) => Err(error),
                 };
                 (context, result)
             })
@@ -769,6 +849,7 @@ impl LocalEngine {
             position: 0,
             compensations: Vec::new(),
             now: self.now(),
+            over: None,
         };
         // On the reserved connection: the workflow may hold the whole pool.
         let (db, clock, renewing, token, length) =
@@ -785,13 +866,15 @@ impl LocalEngine {
         };
         // The undo too: it calls out as the steps do, and may take as long.
         let run = async {
-            match catch_async(workflow(context, input)).await {
-                Ok((mut context, Err(WorkflowError::Failed(error)))) => {
+            let Ok((mut context, result)) = catch_async(workflow(context, input)).await else {
+                // Stopped without an outcome.
+                return Ok(Some(Err(WorkflowError::Interrupted("it panicked".into()))));
+            };
+            match context.over.take().map_or(result, Err) {
+                Err(WorkflowError::Failed(error)) => {
                     self.compensate(&mut context, &error, attempt).await.map(|()| None)
                 }
-                Ok((_, result)) => Ok(Some(result)),
-                // It panicked: stopped without an outcome.
-                Err(_) => Ok(Some(Err(WorkflowError::Interrupted("it panicked".into())))),
+                result => Ok(Some(result)),
             }
         };
         let ended = heartbeat(run, self.lease, renew).await;
@@ -821,7 +904,9 @@ impl LocalEngine {
             Some(Err(WorkflowError::Suspended)) => {
                 self.settle(RELEASE, rusqlite::params![id, lease])?;
             }
-            Some(Err(error @ WorkflowError::Divergence { .. })) => {
+            Some(Err(
+                error @ (WorkflowError::Divergence { .. } | WorkflowError::Unreadable(_)),
+            )) => {
                 self.settle(PARK, rusqlite::params![id, lease, error.to_string()])?;
             }
             // Interrupted, or it panicked (a failure was undone above). The
@@ -877,8 +962,8 @@ impl LocalEngine {
                     )?;
                     return Ok(());
                 }
-                Err(divergence @ WorkflowError::Divergence { .. }) => {
-                    self.settle(PARK, rusqlite::params![id, lease, divergence.to_string()])?;
+                Err(fault @ (WorkflowError::Divergence { .. } | WorkflowError::Unreadable(_))) => {
+                    self.settle(PARK, rusqlite::params![id, lease, fault.to_string()])?;
                     return Ok(());
                 }
                 Err(_) => {
