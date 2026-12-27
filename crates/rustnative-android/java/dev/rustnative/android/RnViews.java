@@ -64,6 +64,8 @@ final class RnViews {
         float downX;
         float downY;
         boolean tapping;
+        /** Whether a tap asked for the keyboard, and Android has refused it so far. */
+        boolean wantsKeyboard;
         /** A custom text target's caret: left, top, right, bottom (px). */
         float[] caret;
         /** What accessibility services are told of the view (null: nothing said). */
@@ -246,6 +248,9 @@ final class RnViews {
             view.setOnFocusChangeListener(new View.OnFocusChangeListener() {
                 @Override
                 public void onFocusChange(View v, boolean focused) {
+                    if (!focused) {
+                        RnInput.giveUp(v);
+                    }
                     report(tag, focused ? Rn.EV_FOCUS : Rn.EV_BLUR, 0, 0, null);
                 }
             });

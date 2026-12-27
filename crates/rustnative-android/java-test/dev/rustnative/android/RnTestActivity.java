@@ -6,6 +6,15 @@ package dev.rustnative.android;
  * source is copied only into a build made with `--instrumentation`.
  */
 public class RnTestActivity extends RnActivity {
+    /** Whether a touch has reached the window. */
+    volatile boolean touched;
+
+    @Override
+    public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+        touched = true;
+        return super.dispatchTouchEvent(event);
+    }
+
     @Override
     boolean hostsSuite() {
         return true;

@@ -681,6 +681,190 @@ fn keyboard_shown(harness: &Harness) -> bool {
     harness.with_registry(|registry| registry.windows[&WindowId::PRIMARY].input.keyboard_shown)
 }
 
+/// Waits until the system shows its keyboard, or shows it no more; whether it
+/// came to that.
+fn keyboard_is(instrumentation: &Instrumentation, shown: bool) -> bool {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    let said = format!("mInputShown={shown}");
+    while !instrumentation.shell("dumpsys input_method").contains(&said) {
+        if std::time::Instant::now() > until {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    true
+}
+
+/// Has the backend forget that it was told of a keyboard.
+fn forget_keyboard(harness: &Harness) {
+    harness.with_registry(|registry| {
+        let runtime = registry.windows.get_mut(&WindowId::PRIMARY).expect("the window");
+        runtime.input.keyboard_shown = false;
+    });
+}
+
+/// Whether the backend was told that the keyboard is shown.
+fn told_of_keyboard() -> bool {
+    on_main(|| {
+        with_kept(|harness| {
+            harness.pump();
+            keyboard_shown(harness)
+        })
+    })
+}
+
+/// Has the system hide its keyboard, as nothing of an earlier test or step
+/// may bring it back.
+fn no_keyboard(instrumentation: &Instrumentation) {
+    on_main(|| {
+        with_kept(|harness| {
+            let root = harness.root().expect("the window has a root");
+            java(Class::Input, "hide", "(Landroid/view/View;)V", &[Arg::Obj(&root)]);
+        });
+    });
+    assert!(keyboard_is(instrumentation, false), "none is shown before");
+}
+
+// Android refuses the keyboard to a view it serves no input method: its
+// window has not got the focus. The tap was forgotten then: the target had
+// the focus and nothing to type with, while the backend took the keyboard
+// for shown.
+pub(super) fn a_tap_before_the_window_has_the_focus_shows_the_keyboard_then(
+    instrumentation: &Instrumentation,
+) {
+    let _touch = instrumentation.touch_mode(true);
+    let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
+    for key in ["canvas", "editor"] {
+        // A view that is served for the first time gets a connection with
+        // the window's focus. One that had it keeps its own, and hears of
+        // the focus only; Android 17 still serves it, and takes the tap for
+        // later. And a window that has the focus, and only now may have a
+        // keyboard, tells its view nothing but to connect.
+        for when in ["first", "again", "with the focus"] {
+            let case = format!("{key}, {when}");
+            launch_targets(instrumentation);
+            if when == "again" {
+                instrumentation.tap(&view(key));
+                assert!(keyboard_is(instrumentation, true), "{case}: a tap shows it");
+            }
+            no_keyboard(instrumentation);
+            let told = told_of_keyboard();
+            assert_eq!(told, when == "again", "{case}: only that tap is told of");
+            on_main(|| with_kept(forget_keyboard));
+            let (window, keys) = if when == "with the focus" {
+                (None, Some(instrumentation.past_keyboard()))
+            } else {
+                (Some(instrumentation.without_window_focus()), None)
+            };
+            instrumentation.tap(&view(key));
+            let early = told_of_keyboard();
+            let target = view(key);
+            let served = on_main(move || {
+                java(
+                    Class::Instrumentation,
+                    "served",
+                    "(Landroid/view/View;)Z",
+                    &[Arg::Obj(&target)],
+                )
+                .bool()
+            });
+            assert!(when == "again" || !served, "{case}: Android serves it no input method yet");
+            let has = on_main(|| with_kept(|harness| focused(harness).and_then(NodeId::local_key)));
+            assert_eq!(has.as_deref(), Some(key), "{case}: the tap gave it the focus");
+            drop((window, keys));
+            assert!(keyboard_is(instrumentation, true), "{case}: the keyboard comes later");
+            assert!(served || !early, "{case}: nobody is told of one that Android refused");
+            assert!(told_of_keyboard(), "{case}: and is told of the one that came");
+        }
+    }
+}
+
+// Android hides no keyboard at the request of a window it serves no view of:
+// one that had only just come when its text target went stayed.
+pub(super) fn a_keyboard_goes_when_nothing_is_left_to_type_in(instrumentation: &Instrumentation) {
+    let _touch = instrumentation.touch_mode(true);
+    let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
+    launch_targets(instrumentation);
+    no_keyboard(instrumentation);
+    // Served, and gone: a window that opened with nothing in focus would have
+    // its root served in its place.
+    on_main(|| {
+        with_kept(|harness| {
+            let editor = harness.expect("editor");
+            java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&editor)]);
+            harness.pump();
+        });
+    });
+    instrumentation.wait_idle();
+    launch_targets(instrumentation);
+    let shown = on_main(|| {
+        with_kept(|harness| {
+            assert_eq!(focused(harness), None, "nothing has the focus");
+            let root = harness.root().expect("the window has a root");
+            java(Class::Probe, "showKeyboard", "(Landroid/view/View;)Z", &[Arg::Obj(&root)]).bool()
+        })
+    });
+    if !shown {
+        return;
+    }
+    assert!(keyboard_is(instrumentation, true), "one is shown");
+    on_main(|| {
+        with_kept(|harness| {
+            // As when a tap's report arrives after its target went.
+            harness
+                .with_registry(|registry| crate::input::keyboard_asked(registry, WindowId::PRIMARY))
+                .expect("asked");
+        });
+    });
+    assert!(keyboard_is(instrumentation, false), "it goes, with no view that is typed in");
+}
+
+// Asking again later is only right while the person still wants it.
+pub(super) fn a_keyboard_that_came_too_late_does_not_come(instrumentation: &Instrumentation) {
+    let _touch = instrumentation.touch_mode(true);
+    let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
+    for given_up in ["the focus left", "back", "left for the launcher"] {
+        launch();
+        instrumentation.wait_idle();
+        no_keyboard(instrumentation);
+        let without = instrumentation.without_window_focus();
+        instrumentation.tap(&view("editor"));
+        match given_up {
+            "the focus left" => on_main(|| {
+                with_kept(|harness| {
+                    let editor = harness.expect("editor");
+                    call(&editor, "clearFocus", "()V", &[]).expect("cleared");
+                    harness.pump();
+                    assert_eq!(focused(harness), None, "nothing has the focus");
+                    // Back again, and nobody tapped.
+                    java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&editor)]);
+                });
+            }),
+            "back" => on_main(|| {
+                let activity = [Arg::Obj(&super::harness::test_activity())];
+                java(Class::Instrumentation, "goBack", "(Landroid/app/Activity;)V", &activity);
+                with_kept(|harness| {
+                    harness.pump();
+                    assert_eq!(harness.text("depth").as_deref(), Some("1"), "it went back");
+                });
+            }),
+            _ => instrumentation.leave_and_return(),
+        }
+        let has = on_main(|| {
+            with_kept(|harness| {
+                harness.pump();
+                focused(harness).and_then(NodeId::local_key)
+            })
+        });
+        assert_eq!(has.as_deref(), Some("editor"), "{given_up}: it has the focus");
+        drop(without);
+        // Long enough for one that was asked for to be there.
+        std::thread::sleep(Duration::from_secs(1));
+        assert!(keyboard_is(instrumentation, false), "{given_up}: no keyboard comes");
+        assert!(!told_of_keyboard(), "{given_up}: and nobody is told of one");
+    }
+}
+
 // The keyboard a person put away came back with a drag over the target that
 // has the focus; a tap is what asks for it.
 pub(super) fn back_hides_the_keyboard_and_only_a_tap_brings_it_again(
@@ -690,17 +874,7 @@ pub(super) fn back_hides_the_keyboard_and_only_a_tap_brings_it_again(
     let _touch = instrumentation.touch_mode(true);
     // An emulator has a hardware keyboard, and shows none then.
     let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
-    let shows = |wanted: bool| {
-        let until = std::time::Instant::now() + Duration::from_secs(10);
-        let said = format!("mInputShown={wanted}");
-        while !instrumentation.shell("dumpsys input_method").contains(&said) {
-            if std::time::Instant::now() > until {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        true
-    };
+    let shows = |wanted: bool| keyboard_is(instrumentation, wanted);
     launch_targets(instrumentation);
     instrumentation.tap(&view("editor"));
     assert!(shows(true), "a tap shows the keyboard");

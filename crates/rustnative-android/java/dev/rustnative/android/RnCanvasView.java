@@ -250,6 +250,22 @@ final class RnCanvasView extends View {
     }
 
     @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (focused) {
+            RnInput.askAgain(this);
+        }
+    }
+
+    @Override
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        if (visibility != VISIBLE) {
+            RnInput.giveUp(this);
+        }
+    }
+
+    @Override
     public boolean onCheckIsTextEditor() {
         // A focused framework view is a custom text target (`RnInput`).
         return isFocused() && RnViews.tagOf(this) != null;

@@ -1,5 +1,7 @@
 # Fixed findings
 
+- Found by the test of the next line, in 1 of 25 runs (Android) — hide the keyboard also when Android serves no view of the window: one that had only just come when its text target went stayed up, as Android ignored the request (Android 11 and newer; older ones have no other way) — device `input::a_keyboard_goes_when_nothing_is_left_to_type_in`
+- Found in U44's code, on a Redmi (Android) — ask again for the keyboard Android refused a custom text target, once its window has the focus or an input method connects to it, unless the focus or the person left it before; and take the keyboard for shown only when Android took the request — device `input::a_tap_before_the_window_has_the_focus_shows_the_keyboard_then`, `input::a_keyboard_that_came_too_late_does_not_come`
 - U44's re-review 3 T1, T2, T5 (Android) — show the keyboard for a custom text target from a tap only, not for a read-only one, and not from a drag (U44) — device `input::a_focus_no_person_gave_shows_no_keyboard`, `input::back_hides_the_keyboard_and_only_a_tap_brings_it_again`, `input::a_tap_gives_a_custom_text_target_the_focus`
 - U44's re-review 3 T3 (Android) — tell of a focus that a render moved in a later turn of the looper (U44) — device `input::a_focus_that_never_rests_leaves_the_looper_its_turns`
 - U44's re-review 2 S3, S6 (Android) — tell a node that a render gave the focus, and start a new activity without the last one's keyboard (U44) — device `input::a_target_a_render_gives_the_focus_is_typed_into`, `input::a_new_activity_has_no_keyboard_of_the_last`

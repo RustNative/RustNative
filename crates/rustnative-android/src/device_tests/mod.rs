@@ -33,6 +33,9 @@ type Test = fn(&Instrumentation);
 /// Every device test, by name.
 const TESTS: &[(&str, Test)] = &[
     ("input::back_hides_the_keyboard_and_only_a_tap_brings_it_again", input::back_hides_the_keyboard_and_only_a_tap_brings_it_again),
+    ("input::a_tap_before_the_window_has_the_focus_shows_the_keyboard_then", input::a_tap_before_the_window_has_the_focus_shows_the_keyboard_then),
+    ("input::a_keyboard_goes_when_nothing_is_left_to_type_in", input::a_keyboard_goes_when_nothing_is_left_to_type_in),
+    ("input::a_keyboard_that_came_too_late_does_not_come", input::a_keyboard_that_came_too_late_does_not_come),
     ("input::a_focus_no_person_gave_shows_no_keyboard", input::a_focus_no_person_gave_shows_no_keyboard),
     ("input::a_focus_that_never_rests_leaves_the_looper_its_turns", input::a_focus_that_never_rests_leaves_the_looper_its_turns),
     ("input::a_target_a_render_gives_the_focus_is_typed_into", input::a_target_a_render_gives_the_focus_is_typed_into),

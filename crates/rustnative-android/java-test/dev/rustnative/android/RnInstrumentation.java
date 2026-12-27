@@ -34,6 +34,10 @@ public class RnInstrumentation extends Instrumentation {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK);
         Activity activity = startActivitySync(intent);
         waitForIdleSync();
+        int lost = lostTouches((RnTestActivity) activity);
+        if (lost > 0) {
+            android.util.Log.w("RnInstrumentation", lost + " touches did not reach the window");
+        }
         String filter = arguments != null ? arguments.getString("filter") : null;
         RnBridge.nativeRunTests(this, filter == null ? "" : filter);
         ((RnTestActivity) activity).end();
@@ -287,6 +291,88 @@ public class RnInstrumentation extends Instrumentation {
             android.os.SystemClock.sleep(50);
         }
         return false;
+    }
+
+    /**
+     * Touches {@code activity}'s window, which shows nothing yet, until a
+     * touch reaches it, and counts those that did not. On a phone the first
+     * tap of the suite was lost now and then: the window had the focus, but
+     * no touch reached it, and {@code sendPointerSync} does not say so.
+     */
+    private int lostTouches(RnTestActivity activity) {
+        final android.view.View window = activity.getWindow().getDecorView();
+        int lost = 0;
+        for (; lost < 100 && !activity.touched; lost++) {
+            if (lost > 0) {
+                android.os.SystemClock.sleep(100);
+            }
+            long now = android.os.SystemClock.uptimeMillis();
+            // Cancelled: it is nobody's tap.
+            for (int action : new int[] {
+                android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_CANCEL}) {
+                android.view.MotionEvent event = android.view.MotionEvent.obtain(now, now, action,
+                    window.getWidth() / 2f, window.getHeight() / 2f, 0);
+                event.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                try {
+                    sendPointerSync(event);
+                } catch (IllegalArgumentException | SecurityException refused) {
+                    // Another application's window is in front of this one.
+                }
+                event.recycle();
+            }
+            waitForIdleSync();
+        }
+        return activity.touched ? lost - 1 : lost;
+    }
+
+    /**
+     * Gives {@code activity}'s window the focus, or takes it away as a
+     * dialog does or the other half of a split screen, and says whether it
+     * followed (instrumentation thread). A touch reaches it all the same.
+     */
+    boolean windowFocus(final Activity activity, final boolean on) {
+        final int flag = android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        runOnMainSync(() -> activity.getWindow().setFlags(on ? 0 : flag, flag));
+        for (int waited = 0; waited < 10_000; waited += 50) {
+            if (activity.hasWindowFocus() == on) {
+                waitForIdleSync();
+                return true;
+            }
+            android.os.SystemClock.sleep(50);
+        }
+        return false;
+    }
+
+    /** Whether the system serves {@code view} an input method (main thread). */
+    static boolean served(android.view.View view) {
+        return ((android.view.inputmethod.InputMethodManager) view.getContext()
+            .getSystemService(Context.INPUT_METHOD_SERVICE)).isActive(view);
+    }
+
+    /** What the system does when the person goes back (main thread). */
+    @SuppressWarnings("deprecation")
+    static void goBack(Activity activity) {
+        Object callback = ((RnActivity) activity).backCallback;
+        if (android.os.Build.VERSION.SDK_INT >= 33 && callback != null) {
+            ((android.window.OnBackInvokedCallback) callback).onBackInvoked();
+        } else {
+            activity.onBackPressed();
+        }
+    }
+
+    /** Leaves {@code activity} for the launcher and returns to it (instrumentation thread). */
+    void leaveAndReturn(final Activity activity) {
+        final android.view.View window = activity.getWindow().getDecorView();
+        runOnMainSync(() -> activity.moveTaskToBack(true));
+        for (int waited = 0; waited < 10_000 && window.isShown()
+            && window.getWindowVisibility() == android.view.View.VISIBLE; waited += 50) {
+            android.os.SystemClock.sleep(50);
+        }
+        bringToFront();
+        for (int waited = 0; waited < 10_000
+            && window.getWindowVisibility() != android.view.View.VISIBLE; waited += 50) {
+            android.os.SystemClock.sleep(50);
+        }
     }
 
     /**

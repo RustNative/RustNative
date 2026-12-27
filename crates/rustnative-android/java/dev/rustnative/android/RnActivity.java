@@ -283,6 +283,9 @@ public class RnActivity extends Activity {
      * it leaves.
      */
     private void back(int phase, float progress, int edge) {
+        if (phase == Rn.BACK_INVOKED) {
+            RnInput.giveUp(getCurrentFocus());
+        }
         if (!RnBridge.nativeBack(window, phase, progress, edge) && phase == Rn.BACK_INVOKED) {
             finish();
         }

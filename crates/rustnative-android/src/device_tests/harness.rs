@@ -327,7 +327,46 @@ impl Drop for PastKeyboard<'_> {
     }
 }
 
+/// Gives the test activity's window the focus again when it goes.
+pub(crate) struct WithoutFocus<'a>(&'a Instrumentation);
+
+impl Drop for WithoutFocus<'_> {
+    fn drop(&mut self) {
+        self.0.window_focus(true);
+    }
+}
+
 impl Instrumentation {
+    /// Takes the focus from the test activity's window until the answer
+    /// goes, as a dialog does or the other half of a split screen: what is
+    /// touched is still touched.
+    ///
+    /// # Panics
+    ///
+    /// When it keeps it.
+    pub(crate) fn without_window_focus(&self) -> WithoutFocus<'_> {
+        let without = WithoutFocus(self);
+        assert!(self.window_focus(false), "the window lets go of the focus");
+        without
+    }
+
+    fn window_focus(&self, on: bool) -> bool {
+        let activity = on_main(test_activity);
+        let args = [Arg::Obj(&activity), Arg::Bool(on)];
+        call(&self.0, "windowFocus", "(Landroid/app/Activity;Z)Z", &args).is_ok_and(Ret::bool)
+    }
+
+    /// Leaves the test activity for the launcher and returns to it.
+    ///
+    /// # Panics
+    ///
+    /// When it cannot be asked for.
+    pub(crate) fn leave_and_return(&self) {
+        let activity = on_main(test_activity);
+        call(&self.0, "leaveAndReturn", "(Landroid/app/Activity;)V", &[Arg::Obj(&activity)])
+            .expect("left and returned");
+    }
+
     /// Injected keys reach the test activity and not the keyboard until the
     /// answer goes. A phone's keyboard that still held the field of an
     /// earlier test took the key for that field, and showed itself.

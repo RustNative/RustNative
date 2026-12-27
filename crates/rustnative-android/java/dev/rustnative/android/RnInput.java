@@ -3,11 +3,14 @@ package dev.rustnative.android;
 import android.content.Context;
 import android.graphics.Matrix;
 import android.graphics.Rect;
+import android.os.Build;
 import android.text.InputType;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewConfiguration;
 import android.view.ViewTreeObserver;
+import android.view.WindowInsets;
+import android.view.WindowInsetsController;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.EditorInfo;
@@ -62,6 +65,7 @@ final class RnInput extends BaseInputConnection implements ViewTreeObserver.OnPr
         info.initialSelEnd = 0;
         RnInput input = new RnInput(view, tag);
         current = new WeakReference<>(input);
+        askAgain(view);
         return input;
     }
 
@@ -203,13 +207,54 @@ final class RnInput extends BaseInputConnection implements ViewTreeObserver.OnPr
         return true;
     }
 
-    /** Shows the soft keyboard for {@code view}, which the person tapped, and says so. */
+    /**
+     * Shows the soft keyboard for {@code view}, which the person tapped, and
+     * says so. Android refuses it while it serves the view no input method:
+     * its window has not got the focus, or the keyboard is only starting.
+     * The view still wants it then ({@link #askAgain}).
+     */
     private static void show(View view) {
+        RnViews.Tag tag = RnViews.tagOf(view);
         InputMethodManager manager = (InputMethodManager)
             view.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
         if (manager != null) {
-            manager.showSoftInput(view, 0);
-            RnViews.report(RnViews.tagOf(view), Rn.EV_KEYBOARD, 0, 0, null);
+            tag.wantsKeyboard = !manager.showSoftInput(view, 0);
+            if (!tag.wantsKeyboard) {
+                RnViews.report(tag, Rn.EV_KEYBOARD, 0, 0, null);
+            }
+        }
+    }
+
+    /**
+     * Asks once more for the keyboard Android refused {@code view}, now that
+     * its window has the focus or an input method connects to it. In the
+     * looper's next turn: Android serves the view when this one is over.
+     */
+    static void askAgain(final View view) {
+        final RnViews.Tag tag = RnViews.tagOf(view);
+        if (tag == null || !tag.wantsKeyboard) {
+            return;
+        }
+        view.post(new Runnable() {
+            @Override
+            public void run() {
+                if (tag.wantsKeyboard) {
+                    show(view);
+                }
+            }
+        });
+    }
+
+    /**
+     * The person does not want the keyboard any more that Android refused
+     * {@code view}: the focus or the person left it. Android may have kept
+     * the request itself, for when the keyboard has started.
+     */
+    static void giveUp(View view) {
+        RnViews.Tag tag = view == null ? null : RnViews.tagOf(view);
+        if (tag != null && tag.wantsKeyboard) {
+            tag.wantsKeyboard = false;
+            hide(view);
         }
     }
 
@@ -240,12 +285,23 @@ final class RnInput extends BaseInputConnection implements ViewTreeObserver.OnPr
         }
     }
 
-    /** Hides the soft keyboard. */
+    /**
+     * Hides the soft keyboard. The input method manager hides nothing while
+     * it serves no view: a keyboard that had only just come when its text
+     * target went would stay, over a window with nothing to type in. The
+     * window's insets hide it all the same, where there are any (API 30).
+     */
     static void hide(View view) {
         InputMethodManager manager = (InputMethodManager)
             view.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
         if (manager != null) {
             manager.hideSoftInputFromWindow(view.getWindowToken(), 0);
+        }
+        if (Build.VERSION.SDK_INT >= 30) {
+            WindowInsetsController insets = view.getWindowInsetsController();
+            if (insets != null) {
+                insets.hide(WindowInsets.Type.ime());
+            }
         }
     }
 
