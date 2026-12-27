@@ -200,7 +200,7 @@ impl Schema {
     /// SQLite refused.
     pub fn of(connection: &Connection) -> Result<Self, DbError> {
         let mut statement = connection.prepare(
-            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name <> '_migrations' ORDER BY name",
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' AND name NOT IN ('_migrations', '_formats') ORDER BY name",
         )?;
         let names = statement
             .query_map([], |row| row.get::<_, String>(0))?
@@ -423,7 +423,7 @@ fn objects(connection: &Connection) -> rusqlite::Result<Vec<Object>> {
     connection
         .prepare(
             "SELECT type, name, tbl_name, sql FROM sqlite_schema \
-             WHERE tbl_name <> '_migrations' AND tbl_name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
+             WHERE tbl_name NOT IN ('_migrations', '_formats') AND tbl_name NOT LIKE 'sqlite\\_%' ESCAPE '\\' \
              AND tbl_name NOT IN \
                  (SELECT name FROM pragma_table_list WHERE schema = 'main' AND type = 'shadow') \
              ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 WHEN 'view' THEN 2 \

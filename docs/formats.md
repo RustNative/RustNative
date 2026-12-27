@@ -40,6 +40,19 @@ fields, not just that decoding succeeded.
 | Stored passkey `Credential` | `crates/rustnative-server/src/auth/passkey.rs` | implicit, version 1 | `crates/rustnative-server/tests/fixtures/formats/passkey-credential-v1.json` | `passkey_credential_v1_still_reads_and_writes_the_same` (`tests/formats.rs`) |
 | `[package.metadata.rustnative]` and the package index | `crates/rustnative/src/packages.rs` | implicit, version 1 | `crates/rustnative/tests/fixtures/packages/v1/` (`index.json`, `frozen-package/Cargo.toml`) | `package_metadata_and_index_v1_still_read` (`tests/packages.rs`) |
 
+**The framework's own tables** (their names begin with `_`) keep their
+format in one place: `_formats` (`name`, `format`), a row for each group of
+tables. The module that owns a group opens it with `OwnTables::open`
+(`crates/rustnative-server/src/db/own_tables.rs`), in the transaction in which
+it makes the tables. It makes them and records the number. Tables
+without a number are from before `_formats`: exactly today's columns get the
+number written beside them, others are refused by name. Another number is
+refused with both, and so are rows beside a table that is gone: an empty one
+in its place would say that nothing had happened. Nothing is dropped; the
+message says what to run, or what to delete and what is lost with it.
+`_formats` itself has no format: its two columns are for good
+(`tests/own_tables.rs`).
+
 A format marked *implicit* has no version field of its own: its first shape
 change adds one, and is owed to the unit listed in `OWED.md` (Task 1.9).
 

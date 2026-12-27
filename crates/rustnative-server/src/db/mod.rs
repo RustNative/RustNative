@@ -17,6 +17,7 @@
 
 pub(crate) mod ident;
 pub mod migrate;
+mod own_tables;
 pub mod policy;
 pub mod schema;
 
@@ -27,6 +28,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
+pub use own_tables::OwnTables;
 pub use rusqlite;
 use rusqlite::types::{ToSqlOutput, Value};
 use rusqlite::{Connection, OpenFlags, ToSql};

@@ -245,5 +245,8 @@ fn sql_is_built_from_text_only_in_the_data_layer() {
             builds.push(file);
         }
     }
-    assert_eq!(builds, ["admin.rs", "db/mod.rs", "db/policy.rs", "db/schema.rs"]);
+    assert_eq!(
+        builds,
+        ["admin.rs", "db/mod.rs", "db/own_tables.rs", "db/policy.rs", "db/schema.rs"]
+    );
 }
