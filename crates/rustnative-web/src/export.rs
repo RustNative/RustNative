@@ -219,6 +219,9 @@ impl Site {
             if rendered.html.contains(&runtime) {
                 script_bytes += runtime_bytes;
             }
+            if rendered.wasm {
+                script_bytes += crate::runtime::RUNTIME_WASM_JS.len();
+            }
             for module in &rendered.modules {
                 script_bytes += module.js.len();
                 files.add(&module.url("/_rn/"), module.js.as_bytes().to_vec())?;
@@ -249,6 +252,10 @@ impl Site {
             files.add(&format!("/_rn/{file}"), bytes)?;
         }
         files.add(&runtime, crate::runtime::RUNTIME_JS.as_bytes().to_vec())?;
+        files.add(
+            &crate::runtime::runtime_wasm_url("/_rn/"),
+            crate::runtime::RUNTIME_WASM_JS.as_bytes().to_vec(),
+        )?;
         files
             .add(&crate::runtime::worker_url("/_rn/"), crate::runtime::worker_js().into_bytes())?;
         for (name, bytes) in &self.wasm {

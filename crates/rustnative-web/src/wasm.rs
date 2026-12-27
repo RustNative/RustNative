@@ -228,7 +228,7 @@ pub fn fetch(request: &HttpRequest) -> Value {
         "method": request.method().as_str(),
         "headers": request.headers(),
         "body": bytes_text(request.body_bytes()),
-        // The request's limits (L3-F36), which `rn.js` applies.
+        // The request's limits (L3-F36), which `rn-wasm.js` applies.
         "timeout": u64::try_from(request.time_limit().as_millis()).unwrap_or(u64::MAX),
         "limit": request.response_limit(),
         "redirect": if request.redirect_policy() == Redirects::Stop { "manual" } else { "follow" },

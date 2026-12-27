@@ -65,8 +65,8 @@ worker.addEventListener("sync", (/** @type {any} */ event) => {
 
 /** @param {URL} url */
 function isAsset(url) {
-  // Hashed, immutable: the runtime, client modules, the worker script.
-  return url.pathname.startsWith(`${BASE}/_rn/`) && /^(rn\.|m\/|worker\.)/.test(url.pathname.slice(BASE.length + 5));
+  // Hashed, immutable: both parts of the runtime, client modules, the worker script.
+  return url.pathname.startsWith(`${BASE}/_rn/`) && /^(rn[-.]|m\/|worker\.)/.test(url.pathname.slice(BASE.length + 5));
 }
 
 /// Keeps `copy`, taken before the page reads the response: a body that is

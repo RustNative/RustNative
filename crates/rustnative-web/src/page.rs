@@ -738,7 +738,11 @@ pub fn render(page: Page, cx: &PageContext) -> RenderedPage {
     let mut sent = Sent::default();
     sent.note(&realized.element, &realized);
     let css = with_fonts(cx, session.sheet.css(&session.theme));
-    let preload: Vec<String> = sent.modules.iter().map(|module| module.url(&cx.assets)).collect();
+    let mut preload: Vec<String> =
+        sent.modules.iter().map(|module| module.url(&cx.assets)).collect();
+    if sent.wasm {
+        preload.push(crate::runtime::runtime_wasm_url(&cx.assets));
+    }
     let mut html = document_start(&document, cx, &css, &preload);
     render_into(&mut html, &realized.element);
     document_end(&mut html, cx, &sent.specs());

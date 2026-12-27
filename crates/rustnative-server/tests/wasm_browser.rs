@@ -161,7 +161,11 @@ fn serve(module: Vec<u8>) -> String {
         .route("/plain", get(|| async { page(Kind::Plain) }).public())
         .resource("/watched-worker.js", || {
             let runtime = rustnative_web::runtime::runtime_url("/_rn/");
-            let script = format!("import {{ wasmWorker }} from '{runtime}';\n{WATCHED}");
+            let part = rustnative_web::runtime::runtime_wasm_url("/_rn/");
+            let script = format!(
+                "import * as rn from '{runtime}';\nimport wasm from '{part}';\n\
+                 const {{ wasmWorker }} = wasm(rn);\n{WATCHED}"
+            );
             let mut response = rustnative_server::Response::new(script.into());
             for (name, value) in [
                 ("content-type", "text/javascript"),

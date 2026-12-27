@@ -55,9 +55,11 @@ impl Site {
     fn start_with(test: &str, needs: &[&str]) -> Option<Self> {
         let browser = browser_with_or_skip(test, needs)?;
         let server = StaticServer::start().unwrap();
-        for (path, script) in
-            [("/rn.js", rustnative_web::runtime::RUNTIME_JS), ("/log.js", LOG_MODULE)]
-        {
+        for (path, script) in [
+            ("/rn.js", rustnative_web::runtime::RUNTIME_JS),
+            ("/rn-wasm.js", rustnative_web::runtime::RUNTIME_WASM_JS),
+            ("/log.js", LOG_MODULE),
+        ] {
             server.set(path, Response::ok("text/javascript", script));
         }
         Some(Self { server, browser })
@@ -2141,7 +2143,7 @@ impl HttpService for Bridge {
         let asked = rustnative_web::wasm::fetch(&request);
         let answer = self
             .0
-            .eval(&format!("import('/rn.js').then((rn) => rn.serviceRequest({asked}))"))
+            .eval(&format!("Promise.all([import('/rn.js'), import('/rn-wasm.js')]).then(([rn, wasm]) => wasm.default(rn).serviceRequest({asked}))"))
             .map_err(|error| ServiceError::new(error.to_string()))?;
         rustnative_web::wasm::fetched(&request, &answer)
     }
@@ -2206,4 +2208,71 @@ fn a_client_only_page_hands_over_before_the_first_frame_without_a_mismatch() {
     let page = site.open("/served");
     page.wait_until("document.getElementById('i0-count')?.textContent === '3'", WAIT).unwrap();
     assert_eq!(page.eval("told.length").unwrap(), 2, "{:?}", page.console());
+}
+
+// The split of the runtime: its part for WebAssembly subtrees comes with the
+// first page that has one, and is waited for as a module is.
+#[test]
+fn a_page_loads_the_runtimes_webassembly_part_only_with_a_subtree() {
+    let test = "a_page_loads_the_runtimes_webassembly_part_only_with_a_subtree";
+    let Some(site) = Site::start(test) else { return };
+    // It is there when the test says.
+    let held = format!(
+        "globalThis.asked = true; await new Promise((go) => {{ globalThis.give = go; }});\n{}",
+        rustnative_web::runtime::RUNTIME_WASM_JS
+    );
+    site.server.set("/rn-wasm.js", Response::ok("text/javascript", held));
+    let worker = r#"let scope;
+self.onmessage = ({ data }) => {
+  scope ??= data.scope;
+  if (data.type !== "drawn") self.postMessage({ type: "view", seen: 0, view: { rules: [], element: { t: "p", k: "said", a: [["id", `${scope}said`]], c: ["here"] } } });
+};"#;
+    site.server.set("/worker.js", Response::ok("text/javascript", worker));
+    let subtree = |index: usize| json!({ "i": index, "kind": "wasm", "component": "said", "m": "/said.wasm", "worker": "/worker.js", "s": {} });
+    site.page("/p", "", &[log(0, 0)]);
+    site.page("/q", "", &[subtree(0), log(1, 0), subtree(2)]);
+    let page = site.open("/p");
+    page.eval(
+        "globalThis.failures = []; \
+         document.addEventListener('rn:failure', (event) => failures.push(event.detail))",
+    )
+    .unwrap();
+    assert_eq!(page.eval("typeof asked").unwrap(), "undefined", "no subtree, no part for one");
+
+    // Left while it loads: nothing of that page begins.
+    page.eval("import('/rn.js').then((rn) => { rn.go('/q'); }); null").unwrap();
+    page.wait_until("globalThis.give && document.getElementById('i1-add')", WAIT).unwrap();
+    page.eval("import('/rn.js').then((rn) => rn.go('/p'))").unwrap();
+    ready(&page);
+    page.eval("give()").unwrap();
+    page.eval("document.getElementById('i0-add').click()").unwrap();
+    page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+    let islands = "import('/rn.js').then((rn) => rn.islands.map((it) => it.constructor.name))";
+    assert_eq!(page.eval(islands).unwrap(), json!(["Island"]));
+
+    // There by now: both subtrees of the page start.
+    page.eval("import('/rn.js').then((rn) => rn.go('/q'))").unwrap();
+    let said = "document.getElementById('i0-said') && document.getElementById('i2-said')";
+    page.wait_until(said, WAIT).unwrap();
+    assert_eq!(page.eval("failures").unwrap(), json!([]));
+}
+
+#[test]
+fn a_subtree_whose_runtime_part_does_not_load_fails_alone() {
+    let Some(site) = Site::start("a_subtree_whose_runtime_part_does_not_load_fails_alone") else {
+        return;
+    };
+    // A runtime with nothing beside it.
+    let runtime = rustnative_web::runtime::RUNTIME_JS;
+    site.server.set("/other/rn.js", Response::ok("text/javascript", runtime));
+    let subtree =
+        json!({ "i": 0, "kind": "wasm", "component": "said", "m": "/said.wasm", "s": null });
+    let gone = json!({ "i": 1, "kind": "client", "name": "gone", "m": "/gone.js", "fresh": true, "s": {} });
+    let config = json!({ "version": "v1" });
+    site.page_of(&config, "/other/rn.js", "/", "", &[subtree, gone, log(2, 0)]);
+    let page = site.open("/");
+    let failed = "[...document.querySelectorAll('[data-rn-failed]')].map((it) => it.getAttribute('data-rn-i')).join()";
+    assert_eq!(page.eval(failed).unwrap(), "0,1", "as an island whose module is missing");
+    page.eval("document.getElementById('i2-add').click()").unwrap();
+    page.wait_until("document.getElementById('i2-count').textContent === '1'", WAIT).unwrap();
 }

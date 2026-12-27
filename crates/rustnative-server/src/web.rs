@@ -151,6 +151,7 @@ impl WebAssets {
                 // modules are cached as pages load them.
                 let assets = [
                     rustnative_web::runtime::runtime_url("/_rn/"),
+                    rustnative_web::runtime::runtime_wasm_url("/_rn/"),
                     rustnative_web::runtime::worker_url("/_rn/"),
                 ];
                 (
@@ -255,6 +256,8 @@ impl WebAssets {
         }
         let body = if rest == rustnative_web::runtime::runtime_url("").as_str() {
             Bytes::from_static(rustnative_web::runtime::RUNTIME_JS.as_bytes())
+        } else if rest == rustnative_web::runtime::runtime_wasm_url("").as_str() {
+            Bytes::from_static(rustnative_web::runtime::RUNTIME_WASM_JS.as_bytes())
         } else if rest == rustnative_web::runtime::worker_url("").as_str() {
             Bytes::from(rustnative_web::runtime::worker_js())
         } else {

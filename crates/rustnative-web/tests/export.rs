@@ -556,6 +556,45 @@ fn an_exported_site_works_from_a_static_host() {
     let _ = std::fs::remove_dir_all(&folder);
 }
 
+/// A page whose one subtree the browser renders.
+struct InTheBrowser;
+impl Component for InTheBrowser {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        use rustnative_web::wasm::{WasmProps, WasmSubtree};
+        let props = WasmProps::new("app", "drawing", ());
+        context.child_with_props::<WasmSubtree<Drawing>, _>("drawing", props, WasmSubtree::new)
+    }
+}
+
+#[test]
+fn an_exported_site_has_and_counts_the_runtimes_part_for_webassembly_subtrees() {
+    use rustnative_web::runtime::{RUNTIME_JS, RUNTIME_WASM_JS, runtime_wasm_url};
+    let folder = fresh("wasm-part");
+    let page = || Page::new::<InTheBrowser>(Head::new("Drawn", "A page the browser draws."), ());
+    let pwa = rustnative_web::pwa::Pwa::new("Exported");
+    let report = Site::new().page("/", page).pwa(pwa).export(&folder).unwrap();
+    let url = runtime_wasm_url("/_rn/");
+    let part = std::fs::read_to_string(folder.join(url.trim_start_matches('/'))).unwrap();
+    let worker = std::fs::read_to_string(folder.join("_rn/sw.js")).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    assert_eq!(part, RUNTIME_WASM_JS);
+    assert_eq!(report.routes[0].script_bytes, RUNTIME_JS.len() + RUNTIME_WASM_JS.len());
+    assert!(worker.contains(&url), "it is there without a connection: {worker}");
+}
+
 // The worker lies in a folder and is the whole site's: without this a browser
 // refuses it.
 #[test]

@@ -5,6 +5,7 @@
 //! - `route_script_kb`: the JavaScript the home route loads (the runtime and
 //!   its island's module);
 //! - `runtime_js_kb`: the runtime alone, as shipped;
+//! - `runtime_wasm_js_kb`: its part for WebAssembly subtrees, as shipped;
 //! - `unrelated_routes_script_growth_kb`: how much that grows when ten
 //!   unrelated routes, each with a heavy module, join the site — nothing,
 //!   because each route loads only its own modules;
@@ -128,6 +129,8 @@ fn main() -> ExitCode {
     let mut measured = browser_metrics();
     measured["route_script_kb"] = json!(kilobytes(alone));
     measured["runtime_js_kb"] = json!(kilobytes(rustnative_web::runtime::RUNTIME_JS.len()));
+    measured["runtime_wasm_js_kb"] =
+        json!(kilobytes(rustnative_web::runtime::RUNTIME_WASM_JS.len()));
     measured["unrelated_routes_script_growth_kb"] = json!(kilobytes(beside.saturating_sub(alone)));
     println!("{measured}");
     ExitCode::SUCCESS

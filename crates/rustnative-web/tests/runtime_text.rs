@@ -13,10 +13,11 @@
 
 use std::process::Command;
 
-use rustnative_web::runtime::{REBUILD_JS, RUNTIME_JS, SW_JS};
+use rustnative_web::runtime::{REBUILD_JS, RUNTIME_JS, RUNTIME_WASM_JS, SW_JS};
 
 const RN_SOURCE: &str = include_str!("../src/runtime/rn.js");
 const REBUILD_SOURCE: &str = include_str!("../src/runtime/rebuild.js");
+const WASM_SOURCE: &str = include_str!("../src/runtime/rn-wasm.js");
 const SW_SOURCE: &str = include_str!("../src/runtime/sw.js");
 
 #[rustnative_web::client]
@@ -41,9 +42,12 @@ pub mod least {
 
 #[test]
 fn only_comments_types_and_indentation_are_dropped() {
-    for (source, shipped) in
-        [(RN_SOURCE, RUNTIME_JS), (REBUILD_SOURCE, REBUILD_JS), (SW_SOURCE, SW_JS)]
-    {
+    for (source, shipped) in [
+        (RN_SOURCE, RUNTIME_JS),
+        (REBUILD_SOURCE, REBUILD_JS),
+        (WASM_SOURCE, RUNTIME_WASM_JS),
+        (SW_SOURCE, SW_JS),
+    ] {
         assert!(shipped.len() < source.len());
         assert!(!shipped.contains("/** @"), "a type is shipped");
         // Every shipped line is a source line, in order, at most unindented
@@ -81,6 +85,8 @@ fn the_shipped_runtime_parses_and_exports_what_the_source_does() {
         ("shipped.mjs", RUNTIME_JS),
         ("rebuild-source.mjs", REBUILD_SOURCE),
         ("rebuild-shipped.mjs", REBUILD_JS),
+        ("wasm-source.mjs", WASM_SOURCE),
+        ("wasm-shipped.mjs", RUNTIME_WASM_JS),
         ("sw-source.js", SW_SOURCE),
         ("sw-shipped.js", SW_JS),
     ] {
@@ -93,7 +99,10 @@ fn the_shipped_runtime_parses_and_exports_what_the_source_does() {
     let script = r#"
 const both = (name) => Promise.all([import(`./${name}source.mjs`), import(`./${name}shipped.mjs`)]);
 const shape = (m) => Object.keys(m).sort().map((k) => `${k}:${typeof m[k]}:${m[k]?.length}`).join("\n");
-const said = (await Promise.all(["", "rebuild-"].map(both))).map(([a, b]) =>
+const all = await Promise.all(["", "rebuild-"].map(both));
+// Called with the runtime, that part gives what it has.
+all.push((await both("wasm-")).map((part, at) => part.default(all[0][at])));
+const said = all.map(([a, b]) =>
   shape(a) === shape(b) ? "same" : `source:\n${shape(a)}\nshipped:\n${shape(b)}`);
 process.stdout.write(said.join());
 "#;
@@ -106,10 +115,12 @@ process.stdout.write(said.join());
     let _ = std::fs::remove_dir_all(&directory);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(stdout, "same,same");
+    assert_eq!(stdout, "same,same,same");
 }
 
-/// `runtime_js_kb` (`budgets/web.toml`) counts the runtime, and
+/// `runtime_js_kb` (`budgets/web.toml`) counts the runtime,
+/// `runtime_wasm_js_kb` what a page with a WebAssembly subtree loads beside
+/// it, and
 /// `route_script_kb` the runtime and the home
 /// route's island module, as `examples/web-bench` measures it in a browser:
 /// the runtime and the smallest island module must fit under its `max`.
@@ -123,9 +134,11 @@ fn the_runtime_and_the_least_island_fit_the_route_script_budget() {
     let module = <least::Least as rustnative_web::ClientLogic>::MODULE.js;
     #[expect(clippy::cast_precision_loss, reason = "kilobytes")]
     let kilobytes = |bytes: usize| bytes as f64 / 1024.0;
-    for (key, bytes) in
-        [("runtime_js_kb", RUNTIME_JS.len()), ("route_script_kb", RUNTIME_JS.len() + module.len())]
-    {
+    for (key, bytes) in [
+        ("runtime_js_kb", RUNTIME_JS.len()),
+        ("runtime_wasm_js_kb", RUNTIME_WASM_JS.len()),
+        ("route_script_kb", RUNTIME_JS.len() + module.len()),
+    ] {
         let (size, max) = (kilobytes(bytes), max(key));
         assert!(size <= max, "{size:.1} KB over {key}'s max of {max} KB");
     }

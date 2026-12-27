@@ -15,16 +15,20 @@ pub const RUNTIME_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rn.js"));
 /// development run only: a server serves it only there.
 pub const REBUILD_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rebuild.js"));
 
+/// `rn-wasm.js`, as shipped: the runtime's part for WebAssembly subtrees,
+/// which it loads from beside itself where a page has one.
+pub const RUNTIME_WASM_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rn-wasm.js"));
+
 /// `sw.js`, the service worker (`crate::pwa`), shipped as `rn.js` is,
 /// before its build's values are written in.
 pub const SW_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/sw.js"));
 
-/// The runtime's own hash: what its URL carries, and the build of a page
-/// that is told no other ([`crate::PageContext`]`::build`).
+/// The runtime's own hash, of both its files: what their URLs carry, and the
+/// build of a page that is told no other ([`crate::PageContext`]`::build`).
 #[must_use]
 pub fn hash() -> &'static str {
     static HASH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    HASH.get_or_init(|| crate::hash::class_name("", RUNTIME_JS))
+    HASH.get_or_init(|| crate::hash::class_name("", &[RUNTIME_JS, RUNTIME_WASM_JS].concat()))
 }
 
 /// The runtime's URL below `base` (`/_rn/`): its name carries its hash, so
@@ -34,11 +38,22 @@ pub fn runtime_url(base: &str) -> String {
     format!("{base}rn.{}.js", hash())
 }
 
+/// The URL below `base` of the runtime's part for WebAssembly subtrees
+/// ([`RUNTIME_WASM_JS`]): the runtime finds it by its own name, so both carry
+/// the one hash.
+#[must_use]
+pub fn runtime_wasm_url(base: &str) -> String {
+    format!("{base}rn-wasm.{}.js", hash())
+}
+
 /// The Web Worker script a worker-run WebAssembly subtree starts: it imports
-/// the runtime, beside it, and hands itself over.
+/// both parts of the runtime, beside it, and hands itself over.
 #[must_use]
 pub fn worker_js() -> String {
-    format!("import {{ wasmWorker }} from \"./rn.{}.js\";\nwasmWorker();\n", hash())
+    let (runtime, wasm) = (runtime_url("./"), runtime_wasm_url("./"));
+    format!(
+        "import * as rn from \"{runtime}\";\nimport wasm from \"{wasm}\";\nwasm(rn).wasmWorker();\n"
+    )
 }
 
 /// The worker script's URL below `base`.

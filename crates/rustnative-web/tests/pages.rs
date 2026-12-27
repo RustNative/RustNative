@@ -661,6 +661,16 @@ fn a_subtree_the_browser_renders_carries_its_images() {
     assert!(images.files().is_empty());
 }
 
+#[test]
+fn only_a_page_with_a_webassembly_subtree_asks_for_the_runtimes_part_for_one() {
+    let part = rustnative_web::runtime::runtime_wasm_url("/_rn/");
+    let preload = format!("<link rel=\"modulepreload\" href=\"{part}\">");
+    let html = render(Page::new::<InTheBrowser>(head(), ()), &cx("/")).html;
+    assert_eq!(html.matches(&preload).count(), 1, "{html}");
+    let html = render(Page::new::<WithIsland>(head(), 0), &cx("/")).html;
+    assert!(!html.contains(&part), "{html}");
+}
+
 /// A field with a label, inside subtrees of its own.
 struct Labelled;
 impl Component for Labelled {

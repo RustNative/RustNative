@@ -1019,6 +1019,7 @@ mod tests {
             BTreeMap::from([
                 ("route_script_kb".to_owned(), route),
                 ("runtime_js_kb".to_owned(), 130.0),
+                ("runtime_wasm_js_kb".to_owned(), 7.0),
                 ("unrelated_routes_script_growth_kb".to_owned(), growth),
                 ("startup_ms".to_owned(), 1800.0),
                 ("lcp_ms".to_owned(), 900.0),

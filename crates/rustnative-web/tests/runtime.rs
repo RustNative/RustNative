@@ -258,6 +258,8 @@ fn run_node(script: &str, input: &Value) -> Value {
     ));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("rn.mjs"), rustnative_web::runtime::RUNTIME_JS).unwrap();
+    std::fs::write(directory.join("rn-wasm.mjs"), rustnative_web::runtime::RUNTIME_WASM_JS)
+        .unwrap();
     // What the runtime loads from beside itself in a page of a development run,
     // as a module, though its name does not say so to node.
     std::fs::write(directory.join("rebuild.js"), rustnative_web::runtime::REBUILD_JS).unwrap();
@@ -464,6 +466,7 @@ process.stdout.write(JSON.stringify(error));
     assert_eq!(run_node(script, &Value::Null), json!("it is not JSON"));
     // Everything else is read by the same function.
     assert_eq!(rustnative_web::runtime::RUNTIME_JS.matches("JSON.parse(").count(), 1);
+    assert_eq!(rustnative_web::runtime::RUNTIME_WASM_JS.matches("JSON.parse(").count(), 0);
 }
 
 // U41 landing merge: the session's first tree put its own value back into a
@@ -532,6 +535,40 @@ process.stdout.write(JSON.stringify([read, part, await ask(), kept]));
     let seen = run_node(script, &json!(rustnative_web::runtime::SW_JS));
     let expected = json!(["module", "part", "part", ["module"]]);
     assert_eq!(seen, expected, "what the page read, and what is kept");
+}
+
+// The split of the runtime: its part for WebAssembly subtrees was kept for a
+// page without a network, and the worker did not know it by its name.
+#[test]
+fn the_worker_answers_for_every_script_it_keeps_without_a_network() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import { readFileSync } from "node:fs";
+const { sw, urls } = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const handlers = {};
+globalThis.self = { location: new URL("https://example.test/_rn/sw.js"), addEventListener: (type, run) => { handlers[type] = run; } };
+globalThis.fetch = async () => { throw new Error("no network"); };
+globalThis.caches = { match: async () => new Response("kept") };
+new Function(sw.replace(/= __RN_\w+__;/g, "= [];"))();
+const read = [];
+for (const url of urls) {
+  let answer = null;
+  handlers.fetch({ request: new Request(`https://example.test${url}`), respondWith: (response) => { answer = response; }, waitUntil() {} });
+  read.push(answer && await (await answer).text());
+}
+process.stdout.write(JSON.stringify(read));
+"#;
+    let names: [fn(&str) -> String; 3] = [
+        rustnative_web::runtime::runtime_url,
+        rustnative_web::runtime::runtime_wasm_url,
+        rustnative_web::runtime::worker_url,
+    ];
+    let urls = names.map(|name| name("/_rn/"));
+    let seen = run_node(script, &json!({ "sw": rustnative_web::runtime::SW_JS, "urls": urls }));
+    assert_eq!(seen, json!(["kept", "kept", "kept"]), "{urls:?}");
 }
 
 // U41 re-review of the landing merge, L2 and L3: a full or refused storage
@@ -989,6 +1026,7 @@ fn an_island_hears_the_focus_it_finds_and_composed_text_as_a_change() {
     }
     let script = r#"
 import * as rn from "./rn.mjs";
+const wasm = (await import("./rn-wasm.mjs")).default(rn);
 const heardBy = (make) => {
   const handlers = {};
   const root = {
@@ -1013,8 +1051,8 @@ const heardBy = (make) => {
 const spec = { i: 0, component: "c", s: null };
 process.stdout.write(JSON.stringify([
   heardBy((root, hear) => new rn.Island(0, { update: (_, event) => hear(event) }, null, root, { t: "root" })),
-  heardBy((root, hear) => Object.assign(new rn.WasmIsland(spec, root), { subtree: { dispatch: hear } })),
-  heardBy((root, hear) => Object.assign(new rn.WorkerIsland(spec, root), { sent: 0, worker: { postMessage: ({ event }) => hear(event) } })),
+  heardBy((root, hear) => Object.assign(new wasm.WasmIsland(spec, root), { subtree: { dispatch: hear } })),
+  heardBy((root, hear) => Object.assign(new wasm.WorkerIsland(spec, root), { sent: 0, worker: { postMessage: ({ event }) => hear(event) } })),
 ]));
 "#;
     let expected = json!([
@@ -1176,6 +1214,7 @@ fn a_node_that_draws_its_own_text_is_typed_and_composed_in_alike_either_way() {
         return;
     }
     let script = r#"
+const wasm = (await import("./rn-wasm.mjs")).default(rn);
 const out = {};
 for (const modern of [true, false]) {
   const { root, node, on, buffer, ime } = page(modern);
@@ -1226,7 +1265,7 @@ out.others = ["button", "a"].map((name) => {
 const live = new rn.LiveIsland({ i: 0, s: null }, { nodeType: 3 });
 live.root.getRootNode = () => ({ activeElement: null });
 live.receive({ frame: "caret", target: "editor", area: [12, 30, 1, 20] });
-const subtree = new rn.WasmIsland({ i: 0, component: "notes", s: null }, { nodeType: 3 });
+const subtree = new wasm.WasmIsland({ i: 0, component: "notes", s: null }, { nodeType: 3 });
 subtree.latest = { element: "shown", carets: [["editor", [1, 2, 3, 4]]] };
 subtree.realize();
 out.told = [[...live.carets], [...subtree.carets]];
@@ -1968,11 +2007,12 @@ fn a_resume_runs_as_a_task_after_the_microtasks_already_queued() {
     }
     let script = r#"
 import * as rn from "./rn.mjs";
+const wasm = (await import("./rn-wasm.mjs")).default(rn);
 const order = [];
-rn.macrotask(() => order.push("resume 1"));
+wasm.macrotask(() => order.push("resume 1"));
 queueMicrotask(() => order.push("microtask"));
-rn.macrotask(() => { order.push("resume 2"); queueMicrotask(() => order.push("its microtask")); });
-rn.macrotask(() => order.push("resume 3"));
+wasm.macrotask(() => { order.push("resume 2"); queueMicrotask(() => order.push("its microtask")); });
+wasm.macrotask(() => order.push("resume 3"));
 setTimeout(() => process.stdout.write(JSON.stringify(order)), 50);
 "#;
     let order = run_node(script, &Value::Null);
@@ -1994,6 +2034,7 @@ fn a_subtrees_bytes_arrive_as_they_were_sent() {
     }
     let script = r#"
 import * as rn from "./rn.mjs";
+const wasm = (await import("./rn-wasm.mjs")).default(rn);
 const kept = new Map([["rn:w:old", "h\u00e9llo \ud83d\ude80"]]);
 globalThis.localStorage = {
   getItem: (key) => kept.get(key) ?? null,
@@ -2004,16 +2045,16 @@ globalThis.location = new URL("http://app.test/");
 globalThis.fetch = async (url, options) => new Response(options.body, { status: 200 });
 const all = String.fromCharCode(...Array(256).keys());
 const same = {};
-const echo = await rn.serviceRequest({ kind: "fetch", method: "POST", url: "http://api.test/", body: all, headers: [] });
+const echo = await wasm.serviceRequest({ kind: "fetch", method: "POST", url: "http://api.test/", body: all, headers: [] });
 same.fetch = echo.body === all;
-await rn.serviceRequest({ kind: "storage_set", key: "all", value: all });
-same.stored = (await rn.serviceRequest({ kind: "storage_get", key: "all" })).value === all;
-const text = async (key) => Buffer.from((await rn.serviceRequest({ kind: "storage_get", key })).value, "latin1").toString("utf8");
+await wasm.serviceRequest({ kind: "storage_set", key: "all", value: all });
+same.stored = (await wasm.serviceRequest({ kind: "storage_get", key: "all" })).value === all;
+const text = async (key) => Buffer.from((await wasm.serviceRequest({ kind: "storage_get", key })).value, "latin1").toString("utf8");
 same.old = await text("old") === "h\u00e9llo \ud83d\ude80";
-await rn.serviceRequest({ kind: "storage_set", key: "old", value: "new" });
+await wasm.serviceRequest({ kind: "storage_set", key: "old", value: "new" });
 same.rewritten = await text("old") === "new" && !kept.has("rn:w:old");
-await rn.serviceRequest({ kind: "storage_remove", key: "old" });
-same.removed = (await rn.serviceRequest({ kind: "storage_get", key: "old" })).value === null;
+await wasm.serviceRequest({ kind: "storage_remove", key: "old" });
+same.removed = (await wasm.serviceRequest({ kind: "storage_get", key: "old" })).value === null;
 process.stdout.write(JSON.stringify(same));
 "#;
     assert_eq!(

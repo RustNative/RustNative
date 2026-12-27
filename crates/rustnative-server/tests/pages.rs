@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use rustnative_core::{Component, ComponentContext, Event, ImageData, Node};
 use rustnative_server::{Path, ServerApp, get};
-use rustnative_web::{Head, Page, Strategy, pending, request};
+use rustnative_web::{Head, Page, Strategy, pending, request, runtime};
 
 /// Shows what its request has, by the way it is asked for.
 struct Reads(&'static str);
@@ -272,13 +272,17 @@ async fn every_page_carries_the_strict_nonce_policy() {
 #[tokio::test]
 async fn the_runtime_is_served_immutable() {
     let service = app().into_service();
-    let url = rustnative_web::runtime::runtime_url("/_rn/");
-    let response =
-        service.handle(http::Request::get(url.as_str()).body(Bytes::new()).unwrap(), None).await;
-    assert_eq!(response.status(), 200);
-    assert_eq!(response.headers()["content-type"], "text/javascript; charset=utf-8");
-    assert_eq!(response.headers()["cache-control"], "public, max-age=31536000, immutable");
-    assert_eq!(response.body(), rustnative_web::runtime::RUNTIME_JS);
+    for (url, text) in [
+        (runtime::runtime_url("/_rn/"), runtime::RUNTIME_JS),
+        (runtime::runtime_wasm_url("/_rn/"), runtime::RUNTIME_WASM_JS),
+    ] {
+        let request = http::Request::get(url.as_str()).body(Bytes::new()).unwrap();
+        let response = service.handle(request, None).await;
+        assert_eq!(response.status(), 200, "{url}");
+        assert_eq!(response.headers()["content-type"], "text/javascript; charset=utf-8");
+        assert_eq!(response.headers()["cache-control"], "public, max-age=31536000, immutable");
+        assert_eq!(response.body(), text);
+    }
     let missing = service
         .handle(http::Request::get("/_rn/m/nothing.x.js").body(Bytes::new()).unwrap(), None)
         .await;
@@ -359,7 +363,13 @@ async fn an_offline_application_is_configured_from_rustnative_toml() {
     assert_eq!(manifest.headers()["content-type"], "application/manifest+json");
     let worker = get("/_rn/sw.js").await;
     assert_eq!(worker.headers()["service-worker-allowed"], "/");
-    assert!(std::str::from_utf8(worker.body()).unwrap().contains("const VERSION = \"build-2\";"));
+    let worker = std::str::from_utf8(worker.body()).unwrap();
+    assert!(worker.contains("const VERSION = \"build-2\";"));
+    // Both parts of the runtime are there without a connection.
+    let parts = [runtime::runtime_url, runtime::runtime_wasm_url];
+    for url in parts.map(|part| part("/_rn/")) {
+        assert!(worker.contains(&format!("\"{url}\"")), "{url}");
+    }
     let page = String::from_utf8(get("/whole").await.body().to_vec()).unwrap();
     assert!(page.contains("<link rel=\"manifest\" href=\"/manifest.webmanifest\">"), "{page}");
     assert!(page.contains("\"sw\":\"/_rn/sw.js\""), "every page registers the worker: {page}");

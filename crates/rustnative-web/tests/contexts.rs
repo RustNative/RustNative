@@ -427,6 +427,8 @@ fn run_node(script: &str, input: &serde_json::Value) -> serde_json::Value {
     let directory = std::env::temp_dir().join(format!("rn-contexts-test-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("rn.mjs"), rustnative_web::runtime::RUNTIME_JS).unwrap();
+    std::fs::write(directory.join("rn-wasm.mjs"), rustnative_web::runtime::RUNTIME_WASM_JS)
+        .unwrap();
     let name = rustnative_web::hash::cyrb53(&format!("{script}{input}"));
     let script_path = directory.join(format!("script-{name}.mjs"));
     std::fs::write(&script_path, script).unwrap();
@@ -506,6 +508,7 @@ fn no_script_is_evaluated_from_text() {
     let worker = rustnative_web::runtime::worker_js();
     for (name, source) in [
         ("rn.js", rustnative_web::runtime::RUNTIME_JS),
+        ("rn-wasm.js", rustnative_web::runtime::RUNTIME_WASM_JS),
         ("sw.js", rustnative_web::runtime::SW_JS),
         ("worker", worker.as_str()),
         ("client module", module),
@@ -661,12 +664,13 @@ fn the_runtime_refuses_a_body_past_the_limit_while_reading_it() {
     }
     let script = r#"
 import * as rn from "./rn.mjs";
+const wasm = (await import("./rn-wasm.mjs")).default(rn);
 let pulled = 0;
 const stream = new ReadableStream({ pull(c) { pulled++; if (pulled > 100) { c.close(); return; } c.enqueue(new Uint8Array(1000)); } });
 const message = (promise) => promise.then((bytes) => bytes.byteLength, (error) => error.message);
-const big = await message(rn.readLimited(new Response(stream), 5000));
-const declared = await message(rn.readLimited(new Response("x".repeat(10), { headers: { "content-length": "10" } }), 5));
-const fine = await message(rn.readLimited(new Response("hello"), 5));
+const big = await message(wasm.readLimited(new Response(stream), 5000));
+const declared = await message(wasm.readLimited(new Response("x".repeat(10), { headers: { "content-length": "10" } }), 5));
+const fine = await message(wasm.readLimited(new Response("hello"), 5));
 const tags = ["script", "SET", "animate", "div", "a b", "rn-x", "svg:script", "x:set"].map(rn.tagOf);
 process.stdout.write(JSON.stringify({ big, pulled, declared, fine, tags }));
 "#;
