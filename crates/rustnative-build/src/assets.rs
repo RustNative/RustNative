@@ -149,6 +149,35 @@ mod tests {
         assert_eq!(content_type("font.woff"), "font/woff");
         assert_eq!(content_type("site.webmanifest"), "application/manifest+json");
         assert_eq!(content_type("LOGO.PNG"), "image/png");
+        assert_eq!(content_type("font.ttf"), "font/ttf");
+        assert_eq!(content_type("spinner.gif"), "image/gif");
+        assert_eq!(content_type("photo.avif"), "image/avif");
+        assert_eq!(content_type("intro.mp4"), "video/mp4");
+        assert_eq!(content_type("app.js.map"), "application/json");
+        assert_eq!(content_type("notes.unknown"), "application/octet-stream");
+        assert_eq!(content_type("LICENSE"), "application/octet-stream");
+    }
+
+    #[test]
+    fn unchanged_assets_leave_the_generated_file_as_it_is() {
+        // L2-F22: written again, it made cargo build the crate again.
+        let root = crate::script::tests::scratch("assets-unchanged");
+        std::fs::create_dir_all(root.join("static")).expect("dir");
+        std::fs::write(root.join("static").join("app.js"), "one").expect("write");
+        let script = Script { project: root.clone(), out: root.join("out") };
+        let generated = script.out.join("assets.rs");
+        embed_assets_in(&script, "static").expect("embeds");
+        // A time no write of now can give it.
+        let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        let file = std::fs::File::options().write(true).open(&generated).expect("open");
+        file.set_modified(past).expect("a time of its own");
+        drop(file);
+        let written = || std::fs::metadata(&generated).and_then(|file| file.modified());
+        embed_assets_in(&script, "static").expect("embeds");
+        assert_eq!(written().expect("a time"), past, "nothing changed, and it was written");
+        std::fs::write(root.join("static").join("app.js"), "two").expect("write");
+        embed_assets_in(&script, "static").expect("embeds");
+        assert_ne!(written().expect("a time"), past, "an asset changed, and it was not written");
     }
 
     #[test]

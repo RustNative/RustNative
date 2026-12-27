@@ -475,6 +475,44 @@ mod tests {
         drop(std::fs::remove_dir_all(&root));
     }
 
+    // L2-F24: each call copied the vocabulary, and read it anew before that.
+    #[test]
+    fn a_style_file_is_compiled_once_for_every_call_that_finds_it_unchanged() {
+        assert!(Arc::ptr_eq(&vocabulary(None), &vocabulary(None)), "the defaults");
+        let root = crate_with("once", &[("app.css", "@utility card {\n  opacity: 0.5;\n}\n")]);
+        let path = root.join("app.css");
+        let first = vocabulary(Some(&path));
+        for _ in 0..3 {
+            assert!(Arc::ptr_eq(&first, &vocabulary(Some(&path))), "one vocabulary, shared");
+        }
+        // One that does not compile is not compiled again either.
+        std::fs::write(&path, "@utility card {\n").expect("write");
+        let broken = vocabulary(Some(&path));
+        assert!(broken.is_err() && Arc::ptr_eq(&broken, &vocabulary(Some(&path))));
+        drop(std::fs::remove_dir_all(&root));
+    }
+
+    // L2-F9: the text was split again, at every `;`, to ask the capability
+    // tables, so what followed a quoted one was asked about under the wrong
+    // text or not at all.
+    #[test]
+    fn a_property_a_backend_refuses_is_refused_after_a_quoted_semicolon() {
+        let errors = |text: &str| -> Vec<String> {
+            let code = style_macro(quote!(#text), Kind::Declarations).to_string();
+            let errors = code.split("compile_error ! (").skip(1);
+            errors.map(|error| error.split(") ;").next().unwrap_or_default().to_owned()).collect()
+        };
+        let shadow = "box-shadow: var(--shadow-md)";
+        // This crate declares no targets: Windows is the one that refuses it.
+        for text in [shadow.to_owned(), format!("font-family: \"A;B\", serif; {shadow}")] {
+            let errors = errors(&text);
+            assert_eq!(errors.len(), 1, "{text}: {errors:?}");
+            let expected = format!("`{shadow}` sets `box-shadow`, which the Windows backend");
+            assert!(errors[0].contains(&expected), "{text}: {errors:?}");
+        }
+        assert_eq!(errors("font-family: \"A; box-shadow: none\", serif"), [""; 0]);
+    }
+
     fn names(targets: &[CheckedTarget]) -> Vec<(&'static str, Option<&'static str>)> {
         targets.iter().map(|(table, os, _)| (table.backend, *os)).collect()
     }

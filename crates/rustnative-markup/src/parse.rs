@@ -974,6 +974,27 @@ pub(crate) mod tests {
         });
     }
 
+    // L2-F28
+    #[test]
+    fn an_attribute_set_twice_is_refused_at_the_second() {
+        for (first, second) in [
+            ("text=\"a\"", "text=\"b\""),
+            ("text=\"a\"", "text={b}"),
+            ("disabled", "disabled={false}"),
+            ("class=\"p-4\"", "class=\"m-4\""),
+        ] {
+            let source = format!("<Label key=\"l\" {first} {second} />");
+            let error = parse_markup(source.parse().expect("tokenizes")).expect_err(&source);
+            let name = second.split('=').next().unwrap_or_default();
+            assert_eq!(error.to_string(), format!("`{name}` is set twice"), "{source}");
+            let at = "<Label key=\"l\" ".len() + first.len() + 1;
+            assert_eq!(error.span().start().column, at, "{source}");
+        }
+        // Each `transition` is of a property of its own.
+        let source = "<Label key=\"l\" text=\"a\" transition={a} transition={b} />";
+        parse_markup(source.parse().expect("tokenizes")).expect("two transitions");
+    }
+
     /// Markup nesting `kind` `n` deep inside one element, and the deepest
     /// `n` the budget allows for it (U32 fix round 1, M3).
     pub(crate) fn nested(kind: &str, n: usize) -> String {
