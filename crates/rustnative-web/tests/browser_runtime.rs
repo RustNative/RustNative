@@ -1471,6 +1471,32 @@ fn live_showing(site: &Site, view: &rustnative_core::Node) -> Page {
     page
 }
 
+// U41b, iPhone round 3, 4: Safari takes back what it scrolled to show a field
+// over an iPhone's keyboard on a page that has a fixed element. The one that a
+// live page read the safe area from was such, on every page.
+#[test]
+fn a_live_page_tells_the_safe_area_and_has_no_fixed_element() {
+    let Some(site) = Site::start("a_live_page_tells_the_safe_area_and_has_no_fixed_element") else {
+        return;
+    };
+    let page = live(&site);
+    let insets = json!({ "top": 20, "right": 5, "bottom": 30, "left": 7 });
+    page.call("Emulation.setSafeAreaInsetsOverride", json!({ "insets": insets })).unwrap();
+    page.eval(
+        "sockets.at(-1).send = (text) => { globalThis.told = JSON.parse(text); }; \
+         welcome('one'); tree(0, null)",
+    )
+    .unwrap();
+    page.wait_until("globalThis.told?.frame === 'host'", WAIT).unwrap();
+    let seen = page
+        .eval(
+            "[told.safe_area, [...document.querySelectorAll('body *')] \
+               .filter((node) => getComputedStyle(node).position === 'fixed').length]",
+        )
+        .unwrap();
+    assert_eq!(seen, json!([[20, 5, 30, 7], 0]));
+}
+
 fn click(page: &Page, id: &str) {
     page.eval(&format!("document.getElementById('i0-{id}').click()")).unwrap();
 }

@@ -2378,7 +2378,8 @@ const hiddenField = (shadow) => {
     // The Tab key and a screen reader pass it, and it keeps no room (`edit`).
     field.tabIndex = -1;
     field.ariaHidden = "true";
-    field.style.left = field.style.top = "";
+    // Safari shows it as it gives it the focus: it stays where it was seen.
+    field.style.cssText += `;position:fixed;left:0;top:clamp(0px,${field.getBoundingClientRect().y}px,50%)`;
     const next = hiddenField(shadow);
     shadow.prepend(next);
     if (shadow.activeElement === field) person = next;
@@ -2430,7 +2431,9 @@ const hiddenField = (shadow) => {
   });
   // Not scrolled by a person: a bar that takes room would leave a browser
   // nothing of it to show.
-  field.style.cssText = "position:absolute;overflow:hidden;opacity:0;width:1px;padding:0;border:0;font-size:16px";
+  // Safari shows no field over an iPhone's keyboard that is wholly
+  // transparent (of 0.01 is), and draws a caret of its own in one that is not.
+  field.style.cssText = "position:absolute;overflow:hidden;opacity:.02;caret-color:#0000;width:1px;padding:0;border:0;font-size:16px";
   return field;
 };
 
@@ -2720,18 +2723,19 @@ class Host {
     // `pointerdown` has gone by: the next letter would take a character.
     if (field.selectionStart < 1) this.fill();
     this.lay(element);
-    field.focus({ preventScroll: true });
+    // Again, it would not be shown over an iPhone's keyboard.
+    if (old !== field) field.focus({ preventScroll: true });
   }
 
   /// Takes the hidden fields from where they lie.
-  unlay() { for (const style of this.laid.splice(0)) style.left = style.top = ""; }
+  unlay() { for (const { retired, style } of this.laid.splice(0)) if (!retired) style.left = style.top = ""; }
 
   /// Puts the hidden field of `element` where its text is typed. It is in the
   /// node, so that it scrolls with it: a browser shows the place that is typed
   /// at (over an iPhone's keyboard), and that of a field a press gives the
   /// focus. So it is at the caret the component names. A caret that is not
-  /// known, or was named before the last press and is out of sight, is taken
-  /// to be at the first of the node that can be seen: nothing moves then.
+  /// known, or was named before the last press, is taken to be as far down as
+  /// the press was, or else at the first of the node that can be seen.
   /** @param {any} element */
   lay(element) {
     const found = typedIn(element) && this.keyOf(element);
@@ -2760,14 +2764,17 @@ class Host {
       left = minOf(left + 1, box.right - 20) - box.x;
       top = minOf(top, box.bottom - 20) - box.y;
       x = x > right - 20 - box.x ? left : maxOf(x, left);
+      // A press in the last line that is seen has no room for the field below it.
+      if (before[0] === found.key) y = minOf(before[2], bottom - 20 - box.y);
       y = y > bottom - 20 - box.y ? top : maxOf(y, top);
     }
+    // The pixel before a caret, which Safari shows too, is the editor's own.
     Object.assign(field.style, {
-      left: `calc(${element.scrollLeft}px + clamp(0px,${x}px,100% - 1px))`,
+      left: `calc(${element.scrollLeft}px + clamp(1px,${x}px,100% - 1px))`,
       top: `calc(${element.scrollTop}px + clamp(0px,${y}px,100% - ${height}px))`,
       height: `${height}px`,
     });
-    this.laid.push(field.style);
+    this.laid.push(field);
   }
 
   /** @param {any} element */
@@ -3017,12 +3024,12 @@ class Host {
     // it was, and what the input method still says of it is of no node.
     // The field of the node that is pressed lies in sight before the browser
     // gives it the focus.
-    this.on("pointerdown", (/** @type {any} */ { target }) => {
+    this.on("pointerdown", (/** @type {any} */ { target, clientY }) => {
       const at = this.composing;
       if (at?.raw) { this.finish(); this.drop(at.element); } else this.fill();
       this.pressed = target.closest?.("[role=textbox]");
       const key = this.keyOf(this.pressed)?.key;
-      this.before = [key, String(this.carets.get(key))];
+      this.before = [key, String(this.carets.get(key)), clientY - this.pressed?.getBoundingClientRect().y];
       this.edit();
     });
     for (const type of ["click", "pointercancel"]) this.on(type, () => { this.pressed = null; this.edit(); });
@@ -3949,7 +3956,9 @@ export class LiveIsland extends Host {
     if (!this.safeProbe) {
       const probe = document.createElement("div");
       probe.setAttribute("aria-hidden", "true");
-      probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)";
+      // Not fixed: with such an element on a page Safari takes back what it
+      // scrolled to show a field over an iPhone's keyboard.
+      probe.style.cssText = "display:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)";
       document.body.appendChild(probe);
       this.safeProbe = probe;
       this.hold(() => probe.remove());

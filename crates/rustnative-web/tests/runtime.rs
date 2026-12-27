@@ -923,7 +923,7 @@ const element = (name) => ({
 });
 const field = () => {
   let value = "";
-  const made = Object.assign(element("textarea"), listeners(), { selectionStart: 0 });
+  const made = Object.assign(element("textarea"), listeners(), { selectionStart: 0, getBoundingClientRect: () => ({ y: 0 }) });
   Object.defineProperty(made, "isConnected", { get: () => made.parent.contains(made) });
   // A new value puts the caret at its end.
   return Object.defineProperty(made, "value", { get: () => value, set(text) { value = text; made.selectionStart = text.length; } });
@@ -953,7 +953,7 @@ const page = (modern) => {
     // shadow that gets it (`delegatesFocus`).
     if (type === "focusout" && shadow) { const field = shadow.activeElement; shadow.activeElement = null; field?.fire("focusout", {}); }
     if (type === "focusin" && shadow) shadow.activeElement = shadow.firstChild;
-    const said = { type, target: node, preventDefault() { prevented = true; }, stopPropagation() { stopped = true; }, ...event };
+    const said = { type, target: node, clientY: 200, preventDefault() { prevented = true; }, stopPropagation() { stopped = true; }, ...event };
     from?.fire(type, said);
     if (!stopped) root.fire(type, said);
     return prevented;
@@ -1032,8 +1032,8 @@ for (const modern of [true, false]) {
     const { left, top, height } = buffer().style;
     // In the node, which is 300 by 150.
     const [x, y] = [[left, 300], [top, 150]].map(([place, all]) => {
-      const [, scrolled, at, size] = /^calc\((.+)px \+ clamp\(0px,(.+)px,100% - (.+)px\)\)$/.exec(place).map(Number);
-      return scrolled + Math.max(0, Math.min(at, all - size));
+      const [, scrolled, least, at, size] = /^calc\((.+)px \+ clamp\((.+)px,(.+)px,100% - (.+)px\)\)$/.exec(place).map(Number);
+      return scrolled + Math.max(least, Math.min(at, all - size));
     });
     return [x, y, 1, parseFloat(height)];
   };
@@ -1100,8 +1100,8 @@ process.stdout.write(JSON.stringify(out));
             "again": [typed("a")],
         })
     };
-    // The field that nobody sees is in the node.
-    let mut hidden = heard(json!([0, 0, 1, 20]));
+    // The field that nobody sees is in the node, with a pixel before it.
+    let mut hidden = heard(json!([1, 0, 1, 20]));
     hidden["caret"] = json!([12, 30, 1, 20]);
     hidden["scrolled"] = json!([299, 170, 1, 20]);
     // It has the focus and the node's name.

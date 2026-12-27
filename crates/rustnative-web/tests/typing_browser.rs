@@ -176,6 +176,103 @@ fn a_wide_editor_stays_where_it_is_scrolled_to() {
     }
 }
 
+// U41b, iPhone round 3, 1: an editor low on the page stayed under the
+// keyboard until the first letter. Safari shows a field over it as that gets
+// the focus, but none that is wholly transparent, nor one that is given the
+// focus again without a scroll in the meantime.
+#[test]
+fn safari_can_show_the_hidden_field_over_its_keyboard() {
+    let Some(browser) = browser_or_skip("safari_can_show_the_hidden_field_over_its_keyboard")
+    else {
+        return;
+    };
+    let (_server, page) = editors(&browser);
+    let seen = page
+        .eval(
+            "(async () => { \
+               editor.focus(); \
+               const field = editor.shadowRoot.firstChild; \
+               const { opacity, caretColor } = getComputedStyle(field); \
+               let again = 0; \
+               field.focus = () => { again++; }; \
+               host.edit(); await shows('drawn'); \
+               editor.click(); await shows('drawn again'); \
+               return [opacity > .01 && opacity < .05, caretColor, again, \
+                 document.activeElement === editor]; })()",
+        )
+        .unwrap();
+    assert_eq!(seen, json!([true, "rgba(0, 0, 0, 0)", 0, true]));
+}
+
+// U41b, iPhone round 3, 2: an editor that is scrolled sideways itself went on
+// by a pixel with each letter or two, at any place where text is before it.
+#[test]
+fn a_letter_does_not_scroll_an_editor_sideways() {
+    let Some(browser) = browser_or_skip("a_letter_does_not_scroll_an_editor_sideways") else {
+        return;
+    };
+    let (_server, page) = editors(&browser);
+    for (direction, places) in [("ltr", [0, 600, 1700]), ("rtl", [0, -600, -1700])] {
+        for to in places {
+            let lies = page
+                .eval(&format!(
+                    "(() => {{ document.activeElement.blur(); \
+                       editor.style.cssText = \
+                         'flex:none;width:300px;height:100px;overflow:auto;direction:{direction}'; \
+                       editor.firstChild.style.cssText = 'flex:none;width:2000px;height:20px'; \
+                       editor.scrollLeft = {to}; \
+                       editor.focus({{ preventScroll: true }}); host.edit(); \
+                       const x = editor.shadowRoot.firstChild.getBoundingClientRect().x \
+                         - editor.getBoundingClientRect().x; \
+                       return [editor.scrollLeft, x >= 1 && x < 299]; }})()"
+                ))
+                .unwrap();
+            assert_eq!(lies, json!([to, true]), "{direction} at {to}");
+        }
+    }
+}
+
+// U41b, iPhone round 3, 3: to end a word that was given up, Safari gives its
+// field the focus and shows it: an editor that was scrolled went back to its
+// start, for the field had been put there. It stays where it was seen, but in
+// the half of the window that no keyboard covers.
+#[test]
+fn a_field_that_was_given_up_is_in_sight_and_keeps_no_room() {
+    let Some(browser) = browser_or_skip("a_field_that_was_given_up_is_in_sight_and_keeps_no_room")
+    else {
+        return;
+    };
+    let (_server, page) = editors(&browser);
+    for (how, down) in [("pressed", 0), ("left", 0), ("pressed", 60), ("left", 60)] {
+        let shown = page
+            .eval(&format!(
+                "(async () => {{ \
+                   editor.style.cssText = \
+                     'height:100px;overflow:auto;flex:none;margin-top:{down}vh'; \
+                   editor.firstChild.style.cssText = 'white-space:pre;flex:none;line-height:20px'; \
+                   await shows('x\\n'.repeat(200)); \
+                   editor.scrollTop = 2000; editor.focus({{ preventScroll: true }}); host.edit(); \
+                   const field = editor.shadowRoot.firstChild; \
+                   const was = field.getBoundingClientRect().y; \
+                   field.dispatchEvent(new CompositionEvent('compositionstart', \
+                     {{ bubbles: true, composed: true }})); \
+                   if ('{how}' === 'left') document.activeElement.blur(); \
+                   else editor.dispatchEvent(new PointerEvent('pointerdown', {{ bubbles: true }})); \
+                   host.edit(); \
+                   const {{ y, x }} = field.getBoundingClientRect(); \
+                   const seen = [field.isConnected, field !== editor.shadowRoot.firstChild, \
+                     x === 0 && Math.abs(y - Math.min(was, innerHeight / 2)) < 1]; \
+                   field.focus(); \
+                   const top = editor.scrollTop; \
+                   document.activeElement.blur(); \
+                   await shows('new'); \
+                   return [...seen, top, editor.scrollHeight]; }})()"
+            ))
+            .unwrap();
+        assert_eq!(shown, json!([true, true, true, 2000, 100]), "{how}, {down} down");
+    }
+}
+
 // U41b round 6: the hidden field was where the caret was before a press as the
 // press gave it the focus, and Safari's page went there. It lies in sight by
 // then: at the caret, if that can be seen, or at the first of the editor that
@@ -197,8 +294,10 @@ fn a_press_finds_the_hidden_field_in_sight() {
     // The press comes from another editor, whose caret says nothing of this one's.
     page.eval("(host.caret('e1', [1, 2, 3, 4]), 0)").unwrap();
     // What the caret was: not known, or far above, in sight or far below, in
-    // the editor's own measure. Its top is 900 above the window.
-    for (caret, met) in [("null", 0), ("5", 0), ("1000", 100), ("2300", 0)] {
+    // the editor's own measure. Its top is 900 above the window. The field is
+    // where the press is: Safari scrolls the page so that it is seen over the
+    // keyboard, and with it what was pressed.
+    for caret in ["null", "5", "1000", "2300"] {
         page.eval(&format!(
             "(() => {{ document.getElementById('i0-e1').focus({{ preventScroll: true }}); \
                const caret = {caret}; if (caret) host.caret('e0', [20, caret, 1, 14]); \
@@ -211,7 +310,7 @@ fn a_press_finds_the_hidden_field_in_sight() {
         page.mouse("mousePressed", left, 200.0, 1).unwrap();
         page.mouse("mouseReleased", left, 200.0, 1).unwrap();
         page.wait_until("document.activeElement === editor", WAIT).unwrap();
-        assert_eq!(page.eval("[met, scrollY - was]").unwrap(), json!([met, 0]), "caret {caret}");
+        assert_eq!(page.eval("[met, scrollY - was]").unwrap(), json!([200, 0]), "caret {caret}");
         // The component draws for the press, and the caret is still that of before.
         page.eval("shows('drawn')").unwrap();
         assert_eq!(page.eval("inside()").unwrap(), json!(true), "caret {caret}");
@@ -223,6 +322,33 @@ fn a_press_finds_the_hidden_field_in_sight() {
         if let Ok(caret) = caret.parse::<i32>() {
             page.eval(&format!("(host.caret('e0', [20, {caret}, 1, 14]), 0)")).unwrap();
             assert_eq!(page.eval("lies()").unwrap(), json!(caret - 900), "caret {caret} again");
+        }
+    }
+    // A press in the last line that is seen, which has no room for the field
+    // below it: the field lies at the end of the window, or of a box that
+    // scrolls, not at the top, which a keyboard leaves in sight.
+    for list in [false, true] {
+        if list {
+            page.eval("host.root.style.cssText = 'display:block;height:300px;overflow:auto'")
+                .unwrap();
+        }
+        for up in [21.0_f64, 19.0, 3.0] {
+            let place = page
+                .eval(&format!(
+                    "(() => {{ document.getElementById('i0-e1').focus({{ preventScroll: true }}); \
+                       const scrolls = {list} ? host.root : document.scrollingElement; \
+                       scrolls.scrollTop += editor.getBoundingClientRect().top + 900; \
+                       return [editor.getBoundingClientRect().left + 40, \
+                               {list} ? host.root.getBoundingClientRect().bottom : innerHeight]; }})()"
+                ))
+                .unwrap();
+            let (left, end) = (place[0].as_f64().unwrap(), place[1].as_f64().unwrap());
+            page.mouse("mouseMoved", left, end - up, 0).unwrap();
+            page.mouse("mousePressed", left, end - up, 1).unwrap();
+            page.mouse("mouseReleased", left, end - up, 1).unwrap();
+            page.wait_until("document.activeElement === editor", WAIT).unwrap();
+            let lies = end - page.eval("met").unwrap().as_f64().unwrap();
+            assert!((lies - up.max(20.0)).abs() <= 1.0, "{up} from the end, {lies}, list: {list}");
         }
     }
 }

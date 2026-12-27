@@ -7,7 +7,7 @@ target = "web"
 [budget]
 # The JavaScript the home route (one island) loads: the runtime and the
 # island's module. 140 until 2026-12: it follows the runtime's limit below
-# (the runtime and the least island are 147.2 KB).
+# (the runtime and the least island are 147.5 KB).
 route_script_kb = { max = 147.5, tolerance = 0.05 }          # 132.6
 # The browser runtime alone, as shipped: what every island page shares.
 # The limit is the next half KB above the measured size: one byte under a
@@ -19,7 +19,7 @@ route_script_kb = { max = 147.5, tolerance = 0.05 }          # 132.6
 # Firefox: its place, the word a press gives up in it, the focus (U41b).
 # 147: an image of a live subtree that did not come is asked for again, and one
 # at another address than the page's is drawn anew alone (A51).
-runtime_js_kb = { max = 147, tolerance = 0 }                 # 146.71
+runtime_js_kb = { max = 147, tolerance = 0 }                 # 146.95
 # What ten unrelated routes with a heavy module add to it: nothing, since
 # each route loads only its own modules.
 unrelated_routes_script_growth_kb = { max = 0, tolerance = 0 }  # 0
