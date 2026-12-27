@@ -256,6 +256,18 @@ never_panics() {
     done
 }
 
+# The proofs for Kani still fit the code they are about (gap E.6): checked
+# against a stand-in, since Kani itself runs only in the nightly `kani` job.
+proofs() {
+    local at=target/kani-stand-in crate
+    mkdir -p "$at"
+    rustc --edition 2024 --crate-type proc-macro --out-dir "$at" tools/gate/kani/kani_proof.rs &&
+        rustc --edition 2024 --crate-type lib --emit metadata,link --out-dir "$at" -L "$at" tools/gate/kani/kani.rs || return 1
+    for crate in rustnative-types rustnative-core; do
+        cargo rustc -p "$crate" --lib --profile check -- --cfg kani --extern "kani=$PWD/$at/libkani.rmeta" -L "$PWD/$at" -A dead_code || return 1
+    done
+}
+
 ci_scripts() {
     "$PYTHON" -I tools/gate/targets.py --self-test &&
         "$PYTHON" -I tools/gate/targets.py --lint &&
@@ -296,6 +308,7 @@ step publishable publishable
 step pinned-actions workflows 6 pinned_actions
 step toolchains workflows 4 toolchains_agree
 step repeated workflows 5 no_step_repeated
+step proofs proofs
 step never-panics never_panics
 step ci-scripts ci_scripts
 # Not in the gate that the self-test runs, whose cargo and Python are none.

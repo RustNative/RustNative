@@ -351,6 +351,28 @@ jobs:
       - name: cargo test -p rustnative-server -p rustnative-sync -p rustnative-observe
         run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-server -p rustnative-sync -p rustnative-observe
 
+  kani:
+    # Gap E.6 (L0, L3): the geometry's arithmetic and the layout constraints,
+    # proven for every value there is by a model checker (`#[cfg(kani)]`). A
+    # proof that takes ten minutes is not worth its place. After `tsan`, in
+    # the slot that one had (docs/quality/ci-budget.md).
+    name: Kani proofs
+    needs: tsan
+    if: "!cancelled() && github.event.schedule != '0 3 * * 0'"
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Its own compiler comes with it, whatever `rust-toolchain.toml` pins.
+      - name: Kani
+        run: cargo install --locked kani-verifier --version 0.69.0 && cargo kani setup
+      - name: cargo kani -p rustnative-types
+        run: bash tools/gate/kani/run.sh rustnative-types
+      - name: cargo kani -p rustnative-core
+        if: always()
+        run: bash tools/gate/kani/run.sh rustnative-core
+
   coverage-branches:
     # Gap E.3 (U6): how many branches the tests take, beside the lines
     # `ci.yml`'s `coverage` counts. It tells and gates nothing: the bar for

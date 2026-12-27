@@ -312,6 +312,37 @@ impl Default for EdgeInsets {
     }
 }
 
+/// For every value there is, not for a sample (gap E.6): run by
+/// `cargo kani -p rustnative-types`.
+#[cfg(kani)]
+mod proofs {
+    use super::{EdgeInsets, LayoutDirection, Point};
+
+    /// `a + b` as whole numbers have it, held at the ends of `i32`.
+    fn held(a: i32, b: i32) -> i64 {
+        (i64::from(a) + i64::from(b)).clamp(i64::from(i32::MIN), i64::from(i32::MAX))
+    }
+
+    #[kani::proof]
+    fn a_point_moves_by_the_sum_held_at_the_ends() {
+        let (from, by) =
+            (Point::new(kani::any(), kani::any()), Point::new(kani::any(), kani::any()));
+        let to = from.moved_by(by);
+        assert!(i64::from(to.x) == held(from.x, by.x));
+        assert!(i64::from(to.y) == held(from.y, by.y));
+    }
+
+    #[kani::proof]
+    fn insets_add_up_and_swap_sides_with_the_direction() {
+        let insets = EdgeInsets::logical(kani::any(), kani::any(), kani::any(), kani::any());
+        assert!(i64::from(insets.horizontal()) == held(insets.start, insets.end));
+        assert!(i64::from(insets.vertical()) == held(insets.top, insets.bottom));
+        let sides = |direction| (insets.left(direction), insets.right(direction));
+        assert!(sides(LayoutDirection::Ltr) == (insets.start, insets.end));
+        assert!(sides(LayoutDirection::Rtl) == (insets.end, insets.start));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -119,6 +119,13 @@ reason = "new (task 1.14): blocking after a green week"
 
 [[gate]]
 workflow = "nightly.yml"
+job = "kani"
+owner = "omar"
+expires = 2027-03-31
+reason = "new (gap E.6): blocking after its first green runs"
+
+[[gate]]
+workflow = "nightly.yml"
 job = "coverage-branches"
 owner = "omar"
 expires = 2027-06-30

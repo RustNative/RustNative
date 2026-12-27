@@ -361,6 +361,64 @@ impl From<RowStyle> for ResolvedContainerStyle {
     }
 }
 
+/// For every value there is, not for a sample (gap E.6): run by
+/// `cargo kani -p rustnative-core`.
+#[cfg(kani)]
+mod proofs {
+    use super::Constraints;
+
+    /// One more setter, any of the four, with any value.
+    fn set(to: Constraints) -> Constraints {
+        let value = kani::any();
+        match kani::any::<u8>() % 4 {
+            0 => to.with_min_width(value),
+            1 => to.with_max_width(value),
+            2 => to.with_min_height(value),
+            _ => to.with_max_height(value),
+        }
+    }
+
+    fn holds(min: i32, max: Option<i32>) -> bool {
+        0 <= min && max.is_none_or(|max| min <= max)
+    }
+
+    /// Any constraints for which the invariant holds.
+    fn any() -> Constraints {
+        let any = Constraints {
+            min_width: kani::any(),
+            max_width: kani::any(),
+            min_height: kani::any(),
+            max_height: kani::any(),
+        };
+        kani::assume(holds(any.min_width, any.max_width) && holds(any.min_height, any.max_height));
+        any
+    }
+
+    /// `0 <= min <= max` holds at the start and after each setter, so after
+    /// any number of them.
+    #[kani::proof]
+    fn every_setter_keeps_the_least_under_the_most() {
+        for next in [Constraints::new(), set(any())] {
+            assert!(holds(next.min_width, next.max_width));
+            assert!(holds(next.min_height, next.max_height));
+        }
+    }
+
+    /// A clamped value is within the bounds, and one that was is unchanged.
+    #[kani::proof]
+    fn clamping_ends_within_the_bounds_and_moves_nothing_that_was() {
+        let (bounds, value) = (any(), kani::any());
+        for (min, max, clamped) in [
+            (bounds.min_width, bounds.max_width, bounds.clamp_width(value)),
+            (bounds.min_height, bounds.max_height, bounds.clamp_height(value)),
+        ] {
+            let within = |value: i32| min <= value && max.is_none_or(|max| value <= max);
+            assert!(within(clamped));
+            assert!(!within(value) || clamped == value);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
