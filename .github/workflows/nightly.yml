@@ -208,7 +208,7 @@ jobs:
     # Plan task 1.14: use-after-free, overflow and leaks in the crates
     # whose unsafe code is their own (the terminal's termios and signals,
     # the interop handle tables). The GTK backend is `asan-gtk`.
-    name: AddressSanitizer (terminal, interop)
+    name: AddressSanitizer (terminal, interop, a C program)
     if: github.event.schedule != '0 3 * * 0'
     runs-on: ubuntu-latest
     continue-on-error: true
@@ -226,6 +226,18 @@ jobs:
           components: rust-src
       - name: cargo test -p rustnative-tui -p rustnative-interop
         run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-tui -p rustnative-interop
+      # The C program that misuses the interface, with the sanitizer on both
+      # sides of it: the library's undefined `__asan_` symbols are the
+      # program's, which clang links the runtime into.
+      - name: The library a C program loads, instrumented
+        run: |
+          cargo build -Zbuild-std --target x86_64-unknown-linux-gnu -p adoption-library --lib
+          nm -D --undefined-only target/x86_64-unknown-linux-gnu/debug/libcounter.so | grep __asan_report
+      - name: cargo test -p adoption-library --test hosts a_c_program_misusing
+        env:
+          CC: clang
+          ADOPTION_LIBRARY_DIR: ${{ github.workspace }}/target/x86_64-unknown-linux-gnu/debug
+        run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p adoption-library --test hosts a_c_program_misusing
 
   asan-gtk:
     # The GTK backend under AddressSanitizer, on Xvfb. GLib and GTK keep

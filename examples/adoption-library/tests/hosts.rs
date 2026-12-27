@@ -26,9 +26,14 @@ fn workspace() -> PathBuf {
 }
 
 /// Builds the DLL (a no-op when the workspace build already has) and
-/// returns the directory holding it and its import library.
+/// returns the directory holding it and its import library: the one named by
+/// `ADOPTION_LIBRARY_DIR`, if it is built already, for a target or with flags
+/// that a build from here would not have.
 #[cfg(any(windows, target_os = "linux"))]
 fn build_library() -> PathBuf {
+    if let Some(directory) = std::env::var_os("ADOPTION_LIBRARY_DIR") {
+        return directory.into();
+    }
     let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
         .current_dir(workspace())
         .args(["build", "-p", "adoption-library", "--lib"])
@@ -160,8 +165,10 @@ fn a_c_program_misusing_the_abi_gets_status_codes() {
 }
 
 /// The same misuse host on Linux, under the address and undefined-behaviour
-/// sanitizers: every misuse is a status code and no
-/// sanitizer reports anything.
+/// sanitizers: every misuse is a status code and no sanitizer reports
+/// anything. The library itself is instrumented only in `nightly.yml`'s
+/// `asan` job, for that takes a nightly compiler: here a freed block is
+/// noticed when the library frees it again, not when it reads it.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_c_program_misusing_the_abi_gets_status_codes() {
