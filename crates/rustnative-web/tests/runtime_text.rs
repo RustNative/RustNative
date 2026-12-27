@@ -13,9 +13,10 @@
 
 use std::process::Command;
 
-use rustnative_web::runtime::{RUNTIME_JS, SW_JS};
+use rustnative_web::runtime::{REBUILD_JS, RUNTIME_JS, SW_JS};
 
 const RN_SOURCE: &str = include_str!("../src/runtime/rn.js");
+const REBUILD_SOURCE: &str = include_str!("../src/runtime/rebuild.js");
 const SW_SOURCE: &str = include_str!("../src/runtime/sw.js");
 
 #[rustnative_web::client]
@@ -40,7 +41,9 @@ pub mod least {
 
 #[test]
 fn only_comments_types_and_indentation_are_dropped() {
-    for (source, shipped) in [(RN_SOURCE, RUNTIME_JS), (SW_SOURCE, SW_JS)] {
+    for (source, shipped) in
+        [(RN_SOURCE, RUNTIME_JS), (REBUILD_SOURCE, REBUILD_JS), (SW_SOURCE, SW_JS)]
+    {
         assert!(shipped.len() < source.len());
         assert!(!shipped.contains("/** @"), "a type is shipped");
         // Every shipped line is a source line, in order, at most unindented
@@ -61,7 +64,7 @@ fn only_comments_types_and_indentation_are_dropped() {
         }
     }
     // The one template literal that spans lines keeps its blank line.
-    assert!(RUNTIME_JS.contains("`The build failed:\n\n${event.data}`;"));
+    assert!(REBUILD_JS.contains("`The build failed:\n\n${event.data}`;"));
 }
 
 #[test]
@@ -76,6 +79,8 @@ fn the_shipped_runtime_parses_and_exports_what_the_source_does() {
     for (name, text) in [
         ("source.mjs", RN_SOURCE),
         ("shipped.mjs", RUNTIME_JS),
+        ("rebuild-source.mjs", REBUILD_SOURCE),
+        ("rebuild-shipped.mjs", REBUILD_JS),
         ("sw-source.js", SW_SOURCE),
         ("sw-shipped.js", SW_JS),
     ] {
@@ -86,9 +91,11 @@ fn the_shipped_runtime_parses_and_exports_what_the_source_does() {
         assert!(status.success(), "{name} does not parse");
     }
     let script = r#"
-const [a, b] = await Promise.all([import("./source.mjs"), import("./shipped.mjs")]);
+const both = (name) => Promise.all([import(`./${name}source.mjs`), import(`./${name}shipped.mjs`)]);
 const shape = (m) => Object.keys(m).sort().map((k) => `${k}:${typeof m[k]}:${m[k]?.length}`).join("\n");
-process.stdout.write(shape(a) === shape(b) ? "same" : `source:\n${shape(a)}\nshipped:\n${shape(b)}`);
+const said = (await Promise.all(["", "rebuild-"].map(both))).map(([a, b]) =>
+  shape(a) === shape(b) ? "same" : `source:\n${shape(a)}\nshipped:\n${shape(b)}`);
+process.stdout.write(said.join());
 "#;
     std::fs::write(directory.join("compare.mjs"), script).unwrap();
     let output = Command::new(&node).arg(directory.join("compare.mjs")).output().unwrap();
@@ -99,7 +106,7 @@ process.stdout.write(shape(a) === shape(b) ? "same" : `source:\n${shape(a)}\nshi
     let _ = std::fs::remove_dir_all(&directory);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(stdout, "same");
+    assert_eq!(stdout, "same,same");
 }
 
 /// `runtime_js_kb` (`budgets/web.toml`) counts the runtime, and

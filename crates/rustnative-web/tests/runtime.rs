@@ -226,6 +226,10 @@ fn run_node(script: &str, input: &Value) -> Value {
     ));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("rn.mjs"), rustnative_web::runtime::RUNTIME_JS).unwrap();
+    // What the runtime loads from beside itself in a page of a development run,
+    // as a module, though its name does not say so to node.
+    std::fs::write(directory.join("rebuild.js"), rustnative_web::runtime::REBUILD_JS).unwrap();
+    std::fs::write(directory.join("package.json"), r#"{"type":"module"}"#).unwrap();
     let script_path = directory.join("script.mjs");
     std::fs::write(&script_path, script).unwrap();
     let input_path =

@@ -11,6 +11,10 @@
 /// lines and indentation.
 pub const RUNTIME_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rn.js"));
 
+/// `rebuild.js`, which the runtime loads from beside itself in a page of a
+/// development run only: a server serves it only there.
+pub const REBUILD_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/rebuild.js"));
+
 /// `sw.js`, the service worker (`crate::pwa`), shipped as `rn.js` is,
 /// before its build's values are written in.
 pub const SW_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/sw.js"));

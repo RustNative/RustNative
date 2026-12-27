@@ -128,6 +128,12 @@ impl WebAssets {
         build(self.version.lock().unwrap_or_else(PoisonError::into_inner).clone())
     }
 
+    /// Whether its pages are those of a development run, and reload with it.
+    fn develops(&self) -> bool {
+        self.development.load(std::sync::atomic::Ordering::Relaxed)
+            && rustnative_core::dev::is_dev()
+    }
+
     /// The offline application's own addresses: the manifest, the service
     /// worker, the offline page, and the framework's icons.
     fn pwa_asset(&self, path: &str, prefix: &str) -> Option<Response> {
@@ -223,6 +229,18 @@ impl WebAssets {
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/wasm"));
             // The module's address does not change with its contents:
             // revalidate it.
+            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            return Some(response);
+        }
+        if rest == "rebuild.js" && self.develops() {
+            let mut response =
+                Response::new(Bytes::from_static(rustnative_web::runtime::REBUILD_JS.as_bytes()));
+            let headers = response.headers_mut();
+            headers.insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("text/javascript; charset=utf-8"),
+            );
+            // Its name does not change with its contents.
             headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
             return Some(response);
         }
@@ -453,8 +471,11 @@ pub(crate) async fn render_pending(
     cx.pwa.clone_from(&web.pwa.lock().unwrap_or_else(PoisonError::into_inner));
     let images = web.images();
     cx.images = Some(Arc::clone(&images));
-    cx.dev = web.development.load(std::sync::atomic::Ordering::Relaxed)
-        && rustnative_core::dev::is_dev();
+    cx.dev = web.develops();
+    // Another at each start, so that the page can tell (`/_rn/dev`).
+    if let Some(build) = rustnative_core::dev::build().filter(|_| cx.dev) {
+        cx.build = build;
+    }
     cx.fonts.clone_from(&web.fonts.lock().unwrap_or_else(PoisonError::into_inner));
     let status = StatusCode::from_u16(page.response_status()).unwrap_or(StatusCode::OK);
     let keep = shared.is_some();

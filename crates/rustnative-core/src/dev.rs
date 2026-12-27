@@ -22,6 +22,14 @@ pub fn is_dev() -> bool {
     crate::env::DEV.is_on()
 }
 
+/// Which build of its development run this process is, as `rustnative dev web`
+/// calls it (`RUSTNATIVE_DEV_BUILD`): another for each start of the server.
+/// `None` outside such a run.
+#[must_use]
+pub fn build() -> Option<String> {
+    crate::env::DEV_BUILD.get().filter(|_| is_dev())
+}
+
 /// The folder or file `rustnative dev` provisioned for the resource `name`
 /// declared in `rustnative.toml`'s `[resources]` (passed as
 /// `RUSTNATIVE_RESOURCE_<NAME>`), if it did. A release build has none: it

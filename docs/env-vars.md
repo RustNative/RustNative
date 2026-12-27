@@ -25,6 +25,7 @@ only), or **test only** (a test helper compiled into the library).
 | `RUSTNATIVE_FLAGS` | `rustnative-core/src/env.rs` | ignored | Overrides feature flags locally (`key=value,…`). |
 | `RUSTNATIVE_PREVIEW` | `rustnative-core/src/env.rs` | ignored | Boots into the preview catalogue (`rustnative preview`). |
 | `RUSTNATIVE_DEV` | `rustnative-core/src/env.rs` | ignored | Marks a `rustnative dev` run: panic sites with their `.rsx` position, and a server's session and forgery cookies with `dev-` in place of `__Host-`. |
+| `RUSTNATIVE_DEV_BUILD` | `rustnative-core/src/env.rs` | ignored | Which build of a `rustnative dev web` run a server is: its pages say it, and reload when another runs. |
 | `RUSTNATIVE_RESOURCE_<NAME>` | `rustnative-core/src/env.rs` | ignored | Substitutes a development resource `rustnative dev` provisioned. |
 | `RUSTNATIVE_I18N_SHOW_KEYS` | `rustnative-core/src/env.rs` | ignored | Shows each message's key instead of its text. |
 | `RUSTNATIVE_STARTUP_TRACE` | `rustnative-core/src/env.rs` | ignored | Prints the startup phases to standard error. |

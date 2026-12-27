@@ -233,7 +233,8 @@ pub struct PageContext {
     /// runtime swaps in a page of its own build only, and has the browser
     /// load one of another. By default the runtime's hash
     /// ([`crate::runtime::hash`]); an export's covers every file its pages
-    /// load, and a server's is its version, if it has one.
+    /// load, and a server's is its version, if it has one, or in a development
+    /// run what `rustnative dev web` calls the build ([`Self::dev`]).
     pub build: String,
     /// The application's offline and install settings, when it has them:
     /// every page then links the manifest and registers the service worker.
@@ -248,7 +249,8 @@ pub struct PageContext {
     /// faces.
     pub fonts: Vec<Arc<crate::fonts::FontFace>>,
     /// A development server's page: the runtime listens for rebuilds
-    /// (`/_rn/dev`) and reloads, or shows the build's errors.
+    /// (`/_rn/dev`) and reloads, also for one that came before it listened
+    /// ([`Self::build`]), or shows the build's errors.
     pub dev: bool,
     /// What a prerendered shell's inline `<style>` and `<script>` carry
     /// where a request's nonce goes ([`Shell::html`]).

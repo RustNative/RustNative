@@ -20,7 +20,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rustnative_server::serverless::path;
 use serde::{Deserialize, Serialize};
@@ -421,6 +421,8 @@ const LISTENERS: usize = 64;
 struct DevState {
     /// Where the server listens, while it runs.
     backend: Option<SocketAddr>,
+    /// Which build that is, as its pages say too; empty while nothing runs.
+    build: String,
     /// The last build's errors, while it is broken.
     error: Option<String>,
     /// The pages listening for news (`/_rn/dev`).
@@ -451,15 +453,16 @@ fn announce(state: &Mutex<DevState>, name: &str, data: &str) {
     state.listeners = listeners;
 }
 
-/// The server answers at `backend`: the pages reload.
-fn now_running(state: &Mutex<DevState>, backend: SocketAddr) {
+/// The server answers at `backend`, with `build`: the pages reload.
+fn now_running(state: &Mutex<DevState>, backend: SocketAddr, build: &str) {
     {
         let mut state = lock(state);
         state.backend = Some(backend);
+        build.clone_into(&mut state.build);
         state.error = None;
         state.news += 1;
     }
-    announce(state, "reload", "");
+    announce(state, "reload", build);
 }
 
 /// Something is broken: the pages show `error`. With `stopped` nothing is
@@ -470,6 +473,7 @@ fn now_broken(state: &Mutex<DevState>, error: &str, stopped: bool) {
         let mut state = lock(state);
         if stopped {
             state.backend = None;
+            state.build.clear();
         }
         state.error = Some(error.to_owned());
         state.news += 1;
@@ -601,8 +605,9 @@ fn proxy(mut client: TcpStream, state: &Mutex<DevState>, gate: &Gate) {
     }
 }
 
-/// Tells a new page `start` and what is broken, then whatever changed while
-/// it was being told, outside the lock. The state is returned still locked
+/// Tells a new page `start`, which build runs and what is broken, then whatever
+/// changed while it was being told, outside the lock. A page of another build,
+/// one that ended before the page listened, reloads by that. The state is returned still locked
 /// once the page knows it, so that no news falls between the last thing told
 /// and the page's place among the listeners. `None` when `tell` fails.
 fn catch_up(
@@ -616,10 +621,13 @@ fn catch_up(
         if known == Some(now.news) {
             return Some(now);
         }
+        if known.is_none() {
+            text.push_str(&event("ready", &now.build));
+        }
         if let Some(error) = &now.error {
             text.push_str(&event("error", error));
         } else if known.is_some() {
-            text.push_str(&event("reload", ""));
+            text.push_str(&event("reload", &now.build));
         }
         known = Some(now.news);
         drop(now);
@@ -634,8 +642,7 @@ fn catch_up(
 fn listen(mut client: TcpStream, state: &Mutex<DevState>) {
     let start =
         "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\n\r\n"
-            .to_owned()
-            + &event("ready", "");
+            .to_owned();
     // An event is a few bytes: a page that has no room for one is gone.
     if client.set_write_timeout(Some(Duration::from_secs(1))).is_err() {
         return;
@@ -654,14 +661,18 @@ fn free_address() -> Result<SocketAddr> {
     listener.local_addr().map_err(io("find a free port"))
 }
 
-/// Starts the server that was built, and waits until it answers.
+/// Starts the server that was built, and waits until it answers: the process,
+/// where it listens, and what this start of it is called.
 ///
 /// # Errors
 ///
 /// It could not be started, or exited (or said nothing) instead of
 /// listening; nothing is left running.
-fn start_server(project: &Project) -> Result<(Child, SocketAddr)> {
+fn start_server(project: &Project) -> Result<(Child, SocketAddr, String)> {
     let backend = free_address()?;
+    // The runtime knows such a name by its first four letters.
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let build = format!("dev-{:x}", now.as_nanos());
     let target = cargo::target_dir(&project.root)?;
     let executable = target.join("debug").join(format!(
         "{}{}",
@@ -677,13 +688,14 @@ fn start_server(project: &Project) -> Result<(Child, SocketAddr)> {
         .current_dir(&project.root)
         .env("RUSTNATIVE_WEB_ADDR", backend.to_string())
         .env("RUSTNATIVE_DEV", "1")
+        .env("RUSTNATIVE_DEV_BUILD", &build)
         .env("RUSTNATIVE_WASM_DIR", target.join("web/wasm"))
         .stdout(Stdio::inherit())
         .stderr(Stdio::inherit())
         .spawn()
         .map_err(io(format!("start {}", executable.display())))?;
     match wait_listening(&mut server, backend) {
-        Ok(()) => Ok((server, backend)),
+        Ok(()) => Ok((server, backend, build)),
         Err(why) => {
             stop_server(server);
             Err(Error::Usage(why))
@@ -769,9 +781,9 @@ pub fn dev(project: &Project, once: bool) -> Result<()> {
             start_server(project).map_err(|error| error.to_string())
         });
         let failed = match outcome {
-            Ok((child, backend)) => {
+            Ok((child, backend, build)) => {
                 server = Some(child);
-                now_running(&state, backend);
+                now_running(&state, backend, &build);
                 println!("dev: running");
                 None
             }
@@ -900,16 +912,18 @@ mod tests {
     }
 
     // A page that connected while a build ended was put on the list after
-    // the news had gone round, and never heard it.
+    // the news had gone round, and never heard it. Of one that ended before it
+    // connected it hears by the name of what runs (A24).
     #[test]
     fn news_that_comes_while_a_page_connects_reaches_it() {
         let state = Mutex::new(DevState::default());
+        now_running(&state, free_address().unwrap(), "dev-1");
         let mut told = Vec::new();
         let listening = catch_up(&state, "start;".to_owned(), |text| {
             told.push(text.to_owned());
             match told.len() {
                 1 => now_broken(&state, "a build error", false),
-                2 => now_running(&state, free_address().unwrap()),
+                2 => now_running(&state, free_address().unwrap(), "dev-2"),
                 _ => {}
             }
             true
@@ -918,8 +932,19 @@ mod tests {
         drop(listening);
         assert_eq!(
             told,
-            ["start;".to_owned(), event("error", "a build error"), event("reload", "")]
+            [
+                "start;".to_owned() + &event("ready", "dev-1"),
+                event("error", "a build error"),
+                event("reload", "dev-2")
+            ]
         );
+        now_broken(&state, "the server exited", true);
+        let mut told = String::new();
+        drop(catch_up(&state, String::new(), |text| {
+            told.push_str(text);
+            true
+        }));
+        assert_eq!(told, event("ready", "") + &event("error", "the server exited"));
         assert!(catch_up(&state, String::new(), |_| false).is_none(), "a page that is gone");
     }
 
@@ -959,7 +984,7 @@ mod tests {
         assert_eq!(lock(&state).backend, Some(address), "the last build still runs");
         now_broken(&state, &why, true);
         assert_eq!(lock(&state).backend, None);
-        now_running(&state, address);
+        now_running(&state, address, "dev-1");
         assert_eq!(lock(&state).error, None);
     }
 

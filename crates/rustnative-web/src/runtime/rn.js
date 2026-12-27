@@ -5121,35 +5121,10 @@ export function metrics() {
 
 // ------------------------------------------------- development (J) ----
 
-let developing = false;
-
 /// Under `rustnative dev web`: a rebuild reloads the page with its islands'
-/// state; a failed one shows its errors over the page until fixed.
+/// state. What listens for one is a script that no other page loads.
 function development() {
-  if (!config.dev || developing || !has("EventSource")) return;
-  developing = true;
-  const events = new EventSource("/_rn/dev");
-  let connected = false;
-  events.addEventListener("ready", () => {
-    // A reconnection after the server restarted means a new build.
-    if (connected) reloadKeepingState();
-    connected = true;
-  });
-  events.addEventListener("reload", reloadKeepingState);
-  events.addEventListener("error", (/** @type {any} */ event) => {
-    if (!isText(event.data)) return;
-    let overlay = byId("rn-dev-overlay");
-    if (!overlay) {
-      overlay = document.createElement("pre");
-      overlay.id = "rn-dev-overlay";
-      overlay.setAttribute("role", "alert");
-      Object.assign(overlay.style, { position: "fixed", inset: "0", margin: "0", padding: "24px", overflow: "auto", background: "rgba(20, 0, 0, 0.92)", color: "#ffd7d7", font: "14px/1.5 monospace", zIndex: "2147483647", whiteSpace: "pre-wrap" });
-      document.body.appendChild(overlay);
-    }
-    overlay.textContent = `The build failed:
-
-${event.data}`;
-  });
+  if (config.dev && has("EventSource")) import("./rebuild.js").then(({ listen }) => listen(reloadKeepingState));
 }
 
 /// Keeps the page's state for the reload to come.

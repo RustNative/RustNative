@@ -1482,6 +1482,58 @@ fn a_new_build_never_shows_its_page_in_the_old_builds_runtime() {
     shows(&page, "/next", "two");
 }
 
+// A24, the rest of L10-F23: a rebuild that ended after the page came and
+// before it listened was told to nobody. What listens hears which build runs,
+// and the page says which it is of.
+#[test]
+fn a_page_whose_build_was_replaced_before_it_listened_loads_the_new_one() {
+    const NAME: &str = "a_page_whose_build_was_replaced_before_it_listened_loads_the_new_one";
+    let Some(site) = Site::start(NAME) else { return };
+    let listens = Response::ok("text/javascript", rustnative_web::runtime::REBUILD_JS);
+    site.server.set("/rebuild.js", listens);
+    let count = "<script>sessionStorage.loads = 1 + Number(sessionStorage.loads ?? 0)</script>";
+    let build = |name: &str| {
+        let config = json!({ "version": name, "dev": true });
+        site.page_of(&config, "/rn.js", "/", &format!("<h1>{name}</h1>{count}"), &[log(0, 0)]);
+    };
+    // Each answer ends at once, and the page listens again after `retry`.
+    let news = |retry: u32, events: &[(&str, &str)]| {
+        let events: Vec<String> =
+            events.iter().map(|(name, data)| format!("event: {name}\ndata: {data}\n\n")).collect();
+        let events = events.concat();
+        let stream = Response::ok("text/event-stream", format!("retry: {retry}\n\n{events}"));
+        site.server.set("/_rn/dev", stream);
+    };
+    let loads = |page: &Page| {
+        page.eval("new Promise((done) => setTimeout(() => done(sessionStorage.loads), 400))")
+            .unwrap()
+    };
+    // The page is there, and nobody has told it anything yet.
+    build("dev-1");
+    news(50, &[]);
+    let page = site.open("/");
+    page.eval("document.getElementById('i0-add').click()").unwrap();
+    page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+    build("dev-2");
+    news(50, &[("ready", "dev-2"), ("reload", "dev-2")]);
+    page.wait_until("document.querySelector('h1')?.textContent === 'dev-2'", WAIT).unwrap();
+    ready(&page);
+    page.wait_until("document.getElementById('i0-count').textContent === '1'", WAIT).unwrap();
+    // Once: it listens again and again, and the same build runs.
+    assert_eq!(loads(&page), "2");
+    // A server that says nothing of builds, or whose pages do not: as before,
+    // by the reconnection.
+    for (name, runs) in [("dev-3", ""), ("v1", "dev-4")] {
+        build(name);
+        news(60_000, &[("ready", runs)]);
+        let page = site.open("/");
+        assert_eq!(loads(&page), "1", "{name}, {runs}");
+        news(50, &[("ready", runs)]);
+        page.goto(&site.server.url("/")).unwrap();
+        page.wait_until("sessionStorage.loads > 2", WAIT).unwrap();
+    }
+}
+
 /// A session's server written in the page, in place of `WebSocket`.
 const FAKE_SESSION: &str = r#"
 globalThis.sockets = [];

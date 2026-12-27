@@ -63,6 +63,8 @@ pub(crate) const FLAGS: Var = Var::development("RUSTNATIVE_FLAGS");
 pub(crate) const PREVIEW: Var = Var::development("RUSTNATIVE_PREVIEW");
 /// `RUSTNATIVE_DEV`: a `rustnative dev` run.
 pub(crate) const DEV: Var = Var::development("RUSTNATIVE_DEV");
+/// `RUSTNATIVE_DEV_BUILD`: which build of a `rustnative dev web` run this is.
+pub(crate) const DEV_BUILD: Var = Var::development("RUSTNATIVE_DEV_BUILD");
 /// `RUSTNATIVE_I18N_SHOW_KEYS`: every message shows its key.
 pub(crate) const I18N_SHOW_KEYS: Var = Var::development("RUSTNATIVE_I18N_SHOW_KEYS");
 /// `RUSTNATIVE_STARTUP_TRACE`: prints the startup phases.
@@ -113,7 +115,7 @@ mod tests {
     // L3-F44
     #[test]
     fn a_release_build_ignores_every_development_variable() {
-        for var in [FLAGS, PREVIEW, DEV, I18N_SHOW_KEYS, STARTUP_TRACE] {
+        for var in [FLAGS, PREVIEW, DEV, DEV_BUILD, I18N_SHOW_KEYS, STARTUP_TRACE] {
             assert!(!var.honoured(true), "{} changes a release build", var.name());
             assert!(var.honoured(false), "{} is for development", var.name());
         }
