@@ -2206,7 +2206,9 @@ export function mismatch(dom, element, path = "") {
   if (!dom || dom.nodeType !== 1 || dom.localName !== element.t) return `${path}: <${element.t}>`;
   for (const [name, value] of element.a || []) {
     if (name === "xmlns" || isSecret(element, name)) continue;
-    if (dom.getAttribute(name) !== value) return `${path}/${element.t}: @${name}`;
+    // An image is at an address or in the element, by what room its server had:
+    // that alone draws nothing else anew (L7-F17).
+    if (dom.getAttribute(name) !== value) return path && /^im.*(src|href)/.test(element.t + name) ? (dom.replaceWith(create(element, dom.href)), null) : `${path}/${element.t}: @${name}`;
   }
   const children = element.c || [];
   const childNodes = nodesOf(dom);
@@ -4065,6 +4067,17 @@ export class LiveIsland extends Host {
       const target = this.keyOf(event.target)?.key;
       for (const text of event.clipboardData.getData("text/plain").match(/[^]{1,40000}/gu) ?? []) this.say("TextInput", target, { text });
     });
+    // An image that did not come is asked for again, nine times in 25
+    // minutes: no frame names it anew, and a server that was away has it
+    // once its session is back (L7-F17).
+    this.on("error", (/** @type {any} */ { target: it }) => {
+      if (!it.matches("img,image")) return;
+      const wait = it.wait = it.at === (it.at = it.src ?? it.href.baseVal) ? it.wait * 2 : 3000;
+      // WebKit asks again only for an address that was taken away.
+      if (wait < 1e6) this.later(() => {
+        if (it.wait === wait && it.isConnected) for (const a of [...it.attributes]) if (/src|href/.test(a.name)) it.setAttributeNode(it.removeAttributeNode(a));
+      }, wait);
+    }, { capture: true });
   }
 
   /// `Auto` mode: loads the client module, which takes over from the

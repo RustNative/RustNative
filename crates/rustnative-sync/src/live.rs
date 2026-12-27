@@ -585,6 +585,19 @@ impl<A: LiveApp> LiveServer<A> {
     /// origin that served them. A connection from a page of another origin
     /// is refused: a WebSocket carries the person's cookies, and only the
     /// application's own pages may use them.
+    ///
+    /// An image a session shows, drawn on a canvas or a node of its own, is
+    /// served by `app` as a page's images are, from the same store
+    /// (`ServerApp::image_bytes`), and a frame only names it: a browser
+    /// fetches it once, whichever frame or session shows it, and one
+    /// that is shown stays there. Whoever is told its address can fetch it,
+    /// signed in or not, for as long as the store has it; nobody finds it,
+    /// even who can draw the same image, since a secret of the application's
+    /// is in its name. No shared cache keeps it.
+    ///
+    /// The secret comes from `ServerApp::owner_key`, or is made when the
+    /// service starts. Instances that serve one page's requests between them
+    /// need that key, the same on each, to name an image alike.
     #[must_use]
     pub fn mount(
         self: &Arc<Self>,
@@ -598,6 +611,7 @@ impl<A: LiveApp> LiveServer<A> {
         app.upgrade(
             path,
             Arc::new(move |mut request: http::Request<hyper::body::Incoming>, client| {
+                let images = request.extensions_mut().remove::<LiveImages>();
                 let refuse = |status: u16| {
                     let mut response =
                         http::Response::new(rustnative_server::Body::from(bytes::Bytes::new()));
@@ -633,7 +647,7 @@ impl<A: LiveApp> LiveServer<A> {
                             Some(websocket_config()),
                         )
                         .await;
-                        server.accept_from(socket, client).await;
+                        server.converse(socket, client, images).await;
                     }
                 }));
                 let mut response = refuse(101);
@@ -709,9 +723,42 @@ impl Drop for ConnectionSlot<'_> {
     }
 }
 
-/// How a browser client's trees are encoded: the view and the options the
-/// browser sent in its hello, to an object with `element` and `rules`.
-pub type BrowserEncoding = Arc<dyn Fn(&Node, &Value) -> Value + Send + Sync>;
+/// How a browser client's trees are encoded: the view, the options the
+/// browser sent in its hello, and where the images it is shown are served
+/// from, to an object with `element` and `rules`.
+///
+/// Migration (2026-12): the images are new. There are some for a connection
+/// to an application the server is mounted on (`LiveServer::mount`): name
+/// each by its address there, as `rustnative_web::live::encode` does, instead
+/// of putting it in the frame.
+pub type BrowserEncoding =
+    Arc<dyn Fn(&Node, &Value, Option<&mut LiveImages>) -> Value + Send + Sync>;
+
+#[cfg(feature = "server")]
+pub use rustnative_server::LiveImages;
+
+/// Without the `server` feature there is no application to serve images, so
+/// a frame carries them.
+#[cfg(not(feature = "server"))]
+#[derive(Debug)]
+pub enum LiveImages {}
+
+/// How the browser on one connection gets the tree.
+struct Browser {
+    encoding: BrowserEncoding,
+    options: Value,
+    images: Option<LiveImages>,
+}
+
+impl Browser {
+    /// The elements of `view` and the rules they need.
+    fn shown(&mut self, view: &Node) -> (Value, Value) {
+        let Self { encoding, options, images } = self;
+        let mut encoded = encoding(view, options, images.as_mut());
+        let mut part = |name| encoded.get_mut(name).map(Value::take).unwrap_or_default();
+        (part("element"), part("rules"))
+    }
+}
 
 enum Command {
     /// An event and its number; none where it could not be read.
@@ -719,7 +766,7 @@ enum Command {
     Host(HostFacts),
     /// A connection attaches, numbered so a later detach can tell whether
     /// it is still the one attached.
-    Attach(u64, async_mpsc::UnboundedSender<ServerFrame>, Option<(BrowserEncoding, Value)>),
+    Attach(u64, async_mpsc::UnboundedSender<ServerFrame>, Option<Box<Browser>>),
     /// The numbered connection went away (`None`: whichever is attached).
     Detach(Option<u64>),
     Snapshot(oneshot::Sender<Option<Value>>),
@@ -754,7 +801,7 @@ struct SessionHandle {
 struct Arrival {
     attachment: u64,
     outbound: async_mpsc::UnboundedSender<ServerFrame>,
-    browser: Option<(BrowserEncoding, Value)>,
+    browser: Option<Box<Browser>>,
 }
 
 /// The session a connection attached to.
@@ -1417,7 +1464,7 @@ fn run_session<A: LiveApp>(
     let mut keys = WireKeys::of(&keyed);
     let mut outbound: Option<async_mpsc::UnboundedSender<ServerFrame>> = None;
     let mut attached = 0;
-    let mut browser: Option<(BrowserEncoding, Value)> = None;
+    let mut browser: Option<Box<Browser>> = None;
     let mut acknowledged = 0;
     let mut acknowledged_sent = 0;
     let mut last: Option<Node> = None;
@@ -1496,10 +1543,10 @@ fn run_session<A: LiveApp>(
                 }
             }
             Ok(Command::Host(facts)) => apply_host(&mut tree, &keys, facts),
-            Ok(Command::Attach(attachment, sender, encoding)) => {
+            Ok(Command::Attach(attachment, sender, arrived)) => {
                 attached = attachment;
                 outbound = Some(sender);
-                browser = encoding;
+                browser = arrived;
                 last = None;
                 shortcuts_sent = None;
                 watch_sent = None;
@@ -1512,6 +1559,11 @@ fn run_session<A: LiveApp>(
             Ok(Command::Detach(attachment)) => {
                 if attachment.is_none_or(|attachment| attachment == attached) {
                     outbound = None;
+                    // The frame it comes back to stores them anew, so images
+                    // nobody watches take no other session's place (L7-F17).
+                    if let Some(browser) = &mut browser {
+                        browser.images = None;
+                    }
                 }
             }
             Ok(Command::Snapshot(reply)) => {
@@ -1562,20 +1614,11 @@ fn run_session<A: LiveApp>(
                 if sealed.is_some() {
                     sealed_sent.clone_from(&sealed);
                 }
-                let frame = match &browser {
+                let frame = match &mut browser {
                     _ if !changed => ServerFrame::Acknowledged { acknowledged, snapshot, sealed },
-                    Some((encode, options)) => {
-                        let mut encoded = encode(&view, options);
-                        ServerFrame::Dom {
-                            element: encoded
-                                .get_mut("element")
-                                .map(Value::take)
-                                .unwrap_or_default(),
-                            rules: encoded.get_mut("rules").map(Value::take).unwrap_or_default(),
-                            acknowledged,
-                            snapshot,
-                            sealed,
-                        }
+                    Some(browser) => {
+                        let (element, rules) = browser.shown(&view);
+                        ServerFrame::Dom { element, rules, acknowledged, snapshot, sealed }
                     }
                     None => ServerFrame::Tree {
                         tree: Box::new(WireNode::from_node(&view)),
@@ -2062,6 +2105,19 @@ impl<A: LiveApp> LiveServer<A> {
     ) where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
+        self.converse(socket, client, None).await;
+    }
+
+    /// [`Self::accept_from`], for a browser that gets its images from the
+    /// application it connected to.
+    async fn converse<S>(
+        &self,
+        socket: tokio_tungstenite::WebSocketStream<S>,
+        client: Option<IpAddr>,
+        images: Option<LiveImages>,
+    ) where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
         let client = client.map(client_bucket);
         let held = self.connections.fetch_add(1, Ordering::SeqCst);
         let _slot = ConnectionSlot(&self.connections);
@@ -2114,12 +2170,12 @@ impl<A: LiveApp> LiveServer<A> {
             return;
         }
         let attachment = self.next.fetch_add(1, Ordering::SeqCst);
-        let encoding = dom.and_then(|options| {
+        let browser = dom.and_then(|options| {
             let encoding = self.encoding.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
-            Some((encoding, options))
+            Some(Box::new(Browser { encoding, options, images }))
         });
         let (outbound, mut frames) = async_mpsc::unbounded_channel();
-        let arrival = Arrival { attachment, outbound, browser: encoding };
+        let arrival = Arrival { attachment, outbound, browser };
         // Only state this deployment sealed for this very session and secret
         // becomes a session's state; anything else starts fresh.
         let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -3555,7 +3611,7 @@ mod tests {
         use tokio_tungstenite::tungstenite::protocol::Role;
 
         let server = super::LiveServer::new(Plain, std::time::Duration::from_secs(30));
-        server.set_browser_encoding(Arc::new(|_, _| Value::Null));
+        server.set_browser_encoding(Arc::new(|_, _, _| Value::Null));
         let (commands, taken) = mpsc::channel();
         let handle = super::SessionHandle {
             commands,

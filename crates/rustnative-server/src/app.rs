@@ -156,7 +156,9 @@ fn is_error(status: StatusCode) -> bool {
 /// request as the connection received it, and the client's address (the
 /// peer, or the address a trusted proxy forwarded, as the rate limit
 /// resolves it). The handler returns the `101` response and takes the
-/// upgraded connection with `hyper::upgrade::on`.
+/// upgraded connection with `hyper::upgrade::on`. The request has a
+/// [`LiveImages`](crate::LiveImages) among its extensions: the application's
+/// image store, for a live session's frames.
 pub type Upgrade = Arc<
     dyn Fn(http::Request<hyper::body::Incoming>, Option<std::net::IpAddr>) -> http::Response<Body>
         + Send
@@ -393,7 +395,8 @@ impl ServerApp {
     /// The key deferred-write owners are digested under when neither
     /// sessions nor bearer tokens give one (`crate::deferred`); without it
     /// the service makes a random key when it starts, so every owner
-    /// changes on a restart.
+    /// changes on a restart. The images live sessions show are named by a
+    /// key derived from it too (`LiveServer::mount`), sessions or not.
     #[must_use]
     pub fn owner_key(mut self, key: &Secret<[u8; 32]>) -> Self {
         self.owner_key = Some(crate::deferred::derive_key(key));
@@ -501,9 +504,11 @@ impl ServerApp {
             crate::security::fill_random(&mut key);
             Secret::new(key)
         });
+        let secret = crate::deferred::derive_key_for(&owner_key, b"rustnative live image names");
+        self.web.name_live_images_by(&secret);
         AppService(Arc::new(Inner {
             app: self,
-            limiter: RateLimiter::default(),
+            limiter: Arc::default(),
             deferred,
             owner_key,
             owner_key_warned: AtomicBool::new(owner_key_configured),
@@ -517,7 +522,7 @@ impl ServerApp {
 
 pub(crate) struct Inner {
     pub(crate) app: ServerApp,
-    limiter: RateLimiter,
+    limiter: Arc<RateLimiter>,
     deferred: Arc<dyn crate::deferred::DeferredStore>,
     owner_key: Secret<[u8; 32]>,
     /// Whether the warning that owners fall back to this process's random
@@ -810,11 +815,13 @@ impl AppService {
             Err(error) => return fail(error),
         };
         if let Some(limit) = app.security.rate_limit {
-            let key = context.address.map_or_else(
-                || "unknown".to_owned(),
-                |address| crate::security::client_bucket(address).to_string(),
-            );
-            if let Err(wait) = self.0.limiter.take(&key, limit) {
+            let key = crate::security::bucket_name(context.address);
+            // An image a live frame named is asked for because it did.
+            let image = app.web.image(&context.path);
+            let invited = image.is_some_and(|(name, _)| self.0.limiter.invited(&key, name));
+            if let Some(wait) =
+                (!invited).then(|| self.0.limiter.take(&key, limit)).and_then(Result::err)
+            {
                 let mut response =
                     fail(ServerError::new(StatusCode::TOO_MANY_REQUESTS, "Too many requests"));
                 if let Ok(value) = HeaderValue::from_str(&wait.as_secs().max(1).to_string()) {
@@ -1177,7 +1184,7 @@ impl AppService {
                     header_timeout,
                     service.0.app.security.min_send_rate,
                 ));
-                let answer = move |request: http::Request<hyper::body::Incoming>| {
+                let answer = move |mut request: http::Request<hyper::body::Incoming>| {
                     let service = service.clone();
                     async move {
                         let upgrade = service
@@ -1193,11 +1200,8 @@ impl AppService {
                                 security.client_address(Some(peer.ip()), request.headers());
                             // An upgrade counts against the client's rate
                             // limit like any request (`L9-F8`).
+                            let key = crate::security::bucket_name(client);
                             if let Some(limit) = security.rate_limit {
-                                let key = client.map_or_else(
-                                    || "unknown".to_owned(),
-                                    |address| crate::security::client_bucket(address).to_string(),
-                                );
                                 if service.0.limiter.take(&key, limit).is_err() {
                                     let refused = request.map(|_| {
                                         Err(ServerError::new(
@@ -1210,6 +1214,12 @@ impl AppService {
                                     return Ok::<_, Infallible>(into_body(response));
                                 }
                             }
+                            let app = &service.0.app;
+                            let limiter = Arc::clone(&service.0.limiter);
+                            let images = app
+                                .web
+                                .live_images(&app.prefix, move |name| limiter.invite(&key, name));
+                            request.extensions_mut().insert(images);
                             return Ok(handler(request, client));
                         }
                         Ok(service.collect_and_handle(request, Some(peer), Some(deadline)).await)

@@ -122,6 +122,29 @@ composition it has not heard begin sends what came of it, nothing if it was
 cancelled, and one that goes on its `"Started"` and its last `Updated`. One it
 has heard begin it hears end.
 
+An image in `element`, drawn on a canvas or an `<img>`, is an address below
+`/_rn/img/`, the one the page's markup of the subtree gives it, and the
+browser fetches it once, whichever frame or session names it; its first
+request for each does not count against the client's rate limit. A frame
+carries an image (`data:`) of 64 by 64 pixels or fewer, one the application's
+image store has no room for (`ServerApp::image_bytes`: live subtrees have at
+most half of it, and what they show is not dropped; a session whose browser
+is gone shows nothing until it is back), and every image where no application
+serves the sessions (`LiveServer::serve`). A first frame that has an image
+elsewhere than the page's markup draws only that image anew. While an image
+has not come the rest of its canvas is drawn, and one that failed is asked
+for again after 3 s, then after twice as long each time, nine times in 25
+minutes. An address is an SHA-256 of a secret and the image's contents, and
+asks for no session: whoever is told it can fetch it, nobody can find it by
+drawing the image, and only the browser's own cache may keep it
+(`LiveServer::mount`). The instance that named it has it, so several instances
+need a proxy that keeps a client on one, and the same `ServerApp::owner_key`.
+
+A page's own image outside a live subtree is named by the SHA-256 of its
+contents alone, and any cache may keep it: whoever can draw it can ask whether
+some page showed it lately. One that could tell a stranger something, because
+it can only be one of a few, belongs in a live subtree, or in text.
+
 A dropped connection reconnects with its session id and secret and, once
 welcomed to the same session, resends the events not yet acknowledged; in a
 fresh session they are dropped. Six events are the whole new value of a

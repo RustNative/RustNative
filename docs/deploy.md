@@ -116,7 +116,8 @@ rustnative deploy export systemd      # the system read-only to the service, its
   bearer tokens: without one each instance keys owners with its own random
   key, so behind a load balancer the service worker sees the owner change
   on almost every answer and drops its queued writes, and a replay reaching
-  another instance is refused. The service logs a warning at its first
+  another instance is refused. Live sessions' images are named by that key too
+  (`LiveServer::mount`), sessions or not. The service logs a warning at its first
   deferred write keyed by its own random key. A single instance without a
   stable key refuses the writes queued before each restart. The store
   keeps a key for a day plus a margin (`deferred::WINDOW`) and never

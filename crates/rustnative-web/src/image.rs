@@ -156,10 +156,17 @@ pub const STORE_BYTES: usize = 256 * 1024 * 1024;
 /// addresses themselves changed, once: one published before is not served
 /// any more (`404`), except from the caches that have it, which were told it
 /// never changes. A page rendered now names the new ones.
-#[derive(Debug)]
 pub struct ImageStore {
     limit: usize,
     stored: Mutex<Stored>,
+    /// What live subtrees' images are named by, beside their contents.
+    secret: OnceLock<[u8; 32]>,
+}
+
+impl std::fmt::Debug for ImageStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImageStore").field("limit", &self.limit).finish_non_exhaustive()
+    }
 }
 
 /// An image's variants, once they are encoded.
@@ -173,8 +180,8 @@ pub struct ImageFiles {
     pub src: String,
     /// Every variant, as `srcset` lists them.
     pub srcset: String,
-    /// Its name in the store.
-    name: String,
+    /// Its name in the store ([`ImageStore::find`]).
+    pub name: String,
     files: Files,
 }
 
@@ -196,12 +203,17 @@ struct Stored {
     /// By name, without the width.
     images: BTreeMap<String, StoredImage>,
     bytes: usize,
+    /// Of the `live` ones.
+    live_bytes: usize,
     clock: u64,
 }
 
 #[derive(Debug, Default)]
 struct StoredImage {
     files: Files,
+    /// Whether it is a live subtree's, and counts against their share. A
+    /// page's image with the same pixels has a name of its own.
+    live: bool,
     /// What is counted in [`Stored::bytes`] for it, once it is encoded.
     bytes: usize,
     used: u64,
@@ -221,13 +233,25 @@ impl ImageStore {
     }
 
     /// An empty store that keeps at most `bytes` of files, and past that
-    /// only those something holds: the pages being rendered, and prerendered
-    /// shells, of which the server keeps no more than hold `bytes`. A
-    /// browser asks for a page's images after the page is sent, so give it a
-    /// multiple of what the pages shown at one time show, shells included.
+    /// only those something holds: the pages being rendered, prerendered
+    /// shells, of which the server keeps no more than hold `bytes`, and what
+    /// live subtrees show, which is at most half of `bytes`. A browser asks
+    /// for a page's images after the page is sent, so give it a multiple of
+    /// what the pages shown at one time show, shells and live subtrees
+    /// included.
     #[must_use]
     pub fn with_limit(bytes: usize) -> Self {
-        Self { limit: bytes, stored: Mutex::default() }
+        Self { limit: bytes, stored: Mutex::default(), secret: OnceLock::new() }
+    }
+
+    /// Names live subtrees' images by `secret` too, from now on; the first
+    /// one given counts. What a session shows may be one of a few images, and
+    /// with a name that says its contents only, whoever can draw them all
+    /// could ask for each and learn which it was (`L7-F17`). Instances with
+    /// the same secret name an image alike. Without one, as in an export,
+    /// their images are as a page's.
+    pub fn name_live_images_by(&self, secret: [u8; 32]) {
+        self.secret.get_or_init(|| secret);
     }
 
     fn stored(&self) -> MutexGuard<'_, Stored> {
@@ -257,25 +281,43 @@ impl ImageStore {
     /// it cannot be a file: no size of it fits WebP's 16,384 pixels a side,
     /// or it alone is over the store's limit.
     pub fn add(&self, image: &ImageData, assets: &str) -> Option<ImageFiles> {
-        self.add_encoded(image, assets, variants)
+        self.add_encoded(image, assets, false, variants)
+    }
+
+    /// [`Self::add`], for a live subtree, which draws new images for as long
+    /// as its page is open and holds those it shows: all that live subtrees
+    /// have here is at most half the store, the ones shown longest ago dropped
+    /// first, so the other half stays the pages'. `None` too where what is
+    /// shown fills that half: the frame carries the image then (`L7-F17`).
+    pub(crate) fn add_live(&self, image: &ImageData, assets: &str) -> Option<ImageFiles> {
+        self.add_encoded(image, assets, true, variants)
     }
 
     fn add_encoded(
         &self,
         image: &ImageData,
         assets: &str,
+        live: bool,
         encode: impl FnOnce(&ImageData) -> Vec<Variant>,
     ) -> Option<ImageFiles> {
-        let name = crate::hash::sha256(&[
+        let mut name = crate::hash::sha256(&[
             &image.width().to_le_bytes(),
             &image.height().to_le_bytes(),
             &[u8::from(image.is_premultiplied())],
             image.pixels(),
         ]);
-        let files = self.stored().slot(&name);
+        let secret = self.secret.get().filter(|_| live);
+        if let Some(secret) = secret {
+            // Always 96 bytes, so no name is the beginning of another's.
+            name = crate::hash::sha256(&[secret, name.as_bytes()]);
+        }
+        let files = self.stored().slot(&name, secret.is_some());
         let variants = files.get_or_init(|| encode(image));
-        if !self.stored().encoded(&name, variants, self.limit) {
-            return None;
+        {
+            let mut stored = self.stored();
+            if !stored.encoded(&name, variants, self.limit) {
+                return None;
+            }
         }
         let address = |width: u32| format!("{assets}img/{name}-{width}.webp");
         let srcset: Vec<String> = variants
@@ -290,8 +332,7 @@ impl ImageStore {
     /// under (`img/….webp`).
     #[must_use]
     pub fn get(&self, path: &str) -> Option<Vec<u8>> {
-        let (name, width) = path.strip_prefix("img/")?.strip_suffix(".webp")?.rsplit_once('-')?;
-        let width: u32 = width.parse().ok()?;
+        let (name, width) = named(path)?;
         let files = {
             let mut stored = self.stored();
             let used = stored.tick();
@@ -301,6 +342,17 @@ impl ImageStore {
         };
         let variant = files.get()?.iter().find(|variant| variant.width == width)?;
         Some(variant.webp.clone())
+    }
+
+    /// The name of the image whose file is at `path`, if [`Self::get`] has it
+    /// ([`ImageFiles::name`]), and whether it is a live subtree's. To ask does
+    /// not count as a use, and copies nothing.
+    #[must_use]
+    pub fn find<'a>(&self, path: &'a str) -> Option<(&'a str, bool)> {
+        let (name, width) = named(path)?;
+        let stored = self.stored();
+        let image = stored.images.get(name)?;
+        image.files.get()?.iter().any(|it| it.width == width).then_some((name, image.live))
     }
 
     /// Every file, by its address below the `assets` it was added under.
@@ -318,20 +370,29 @@ impl ImageStore {
     }
 }
 
+/// The image and the width a file's address below the `assets` names.
+fn named(path: &str) -> Option<(&str, u32)> {
+    let (name, width) = path.strip_prefix("img/")?.strip_suffix(".webp")?.rsplit_once('-')?;
+    Some((name, width.parse().ok()?))
+}
+
 impl Stored {
     fn tick(&mut self) -> u64 {
         self.clock += 1;
         self.clock
     }
 
-    /// The files of the image `name`, to encode if they are not yet.
-    fn slot(&mut self, name: &str) -> Files {
-        Arc::clone(&self.images.entry(name.to_owned()).or_default().files)
+    /// The files of the image `name`, to encode if they are not yet: a `live`
+    /// subtree's or a page's, which its name says.
+    fn slot(&mut self, name: &str, live: bool) -> Files {
+        let new = || StoredImage { live, ..StoredImage::default() };
+        Arc::clone(&self.images.entry(name.to_owned()).or_insert_with(new).files)
     }
 
-    /// Counts the image `name`, encoded as `variants`, and makes room for
-    /// it. Whether `name` is stored: one with no variant, or over the limit
-    /// by itself, is not.
+    /// Counts the image `name`, which its caller holds, encoded as `variants`,
+    /// and makes room for it. Whether `name` is stored: one with no variant,
+    /// or over the limit by itself, is not; nor is a live subtree's while
+    /// their half is full of what is shown.
     fn encoded(&mut self, name: &str, variants: &[Variant], limit: usize) -> bool {
         let used = self.tick();
         let bytes: usize = variants.iter().map(|variant| variant.webp.len()).sum();
@@ -340,27 +401,51 @@ impl Stored {
             return false;
         }
         let Some(image) = self.images.get_mut(name) else { return false };
-        self.bytes = self.bytes - image.bytes + bytes;
-        image.bytes = bytes;
+        // The same each time after the first.
+        let new = bytes - std::mem::replace(&mut image.bytes, bytes);
         image.used = used;
-        self.trim(limit);
+        let live = image.live;
+        self.bytes += new;
+        if live {
+            self.live_bytes += new;
+            // They make room among themselves, before the whole store does:
+            // it costs the pages none of theirs.
+            if !self.trim(limit / 2, true) {
+                // The store and the caller: nobody shows it.
+                if self.images.get(name).is_some_and(|it| Arc::strong_count(&it.files) == 2) {
+                    self.remove(name);
+                }
+                return false;
+            }
+        }
+        self.trim(limit, false);
         true
     }
 
+    fn remove(&mut self, name: &str) {
+        let Some(image) = self.images.remove(name) else { return };
+        self.bytes -= image.bytes;
+        if image.live {
+            self.live_bytes -= image.bytes;
+        }
+    }
+
     /// Drops the images used longest ago that nothing holds, while there are
-    /// more than `limit` bytes.
-    fn trim(&mut self, limit: usize) {
-        while self.bytes > limit {
+    /// more than `limit` bytes, of them all or of the `live` ones. Whether
+    /// there are no more now.
+    fn trim(&mut self, limit: usize, live: bool) -> bool {
+        while (if live { self.live_bytes } else { self.bytes }) > limit {
             // One still being encoded is held by who encodes it.
             let oldest = self
                 .images
                 .iter()
-                .filter(|(_, image)| Arc::strong_count(&image.files) == 1)
+                .filter(|(_, image)| (image.live || !live) && Arc::strong_count(&image.files) == 1)
                 .min_by_key(|(_, image)| image.used)
                 .map(|(name, _)| name.clone());
-            let Some(image) = oldest.and_then(|oldest| self.images.remove(&oldest)) else { break };
-            self.bytes -= image.bytes;
+            let Some(name) = oldest else { return false };
+            self.remove(&name);
         }
+        true
     }
 }
 
@@ -368,6 +453,17 @@ impl Stored {
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
     use super::*;
+
+    impl Stored {
+        /// Its running totals are what it has.
+        fn assert_counted(&self) {
+            let sum = |live: bool| -> usize {
+                let counted = self.images.values().filter(|image| image.live || !live);
+                counted.map(|image| image.bytes).sum()
+            };
+            assert_eq!((self.bytes, self.live_bytes), (sum(false), sum(true)));
+        }
+    }
 
     fn image(width: u32, height: u32, fill: u8) -> ImageData {
         let length = usize::try_from(width).unwrap() * usize::try_from(height).unwrap() * 4;
@@ -446,6 +542,128 @@ mod tests {
         assert_eq!(ImageStore::with_limit(each - 1).add(&image(100, 100, 1), "/_rn/"), None);
     }
 
+    // L7-F17
+    #[test]
+    fn live_subtrees_have_half_of_a_store_and_the_pages_the_other() {
+        let one = ImageStore::new();
+        one.add(&image(100, 100, 1), "/_rn/");
+        let each: usize = one.files().values().map(Vec::len).sum();
+        let store = ImageStore::with_limit(each * 6 + each / 2);
+        store.name_live_images_by([7; 32]);
+        let there = |src: &str| store.get(src.strip_prefix("/_rn/").unwrap()).is_some();
+        let page = |fill| store.add(&image(100, 100, fill), "/_rn/").unwrap().src;
+        let live = |fill| store.add_live(&image(100, 100, fill), "/_rn/");
+        // A page was just sent; a canvas then redraws itself many times.
+        let sent = page(0);
+        for fill in 1..60 {
+            let drawn = live(fill).unwrap().src;
+            assert!(there(&drawn), "the one just drawn");
+        }
+        assert_eq!(store.files().len(), 4, "the page's, and the last three");
+        assert!(there(&sent), "older than all of them, and not theirs to drop");
+        // What is shown stays, and what finds no room beside it is no file.
+        let shown: Vec<_> = (100..103).map(|fill| live(fill).unwrap()).collect();
+        assert_eq!(live(103), None);
+        assert_eq!(live(0), None, "nor for a page's having the same pixels");
+        assert_eq!(live(101).as_ref(), Some(&shown[1]), "shown again, it takes no more");
+        assert!(shown.iter().all(|files| there(&files.src)));
+        // Nor does a canvas that goes on with no room fill the pages' half.
+        assert!((200..220).all(|fill| live(fill).is_none()));
+        assert!(there(&sent), "what was refused took a page's place");
+        // The pages have theirs all the same, and the next one room again.
+        assert!(there(&page(104)));
+        drop(shown);
+        assert!(live(105).is_some());
+        store.stored().assert_counted();
+    }
+
+    // L7-F17: what a session showed could be found by who could draw it, and
+    // a page's image was dropped as a live subtree's once one had shown it.
+    #[test]
+    fn a_live_subtrees_image_is_named_by_a_secret_and_a_pages_by_itself() {
+        let named = |secret: Option<u8>| {
+            let store = ImageStore::new();
+            if let Some(secret) = secret {
+                store.name_live_images_by([secret; 32]);
+            }
+            let page = store.add(&image(100, 100, 1), "/_rn/").unwrap();
+            let live = store.add_live(&image(100, 100, 1), "/_rn/").unwrap();
+            let kind = |files: &ImageFiles| {
+                store.find(files.src.strip_prefix("/_rn/").unwrap()).map(|(name, live)| {
+                    assert_eq!(name, files.name);
+                    live
+                })
+            };
+            let live_is = secret.is_some();
+            assert_eq!((kind(&page), kind(&live)), (Some(false), Some(live_is)));
+            assert!(!format!("{store:?}").contains("secret"));
+            (page.name, live.name)
+        };
+        let (page, exported) = named(None);
+        assert_eq!(page, exported, "an export has no secret");
+        let (one, other) = (named(Some(1)), named(Some(2)));
+        assert_eq!((&one.0, &other.0), (&page, &page));
+        assert!(one.1 != page && other.1 != page && one.1 != other.1);
+        assert_eq!(one, named(Some(1)), "as after a restart, or on another instance");
+    }
+
+    // L7-F17: the whole store made room before the live subtrees' half did.
+    #[test]
+    fn what_live_subtrees_draw_costs_the_pages_none_of_their_half() {
+        let one = ImageStore::new();
+        one.add(&image(100, 100, 1), "/_rn/");
+        let each: usize = one.files().values().map(Vec::len).sum();
+        let store = ImageStore::with_limit(each * 6 + each / 2);
+        store.name_live_images_by([7; 32]);
+        let pages: Vec<_> =
+            (0..3).map(|fill| store.add(&image(100, 100, fill), "/_rn/").unwrap().src).collect();
+        let kept = || {
+            let there = |src: &String| store.find(src.strip_prefix("/_rn/").unwrap()).is_some();
+            store.stored().assert_counted();
+            pages.iter().filter(|src| there(src)).count()
+        };
+        let live = |fill| store.add_live(&image(100, 100, fill), "/_rn/");
+        assert!((10..30).all(|fill| live(fill).is_some()));
+        assert_eq!(kept(), 3, "they found room");
+        let shown: Vec<_> = (30..33).map(|fill| live(fill).unwrap()).collect();
+        assert!((40..60).all(|fill| live(fill).is_none()));
+        assert_eq!((kept(), store.files().len()), (3, 6), "they found none");
+        drop(shown);
+        // More than the half by itself.
+        let mut noise = 1_u32;
+        let pixels = std::iter::repeat_with(|| {
+            noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            noise.to_be_bytes()[0]
+        });
+        let pixels: Vec<u8> = pixels.take(40 * 40 * 4).collect();
+        let big = ImageData::rgba(40, 40, pixels, false).unwrap();
+        let bytes: usize = variants(&big).iter().map(|variant| variant.webp.len()).sum();
+        let store = ImageStore::with_limit(bytes + each);
+        store.name_live_images_by([7; 32]);
+        let pages: Vec<_> =
+            (0..3).map(|fill| store.add(&image(100, 100, fill), "/_rn/").unwrap()).collect();
+        let names: Vec<_> = pages.into_iter().map(|files| files.name).collect();
+        assert_eq!(store.add_live(&big, "/_rn/"), None);
+        assert!(names.iter().all(|name| store.stored().images.contains_key(name)));
+    }
+
+    // L7-F17: every request, a refused one too, made it the last to go.
+    #[test]
+    fn to_ask_whether_an_image_is_there_does_not_keep_it() {
+        let one = ImageStore::new();
+        one.add(&image(100, 100, 1), "/_rn/");
+        let each: usize = one.files().values().map(Vec::len).sum();
+        let store = ImageStore::with_limit(each * 2 + each / 2);
+        let add = |fill| store.add(&image(100, 100, fill), "/_rn/").unwrap().src;
+        let there = |src: &str| store.find(src.strip_prefix("/_rn/").unwrap()).is_some();
+        let (first, second) = (add(1), add(2));
+        assert!(there(&first) && there(&second));
+        assert!(there(&first));
+        add(3);
+        assert!(!there(&first) && there(&second));
+        assert!(!there("/_rn/img/none-100.webp") && !there(&second.replace("-100.", "-99.")));
+    }
+
     // L7-F13
     #[test]
     fn an_images_address_is_its_own_whatever_came_before_it() {
@@ -471,7 +689,7 @@ mod tests {
     #[test]
     fn an_image_being_encoded_does_not_hold_up_another() {
         let store = ImageStore::new();
-        let slow = store.add_encoded(&image(100, 100, 1), "/_rn/", |slow| {
+        let slow = store.add_encoded(&image(100, 100, 1), "/_rn/", false, |slow| {
             assert!(store.stored.try_lock().is_ok(), "locked while an image is encoded");
             assert!(store.add(&image(100, 100, 2), "/_rn/").unwrap().srcset.ends_with("100w"));
             variants(slow)

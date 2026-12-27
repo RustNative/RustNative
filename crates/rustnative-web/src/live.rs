@@ -17,6 +17,8 @@
 //! | client-interactive | a client component (`#[client]`), [`crate::Client`] |
 //! | auto | [`LiveProps::auto`] |
 
+use std::sync::Arc;
+
 use rustnative_core::{Component, ComponentContext, Event, Node};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -24,6 +26,7 @@ use serde_json::{Value, json};
 use crate::client::{Client, ClientLogic, ClientModule, Island, IslandKind, ServerRender};
 use crate::css::StyleSheet;
 use crate::dom::{Marks, Realizer};
+use crate::image::{ImageFiles, ImageStore};
 
 /// A live subtree: the component, its initial props, where its sessions
 /// are served, and the client module that takes over in `Auto` mode.
@@ -117,16 +120,70 @@ where
     }
 }
 
+/// Where the images one browser is shown by a live session are served from:
+/// the application's image store, which keeps the ones of the last frame for
+/// as long as this lives.
+#[derive(Clone)]
+pub struct LiveImages {
+    store: Arc<ImageStore>,
+    assets: String,
+    invite: Arc<dyn Fn(&str) + Send + Sync>,
+    shown: Vec<ImageFiles>,
+}
+
+impl std::fmt::Debug for LiveImages {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LiveImages").field("shown", &self.shown).finish_non_exhaustive()
+    }
+}
+
+impl LiveImages {
+    /// Images served from `store`, with addresses below `assets`
+    /// (`/_rn/`), as the application's pages have them. `invite` is told the
+    /// name (`ImageStore::find`) of each image a frame names that the one
+    /// before did not: the browser asks for it because the server told it to.
+    #[must_use]
+    pub fn new(
+        store: Arc<ImageStore>,
+        assets: String,
+        invite: Arc<dyn Fn(&str) + Send + Sync>,
+    ) -> Self {
+        Self { store, assets, invite, shown: Vec::new() }
+    }
+
+    /// A frame shows `shown`. The one before held its own until now, so an
+    /// image in both stayed in the store.
+    fn show(&mut self, shown: Vec<ImageFiles>) {
+        let before = std::mem::replace(&mut self.shown, shown);
+        for new in self.shown.iter().filter(|it| before.iter().all(|old| old.name != it.name)) {
+            (self.invite)(&new.name);
+        }
+    }
+}
+
 /// A live session's tree as the browser patches it: its elements and the
 /// rules they need. `options` are what the browser said when it connected:
 /// the island's id `scope` (`i0-`) and how its parent lays it out
-/// (`flow`).
+/// (`flow`). An image, drawn on a canvas or a node of its own, is named by
+/// its address in `images`, as the page names it; without them, and where
+/// the store has no room for it, the element carries it.
+///
+/// Migration (2026-12): `images` is new. Give `None` where no application
+/// serves them.
 #[must_use]
-pub fn encode(view: &Node, options: &Value) -> Value {
+pub fn encode(view: &Node, options: &Value, images: Option<&mut LiveImages>) -> Value {
     let scope = options.get("scope").and_then(Value::as_str).unwrap_or_default();
     let flow = options.get("flow").unwrap_or(&Value::Null);
     let mut sheet = StyleSheet::new();
-    let element =
-        Realizer::with_marks(&mut sheet, scope, view, &Marks::default()).island(view, flow);
+    let marks = Marks {
+        images: images.as_ref().map(|it| (Arc::clone(&it.store), it.assets.clone())),
+        ..Marks::default()
+    };
+    let mut realizer = Realizer::with_marks(&mut sheet, scope, view, &marks);
+    let element = realizer.island(view, flow);
+    let shown = realizer.image_files();
+    if let Some(images) = images {
+        images.show(shown);
+    }
     json!({ "element": element, "rules": sheet.entries() })
 }

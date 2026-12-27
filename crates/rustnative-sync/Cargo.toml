@@ -50,3 +50,5 @@ proptest = "1"
 tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 # The tests seal live state as a deployment does (the `server` feature).
 rustnative-sync = { path = ".", features = ["server"] }
+# The browser encoding, as an application gives it to a live server.
+rustnative-web.workspace = true

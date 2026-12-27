@@ -560,6 +560,40 @@ fn a_pages_images_are_files_under_the_applications_prefix() {
     assert!(html.contains(&format!("src=\"{address}\"")), "{html}");
 }
 
+struct InTheBrowser;
+impl Component for InTheBrowser {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        use rustnative_web::wasm::{WasmProps, WasmSubtree};
+        let props = WasmProps::new("gallery", "gallery", ());
+        context.child_with_props::<WasmSubtree<Gallery>, _>("gallery", props, WasmSubtree::new)
+    }
+}
+
+// L7-F17: the browser draws the subtree again and has no store: its markup
+// carries the images, unlike a live subtree's.
+#[test]
+fn a_subtree_the_browser_renders_carries_its_images() {
+    let images = Arc::new(rustnative_web::image::ImageStore::new());
+    let mut cx = cx("/");
+    cx.images = Some(Arc::clone(&images));
+    let html = render(Page::new::<InTheBrowser>(head(), ()), &cx).html;
+    assert_eq!(html.matches("data:image/webp").count(), 2, "{html}");
+    assert!(images.files().is_empty());
+}
+
 // L7-F33
 #[test]
 fn a_page_with_no_language_declares_the_locale_it_renders_in() {

@@ -527,6 +527,9 @@ impl Session {
         };
         for (index, island) in (self.first_island..).zip(&islands) {
             marks.islands.insert(island.owner, index);
+            if matches!(island.kind, IslandKind::Live { .. }) {
+                marks.live.insert(island.owner);
+            }
         }
         if !marks.forms.is_empty() {
             view.visit(&mut |node, _, _| {

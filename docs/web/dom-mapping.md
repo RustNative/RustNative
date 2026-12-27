@@ -38,7 +38,7 @@ same inputs, and a test holds them equal.
 | separator | `<hr>` | |
 | link | `<a>` | |
 | multi-line text | `<textarea>` | |
-| image | `<img>` | a PNG `data:` URI with its intrinsic `width` and `height`, so it reserves its space before it decodes |
+| image | `<img>` | an address in the application's image store, or a WebP `data:` URI for one of 64 by 64 pixels or fewer and in a subtree the browser renders, with its intrinsic `width` and `height`, so it reserves its space before it decodes |
 | canvas | `<div>` with an inline `<svg>` | the draw list as SVG shapes; hit regions are transparent shapes with `data-region` |
 | native surface, foreign object | `<div>` | with its accessible name, and `data-foreign` naming a foreign kind |
 

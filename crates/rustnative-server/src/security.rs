@@ -4,7 +4,7 @@
 //! size limit, and security headers. Each is on unless an application
 //! turns it off, and each has a test.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -49,6 +49,7 @@ pub struct Security {
     /// The largest request body accepted (default 1 MiB); larger is `413`.
     pub body_limit: usize,
     /// Requests per client per window before `429` (default 120 a minute).
+    /// One for an image a live session's frame just named is not counted.
     /// An IPv6 client counts by its /64. Past 100 000 clients all being
     /// limited at once, new clients share one bucket until some refill.
     pub rate_limit: Option<(u32, Duration)>,
@@ -187,6 +188,11 @@ pub fn client_bucket(address: std::net::IpAddr) -> std::net::IpAddr {
             IpAddr::V4,
         ),
     }
+}
+
+/// The name of the rate limiter's bucket for the client at `address`.
+pub(crate) fn bucket_name(address: Option<std::net::IpAddr>) -> String {
+    address.map_or_else(|| "unknown".to_owned(), |address| client_bucket(address).to_string())
 }
 
 /// The per-response content-security-policy nonce: a `<script>` or
@@ -470,9 +476,36 @@ struct Buckets {
     by_client: HashMap<String, (f64, Instant)>,
     /// When a full table was last swept for refilled buckets.
     swept: Option<Instant>,
+    /// The images live frames told clients to ask for, which they have not
+    /// yet: each client with an image's name.
+    invited: HashSet<(String, String)>,
 }
 
+/// The most invitations there are at once.
+#[cfg(feature = "serve")]
+const MAX_INVITED: usize = 100_000;
+
 impl RateLimiter {
+    /// A live frame named the image `name`, which `client` was not shown
+    /// before: its request for it is the server's doing, which sent such
+    /// images in the frame before, and not the person's ([`Self::invited`]).
+    #[cfg(feature = "serve")]
+    pub(crate) fn invite(&self, client: &str, name: &str) {
+        let mut guard = self.buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.invited.len() >= MAX_INVITED {
+            // Those requests count as any other's then.
+            guard.invited.clear();
+        }
+        guard.invited.insert((client.to_owned(), name.to_owned()));
+    }
+
+    /// Whether `client` was invited to the image `name`, which it asks for:
+    /// an invitation is for one request, which its limit does not count.
+    pub(crate) fn invited(&self, client: &str, name: &str) -> bool {
+        let mut guard = self.buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.invited.remove(&(client.to_owned(), name.to_owned()))
+    }
+
     /// Takes one token for `client`; `Err` holds how long until one frees.
     pub(crate) fn take(&self, client: &str, limit: (u32, Duration)) -> Result<(), Duration> {
         let (capacity, window) = limit;
@@ -480,7 +513,7 @@ impl RateLimiter {
         let rate = capacity / window.as_secs_f64().max(f64::EPSILON);
         let now = Instant::now();
         let mut guard = self.buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Buckets { by_client: buckets, swept } = &mut *guard;
+        let Buckets { by_client: buckets, swept, .. } = &mut *guard;
         let mut client = client;
         if buckets.len() >= MAX_BUCKETS && !buckets.contains_key(client) {
             // A bucket that has refilled says nothing a fresh one would not:
@@ -607,6 +640,23 @@ mod tests {
         }
         assert!(limiter.take("someone", limit).is_ok());
         assert!(limiter.take("busy", limit).is_err(), "still limited: its bucket was kept");
+    }
+
+    // L7-F17
+    #[cfg(feature = "serve")]
+    #[test]
+    fn an_invitation_is_one_clients_for_one_image_and_there_are_not_ever_more() {
+        let limiter = RateLimiter::default();
+        limiter.invite("one", "a");
+        limiter.invite("one", "a");
+        assert!(!limiter.invited("one", "b") && !limiter.invited("other", "a"));
+        assert!(limiter.invited("one", "a"));
+        assert!(!limiter.invited("one", "a"), "used up");
+        for index in 0..=MAX_INVITED {
+            limiter.invite("one", &index.to_string());
+        }
+        assert!(limiter.buckets.lock().unwrap().invited.len() <= MAX_INVITED);
+        assert!(limiter.invited("one", &MAX_INVITED.to_string()));
     }
 
     // L9-F54

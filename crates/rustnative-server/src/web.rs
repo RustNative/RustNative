@@ -82,6 +82,30 @@ impl WebAssets {
         Arc::clone(&self.images.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
+    /// Where a live session's images go for a browser that connects to the
+    /// application mounted at `prefix`: where its pages' do. `invite` hears
+    /// of the requests that come of it.
+    #[cfg(feature = "serve")]
+    pub(crate) fn live_images(
+        &self,
+        prefix: &str,
+        invite: impl Fn(&str) + Send + Sync + 'static,
+    ) -> rustnative_web::live::LiveImages {
+        let assets = format!("{prefix}/_rn/");
+        rustnative_web::live::LiveImages::new(self.images(), assets, Arc::new(invite))
+    }
+
+    /// The name of the image at `path`, if the store has it, and whether it
+    /// is a live session's.
+    pub(crate) fn image<'a>(&self, path: &'a str) -> Option<(&'a str, bool)> {
+        self.images().find(path.strip_prefix("/_rn/")?)
+    }
+
+    /// Names live sessions' images by `secret`.
+    pub(crate) fn name_live_images_by(&self, secret: &crate::config::Secret<[u8; 32]>) {
+        self.images().name_live_images_by(*secret.expose());
+    }
+
     fn remember(&self, modules: &[&'static ClientModule]) {
         let mut known = self.modules.lock().unwrap_or_else(PoisonError::into_inner);
         for module in modules {
@@ -168,13 +192,21 @@ impl WebAssets {
             return Some(response);
         }
         if rest.starts_with("img/") {
+            // Asked first: it may be dropped, or stored, in between.
+            let (_, live) = self.image(path)?;
             let mut response = Response::new(Bytes::from(self.images().get(rest)?));
             let headers = response.headers_mut();
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
-            // Named by their contents' hash.
+            // Named by their contents. What a session showed is in no cache
+            // but the browser's own: a shared one would have it long after
+            // the session.
             headers.insert(
                 header::CACHE_CONTROL,
-                HeaderValue::from_static("public, max-age=31536000, immutable"),
+                HeaderValue::from_static(if live {
+                    "private, max-age=31536000, immutable"
+                } else {
+                    "public, max-age=31536000, immutable"
+                }),
             );
             return Some(response);
         }
@@ -301,9 +333,11 @@ impl crate::ServerApp {
     /// [`STORE_BYTES`](rustnative_web::image::STORE_BYTES)); past it the ones
     /// used longest ago are dropped until a page shows them again. A browser
     /// asks for a page's images after it has the page, so give it a multiple
-    /// of what the pages open at one time show. The shells of partially
-    /// prerendered pages are kept only while their images fit in it together;
-    /// one whose own images do not is rendered for every request.
+    /// of what the pages open at one time show. Live subtrees have at most
+    /// half of it, and a frame carries the image that finds no room there. The
+    /// shells of partially prerendered pages are kept only while their images
+    /// fit in it together; one whose own images do not is rendered for every
+    /// request.
     #[must_use]
     pub fn image_bytes(self, bytes: usize) -> Self {
         *self.web.images.lock().unwrap_or_else(PoisonError::into_inner) =
@@ -595,5 +629,42 @@ impl crate::AppService {
             Some(version.into());
         // A shell names the build's assets: the new build renders its own.
         self.0.app.web.shells.lock().unwrap_or_else(PoisonError::into_inner).clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, reason = "tests")]
+    use super::*;
+    use crate::ServerApp;
+
+    // L7-F17: the limiter asked for the image itself, which made it the last
+    // to be dropped.
+    #[tokio::test]
+    async fn a_request_the_limit_refuses_does_not_keep_an_image() {
+        let picture = |shade| {
+            let pixels = [shade, 90, 160, 255].repeat(100 * 100);
+            rustnative_core::ImageData::rgba(100, 100, pixels, false).unwrap()
+        };
+        let one = rustnative_web::image::ImageStore::new();
+        one.add(&picture(0), "/_rn/").unwrap();
+        let each: usize = one.files().values().map(Vec::len).sum();
+        let hour = std::time::Duration::from_secs(3600);
+        let security =
+            crate::security::Security { rate_limit: Some((1, hour)), ..Default::default() };
+        let app = ServerApp::new().security(security).image_bytes(each * 2 + each / 2);
+        let web = Arc::clone(&app.web);
+        let service = app.into_service();
+        let add = |shade| web.images().add(&picture(shade), "/_rn/").unwrap().src;
+        let get = async |path: &str| {
+            let request = http::Request::get(path).body(Bytes::new()).unwrap();
+            service.handle(request, None).await.status()
+        };
+        let first = add(1);
+        assert_eq!(get(&first).await, StatusCode::OK);
+        let second = add(2);
+        assert_eq!(get(&first).await, StatusCode::TOO_MANY_REQUESTS);
+        add(3);
+        assert!(web.image(&second).is_some() && web.image(&first).is_none());
     }
 }

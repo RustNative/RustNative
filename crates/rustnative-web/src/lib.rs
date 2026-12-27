@@ -96,6 +96,9 @@
 //!   prefix and answers `None` for an image that cannot be a file, which the
 //!   page then carries inline, or [`image::ImageFiles`], which keep the files
 //!   while anything (a prerendered shell) holds them.
+//! - **A live subtree's images have addresses too**, on its page and in its
+//!   session's frames: [`live::encode`] takes a third argument,
+//!   [`live::LiveImages`] or `None`, and [`dom::Marks`] a new field, `live`.
 //! - **An image's address is the SHA-256 of its pixels and size**, the same
 //!   whatever was stored before it. Addresses an earlier build gave are
 //!   answered 404: a page kept from one shows its images again once it is

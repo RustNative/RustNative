@@ -493,7 +493,7 @@ pub mod host {
             let mut host = host.borrow_mut();
             host.as_mut().map(|host| {
                 let view = host.tree.unresolved_view();
-                let mut encoded = crate::live::encode(&view, &host.options);
+                let mut encoded = crate::live::encode(&view, &host.options, None);
                 let requests = host.tree.take_input_requests();
                 if !(host.carets.is_empty() && requests.is_empty()) {
                     let keys = rustnative_core::wire::WireKeys::of(&view);

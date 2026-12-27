@@ -564,9 +564,14 @@ pub(crate) struct TokenPrincipal(pub(crate) String);
 
 /// The owner key derived from a secret (a session or token key).
 pub(crate) fn derive_key(secret: &Secret<[u8; 32]>) -> Secret<[u8; 32]> {
+    derive_key_for(secret, b"rustnative deferred-write owner")
+}
+
+/// The key for `purpose` derived from a secret.
+pub(crate) fn derive_key_for(secret: &Secret<[u8; 32]>, purpose: &[u8]) -> Secret<[u8; 32]> {
     let mut out = [0; 32];
     if let Ok(mut mac) = Hmac::<Sha256>::new_from_slice(secret.expose()) {
-        mac.update(b"rustnative deferred-write owner");
+        mac.update(purpose);
         out.copy_from_slice(&mac.finalize().into_bytes());
     }
     Secret::new(out)

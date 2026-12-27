@@ -289,7 +289,7 @@ async fn rendering(body: bytes::Bytes) -> rustnative_server::Json<serde_json::Va
     let input: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let state: counter::Counter = serde_json::from_value(input["state"].clone()).unwrap();
     let options = serde_json::json!({ "scope": "i0-", "flow": input["flow"] });
-    let encoded = rustnative_web::live::encode(&state.view(), &options);
+    let encoded = rustnative_web::live::encode(&state.view(), &options, None);
     rustnative_server::Json(encoded["element"].clone())
 }
 

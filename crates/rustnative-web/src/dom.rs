@@ -27,7 +27,7 @@
 //! | native surface, foreign object | a `<div>` carrying its accessible name |
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use rustnative_core::accessibility::{CheckedState, LiveRegion};
 use rustnative_core::wire::key_of;
@@ -268,6 +268,8 @@ pub struct Marks {
     pub links: HashMap<NodeId, crate::html::SafeUrl>,
     /// The request-forgery token.
     pub csrf: String,
+    /// Which of the islands are live: the server makes every tree of theirs.
+    pub live: HashSet<ComponentId>,
     /// Islands are rendered by the browser (a client-only page): their
     /// markup is left empty for it.
     pub client_only: bool,
@@ -291,6 +293,8 @@ pub struct Realizer<'a> {
     /// The island being realized: its owner's nodes go by their local keys
     /// under the island's scope, exactly as the browser realizes them.
     island: Option<ComponentId>,
+    /// Whether the tree is a live session's ([`Self::island`]).
+    session: bool,
     /// Each island, how it is laid out, and whether a container it is in
     /// is disabled.
     flows: Vec<(usize, Flow, bool)>,
@@ -345,6 +349,7 @@ impl<'a> Realizer<'a> {
             keys,
             marks: marks.clone(),
             island: None,
+            session: false,
             flows: Vec::new(),
             form: None,
             problems: Vec::new(),
@@ -377,6 +382,7 @@ impl<'a> Realizer<'a> {
     #[must_use]
     pub fn island(&mut self, root: &Node, flow: &serde_json::Value) -> Element {
         self.disabled = flow.get("disabled").and_then(serde_json::Value::as_bool) == Some(true);
+        self.session = true;
         self.element(root, Flow::from_json(flow))
     }
 
@@ -414,15 +420,26 @@ impl<'a> Realizer<'a> {
         self.keys.get(&(to.owner(), to.local_key()?)).cloned()
     }
 
+    /// Whether what is being realized is a live subtree's, on its page or in
+    /// a frame of its session: the two must agree.
+    fn is_live(&self) -> bool {
+        self.session || self.island.is_some_and(|island| self.marks.live.contains(&island))
+    }
+
     /// The files of `image`, where it is one worth a request.
     fn place_image(&self, image: &ImageData) -> Option<ImageFiles> {
         let (store, assets) = self.marks.images.as_ref()?;
-        // An island's images are the browser realizer's, which inlines
+        let live = self.is_live();
+        // Another island's images are the browser realizer's, which inlines
         // them: the two must agree.
-        let worth = self.island.is_none()
+        let worth = (live || self.island.is_none())
             && u64::from(image.width()) * u64::from(image.height())
                 > u64::from(crate::image::INLINE_PIXELS);
-        let files = if worth { store.add(image, assets) } else { None }?;
+        let files = match (worth, live) {
+            (false, _) => None,
+            (true, false) => store.add(image, assets),
+            (true, true) => store.add_live(image, assets),
+        }?;
         self.files.borrow_mut().push(files.clone());
         Some(files)
     }
@@ -987,13 +1004,17 @@ impl<'a> Realizer<'a> {
                         _ => "100vw".to_owned(),
                     };
                     element = element.attr("src", src).attr("srcset", srcset).attr("sizes", sizes);
-                    element = if self.placed_image {
-                        element.attr("loading", "lazy")
-                    } else {
-                        element.attr("fetchpriority", "high")
-                    };
+                    // Which image of the page is its first, a live session
+                    // does not know.
+                    if !self.is_live() {
+                        element = if self.placed_image {
+                            element.attr("loading", "lazy")
+                        } else {
+                            element.attr("fetchpriority", "high")
+                        };
+                        self.placed_image = true;
+                    }
                     element = element.attr("decoding", "async");
-                    self.placed_image = true;
                 } else {
                     element = element.attr("src", crate::png::data_uri(image));
                 }

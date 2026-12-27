@@ -2682,6 +2682,7 @@ dependencies = [
  "rustnative-core",
  "rustnative-server",
  "rustnative-sync",
+ "rustnative-web",
  "serde",
  "serde_json",
  "tokio",

@@ -306,6 +306,14 @@ Application::new(RemoteView::new(client), window)
     name. An older client passes over a `caret` frame, and an older server
     acknowledges a `composition` event and does nothing. `LiveClient` passes
     over `caret` too.
+  - **Migration (layer-solidity A51).** A `dom` frame names an image by its
+    address in the application's image store instead of carrying it, where the
+    server is mounted on one (`LiveServer::mount`, which says who can fetch
+    it). `BrowserEncoding` and `rustnative_web::live::encode` take a third
+    argument, an `Option<&mut LiveImages>`: `set_browser_encoding(Arc::new(rustnative_web::live::encode))`
+    is as before, a closure passes it on, and a direct call gives `None`.
+    Without this crate's `server` feature there are no such images and the
+    type is another one: `set_browser_encoding(Arc::new(|view, options, _| rustnative_web::live::encode(view, options, None)))`.
   - The browser client is built (Web milestone H): `LiveIsland` in the
     runtime, with reconnect and the automatic hand-over to the client
     module (`docs/web/wire-format.md`, `pages_in_a_browser`).

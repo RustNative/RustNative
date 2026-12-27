@@ -1451,8 +1451,13 @@ fn live(site: &Site) -> Page {
             ),
         ],
     );
+    live_showing(site, &view)
+}
+
+/// [`live`], whose session shows `view`.
+fn live_showing(site: &Site, view: &rustnative_core::Node) -> Page {
     let mut sheet = rustnative_web::css::StyleSheet::new();
-    let element = rustnative_web::dom::Realizer::new(&mut sheet, "i0-", &view).root(&view);
+    let element = rustnative_web::dom::Realizer::new(&mut sheet, "i0-", view).root(view);
     let element = serde_json::to_string(&element).unwrap();
     let fake = format!("<script>{}</script>", FAKE_SESSION.replace("ELEMENT", &element));
     site.page("/", &fake, &[json!({ "i": 0, "kind": "live", "url": "/live", "s": null })]);
@@ -1738,6 +1743,86 @@ fn a_value_refused_before_the_first_frame_is_put_back() {
             "refused, then: {lost}"
         );
     }
+}
+
+// L7-F17: the whole subtree was drawn anew, and a field in it lost the focus.
+#[test]
+fn a_first_frame_whose_images_are_elsewhere_draws_only_them_anew() {
+    use rustnative_core::{DrawList, ImageData, LayoutStyle, Node, RectF};
+    let name = "a_first_frame_whose_images_are_elsewhere_draws_only_them_anew";
+    let Some(site) = Site::start(name) else { return };
+    let picture = || ImageData::rgba(4, 4, vec![255; 64], false).unwrap();
+    let drawing = DrawList::new().image(picture(), RectF::new(0.0, 0.0, 4.0, 4.0));
+    let view = Node::column(
+        "root",
+        [
+            Node::canvas("drawing", drawing, LayoutStyle::default()),
+            Node::image("photo", picture()),
+            Node::text_input("name", ""),
+        ],
+    );
+    let rendered = live_showing(&site, &view);
+    rendered.eval("welcome('one'); tree(0, null)").unwrap();
+    // The session's frame has them in it; the page's server named them.
+    let body = rendered
+        .eval(
+            "document.querySelector('#i0-drawing image').setAttribute('href', '/other.webp'); \
+             document.getElementById('i0-photo').setAttribute('src', '/other.webp'); \
+             document.getElementById('i0-photo').setAttribute('srcset', '/other.webp 4w'); \
+             document.querySelector('script').outerHTML + document.querySelector('[data-rn-i]').outerHTML",
+        )
+        .unwrap();
+    let island = json!({ "i": 0, "kind": "live", "url": "/live", "s": null });
+    site.page("/rendered", body.as_str().unwrap(), std::slice::from_ref(&island));
+    let page = site.open("/rendered");
+    page.wait_until("sockets.length === 1 && sockets[0].sent.length === 1", WAIT).unwrap();
+    let shown = page
+        .eval(
+            "globalThis.field = document.getElementById('i0-name'); field.focus(); \
+             globalThis.drawing = document.getElementById('i0-drawing'); \
+             welcome('one'); tree(0, null); \
+             [document.activeElement === field && field.isConnected, drawing.isConnected, \
+              document.querySelector('#i0-drawing image').getAttribute('href').slice(0, 11), \
+              document.querySelector('#i0-drawing image').namespaceURI, \
+              document.getElementById('i0-photo').getAttribute('src').slice(0, 11), \
+              document.getElementById('i0-photo').getAttribute('srcset')]",
+        )
+        .unwrap();
+    let svg = "http://www.w3.org/2000/svg";
+    assert_eq!(shown, json!([true, true, "data:image/", svg, "data:image/", null]));
+    assert!(page.console().iter().all(|line| !line.contains("mismatch")), "{:?}", page.console());
+
+    // An image that is the whole subtree goes on being the subtree.
+    let alone = |alt: &str| {
+        Node::image("photo", picture()).with_accessibility(
+            rustnative_core::AccessibilityInfo::new(rustnative_core::AccessibilityRole::Image)
+                .name(alt),
+        )
+    };
+    let rendered = live_showing(&site, &alone("one"));
+    let body = rendered
+        .eval(
+            "welcome('one'); tree(0, null); \
+             document.getElementById('i0-photo').setAttribute('src', '/other.webp'); \
+             document.querySelector('script').outerHTML + document.querySelector('[data-rn-i]').outerHTML",
+        )
+        .unwrap();
+    site.page("/alone", body.as_str().unwrap(), &[island]);
+    let page = site.open("/alone");
+    page.wait_until("sockets.length === 1 && sockets[0].sent.length === 1", WAIT).unwrap();
+    let next = alone("two");
+    let mut sheet = rustnative_web::css::StyleSheet::new();
+    let next = rustnative_web::dom::Realizer::new(&mut sheet, "i0-", &next).root(&next);
+    let frame = json!({ "frame": "dom", "rules": [], "acknowledged": 0, "element": next });
+    let shown = page
+        .eval(&format!(
+            "welcome('one'); tree(0, null); \
+             const image = () => document.querySelector('img[data-rn-i]'); \
+             const first = image()?.getAttribute('src').slice(0, 11); \
+             sockets[0].say({frame}); [first, image()?.alt]"
+        ))
+        .unwrap();
+    assert_eq!(shown, json!(["data:image/", "two"]));
 }
 
 // L7-F16: a frame that answers nothing the screen holds leaves the page as it

@@ -256,6 +256,75 @@ fn an_interrupted_export_is_cleaned_up_by_the_next() {
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+/// A drawing with an image in it, and the image.
+struct Drawing;
+
+impl Component for Drawing {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let photo =
+            rustnative_core::ImageData::rgba(100, 80, vec![90; 100 * 80 * 4], false).unwrap();
+        let area = rustnative_core::RectF::new(0.0, 0.0, 100.0, 80.0);
+        let list = rustnative_core::DrawList::new().image(photo.clone(), area);
+        let layout = rustnative_core::LayoutStyle::new();
+        Node::column("both", [Node::canvas("drawing", list, layout), Node::image("photo", photo)])
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+/// A page with a live subtree, which its host has no sessions for.
+struct Held;
+
+impl Component for Held {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("held", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        use rustnative_web::live::{Live, LiveProps};
+        let props = LiveProps::server("/live", ());
+        Node::column(
+            "held",
+            [context.child_with_props::<Live<Drawing>, _>("live", props, Live::new)],
+        )
+    }
+}
+
+// L7-F17: a live subtree's first paint names its images as its session's
+// frames do, so an export has them as files.
+#[test]
+fn an_exported_live_subtree_has_its_images_beside_it() {
+    let folder = fresh("live-images");
+    let page = || Page::new::<Held>(Head::new("Held", "A live subtree's first paint."), ());
+    Site::new().page("/", page).export(&folder).unwrap();
+    let html = std::fs::read_to_string(folder.join("index.html")).unwrap();
+    assert!(!html.contains("data:image"), "{html}");
+    let drawn = html.split("<image").nth(1).unwrap().split("href=\"/").nth(1).unwrap();
+    let file = folder.join(drawn.split('"').next().unwrap());
+    assert!(std::fs::read(&file).unwrap().starts_with(b"RIFF"), "{}", file.display());
+    // Which image is the page's first is nothing a session could repeat.
+    let photo = html.split("<img").nth(1).unwrap().split('>').next().unwrap();
+    assert!(photo.contains("srcset=") && !photo.contains("fetchpriority"), "{photo}");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 /// Makes `at` a link to the folder `target`; on Windows a junction, which
 /// needs no privilege.
 fn link(target: &Path, at: &Path) {
