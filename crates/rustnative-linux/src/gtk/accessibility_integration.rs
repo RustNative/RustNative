@@ -594,3 +594,66 @@ fn what_a_node_no_longer_says_is_taken_back() {
         assert_eq!(harness.expect("box").buildable_id(), None, "the automation id is taken back");
     });
 }
+
+/// A chart of so many virtual bars, whose values follow its clicks.
+struct Bars {
+    count: usize,
+    clicks: u16,
+}
+
+impl Component for Bars {
+    type Props = usize;
+    type Message = ();
+    fn new(count: usize) -> Self {
+        Self { count, clicks: 0 }
+    }
+    fn props(&self) -> &usize {
+        &self.count
+    }
+    fn set_props(&mut self, count: usize) {
+        self.count = count;
+    }
+    fn view(&self) -> Node {
+        use rustnative_core::{Rect, VirtualElement};
+        let value = f32::from(self.clicks % 100);
+        let chart = (0..self.count).fold(
+            AccessibilityInfo::new(AccessibilityRole::Canvas).name("Bars"),
+            |info, at| {
+                let bar = AccessibilityInfo::new(AccessibilityRole::Slider)
+                    .name("Bar")
+                    .range(0.0, 100.0, value, 1.0);
+                info.element(VirtualElement::new(format!("bar{at}"), bar, Rect::new(0, 0, 4, 4)))
+            },
+        );
+        Node::column(
+            "root",
+            [Node::column("chart", []).with_accessibility(chart), Node::button("next", "Next")],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.clicks += 1;
+        }
+    }
+}
+
+// L3-F30: each virtual element was searched for among all of its node's.
+#[test]
+fn a_chart_of_ten_times_the_bars_visits_ten_times_the_elements() {
+    use rustnative_core::perf;
+    on_gtk(|| {
+        let visits = [200, 2_000].map(|count| {
+            let mut application =
+                Application::new(Bars::new(count), Window::new("Bars", Size::new(320, 240)));
+            // SAFETY: `application` outlives `harness`.
+            let harness = unsafe { Harness::attach(&mut application) };
+            let next = harness.expect_as::<gtk::Button>("next");
+            let _earlier = perf::take_visits();
+            gtk::prelude::ButtonExt::emit_clicked(&next);
+            harness.pump();
+            perf::take_visits()
+        });
+        assert!(visits[0] >= 200, "each bar is counted: {visits:?}");
+        assert!(visits[1] <= 12 * visits[0], "{visits:?}");
+    });
+}

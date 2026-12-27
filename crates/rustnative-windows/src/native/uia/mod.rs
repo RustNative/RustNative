@@ -215,18 +215,7 @@ impl UiaState {
         let armed = self.live.next_deadline();
         self.live.commit(&self.tree, snapshot, &candidates);
         let touched: HashSet<NodeId> = removed.into_iter().chain(candidates).collect();
-        let stale: Vec<(NodeId, NodeId)> = self
-            .elements
-            .keys()
-            .filter(|(node, element)| {
-                touched.contains(node)
-                    && snapshot
-                        .get(*node)
-                        .and_then(|n| n.accessibility.find_element(*element))
-                        .is_none()
-            })
-            .copied()
-            .collect();
+        let stale = lost_elements(self.elements.keys(), &touched, snapshot);
         for key in stale {
             if let Some(provider) = self.elements.remove(&key) {
                 self.pending.push(Pending::Disconnect(provider));
@@ -253,6 +242,37 @@ impl UiaState {
     fn take_returned(&mut self) -> Vec<usize> {
         self.returned.drain().collect()
     }
+}
+
+/// Which of the `held` virtual elements, each with its node before it, are
+/// there no more: only a node in `touched` can have lost one. What a node has
+/// is gathered once, not searched for each of them.
+fn lost_elements<'a>(
+    held: impl Iterator<Item = &'a (NodeId, NodeId)>,
+    touched: &HashSet<NodeId>,
+    snapshot: &TreeSnapshot,
+) -> Vec<(NodeId, NodeId)> {
+    let mut there: HashMap<NodeId, HashSet<NodeId>> = HashMap::new();
+    held.filter(|(node, element)| {
+        touched.contains(node)
+            && !there
+                .entry(*node)
+                .or_insert_with(|| {
+                    let node = snapshot.get(*node);
+                    let elements = node.map_or(&[][..], |node| node.accessibility.elements());
+                    let mut waiting: Vec<&VirtualElement> = elements.iter().collect();
+                    let mut ids = HashSet::new();
+                    while let Some(element) = waiting.pop() {
+                        rustnative_core::perf::visit(1);
+                        ids.insert(element.id());
+                        waiting.extend(element.info().elements());
+                    }
+                    ids
+                })
+                .contains(element)
+    })
+    .copied()
+    .collect()
 }
 
 /// Queues property-change notifications for the differences between two states of the same target.
@@ -788,6 +808,34 @@ mod tests {
         assert_eq!(locate(&info, NodeId::from_key("a2")), Some((Some(NodeId::from_key("a")), 1)));
         assert_eq!(locate(&info, NodeId::from_key("zzz")), None);
         assert_eq!(children_of(&info, Some(NodeId::from_key("a"))).map(<[_]>::len), Some(2));
+    }
+
+    // L3-F30: each element a screen reader holds was searched for among all
+    // of its node's.
+    #[test]
+    fn the_elements_a_node_lost_are_found_in_one_walk_of_those_it_has() {
+        let name = |at: usize| format!("bar{at}");
+        for bars in [1_000, 10_000] {
+            // Every second one is inside the one before it, and the last is gone.
+            let info = (0..bars - 1).step_by(2).fold(
+                AccessibilityInfo::new(AccessibilityRole::Canvas),
+                |info, at| {
+                    let inside =
+                        (at + 1 < bars - 1).then(|| element(&name(at + 1), vec![])).into_iter();
+                    info.element(element(&name(at), inside.collect()))
+                },
+            );
+            let view = Node::column("chart", []).with_accessibility(info);
+            let snapshot = TreeSnapshot::from_node(&view).unwrap();
+            let chart = NodeId::from_key("chart");
+            let held: Vec<_> = (0..bars).map(|at| (chart, NodeId::from_key(&name(at)))).collect();
+            let _earlier = rustnative_core::perf::take_visits();
+            let lost = lost_elements(held.iter(), &HashSet::from([chart]), &snapshot);
+            let visits = rustnative_core::perf::take_visits();
+            assert_eq!(lost, [held[bars - 1]]);
+            assert!(visits <= 2 * bars, "{visits} visits for {bars} elements");
+            assert_eq!(lost_elements(held.iter(), &HashSet::new(), &snapshot), []);
+        }
     }
 
     // L6-F25: bounds the application gave, at the edge of the coordinates.

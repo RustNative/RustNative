@@ -279,12 +279,16 @@ impl AccessibilityBridge {
         let previous = self.elements.remove(&node.id).unwrap_or_default();
         let host_widget: gtk::Widget = host.clone().upcast();
         let mut items = Vec::new();
+        // Searched for one by one, each would walk all that there were.
+        let mut kept: HashMap<NodeId, Vec<&Element>> = HashMap::new();
+        for item in &previous.items {
+            kept.entry(item.id).or_default().push(item);
+        }
         for element in declared {
             let role = gtk_role(element.info().role());
-            let existing = previous.items.iter().find(|item| {
-                item.id == element.id()
-                    && item.accessible.role() == role
-                    && item.accessible.is_in(&host_widget)
+            let existing = kept.get(&element.id()).into_iter().flatten().copied().find(|item| {
+                rustnative_core::perf::visit(1);
+                item.accessible.role() == role && item.accessible.is_in(&host_widget)
             });
             let accessible = existing.map(|item| item.accessible.clone());
             let accessible = accessible.unwrap_or_else(|| {

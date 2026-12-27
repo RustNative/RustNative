@@ -508,19 +508,15 @@ impl HeadlessTree {
                 TreeOp::Move { id, parent, .. } => {
                     let Some(object) = self.objects.get_mut(id) else { continue };
                     let previous = std::mem::replace(&mut object.parent, *parent);
-                    if let Some(siblings) = self.children.get_mut(&previous) {
-                        siblings.retain(|child| child != id);
+                    if previous != *parent {
+                        self.children.entry(*parent).or_default().push(*id);
                     }
-                    self.children.entry(*parent).or_default().push(*id);
                     touched.insert(previous);
                     touched.insert(*parent);
                 }
                 TreeOp::Remove(node) => {
                     self.stats.destroyed += 1;
                     if let Some(object) = self.objects.remove(&node.id) {
-                        if let Some(siblings) = self.children.get_mut(&object.parent) {
-                            siblings.retain(|child| *child != node.id);
-                        }
                         touched.insert(object.parent);
                         self.label(node.id, object.accessibility.labelled_by_node(), None);
                     }
@@ -532,6 +528,7 @@ impl HeadlessTree {
             }
         }
         for parent in &touched {
+            self.drop_departed(*parent);
             let Some(parent) = parent else {
                 continue;
             };
@@ -546,6 +543,19 @@ impl HeadlessTree {
             }
         }
         touched
+    }
+
+    /// Takes out of `parent`'s children those that were removed or moved
+    /// away, all in one pass: searched for one by one, clearing a list would
+    /// walk it once for each of its rows.
+    fn drop_departed(&mut self, parent: Option<NodeId>) {
+        let Some(children) = self.children.get_mut(&parent) else { return };
+        // One removed and made anew is there twice.
+        let mut seen = HashSet::with_capacity(children.len());
+        children.retain(|id| {
+            rustnative_core::perf::visit(1);
+            self.objects.get(id).is_some_and(|object| object.parent == parent) && seen.insert(*id)
+        });
     }
 
     /// Keeps the index of which nodes each node's text names: `id` was
@@ -1166,5 +1176,51 @@ mod shadow_tests {
                 .is_err()
         });
         assert!(caught, "a stale object no operation touched went unnoticed under churn");
+    }
+}
+
+#[cfg(test)]
+mod apply_tests {
+    use rustnative_core::{Node, NodeId, perf};
+
+    use super::HeadlessTree;
+
+    /// Two lists beside each other, of these rows.
+    fn lists(first: impl Iterator<Item = usize>, second: impl Iterator<Item = usize>) -> Node {
+        let row = |at: usize| Node::label(format!("r{at}"), "x");
+        let first = Node::column("first", first.map(row).collect::<Vec<_>>());
+        let second = Node::column("second", second.map(row).collect::<Vec<_>>());
+        Node::column("root", [first, second])
+    }
+
+    /// L3-F30: each row that left searched its parent's list, so clearing one
+    /// of 10 000 rows took fifty million steps.
+    #[test]
+    fn rows_that_leave_or_move_are_each_visited_a_few_times() {
+        let none = || 0..0;
+        for rows in [1_000, 10_000] {
+            for (what, next) in [
+                ("cleared", lists(none(), none())),
+                ("every second one gone", lists((0..rows).step_by(2), none())),
+                ("turned round", lists((0..rows).rev(), none())),
+                ("in the other list", lists(none(), 0..rows)),
+            ] {
+                let mut tree = HeadlessTree::default();
+                let mut show = |view: &Node| {
+                    let diff = tree.snapshot.update(view, None).expect("a tree");
+                    let _earlier = perf::take_visits();
+                    tree.apply(&diff);
+                    perf::take_visits()
+                };
+                show(&lists(0..rows, none()));
+                let visits = show(&next);
+                assert!(visits <= 4 * rows, "{what}: {visits} visits for {rows} rows");
+                for list in ["first", "second"] {
+                    let list = NodeId::from_key(list);
+                    let shown = tree.children.get(&Some(list)).cloned().unwrap_or_default();
+                    assert_eq!(shown, tree.snapshot.child_ids(list), "{what}");
+                }
+            }
+        }
     }
 }
