@@ -3358,7 +3358,9 @@ export class Island extends Host {
 
 function csrfToken() {
   if (config.csrf) return config.csrf;
-  const match = (config.dev ? /(?:^|;\s*)dev-csrf=([^;]+)/ : /(?:^|;\s*)__Host-csrf=([^;]+)/).exec(!has("document") ? "" : document.cookie);
+  // A plain space alone, which a browser puts between two: any other is part
+  // of the name, of a cookie that a neighbouring site may set.
+  const match = (config.dev ? /(?:^|; )dev-csrf=([^;]+)/ : /(?:^|; )__Host-csrf=([^;]+)/).exec(!has("document") ? "" : document.cookie);
   return match ? match[1] : null;
 }
 

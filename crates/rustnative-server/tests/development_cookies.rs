@@ -305,8 +305,13 @@ async fn the_page_sends_back_the_token_of_the_cookie_the_server_set() {
     let first = format!("{other}=planted; {cookie}");
     let last = format!("{cookie}; {other}=planted");
     let alone = format!("{other}=planted; not-{csrf}=planted");
-    let sent = tokens_sent(&node, &data["config"], &[&cookie, &first, &last, &alone]);
-    assert_eq!(sent, serde_json::json!([token, token, token, null]));
+    // A browser lets a neighbouring site set this one, whose name begins with
+    // a space that is not a plain one.
+    let spaced = format!("a=b; \u{a0}{csrf}=planted");
+    let beside = format!("{spaced}; {cookie}");
+    let sent =
+        tokens_sent(&node, &data["config"], &[&cookie, &first, &last, &alone, &spaced, &beside]);
+    assert_eq!(sent, serde_json::json!([token, token, token, null, null, token]));
 
     let sent = sent[1].as_str().unwrap();
     let done = ask(&service, ("POST", "/_fn/double"), &first, Some(sent), "4").await;

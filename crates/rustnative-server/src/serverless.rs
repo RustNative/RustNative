@@ -677,6 +677,7 @@ pub mod lambda {
 /// WAGI: one request per module run, in CGI's shape over WASI.
 pub mod wagi {
     use std::collections::BTreeMap;
+    use std::ffi::OsString;
     use std::io::{Read, Write};
     use std::time::Duration;
 
@@ -696,25 +697,24 @@ pub mod wagi {
     /// (`L9-F23`).
     #[must_use]
     pub fn request(body: Vec<u8>) -> Option<http::Request<Bytes>> {
-        let vars = std::env::vars_os().filter_map(|(name, value)| {
-            Some((name.into_string().ok()?, value.into_string().ok()?))
-        });
+        let vars =
+            std::env::vars_os().filter_map(|(name, value)| Some((name.into_string().ok()?, value)));
         request_from(&vars.collect(), super::path::requested(), body)
     }
 
     /// [`request`], from the variables `vars` and the path they give.
     fn request_from(
-        vars: &BTreeMap<String, String>,
+        vars: &BTreeMap<String, OsString>,
         path: String,
         body: Vec<u8>,
     ) -> Option<http::Request<Bytes>> {
-        let var = |name: &str| vars.get(name).filter(|value| !value.is_empty());
+        let var = |name: &str| vars.get(name)?.to_str().filter(|value| !value.is_empty());
         let method = var("REQUEST_METHOD")?;
         let uri = match var("QUERY_STRING") {
             Some(query) => format!("{path}?{query}"),
             None => path,
         };
-        let mut builder = http::Request::builder().method(method.as_str()).uri(uri);
+        let mut builder = http::Request::builder().method(method).uri(uri);
         for (name, value) in vars {
             // A client's `Proxy:` header and the host's own proxy setting
             // share this name; it is neither's header.
@@ -722,7 +722,10 @@ pub mod wagi {
                 continue;
             }
             if let Some(header) = name.strip_prefix("HTTP_") {
-                builder = builder.header(header.replace('_', "-").to_ascii_lowercase(), value);
+                // As bytes: one cookie that is no text says nothing of those
+                // beside it.
+                let name = header.replace('_', "-").to_ascii_lowercase();
+                builder = builder.header(name, value.as_encoded_bytes());
             }
         }
         if let Some(kind) = var("CONTENT_TYPE") {
@@ -797,8 +800,8 @@ pub mod wagi {
                 ("HTTP_PROXY", "http://user:secret@proxy.internal"),
                 ("REMOTE_ADDR", "192.0.2.7"),
             ];
-            let vars: super::BTreeMap<String, String> =
-                vars.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+            let vars: super::BTreeMap<String, super::OsString> =
+                vars.map(|(name, value)| (name.to_owned(), value.into())).into();
             let path = crate::serverless::path::sent(|name| vars.get(name).map(Into::into));
             let request = super::request_from(&vars, path, Vec::new()).unwrap();
             assert_eq!(request.uri(), "/notes%3F?a=1", "the path's `?` starts no query");
@@ -806,6 +809,20 @@ pub mod wagi {
             assert_eq!(request.headers().len(), 1, "{:?}", request.headers());
             let peer = request.extensions().get::<crate::serverless::Peer>().unwrap();
             assert_eq!(peer.0.ip().to_string(), "192.0.2.7");
+        }
+
+        // Review of csrf-test: one odd cookie took every other with it.
+        #[cfg(unix)]
+        #[test]
+        fn a_header_that_is_no_text_is_passed_on() {
+            use std::os::unix::ffi::OsStringExt;
+            let vars: super::BTreeMap<String, super::OsString> = [
+                ("REQUEST_METHOD".to_owned(), "GET".into()),
+                ("HTTP_COOKIE".to_owned(), super::OsString::from_vec(b"a=\xff; b=2".to_vec())),
+            ]
+            .into();
+            let request = super::request_from(&vars, "/".to_owned(), Vec::new()).unwrap();
+            assert_eq!(request.headers()["cookie"].as_bytes(), b"a=\xff; b=2");
         }
     }
 }

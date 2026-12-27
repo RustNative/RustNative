@@ -275,7 +275,9 @@ pub fn http_event(request: &HttpRequest, peer: Option<SocketAddr>) -> Value {
     let mut cookies = Vec::new();
     for (name, value) in &request.headers {
         if name == "cookie" {
-            cookies.extend(value.split(';').map(|cookie| json!(cookie.trim())));
+            // Any other space is part of a cookie's name.
+            let bare = |cookie: &str| json!(cookie.trim_matches([' ', '\t']));
+            cookies.extend(value.split(';').map(bare));
         } else if let Some(Value::String(existing)) = headers.get_mut(name) {
             existing.push(',');
             existing.push_str(value);
@@ -691,6 +693,10 @@ mod tests {
         for key in ["cookies", "queryStringParameters", "body"] {
             assert!(bare.get(key).is_none(), "{key} is left out");
         }
+        // Review of csrf-test: without its space it would be the site's own.
+        let odd = vec![("cookie".into(), "a=b;\t\u{a0}__Host-csrf=c".into())];
+        let odd = HttpRequest { target: "/".into(), headers: odd, ..HttpRequest::default() };
+        assert_eq!(http_event(&odd, None)["cookies"], json!(["a=b", "\u{a0}__Host-csrf=c"]));
     }
 
     fn pair() -> (TcpStream, TcpStream) {
