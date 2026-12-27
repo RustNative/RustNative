@@ -252,6 +252,9 @@ impl Disk {
 
 impl StateStore for Disk {
     fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        if key != QUEUE && *self.fault.lock() != Fault::Locked {
+            return self.files.load(key);
+        }
         let nth = self.loads.fetch_add(1, Ordering::SeqCst);
         match *self.fault.lock() {
             Fault::Locked => Err(ServiceError::new("locked")),
@@ -286,8 +289,10 @@ impl StateStore for Disk {
                 failed = Some("dead");
                 return StateChange::Keep;
             }
-            self.check_claims(stored, queue);
-            *self.previous.lock() = stored.map(<[u8]>::to_vec);
+            if key == QUEUE {
+                self.check_claims(stored, queue);
+                *self.previous.lock() = stored.map(<[u8]>::to_vec);
+            }
             if fault == Fault::Late {
                 failed = Some("late");
             }
@@ -296,7 +301,7 @@ impl StateStore for Disk {
         if let Some(why) = failed.filter(|why| *why != "late") {
             return Err(ServiceError::new(why));
         }
-        let stored = self.files.load(key)?;
+        let stored = self.files.load(QUEUE)?;
         self.told.lock().extend(entries(stored.as_deref()).iter().map(key_of));
         failed.map_or(Ok(()), |why| Err(ServiceError::new(why)))
     }
@@ -359,6 +364,9 @@ struct Server {
     stolen: Vec<Id>,
     /// The mutations that were stored twice in one queue.
     doubled: Vec<Id>,
+    /// What a sign-out that was stored has dropped, and what was sent of it.
+    dropped: BTreeSet<Id>,
+    raised: Vec<Id>,
 }
 
 /// Which process began a request, of which mutation, and when.
@@ -415,6 +423,9 @@ fn item(request: &MutationRequest) -> (Id, Kind) {
 impl Server {
     fn answer(&mut self, request: &MutationRequest) -> Result<(), MutationError> {
         let (id, kind) = item(request);
+        if self.dropped.contains(&id) {
+            self.raised.push(id);
+        }
         self.keys.entry((id, request.force)).or_default().insert(request.key.clone());
         self.owners.entry(id).or_default().insert(request.owner.clone());
         if let Some(answer) = self.answers.get(&request.key) {
@@ -699,6 +710,11 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
                 for client in &process.clients {
                     client.set_owner(person(owner));
                 }
+                let mut disks = process.disks.iter();
+                if disks.all(|disk| *disk.fault.lock() == Fault::None) && !fuse.crashed() {
+                    let before = makers.iter().filter(|(_, by)| **by != owner);
+                    server.lock().dropped.extend(before.map(|(id, _)| *id));
+                }
             }
             Op::Open(window) => process.open(window),
             Op::Close(window) => drop(process.trees[window].take()),
@@ -765,6 +781,7 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
     assert_eq!(left, [], "everything left is sent (step {steps})");
     let server = server.lock();
     assert_eq!(server.unclaimed, [], "a request begins on a claim to it (step {steps})");
+    assert_eq!(server.raised, [], "a sign-out is for good (step {steps})");
     assert_eq!(server.doubled, [], "each is stored once (step {steps})");
     assert_eq!(server.stolen, [], "nobody takes over a live claim (step {steps})");
     assert_eq!(server.twice, [], "each is sent by one client at a time (step {steps})");
@@ -1073,6 +1090,26 @@ fn a_sign_out_the_store_refused_costs_nothing_made_after_signing_in_again() {
                 Op::Settle,
                 Op::Store(refused, Fault::None),
                 Op::Wait(60),
+            ]);
+        }
+    }
+}
+
+#[test]
+fn what_a_sign_out_dropped_stays_dropped_when_the_store_loses_the_queue() {
+    for back in [false, true] {
+        for again in 0..2 {
+            crash_everywhere(&[
+                Op::Network(Network::Down),
+                Op::Mutate(0, Kind::Fine),
+                Op::Mutate(1, Kind::Fine),
+                Op::SignIn(1),
+                Op::Lose(back),
+                Op::SignIn(0),
+                Op::Lose(back),
+                Op::Mutate(again, Kind::Fine),
+                Op::Network(Network::Up),
+                Op::Settle,
             ]);
         }
     }

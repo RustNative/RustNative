@@ -1187,6 +1187,21 @@ fn status(client: &QueryClient) -> rustnative_data::MutationStatus {
     client.store().read(rustnative_data::Cache::mutations)
 }
 
+#[test]
+fn the_frozen_note_of_a_sign_out_still_loads() {
+    use rustnative_data::mutation::{OFFLINE_QUEUE_KEY, SIGNED_OUT_KEY};
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let note = std::fs::read(fixtures.join("offline-queue/signed-out-v1.json")).unwrap();
+    let store = Arc::new(MemoryStateStore::new());
+    store.save(SIGNED_OUT_KEY, &note).unwrap();
+    store.save(OFFLINE_QUEUE_KEY, &stored_queue("2-written")).unwrap();
+    let client = QueryClient::new().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::Principal("alice".into()));
+    assert_eq!(client.queued_mutations(), [], "`k-1` was hers");
+    client.set_owner(Owner::SignedOut);
+    assert_eq!(client.queued_mutations().len(), 1, "`k-2` is nobody's");
+}
+
 fn stored(store: &MemoryStateStore) -> String {
     let queue = store.load(rustnative_data::mutation::OFFLINE_QUEUE_KEY).unwrap();
     String::from_utf8(queue.unwrap_or_default()).unwrap()
@@ -3012,6 +3027,9 @@ struct Faulty {
 
 impl StateStore for Faulty {
     fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        if key != rustnative_data::mutation::OFFLINE_QUEUE_KEY {
+            return self.inner.load(key);
+        }
         let nth = self.loads.fetch_add(1, Ordering::SeqCst);
         if self.not_there.load(Ordering::SeqCst) && nth % 3 == 1 {
             return Err(ServiceError::new("not on this thread"));
@@ -3241,6 +3259,91 @@ fn a_window_that_was_not_told_of_a_sign_out_puts_nothing_of_that_person_back() {
     other.set_online(false);
     other.set_online(true);
     assert_eq!(other.queued_mutations(), []);
+}
+
+#[test]
+fn a_sign_out_in_another_process_outlives_the_store_losing_the_queue() {
+    // This process has not looked at the store since, so it still remembers
+    // the mutation as its own; or the store has it again, going back a write.
+    for (back, ended) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("going back: {back}, the other ended: {ended}");
+        let store = Arc::new(MemoryStateStore::new());
+        let mut app = Harness::new(&["a"], &["milk"]);
+        let [here, there] = [client(), QueryClient::new()].map(|client| {
+            let client = client
+                .in_process(rustnative_data::mutation::Process::another())
+                .with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+            client.set_owner(Owner::Principal("alice".into()));
+            client.set_online(false);
+            client
+        });
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&sent);
+        here.register_mutation("add", move |request| {
+            log.lock().push(request.payload);
+            async { Ok(()) }
+        });
+        here.mutate(Mutation::new("add", "before the sign-out"));
+        let before = stored(&store);
+        there.set_owner(Owner::SignedOut);
+        let there = (!ended).then_some(there);
+        let key = rustnative_data::mutation::OFFLINE_QUEUE_KEY;
+        if back {
+            store.save(key, before.as_bytes()).unwrap();
+        } else {
+            store.remove(key).unwrap();
+        }
+        here.set_online(true);
+        app.settle();
+        assert_eq!(*sent.lock(), Vec::<serde_json::Value>::new(), "{case}");
+        assert_eq!(here.queued_mutations(), [], "{case}");
+        assert!(!stored(&store).contains("before"), "{case}");
+        // Here nobody signed out.
+        here.mutate(Mutation::new("add", "after it"));
+        app.settle();
+        assert_eq!(*sent.lock(), ["after it"], "{case}");
+        drop(there);
+    }
+}
+
+#[test]
+fn what_another_process_signed_out_is_not_shown_while_the_store_is_full() {
+    let store = Arc::new(Faulty::default());
+    let _app = Harness::new(&["a"], &["milk"]);
+    let [here, there] = [client(), QueryClient::new()].map(|client| {
+        let client = client
+            .in_process(rustnative_data::mutation::Process::another())
+            .with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+        client.set_owner(Owner::Principal("alice".into()));
+        client.set_online(false);
+        client
+    });
+    here.mutate(Mutation::new("add", "before the sign-out"));
+    there.set_owner(Owner::SignedOut);
+    store.full.store(true, Ordering::SeqCst);
+    here.mutate(Mutation::new("add", "after it"));
+    let queued = here.queued_mutations().into_iter().map(|queued| queued.payload);
+    assert_eq!(queued.collect::<Vec<_>>(), ["after it"]);
+}
+
+#[test]
+fn the_note_of_a_sign_out_goes_when_what_it_dropped_would_have_expired() {
+    let store = Arc::new(MemoryStateStore::new());
+    let _app = Harness::new(&["a"], &["milk"]);
+    let process = rustnative_data::mutation::Process::another();
+    let client = client()
+        .in_process(Arc::clone(&process))
+        .with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_online(false);
+    for day in 0..3 {
+        process.set_clock_ahead(day * 25 * 60 * 60);
+        client.set_owner(Owner::Principal("alice".into()));
+        client.mutate(Mutation::new("add", day));
+        client.set_owner(Owner::SignedOut);
+        let note = store.load(rustnative_data::mutation::SIGNED_OUT_KEY).unwrap().unwrap();
+        let note: serde_json::Value = serde_json::from_slice(&note).unwrap();
+        assert_eq!(note["dropped"].as_object().unwrap().len(), 1, "day {day}");
+    }
 }
 
 #[test]

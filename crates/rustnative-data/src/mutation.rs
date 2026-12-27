@@ -184,6 +184,8 @@
 //! started, is stored again from memory:
 //!
 //! - What another process made is left to that one.
+//! - What a sign-out dropped, in whichever process, is not put back. It is
+//!   noted under a key of its own, without a name, until it would have expired.
 //! - A mutation that another process sent, or the person gave up there, since
 //!   this one last looked, cannot be told from a lost one. It is sent again,
 //!   under the same key; so is one that is on its way elsewhere.
@@ -201,7 +203,9 @@
 //!   [`QueryClient::queued_mutations`], keeps them signed in.
 //!
 //! Either is final: a store that loses the queue afterwards, or goes back to
-//! the one before, does not bring them back.
+//! the one before, does not bring them back. (One that loses everything, the
+//! note of a sign-out too, does in a process where the person is still named;
+//! they are sent as that person, from there.)
 //!
 //! [`StateStore`]: rustnative_core::StateStore
 //! [`Cache::held_up`]: crate::Cache::held_up
@@ -228,6 +232,73 @@ use crate::stored;
 
 /// Where the offline queue is kept in the state store.
 pub const OFFLINE_QUEUE_KEY: &str = "rustnative.data.offline-mutations";
+
+/// Where the mutations that a sign-out dropped are noted. Apart from the
+/// queue: when the store loses that, or goes back to an older one, another
+/// process sees by it that they are not to be sent.
+#[doc(hidden)]
+pub const SIGNED_OUT_KEY: &str = "rustnative.data.offline-mutations.signed-out";
+
+/// The version of [`SignedOut`] this version writes.
+const SIGNED_OUT_VERSION: u32 = 1;
+
+/// What is stored under [`SIGNED_OUT_KEY`]. It names nobody.
+#[derive(Serialize, Deserialize)]
+struct SignedOut {
+    version: u32,
+    /// The first keys, and when each mutation expires, and its note with it.
+    dropped: BTreeMap<String, u64>,
+}
+
+fn decode_signed_out(bytes: &[u8]) -> Result<BTreeMap<String, u64>, String> {
+    let stored = serde_json::from_slice::<SignedOut>(bytes).map_err(|error| json_error(&error))?;
+    if stored.version != SIGNED_OUT_VERSION {
+        return Err(format!("it is a note of version {}", stored.version));
+    }
+    Ok(stored.dropped)
+}
+
+/// Notes in `store` what the sign-outs in `owed` drop, those that only the
+/// store knows of included; what any sign-out has dropped.
+fn note_sign_outs(
+    store: &dyn StateStore,
+    owed: &mut [Change],
+    now: u64,
+) -> Result<BTreeMap<String, u64>, ServiceError> {
+    let signs_out = owed.iter().any(|change| matches!(change, Change::DropOwner(..)));
+    if signs_out {
+        let queue = store.load(OFFLINE_QUEUE_KEY)?;
+        // One that does not decode is set aside when the queue is changed.
+        if let Some(Ok(stored)) = queue.map(|queue| decode_queue(&queue)) {
+            for change in &mut *owed {
+                change.note(&stored.mutations);
+            }
+        }
+    } else {
+        match store.load(SIGNED_OUT_KEY)?.map(|bytes| decode_signed_out(&bytes)) {
+            None => return Ok(BTreeMap::new()),
+            Some(Ok(dropped)) => return Ok(dropped),
+            Some(Err(_)) => {} // set aside, and said, below
+        }
+    }
+    let mut dropped = BTreeMap::new();
+    stored::change(store, SIGNED_OUT_KEY, decode_signed_out, |stored| {
+        dropped = stored.unwrap_or_default();
+        let known = dropped.len();
+        for change in &*owed {
+            if let Change::DropOwner(_, keys) = change {
+                dropped.extend(keys.iter().map(|(key, expires)| (key.clone(), *expires)));
+            }
+        }
+        if dropped.len() == known {
+            return Ok(None);
+        }
+        dropped.retain(|_, expires| *expires > now);
+        let note = SignedOut { version: SIGNED_OUT_VERSION, dropped: dropped.clone() };
+        serde_json::to_vec(&note).map(Some).map_err(|error| ServiceError::new(error.to_string()))
+    })?;
+    Ok(dropped)
+}
 
 /// The version of the stored queue this version writes (`docs/formats.md`).
 const QUEUE_VERSION: u32 = 2;
@@ -724,10 +795,11 @@ enum Change {
     /// unless another process has taken it over.
     Replace(String, QueuedMutation),
     Remove(String),
-    /// All of the owner's, the first time the store is given it, and the
-    /// mutations under these first keys, which the client knew of. Later only
-    /// these, so that what the same person has made since stays.
-    DropOwner(Option<Owner>, HashSet<String>),
+    /// The mutations under these first keys, with when they expire: all of the
+    /// owner's when it was made. What the store alone knew of is added the
+    /// first time the store is asked, and the owner taken away, so that what
+    /// the same person has made since stays.
+    DropOwner(Option<Owner>, BTreeMap<String, u64>),
     /// The mutations under these keys, made while nobody was named, are the
     /// owner's.
     Name(HashSet<String>, Owner),
@@ -739,7 +811,7 @@ impl Change {
         if let Self::DropOwner(Some(owner), keys) = self {
             let dropped = queue.iter().filter_map(Entry::mutation);
             let dropped = dropped.filter(|queued| queued.owner == *owner);
-            keys.extend(dropped.map(|queued| first_key(&queued.key).to_owned()));
+            keys.extend(dropped.map(|one| (first_key(&one.key).to_owned(), one.expires)));
         }
     }
 
@@ -765,11 +837,7 @@ impl Change {
                 }
             }
             Self::Remove(key) => queue.retain(|entry| !entry.is(key)),
-            Self::DropOwner(owner, keys) => queue.retain(|entry| {
-                entry.mutation().is_none_or(|queued| {
-                    owner.as_ref() != Some(&queued.owner) && !keys.contains(first_key(&queued.key))
-                })
-            }),
+            Self::DropOwner(_, keys) => drop_from(queue, keys),
             Self::Name(keys, owner) => {
                 for entry in queue {
                     if let Entry::Known(Known { mutation, .. }) = entry {
@@ -781,6 +849,13 @@ impl Change {
             }
         }
     }
+}
+
+/// Takes the mutations under the first keys `dropped` out of `queue`.
+fn drop_from(queue: &mut Vec<Entry>, dropped: &BTreeMap<String, u64>) {
+    queue.retain(|entry| {
+        entry.mutation().is_none_or(|queued| !dropped.contains_key(first_key(&queued.key)))
+    });
 }
 
 /// What the clients of one process share. Public only for the tests that run
@@ -1106,17 +1181,14 @@ impl Mutations {
             Change::Remove(key) => {
                 self.process.ours.lock().remove(first_key(key));
             }
-            Change::DropOwner(_, keys) => {
-                self.process.ours.lock().retain(|ours| !keys.contains(ours));
-            }
-            Change::Replace(..) | Change::Name(..) => {}
+            Change::Replace(..) | Change::Name(..) | Change::DropOwner(..) => {}
         }
         change.apply(&mut self.queue, &self.process);
         // What the store never had is not added first.
         self.owed.retain(|one| match (one, &change) {
             (Change::Add(queued), Change::Remove(key)) => first_key(&queued.key) != first_key(key),
             (Change::Add(queued), Change::DropOwner(_, keys)) => {
-                !keys.contains(first_key(&queued.key))
+                !keys.contains_key(first_key(&queued.key))
             }
             _ => true,
         });
@@ -1222,39 +1294,49 @@ impl Mutations {
             let (mut read, mut owed) = (Vec::new(), std::mem::take(&mut self.owed));
             // The queue as it is stored after this step, and whether by it.
             let (mut history, mut wrote) = (None, false);
-            let saved = stored::change(&*store, OFFLINE_QUEUE_KEY, decode_queue, |stored| {
-                now = process.now();
-                let stored = stored.map(|stored| {
-                    read = stored.mutations;
-                    // As an earlier version stored it: seen, but by no name.
-                    stored.written.unwrap_or_default()
-                });
-                let put_back = self.has_lost(stored.as_ref()) && self.restore(&mut read, &queue);
-                history = stored.filter(|_| !put_back);
-                for change in &owed {
-                    change.apply(&mut read, &process);
-                }
-                let unexpired = read.len();
-                done.expired = self.expire(&mut read, now);
-                let expired = read.len() != unexpired;
-                done.next = if ready { self.next(&read, &held, now) } else { None };
-                let sending = done.next.as_ref().map(|next| next.key.as_str()).or(self.sending());
-                let claimed = sending.is_some_and(|key| claim(&mut read, key, &process.id, now));
-                if owed.is_empty() && !expired && !claimed && !put_back {
-                    return Ok(None);
-                }
-                // One without a name is an earlier version's: named now.
-                let known = history.take().filter(|known| !known.queue.is_empty());
-                let next = known.unwrap_or_else(History::begun).and_one();
-                let queue = encode_queue(&read, &next)?;
-                (history, wrote) = (Some(next), true);
-                Ok(Some(queue))
-            });
+            let dropped = note_sign_outs(&*store, &mut owed, process.now());
             for change in &mut owed {
                 if let Change::DropOwner(owner, _) = change {
                     *owner = None;
                 }
             }
+            let saved = dropped.and_then(|dropped| {
+                drop_from(&mut queue, &dropped);
+                stored::change(&*store, OFFLINE_QUEUE_KEY, decode_queue, |stored| {
+                    now = process.now();
+                    let stored = stored.map(|stored| {
+                        read = stored.mutations;
+                        // As an earlier version stored it: seen, but by no name.
+                        stored.written.unwrap_or_default()
+                    });
+                    let put_back =
+                        self.has_lost(stored.as_ref()) && self.restore(&mut read, &queue);
+                    history = stored.filter(|_| !put_back);
+                    for change in &owed {
+                        change.apply(&mut read, &process);
+                    }
+                    let undropped = read.len();
+                    drop_from(&mut read, &dropped);
+                    let cut = read.len() != undropped;
+                    let unexpired = read.len();
+                    done.expired = self.expire(&mut read, now);
+                    let expired = read.len() != unexpired;
+                    done.next = if ready { self.next(&read, &held, now) } else { None };
+                    let sending =
+                        done.next.as_ref().map(|next| next.key.as_str()).or(self.sending());
+                    let claimed =
+                        sending.is_some_and(|key| claim(&mut read, key, &process.id, now));
+                    if owed.is_empty() && !cut && !expired && !claimed && !put_back {
+                        return Ok(None);
+                    }
+                    // One without a name is an earlier version's: named now.
+                    let known = history.take().filter(|known| !known.queue.is_empty());
+                    let next = known.unwrap_or_else(History::begun).and_one();
+                    let queue = encode_queue(&read, &next)?;
+                    (history, wrote) = (Some(next), true);
+                    Ok(Some(queue))
+                })
+            });
             self.owed = owed;
             self.unsaved = saved.as_ref().err().map(ToString::to_string);
             if saved.is_ok() {
@@ -1262,8 +1344,9 @@ impl Mutations {
                 if wrote {
                     self.newest.clone_from(&self.owed);
                     // What was added is remembered, and put back if it is still
-                    // to be.
-                    self.newest.retain(|change| !matches!(change, Change::Add(_)));
+                    // to be. What a sign-out dropped is noted elsewhere.
+                    self.newest
+                        .retain(|change| !matches!(change, Change::Add(_) | Change::DropOwner(..)));
                 } else if history != self.seen {
                     self.newest.clear();
                 }
@@ -1812,8 +1895,10 @@ impl QueryClient {
     ///   application ends before it accepts, they are still there for the
     ///   next run, which sends them only when that owner signs in again. What
     ///   the same person makes after signing in again is not dropped, however
-    ///   late the store accepts. Nor is what this client had not seen yet
-    ///   (another process's), if the store refuses when this is called.
+    ///   late the store accepts. If the store cannot be read when this is
+    ///   called, what this client had not seen yet (another process's) stays,
+    ///   too. A process that was not told of this, and still names that owner,
+    ///   does not bring back what was dropped, but sends what is made there.
     /// - [`MutationStatus::dropped`], [`MutationStatus::rejected`], and
     ///   [`Cache::held_up`](crate::Cache::held_up) start from nothing.
     ///
@@ -1842,7 +1927,7 @@ impl QueryClient {
         } else {
             let ended = {
                 let mut mutations = self.inner.mutations.borrow_mut();
-                mutations.owe(Change::DropOwner(Some(previous), HashSet::new()));
+                mutations.owe(Change::DropOwner(Some(previous), BTreeMap::new()));
                 (mutations.busy.take(), std::mem::take(&mut mutations.optimistic))
             };
             // The application's: dropped with nothing borrowed.
