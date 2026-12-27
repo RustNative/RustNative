@@ -310,6 +310,46 @@ mod tests {
         }
     }
 
+    /// Asks for a window and an animation with each click.
+    #[derive(Default)]
+    struct Asks(Option<(crate::WindowRequests, crate::AnimationRequests)>);
+
+    impl Component for Asks {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self::default()
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::button("it", "Ask")
+        }
+        fn render(&mut self, context: &mut crate::ComponentContext<'_, ()>) -> Node {
+            self.0 = Some((context.windows(), context.animations()));
+            self.view()
+        }
+        fn update(&mut self, _: Event) {
+            let (windows, animations) = self.0.as_ref().unwrap();
+            windows.quit();
+            animations.cancel("it", crate::AnimatedProperty::Opacity);
+        }
+    }
+
+    #[test]
+    fn a_tree_forgets_what_no_host_will_do() {
+        let mut tree = ComponentTree::new(Asks::default());
+        tree.dispatch(Event::Click { target: at() });
+        tree.forget_host_requests();
+        assert_eq!(tree.take_window_commands().len(), 0);
+        assert_eq!(tree.take_animation_requests().len(), 0);
+        tree.dispatch(Event::Click { target: at() });
+        assert_eq!(tree.take_window_commands().len(), 1);
+        assert_eq!(tree.take_animation_requests().len(), 1, "a host that has them gets them");
+    }
+
     /// A field that a click takes away, or only disables, and the focus it
     /// heard of.
     struct Field {

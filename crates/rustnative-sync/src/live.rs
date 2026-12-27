@@ -1952,6 +1952,7 @@ fn run_session<A: LiveApp>(
             keyed = view.clone();
         }
         InputRequest::caret_areas(tree.take_input_requests(), &keys, &mut carets);
+        tree.forget_host_requests();
         let Some(sender) = room else { continue };
         let mut batch = Vec::new();
         let changed = last.as_ref() != Some(&view);

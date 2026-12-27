@@ -644,6 +644,7 @@ pub mod host {
                 let view = host.show();
                 let mut encoded = crate::live::encode(&view, &host.names, &host.options, None);
                 let requests = host.tree.take_input_requests();
+                host.tree.forget_host_requests();
                 if !(host.carets.is_empty() && requests.is_empty()) {
                     let carets = &mut host.carets;
                     rustnative_core::InputRequest::caret_areas(requests, &host.shown, carets);

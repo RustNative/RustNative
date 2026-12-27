@@ -3,8 +3,9 @@
 
 use proptest::prelude::*;
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, AccessibleActionKind, CalendarDate, ItemExtent,
-    LayoutStyle, ManualExecutor, NodeId, Rect, VirtualElement, VirtualListStyle,
+    AccessibilityInfo, AccessibilityRole, AccessibleActionKind, CalendarDate, ComponentContext,
+    ItemExtent, LayoutStyle, ManualExecutor, NodeId, Rect, Size, VirtualElement, VirtualListStyle,
+    Window, WindowRequests,
 };
 
 use super::*;
@@ -35,10 +36,15 @@ impl Heard {
 }
 
 /// One node of every kind, and one of each that nobody can use. It tells the
-/// test what it hears.
+/// test what it hears, and asks for a window with each click on `open`.
 struct Board {
     heard: mpsc::Sender<Heard>,
+    windows: Option<WindowRequests>,
+    held: Arc<()>,
 }
+
+/// The window's own component.
+struct Held(Arc<()>);
 
 macro_rules! no_props {
     () => {
@@ -52,6 +58,14 @@ macro_rules! no_props {
         }
         fn set_props(&mut self, (): ()) {}
     };
+}
+
+impl Component for Held {
+    no_props!();
+    fn view(&self) -> Node {
+        Node::label("held", Arc::strong_count(&self.0).to_string())
+    }
+    fn update(&mut self, _: Event) {}
 }
 
 impl Component for Board {
@@ -90,18 +104,26 @@ impl Component for Board {
             ],
         )
     }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.windows = Some(context.windows());
+        self.view()
+    }
     fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { target } if target == NodeId::from_key("open")) {
+            let window = Window::new("Held", Size::new(100, 100));
+            self.windows.as_ref().unwrap().open(Held(Arc::clone(&self.held)), window, None);
+        }
         self.heard.send(Heard::of(&event)).unwrap();
     }
 }
 
-struct BoardApp(Mutex<mpsc::Sender<Heard>>);
+struct BoardApp(Mutex<mpsc::Sender<Heard>>, Arc<()>);
 
 impl LiveApp for BoardApp {
     type Root = Board;
     fn root(&self, _: Option<Value>) -> Board {
         let heard = self.0.lock().unwrap().clone();
-        Board { heard }
+        Board { heard, windows: None, held: Arc::clone(&self.1) }
     }
 }
 
@@ -109,6 +131,7 @@ impl LiveApp for BoardApp {
 struct Client {
     commands: Commands,
     heard: mpsc::Receiver<Heard>,
+    held: Arc<()>,
     frames: async_mpsc::Receiver<Vec<ServerFrame>>,
     events: u64,
     answered: u64,
@@ -120,14 +143,15 @@ impl Client {
         let (commands, inbox) = Inbox::new();
         let scheduler = Scheduler::with_executor(Arc::new(ManualExecutor::new()));
         let (tells, heard) = mpsc::channel();
-        let app = BoardApp(Mutex::new(tells));
+        let held = Arc::<()>::default();
+        let app = BoardApp(Mutex::new(tells), Arc::clone(&held));
         std::thread::spawn(move || {
             run_session(&app, Services::default(), None, &mut None, &scheduler, inbox);
         });
         let (outbound, frames) = async_mpsc::channel(BATCHES);
         commands.send(Command::Attach(1, outbound, None)).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
-        Self { commands, heard, frames, events: 0, answered: 0, runtime }
+        Self { commands, heard, held, frames, events: 0, answered: 0, runtime }
     }
 
     fn sends(&mut self, event: WireEvent) {
@@ -268,6 +292,18 @@ fn no_focus_goes_to_a_node_that_cannot_have_it() {
     // Read-only text is read, and copied, with the focus in it.
     client.focuses("fixed");
     assert_eq!(client.heard(), [Heard::Focused("fixed".into())]);
+}
+
+#[test]
+fn a_session_keeps_no_window_nobody_opens() {
+    let mut client = Client::new();
+    client.settled();
+    let before = Arc::strong_count(&client.held);
+    for _ in 0..100 {
+        client.sends(WireEvent::Click { target: "open".into() });
+    }
+    assert_eq!(client.heard().len(), 100);
+    assert_eq!(Arc::strong_count(&client.held), before, "requests are still kept");
 }
 
 const KEYS: [&str; 14] = [

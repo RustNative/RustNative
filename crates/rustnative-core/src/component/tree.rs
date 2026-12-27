@@ -2117,6 +2117,15 @@ impl ComponentTree {
         self.animation_requests.borrow_mut().drain(..).collect()
     }
 
+    /// Lets go of the windows and animations components asked for since the
+    /// last call: for a host that has none to give (a live session, a page).
+    /// Such a host calls this after every dispatch, as one that has them
+    /// takes them: they would wait for it for as long as the tree lives.
+    pub fn forget_host_requests(&mut self) {
+        self.window_commands.borrow_mut().clear();
+        self.animation_requests.borrow_mut().clear();
+    }
+
     pub(crate) fn animation_requests(&self) -> &Rc<RefCell<VecDeque<AnimationRequest>>> {
         &self.animation_requests
     }
