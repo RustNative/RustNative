@@ -860,6 +860,35 @@ mod tests {
         assert_eq!(format_file(&rs).expect("formats again"), formatted);
     }
 
+    // The formatter is not known to lose a comment, so it is told that one is
+    // lost. That `format_file` asks at all, the compiler holds: the function
+    // has no other caller, and dead code is an error.
+    #[test]
+    fn a_result_that_lost_or_doubled_a_comment_is_refused() {
+        let path = Path::new("notes.rs");
+        let source = "fn v() {\n    // one\n    a();\n    /* two\n       lines */\n}\n";
+        let said = |formatted: &str| {
+            keeps_comments(path, source, formatted).err().map(|error| error.to_string())
+        };
+        assert_eq!(said(source), None);
+        // Only a comment's indentation may change.
+        assert_eq!(said("// one\n/* two\nlines */"), None);
+
+        let lost = |line: u32, comment: &str| {
+            Some(format!(
+                "notes.rs:{line}: formatting would drop the comment `{comment}`; \
+                 the file is left as it is"
+            ))
+        };
+        assert_eq!(said("/* two\nlines */"), lost(2, "// one"));
+        assert_eq!(said("// one"), lost(4, "/* two"));
+        assert_eq!(said("// One\n/* two\nlines */"), lost(2, "// one"), "other words");
+        assert_eq!(said("// one /* two\nlines"), lost(2, "// one"), "two made into one");
+
+        let doubled = said("// one\n// one\n/* two\nlines */").expect("refused");
+        assert!(doubled.contains("would duplicate the comment `// one`"), "{doubled}");
+    }
+
     // L2-F3, L10-F1
     #[test]
     fn fmt_keeps_comments_in_an_rsx_file() {
