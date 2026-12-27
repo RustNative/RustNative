@@ -382,14 +382,14 @@ fn a_page_of_another_export_is_loaded_whole() {
     };
     page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", wait).unwrap();
     // The runtime of the page this document began with.
-    page.eval("globalThis.rn = import(document.querySelector('script[src]').src); null").unwrap();
+    page.eval("(globalThis.rn = import(document.querySelector('script[src]').src), null)").unwrap();
     page.eval("rn.then((rn) => rn.go('/about/'))").unwrap();
     shows("About");
     assert_eq!(page.eval("typeof globalThis.rn").unwrap(), "object", "one build: swapped in");
     page.eval("rn.then((rn) => rn.go('/'))").unwrap();
     shows("Counter");
     serve(&server, &second, &two, "default-src 'self'");
-    page.eval("rn.then((rn) => { rn.go('/about/'); }); null").unwrap();
+    page.eval("(rn.then((rn) => { rn.go('/about/'); }), null)").unwrap();
     page.wait_until("typeof globalThis.rn === 'undefined'", wait).unwrap();
     shows("About");
     for folder in [first, second] {
@@ -485,6 +485,18 @@ fn an_exported_site_works_from_a_static_host() {
         reason = "best-effort cleanup: the path may already be gone"
     )]
     let _ = std::fs::remove_dir_all(&folder);
+}
+
+// The worker lies in a folder and is the whole site's: without this a browser
+// refuses it.
+#[test]
+fn an_exported_service_worker_is_allowed_the_whole_site() {
+    let folder = fresh("worker");
+    site().pwa(rustnative_web::pwa::Pwa::new("Exported")).export(&folder).unwrap();
+    let headers = std::fs::read_to_string(folder.join("_headers")).unwrap();
+    std::fs::remove_dir_all(&folder).unwrap();
+    let worker = headers.split("\n\n").find(|rule| rule.starts_with("/_rn/sw.js\n")).unwrap();
+    assert!(worker.lines().any(|line| line == "  Service-Worker-Allowed: /"), "{worker}");
 }
 
 /// Decodes a source map's `mappings`: for each generated line, the source

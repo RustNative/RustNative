@@ -69,7 +69,11 @@ microtask, however many events arrived in it; effects run after the patch.
   names and types; anything else is dropped and the component starts from
   its default.
 - A `Persisted<S>` client component keeps its state in `localStorage`, so
-  it comes back as the person left it.
+  it comes back as the person left it. A page writes it only when it changed
+  there, so one that is only looked at leaves what another page kept. A start
+  value from the server is not kept until something changes; a change made by
+  `init` or a lifecycle event counts as one. The whole state is written, and
+  the last change wins, also one made in an older page that was returned to.
 - Typed query parameters (`C13-2`): `request.query_as::<T>()` reads the
   query as a `T` (each value parsed as its field's type, with the type's
   defaults for what is missing), and `query_string(&value)` writes one; the

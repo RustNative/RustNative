@@ -187,7 +187,7 @@ fn the_web_column_of_the_checklist_in_a_browser() {
     // Row 22: a token changes in place. The element is the one already on
     // the page (marked before the change), restyled, and the page did not
     // reload (the mark on `window` survives).
-    page.eval("window.__tinted = document.querySelector('[id$=\"tinted\"]'); true").unwrap();
+    page.eval("(window.__tinted = document.querySelector('[id$=\"tinted\"]'), true)").unwrap();
     let before = computed(&page, "tinted", "background-color");
     page.eval(&format!(
         "(async () => {{ (await {}).applyTokens({{ 'color-blue-500': 'rgb(1, 2, 3)' }}); return true; }})()",

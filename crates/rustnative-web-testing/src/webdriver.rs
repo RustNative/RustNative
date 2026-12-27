@@ -15,9 +15,6 @@ use serde_json::{Value, json};
 
 use crate::{Error, Result};
 
-/// The name of the one page a session drives.
-pub(crate) const PAGE: &str = "webdriver";
-
 /// The browser `executable` drives, if it is a WebDriver server.
 pub(crate) fn browser_of(executable: &Path) -> Option<&'static str> {
     match executable.file_stem()?.to_str()? {
@@ -45,7 +42,8 @@ pub(crate) struct Driver {
     port: u16,
     session: String,
     version: String,
-    paged: bool,
+    /// The windows opened, and the one the session is in, the last asked.
+    windows: Vec<String>,
 }
 
 impl Driver {
@@ -72,7 +70,7 @@ impl Driver {
             text("/capabilities/browserName").unwrap_or(browser),
             text("/capabilities/browserVersion").unwrap_or("unknown"),
         );
-        Ok(Self { port, session: session.to_owned(), version, paged: false })
+        Ok(Self { port, session: session.to_owned(), version, windows: Vec::new() })
     }
 
     fn post(&self, path: &str, body: &Value, timeout: Duration) -> Result<Value> {
@@ -88,13 +86,27 @@ impl Driver {
         self.act(&json!({ "type": "key", "id": "keyboard", "actions": actions }), timeout)
     }
 
-    /// The `DevTools` command `method`, as WebDriver's.
+    /// The session drives the window `page` from here on.
+    fn enter(&mut self, page: &str, timeout: Duration) -> Result<()> {
+        if self.windows.last().is_none_or(|last| last != page) {
+            self.post("window", &json!({ "handle": page }), timeout)?;
+            self.windows.retain(|window| window != page);
+            self.windows.push(page.to_owned());
+        }
+        Ok(())
+    }
+
+    /// The `DevTools` command `method`, as WebDriver's, in the window `page`.
     pub(crate) fn call(
         &mut self,
+        page: Option<&str>,
         method: &str,
         params: &Value,
         timeout: Duration,
     ) -> Result<Value> {
+        if let Some(page) = page {
+            self.enter(page, timeout)?;
+        }
         match method {
             "Browser.getVersion" => {
                 Ok(json!({ "product": self.version, "protocolVersion": "WebDriver" }))
@@ -103,30 +115,54 @@ impl Driver {
                 let path = format!("/session/{}", self.session);
                 request(self.port, "DELETE", &path, &Value::Null, timeout)
             }
-            "Target.createTarget" if self.paged => {
-                Err(Error::Protocol("a WebDriver browser has one page".into()))
-            }
+            // The session opens with a window, which is the first page.
             "Target.createTarget" => {
-                self.paged = true;
-                Ok(json!({ "targetId": PAGE }))
+                let window = if self.windows.is_empty() {
+                    let path = format!("/session/{}/window", self.session);
+                    request(self.port, "GET", &path, &Value::Null, timeout)?
+                } else {
+                    self.post("window/new", &json!({ "type": "tab" }), timeout)?["handle"].take()
+                };
+                let window = window
+                    .as_str()
+                    .ok_or_else(|| Error::Protocol(format!("no window: {window}")))?
+                    .to_owned();
+                self.enter(&window, timeout)?;
+                Ok(json!({ "targetId": window }))
             }
-            "Target.attachToTarget" => Ok(json!({ "sessionId": PAGE })),
-            "Page.enable" | "Runtime.enable" | "Network.enable" | "Log.enable" => Ok(json!({})),
+            "Target.attachToTarget" => Ok(json!({ "sessionId": params["targetId"] })),
+            // The window that is driven is the one in front, and has the focus.
+            "Page.enable"
+            | "Runtime.enable"
+            | "Network.enable"
+            | "Log.enable"
+            | "Emulation.setFocusEmulationEnabled" => Ok(json!({})),
             // Answers once the page has loaded.
             "Page.navigate" => {
                 self.post("url", &json!({ "url": params["url"] }), timeout)?;
                 Ok(json!({}))
             }
             "Runtime.evaluate" => {
-                // The page's own `eval`, so a list of statements has the
-                // value of its last one, as `DevTools` gives it; a page
-                // whose policy forbids `eval` cannot be asked this way.
-                let script = "const done = arguments[1]; \
-                    (async () => (0, eval)(arguments[0]))().then( \
-                      (value) => done({ value: value === undefined ? null : value }), \
-                      (error) => done({ error: String((error && error.stack) || error) }))";
-                let body = json!({ "script": script, "args": [params["expression"]] });
-                let answer = self.post("execute/async", &body, timeout)?;
+                // As an expression of the driver's own script, which no
+                // page's policy forbids. What is none (a list of statements)
+                // does not parse, so nothing of it has run: the page's own
+                // `eval` gives the value of the last one, as `DevTools` does.
+                let expression = &params["expression"];
+                let ask = |value: &str| {
+                    let script = format!(
+                        "const done = arguments[1]; (async () => ({value}\n))().then( \
+                         (value) => done({{ value: value === undefined ? null : value }}), \
+                         (error) => done({{ error: `${{error}}\\n${{(error && error.stack) || ''}}` }}))"
+                    );
+                    let body = json!({ "script": script, "args": [expression] });
+                    self.post("execute/async", &body, timeout)
+                };
+                let answer = match ask(expression.as_str().unwrap_or_default()) {
+                    Err(Error::Protocol(error)) if error.contains("javascript error") => {
+                        ask("(0, eval)(arguments[0])")?
+                    }
+                    answer => answer?,
+                };
                 Ok(match answer.get("error") {
                     Some(error) => json!({ "exceptionDetails": { "text": error } }),
                     None => json!({ "result": { "value": answer["value"] } }),
@@ -156,19 +192,22 @@ impl Driver {
                 let steps = ["keyDown", "keyUp"].map(|kind| json!({ "type": kind, "value": text }));
                 self.keys(&steps, timeout)
             }
+            // The whole press at once: Safari's driver loses events of a key
+            // that one request presses and the next releases.
+            "Input.dispatchKeyEvent" if params["type"] == "keyUp" => Ok(json!({})),
             "Input.dispatchKeyEvent" => {
-                let kind = &params["type"];
                 let held = params["modifiers"].as_u64().unwrap_or_default();
-                let mut steps: Vec<Value> =
-                    [(1, '\u{e00a}'), (2, '\u{e009}'), (4, '\u{e03d}'), (8, '\u{e008}')]
+                let mut keys: Vec<&str> =
+                    [(1, "\u{e00a}"), (2, "\u{e009}"), (4, "\u{e03d}"), (8, "\u{e008}")]
                         .into_iter()
                         .filter(|(bit, _)| held & bit != 0)
-                        .map(|(_, key)| json!({ "type": kind, "value": key }))
+                        .map(|(_, key)| key)
                         .collect();
-                let key = key(params["key"].as_str().unwrap_or_default());
-                let at = if kind == "keyUp" { 0 } else { steps.len() };
-                steps.insert(at, json!({ "type": kind, "value": key }));
-                self.keys(&steps, timeout)
+                keys.push(key(params["key"].as_str().unwrap_or_default()));
+                let step = |kind: &str, key: &&str| json!({ "type": kind, "value": key });
+                let down = keys.iter().map(|key| step("keyDown", key));
+                let up = keys.iter().rev().map(|key| step("keyUp", key));
+                self.keys(&down.chain(up).collect::<Vec<_>>(), timeout)
             }
             _ => Err(Error::Protocol(format!("{method} needs the DevTools protocol"))),
         }
@@ -310,6 +349,10 @@ mod tests {
                 let (status, value) = if path == "POST /session" {
                     let capabilities = json!({ "browserName": "firefox", "browserVersion": "9" });
                     (200, json!({ "sessionId": "s", "capabilities": capabilities }))
+                } else if path == "GET /session/s/window" {
+                    (200, json!("first"))
+                } else if path.ends_with("/window/new") {
+                    (200, json!({ "handle": "second", "type": "tab" }))
                 } else if path.ends_with("/execute/async") {
                     (200, json!({ "value": 7 }))
                 } else if path.ends_with("/url") && body["url"] == "bad" {
@@ -336,16 +379,16 @@ mod tests {
         let port = server(Arc::clone(&asked));
         let wait = Duration::from_secs(5);
         let mut driver = Driver::connect(port, "firefox", &AtomicBool::new(false)).unwrap();
-        let version = driver.call("Browser.getVersion", &json!({}), wait).unwrap();
+        let version = driver.call(None, "Browser.getVersion", &json!({}), wait).unwrap();
         assert_eq!(version["product"], "firefox/9");
-        let seven = driver.call("Runtime.evaluate", &json!({ "expression": "3 + 4" }), wait);
+        let seven = driver.call(None, "Runtime.evaluate", &json!({ "expression": "3 + 4" }), wait);
         assert_eq!(seven.unwrap(), json!({ "result": { "value": 7 } }));
         asked.lock().unwrap().clear();
 
         let down = json!({ "type": "keyDown", "key": "Tab", "modifiers": 8 });
-        driver.call("Input.dispatchKeyEvent", &down, wait).unwrap();
+        driver.call(None, "Input.dispatchKeyEvent", &down, wait).unwrap();
         let up = json!({ "type": "keyUp", "key": "Tab", "modifiers": 8 });
-        driver.call("Input.dispatchKeyEvent", &up, wait).unwrap();
+        driver.call(None, "Input.dispatchKeyEvent", &up, wait).unwrap();
         let keys: Vec<Value> = asked
             .lock()
             .unwrap()
@@ -353,12 +396,30 @@ mod tests {
             .map(|(_, body)| body["actions"][0]["actions"].clone())
             .collect();
         let step = |kind: &str, key: &str| json!({ "type": kind, "value": key });
-        assert_eq!(keys[0], json!([step("keyDown", "\u{e008}"), step("keyDown", "\u{e004}")]));
-        assert_eq!(keys[1], json!([step("keyUp", "\u{e004}"), step("keyUp", "\u{e008}")]));
+        let (shift, tab) = ("\u{e008}", "\u{e004}");
+        let press = [
+            step("keyDown", shift),
+            step("keyDown", tab),
+            step("keyUp", tab),
+            step("keyUp", shift),
+        ];
+        assert_eq!(keys, [json!(press)], "a press is one request");
 
-        let bad = driver.call("Page.navigate", &json!({ "url": "bad" }), wait).unwrap_err();
+        // Each page is a window: the first is the session's own.
+        let open = json!({ "url": "about:blank" });
+        let mut page =
+            || driver.call(None, "Target.createTarget", &open, wait).unwrap()["targetId"].clone();
+        assert_eq!((page(), page()), (json!("first"), json!("second")));
+        asked.lock().unwrap().clear();
+        for page in ["second", "first", "first"] {
+            driver.call(Some(page), "Page.enable", &json!({}), wait).unwrap();
+        }
+        let entered = [("POST /session/s/window".to_owned(), json!({ "handle": "first" }))];
+        assert_eq!(*asked.lock().unwrap(), entered, "only another window is entered");
+
+        let bad = driver.call(None, "Page.navigate", &json!({ "url": "bad" }), wait).unwrap_err();
         assert!(bad.to_string().contains("no such address"), "{bad}");
-        let refused = driver.call("Network.emulateNetworkConditions", &json!({}), wait);
+        let refused = driver.call(None, "Network.emulateNetworkConditions", &json!({}), wait);
         assert!(refused.unwrap_err().to_string().contains("DevTools protocol"));
     }
 

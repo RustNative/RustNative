@@ -2589,6 +2589,8 @@ export class Island extends Host {
     // Where a persistent island keeps its state (`localStorage`), if it is one.
     /** @type {any} */
     this.persist = null;
+    // What it began with, or last kept there.
+    this.saved = "";
   }
 
   realize() {
@@ -2607,6 +2609,7 @@ export class Island extends Host {
   /** @param {unknown} [fresh] */
   attach(fresh = false) {
     if (this.ended) return;
+    if (this.persist) this.saved = JSON.stringify(this.kept());
     const element = this.realize();
     const difference = fresh ? "fresh" : mismatch(this.root, element);
     if (difference) {
@@ -2692,12 +2695,15 @@ export class Island extends Host {
   }
 
   /// Keeps the state of a persistent island, or nothing of a `masked` one.
+  /// Only if it changed here: a page that is hidden, shown or left renders,
+  /// and what another page kept since is newer.
   keep() {
     if (!this.persist) return;
     // May fail: storage refused.
     try {
+      const now = JSON.stringify(this.kept());
       if (this.masked) localStorage.removeItem(this.persist);
-      else localStorage.setItem(this.persist, JSON.stringify(this.kept()));
+      else if (now !== this.saved) { localStorage.setItem(this.persist, now); this.saved = now; }
     } catch {}
   }
 

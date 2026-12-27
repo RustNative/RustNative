@@ -19,7 +19,7 @@
 //! [`Browser::set_call_timeout`] (30 seconds by default).
 //!
 //! When `RUSTNATIVE_BROWSER` names `geckodriver` or `safaridriver`, the
-//! browser is Firefox or Safari, driven over WebDriver: one page, and its
+//! browser is Firefox or Safari, driven over WebDriver: its pages, their
 //! navigation, scripts, mouse and keyboard. A step that needs the
 //! `DevTools` protocol (events, emulation, the accessibility tree) fails.
 //!
@@ -257,11 +257,10 @@ impl Connection {
         let socket = match &mut self.transport {
             Transport::DevTools(socket) => socket,
             Transport::WebDriver(driver) => {
-                let answer = driver.call(method, params, self.call_timeout)?;
+                let answer = driver.call(session, method, params, self.call_timeout)?;
                 if method == "Page.navigate" {
                     // It answered because the page has loaded.
-                    let loaded =
-                        json!({ "method": "Page.loadEventFired", "sessionId": webdriver::PAGE });
+                    let loaded = json!({ "method": "Page.loadEventFired", "sessionId": session });
                     self.push_event(loaded);
                 }
                 return Ok(answer);

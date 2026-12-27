@@ -106,6 +106,10 @@
 //! - **State kept in a browser is read only by a component whose fields
 //!   have the same names and types.** State an older build kept is dropped
 //!   once, and the component starts from its default.
+//! - **A page writes a `Persisted` component's state only after a change in
+//!   that page.** It wrote it after every render, also as it was hidden or
+//!   left: a start value is not in `localStorage` any more until something
+//!   changes, and a page that is only looked at replaces nothing.
 //! - **A page of another build is loaded whole** instead of being swapped
 //!   into the running runtime. A server without `ServerApp::version` is told
 //!   apart only by its runtime and the client modules two pages share. A version the server keeps refusing reloads a

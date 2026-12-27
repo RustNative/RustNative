@@ -1246,6 +1246,56 @@ fn a_version_the_server_keeps_refusing_reloads_the_page_once() {
     visit("v1", "5");
 }
 
+// A page that was only looked at wrote its state over what another had kept
+// since, whenever it was hidden, shown or left.
+#[test]
+fn a_page_keeps_no_state_that_nobody_changed_in_it() {
+    let Some(site) = Site::start("a_page_keeps_no_state_that_nobody_changed_in_it") else {
+        return;
+    };
+    let mut kept = log(0, 1);
+    kept["persist"] = json!(true);
+    site.page("/", "", &[kept]);
+    let (looked_at, used) = (site.open("/"), site.open("/"));
+    let count = |page: &Page| page.eval("document.getElementById('i0-count').textContent").unwrap();
+    used.eval("document.getElementById('i0-add').click()").unwrap();
+    used.wait_until("localStorage.getItem('rn:persist:log')?.includes('2')", WAIT).unwrap();
+    // As when the person goes from tab to tab.
+    looked_at.eval("document.dispatchEvent(new Event('visibilitychange'))").unwrap();
+    looked_at.goto(&site.server.url("/")).unwrap();
+    ready(&looked_at);
+    assert_eq!(count(&looked_at), "2", "what the other page kept");
+    // And one that is changed keeps what it has.
+    looked_at.eval("document.getElementById('i0-add').click()").unwrap();
+    looked_at.wait_until("localStorage.getItem('rn:persist:log').includes('3')", WAIT).unwrap();
+}
+
+// What the storage refused is not kept: it is written as soon as it can be.
+#[test]
+fn a_change_that_storage_refused_is_kept_when_the_page_is_hidden() {
+    let Some(site) = Site::start("a_change_that_storage_refused_is_kept_when_the_page_is_hidden")
+    else {
+        return;
+    };
+    let mut kept = log(0, 1);
+    kept["persist"] = json!(true);
+    site.page("/", "", &[kept]);
+    let page = site.open("/");
+    page.eval(
+        "globalThis.refused = 0; const set = Storage.prototype.setItem; \
+         Storage.prototype.setItem = function (...pair) { \
+           if (!refused++) throw new DOMException('full', 'QuotaExceededError'); \
+           set.apply(this, pair); }; null",
+    )
+    .unwrap();
+    page.eval("document.getElementById('i0-add').click()").unwrap();
+    page.wait_until("refused === 1", WAIT).unwrap();
+    let stored = "localStorage.getItem('rn:persist:log')";
+    assert_eq!(page.eval(stored).unwrap(), Value::Null, "the storage was full");
+    page.eval("document.dispatchEvent(new Event('visibilitychange'))").unwrap();
+    page.wait_until(&format!("{stored}?.includes('2')"), WAIT).unwrap();
+}
+
 // L7-F16
 #[test]
 fn an_island_that_breaks_says_so_and_leaves_the_others() {

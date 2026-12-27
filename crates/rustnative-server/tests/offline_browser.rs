@@ -856,7 +856,7 @@ fn client_navigation_keeps_only_the_shown_pages_styles() {
 
     page.goto(&format!("{origin}/tinted")).unwrap();
     page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
-    page.eval("const mine = document.createElement('style'); mine.id = 'mine'; mine.textContent = '.mine { color: red; }'; document.head.appendChild(mine); true").unwrap();
+    page.eval("(() => { const mine = document.createElement('style'); mine.id = 'mine'; mine.textContent = '.mine { color: red; }'; document.head.appendChild(mine); return true; })()").unwrap();
     let rt = rt();
     for _ in 0..3 {
         for path in ["/", "/tinted"] {
@@ -879,6 +879,6 @@ fn client_navigation_keeps_only_the_shown_pages_styles() {
         page.eval("document.getElementById('mine') !== null").unwrap().as_bool().unwrap(),
         "another's style stays"
     );
-    page.eval("document.getElementById('mine').remove(); true").unwrap();
+    page.eval("(document.getElementById('mine').remove(), true)").unwrap();
     assert_eq!(page.eval(rules).unwrap(), fresh, "the same rules as a fresh load of the page");
 }
