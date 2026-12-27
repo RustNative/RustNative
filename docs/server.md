@@ -382,9 +382,11 @@ removes or changes in other tables, and what a trigger writes.
   read, shown, written, or recorded, and the pages say its name with
   "(hidden)". Such a name has one of these in it, as whole words between
   underscores: `password`, `passwd`, `secret`, `token`, `recovery`, `api_key`,
-  `private_key`, `otp`, `hash` (`rustnative_server::admin::SECRET_NAMES`).
-  `password_hash` is hidden, `hashtag` and `tokens` are not.
-  `Admin::showing("files", "hash")` shows a column that is no secret.
+  `private_key`, `otp`, `hash`, or the plural of one
+  (`rustnative_server::admin::SECRET_NAMES`). `password_hash` and
+  `recovery_tokens` are hidden, `hashtag` is not. `tokens_used`, a number, is
+  hidden too: `Admin::showing("files", "hash")` shows a column that is no
+  secret.
 - A row whose key is a hidden column is named by its row id. A table where that
   is the key itself (`otp INTEGER PRIMARY KEY`), or that has no row id, answers
   `400` until the column is shown.

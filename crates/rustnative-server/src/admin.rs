@@ -60,9 +60,28 @@ use crate::{ServerApp, get};
 
 /// What the name of a column that holds a secret has in it, as whole words
 /// between underscores, in capitals or not: `password_hash` and `API_TOKEN`
-/// are hidden, `hashtag` and `tokens_used` are not.
-pub const SECRET_NAMES: [&str; 9] =
-    ["password", "passwd", "secret", "token", "recovery", "api_key", "private_key", "otp", "hash"];
+/// are hidden, and so is `tokens_used`, a number that [`Admin::showing`] brings
+/// back; `hashtag` is not.
+pub const SECRET_NAMES: &[&str] = &[
+    "password",
+    "passwords",
+    "passwd",
+    "passwds",
+    "secret",
+    "secrets",
+    "token",
+    "tokens",
+    "recovery",
+    "recoveries",
+    "api_key",
+    "api_keys",
+    "private_key",
+    "private_keys",
+    "otp",
+    "otps",
+    "hash",
+    "hashes",
+];
 
 /// Whether `column` is named as a secret is ([`SECRET_NAMES`]).
 fn is_secret(column: &str) -> bool {

@@ -900,6 +900,39 @@ async fn a_column_named_as_a_secret_is_hidden_until_it_is_shown() {
 }
 
 #[tokio::test]
+async fn a_column_named_for_several_secrets_is_hidden_too() {
+    let several = [
+        "passwords",
+        "old_passwds",
+        "client_secrets",
+        "api_tokens",
+        "recoveries",
+        "api_keys",
+        "private_keys_pem",
+        "otps",
+        "code_hashes",
+        "tokens_used",
+    ];
+    let columns = several.map(|name| format!(", {name} TEXT DEFAULT 'planted'")).concat();
+    let model = format!(
+        "CREATE TABLE people (id INTEGER PRIMARY KEY{columns}, author TEXT);
+         INSERT INTO people (author) VALUES ('seen');"
+    );
+    let desk = Desk::new("admin-several-secrets", &model);
+    let page = desk.ask("GET", "people/1", "").await.2;
+    assert!(page.contains("seen") && !page.contains("planted"), "{page}");
+    for column in several {
+        assert!(page.contains(&format!(">{column} (hidden)<")), "{column}: {page}");
+    }
+
+    // A number of tokens is no secret, and the application can say so.
+    let schema = Schema::of(&desk.db.get().unwrap()).unwrap();
+    let shown = Admin::new(desk.db.clone(), schema).showing("people", "tokens_used");
+    let page = Desk::serving(desk.db, shown).ask("GET", "people/1", "").await.2;
+    assert_eq!(page.matches("planted").count(), 1, "{page}");
+}
+
+#[tokio::test]
 async fn admin_audit_v1_is_still_appended_to() {
     let desk =
         Desk::new("formats-admin-audit-v1", include_str!("fixtures/formats/admin-audit-v1.sql"));
