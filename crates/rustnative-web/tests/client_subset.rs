@@ -724,6 +724,48 @@ pub mod typeset {
     }
 }
 
+#[rustnative_web::client]
+pub mod names {
+    use rustnative_core::{Event, Node, NodeId};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    /// `rn` is the runtime's name in the generated module, so it is written
+    /// as another.
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Names {
+        pub said: Vec<String>,
+    }
+
+    fn rn(number: i32) -> i32 {
+        number + 1
+    }
+
+    fn rn_(number: i32) -> i32 {
+        number * 10
+    }
+
+    impl Names {
+        pub fn update(&mut self, event: Event, _fx: &mut Effects<()>) {
+            match event {
+                Event::Click { target } if target == NodeId::from_key("functions") => {
+                    self.said.push(format!("{} {}", rn(4), rn_(4)));
+                }
+                Event::Click { target } if target == NodeId::from_key("variables") => {
+                    let rn = 3;
+                    let rn_ = 7;
+                    self.said.push(format!("{} {}", rn, rn_));
+                }
+                _ => {}
+            }
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("said", self.said.join(", "))
+        }
+    }
+}
+
 /// Polls a future that is ready at once (an effect run with no services).
 fn ready<T>(future: Pin<Box<dyn Future<Output = T> + Send>>) -> T {
     let mut future = future;
@@ -1059,6 +1101,12 @@ fn an_element_inside_a_canvas_is_acted_on_alike() {
         act(None, rustnative_core::AccessibleAction::Toggle),
     ];
     agree(numbers::Numbers::default(), &events, false);
+}
+
+// L7-F10
+#[test]
+fn a_function_named_as_the_runtime_is_not_the_one_named_with_an_underscore() {
+    agree(names::Names::default(), &[click("functions"), click("variables")], false);
 }
 
 #[test]

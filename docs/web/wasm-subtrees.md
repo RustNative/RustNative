@@ -134,4 +134,6 @@ difference, handles clicks, typing, and toggles, in a component inside it
 too, runs a timer on the host
 clock, merges replicated text, and runs in a worker; and the same client
 component as generated JavaScript, as WebAssembly, and as WebAssembly in a
-worker leaves identical DOM after each step of the same events.
+worker leaves identical DOM after each step of the same events. A task that
+wakes itself leaves the page its clicks and frames, and the hidden text field
+stands at the caret a subtree names, in the page and in a worker.

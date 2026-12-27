@@ -2295,6 +2295,20 @@ mod event_tests {
         }
     }
 
+    // L7-F17: it was read as `LowMemory`.
+    #[test]
+    fn a_lifecycle_this_build_does_not_know_is_dropped() {
+        use serde_json::json;
+        let named = |value| {
+            let json = json!({ "type": "Lifecycle", "value": value });
+            super::event_from_json(&json, &WireKeys::default())
+        };
+        assert_eq!(named(json!("LowMemory")), Some(Event::Lifecycle(Lifecycle::LowMemory)));
+        for value in [json!("Frozen"), json!("lowmemory"), json!(""), json!(null), json!(4)] {
+            assert_eq!(named(value.clone()), None, "{value}");
+        }
+    }
+
     // U37 fix round 2 (U32's review): targets a page makes up are not
     // interned, and the event names nothing.
     #[test]

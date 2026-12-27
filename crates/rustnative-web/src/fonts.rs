@@ -323,6 +323,8 @@ impl Font {
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     // L7-F17
@@ -377,11 +379,44 @@ mod tests {
         }
     }
 
-    // Only Windows has a font at a known place; there it must be read.
-    #[cfg(windows)]
+    /// A TrueType font of this system, and whether it is Arial, which the
+    /// fallback face is.
+    fn system_font() -> Option<(Vec<u8>, bool)> {
+        if cfg!(any(windows, target_os = "macos")) {
+            let arial = if cfg!(windows) {
+                "C:/Windows/Fonts/arial.ttf"
+            } else {
+                "/System/Library/Fonts/Supplemental/Arial.ttf"
+            };
+            return Some((std::fs::read(arial).unwrap(), true));
+        }
+        // Linux has no font at a known place: any there that has the letters.
+        let mut paths = vec![PathBuf::from("/usr/share/fonts")];
+        while let Some(path) = paths.pop() {
+            if let Ok(folder) = std::fs::read_dir(&path) {
+                paths.extend(folder.flatten().map(|entry| entry.path()));
+            } else if path.extension().is_some_and(|kind| kind == "ttf") {
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                let has = |font: FontRef<'_>| {
+                    let glyphs = font.charmap();
+                    "HeloZ".chars().all(|letter| glyphs.map(letter).is_some())
+                };
+                if FontRef::new(&bytes).is_ok_and(has) {
+                    eprintln!("the font is {}", path.display());
+                    return Some((bytes, false));
+                }
+            }
+        }
+        None
+    }
+
+    // L7-F17
     #[test]
     fn a_font_is_subset_to_its_text_with_a_matched_fallback() {
-        let bytes = std::fs::read("C:/Windows/Fonts/arial.ttf").unwrap();
+        let Some((bytes, arial)) = system_font() else {
+            eprintln!("skipped: no TrueType font in /usr/share/fonts");
+            return;
+        };
         let font = Font::new("Brand", 400, bytes.clone()).unwrap();
         let face = font.face("Hello", "/_rn/").unwrap();
         assert!(face.bytes.len() * 10 < bytes.len(), "{} of {}", face.bytes.len(), bytes.len());
@@ -400,7 +435,7 @@ mod tests {
         assert!(subset.charmap().map('Z').is_none());
         assert!(subset.table_data(Tag::new(b"OS/2")).is_some());
         // Arial over Arial needs no adjusting.
-        assert!(face.css.contains("size-adjust:100.00%"), "{}", face.css);
+        assert!(!arial || face.css.contains("size-adjust:100.00%"), "{}", face.css);
         assert!(face.url.starts_with("/_rn/f/") && face.css.contains(&face.url));
     }
 }

@@ -446,6 +446,7 @@ fn the_web_examples_can_be_announced() {
         "web-subtree, notes",
         web_subtree::notes::NotesProps::default(),
     );
+    root::<web_subtree::editor::Editor>("web-subtree, editor", ());
 }
 
 /// The examples with nothing to lint, and why.

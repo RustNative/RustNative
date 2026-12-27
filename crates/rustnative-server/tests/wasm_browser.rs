@@ -25,6 +25,7 @@ use rustnative_web::{Client, Head, Page, Strategy};
 use rustnative_web_testing::{browser_or_skip, browser_with_or_skip, skipped};
 use web_subtree::busy::{Busy, BusyProps};
 use web_subtree::counter::Counter;
+use web_subtree::editor::Editor;
 use web_subtree::loaded::Loaded;
 use web_subtree::notes::{Notes, NotesProps};
 use web_subtree::pair::Pair;
@@ -80,6 +81,9 @@ enum Kind {
         tells: bool,
     },
     Spoken {
+        worker: bool,
+    },
+    Editor {
         worker: bool,
     },
     /// `dark`: the page provides that scheme around it.
@@ -160,6 +164,15 @@ impl Component for Host {
                     WasmSubtree::new,
                 )
             }
+            Kind::Editor { worker } => {
+                let props = WasmProps::new("web-subtree", "editor", ());
+                let props = if worker { props.in_worker() } else { props };
+                context.child_with_props::<WasmSubtree<Editor>, _>(
+                    "subtree",
+                    props,
+                    WasmSubtree::new,
+                )
+            }
             Kind::Place { worker, dark } => {
                 if dark {
                     context.provide_env(&keys::COLOR_SCHEME, ColorScheme::Dark);
@@ -222,6 +235,10 @@ fn serve(module: Vec<u8>) -> String {
         let place = |dark| move || async move { page(Kind::Place { worker, dark }) };
         let app = app
             .route(&at("spoken"), get(spoken).public())
+            .route(
+                &at("editor"),
+                get(move || async move { page(Kind::Editor { worker }) }).public(),
+            )
             .route(&at("place"), get(place(false)).public())
             .route(&at("dark-place"), get(place(true)).public());
         [false, true].into_iter().fold(app, |app, tells| {
@@ -690,5 +707,43 @@ fn a_task_that_is_always_ready_leaves_clicks_and_painting_in_a_browser() {
         let drawn = 2 + u64::from(tells);
         let expected = [(0, 1, false), (1, 2, true), (1, drawn, true), (1, drawn + 1, true)];
         assert_eq!(got, serde_json::json!(expected), "{path}");
+    }
+}
+
+// U41b
+#[test]
+fn the_hidden_field_stands_at_the_caret_a_subtree_names() {
+    let Some(module) = module() else { return };
+    let Some(browser) = browser_with_or_skip(
+        "the_hidden_field_stands_at_the_caret_a_subtree_names",
+        &["Page.addScriptToEvaluateOnNewDocument"],
+    ) else {
+        return;
+    };
+    let origin = serve(module);
+    // An `EditContext`'s bounds cannot be read, so the browser has none.
+    let without = "delete HTMLElement.prototype.editContext; delete globalThis.EditContext;";
+    for path in ["editor", "editor-in-worker"] {
+        let page = browser.page().unwrap();
+        page.call("Emulation.setFocusEmulationEnabled", serde_json::json!({ "enabled": true }))
+            .unwrap();
+        page.call(
+            "Page.addScriptToEvaluateOnNewDocument",
+            serde_json::json!({ "source": without }),
+        )
+        .unwrap();
+        page.goto(&format!("{origin}/{path}")).unwrap();
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+        page.focus("#i0-editor").unwrap();
+        for (typed, text, caret) in [("a", "a", 8), ("bc", "abc", 24)] {
+            page.call("Input.insertText", serde_json::json!({ "text": typed })).unwrap();
+            let drawn = format!("document.getElementById('i0-editor').textContent === '{text}'");
+            page.wait_until(&drawn, WAIT).unwrap();
+            let at = "(() => { const node = document.getElementById('i0-editor'); \
+                      const box = node.getBoundingClientRect(); \
+                      const field = node.shadowRoot.firstChild.getBoundingClientRect(); \
+                      return [field.x - box.x, field.y - box.y, field.height]; })()";
+            assert_eq!(page.eval(at).unwrap(), serde_json::json!([caret, 5, 14]), "{path}: {text}");
+        }
     }
 }

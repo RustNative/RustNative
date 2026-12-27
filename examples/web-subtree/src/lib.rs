@@ -9,6 +9,7 @@
 //! - [`loaded`]: a counter that a task which is ready at once puts in the place
 //!   of another component, or a message of the first render in a browser.
 //! - [`busy`]: a task that is always ready, beside a button.
+//! - [`editor`]: an editor that draws its own text and names its caret.
 //! - [`spoken`]: says the language and direction it is in.
 //! - [`place`]: says what the browser it is in is like.
 //!
@@ -21,6 +22,7 @@ rustnative_web::wasm_subtree! {
     "pair" => pair::Pair,
     "loaded" => loaded::Loaded,
     "busy" => busy::Busy,
+    "editor" => editor::Editor,
     "spoken" => spoken::Spoken,
     "place" => place::Place,
 }
@@ -510,6 +512,60 @@ pub mod place {
             let asks = [Capability::Storage, Capability::Notifications].map(|it| can.supports(it));
             let is = format!("{scheme:?} {motion:?} {contrast:?} {pointer:?} {width} {class:?}");
             Node::label("place", format!("{is} {asks:?}"))
+        }
+    }
+}
+
+pub mod editor {
+    //! An editor that draws its own text, eight pixels to a letter, and says
+    //! where its caret is.
+
+    use rustnative_core::{
+        AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, LayoutStyle,
+        Node, Rect, SizeMode,
+    };
+
+    /// See the [module documentation](self).
+    pub struct Editor {
+        text: String,
+    }
+
+    impl Component for Editor {
+        type Props = ();
+        type Message = ();
+
+        fn new((): ()) -> Self {
+            Self { text: String::new() }
+        }
+
+        fn props(&self) -> &() {
+            &()
+        }
+
+        fn set_props(&mut self, (): ()) {}
+
+        fn view(&self) -> Node {
+            Node::label_with_layout(
+                "editor",
+                self.text.clone(),
+                LayoutStyle::new().width(SizeMode::Fixed(100)).height(SizeMode::Fixed(30)),
+            )
+            .with_accessibility(
+                AccessibilityInfo::new(AccessibilityRole::TextInput).name("Text").focusable(true),
+            )
+        }
+
+        fn update(&mut self, event: Event) {
+            if let Event::TextInput { text, .. } = event {
+                self.text.push_str(&text);
+            }
+        }
+
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let letters = i32::try_from(self.text.chars().count()).unwrap_or(i32::MAX);
+            let caret = Rect::new(letters.saturating_mul(8), 5, 1, 14);
+            context.input().set_caret_area("editor", caret);
+            self.view()
         }
     }
 }
