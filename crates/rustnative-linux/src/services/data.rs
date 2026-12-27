@@ -67,10 +67,13 @@ fn discharging(directory: &std::path::Path) -> bool {
 /// loader can. Every other loader is refused outright, before it sees the
 /// bytes: it might allocate before it says how large the image is. Of the
 /// listed loaders, those that cannot scale while decoding (all but JPEG and
-/// SVG) decode at the declared size first, so an image declaring more than
-/// [`ImageLoader::MAX_PIXELS`] is refused before it allocates (L8-F2).
-/// JPEG scales by at most 1/8 while decoding, so it can briefly hold up to
-/// 8192 × 8192 (four times `MAX_PIXELS`) whatever size was asked for.
+/// SVG) decode at the declared size first, whatever `fit` is; the other two
+/// decode for the size `fit` leaves, which without one is the declared size:
+/// SVG at that size exactly, JPEG at the smallest of 1, 1/2, 1/4 and 1/8 of
+/// its own that is not below it. Where the size `fit` leaves (for the others:
+/// the declared one) is more than [`ImageLoader::MAX_PIXELS`], the image is
+/// refused before it allocates (L8-F2, L6-F19). So a JPEG can briefly hold up
+/// to 8192 × 8192 (four times `MAX_PIXELS`) whatever size was asked for.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PixbufDecoder;
 
@@ -85,16 +88,18 @@ const SIZE_FIRST: [&str; 11] =
 /// 8192 × 8192 (four times `MAX_PIXELS`) whatever size was asked for.
 const SCALES_WHILE_DECODING: [&str; 2] = ["jpeg", "svg"];
 
-/// What a loader declared: its size, and whether decoding was refused.
+/// What a loader declared: its size, and the size it would have been decoded
+/// at when that was refused.
 #[derive(Debug, Clone, Copy, Default)]
 struct Declared {
     size: Option<(u32, u32)>,
-    refused: bool,
+    refused: Option<(u32, u32)>,
 }
 
 /// Feeds `bytes` to a loader that decodes straight to `fit`. With `probe`,
-/// it stops at the declared size; otherwise it refuses a declared size over
-/// [`ImageLoader::MAX_PIXELS`] that its loader cannot scale while decoding.
+/// it stops at the declared size; otherwise it refuses to decode at more than
+/// [`ImageLoader::MAX_PIXELS`]: the size the loader decodes at, which is
+/// `fit`'s only where it scales while decoding.
 /// Either way it stops by setting a zero size, before the loader allocates,
 /// as `gdk_pixbuf_get_file_info` does.
 fn load(
@@ -139,14 +144,15 @@ fn load(
                 .format()
                 .and_then(|format| format.name())
                 .is_some_and(|name| SCALES_WHILE_DECODING.contains(&name.as_str()));
-            let huge = u64::from(width) * u64::from(height) > ImageLoader::MAX_PIXELS;
-            let refused = !probe && huge && !scales;
+            let (out_width, out_height) = fitted(width, height, fit);
+            let decoded = if scales { (out_width, out_height) } else { (width, height) };
+            let huge = u64::from(decoded.0) * u64::from(decoded.1) > ImageLoader::MAX_PIXELS;
+            let refused = (huge && !probe).then_some(decoded);
             seen.set(Declared { size: Some((width, height)), refused });
-            if probe || refused {
+            if probe || refused.is_some() {
                 loader.set_size(0, 0);
                 return;
             }
-            let (out_width, out_height) = fitted(width, height, fit);
             if (out_width, out_height) != (width, height) {
                 loader.set_size(
                     i32::try_from(out_width).unwrap_or(1),
@@ -171,10 +177,18 @@ impl ImageDecoder for PixbufDecoder {
 
     fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, String> {
         let (pixbuf, declared) = load(bytes, fit, false);
-        if let (true, Some((width, height))) = (declared.refused, declared.size) {
+        if let (Some(decoded), Some((width, height))) = (declared.refused, declared.size) {
+            // The same size where no smaller one was asked for.
+            let why = if decoded == fitted(width, height, fit) {
+                ""
+            } else {
+                ": its loader cannot scale while decoding"
+            };
             return Err(format!(
-                "the image declares {width}x{height}, more than {} pixels, and its loader \
-                 cannot scale while decoding",
+                "the image declares {width}x{height} and would be decoded at {}x{}, more than \
+                 {} pixels{why}",
+                decoded.0,
+                decoded.1,
                 ImageLoader::MAX_PIXELS
             ));
         }
@@ -280,6 +294,47 @@ mod tests {
         let error = PixbufDecoder.decode(&png_header(100_000, 100_000), Some((64, 64)));
         let error = error.err().unwrap_or_default();
         assert!(error.contains("cannot scale while decoding"), "{error}");
+    }
+
+    /// A JPEG that declares `width`×`height` (three components) and holds no
+    /// picture: libjpeg reports the size when it reaches the scan's header.
+    fn jpeg_header(width: u16, height: u16) -> Vec<u8> {
+        let mut out = b"\xff\xd8\xff\xc0\x00\x11\x08".to_vec();
+        out.extend_from_slice(&height.to_be_bytes());
+        out.extend_from_slice(&width.to_be_bytes());
+        out.extend_from_slice(b"\x03\x01\x11\x00\x02\x11\x00\x03\x11\x00");
+        out.extend_from_slice(b"\xff\xda\x00\x0c\x03\x01\x00\x02\x00\x03\x00\x00\x3f\x00\xff\xd9");
+        out
+    }
+
+    // L6-F19: these loaders can scale, so whatever size was declared went
+    // through; asked for no smaller size, they allocate the declared one.
+    #[test]
+    fn pixbuf_refuses_a_scalable_image_it_would_decode_at_a_huge_size() {
+        // 20 million pixels: over the limit, and nothing if it is decoded.
+        let jpeg = jpeg_header(5_000, 4_000);
+        assert_eq!(PixbufDecoder.dimensions(&jpeg), Some((5_000, 4_000)));
+        let svg = br##"<?xml version="1.0"?><svg xmlns="http://www.w3.org/2000/svg" width="5000" height="4000"><rect width="5000" height="4000" fill="#f00"/></svg>"##;
+        // librsvg's loader is a package of its own; gdk-pixbuf has JPEG's.
+        let reads_svg = gdk_pixbuf::Pixbuf::formats()
+            .iter()
+            .any(|format| format.name().is_some_and(|name| name == "svg"));
+        let images = if reads_svg { vec![jpeg, svg.to_vec()] } else { vec![jpeg] };
+        for image in images {
+            for fit in [None, Some((8_192, 8_192))] {
+                let error = PixbufDecoder.decode(&image, fit).err().unwrap_or_default();
+                assert!(error.contains("would be decoded at 5000x4000"), "{fit:?}: {error:?}");
+            }
+        }
+        if reads_svg {
+            // Scaled down while decoding, it is small, and still decoded.
+            let small = PixbufDecoder.decode(svg, Some((50, 50))).expect("decoded");
+            assert_eq!((small.width(), small.height()), (50, 40));
+        }
+        // So is a JPEG: refused, if at all, for the picture it does not hold.
+        let error = PixbufDecoder.decode(&jpeg_header(5_000, 4_000), Some((50, 50)));
+        let error = error.err().unwrap_or_default();
+        assert!(!error.contains("would be decoded at"), "{error}");
     }
 
     #[test]

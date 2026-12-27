@@ -45,10 +45,10 @@ use crate::query::{Query, QueryClient, QueryError, QueryKey, QueryState};
 /// decode at full size. [`PortableDecoder`] allocates the fitted size only;
 /// `rustnative_android::BitmapDecoder` subsamples;
 /// `rustnative_linux::PixbufDecoder` refuses formats whose loader is not
-/// known to report its size first, and refuses a huge image for every
-/// listed loader but SVG and JPEG (JPEG scales by at most 1/8 while
-/// decoding, so it can briefly hold up to 8192 × 8192 (four times
-/// `MAX_PIXELS`) whatever size was asked for);
+/// known to report its size first, and refuses an image it would decode at a
+/// huge size: the declared one, or for SVG and JPEG the fitted one (JPEG
+/// scales by at most 1/8 while decoding, so it can briefly hold up to
+/// 8192 × 8192 (four times `MAX_PIXELS`) whatever size was asked for);
 /// `rustnative_windows::WicDecoder` scales while it copies pixels (what a
 /// WIC codec buffers inside is WIC's own).
 pub trait ImageDecoder: Send + Sync {
