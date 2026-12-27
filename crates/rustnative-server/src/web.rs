@@ -33,7 +33,7 @@
 //! development ([`crate::ServerApp::explain_pages`]), a page's address with
 //! `?_rn_explain` answers what the page is made of instead of the page.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
@@ -71,7 +71,7 @@ type ShellKey = (String, Method, String);
 #[derive(Default)]
 pub(crate) struct WebAssets {
     modules: Mutex<HashMap<String, &'static ClientModule>>,
-    wasm: Mutex<HashMap<String, Bytes>>,
+    wasm: Mutex<WasmModules>,
     images: Mutex<Arc<rustnative_web::image::ImageStore>>,
     fonts: Mutex<Vec<Arc<rustnative_web::fonts::FontFace>>>,
     shells: Mutex<HashMap<ShellKey, Arc<Shell>>>,
@@ -80,6 +80,14 @@ pub(crate) struct WebAssets {
     pub(crate) pwa: Mutex<Option<Arc<rustnative_web::pwa::Pwa>>>,
     pub(crate) explain: std::sync::atomic::AtomicBool,
     pub(crate) development: std::sync::atomic::AtomicBool,
+}
+
+/// The WebAssembly modules the application serves.
+#[derive(Default)]
+struct WasmModules {
+    /// The file of each, by its name: what the pages load.
+    names: Arc<BTreeMap<String, String>>,
+    files: HashMap<String, Bytes>,
 }
 
 /// The build an application with `version` is: that, or the runtime's own.
@@ -223,14 +231,16 @@ impl WebAssets {
             );
             return Some(response);
         }
-        if let Some(name) = rest.strip_prefix("w/").and_then(|name| name.strip_suffix(".wasm")) {
-            let bytes = self.wasm.lock().unwrap_or_else(PoisonError::into_inner).get(name)?.clone();
+        if rest.starts_with("w/") {
+            let wasm = self.wasm.lock().unwrap_or_else(PoisonError::into_inner);
+            let bytes = wasm.files.get(rest)?.clone();
             let mut response = Response::new(bytes);
             let headers = response.headers_mut();
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/wasm"));
-            // The module's address does not change with its contents:
-            // revalidate it.
-            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+            headers.insert(
+                header::CACHE_CONTROL,
+                HeaderValue::from_static("public, max-age=31536000, immutable"),
+            );
             return Some(response);
         }
         if rest == "rebuild.js" && self.develops() {
@@ -309,15 +319,19 @@ impl crate::ServerApp {
     }
 
     /// Serves the WebAssembly module `name` (built for
-    /// `wasm32-unknown-unknown` with `rustnative_web::wasm_subtree!`) at
-    /// `/_rn/w/{name}.wasm`, for the pages whose subtrees run it.
+    /// `wasm32-unknown-unknown` with `rustnative_web::wasm_subtree!`) for the
+    /// pages whose subtrees run it, at `/_rn/w/{name}.{hash}.wasm`
+    /// ([`rustnative_web::wasm::module_file`]).
     #[must_use]
     pub fn wasm_module(self, name: &str, bytes: impl Into<Bytes>) -> Self {
-        self.web
-            .wasm
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.to_owned(), bytes.into());
+        let bytes = bytes.into();
+        let file = rustnative_web::wasm::module_file(name, &bytes);
+        let mut wasm = self.web.wasm.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(before) = Arc::make_mut(&mut wasm.names).insert(name.to_owned(), file.clone()) {
+            wasm.files.remove(&before);
+        }
+        wasm.files.insert(file, bytes);
+        drop(wasm);
         self
     }
 
@@ -472,6 +486,7 @@ pub(crate) async fn render_pending(
     cx.version.clone_from(&web.version.lock().unwrap_or_else(PoisonError::into_inner));
     cx.build = build(cx.version.clone());
     cx.pwa.clone_from(&web.pwa.lock().unwrap_or_else(PoisonError::into_inner));
+    cx.wasm = Arc::clone(&web.wasm.lock().unwrap_or_else(PoisonError::into_inner).names);
     let images = web.images();
     cx.images = Some(Arc::clone(&images));
     cx.dev = web.develops();

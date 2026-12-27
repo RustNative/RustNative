@@ -22,7 +22,7 @@ use rustnative_core::{Component, ComponentContext, Event, Node};
 use rustnative_server::{ServerApp, get};
 use rustnative_web::wasm::{WasmProps, WasmSubtree};
 use rustnative_web::{Client, Head, Page, Strategy};
-use rustnative_web_testing::{browser_or_skip, skipped};
+use rustnative_web_testing::{browser_or_skip, browser_with_or_skip, skipped};
 use web_subtree::busy::{Busy, BusyProps};
 use web_subtree::counter::Counter;
 use web_subtree::loaded::Loaded;
@@ -149,8 +149,6 @@ fn page(kind: Kind) -> Page {
 }
 
 fn serve(module: Vec<u8>) -> String {
-    let runtime =
-        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let app = ServerApp::new()
         .route("/js", get(|| async { page(Kind::Js) }).public())
         .route("/wasm", get(|| async { page(Kind::Wasm) }).public())
@@ -188,6 +186,12 @@ fn serve(module: Vec<u8>) -> String {
             app.route(&busy(worker, tells), get(move || async move { page(kind) }).public())
         })
     });
+    listen(app)
+}
+
+fn listen(app: ServerApp) -> String {
+    let runtime =
+        tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -233,6 +237,58 @@ const WAIT: Duration = Duration::from_secs(15);
 
 fn rt() -> String {
     format!("import('{}')", rustnative_web::runtime::runtime_url("/_rn/"))
+}
+
+// The worker kept a module and never answered with it: a subtree was there
+// without a network for as long as the browser's own cache had its module.
+#[test]
+fn a_webassembly_subtree_of_an_installed_page_works_without_a_network() {
+    let name = "a_webassembly_subtree_of_an_installed_page_works_without_a_network";
+    let Some(module) = module() else { return };
+    let needs =
+        ["Target.getTargets", "Network.emulateNetworkConditions", "Network.clearBrowserCache"];
+    let Some(browser) = browser_with_or_skip(name, &needs) else { return };
+    let app = ServerApp::new()
+        .route("/wasm", get(|| async { page(Kind::Wasm) }).public())
+        .route("/worker", get(|| async { page(Kind::Worker) }).public())
+        .wasm_module("web-subtree", module)
+        .pwa(rustnative_web::pwa::Pwa::new("Subtrees"));
+    let origin = listen(app);
+    let page = browser.page().unwrap();
+    let count = |page: &rustnative_web_testing::Page, count: i32| {
+        let shown =
+            format!("document.getElementById('i0-count')?.textContent === 'Count: {count}'");
+        let waited = page.wait_until(&shown, WAIT);
+        assert!(waited.is_ok(), "not {count}: {:?}", page.console());
+    };
+    let open = |path: &str| {
+        page.goto(&format!("{origin}{path}")).unwrap();
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+    };
+    open("/wasm");
+    page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
+    // A visit it controls: the page and what it loads are kept.
+    for path in ["/wasm", "/worker"] {
+        open(path);
+        page.click("#i0-add").unwrap();
+        count(&page, 2);
+    }
+    let has_module = "(async () => { for (const name of await caches.keys()) \
+         for (const { url } of await (await caches.open(name)).keys()) \
+         if (url.endsWith('.wasm')) return true; return false; })()";
+    page.wait_until(has_module, WAIT).unwrap();
+
+    // No network, and nothing in the browser's own cache.
+    page.set_offline_everywhere(true).unwrap();
+    page.call("Network.clearBrowserCache", serde_json::json!({})).unwrap();
+    let rt = rt();
+    for (path, runs) in [("/wasm", "WasmIsland"), ("/worker", "WorkerIsland")] {
+        open(path);
+        page.click("#i0-add").unwrap();
+        count(&page, 2);
+        let island = format!("(async () => (await {rt}).islands[0].constructor.name)()");
+        assert_eq!(page.eval(&island).unwrap(), runs, "{path}");
+    }
 }
 
 #[test]

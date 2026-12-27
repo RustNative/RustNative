@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use rustnative_core::{Component, ComponentContext, Event, ImageData, Node};
-use rustnative_server::{Path, ServerApp, get};
+use rustnative_server::{AppService, Path, ServerApp, get};
+use rustnative_web::wasm::{WasmProps, WasmSubtree};
 use rustnative_web::{Head, Page, Strategy, pending, request, runtime};
 
 /// Shows what its request has, by the way it is asked for.
@@ -51,7 +52,7 @@ impl Component for Reads {
 
 /// Whether the answer to `GET path` of somebody a proxy signed in says that
 /// the browser may keep it.
-async fn kept(service: &rustnative_server::AppService, path: &str) -> bool {
+async fn kept(service: &AppService, path: &str) -> bool {
     let request = http::Request::get(path)
         .header("accept-language", "en")
         .header("x-forwarded-user", "ada")
@@ -287,6 +288,53 @@ async fn the_runtime_is_served_immutable() {
         .handle(http::Request::get("/_rn/m/nothing.x.js").body(Bytes::new()).unwrap(), None)
         .await;
     assert_eq!(missing.status(), 404);
+}
+
+/// A page whose subtree runs in a WebAssembly module.
+struct Drawn;
+
+impl Component for Drawn {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let props = WasmProps::new("app", "slow", ());
+        context.child_with_props::<WasmSubtree<Slow>, _>("slow", props, WasmSubtree::new)
+    }
+}
+
+// The module's address was its name alone: a page kept from one deploy ran the
+// module of another.
+#[tokio::test]
+async fn a_page_runs_the_module_it_was_rendered_for_or_none() {
+    let build = |bytes: &'static [u8]| {
+        let page = || async { Page::new::<Drawn>(head(), ()) };
+        ServerApp::new().route("/", get(page).public()).wasm_module("app", bytes).into_service()
+    };
+    let (before, after) = (build(b"before"), build(b"after"));
+    let ask = async |service: &AppService, url: &str| {
+        service.handle(http::Request::get(url).body(Bytes::new()).unwrap(), None).await
+    };
+    for (service, other, bytes) in [(&before, &after, "before"), (&after, &before, "after")] {
+        let page = ask(service, "/").await;
+        let page = std::str::from_utf8(page.body()).unwrap();
+        let url = page.split('"').find(|part| part.starts_with("/_rn/w/app.")).unwrap();
+        let module = ask(service, url).await;
+        assert_eq!(module.body(), bytes, "{url}");
+        assert_eq!(module.headers()["content-type"], "application/wasm");
+        assert_eq!(module.headers()["cache-control"], "public, max-age=31536000, immutable");
+        assert_eq!(ask(other, url).await.status(), 404, "{url}");
+    }
 }
 
 #[tokio::test]

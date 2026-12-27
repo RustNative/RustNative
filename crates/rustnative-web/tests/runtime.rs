@@ -507,7 +507,8 @@ const handlers = {};
 const kept = [];
 const waits = [];
 globalThis.self = { location: new URL("https://example.test/_rn/sw.js"), addEventListener: (type, run) => { handlers[type] = run; } };
-globalThis.fetch = async () => new Response("module");
+const headers = { "cache-control": "public, max-age=31536000, immutable" };
+globalThis.fetch = async () => new Response("module", { headers });
 const cache = { put: async (_, response) => { kept.push(await response.text()); } };
 globalThis.caches = {
   match: async () => undefined,
@@ -527,7 +528,7 @@ const ask = async () => {
 };
 const read = await ask();
 // A part of one is not the asset, and a cache that fails is not the server.
-globalThis.fetch = async () => new Response("part", { status: 206 });
+globalThis.fetch = async () => new Response("part", { status: 206, headers });
 const part = await ask();
 caches.match = async () => { throw new Error("the storage failed"); };
 process.stdout.write(JSON.stringify([read, part, await ask(), kept]));
@@ -537,38 +538,78 @@ process.stdout.write(JSON.stringify([read, part, await ask(), kept]));
     assert_eq!(seen, expected, "what the page read, and what is kept");
 }
 
-// The split of the runtime: its part for WebAssembly subtrees was kept for a
-// page without a network, and the worker did not know it by its name.
+// The split of the runtime: what is kept for a page without a network was
+// answered by a list of names, which lacked the runtime's new part and, from
+// the start, WebAssembly modules. A file says of itself whether it is kept.
 #[test]
-fn the_worker_answers_for_every_script_it_keeps_without_a_network() {
+fn the_worker_answers_with_every_file_it_keeps_and_keeps_what_lasts() {
     if node_program().is_none() {
         eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
         return;
     }
     let script = r#"
 import { readFileSync } from "node:fs";
-const { sw, urls } = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const { sw, files } = JSON.parse(readFileSync(process.argv[2], "utf8"));
 const handlers = {};
+const kept = new Map();
+const cache = { put: async (request, response) => { kept.set(request.url, await response.text()); } };
 globalThis.self = { location: new URL("https://example.test/_rn/sw.js"), addEventListener: (type, run) => { handlers[type] = run; } };
-globalThis.fetch = async () => { throw new Error("no network"); };
-globalThis.caches = { match: async () => new Response("kept") };
+globalThis.caches = {
+  open: async () => cache,
+  match: async (request) => (kept.has(request.url) ? new Response(kept.get(request.url)) : undefined),
+};
 new Function(sw.replace(/= __RN_\w+__;/g, "= [];"))();
-const read = [];
-for (const url of urls) {
+const ask = async ({ url, accept, destination }) => {
+  const request = new Request(`https://example.test${url}`, accept ? { headers: { accept } } : {});
+  if (destination) Object.defineProperty(request, "destination", { value: destination });
   let answer = null;
-  handlers.fetch({ request: new Request(`https://example.test${url}`), respondWith: (response) => { answer = response; }, waitUntil() {} });
-  read.push(answer && await (await answer).text());
+  const waits = [];
+  handlers.fetch({ request, respondWith: (response) => { answer = response; }, waitUntil: (work) => waits.push(work) });
+  const read = answer && await (await answer).text().catch(() => "?");
+  await Promise.all(waits);
+  return read;
+};
+const seen = {};
+for (const file of files) {
+  globalThis.fetch = async () => new Response("sent", file.cache ? { headers: { "cache-control": file.cache } } : {});
+  const online = await ask(file);
+  globalThis.fetch = async () => { throw new Error("no network"); };
+  const offline = await ask(file).catch(() => "nothing");
+  seen[file.url] = [online, offline];
 }
-process.stdout.write(JSON.stringify(read));
+// Precached, as every file of an export: the answer, whatever it is.
+kept.set("https://example.test/_rn/img/logo.webp", "kept");
+seen.precached = await ask({ url: "/_rn/img/logo.webp", destination: "image" });
+process.stdout.write(JSON.stringify(seen));
 "#;
+    let lasts = "public, max-age=31536000, immutable";
     let names: [fn(&str) -> String; 3] = [
         rustnative_web::runtime::runtime_url,
         rustnative_web::runtime::runtime_wasm_url,
         rustnative_web::runtime::worker_url,
     ];
-    let urls = names.map(|name| name("/_rn/"));
-    let seen = run_node(script, &json!({ "sw": rustnative_web::runtime::SW_JS, "urls": urls }));
-    assert_eq!(seen, json!(["kept", "kept", "kept"]), "{urls:?}");
+    let module = format!("/_rn/{}", rustnative_web::wasm::module_file("app", b"module"));
+    let mut files = vec![
+        json!({ "url": "/_rn/rebuild.js", "cache": "no-cache" }),
+        json!({ "url": "/_rn/inspect.json" }),
+        json!({ "url": "/_rn/img/live.webp", "cache": "private, max-age=31536000, immutable" }),
+        json!({ "url": "/_rn/img/shown.webp", "cache": lasts, "destination": "image" }),
+        json!({ "url": "/_rn/dev", "cache": "no-cache", "accept": "text/event-stream" }),
+    ];
+    let mut expected = json!({
+        "/_rn/rebuild.js": ["sent", "nothing"],
+        "/_rn/inspect.json": ["sent", "nothing"],
+        "/_rn/img/live.webp": ["sent", "nothing"],
+        "/_rn/img/shown.webp": ["sent", "nothing"],
+        "/_rn/dev": [null, null],
+        "precached": "kept",
+    });
+    for url in names.map(|name| name("/_rn/")).into_iter().chain([module]) {
+        files.push(json!({ "url": url, "cache": lasts }));
+        expected[url] = json!(["sent", "sent"]);
+    }
+    let seen = run_node(script, &json!({ "sw": rustnative_web::runtime::SW_JS, "files": files }));
+    assert_eq!(seen, expected, "each file with a network, and then without one");
 }
 
 // U41 re-review of the landing merge, L2 and L3: a full or refused storage

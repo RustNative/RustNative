@@ -63,10 +63,14 @@ worker.addEventListener("sync", (/** @type {any} */ event) => {
   if (event.tag === "rn-calls") event.waitUntil(replay());
 });
 
-/** @param {URL} url */
-function isAsset(url) {
-  // Hashed, immutable: both parts of the runtime, client modules, the worker script.
-  return url.pathname.startsWith(`${BASE}/_rn/`) && /^(rn[-.]|m\/|worker\.)/.test(url.pathname.slice(BASE.length + 5));
+/// Whether a framework's file is kept for good. The file says so itself: one
+/// that is `immutable` has its content's hash in its address, so its copy is
+/// never an old one, and no list here has to know its name. The whole of it
+/// only: a cache takes no part of one (`206`).
+/** @param {Response} response */
+function lasting(response) {
+  const cache = response.headers.get("cache-control") ?? "";
+  return response.status === 200 && /\bimmutable\b/.test(cache) && !/\b(private|no-store)\b/.test(cache);
 }
 
 /// Keeps `copy`, taken before the page reads the response: a body that is
@@ -85,11 +89,13 @@ worker.addEventListener("fetch", (event) => {
     return;
   }
   if (request.method !== "GET") return;
-  if (isAsset(url)) {
-    // A storage that fails is a cache without the asset.
+  // The framework's files, but for the stream of a development server.
+  if (url.pathname.startsWith(`${BASE}/_rn/`) && request.mode !== "navigate" && request.headers.get("accept") !== "text/event-stream") {
+    // What is kept is the file: precached, so of this build, or `lasting`. A
+    // storage that fails is a cache without it. Images are answered and not
+    // kept: an application shows any number of them.
     event.respondWith(caches.match(request, { cacheName: ASSETS }).catch(() => undefined).then((hit) => hit || fetch(request).then((response) => {
-      // The whole asset only: a cache takes no part of one (`206`).
-      if (response.status === 200) event.waitUntil(put(ASSETS, request, response.clone()));
+      if (lasting(response) && request.destination !== "image") event.waitUntil(put(ASSETS, request, response.clone()));
       return response;
     })));
     return;

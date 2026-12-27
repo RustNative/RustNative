@@ -1552,7 +1552,9 @@ fn second_build(site: &Site) -> Page {
         let runtime = format!("/_rn/rn.{build}.js");
         let script =
             format!("globalThis.build = '{build}';\n{}", rustnative_web::runtime::RUNTIME_JS);
-        site.server.set(&runtime, Response::ok("text/javascript", script));
+        let lasts = "public, max-age=31536000, immutable";
+        let script = Response::ok("text/javascript", script).header("cache-control", lasts);
+        site.server.set(&runtime, script);
         let config = json!({ "version": build, "sw": rustnative_web::pwa::SERVICE_WORKER });
         let body = format!("<h1>{build}</h1>");
         for path in ["/", "/next"] {

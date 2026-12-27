@@ -38,11 +38,21 @@ use serde_json::{Value, json};
 
 use crate::client::{Island, IslandKind, ServerRender};
 
+/// The file of module `name` below a page's assets
+/// (`w/{name}.{hash}.wasm`). Its name carries the hash of `bytes`, as every
+/// other script's does: a page runs the module it was rendered for, or, where
+/// that is gone, none, and never one of another build.
+#[must_use]
+pub fn module_file(name: &str, bytes: &[u8]) -> String {
+    let hash: String = crate::hash::sha256(&[bytes]).chars().take(16).collect();
+    format!("w/{name}.{hash}.wasm")
+}
+
 /// A WebAssembly subtree: the module and the component in it, the
 /// component's props (also the state the browser starts it from), and
 /// whether it runs in a Web Worker.
 pub struct WasmProps<C: Component> {
-    /// The module's name (served at `/_rn/w/{module}.wasm`).
+    /// The module's name (served below `/_rn/` as its [`module_file`]).
     pub module: &'static str,
     /// The component's name in the module (`wasm_subtree!`).
     pub component: &'static str,

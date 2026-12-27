@@ -155,6 +155,12 @@ impl Site {
         let mut cx = PageContext::new(None);
         cx.external_css = true;
         cx.pwa = self.pwa.clone().map(Arc::new);
+        cx.wasm = Arc::new(
+            self.wasm
+                .iter()
+                .map(|(name, bytes)| (name.clone(), crate::wasm::module_file(name, bytes)))
+                .collect(),
+        );
         // An export writes every image it renders, so none may be dropped.
         cx.images = Some(Arc::new(crate::image::ImageStore::with_limit(usize::MAX)));
         cx
@@ -195,6 +201,11 @@ impl Site {
         let mut wasm_pages = Vec::new();
         let mut scrolls = false;
         let mut cx = self.context();
+        let modules: Vec<(String, &Vec<u8>)> = self
+            .wasm
+            .iter()
+            .filter_map(|(name, bytes)| Some((format!("/_rn/{}", cx.wasm.get(name)?), bytes)))
+            .collect();
         if !self.fonts.is_empty() {
             // The site's text: every character its pages set.
             let mut text = String::new();
@@ -228,8 +239,8 @@ impl Site {
                 files.add(&module.url("/_rn/"), module.js.as_bytes().to_vec())?;
             }
             let mut wasm_bytes = 0;
-            for (name, bytes) in &self.wasm {
-                if rendered.html.contains(&format!("/_rn/w/{name}.wasm")) {
+            for (file, bytes) in &modules {
+                if rendered.html.contains(file.as_str()) {
                     wasm_bytes += bytes.len();
                 }
             }
@@ -260,8 +271,8 @@ impl Site {
         )?;
         files
             .add(&crate::runtime::worker_url("/_rn/"), crate::runtime::worker_js().into_bytes())?;
-        for (name, bytes) in &self.wasm {
-            files.add(&format!("/_rn/w/{name}.wasm"), bytes.clone())?;
+        for (file, bytes) in modules {
+            files.add(&file, bytes.clone())?;
         }
         let build = files.build();
         for (route, html) in routes.iter_mut().zip(pages) {
@@ -384,7 +395,6 @@ impl Site {
             );
         }
         out.push_str("/_rn/*\n  Cache-Control: public, max-age=31536000, immutable\n\n");
-        out.push_str("/_rn/w/*\n  ! Cache-Control\n  Cache-Control: no-cache\n\n");
         if self.pwa.is_some() {
             // A static page is shaped by nothing personal: the service
             // worker may keep it for offline use.

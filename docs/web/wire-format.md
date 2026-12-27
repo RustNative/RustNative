@@ -35,12 +35,12 @@ Each island:
 | `kind` | `client` (generated JavaScript), `live` (held on the server), or `wasm` (a WebAssembly subtree). |
 | `s` | Its state: the client component's state, or the props of a live subtree in `Auto` mode, for its client module to start from; `null` for one that stays on the server, whose props the browser never gets. |
 | `flow` | How its parent lays it out: `{"t":"column","a":…}`, `{"t":"row","a":…}`, `{"t":"grid"}` or `{"t":"root"}`. |
-| `m` | Its client module's URL (`/_rn/m/{name}.{hash}.js`); for `live`, the module that takes over in `Auto` mode. |
+| `m` | Its client module's URL (`/_rn/m/{name}.{hash}.js`), or its WebAssembly module's; for `live`, the module that takes over in `Auto` mode. |
 | `fns` | The server functions its module calls: type name to path. |
 | `url` | For `live`: the WebSocket path of its sessions. |
 | `fresh` | The server left its markup to the browser (a client-only page). |
 
-The runtime and each module are served with `Cache-Control: public,
+The runtime and each module, a WebAssembly one (`/_rn/w/{name}.{hash}.wasm`) too, are served with `Cache-Control: public,
 max-age=31536000, immutable`: their names carry the hash of their contents,
 so a new build is a new URL. A page is served `Cache-Control: no-store`,
 because it carries the request's nonce and token.

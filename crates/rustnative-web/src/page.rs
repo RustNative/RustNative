@@ -247,6 +247,11 @@ pub struct PageContext {
     /// static host serves one policy for every page, so it has no nonce to
     /// give an inline style (a static export).
     pub external_css: bool,
+    /// The WebAssembly modules that are served, and each one's file below
+    /// [`Self::assets`] ([`crate::wasm::module_file`]). A subtree of a module
+    /// that is not in here loads `w/{name}.wasm`, which no host answers, and
+    /// the error log says so.
+    pub wasm: Arc<BTreeMap<String, String>>,
     /// Where images become responsive files; without it they are inlined.
     pub images: Option<Arc<crate::image::ImageStore>>,
     /// The site's fonts, subset: every page preloads them and carries their
@@ -284,6 +289,7 @@ impl PageContext {
             build: crate::runtime::hash().to_owned(),
             pwa: None,
             external_css: false,
+            wasm: Arc::default(),
             images: None,
             fonts: Vec::new(),
             dev: false,
@@ -593,7 +599,16 @@ impl Session {
                 }
                 IslandKind::Wasm { module, component, worker } => {
                     spec.insert("kind".into(), json!("wasm"));
-                    spec.insert("m".into(), json!(format!("{}w/{module}.wasm", cx.assets)));
+                    let file = cx.wasm.get(*module).cloned();
+                    let file = file.unwrap_or_else(|| {
+                        rustnative_core::log::error(&format!(
+                            "rustnative-web: no WebAssembly module {module:?} is served, so its \
+                             subtree does not start: give it to `ServerApp::wasm_module`, or to \
+                             `Site::wasm_module` for an export"
+                        ));
+                        format!("w/{module}.wasm")
+                    });
+                    spec.insert("m".into(), json!(format!("{}{file}", cx.assets)));
                     spec.insert("component".into(), json!(component));
                     if *worker {
                         spec.insert("worker".into(), json!(crate::runtime::worker_url(&cx.assets)));

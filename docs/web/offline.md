@@ -28,7 +28,7 @@ precache = ["/about"]
 
 | Request | Strategy |
 |---|---|
-| The runtime, client modules, the worker script (hashed, immutable) | Precached at install; cache first. |
+| The framework's files (`/_rn/…`) | From the cache when it has them. It has the runtime's scripts from the install on (in an export, every file), and from its first load through the worker each file served `immutable`: client modules, WebAssembly modules, fonts. Their names carry the hash of their contents, so a kept page finds the modules of its own build or none. Images are not kept as they load: an application may show any number. |
 | A page | Network first; the last copy when there is no network, then the offline page (`/_rn/offline`). Kept is only a page that nothing personal shaped (below). A page that arrived is shown even when the browser's storage is full or refused. |
 | A server call (`POST /_fn/…`) with no network | Kept in IndexedDB and answered `503` (`x-rn-queued: 1`), so the client logic learns it did not go through; delivered, oldest first and each once, through Background Sync where the browser has it, and whenever a page sees the network come back. |
 

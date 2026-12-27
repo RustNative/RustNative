@@ -59,6 +59,16 @@
 //!
 //! # Migration notes
 //!
+//! From the versions before layer-solidity `web-hosts`:
+//!
+//! - **A WebAssembly module's address carries the hash of its contents**
+//!   ([`wasm::module_file`]), as a client module's does, and is served
+//!   `immutable`; `/_rn/w/{name}.wasm` answers no more. A static site
+//!   gives each module to [`export::Site::wasm_module`]: `rustnative build web`
+//!   no longer copies them into the export itself. An application that
+//!   builds a [`PageContext`] itself and serves modules gives it their files
+//!   ([`PageContext::wasm`], a new field).
+//!
 //! From the versions before layer-solidity U41b:
 //!
 //! - **A focusable node with the accessibility role `TextInput` that is no

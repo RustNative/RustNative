@@ -626,14 +626,24 @@ fn an_exported_site_has_and_counts_the_runtimes_part_for_webassembly_subtrees() 
     let folder = fresh("wasm-part");
     let page = || Page::new::<InTheBrowser>(Head::new("Drawn", "A page the browser draws."), ());
     let pwa = rustnative_web::pwa::Pwa::new("Exported");
-    let report = Site::new().page("/", page).pwa(pwa).export(&folder).unwrap();
+    let site = Site::new().page("/", page).pwa(pwa).wasm_module("app", b"module".to_vec());
+    let report = site.export(&folder).unwrap();
     let url = runtime_wasm_url("/_rn/");
+    let module = format!("/_rn/{}", rustnative_web::wasm::module_file("app", b"module"));
+    let html = std::fs::read_to_string(folder.join("index.html")).unwrap();
+    let bytes = std::fs::read(folder.join(module.trim_start_matches('/'))).unwrap();
+    let headers = std::fs::read_to_string(folder.join("_headers")).unwrap();
     let part = std::fs::read_to_string(folder.join(url.trim_start_matches('/'))).unwrap();
     let worker = std::fs::read_to_string(folder.join("_rn/sw.js")).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
     assert_eq!(part, RUNTIME_WASM_JS);
     assert_eq!(report.routes[0].script_bytes, RUNTIME_JS.len() + RUNTIME_WASM_JS.len());
-    assert!(worker.contains(&url), "it is there without a connection: {worker}");
+    assert_eq!((bytes.as_slice(), report.routes[0].wasm_bytes), (&b"module"[..], 6));
+    assert!(html.contains(&module), "the page names the module of its own build: {html}");
+    assert!(!headers.contains("/_rn/w/"), "it is kept as every other script is: {headers}");
+    for url in [url, module] {
+        assert!(worker.contains(&url), "{url} is there without a connection: {worker}");
+    }
 }
 
 // Review of U20c: a list that was scrolled and brought back to its start before

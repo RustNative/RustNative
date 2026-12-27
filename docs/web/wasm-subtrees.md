@@ -41,9 +41,14 @@ let props = WasmProps::new("web-subtree", "notes", NotesProps { text: "hi".into(
 context.child_with_props::<WasmSubtree<Notes>, _>("notes", props, WasmSubtree::new)
 ```
 
+A static site is given its modules the same way, with `Site::wasm_module`, and
+the export writes them. `rustnative` builds the `[web] subtrees` first and names
+their folder in `RUSTNATIVE_WASM_DIR`, each as `{name}.wasm`. A page with a
+subtree whose module nobody gave says so in the error log.
+
 `WasmSubtree<C>` renders `C` natively for the page's first bytes, so the
 subtree is there before the module loads, and registers it as an island. The
-browser fetches `/_rn/w/{module}.wasm` only on that page, starts the
+browser fetches `/_rn/w/{module}.{hash}.wasm` only on that page, starts the
 component from the same props, and checks its first view against the
 server's markup. That may be from after the tasks that were ready at once, for a
 server runs them before it writes the markup: if the view from before them is

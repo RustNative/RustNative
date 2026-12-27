@@ -120,7 +120,7 @@ pub fn build(
     host: Option<WebHost>,
     release: bool,
 ) -> Result<PathBuf> {
-    let subtrees = build_subtrees(project)?;
+    build_subtrees(project)?;
     let target = cargo::target_dir(&project.root)?;
     let profile = if release { "release" } else { "debug" };
     let name = &project.config.app.name;
@@ -134,13 +134,10 @@ pub fn build(
                 command.arg("--release");
             }
             command.args(["--", "--export"]).arg(&folder);
+            // The export writes the modules its site was given
+            // (`Site::wasm_module`), each at the address its pages ask for.
             command.env("RUSTNATIVE_WASM_DIR", target.join("web/wasm"));
             cargo::status(&mut command)?;
-            for (module, file) in &subtrees {
-                let into = folder.join("_rn/w").join(format!("{module}.wasm"));
-                std::fs::create_dir_all(folder.join("_rn/w")).map_err(io("create _rn/w"))?;
-                crate::files::copy(file, &into)?;
-            }
             println!("build: the static site is in {}", folder.display());
             Ok(folder)
         }
@@ -819,7 +816,7 @@ mod tests {
 
     use super::*;
 
-    const RULES: &str = "/*\n  Content-Security-Policy: default-src 'self'\n  X-Frame-Options: DENY\n\n/_rn/*\n  Cache-Control: public, max-age=31536000, immutable\n\n/_rn/w/*\n  ! Cache-Control\n  Cache-Control: no-cache\n\n/game\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'\n";
+    const RULES: &str = "/*\n  Content-Security-Policy: default-src 'self'\n  X-Frame-Options: DENY\n\n/_rn/*\n  Cache-Control: public, max-age=31536000, immutable\n\n/_rn/sw.js\n  ! Cache-Control\n  Cache-Control: no-cache\n\n/game\n  ! Content-Security-Policy\n  Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval'\n";
 
     #[test]
     fn a_forwarded_request_closes_its_connection() {
@@ -1021,9 +1018,9 @@ mod tests {
         assert!(
             asset.contains(&("cache-control".into(), "public, max-age=31536000, immutable".into()))
         );
-        let module = headers_for(RULES, "/_rn/w/app.wasm");
-        assert_eq!(module.iter().filter(|(name, _)| name == "cache-control").count(), 1);
-        assert!(module.contains(&("cache-control".into(), "no-cache".into())));
+        let worker = headers_for(RULES, "/_rn/sw.js");
+        assert_eq!(worker.iter().filter(|(name, _)| name == "cache-control").count(), 1);
+        assert!(worker.contains(&("cache-control".into(), "no-cache".into())));
         let game = headers_for(RULES, "/game");
         assert!(
             game.iter().any(|(name, value)| name == "content-security-policy"

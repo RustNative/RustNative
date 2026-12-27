@@ -3,8 +3,9 @@
 //! An application that declares a [`Pwa`] gets, on every page:
 //!
 //! - a service worker (`/_rn/sw.js`, versioned by the build, its bytes
-//!   fixed by the build): the runtime precached and client modules cached
-//!   as pages load them, all served from the cache (they are immutable);
+//!   fixed by the build): the runtime precached, and client and WebAssembly
+//!   modules cached as pages load them, all served from the cache (they are
+//!   immutable);
 //!   pages network-first, with their last copy and then an offline page
 //!   when there is no network — but only pages the server marked as
 //!   shaped by nothing personal (`x-rn-offline: keep`; the

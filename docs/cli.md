@@ -5,6 +5,13 @@ describes every command; the other pages here describe what each is for.
 
 ## Migration notes
 
+**Building for the web**
+
+- `build web --mode client` no longer copies the `[web] subtrees` to
+  `_rn/w/{name}.wasm`: a module's address has its hash. The site's program gives
+  each one to `Site::wasm_module`, reading it from the folder
+  `RUSTNATIVE_WASM_DIR` names, and the export writes it.
+
 **Packaging**
 
 - `RUSTNATIVE_ANDROID_APPLICATION_ID` is refused by a release build
