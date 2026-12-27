@@ -385,11 +385,11 @@ impl WorkflowContext {
         match ended {
             Ok(value) => {
                 let text = encode(&value, || format!("the result of step {position}, `{name}`"))?;
-                record(&*self.db.writer()?, self, position, name, &text, true)?;
+                record(&*self.db.blocking_writer()?, self, position, name, &text, true)?;
                 Ok(value)
             }
             Err(error) => {
-                record(&*self.db.writer()?, self, position, name, &error, false)?;
+                record(&*self.db.blocking_writer()?, self, position, name, &error, false)?;
                 Err(WorkflowError::Failed(error))
             }
         }
@@ -421,7 +421,7 @@ impl WorkflowContext {
         if let Some(entry) = entry {
             return self.replayed(name, entry);
         }
-        let mut connection = self.db.writer()?;
+        let mut connection = self.db.blocking_writer()?;
         // Immediate: `work` may read before it writes, and would then fail
         // at once if another process wrote in between.
         let transaction =
@@ -465,7 +465,7 @@ impl WorkflowContext {
         if let Some(error) = failure {
             return Err(WorkflowError::Failed(format!("`{name}`: {error}")));
         }
-        record(&*self.db.writer()?, self, position, &step, "null", true)
+        record(&*self.db.blocking_writer()?, self, position, &step, "null", true)
     }
 
     /// Registers how to undo the step just completed. If the workflow fails,
@@ -520,7 +520,7 @@ impl WorkflowContext {
         let wake: u64 =
             self.step("sleep", |_| async move { Ok(now.saturating_add(length)) }).await?;
         if self.now < wake {
-            let written = self.db.writer()?.execute(
+            let written = self.db.blocking_writer()?.execute(
                 "UPDATE _workflows SET wake_at = ?3 WHERE id = ?1 AND lease = ?2",
                 rusqlite::params![self.id, self.lease, as_i64(wake)],
             )?;
@@ -562,7 +562,7 @@ impl WorkflowContext {
         if let Some(entry) = entry {
             return self.replayed(&step, entry);
         }
-        let mut connection = self.db.writer()?;
+        let mut connection = self.db.blocking_writer()?;
         // Immediate, so a signal sent meanwhile either is seen here or
         // makes the execution due after this transaction parks it.
         let transaction =
@@ -637,7 +637,7 @@ impl WorkflowContext {
             |row| row.get(0),
         )?;
         let version = if later > 0 || self.undoing { oldest } else { newest };
-        let written = self.db.writer()?.execute(
+        let written = self.db.blocking_writer()?.execute(
             "INSERT OR IGNORE INTO _workflow_versions (workflow, change, version)
              SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM _workflows WHERE id = ?1 AND lease = ?4)",
             rusqlite::params![self.id, change, version, self.lease],
@@ -726,7 +726,7 @@ impl LocalEngine {
     /// The journal tables cannot be created or migrated.
     pub fn new(db: Db) -> Result<Self, DbError> {
         {
-            let connection = db.writer()?;
+            let connection = db.blocking_writer()?;
             connection.execute_batch(
                 "CREATE TABLE IF NOT EXISTS _workflows (
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, input TEXT NOT NULL,
@@ -868,7 +868,7 @@ impl LocalEngine {
     ///
     /// SQLite refused.
     pub fn resume(&self, id: &str) -> Result<bool, WorkflowError> {
-        let resumed = self.db.writer()?.execute(
+        let resumed = self.db.blocking_writer()?.execute(
             // One parked by a version that did not note the undoing counted
             // its failed compensations.
             "UPDATE _workflows SET
@@ -890,7 +890,7 @@ impl LocalEngine {
     /// undone, or `None` if another runner holds it or it is not due.
     fn claim(&self, id: &str) -> Result<Option<(String, u32, bool)>, DbError> {
         let lease = rustnative_server::random_token(16);
-        let mut connection = self.db.writer()?;
+        let mut connection = self.db.blocking_writer()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Read once it may write (U51 D2): the wait for that, behind this
@@ -916,7 +916,7 @@ impl LocalEngine {
     /// A status change, if the runner still holds the lease (one of the
     /// statements below, with their parameters).
     fn settle(&self, sql: &str, params: impl rusqlite::Params) -> Result<bool, DbError> {
-        Ok(self.db.writer()?.execute(sql, params)? == 1)
+        Ok(self.db.blocking_writer()?.execute(sql, params)? == 1)
     }
 
     async fn run_one(&self, id: String, kind: String, input: String) -> Result<(), DbError> {
@@ -1105,7 +1105,7 @@ impl LocalEngine {
         if !expired {
             return Ok(());
         }
-        let mut connection = self.db.writer()?;
+        let mut connection = self.db.blocking_writer()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         {
@@ -1156,7 +1156,7 @@ const RETRY: &str = "UPDATE _workflows SET lease = NULL, lease_until = 0, wake_a
 #[async_trait::async_trait]
 impl WorkflowEngine for LocalEngine {
     fn start_raw(&self, kind: &str, id: &str, input: &str) -> Result<(), WorkflowError> {
-        self.db.writer()?.execute(
+        self.db.blocking_writer()?.execute(
             "INSERT OR IGNORE INTO _workflows (id, kind, input) VALUES (?1, ?2, ?3)",
             rusqlite::params![id, kind, input],
         )?;
@@ -1164,7 +1164,7 @@ impl WorkflowEngine for LocalEngine {
     }
 
     fn signal_raw(&self, id: &str, name: &str, payload: &str) -> Result<(), WorkflowError> {
-        let mut connection = self.db.writer()?;
+        let mut connection = self.db.blocking_writer()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         transaction.execute(

@@ -547,7 +547,7 @@ pub mod local {
         /// SQLite refused.
         pub fn open(path: &str) -> Result<Self, DbError> {
             let db = Db::open(path, 4)?;
-            let connection = db.writer()?;
+            let connection = db.blocking_writer()?;
             connection.execute_batch(
                 "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, title TEXT NOT NULL, indexed INTEGER NOT NULL DEFAULT 0);",
@@ -605,7 +605,7 @@ pub mod local {
         }
 
         pub(crate) fn add(&self, owner: i64, title: &str) -> Result<Note, ServerError> {
-            let connection = self.db.writer()?;
+            let connection = self.db.blocking_writer()?;
             connection
                 .execute("INSERT INTO notes (owner, title) VALUES (?1, ?2)", (owner, title))
                 .map_err(internal)?;

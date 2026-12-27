@@ -98,7 +98,7 @@ impl Browser {
 
 /// What `rustnative db grant-admin` and a demotion on `/admin` do.
 fn set_admin(db: &Db, name: &str, admin: bool) {
-    db.writer()
+    db.blocking_writer()
         .unwrap()
         .execute("UPDATE accounts SET admin = ?1 WHERE name = ?2", (admin, name))
         .unwrap();
@@ -232,7 +232,7 @@ async fn the_admin_surface_shows_no_secret_and_takes_none() {
     assert_eq!(grace.send("POST", "/store/checkout", Some(serde_json::json!("pro"))).await.0, 200);
     assert_eq!(grace.send("POST", "/auth/sign-out", Some(serde_json::json!(null))).await.0, 200);
     set_admin(&db, "ada", true);
-    db.writer()
+    db.blocking_writer()
         .unwrap()
         .execute_batch(
             "CREATE TABLE _recovery_codes (id INTEGER PRIMARY KEY, code TEXT NOT NULL);
@@ -348,7 +348,7 @@ async fn a_deleted_account_is_signed_out_and_its_id_is_never_reused() {
     let first = id_of(&me);
     assert_eq!(ada.send("POST", "/store/checkout", Some(serde_json::json!("pro"))).await.0, 200);
 
-    db.writer().unwrap().execute("DELETE FROM accounts WHERE name = 'ada'", []).unwrap();
+    db.blocking_writer().unwrap().execute("DELETE FROM accounts WHERE name = 'ada'", []).unwrap();
     assert_eq!(ada.send("GET", "/auth/me", None).await.0, 401, "the deleted account's cookie ends");
     let entitlements: i64 = db
         .get()
@@ -378,7 +378,7 @@ async fn a_failing_database_is_an_error_not_a_sign_out_or_an_unknown_name() {
     let (service, db) = server("kit-failing");
     let mut ada = sign_up(&service, "ada", "analytical engine").await;
     let mut other = Browser::new(service.clone()).await;
-    let alter = |sql: &str| db.writer().unwrap().execute_batch(sql).unwrap();
+    let alter = |sql: &str| db.blocking_writer().unwrap().execute_batch(sql).unwrap();
 
     alter("ALTER TABLE accounts RENAME TO gone");
     assert_eq!(ada.send("GET", "/auth/me", None).await.0, 500, "told of a sign-out");
@@ -398,7 +398,7 @@ async fn no_one_administers_while_the_database_cannot_say_who_does() {
     let mut ada = sign_up(&service, "ada", "analytical engine").await;
     set_admin(&db, "ada", true);
     // Only the policy reads this column: the session is still good.
-    let alter = |sql: &str| db.writer().unwrap().execute_batch(sql).unwrap();
+    let alter = |sql: &str| db.blocking_writer().unwrap().execute_batch(sql).unwrap();
     alter("ALTER TABLE accounts RENAME COLUMN admin TO unread");
     assert_eq!(ada.send("GET", "/auth/me", None).await.0, 200, "still signed in");
     assert_eq!(ada.send("GET", "/admin", None).await.0, 403, "an error let them in");
@@ -423,7 +423,7 @@ fn no_admin_surface_is_made_over_a_database_that_cannot_be_read() {
     auth::migrate(&db).unwrap();
     let app = || auth::routes(ServerApp::new(), &db, [7; 32]).unwrap();
     let (first, second) = (app(), app());
-    let writer = db.writer().unwrap();
+    let writer = db.blocking_writer().unwrap();
     writer.execute_batch("BEGIN; CREATE TABLE held (x)").unwrap();
     assert!(db.get().is_ok(), "there is a connection");
     assert!(admin::routes(first, &db).is_err(), "an admin surface over tables no one read");

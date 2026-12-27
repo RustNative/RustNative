@@ -162,7 +162,7 @@ pub fn migrations() -> Migrations {
 ///
 /// The database cannot be opened or migrated.
 pub fn database(db: &Db) -> Result<(), DbError> {
-    let mut connection = db.writer()?;
+    let mut connection = db.blocking_writer()?;
     migrations().apply(&mut connection)?;
     let users: i64 = connection.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?;
     if users == 0 {

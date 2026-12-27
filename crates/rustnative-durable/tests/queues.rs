@@ -221,7 +221,7 @@ impl Queue for Events {
     }
     fn push_undecodable(&self, id: &str) {
         self.db
-            .writer()
+            .blocking_writer()
             .unwrap()
             .execute("INSERT INTO _events (id, envelope) VALUES (?1, 'not an envelope')", [id])
             .unwrap();
@@ -247,7 +247,7 @@ impl Queue for Events {
         rustnative_durable::events::CLAIM
     }
     fn fill_history(&self, count: usize) {
-        let connection = self.db.writer().unwrap();
+        let connection = self.db.blocking_writer().unwrap();
         for index in 0..count {
             connection
                 .execute(
@@ -290,7 +290,7 @@ fn a_dead_letter_that_does_not_decode_is_not_quoted() {
     let queue = events("events-odd-letter", |runner| runner);
     queue
         .db
-        .writer()
+        .blocking_writer()
         .unwrap()
         .execute(
             "INSERT INTO _dead_letters (id, envelope, error) VALUES ('a', '\"typed\"', '')",
@@ -387,7 +387,7 @@ impl Queue for JobQueue {
     }
     fn push_undecodable(&self, id: &str) {
         self.db
-            .writer()
+            .blocking_writer()
             .unwrap()
             .execute(
                 "INSERT INTO _jobs (kind, payload, idempotency_key, max_attempts, run_at)
@@ -401,7 +401,7 @@ impl Queue for JobQueue {
     }
     fn expedite(&self) {
         self.db
-            .writer()
+            .blocking_writer()
             .unwrap()
             .execute("UPDATE _jobs SET run_at = 0 WHERE status = 'queued'", [])
             .unwrap();
@@ -429,7 +429,7 @@ impl Queue for JobQueue {
         rustnative_server::jobs::CLAIM
     }
     fn fill_history(&self, count: usize) {
-        let connection = self.db.writer().unwrap();
+        let connection = self.db.blocking_writer().unwrap();
         for _ in 0..count {
             connection
                 .execute(
@@ -536,7 +536,10 @@ async fn a_lost_lease_ends_the_run_before_the_next_batch() {
     }
     // `first` failed before, so it runs in a batch of its own, ahead of
     // the batch that holds `second`.
-    db.writer().unwrap().execute("UPDATE _events SET attempts = 1 WHERE id = 'first'", []).unwrap();
+    db.blocking_writer()
+        .unwrap()
+        .execute("UPDATE _events SET attempts = 1 WHERE id = 'first'", [])
+        .unwrap();
     let running = tokio::spawn(async move { runner.run_batch().await });
     while handler.handled.lock().unwrap().is_empty() {
         assert!(!running.is_finished(), "the run ended before it handled one");
@@ -573,7 +576,7 @@ fn the_wait_for_the_writer_does_not_come_off_an_events_lease() {
         .unwrap()
         .with_clock(Arc::clone(&clock));
     runner.publish(&EventEnvelope::new("late", "test", "item", json!({}))).unwrap();
-    let held = db.writer().unwrap();
+    let held = db.blocking_writer().unwrap();
     let running = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(runner.run_batch()).unwrap()

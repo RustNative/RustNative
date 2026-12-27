@@ -35,14 +35,14 @@ fn migrations() -> Migrations {
 
 fn database(name: &str) -> Db {
     let db = Db::memory(name, 2).unwrap();
-    migrations().apply(&mut db.writer().unwrap()).unwrap();
+    migrations().apply(&mut db.blocking_writer().unwrap()).unwrap();
     db
 }
 
 #[test]
 fn migrations_apply_roll_back_and_dry_run() {
     let db = Db::memory("migrate", 1).unwrap();
-    let mut connection = db.writer().unwrap();
+    let mut connection = db.blocking_writer().unwrap();
     let all = migrations();
     let pending: Vec<_> =
         all.pending(&connection).unwrap().into_iter().map(|m| m.name.clone()).collect();
@@ -71,7 +71,7 @@ fn what_is_pending_is_asked_on_a_connection_that_only_reads() {
     let old =
         "CREATE TABLE _migrations (name TEXT PRIMARY KEY NOT NULL, applied_at INTEGER NOT NULL);
                INSERT INTO _migrations VALUES ('0001_users', 1);";
-    let mut writer = db.writer().unwrap();
+    let mut writer = db.blocking_writer().unwrap();
     writer.execute_batch(old).unwrap();
     let refused = all.apply(&mut writer).unwrap_err().to_string();
     // Without them every migration would be applied again.
@@ -89,7 +89,7 @@ fn what_is_pending_is_asked_on_a_connection_that_only_reads() {
 #[test]
 fn rollback_to_a_name_not_applied_reverses_nothing() {
     let db = database("rollback-typo");
-    let mut connection = db.writer().unwrap();
+    let mut connection = db.blocking_writer().unwrap();
     let all = migrations();
     assert!(all.rollback(&mut connection, Some("0001_user")).is_err(), "a typo is refused");
     assert_eq!(Migrations::applied(&connection).unwrap(), ["0001_users", "0002_notes"]);
@@ -107,7 +107,7 @@ fn rollback_to_a_name_not_applied_reverses_nothing() {
 #[test]
 fn a_rollback_that_fails_part_way_reverses_nothing() {
     let db = database("rollback-atomic");
-    let mut connection = db.writer().unwrap();
+    let mut connection = db.blocking_writer().unwrap();
     let mut broken = migrations();
     broken.0[0].down = "DROP TABLE no_such_table;".into();
     assert!(broken.rollback(&mut connection, None).is_err());
@@ -181,7 +181,7 @@ fn the_next_migration_comes_from_the_model() {
         down: plan.down.clone(),
     });
     let db = Db::memory("generated", 1).unwrap();
-    let mut connection = db.writer().unwrap();
+    let mut connection = db.blocking_writer().unwrap();
     with_next.apply(&mut connection).unwrap();
     assert_eq!(
         Schema::of(&connection).unwrap().tables.keys().collect::<Vec<_>>(),
@@ -204,7 +204,7 @@ struct Reader {
 #[test]
 fn row_policies_hold_for_queries_and_single_rows() {
     let db = database("policies");
-    let connection = db.writer().unwrap();
+    let connection = db.blocking_writer().unwrap();
     connection
         .execute_batch(
             "INSERT INTO notes (owner, title) VALUES (1, 'mine'), (2, 'theirs'), (1, 'also mine');",
@@ -299,7 +299,10 @@ async fn jobs_are_durable_idempotent_and_retried() {
     jobs.work_until_idle().await.unwrap();
     let flaky = jobs.inspect().unwrap().into_iter().find(|job| job.kind == "flaky").unwrap();
     assert_eq!((flaky.status.as_str(), flaky.attempts), ("queued", 1), "backing off");
-    db.writer().unwrap().execute("UPDATE _jobs SET run_at = 0 WHERE kind = 'flaky'", []).unwrap();
+    db.blocking_writer()
+        .unwrap()
+        .execute("UPDATE _jobs SET run_at = 0 WHERE kind = 'flaky'", [])
+        .unwrap();
     jobs.work_until_idle().await.unwrap();
     let flaky = jobs.inspect().unwrap().into_iter().find(|job| job.kind == "flaky").unwrap();
     assert_eq!(flaky.status, "dead");
@@ -377,7 +380,7 @@ fn within<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
 #[test]
 fn a_row_that_was_not_stored_is_not_answered() {
     let db = Db::memory("returning", 1).unwrap();
-    let connection = db.writer().unwrap();
+    let connection = db.blocking_writer().unwrap();
     connection
         .execute_batch(
             "CREATE TABLE parent (id INTEGER PRIMARY KEY);
@@ -403,8 +406,8 @@ fn a_row_that_was_not_stored_is_not_answered() {
 fn a_connection_left_in_a_transaction_is_rolled_back() {
     let file = File::new("left-open");
     let db = file.open(1);
-    migrations().apply(&mut db.writer().unwrap()).unwrap();
-    db.writer()
+    migrations().apply(&mut db.blocking_writer().unwrap()).unwrap();
+    db.blocking_writer()
         .unwrap()
         .execute_batch("BEGIN IMMEDIATE; INSERT INTO users (name) VALUES ('Ada');")
         .unwrap();
@@ -431,7 +434,7 @@ fn a_connection_past_the_most_there_may_be_is_an_error() {
 #[test]
 fn an_unnamed_memory_database_is_one_for_each_db() {
     let db = Db::open(":memory:", 2).unwrap();
-    db.writer().unwrap().execute_batch("CREATE TABLE t (id INTEGER)").unwrap();
+    db.blocking_writer().unwrap().execute_batch("CREATE TABLE t (id INTEGER)").unwrap();
     let (one, two) = (db.get().unwrap(), db.get().unwrap());
     assert!(one.prepare("SELECT id FROM t").is_ok());
     assert!(two.prepare("SELECT id FROM t").is_ok(), "the second connection has the table");
@@ -448,9 +451,9 @@ fn an_unnamed_memory_database_is_one_for_each_db() {
 fn a_connection_is_had_while_the_only_pooled_one_is_held() {
     let file = File::new("nested-get");
     let db = file.open(1);
-    migrations().apply(&mut db.writer().unwrap()).unwrap();
+    migrations().apply(&mut db.blocking_writer().unwrap()).unwrap();
     let seen = within(move || {
-        let mut held = db.writer().unwrap();
+        let mut held = db.blocking_writer().unwrap();
         let transaction = held.transaction().unwrap();
         transaction.execute("INSERT INTO users (name) VALUES ('Ada')", []).unwrap();
         let count = |db: &Db| -> i64 {
@@ -562,7 +565,7 @@ fn fetching_one_row_reads_one_row() {
 #[test]
 fn an_edited_applied_migration_is_refused() {
     let db = database("edited");
-    let mut connection = db.writer().unwrap();
+    let mut connection = db.blocking_writer().unwrap();
     let mut edited = migrations();
     edited.0[1].up = "CREATE TABLE notes (id INTEGER PRIMARY KEY);".into();
     edited.0.push(Migration {
@@ -578,9 +581,9 @@ fn an_edited_applied_migration_is_refused() {
     let mut windows = migrations();
     windows.0[0].up = "CREATE TABLE a (\n  id INTEGER\n);".into();
     let other = Db::memory("line-ends", 1).unwrap();
-    windows.apply(&mut other.writer().unwrap()).unwrap();
+    windows.apply(&mut other.blocking_writer().unwrap()).unwrap();
     windows.0[0].up = windows.0[0].up.replace('\n', "\r\n");
-    assert_eq!(windows.apply(&mut other.writer().unwrap()).unwrap(), [""; 0]);
+    assert_eq!(windows.apply(&mut other.blocking_writer().unwrap()).unwrap(), [""; 0]);
 }
 
 // L9-F24: a squash keeps a database that applied what it replaces current.
@@ -588,14 +591,14 @@ fn an_edited_applied_migration_is_refused() {
 fn a_squash_in_place_of_the_first_migration_is_not_an_edit() {
     let db = database("squash-in-place");
     let squashed = Migrations(vec![squash(&migrations(), "0001_users").unwrap()]);
-    assert_eq!(squashed.apply(&mut db.writer().unwrap()).unwrap(), [""; 0]);
+    assert_eq!(squashed.apply(&mut db.blocking_writer().unwrap()).unwrap(), [""; 0]);
     let fresh = Db::memory("squash-fresh", 1).unwrap();
-    assert_eq!(squashed.apply(&mut fresh.writer().unwrap()).unwrap(), ["0001_users"]);
+    assert_eq!(squashed.apply(&mut fresh.blocking_writer().unwrap()).unwrap(), ["0001_users"]);
     assert_eq!(Schema::of(&fresh.get().unwrap()).unwrap(), Schema::of(&db.get().unwrap()).unwrap());
     // Squashed again, it still stands for the first text.
     let again = Migrations(vec![squash(&squashed, "0001_users").unwrap()]);
-    assert_eq!(again.apply(&mut db.writer().unwrap()).unwrap(), [""; 0]);
-    assert_eq!(again.apply(&mut fresh.writer().unwrap()).unwrap(), [""; 0]);
+    assert_eq!(again.apply(&mut db.blocking_writer().unwrap()).unwrap(), [""; 0]);
+    assert_eq!(again.apply(&mut fresh.blocking_writer().unwrap()).unwrap(), [""; 0]);
 }
 
 /// Every object of a database but the record of migrations, as SQLite
@@ -638,10 +641,10 @@ fn a_squash_keeps_the_whole_schema() {
          ALTER TABLE teams RENAME TO groups;",
     ]);
     let old = Db::memory("squash-long", 1).unwrap();
-    long.apply(&mut old.writer().unwrap()).unwrap();
+    long.apply(&mut old.blocking_writer().unwrap()).unwrap();
     let short = Migrations(vec![squash(&long, "0004").unwrap()]);
     let new = Db::memory("squash-short", 1).unwrap();
-    let mut new = new.writer().unwrap();
+    let mut new = new.blocking_writer().unwrap();
     short.apply(&mut new).unwrap();
     assert_eq!(described(&new), described(&old.get().unwrap()));
     assert_eq!(described(&new).len(), 7, "{:?}", described(&new));
@@ -699,7 +702,7 @@ fn two_starting_at_once_apply_each_migration_once() {
                 // Before one that could not open it fails: the others wait
                 // for all four.
                 start.wait();
-                migrations().apply(&mut db.unwrap().writer().unwrap()).unwrap().len()
+                migrations().apply(&mut db.unwrap().blocking_writer().unwrap()).unwrap().len()
             })
         })
         .collect();
@@ -775,7 +778,7 @@ fn a_name_is_never_read_as_sql() {
 #[test]
 fn a_policy_s_columns_are_names_not_sql() {
     let db = database("policy-columns");
-    let connection = db.writer().unwrap();
+    let connection = db.blocking_writer().unwrap();
     connection
         .execute_batch("INSERT INTO notes (owner, title) VALUES (1, 'mine'), (2, 'theirs');")
         .unwrap();

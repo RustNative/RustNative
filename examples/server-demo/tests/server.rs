@@ -193,7 +193,7 @@ fn no_application_is_made_over_a_database_that_cannot_be_read() {
     let db = Db::memory("notes-locked", 2).unwrap();
     database(&db).unwrap();
     let jobs = Jobs::new(db.clone()).unwrap().register::<IndexNote>();
-    let writer = db.writer().unwrap();
+    let writer = db.blocking_writer().unwrap();
     writer.execute_batch("BEGIN; CREATE TABLE held (x)").unwrap();
     assert!(db.get().is_ok(), "there is a connection");
     assert!(app(&db, &jobs, [4; 32]).is_err(), "an admin surface over tables no one read");

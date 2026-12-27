@@ -513,7 +513,7 @@ struct Desk {
 impl Desk {
     fn new(name: &str, model: &str) -> Self {
         let db = Db::memory(name, 1).unwrap();
-        db.writer().unwrap().execute_batch(model).unwrap();
+        db.blocking_writer().unwrap().execute_batch(model).unwrap();
         let schema = Schema::of(&db.get().unwrap()).unwrap();
         let admin = Admin::new(db.clone(), schema);
         Self::serving(db, admin)
@@ -890,7 +890,7 @@ async fn a_column_named_as_a_secret_is_hidden_until_it_is_shown() {
     let (_, _, ours) = desk.ask("GET", "people/1", "").await;
     let (_, _, theirs) = other.ask("GET", "people/1", "").await;
     assert_ne!(digest(&ours), digest(&theirs));
-    desk.db.writer().unwrap().execute("UPDATE people SET otp = 'planted-c'", []).unwrap();
+    desk.db.blocking_writer().unwrap().execute("UPDATE people SET otp = 'planted-c'", []).unwrap();
     let sent = "name=lin&otp=mine&password_hash=mine";
     assert_eq!(desk.save("people/1", sent).await.0, StatusCode::SEE_OTHER);
     assert_eq!(desk.save("people/1", "otp=mine").await.0, StatusCode::BAD_REQUEST);
@@ -1082,7 +1082,7 @@ async fn an_old_form_never_changes_the_row_that_took_its_rows_place() {
         ),
     ] {
         let desk = Desk::new(name, model);
-        let change = |sql: &str| desk.db.writer().unwrap().execute_batch(sql).unwrap();
+        let change = |sql: &str| desk.db.blocking_writer().unwrap().execute_batch(sql).unwrap();
         change("INSERT INTO rows (token, note) VALUES ('t1', 'same')");
         let (_, _, form) = desk.ask("GET", "rows/1", "").await;
         let sent = format!("note=mine&_shown={}", digest(&form));
@@ -1165,7 +1165,7 @@ async fn a_refused_change_says_why_and_shows_what_was_typed() {
         "CREATE TABLE one (id INTEGER PRIMARY KEY, note TEXT, kept TEXT, token TEXT);
          INSERT INTO one VALUES (1, 'old', 'as it was', 't1');",
     );
-    let change = |sql: &str| desk.db.writer().unwrap().execute_batch(sql).unwrap();
+    let change = |sql: &str| desk.db.blocking_writer().unwrap().execute_batch(sql).unwrap();
     let shown = digest(&desk.ask("GET", "one/1", "").await.2);
     let sent = format!("note=%3Cb%3Emine&kept=as+it+was&token=sent-secret&_shown={shown}");
 
@@ -1198,7 +1198,7 @@ async fn admin_audit_v1_is_still_appended_to() {
     );
 
     // A change that cannot be recorded is not made.
-    desk.db.writer().unwrap().execute("UPDATE _formats SET format = 2", []).unwrap();
+    desk.db.blocking_writer().unwrap().execute("UPDATE _formats SET format = 2", []).unwrap();
     let (status, ..) = desk.ask("POST", "notes/new", "title=unrecorded").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(desk.audit().len(), 2);
@@ -1209,7 +1209,7 @@ async fn admin_audit_v1_is_still_appended_to() {
 #[tokio::test]
 async fn the_admin_surface_is_generated_and_guarded() {
     let db = Db::memory("admin", 1).unwrap();
-    db.writer()
+    db.blocking_writer()
         .unwrap()
         .execute_batch(
             "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL, stars INTEGER);",

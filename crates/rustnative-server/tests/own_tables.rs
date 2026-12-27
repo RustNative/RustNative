@@ -235,7 +235,7 @@ fn programs_that_start_at_once_all_open_the_tables() {
         for db in &programs {
             scope.spawn(move || {
                 start.wait();
-                let mut connection = db.writer().unwrap();
+                let mut connection = db.blocking_writer().unwrap();
                 open(LETTERS, &mut connection).unwrap();
             });
         }

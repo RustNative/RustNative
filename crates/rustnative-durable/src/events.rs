@@ -121,7 +121,7 @@ impl EventRunner {
         attempts: u32,
     ) -> Result<Self, DbError> {
         {
-            let connection = db.writer()?;
+            let connection = db.blocking_writer()?;
             connection.execute_batch(
                 "CREATE TABLE IF NOT EXISTS _events (
                     id TEXT PRIMARY KEY, envelope TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
@@ -196,7 +196,7 @@ impl EventRunner {
     pub fn publish(&self, event: &EventEnvelope) -> Result<bool, DbError> {
         let envelope =
             serde_json::to_string(event).map_err(|error| DbError::Task(error.to_string()))?;
-        let added = self.db.writer()?.execute(
+        let added = self.db.blocking_writer()?.execute(
             "INSERT OR IGNORE INTO _events (id, envelope) VALUES (?1, ?2)",
             rusqlite::params![event.id, envelope],
         )?;
@@ -220,7 +220,7 @@ impl EventRunner {
         if due.is_empty() {
             return Ok(claimed);
         }
-        let mut connection = self.db.writer()?;
+        let mut connection = self.db.blocking_writer()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Read once it may write (U51 D2): the wait for that, behind this
@@ -316,7 +316,7 @@ impl EventRunner {
         lease: &str,
         held_until: tokio::time::Instant,
     ) -> Result<bool, DbError> {
-        let mut connection = self.db.writer()?;
+        let mut connection = self.db.blocking_writer()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Asked once it may write: the wait for that comes off the lease.
@@ -387,7 +387,7 @@ impl EventRunner {
             let failure = failed.iter().find(|(id, _)| id == &event.id).map(|(_, error)| error);
             match failure {
                 None => {
-                    let connection = self.db.writer()?;
+                    let connection = self.db.blocking_writer()?;
                     let now = self.clock.now_i64();
                     connection.execute(
                         "UPDATE _events SET status = 'done', lease = NULL, finished_at = ?3
@@ -399,7 +399,7 @@ impl EventRunner {
                 Some(error) => {
                     let factor = 2u32.saturating_pow(event.attempt.saturating_sub(1));
                     let delay = ms(self.base_delay.saturating_mul(factor));
-                    let connection = self.db.writer()?;
+                    let connection = self.db.blocking_writer()?;
                     let now = self.clock.now_i64();
                     connection.execute(
                         "UPDATE _events SET lease = NULL, last_error = ?3, next_at = ?4
@@ -414,7 +414,7 @@ impl EventRunner {
 
     /// Moves `event` to the dead letters, if `lease` still holds it.
     fn dead(&self, event: &EventEnvelope, lease: &str, error: &str) -> Result<(), DbError> {
-        let mut connection = self.db.writer()?;
+        let mut connection = self.db.blocking_writer()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let moved = transaction.execute(
@@ -442,7 +442,7 @@ impl EventRunner {
     /// SQLite refused.
     pub async fn run_until_idle(&self) -> Result<(), DbError> {
         while self.run_batch().await? > 0 {}
-        self.db.writer()?.execute(
+        self.db.blocking_writer()?.execute(
             "DELETE FROM _events WHERE status IN ('done', 'dead') AND finished_at <= ?1",
             [self.clock.now_i64().saturating_sub(ms(self.retain))],
         )?;
@@ -484,7 +484,7 @@ impl EventRunner {
     ///
     /// SQLite refused.
     pub fn expedite(&self) -> Result<(), DbError> {
-        self.db.writer()?.execute(
+        self.db.blocking_writer()?.execute(
             "UPDATE _events SET next_at = 0 WHERE status = 'ready' AND lease IS NULL",
             [],
         )?;

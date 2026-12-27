@@ -383,7 +383,7 @@ Application::new(RemoteView::new(client), window)
   one to use behind a load balancer that knows which instances are left. With
   `seal_snapshots_once` and thousands of sessions some last seals may stay
   unrecorded (logged), so an older one opens once, and the application's own
-  `Db::writer` calls may meet their limit meanwhile. Nothing waits for these
+  `Db::blocking_writer` calls may meet their limit meanwhile. Nothing waits for these
   records: give the process some seconds before it exits.
 - **Render mode per subtree.** `Subtree` has four modes:
   - `Static`: rendered once.

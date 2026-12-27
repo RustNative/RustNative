@@ -49,7 +49,10 @@ impl Job for Mail {
 #[tokio::test]
 async fn jobs_v2_still_run() {
     let db = Db::memory("formats-jobs-v2", 2).unwrap();
-    db.writer().unwrap().execute_batch(include_str!("fixtures/formats/jobs-v2.sql")).unwrap();
+    db.blocking_writer()
+        .unwrap()
+        .execute_batch(include_str!("fixtures/formats/jobs-v2.sql"))
+        .unwrap();
     let clock = Arc::new(AtomicU64::new(2_000));
     let jobs = Jobs::new(db.clone()).unwrap().with_clock(clock).register::<Mail>();
     jobs.work_until_idle().await.unwrap();
@@ -66,7 +69,7 @@ async fn jobs_v2_still_run() {
 #[test]
 fn migrations_v2_still_apply_once_and_verify_what_ran() {
     let db = Db::memory("formats-migrations-v2", 1).unwrap();
-    let mut connection = db.writer().unwrap();
+    let mut connection = db.blocking_writer().unwrap();
     connection.execute_batch(include_str!("fixtures/formats/migrations-v2.sql")).unwrap();
     let with = |up: &str| {
         Migrations(vec![Migration {
@@ -189,13 +192,13 @@ async fn server_fn_v1_bodies_are_what_the_client_sends_and_reads() {
 fn ended_sessions_v1_stay_ended_and_another_format_is_refused() {
     let db = Db::memory("formats-ended-v1", 2).unwrap();
     let stored = include_str!("fixtures/formats/ended-sessions-v1.sql");
-    db.writer().unwrap().execute_batch(stored).unwrap();
+    db.blocking_writer().unwrap().execute_batch(stored).unwrap();
     let ended = DatabaseEnded::new(db.clone()).unwrap();
     assert!(ended.has_ended("ada").unwrap());
     assert!(!ended.has_ended("grace").unwrap());
 
     let later = "UPDATE _formats SET format = 2 WHERE name = 'ended-sessions'";
-    db.writer().unwrap().execute(later, []).unwrap();
+    db.blocking_writer().unwrap().execute(later, []).unwrap();
     let refused = DatabaseEnded::new(db).unwrap_err().to_string();
     assert!(refused.contains("format 2") && refused.contains("_ended_sessions"), "{refused}");
 }

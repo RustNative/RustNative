@@ -353,7 +353,10 @@ async fn a_dead_runners_lease_expires_and_another_runner_carries_on() {
 async fn fixture_v2_still_loads() {
     let reserved = Arc::new(AtomicU32::new(0));
     let db = Db::memory("workflow-journal-v2", 1).unwrap();
-    db.writer().unwrap().execute_batch(include_str!("fixtures/workflow-journal-v2.sql")).unwrap();
+    db.blocking_writer()
+        .unwrap()
+        .execute_batch(include_str!("fixtures/workflow-journal-v2.sql"))
+        .unwrap();
     let clock = Arc::new(AtomicU64::new(2000));
     let engine =
         LocalEngine::new(db).unwrap().with_clock(clock).register(Fixture(Arc::clone(&reserved)));
@@ -389,7 +392,10 @@ impl Workflow for Fixture {
 async fn a_version_1_journal_resumes_after_the_migration() {
     let reserved = Arc::new(AtomicU32::new(0));
     let db = Db::memory("workflow-journal-v1", 1).unwrap();
-    db.writer().unwrap().execute_batch(include_str!("fixtures/workflow-journal-v1.sql")).unwrap();
+    db.blocking_writer()
+        .unwrap()
+        .execute_batch(include_str!("fixtures/workflow-journal-v1.sql"))
+        .unwrap();
     let clock = Arc::new(AtomicU64::new(2000));
     let engine =
         LocalEngine::new(db).unwrap().with_clock(clock).register(Fixture(Arc::clone(&reserved)));
@@ -513,7 +519,10 @@ async fn execute(ops: &[Op], crash_at: u32, name: &str) -> (Option<Status>, Vec<
     let effects = Arc::new(Mutex::new(Vec::new()));
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let db = Db::memory(name, 1).unwrap();
-    db.writer().unwrap().execute_batch("CREATE TABLE effects (op INTEGER NOT NULL)").unwrap();
+    db.blocking_writer()
+        .unwrap()
+        .execute_batch("CREATE TABLE effects (op INTEGER NOT NULL)")
+        .unwrap();
     let engine =
         LocalEngine::new(db.clone()).unwrap().with_clock(Arc::clone(&clock)).register(Program {
             effects: Arc::clone(&effects),
@@ -688,7 +697,7 @@ impl Workflow for Contended {
             .step("pay", |key| async move {
                 runs.fetch_add(1, Ordering::SeqCst);
                 let (id, position) = key.rsplit_once(':').unwrap();
-                db.writer()
+                db.blocking_writer()
                     .unwrap()
                     .execute(
                         "INSERT INTO _workflow_steps (workflow, position, name, result, ok)
@@ -752,7 +761,7 @@ fn the_wait_for_the_writer_does_not_come_off_an_executions_lease() {
         .with_clock(Arc::clone(&clock))
         .register(Leased(db.clone()));
     engine.start::<Leased>("late", &()).unwrap();
-    let (runner, held) = (engine.clone(), db.writer().unwrap());
+    let (runner, held) = (engine.clone(), db.blocking_writer().unwrap());
     let running = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(runner.run_until_idle());
@@ -859,7 +868,7 @@ async fn an_undo_whose_lease_is_lost_stops_and_repeats_its_key() {
     // As a runner that claimed it after this one's lease had run out.
     let taken = "UPDATE _workflows SET lease = 'another', lease_until = ?1";
     let until = i64::try_from(clock.load(Ordering::SeqCst) + 60_000).unwrap();
-    db.writer().unwrap().execute(taken, [until]).unwrap();
+    db.blocking_writer().unwrap().execute(taken, [until]).unwrap();
     // It ends although nothing lets the refund end.
     let ended = tokio::time::timeout(Duration::from_secs(600), first).await;
     ended.expect("it goes on without its lease").unwrap();
@@ -974,7 +983,7 @@ async fn what_a_new_version_cannot_read_parks_the_execution_and_undoes_nothing()
             old.run_until_idle().await;
             old.signal("p", "decide", &7_u32).unwrap();
             // What is not to be looked at is written as the new version has it.
-            let writer = db.writer().unwrap();
+            let writer = db.blocking_writer().unwrap();
             for (what, sql) in [
                 ("its input", "UPDATE _workflows SET input = '[]'"),
                 ("`charge`", "UPDATE _workflow_steps SET result = '[]' WHERE name = 'charge'"),
@@ -999,7 +1008,7 @@ async fn what_a_new_version_cannot_read_parks_the_execution_and_undoes_nothing()
                 "UPDATE _workflow_steps SET result = '[]' WHERE name = 'charge'",
                 "UPDATE _workflow_signals SET payload = '[]'",
             ] {
-                db.writer().unwrap().execute(sql, []).unwrap();
+                db.blocking_writer().unwrap().execute(sql, []).unwrap();
             }
             assert!(new.resume("p").unwrap());
             new.run_until_idle().await;
@@ -1080,13 +1089,13 @@ impl Workflow for Unwritable {
         let db = self.0.clone();
         let paid = context.step("pay", |_| async move {
             let away = "ALTER TABLE _workflow_steps RENAME TO away";
-            db.writer().unwrap().execute_batch(away).unwrap();
+            db.blocking_writer().unwrap().execute_batch(away).unwrap();
             Ok(())
         });
         let paid = (self.2)(paid.await);
         // The database is well again before the engine looks at the outcome.
         let back = "ALTER TABLE away RENAME TO _workflow_steps";
-        self.0.writer().unwrap().execute_batch(back).unwrap();
+        self.0.blocking_writer().unwrap().execute_batch(back).unwrap();
         paid
     }
 }
@@ -1127,7 +1136,7 @@ impl Workflow for Repriced {
     async fn run(&self, context: &mut WorkflowContext, _: u32) -> Result<(), WorkflowError> {
         let rename = |from: &str, to: &str| {
             let sql = format!("ALTER TABLE {from} RENAME TO {to}");
-            self.db.writer().unwrap().execute_batch(&sql).unwrap();
+            self.db.blocking_writer().unwrap().execute_batch(&sql).unwrap();
         };
         context.step("reserve", |_| async { Ok(()) }).await?;
         let fails = self.asked.fetch_add(1, Ordering::SeqCst) == 0;
@@ -1193,7 +1202,7 @@ impl Workflow for Charges {
     async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<bool, WorkflowError> {
         let rename = |from: &str, to: &str| {
             let sql = format!("ALTER TABLE {from} RENAME TO {to}");
-            self.db.writer().unwrap().execute_batch(&sql).unwrap();
+            self.db.blocking_writer().unwrap().execute_batch(&sql).unwrap();
         };
         let charged = context
             .step("charge", |key| async {

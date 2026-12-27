@@ -31,7 +31,7 @@ use super::schema::{Column, columns};
 ///
 /// # fn main() -> Result<(), DbError> {
 /// let db = Db::memory("own-tables", 1)?;
-/// let mut connection = db.writer()?;
+/// let mut connection = db.blocking_writer()?;
 /// let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
 /// TABLES.open(&transaction)?;
 /// transaction.commit()?;

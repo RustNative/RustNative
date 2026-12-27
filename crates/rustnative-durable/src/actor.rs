@@ -162,7 +162,7 @@ impl SqliteBackend {
     ///
     /// The tables cannot be created.
     pub fn new(db: Db) -> Result<Self, DbError> {
-        let connection = db.writer()?;
+        let connection = db.blocking_writer()?;
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS _actor_storage (actor TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (actor, key));
              CREATE TABLE IF NOT EXISTS _actor_alarms (actor TEXT PRIMARY KEY, at INTEGER NOT NULL);",
@@ -186,7 +186,7 @@ impl SqliteBackend {
     }
 
     fn run(&self, sql: &str, params: impl rusqlite::Params) -> Result<usize, DbError> {
-        Ok(self.0.writer()?.execute(sql, params)?)
+        Ok(self.0.blocking_writer()?.execute(sql, params)?)
     }
 
     /// Whether the alarm set for `at` is still to be handled.
@@ -202,7 +202,7 @@ impl SqliteBackend {
     /// handler did, both or neither. `false`, and neither, when another
     /// delivery of it finished first.
     fn finish_alarm(&self, actor: &str, at: i64, done: &Unsaved) -> Result<bool, DbError> {
-        let mut connection = self.0.writer()?;
+        let mut connection = self.0.blocking_writer()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let cleared = transaction.execute(
@@ -227,7 +227,7 @@ impl SqliteBackend {
     /// changes when its lease ran out and the alarm is another delivery's.
     fn release_alarm(&self, actor: &str, firing: &Firing, reached: bool, clock: &WallClock) {
         let wait = if reached { ms_i64(Jobs::backoff(firing.failures + 1)) } else { 0 };
-        let released = self.0.writer().and_then(|connection| {
+        let released = self.0.blocking_writer().and_then(|connection| {
             let until = clock.now_i64().saturating_add(wait);
             Ok(connection.execute(
                 "UPDATE _actor_alarms
@@ -618,7 +618,7 @@ impl<A: Actor> LocalActorSystem<A> {
     /// Takes the lease of an alarm that is due, from the time it is written:
     /// the clock is read once this may write, not before it waited for that.
     fn claim_alarm(&self, actor: &str, firing: &Firing) -> Result<bool, DbError> {
-        let mut connection = self.db.writer()?;
+        let mut connection = self.db.blocking_writer()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let now = self.clock.now_i64();

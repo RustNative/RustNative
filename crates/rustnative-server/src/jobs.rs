@@ -559,7 +559,7 @@ impl Jobs {
     /// The table cannot be created.
     pub fn new(db: Db) -> Result<Self, DbError> {
         {
-            let connection = db.writer()?;
+            let connection = db.blocking_writer()?;
             connection.execute_batch(
                 "CREATE TABLE IF NOT EXISTS _jobs (
                     id INTEGER PRIMARY KEY,
@@ -674,7 +674,7 @@ impl Jobs {
 
     /// Enqueues `job`; with an `idempotency_key` already used, does
     /// nothing. Returns whether a job was added. It waits its turn among the
-    /// database's writers ([`Db::writer`]), so drop a writer held here first.
+    /// database's writers ([`Db::blocking_writer`]), so drop a writer held here first.
     ///
     /// # Errors
     ///
@@ -693,7 +693,7 @@ impl Jobs {
         key: Option<&str>,
         at: u64,
     ) -> Result<bool, DbError> {
-        self.enqueue_on(&*self.db.writer()?, kind, payload, key, at)
+        self.enqueue_on(&*self.db.blocking_writer()?, kind, payload, key, at)
     }
 
     fn enqueue_on(
@@ -749,7 +749,7 @@ impl Jobs {
         // Due, or new: the advance and the firing's job commit together,
         // so a crash between them loses no firing, and two workers
         // enqueue it once.
-        let mut connection = self.db.writer()?;
+        let mut connection = self.db.blocking_writer()?;
         let transaction =
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         // Read once it may write: it may have waited for that.
@@ -822,7 +822,7 @@ impl Jobs {
                 Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(false),
                 Err(error) => return Err(error.into()),
             };
-            let mut connection = self.db.writer()?;
+            let mut connection = self.db.blocking_writer()?;
             let transaction =
                 connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             // Read once it may write (U51 D2): the wait for that, behind this
@@ -885,7 +885,7 @@ impl Jobs {
                 None => Err(format!("no job kind {kind:?} is registered")),
             }
         };
-        let connection = self.db.writer()?;
+        let connection = self.db.blocking_writer()?;
         let now = as_i64(self.now());
         match result {
             Ok(()) => {
@@ -930,7 +930,7 @@ impl Jobs {
     pub async fn work_until_idle(&self) -> Result<(), DbError> {
         while self.work_one().await? {}
         let before = self.now().saturating_sub(self.retain.as_secs());
-        self.db.writer()?.execute(
+        self.db.blocking_writer()?.execute(
             "DELETE FROM _jobs WHERE status = 'done' AND finished_at <= ?1",
             [as_i64(before)],
         )?;

@@ -123,7 +123,7 @@ fn stored(db: &Db, actor: &str) -> Option<String> {
 async fn an_undecodable_value_is_an_error_not_an_empty_state() {
     let db = Db::memory("actors-undecodable", 2).unwrap();
     let system = LocalActorSystem::<Counter>::new(db.clone(), Duration::from_secs(1)).unwrap();
-    db.writer()
+    db.blocking_writer()
         .unwrap()
         .execute(
             "INSERT INTO _actor_storage (actor, key, value) VALUES ('a', 'count', '\"many\"')",
@@ -227,7 +227,7 @@ async fn an_alarm_fires_when_the_clock_says_so() {
 async fn an_alarm_whose_end_is_not_stored_changed_nothing() {
     let (system, db, clock) = reminders("actors-alarm-once");
     system.ask("once", Some(0)).await.unwrap();
-    db.writer()
+    db.blocking_writer()
         .unwrap()
         .execute_batch(
             "CREATE TRIGGER stuck BEFORE DELETE ON _actor_alarms
@@ -236,7 +236,7 @@ async fn an_alarm_whose_end_is_not_stored_changed_nothing() {
         .unwrap();
     assert_eq!(system.fire_alarms().unwrap(), 1);
     assert_eq!(system.ask("once", None).await.unwrap(), 0, "its write went with its end");
-    db.writer().unwrap().execute_batch("DROP TRIGGER stuck").unwrap();
+    db.blocking_writer().unwrap().execute_batch("DROP TRIGGER stuck").unwrap();
     clock.fetch_add(2000, Ordering::SeqCst);
     assert_eq!(system.fire_alarms().unwrap(), 1, "delivered again");
     assert_eq!(system.ask("once", None).await.unwrap(), 1, "counted once");
@@ -347,7 +347,7 @@ async fn a_delivery_that_lost_its_lease_does_not_free_another_ones() {
 async fn the_wait_for_the_writer_does_not_come_off_an_alarms_lease() {
     let (system, db, clock) = reminders("actors-late-claim");
     system.ask("late", Some(0)).await.unwrap();
-    let held = db.writer().unwrap();
+    let held = db.blocking_writer().unwrap();
     let runtime = tokio::runtime::Handle::current();
     let firing = std::thread::spawn(move || {
         let _runtime = runtime.enter();

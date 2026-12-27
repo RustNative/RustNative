@@ -154,7 +154,10 @@ async fn a_payload_that_does_not_decode_is_not_quoted_in_the_jobs_error() {
     let db = Db::memory("jobs-odd-payload", 2).unwrap();
     let jobs = Jobs::new(db.clone()).unwrap().register::<Typed>();
     jobs.enqueue(&Typed { count: 1 }, None).unwrap();
-    db.writer().unwrap().execute(r#"UPDATE _jobs SET payload = '{"count":"secret"}'"#, []).unwrap();
+    db.blocking_writer()
+        .unwrap()
+        .execute(r#"UPDATE _jobs SET payload = '{"count":"secret"}'"#, [])
+        .unwrap();
     jobs.work_until_idle().await.unwrap();
     let error = jobs.inspect().unwrap().remove(0).last_error.unwrap();
     assert!(error.contains("Data error at line 1") && !error.contains("secret"), "{error}");
@@ -416,7 +419,7 @@ async fn a_schedule_that_cannot_be_read_stops_no_other_work() {
     jobs.work_until_idle().await.unwrap();
     assert_eq!(worked(&queue()), ["new", "old"]);
     let broken = "UPDATE _job_schedules SET next = 'soon' WHERE name LIKE 'new %'";
-    assert_eq!(db.writer().unwrap().execute(broken, []).unwrap(), 1);
+    assert_eq!(db.blocking_writer().unwrap().execute(broken, []).unwrap(), 1);
     clock.fetch_add(5 * 60, Ordering::SeqCst);
     jobs.work_until_idle().await.unwrap();
     assert_eq!(worked(&queue()), ["new", "old", "old"]);
@@ -852,7 +855,7 @@ fn the_wait_for_the_writer_does_not_come_off_a_jobs_lease() {
         .lease(Duration::from_secs(30))
         .with_clock(Arc::clone(&clock));
     jobs.enqueue(&Leased, None).unwrap();
-    let held = db.writer().unwrap();
+    let held = db.blocking_writer().unwrap();
     let worker = std::thread::spawn(move || {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(jobs.work_one()).unwrap()

@@ -277,7 +277,7 @@ async fn a_poisoned_record_in_the_database_recovers() {
     device.write("first");
     device.sync().await;
     {
-        let connection = db.writer().unwrap();
+        let connection = db.blocking_writer().unwrap();
         let read = "SELECT change FROM _sync_records";
         let change: String = connection.query_row(read, [], |row| row.get(0)).unwrap();
         let mut change: Value = serde_json::from_str(&change).unwrap();

@@ -125,7 +125,7 @@ async fn a_replica_that_read_past_what_is_stored_reads_it_again() {
         laptop.put(&note(id, "x")).unwrap();
         laptop.sync(&link).await.unwrap();
     }
-    db.writer().unwrap().execute("DELETE FROM _sync_records WHERE id = 'n2'", []).unwrap();
+    db.blocking_writer().unwrap().execute("DELETE FROM _sync_records WHERE id = 'n2'", []).unwrap();
     laptop.sync(&link).await.unwrap();
     assert_eq!((laptop.cursor(), laptop.list()), (1, vec![note("n1", "x")]));
 }
@@ -165,7 +165,7 @@ async fn a_record_that_a_principal_may_not_read_is_not_decoded_for_it() {
     theirs.put(&note("n2", "grace's")).unwrap();
     theirs.sync(&grace).await.unwrap();
     let broken = "UPDATE _sync_records SET change = 'broken' WHERE id = 'n2'";
-    assert_eq!(db.writer().unwrap().execute(broken, []).unwrap(), 1);
+    assert_eq!(db.blocking_writer().unwrap().execute(broken, []).unwrap(), 1);
 
     let mut again = replica(3);
     again.sync(&ada).await.unwrap();
@@ -202,7 +202,7 @@ async fn a_push_the_database_refuses_is_accepted_in_no_part() {
     let woken = server.lock().unwrap().subscribe("ada", "notes").unwrap();
     let full = "CREATE TRIGGER full BEFORE INSERT ON _sync_records WHEN NEW.id = 'n2'
                 BEGIN SELECT RAISE(ABORT, 'full'); END";
-    db.writer().unwrap().execute_batch(full).unwrap();
+    db.blocking_writer().unwrap().execute_batch(full).unwrap();
     let link = InMemory::new(server, "ada");
     let mut ada = replica(1);
     ada.put(&note("n1", "x")).unwrap();
@@ -215,7 +215,7 @@ async fn a_push_the_database_refuses_is_accepted_in_no_part() {
     let stored: i64 = db.get().unwrap().query_row(count, [], |row| row.get(0)).unwrap();
     assert_eq!(stored, 0, "n1 was not stored without n2");
 
-    db.writer().unwrap().execute_batch("DROP TRIGGER full").unwrap();
+    db.blocking_writer().unwrap().execute_batch("DROP TRIGGER full").unwrap();
     assert_eq!(ada.sync(&link).await.unwrap().sent, 2);
 }
 
@@ -519,7 +519,10 @@ async fn a_base_from_before_an_older_copy_was_put_back_is_not_trusted() {
         laptop.put(&note(id, "laptop's")).unwrap();
         laptop.sync(&link).await.unwrap();
     }
-    db.writer().unwrap().execute("DELETE FROM _sync_records WHERE id LIKE 'z%'", []).unwrap();
+    db.blocking_writer()
+        .unwrap()
+        .execute("DELETE FROM _sync_records WHERE id LIKE 'z%'", [])
+        .unwrap();
     let mut phone = replica(2);
     phone.put(&note("z1", "phone's")).unwrap();
     assert_eq!(phone.sync(&link).await.unwrap().sent, 1, "it has the number z1 had");

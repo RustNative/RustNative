@@ -647,7 +647,7 @@ impl SyncServer {
                 for change in &push.changes {
                     self.collections.get(&change.collection).map_or(Ok(()), known)?;
                 }
-                let mut connection = db.writer().map_err(failed)?;
+                let mut connection = db.blocking_writer().map_err(failed)?;
                 // The write lock before the first read: another server on
                 // the file does not write between them.
                 let transaction = connection

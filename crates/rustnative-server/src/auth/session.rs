@@ -386,7 +386,7 @@ impl DatabaseEnded {
     /// The table cannot be made, or is in another format.
     pub fn new(db: crate::db::Db) -> Result<Self, crate::db::DbError> {
         use crate::db::rusqlite::TransactionBehavior::Immediate;
-        let mut connection = db.writer()?;
+        let mut connection = db.blocking_writer()?;
         let transaction = connection.transaction_with_behavior(Immediate)?;
         ENDED.open(&transaction)?;
         transaction.commit()?;
@@ -398,7 +398,7 @@ impl DatabaseEnded {
 #[cfg(feature = "db")]
 impl EndedSessions for DatabaseEnded {
     fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
-        let connection = self.0.writer()?;
+        let connection = self.0.blocking_writer()?;
         let until = i64::try_from(until).unwrap_or(i64::MAX);
         let now = i64::try_from(now().unwrap_or_default()).unwrap_or_default();
         connection

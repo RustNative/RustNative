@@ -1165,7 +1165,7 @@ async fn a_seal_opens_until_the_first_event_and_nowhere_after_it() {
 
     // A database that cannot say opens none.
     let (_seventh, seventh) = server_on(&db, grace).await;
-    db.writer().unwrap().execute_batch("ALTER TABLE _live_seals RENAME TO away").unwrap();
+    db.blocking_writer().unwrap().execute_batch("ALTER TABLE _live_seals RENAME TO away").unwrap();
     let (_socket, count, _) = resumed_at(&seventh, &welcome, &four).await;
     assert_eq!(count, "Count 0");
 }
@@ -1184,7 +1184,7 @@ async fn an_event_waits_with_the_client_while_the_database_cannot_be_written() {
 
     let (_new, new) = server_on(&db, Duration::from_secs(30)).await;
     let (mut held, _, _) = resumed_at(&new, &welcome, &one).await;
-    db.writer().unwrap().execute_batch("ALTER TABLE _live_seals RENAME TO away").unwrap();
+    db.blocking_writer().unwrap().execute_batch("ALTER TABLE _live_seals RENAME TO away").unwrap();
     // The second is not taken either: it would answer for the first. They go
     // together, before the server can close.
     for sequence in [1, 2] {
@@ -1194,7 +1194,7 @@ async fn an_event_waits_with_the_client_while_the_database_cannot_be_written() {
     }
     held.flush().await.unwrap();
     assert!(ended_within(&mut held, Duration::from_secs(10)).await, "applied, or left waiting");
-    db.writer().unwrap().execute_batch("ALTER TABLE away RENAME TO _live_seals").unwrap();
+    db.blocking_writer().unwrap().execute_batch("ALTER TABLE away RENAME TO _live_seals").unwrap();
     let (mut again, count, _) = resumed_at(&new, &welcome, &one).await;
     assert_eq!(count, "Count 1", "the session is still held, as it was");
     let mut from = 0;
@@ -1216,7 +1216,7 @@ async fn a_session_that_ended_leaves_no_older_seal_to_open() {
     let one = click_to(&mut socket, 1, &mut sequence).await;
     let two = click_to(&mut socket, 2, &mut sequence).await;
     let expired = "INSERT INTO _live_seals VALUES ('expired', 1, 1)";
-    db.writer().unwrap().execute_batch(expired).unwrap();
+    db.blocking_writer().unwrap().execute_batch(expired).unwrap();
     old.drain("ws://elsewhere", Duration::ZERO);
     let session = welcome["session"].as_str().unwrap();
     let last = format!("SELECT count(*) FROM _live_seals WHERE session = '{session}'");
@@ -1427,13 +1427,13 @@ async fn a_held_session_goes_only_when_another_takes_its_place() {
     let three = click_to(&mut there, 3, &mut 0).await;
 
     // Nobody can say whether it opens: the client is to try again.
-    db.writer().unwrap().execute_batch("ALTER TABLE _live_seals RENAME TO away").unwrap();
+    db.blocking_writer().unwrap().execute_batch("ALTER TABLE _live_seals RENAME TO away").unwrap();
     let mut refused = raw_hello(&first_url, resume_hello(&welcome, &three)).await;
     assert!(ended_within(&mut refused, Duration::from_secs(10)).await, "it started afresh");
     assert_eq!(first.sessions(), 1);
     let (_socket, count, _) = resumed_at(&first_url, &welcome, &one).await;
     assert_eq!(count, "Count 2", "the tree held here is lost, or an older seal opens");
-    db.writer().unwrap().execute_batch("ALTER TABLE away RENAME TO _live_seals").unwrap();
+    db.blocking_writer().unwrap().execute_batch("ALTER TABLE away RENAME TO _live_seals").unwrap();
 
     // Used up on another instance: as where no session is held.
     let (_third, third_url) = server_on(&db, grace).await;

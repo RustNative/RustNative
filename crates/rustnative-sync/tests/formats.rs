@@ -136,7 +136,10 @@ async fn protocol_v1_bodies_are_still_what_a_replica_sends_and_reads() {
 #[test]
 fn server_records_v2_are_still_served() {
     let db = rustnative_server::db::Db::memory("sync-server-v2", 2).unwrap();
-    db.writer().unwrap().execute_batch(include_str!("fixtures/replica/server-v2.sql")).unwrap();
+    db.blocking_writer()
+        .unwrap()
+        .execute_batch(include_str!("fixtures/replica/server-v2.sql"))
+        .unwrap();
     let everyone = |server: SyncServer| {
         server.collection::<Note>(ConflictPolicy::LastWriterWins, 1, Access::Everyone)
     };
@@ -153,7 +156,7 @@ fn server_records_v2_are_still_served() {
 
     // What a person does after putting a backup back: another epoch, and the
     // records are still known to be in format 2.
-    let sql = |sql: &str| db.writer().unwrap().execute(sql, []).unwrap();
+    let sql = |sql: &str| db.blocking_writer().unwrap().execute(sql, []).unwrap();
     sql("DELETE FROM _sync_server");
     let again = everyone(SyncServer::new()).with_database(db.clone()).unwrap();
     assert_ne!(again.epoch(), u64::MAX);

@@ -476,7 +476,8 @@ fn sync() {
 
 fn durable() {
     let db = Db::open(&scratch_database("durable"), 1).or_fail("open the database");
-    workflow_crash::schema(&db.writer().or_fail("get a connection")).or_fail("create the schema");
+    workflow_crash::schema(&db.blocking_writer().or_fail("get a connection"))
+        .or_fail("create the schema");
     let engine = LocalEngine::new(db).or_fail("start the engine").register(workflow_crash::Fulfil);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()

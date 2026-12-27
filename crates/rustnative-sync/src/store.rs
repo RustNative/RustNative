@@ -146,7 +146,7 @@ pub mod database {
     /// records in them: `fresh`, for none yet. `collections` are those
     /// served, and whether their principals share one shelf.
     pub fn open(db: &Db, fresh: u64, collections: &[(&str, bool)]) -> Result<u64, DbError> {
-        let mut connection = db.writer()?;
+        let mut connection = db.blocking_writer()?;
         // The write lock before the first read, as in a push: another server
         // may start on the file at the same moment.
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;

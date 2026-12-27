@@ -113,7 +113,7 @@ async fn clients_that_try_again_and_again_do_not_fill_the_log() {
     });
     let second = instance();
     visit(&second, hello.clone(), false).await;
-    db.writer().unwrap().execute_batch("DROP TABLE _live_seals").unwrap();
+    db.blocking_writer().unwrap().execute_batch("DROP TABLE _live_seals").unwrap();
     for _ in 0..5 {
         let frames = visit(&second, hello.clone(), true).await;
         assert!(frames.iter().all(|frame| frame["acknowledged"].as_u64().unwrap_or(0) == 0));
@@ -146,7 +146,7 @@ async fn seals_that_cannot_be_looked_up_do_not_fill_the_log() {
         "sealed": tree["sealed"],
     });
     let second = instance();
-    db.writer().unwrap().execute_batch("DROP TABLE _live_seals").unwrap();
+    db.blocking_writer().unwrap().execute_batch("DROP TABLE _live_seals").unwrap();
     second.set_max_sessions(0);
     for _ in 0..5 {
         assert_eq!(visit(&second, hello.clone(), false).await, [] as [Value; 0]);

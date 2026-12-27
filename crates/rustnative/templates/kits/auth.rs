@@ -66,7 +66,7 @@ pub struct Credentials {
 ///
 /// The database refused.
 pub fn migrate(db: &Db) -> Result<(), DbError> {
-    db.writer()?.execute_batch(
+    db.blocking_writer()?.execute_batch(
         "CREATE TABLE IF NOT EXISTS accounts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL UNIQUE,

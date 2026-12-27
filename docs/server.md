@@ -174,7 +174,7 @@ each protection and the test that holds it.
 |---|---|
 | `Db` | A SQLite connection pool (bundled SQLite), in WAL mode. `run` moves work to the blocking pool, at most the pool's size at once. `get` never waits: with every pooled connection in use it opens one more, and returns an error if SQLite cannot. |
 | `Db::transaction(scope, …)` | Commits only while the request is still live. Takes the write lock at its start. One process's writes queue in order, for as long as their requests live, and hold up no read |
-| `Db::write(…)`, `Db::writer()` | The connection that writes, in the same queue: for one statement in async code, and for synchronous code, which waits at most 5 seconds. A connection from `Db::run` or `Db::get` only reads |
+| `Db::write(…)`, `Db::blocking_writer()` | The connection that writes, in the same queue: for one statement in async code, and for synchronous code, which waits at most 5 seconds. A connection from `Db::run` or `Db::get` only reads |
 | `query!("SELECT …", args)` | Checked against `migrations/*.up.sql` at compile time. The row type is inferred. The crate needs a `build.rs` that watches `migrations` |
 | `Migrations` | Up and down migrations, applied in their own transactions, with `pending` as the dry run. An applied migration edited since is refused |
 | `schema::diff`, `squash` | The next migration from `schema.toml`, with rename detection (`C38`) |
@@ -273,9 +273,11 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
 - `Db::get` and `Db::run` only read, and SQLite refuses a write through them
   ("attempt to write a readonly database"). Write through `Db::write` in
   async code (`db.run(…)` becomes `db.write(…)`), `Db::transaction`, or, in
-  synchronous code, `Db::writer` (`migrations.apply(&mut db.writer()?)`).
+  synchronous code, `Db::blocking_writer` (`migrations.apply(&mut db.blocking_writer()?)`).
   Drop a writer before you ask for another, or enqueue a job: a second one on
   the same thread is refused at once, where it waited for itself.
+- `Db::writer` is `Db::blocking_writer`: it holds its thread while it waits,
+  so it is for code that is not async.
 - The writes of one `Db`, transactions among them, run one at a time, in
   order. A caller waits
   as long as its request lives, where it failed with "database is locked"

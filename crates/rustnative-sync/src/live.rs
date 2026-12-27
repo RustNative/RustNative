@@ -1676,7 +1676,7 @@ const SEALS: rustnative_server::db::OwnTables = rustnative_server::db::OwnTables
 impl Used {
     fn new(db: rustnative_server::db::Db) -> Result<Self, rustnative_server::db::DbError> {
         use rustnative_server::db::rusqlite::TransactionBehavior::Immediate;
-        let mut connection = db.writer()?;
+        let mut connection = db.blocking_writer()?;
         let transaction = connection.transaction_with_behavior(Immediate)?;
         SEALS.open(&transaction)?;
         transaction.commit()?;
@@ -1722,7 +1722,7 @@ impl Used {
     ) -> Result<T, rustnative_server::db::DbError> {
         use rustnative_server::db::rusqlite::TransactionBehavior::Immediate;
         let once = || -> Result<T, rustnative_server::db::DbError> {
-            let mut connection = self.0.writer()?;
+            let mut connection = self.0.blocking_writer()?;
             let transaction = connection.transaction_with_behavior(Immediate)?;
             let now = seconds(unix_now());
             let expired = "DELETE FROM _live_seals WHERE expires <= ?1";
@@ -3373,7 +3373,7 @@ impl<A: LiveApp> LiveServer<A> {
     /// writes one record, in the queue of the database's writers. Of
     /// thousands of sessions some may not get their turn in the five to ten
     /// seconds they try: that is logged, and an older seal of such a session still
-    /// opens, once. Meanwhile the application's own `Db::writer` calls may
+    /// opens, once. Meanwhile the application's own `Db::blocking_writer` calls may
     /// meet their limit. Nothing waits for these records: give the process
     /// some seconds before it exits.
     pub fn drain(&self, to: &str, after: Duration) {
@@ -4922,13 +4922,13 @@ mod tests {
     async fn used_seals_v1_are_still_used_up_and_another_format_is_refused() {
         let db = rustnative_server::db::Db::memory("live-seals-v1", 2).unwrap();
         let stored = include_str!("../tests/fixtures/live/used-seals-v1.sql");
-        db.writer().unwrap().execute_batch(stored).unwrap();
+        db.blocking_writer().unwrap().execute_batch(stored).unwrap();
         let used = super::Used::new(db.clone()).unwrap();
         assert_eq!(used.opens("one", 7).await, Ok(false), "it was used up");
         assert_eq!(used.opens("one", 8).await, Ok(true));
 
         let later = "UPDATE _formats SET format = 2 WHERE name = 'live-seals'";
-        db.writer().unwrap().execute(later, []).unwrap();
+        db.blocking_writer().unwrap().execute(later, []).unwrap();
         let refused = super::Used::new(db).err().unwrap().to_string();
         assert!(refused.contains("format 2") && refused.contains("_live_seals"), "{refused}");
     }
@@ -5077,7 +5077,7 @@ mod tests {
             assert_ne!(other.secret.expose(), "secret");
             // As a moment later, nobody has to be asked.
             if let Some(db) = db {
-                db.writer().unwrap().execute_batch("DROP TABLE _live_seals").unwrap();
+                db.blocking_writer().unwrap().execute_batch("DROP TABLE _live_seals").unwrap();
                 let (third, _third) = arrival(4);
                 let third = server
                     .start_session(opened("secret", 7), None, third, Services::default())
