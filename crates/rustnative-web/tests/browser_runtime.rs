@@ -1672,6 +1672,45 @@ fn a_live_page_tells_the_safe_area_and_has_no_fixed_element() {
     assert_eq!(seen, json!([[20, 5, 30, 7], 0]));
 }
 
+// Safari's first run: a phone's keyboard makes the visible part of the page
+// smaller and not the page, and a Live session was told of the page only.
+#[test]
+fn a_live_page_tells_what_a_keyboard_leaves_of_it() {
+    let Some(site) = Site::start("a_live_page_tells_what_a_keyboard_leaves_of_it") else {
+        return;
+    };
+    let page = live(&site);
+    page.eval(
+        "sockets.at(-1).send = (text) => { \
+           const frame = JSON.parse(text); if (frame.frame === 'host') globalThis.told = frame.viewport; }; \
+         globalThis.shows = (height, scale) => { \
+           for (const [name, value] of Object.entries({ height, scale })) \
+             Object.defineProperty(visualViewport, name, { value, configurable: true }); \
+           globalThis.told = null; visualViewport.dispatchEvent(new Event('resize')); }; \
+         welcome('one'); tree(0, null)",
+    )
+    .unwrap();
+    let is = |height: &str| {
+        let told = format!(
+            "globalThis.told?.[0] === Math.round(innerWidth) && told[1] === Math.round({height})"
+        );
+        page.wait_until(&told, WAIT).unwrap();
+    };
+    is("innerHeight");
+    // The keyboard comes, and goes.
+    page.eval("shows(innerHeight - 300, 1)").unwrap();
+    is("innerHeight - 300");
+    page.eval("shows(innerHeight, 1)").unwrap();
+    is("innerHeight");
+    // A page that a person zooms into shows less of itself, and is no smaller:
+    // nothing is told, so the next thing told is the keyboard over it.
+    page.eval("shows(innerHeight / 2, 2)").unwrap();
+    page.eval("new Promise((done) => setTimeout(done, 300))").unwrap();
+    assert_eq!(page.eval("globalThis.told").unwrap(), Value::Null);
+    page.eval("shows((innerHeight - 300) / 2, 2)").unwrap();
+    is("innerHeight - 300");
+}
+
 fn click(page: &Page, id: &str) {
     page.eval(&format!("document.getElementById('i0-{id}').click()")).unwrap();
 }

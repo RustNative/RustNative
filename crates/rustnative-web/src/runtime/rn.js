@@ -3821,7 +3821,8 @@ export class LiveIsland extends Host {
   /// Takes its place on the page.
   begin() {
     this.listen();
-    this.on("resize", () => this.reportHost(), {}, globalThis);
+    // A keyboard on a phone makes only the visible part of the page smaller.
+    for (const target of [globalThis, globalThis.visualViewport]) if (target) this.on("resize", () => this.reportHost(), {}, target);
     this.connect();
     if (this.spec.m) this.handoff(2000);
   }
@@ -4039,10 +4040,12 @@ export class LiveIsland extends Host {
       const box = element.getBoundingClientRect();
       return [[key, Math.round(box.width), Math.round(box.height)]];
     });
+    // What a keyboard leaves of the page, but not less for a zoomed one.
+    const { height = Infinity, scale = 1 } = globalThis.visualViewport ?? {};
     /** @type {Record<string, any>} */
     const facts = {
       frame: "host",
-      viewport: [Math.round(innerWidth), Math.round(innerHeight)],
+      viewport: [Math.round(innerWidth), Math.round(Math.min(innerHeight, height * scale))],
       safe_area: [px(inset.paddingTop), rtl ? left : right, px(inset.paddingBottom), rtl ? right : left],
       sizes,
       focused: this.keyOf(inFocus(document))?.key ?? null,
