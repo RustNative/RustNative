@@ -293,8 +293,8 @@ impl Site {
                 pwa.offline_page().into_bytes(),
             )?;
             files.add("/manifest.webmanifest", pwa.manifest("").to_string().into_bytes())?;
-            for size in [192, 512] {
-                files.add(&format!("/_rn/icon-{size}.png"), pwa.icon_png(size))?;
+            for (icon, png) in pwa.drawn_icons() {
+                files.add(&icon.src, png)?;
             }
         }
         if let Some(origin) = &self.origin {

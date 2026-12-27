@@ -403,9 +403,9 @@ async fn an_offline_application_is_configured_from_rustnative_toml() {
     assert_eq!(rustnative_server::web::pwa_config("port = 1").unwrap(), None);
 
     let service = app().pwa(pwa).into_service();
-    let get = |path: &'static str| {
-        let service = service.clone();
-        async move { service.handle(http::Request::get(path).body(Bytes::new()).unwrap(), None).await }
+    let get = |path: &str| {
+        let (service, request) = (service.clone(), http::Request::get(path));
+        async move { service.handle(request.body(Bytes::new()).unwrap(), None).await }
     };
     let manifest = get("/manifest.webmanifest").await;
     assert_eq!(manifest.headers()["content-type"], "application/manifest+json");
@@ -421,7 +421,13 @@ async fn an_offline_application_is_configured_from_rustnative_toml() {
     let page = String::from_utf8(get("/whole").await.body().to_vec()).unwrap();
     assert!(page.contains("<link rel=\"manifest\" href=\"/manifest.webmanifest\">"), "{page}");
     assert!(page.contains("\"sw\":\"/_rn/sw.js\""), "every page registers the worker: {page}");
-    assert_eq!(get("/_rn/icon-192.png").await.headers()["content-type"], "image/png");
+    let manifest = get("/manifest.webmanifest").await;
+    let manifest: serde_json::Value = serde_json::from_slice(manifest.body()).unwrap();
+    for icon in manifest["icons"].as_array().unwrap() {
+        let icon = get(icon["src"].as_str().unwrap()).await;
+        assert_eq!(icon.headers()["content-type"], "image/png");
+        assert!(icon.headers()["cache-control"].to_str().unwrap().ends_with("immutable"));
+    }
 }
 
 /// A greeting whose props the handler computed from the visitor's cookie.

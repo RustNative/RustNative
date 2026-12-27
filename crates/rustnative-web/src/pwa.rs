@@ -169,13 +169,24 @@ impl Pwa {
         if !self.icons.is_empty() {
             return self.icons.clone();
         }
-        [192, 512]
-            .map(|size| Icon {
-                src: format!("/_rn/icon-{size}.png"),
+        self.drawn_icons().map(|(icon, _)| icon).to_vec()
+    }
+
+    /// The icons the framework draws, each with its file. An address carries
+    /// the hash of its file, as every other script's and image's does: a
+    /// changed icon is another address, and a browser asks for it.
+    #[must_use]
+    pub fn drawn_icons(&self) -> [(Icon, Vec<u8>); 2] {
+        [192, 512].map(|size| {
+            let png = self.icon_png(size);
+            let hash: String = crate::hash::sha256(&[&png]).chars().take(16).collect();
+            let icon = Icon {
+                src: format!("/_rn/icon-{size}.{hash}.png"),
                 sizes: format!("{size}x{size}"),
                 kind: "image/png".into(),
-            })
-            .to_vec()
+            };
+            (icon, png)
+        })
     }
 
     /// The web app manifest of the application mounted at `base` (`""` at
@@ -300,5 +311,15 @@ mod tests {
         let png = pwa.icon_png(192);
         assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
         assert_eq!(pwa.manifest("")["icons"][1]["sizes"], "512x512");
+    }
+
+    // Found reviewing web-hosts-worker: a browser kept the old icon for a year.
+    #[test]
+    fn a_changed_icon_has_another_address() {
+        let icons = |color: &str| {
+            Pwa::new("Notes").theme_color(color).icons().into_iter().map(|icon| icon.src)
+        };
+        assert!(icons("#ff0000").eq(icons("#ff0000")));
+        assert!(icons("#ff0000").zip(icons("#ff0001")).all(|(red, other)| red != other));
     }
 }

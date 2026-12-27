@@ -22,7 +22,8 @@ precache = ["/about"]
   whole origin). An offline-capable application ships the runtime on every
   page, including pages with nothing interactive.
 - `/manifest.webmanifest`, and plain icons in the theme colour at
-  `/_rn/icon-192.png` and `/_rn/icon-512.png` when the application gives none.
+  `/_rn/icon-192.{hash}.png` and `/_rn/icon-512.{hash}.png` when the application
+  gives none.
 
 ## What the service worker does
 

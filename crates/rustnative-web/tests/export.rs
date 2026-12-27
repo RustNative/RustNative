@@ -634,6 +634,14 @@ fn an_exported_site_has_and_counts_the_runtimes_part_for_webassembly_subtrees() 
     let bytes = std::fs::read(folder.join(module.trim_start_matches('/'))).unwrap();
     let headers = std::fs::read_to_string(folder.join("_headers")).unwrap();
     let part = std::fs::read_to_string(folder.join(url.trim_start_matches('/'))).unwrap();
+    let manifest = std::fs::read(folder.join("manifest.webmanifest")).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    for icon in manifest["icons"].as_array().unwrap() {
+        assert!(
+            folder.join(icon["src"].as_str().unwrap().trim_start_matches('/')).is_file(),
+            "{icon}"
+        );
+    }
     let worker = std::fs::read_to_string(folder.join("_rn/sw.js")).unwrap();
     std::fs::remove_dir_all(&folder).unwrap();
     assert_eq!(part, RUNTIME_WASM_JS);

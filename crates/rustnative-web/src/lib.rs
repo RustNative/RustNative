@@ -68,6 +68,10 @@
 //!   no longer copies them into the export itself. An application that
 //!   builds a [`PageContext`] itself and serves modules gives it their files
 //!   ([`PageContext::wasm`], a new field).
+//! - **An installed application's drawn icons are at
+//!   `/_rn/icon-{size}.{hash}.png`** ([`pwa::Pwa::drawn_icons`]), where the
+//!   manifest names them; `/_rn/icon-192.png` and `/_rn/icon-512.png` answer
+//!   no more.
 //! - **[`client::IslandKind::Wasm`] has a field `env`**, the language and
 //!   direction its module starts in. A module and the page it runs on are of
 //!   one build, so both sides change together.

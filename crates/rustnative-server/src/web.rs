@@ -78,6 +78,8 @@ pub(crate) struct WebAssets {
     pub(crate) services: Mutex<Services>,
     pub(crate) version: Mutex<Option<String>>,
     pub(crate) pwa: Mutex<Option<Arc<rustnative_web::pwa::Pwa>>>,
+    /// The icons the framework drew for it, by their addresses.
+    icons: Mutex<HashMap<String, Bytes>>,
     pub(crate) explain: std::sync::atomic::AtomicBool,
     pub(crate) development: std::sync::atomic::AtomicBool,
 }
@@ -171,11 +173,9 @@ impl WebAssets {
             pwa::OFFLINE => {
                 (Bytes::from(config.offline_page()), "text/html; charset=utf-8", "no-cache")
             }
-            "/_rn/icon-192.png" => {
-                (Bytes::from(config.icon_png(192)), "image/png", "public, max-age=86400")
-            }
-            "/_rn/icon-512.png" => {
-                (Bytes::from(config.icon_png(512)), "image/png", "public, max-age=86400")
+            icon if icon.starts_with("/_rn/icon-") => {
+                let icons = self.icons.lock().unwrap_or_else(PoisonError::into_inner);
+                (icons.get(icon)?.clone(), "image/png", "public, max-age=31536000, immutable")
             }
             _ => return None,
         };
@@ -365,7 +365,16 @@ impl crate::ServerApp {
     /// (`rustnative_web::pwa`): every page links the manifest and registers
     /// the service worker.
     #[must_use]
-    pub fn pwa(self, pwa: rustnative_web::pwa::Pwa) -> Self {
+    pub fn pwa(self, mut pwa: rustnative_web::pwa::Pwa) -> Self {
+        // Drawn once: the manifest names them, and a request finds them.
+        let mut icons = HashMap::new();
+        if pwa.icons.is_empty() {
+            for (icon, png) in pwa.drawn_icons() {
+                icons.insert(icon.src.clone(), Bytes::from(png));
+                pwa.icons.push(icon);
+            }
+        }
+        *self.web.icons.lock().unwrap_or_else(PoisonError::into_inner) = icons;
         *self.web.pwa.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(pwa));
         self
     }
