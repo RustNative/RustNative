@@ -185,6 +185,70 @@ fn an_element_built_by_hand_cannot_carry_a_script_address_or_handler() {
     }
 }
 
+// L7-F3: the check is written twice, for the server's markup and for the
+// elements the browser runtime makes and patches.
+#[test]
+fn neither_writer_writes_a_handler_or_a_name_that_is_none() {
+    use rustnative_web_testing::{Response, StaticServer, browser_or_skip};
+    const REFUSED: [&str; 17] = [
+        "onclick",
+        "ONCLICK",
+        "OnError",
+        "on",
+        "onanything",
+        "srcdoc",
+        "SrcDoc",
+        "",
+        " ",
+        "1a",
+        "x onload",
+        "x\nonload",
+        "x/onload",
+        "x=\"\" onload",
+        "x>y",
+        "\"",
+        "\u{e9}",
+    ];
+    let element = |name: &str| {
+        Element::new("a")
+            .attr(name, "alert(1)")
+            .attr("data-ok", "kept")
+            .attr("xml:lang", "en")
+            .text("x")
+    };
+    for name in REFUSED {
+        let html = rustnative_web::html::render(&element(name));
+        assert_eq!(html, "<a data-ok=\"kept\" xml:lang=\"en\">x</a>", "{name:?}");
+    }
+
+    let Some(browser) = browser_or_skip("neither_writer_writes_a_handler_or_a_name_that_is_none")
+    else {
+        return;
+    };
+    let server = StaticServer::start().unwrap();
+    server.set("/rn.js", Response::ok("text/javascript", rustnative_web::runtime::RUNTIME_JS));
+    server.set("/", Response::ok("text/html; charset=utf-8", "<!doctype html><title>t</title>"));
+    let page = browser.page().unwrap();
+    page.goto(&server.url("/")).unwrap();
+    for name in REFUSED {
+        let next = serde_json::to_value(element(name)).unwrap();
+        let plain = serde_json::to_value(Element::new("a").text("x")).unwrap();
+        let written = page
+            .eval(&format!(
+                "(async () => {{ const {{ create, patch }} = await import('/rn.js'); \
+                 const names = (node) => node.getAttributeNames().join(' '); \
+                 const [plain, next] = [{plain}, {next}]; \
+                 return [names(create(next)), names(patch(create(plain), plain, next))]; }})()"
+            ))
+            .unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!(["data-ok xml:lang", "data-ok xml:lang"]),
+            "{name:?}"
+        );
+    }
+}
+
 #[test]
 fn the_page_shell_writes_only_safe_addresses() {
     // Review M2: the head's links go through the same check.
