@@ -361,7 +361,8 @@ impl Router {
     /// The first route matching `path`, and what it captured; `None` for a
     /// URL with a scheme (`myapp://...`), which only [`Self::resolve_link`]
     /// routes, so a deep link can never reach an internal route by being
-    /// resolved as a path (U37 fix round 1, `L3-F39`).
+    /// resolved as a path (U37 fix round 1, `L3-F39`). An address in the
+    /// query or the fragment (`/login?next=https://...`) is no scheme.
     ///
     /// ```
     /// use rustnative_core::Router;
@@ -372,7 +373,7 @@ impl Router {
     /// ```
     #[must_use]
     pub fn resolve(&self, path: &str) -> Option<(&str, RouteParams)> {
-        if path.contains("://") {
+        if before_query(path).contains("://") {
             return None;
         }
         self.routes
@@ -403,11 +404,20 @@ impl Router {
 /// public `url_path`): a path taken from a deep link and matched against
 /// every route reaches internal ones, so a deep link is routed only by
 /// [`Router::resolve_link`].
+///
+/// The query and the fragment name no route: an address in them is not the
+/// link's, and a path in them is not its path (`L3-F39`).
 fn path_of(url: &str) -> &str {
-    let Some((_, rest)) = url.split_once("://") else {
+    let Some((scheme, after)) = before_query(url).split_once("://") else {
         return url;
     };
-    rest.find('/').and_then(|start| rest.get(start..)).unwrap_or("/")
+    let path = after.find('/').and_then(|host| url.get(scheme.len() + "://".len() + host..));
+    path.unwrap_or("/")
+}
+
+/// `url` up to its query or fragment.
+fn before_query(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or(url)
 }
 
 fn split(path: &str) -> impl Iterator<Item = &str> {
@@ -615,6 +625,42 @@ mod tests {
         assert_eq!(router.resolve("/settings/wipe").map(|(name, _)| name), Some("wipe"));
         // U37 fix round 1 (L3): a URL resolved as a path reaches nothing.
         assert_eq!(router.resolve("myapp://open/settings/wipe"), None);
+    }
+
+    // L3-F39: `://` was looked for in the query too, so a good path was
+    // refused, and the query's address was taken for the link's.
+    #[test]
+    fn an_address_in_the_query_is_not_the_paths() {
+        let router = Router::new()
+            .link("login", "/login")
+            .unwrap()
+            .link("item", "/items/:id")
+            .unwrap()
+            .route("home", "/")
+            .unwrap()
+            .route("wipe", "/settings/wipe")
+            .unwrap();
+        let path = |path| router.resolve(path).map(|(name, _)| name);
+        assert_eq!(path("/login?next=https://a.example/"), Some("login"));
+        assert_eq!(path("/login#https://a.example/"), Some("login"));
+        assert_eq!(path("?next=https://a.example/"), Some("home"));
+        let link = |url| router.resolve_link(url).map(|(name, _)| name);
+        assert_eq!(link("/login?next=https://a.example/items/7"), Some("login"));
+        assert_eq!(link("myapp://open/login?next=https://a.example/items/7"), Some("login"));
+        assert_eq!(link("myapp://open?next=/items/7"), None, "the query is no path");
+        assert_eq!(link("myapp://open#/items/7"), None, "nor is the fragment");
+        assert_eq!(path_of("/login?next=https://a.example/"), "/login?next=https://a.example/");
+        // What was refused stays refused.
+        for url in [
+            "myapp://open/settings/wipe",
+            "myapp://open/settings/wipe?next=/",
+            "myapp:///settings/wipe#https://a.example/",
+            "://settings/wipe",
+            "/://settings/wipe",
+        ] {
+            assert_eq!(path(url), None, "{url}");
+            assert_eq!(link(url), None, "{url}");
+        }
     }
 
     // L3-F39
