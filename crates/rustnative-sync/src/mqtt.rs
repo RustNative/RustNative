@@ -45,7 +45,9 @@
 //! [`MqttServer::insecure_plaintext_beyond_loopback`] says so. To serve
 //! over TLS, accept and wrap each connection in the application's TLS
 //! acceptor and hand the stream to [`MqttServer::serve_stream`]; the client
-//! side is [`MqttClient::over`].
+//! side is [`MqttClient::over`]. Give the handshake a time limit and a bound
+//! on how many run at once: this crate's begin with the stream it is handed.
+//! `tests/mqtt_tls.rs` has both sides, with rustls.
 //!
 //! # Bounds
 //!

@@ -1,0 +1,7 @@
+# The secret scan's rules are its own; this file only takes one key out.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "The key of a certificate for `mqtt.test`, which one test of the sync crate alone trusts (its README says how it was made). A test of TLS needs one, and it opens nothing."
+paths = ['''^crates/rustnative-sync/tests/fixtures/tls/test-only-key\.pem$''']
