@@ -21,8 +21,9 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll, Waker as TaskWaker};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use parking_lot::Mutex;
 use rustnative_core::{ClipboardService, ServiceError, Services, SystemService, UrlPolicy};
@@ -33,8 +34,17 @@ use crate::term::Waker;
 #[cfg(windows)]
 use crate::term::shell_execute;
 
-/// How long a clipboard read waits for the terminal to answer.
+/// How long a clipboard read waits for the terminal to answer by default.
 pub const CLIPBOARD_READ_TIMEOUT: Duration = Duration::from_millis(500);
+
+/// How long a clipboard read waits: `RUSTNATIVE_TUI_CLIPBOARD_MS`, or
+/// [`CLIPBOARD_READ_TIMEOUT`].
+fn clipboard_read_timeout() -> Duration {
+    std::env::var("RUSTNATIVE_TUI_CLIPBOARD_MS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .map_or(CLIPBOARD_READ_TIMEOUT, Duration::from_millis)
+}
 
 #[derive(Debug, Default)]
 #[allow(
@@ -117,10 +127,16 @@ impl Channel {
         supported
     }
 
-    /// A clipboard reply arrived: every waiting read gets it.
-    pub(crate) fn clipboard_reply(&self, text: &str) {
+    /// A clipboard reply arrived: every waiting read gets it. One that comes
+    /// when nothing waits (after a read's deadline, and no field is
+    /// `pasting`) is dropped: what was copied since is newer.
+    pub(crate) fn clipboard_reply(&self, text: &str, pasting: bool) {
+        let mut reads = self.reads.lock();
+        if reads.is_empty() && !pasting {
+            return;
+        }
         self.set_local_clipboard(text);
-        for slot in self.reads.lock().drain(..) {
+        for slot in reads.drain(..) {
             let mut slot = slot.lock();
             slot.result = Some(Some(text.to_owned()));
             if let Some(waker) = slot.waker.take() {
@@ -192,7 +208,7 @@ impl ClipboardService for Osc52Clipboard {
             return Ok(self.channel.local_clipboard());
         }
         let slot = Arc::new(Mutex::new(ReadSlot {
-            deadline: Some(Instant::now() + CLIPBOARD_READ_TIMEOUT),
+            deadline: Some(Instant::now() + clipboard_read_timeout()),
             ..ReadSlot::default()
         }));
         self.channel.reads.lock().push(Arc::clone(&slot));
@@ -235,8 +251,58 @@ impl TerminalSystem {
     }
 }
 
-fn clean(text: &str) -> String {
-    text.chars().filter(|c| !c.is_control() && *c != ';').collect()
+/// `text` for a sequence that carries one line between `;`s (OSC 9 and 777):
+/// line breaks and other control characters become spaces, and `;` a comma,
+/// so what stood on either side of one stays two words.
+fn one_line(text: &str) -> String {
+    let lines: Vec<&str> =
+        text.split(char::is_control).map(str::trim).filter(|line| !line.is_empty()).collect();
+    lines.join(" ").replace(';', ",")
+}
+
+/// The most of a text one OSC 99 sequence carries, before it is encoded
+/// (kitty's desktop notification protocol).
+const OSC99_CHUNK: usize = 2_048;
+
+/// `text` in pieces of at most [`OSC99_CHUNK`] bytes, none ending inside a
+/// character.
+fn osc99_chunks(mut text: &str) -> Vec<&str> {
+    let mut chunks = Vec::new();
+    while !text.is_empty() {
+        let mut end = text.len().min(OSC99_CHUNK);
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (chunk, rest) = text.split_at(end);
+        chunks.push(chunk);
+        text = rest;
+    }
+    chunks
+}
+
+/// OSC 99, title and body exactly as given: in base64, since a text sent
+/// plain may hold no control character, a line break included. Each
+/// notification has an identifier of its own, because the terminal shows a
+/// second one under the same identifier in place of the first.
+fn osc99(id: &str, title: &str, body: &str) -> String {
+    let title = osc99_chunks(title).into_iter().map(|chunk| ("title", chunk));
+    let body = osc99_chunks(body).into_iter().map(|chunk| ("body", chunk));
+    let mut parts = title.chain(body).peekable();
+    let mut out = String::new();
+    while let Some((part, chunk)) = parts.next() {
+        let done = if parts.peek().is_none() { "1" } else { "0" };
+        let encoded = base64_encode(chunk.as_bytes());
+        out.extend(["\x1b]99;i=", id, ":d=", done, ":e=1:p=", part, ";", &encoded, "\x1b\\"]);
+    }
+    out
+}
+
+/// An identifier no other notification has, from this process or another
+/// one writing to the same terminal.
+fn notification_id() -> String {
+    static POSTED: AtomicU64 = AtomicU64::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    format!("{:x}-{:x}", now.as_nanos(), POSTED.fetch_add(1, Ordering::Relaxed))
 }
 
 /// How URLs are opened from here.
@@ -343,13 +409,14 @@ impl SystemService for TerminalSystem {
 
     async fn notify(&self, title: String, body: String) -> Result<(), ServiceError> {
         let protocol = self.channel.profile().and_then(|profile| profile.notifications);
-        let (title, body) = (clean(&title), clean(&body));
         let sequence = match protocol {
-            Some(NotificationProtocol::Osc9) => format!("\x1b]9;{title}: {body}\x07"),
-            Some(NotificationProtocol::Osc777) => format!("\x1b]777;notify;{title};{body}\x07"),
-            Some(NotificationProtocol::Osc99) => {
-                format!("\x1b]99;i=1:d=0;{title}\x1b\\\x1b]99;i=1:p=body;{body}\x1b\\")
+            Some(NotificationProtocol::Osc9) => {
+                format!("\x1b]9;{}: {}\x07", one_line(&title), one_line(&body))
             }
+            Some(NotificationProtocol::Osc777) => {
+                format!("\x1b]777;notify;{};{}\x07", one_line(&title), one_line(&body))
+            }
+            Some(NotificationProtocol::Osc99) => osc99(&notification_id(), &title, &body),
             None => {
                 return Err(ServiceError::new(format!(
                     "this terminal implements no notification sequence, so `{}` cannot notify here",
@@ -452,12 +519,31 @@ mod tests {
         let system = TerminalSystem::new(Arc::clone(&kitty), "App");
         let posted = futures_lite_block_on(system.notify("Done".into(), "it; worked".into()));
         assert!(posted.is_ok());
-        assert_eq!(kitty.take_outbox(), b"\x1b]777;notify;Done;it worked\x07");
+        assert_eq!(kitty.take_outbox(), b"\x1b]777;notify;Done;it, worked\x07");
         let none = channel(ClipboardSupport::None, None);
         assert!(
             futures_lite_block_on(TerminalSystem::new(none, "App").notify("a".into(), "b".into()))
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_long_notification_is_sent_in_pieces_a_terminal_takes() {
+        let body = "✓".repeat(OSC99_CHUNK);
+        let sent = osc99("a", "t", &body);
+        let mut parts: Vec<&str> = sent.split_terminator("\x1b\\").collect();
+        assert!(parts.len() > 3, "{}", parts.len());
+        assert_eq!(parts.remove(0), "\x1b]99;i=a:d=0:e=1:p=title;dA==");
+        let last = parts.len() - 1;
+        let mut arrived = String::new();
+        for (index, part) in parts.iter().enumerate() {
+            let done = u8::from(index == last);
+            let encoded = part.strip_prefix(&format!("\x1b]99;i=a:d={done}:e=1:p=body;")).unwrap();
+            let piece = crate::decode::base64_decode(encoded).unwrap();
+            assert!(piece.len() <= OSC99_CHUNK);
+            arrived.push_str(std::str::from_utf8(&piece).expect("whole characters"));
+        }
+        assert_eq!(arrived, body);
     }
 
     #[test]
@@ -468,12 +554,19 @@ mod tests {
         let mut read = Box::pin(clipboard.read_text());
         assert!(poll_once(read.as_mut()).is_none());
         assert_eq!(terminal.take_outbox(), b"\x1b]52;c;?\x07");
-        terminal.clipboard_reply("from the terminal");
+        terminal.clipboard_reply("from the terminal", false);
         assert_eq!(poll_once(read.as_mut()), Some(Ok(Some("from the terminal".to_owned()))));
         let mut read = Box::pin(clipboard.read_text());
         assert!(poll_once(read.as_mut()).is_none());
         terminal.expire_reads(Instant::now() + CLIPBOARD_READ_TIMEOUT * 2);
         assert_eq!(poll_once(read.as_mut()), Some(Ok(Some("from the terminal".to_owned()))));
+        // The answer to that read, late: nothing waits for it, and what was
+        // copied since is kept.
+        terminal.set_local_clipboard("copied since");
+        terminal.clipboard_reply("late", false);
+        assert_eq!(terminal.local_clipboard().as_deref(), Some("copied since"));
+        terminal.clipboard_reply("pasted", true);
+        assert_eq!(terminal.local_clipboard().as_deref(), Some("pasted"), "a field waits");
     }
 
     #[test]

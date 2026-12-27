@@ -44,16 +44,27 @@ pub use windows::Pty;
 pub struct Screen {
     pub emulator: Emulator,
     pub output: Vec<u8>,
+    /// Where the notifications posted are written, a line each, before the
+    /// terminal answers anything that was asked after them: how a child
+    /// learns what its terminal shows.
+    pub notifications_to: Option<std::path::PathBuf>,
 }
 
 impl Screen {
     fn new(columns: u16, rows: u16) -> Self {
-        Self { emulator: Emulator::new(columns, rows, Answers::modern()), output: Vec::new() }
+        Self {
+            emulator: Emulator::new(columns, rows, Answers::modern()),
+            output: Vec::new(),
+            notifications_to: None,
+        }
     }
 
     fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
         self.output.extend_from_slice(bytes);
         self.emulator.feed(bytes);
+        if let Some(path) = &self.notifications_to {
+            std::fs::write(path, self.emulator.notifications().join("\n")).expect("the file");
+        }
         self.emulator.take_replies()
     }
 
@@ -90,12 +101,12 @@ mod unix {
     impl Pty {
         /// Starts scenario `name` on a `columns` × `rows` pty.
         pub fn spawn(name: &str, columns: u16, rows: u16) -> Self {
-            Self::spawn_with(name, columns, rows, None)
+            Self::spawn_with(name, columns, rows, &[])
         }
 
-        /// [`Self::spawn`], with the variable `set` in the child's
+        /// [`Self::spawn`], with the variables `set` in the child's
         /// environment.
-        pub fn spawn_with(name: &str, columns: u16, rows: u16, set: Option<(&str, &str)>) -> Self {
+        pub fn spawn_with(name: &str, columns: u16, rows: u16, set: &[(&str, &str)]) -> Self {
             let exe = std::env::current_exe().expect("this test binary");
             let arguments = super::child_arguments(name);
             Self::spawn_command(exe.as_os_str(), &arguments, columns, rows, set)
@@ -129,7 +140,7 @@ mod unix {
             .collect();
             arguments.push(exe.display().to_string());
             arguments.extend(super::child_arguments(name));
-            Self::spawn_command(std::ffi::OsStr::new("ssh"), &arguments, columns, rows, None)
+            Self::spawn_command(std::ffi::OsStr::new("ssh"), &arguments, columns, rows, &[])
         }
 
         fn spawn_command(
@@ -137,7 +148,7 @@ mod unix {
             arguments: &[String],
             columns: u16,
             rows: u16,
-            set: Option<(&str, &str)>,
+            set: &[(&str, &str)],
         ) -> Self {
             let flags = libc::O_RDWR | libc::O_NOCTTY;
             // A child that held a master would keep its terminal open when
@@ -174,7 +185,7 @@ mod unix {
                     .env("TERM", "xterm-256color")
                     .env_remove("COLORTERM")
                     .env("RUSTNATIVE_TUI_PROBE_MS", "1500")
-                    .envs(set)
+                    .envs(set.iter().copied())
                     .stdin(io(&slave))
                     .stdout(io(&slave))
                     .stderr(io(&slave));

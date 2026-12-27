@@ -1313,8 +1313,9 @@ impl<T: Terminal> Session<T> {
 
     fn reply(&mut self, reply: &Reply) {
         if let Reply::Clipboard(text) = &reply {
-            self.channel.clipboard_reply(text);
-            if let Some((window, target)) = self.paste_pending.take() {
+            let pasting = self.paste_pending.take();
+            self.channel.clipboard_reply(text, pasting.is_some());
+            if let Some((window, target)) = pasting {
                 self.insert_into(window, target, text);
             }
         }

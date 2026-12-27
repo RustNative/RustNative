@@ -1108,7 +1108,7 @@ fn a_pending_signal_that_is_a_request_of_its_own_reaches_the_application() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_stuck_application_does_not_outlive_its_closed_terminal() {
-    let bound = Some(("RUSTNATIVE_TUI_HANGUP_SECONDS", "2"));
+    let bound = &[("RUSTNATIVE_TUI_HANGUP_SECONDS", "2")];
     let mut terminal = pty::Pty::spawn_with("looping", 60, 16, bound);
     assert!(terminal.wait_for("hello pty", WAIT), "{}", terminal.screen.text());
     terminal.send(b"\t\r");
@@ -1123,7 +1123,7 @@ fn a_stuck_application_does_not_outlive_its_closed_terminal() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_session_that_closed_after_a_hangup_leaves_the_process_alone() {
-    let bound = Some(("RUSTNATIVE_TUI_HANGUP_SECONDS", "1"));
+    let bound = &[("RUSTNATIVE_TUI_HANGUP_SECONDS", "1")];
     let mut terminal = pty::Pty::spawn_with("hung-up", 60, 16, bound);
     let status = terminal.wait_exit(WAIT).expect("it ended by itself");
     assert_eq!(status.code(), Some(0), "{status:?}\n{}", output(&terminal));
