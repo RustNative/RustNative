@@ -309,4 +309,52 @@ mod tests {
             assert_eq!(could(&node, &event), sends, "{event:?}");
         }
     }
+
+    /// A field that a click takes away, or only disables, and the focus it
+    /// heard of.
+    struct Field {
+        disables: bool,
+        clicked: bool,
+        focus: std::rc::Rc<std::cell::RefCell<Vec<Event>>>,
+    }
+
+    impl Component for Field {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            unreachable!("only ever a root")
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            let field = Node::text_input("it", "").disabled(self.disables && self.clicked);
+            let field = (self.disables || !self.clicked).then_some(field);
+            Node::column("all", field.into_iter().chain([Node::button("other", "Other")]))
+        }
+        fn update(&mut self, event: Event) {
+            match event {
+                Event::Click { .. } => self.clicked = true,
+                event => self.focus.borrow_mut().push(event),
+            }
+        }
+    }
+
+    #[test]
+    fn the_focus_stays_in_a_field_that_was_disabled_and_not_in_one_that_is_gone() {
+        for disables in [true, false] {
+            let focus = std::rc::Rc::<std::cell::RefCell<Vec<Event>>>::default();
+            let field = Field { disables, clicked: false, focus: std::rc::Rc::clone(&focus) };
+            let mut tree = ComponentTree::new(field);
+            tree.adopt_focus(Some(at()));
+            assert_eq!(focus.take(), [Event::FocusGained { target: at() }]);
+            tree.dispatch(Event::Click { target: NodeId::from_key("other") });
+            // The host says again where it is. News of a node that is gone
+            // has nobody to hear it, but the tree no longer has the focus there.
+            tree.adopt_focus(Some(at()));
+            assert_eq!(focus.take(), []);
+            assert_eq!(tree.focused(), disables.then_some(at()));
+        }
+    }
 }

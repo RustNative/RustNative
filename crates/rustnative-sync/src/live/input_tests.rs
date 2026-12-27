@@ -135,6 +135,16 @@ impl Client {
         self.commands.send(Command::Event(Ok(event), self.events, None)).unwrap();
     }
 
+    fn focuses(&self, key: &str) {
+        let facts = HostFacts {
+            viewport: (800, 600),
+            safe_area: (0, 0, 0, 0),
+            sizes: Vec::new(),
+            focused: Some(key.to_owned()),
+        };
+        self.commands.send(Command::Host(facts, None)).unwrap();
+    }
+
     /// What the component heard of all that was sent, once the client has the
     /// answer to it: also to what was refused, or it would send it for good.
     fn heard(&mut self) -> Vec<Heard> {
@@ -241,6 +251,23 @@ fn a_session_takes_what_its_nodes_send() {
     client.sends(composed("editor"));
     let typed = Heard::Sent(composed("editor"));
     assert_eq!(client.heard(), [Heard::Focused("editor".into()), typed]);
+}
+
+#[test]
+fn no_focus_goes_to_a_node_that_cannot_have_it() {
+    let mut client = Client::new();
+    client.focuses("field");
+    assert_eq!(client.heard(), [Heard::Focused("field".into())]);
+    // It has left the one it was in, wherever it went.
+    client.focuses("off");
+    assert_eq!(client.heard(), [Heard::Left("field".into())]);
+    for key in ["off", "veiled", "gone"] {
+        client.focuses(key);
+        assert_eq!(client.heard(), [], "{key}");
+    }
+    // Read-only text is read, and copied, with the focus in it.
+    client.focuses("fixed");
+    assert_eq!(client.heard(), [Heard::Focused("fixed".into())]);
 }
 
 const KEYS: [&str; 14] = [

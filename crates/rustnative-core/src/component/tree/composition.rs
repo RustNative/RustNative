@@ -57,6 +57,10 @@ impl ComponentTree {
     /// are [`Event::FocusLost`] and [`Event::FocusGained`], as ever, and
     /// this is the same two, for what changed.
     ///
+    /// A node that is not in the tree, or is disabled or hidden, does not
+    /// get it: then no node has it, as if `None` was said. One that had the
+    /// focus before it was disabled keeps it, until the host says otherwise.
+    ///
     /// A composition open in the node goes on in it: in this tree nothing
     /// changes, and one that knew nothing of it opens a session with the
     /// input method's next [`Composition::Updated`].
@@ -71,8 +75,11 @@ impl ComponentTree {
         &self,
         node: Option<NodeId>,
     ) -> impl Iterator<Item = Event> + use<> {
-        let next = node.and_then(|node| self.route(node)).map(|(_, global, _)| global);
         let before = self.focused;
+        let next = node.and_then(|node| self.route(node)).map(|(_, global, _)| global);
+        let next = next.filter(|&target| {
+            before == Some(target) || self.could_send(&Event::FocusGained { target })
+        });
         let lost = before.filter(|_| before != next).map(|target| Event::FocusLost { target });
         let gained = next.filter(|_| before != next).map(|target| Event::FocusGained { target });
         lost.into_iter().chain(gained)
