@@ -342,6 +342,108 @@ async fn a_firing_missed_while_busy_runs_once() {
     assert_eq!(TICKS.load(Ordering::SeqCst), 3, "two workers enqueue a firing once");
 }
 
+/// What the workers of the three tests below ran, by the queue's name.
+static WORKED: Mutex<Vec<(String, &'static str)>> = Mutex::new(Vec::new());
+
+fn worked(queue: &str) -> Vec<&'static str> {
+    let worked = WORKED.lock().unwrap();
+    worked.iter().filter(|(name, _)| name == queue).map(|(_, kind)| *kind).collect()
+}
+
+#[derive(Serialize, Deserialize)]
+struct Old(String);
+
+#[async_trait::async_trait]
+impl Job for Old {
+    const KIND: &'static str = "old";
+    async fn run(&self, _: &JobContext) -> Result<(), String> {
+        WORKED.lock().unwrap().push((self.0.clone(), "old"));
+        Ok(())
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct New(String);
+
+#[async_trait::async_trait]
+impl Job for New {
+    const KIND: &'static str = "new";
+    const MAX_ATTEMPTS: u32 = 2;
+    async fn run(&self, _: &JobContext) -> Result<(), String> {
+        WORKED.lock().unwrap().push((self.0.clone(), "new"));
+        Ok(())
+    }
+}
+
+fn every_five_minutes() -> Schedule {
+    Schedule::parse("*/5 * * * *").unwrap()
+}
+
+// L9-F18: a schedule for a kind that nobody registered was an error before
+// any job was claimed, on every pass, and the whole queue stood still.
+#[tokio::test]
+async fn a_schedule_without_its_kind_stops_no_other_work() {
+    let queue = || "schedule-without-kind".to_owned();
+    let clock = Arc::new(AtomicU64::new(SUNDAY + 30));
+    let jobs = Jobs::new(Db::memory("jobs-schedule-without-kind", 2).unwrap())
+        .unwrap()
+        .with_clock(clock)
+        .register::<Old>()
+        .every(every_five_minutes(), &New(queue()))
+        .unwrap()
+        .every(every_five_minutes(), &Old(queue()))
+        .unwrap();
+    jobs.enqueue(&Old(queue()), None).unwrap();
+    jobs.work_until_idle().await.unwrap();
+    assert_eq!(worked(&queue()), ["old", "old"], "the one that waited, and the scheduled one");
+}
+
+// L9-F18: nor does one whose stored firing cannot be read.
+#[tokio::test]
+async fn a_schedule_that_cannot_be_read_stops_no_other_work() {
+    let queue = || "schedule-unreadable".to_owned();
+    let clock = Arc::new(AtomicU64::new(SUNDAY + 30));
+    let db = Db::memory("jobs-schedule-unreadable", 2).unwrap();
+    let jobs = Jobs::new(db.clone())
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register::<Old>()
+        .register::<New>()
+        .every(every_five_minutes(), &New(queue()))
+        .unwrap()
+        .every(every_five_minutes(), &Old(queue()))
+        .unwrap();
+    jobs.work_until_idle().await.unwrap();
+    assert_eq!(worked(&queue()), ["new", "old"]);
+    let broken = "UPDATE _job_schedules SET next = 'soon' WHERE name LIKE 'new %'";
+    assert_eq!(db.writer().unwrap().execute(broken, []).unwrap(), 1);
+    clock.fetch_add(5 * 60, Ordering::SeqCst);
+    jobs.work_until_idle().await.unwrap();
+    assert_eq!(worked(&queue()), ["new", "old", "old"]);
+}
+
+// L9-F18: in a rolling deploy, the old workers failed a new kind's jobs, up
+// to their last attempt.
+#[tokio::test]
+async fn a_worker_leaves_a_kind_it_does_not_have_to_the_others() {
+    let queue = || "rolling-deploy".to_owned();
+    let clock = Arc::new(AtomicU64::new(SUNDAY));
+    let db = Db::memory("jobs-rolling-deploy", 2).unwrap();
+    let worker = || Jobs::new(db.clone()).unwrap().with_clock(Arc::clone(&clock)).register::<Old>();
+    let (before, after) = (worker(), worker().register::<New>());
+    after.enqueue(&New(queue()), None).unwrap();
+    after.enqueue(&Old(queue()), None).unwrap();
+    for _ in 0..3 {
+        before.work_until_idle().await.unwrap();
+        clock.fetch_add(3600, Ordering::SeqCst);
+    }
+    assert_eq!(worked(&queue()), ["old"], "the job behind it is run");
+    let left = after.inspect().unwrap().into_iter().find(|job| job.kind == "new").unwrap();
+    assert_eq!((left.status.as_str(), left.attempts), ("queued", 0), "{left:?}");
+    after.work_until_idle().await.unwrap();
+    assert_eq!(worked(&queue()), ["old", "new"]);
+}
+
 // --- E7: schedules across daylight-saving changes, in three zones -------------
 
 /// A zone's name, the zone, and its offset table.

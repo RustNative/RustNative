@@ -19,6 +19,14 @@
 //! was shut down) is cancelled, not panicked: like one whose worker
 //! stopped, it runs again when its lease expires.
 //!
+//! **Kinds.** A worker claims only jobs of the kinds it registered, and
+//! enqueues only their schedules: in a rolling deploy, an old worker leaves a
+//! new kind's jobs, with all their attempts, to the workers that have it. A
+//! kind that no worker has waits as `queued`; [`Jobs::run`] names those it
+//! does not have when it starts. A claim walks past the due jobs of such
+//! kinds, so a great many of them slow it down: remove those of a kind that
+//! is gone.
+//!
 //! **Retention.** A `done` job's row is deleted a week after it finished
 //! ([`Jobs::retain`]); its idempotency key can then be used again. `dead`
 //! jobs are kept until a person removes them. The claim query's index
@@ -55,7 +63,7 @@
 //! # }
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -519,10 +527,13 @@ fn is_busy(error: &DbError) -> bool {
 /// The claim query: the first due job. A running job's `run_at` is its
 /// lease's expiry, so a job held by a live worker is not due, and one
 /// whose worker died becomes due again. Its index, `_jobs_due`, holds only
-/// queued and running jobs.
+/// queued and running jobs. `?2` is the kinds the worker has, as a JSON
+/// array; due jobs of other kinds are passed over in the index's order.
 #[doc(hidden)]
 pub const CLAIM: &str = "SELECT id, kind, payload, attempts, max_attempts FROM _jobs
-    WHERE status IN ('queued', 'running') AND run_at <= ?1 ORDER BY run_at, id LIMIT 1";
+    WHERE status IN ('queued', 'running') AND run_at <= ?1
+        AND kind IN (SELECT value FROM json_each(?2))
+    ORDER BY run_at, id LIMIT 1";
 
 /// A scheduled job: its schedule's name, kind, schedule, and payload.
 type Scheduled = (String, &'static str, Schedule, String);
@@ -639,7 +650,8 @@ impl Jobs {
 
     /// Runs `job` on `schedule`: each time the schedule fires, one instance
     /// is enqueued, once however many workers there are. Firings missed
-    /// while no worker ran are coalesced into one.
+    /// while no worker ran are coalesced into one. A worker that has not
+    /// registered `J` leaves the schedule to the others.
     ///
     /// # Errors
     ///
@@ -702,65 +714,101 @@ impl Jobs {
         Ok(added == 1)
     }
 
-    /// Enqueues any scheduled work due by `now`. Each schedule's next
-    /// firing is stored, and advanced with a compare-and-set, so two
-    /// workers enqueue a firing once and a busy worker skips none.
-    fn enqueue_scheduled(&self) -> Result<(), DbError> {
-        for (name, kind, schedule, payload) in &self.schedules {
-            let next = self.db.get()?.query_row(
-                "SELECT next FROM _job_schedules WHERE name = ?1",
-                [name],
-                |row| row.get::<_, i64>(0),
-            );
-            match next {
-                // Not due: it does not wait among the writers.
-                Ok(next) if next > as_i64(self.now()) => continue,
-                Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) => {}
-                Err(error) => return Err(error.into()),
+    /// Enqueues any scheduled work that is due. A schedule that cannot be is
+    /// reported, and stops neither the others nor the jobs that wait
+    /// (`L9-F18`).
+    fn enqueue_scheduled(&self) {
+        for scheduled in &self.schedules {
+            let (name, kind, ..) = scheduled;
+            if !self.runners.contains_key(kind) {
+                continue;
             }
-            // Due, or new: the advance and the firing's job commit together,
-            // so a crash between them loses no firing, and two workers
-            // enqueue it once.
-            let mut connection = self.db.writer()?;
-            let transaction =
-                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            // Read once it may write: it may have waited for that.
-            let now = self.now();
-            transaction.execute(
-                "INSERT OR IGNORE INTO _job_schedules (name, next) VALUES (?1, ?2)",
-                rusqlite::params![name, as_i64(schedule.next_after(now.saturating_sub(60)))],
-            )?;
-            let due: i64 = transaction.query_row(
-                "SELECT next FROM _job_schedules WHERE name = ?1",
-                [name],
-                |row| row.get(0),
-            )?;
-            if due <= as_i64(now) {
-                let following = as_i64(schedule.next_after(now));
-                transaction.execute(
-                    "UPDATE _job_schedules SET next = ?2 WHERE name = ?1",
-                    rusqlite::params![name, following],
-                )?;
-                let key = format!("schedule:{name}:{due}");
-                let at = u64::try_from(due).unwrap_or(0);
-                self.enqueue_on(&transaction, kind, payload, Some(&key), at)?;
+            if let Err(error) = self.enqueue_due(scheduled) {
+                rustnative_core::log::error(&format!(
+                    "rustnative-server: jobs: the schedule {name}: {error}"
+                ));
             }
-            transaction.commit()?;
         }
+    }
+
+    /// Enqueues a schedule's job if it is due. Its next firing is stored,
+    /// and advanced with a compare-and-set, so two workers enqueue a firing
+    /// once and a busy worker skips none.
+    fn enqueue_due(&self, (name, kind, schedule, payload): &Scheduled) -> Result<(), DbError> {
+        let next = self.db.get()?.query_row(
+            "SELECT next FROM _job_schedules WHERE name = ?1",
+            [name],
+            |row| row.get::<_, i64>(0),
+        );
+        match next {
+            // Not due: it does not wait among the writers.
+            Ok(next) if next > as_i64(self.now()) => return Ok(()),
+            Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) => {}
+            Err(error) => return Err(error.into()),
+        }
+        // Due, or new: the advance and the firing's job commit together,
+        // so a crash between them loses no firing, and two workers
+        // enqueue it once.
+        let mut connection = self.db.writer()?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Read once it may write: it may have waited for that.
+        let now = self.now();
+        transaction.execute(
+            "INSERT OR IGNORE INTO _job_schedules (name, next) VALUES (?1, ?2)",
+            rusqlite::params![name, as_i64(schedule.next_after(now.saturating_sub(60)))],
+        )?;
+        let due: i64 = transaction.query_row(
+            "SELECT next FROM _job_schedules WHERE name = ?1",
+            [name],
+            |row| row.get(0),
+        )?;
+        if due <= as_i64(now) {
+            let following = as_i64(schedule.next_after(now));
+            transaction.execute(
+                "UPDATE _job_schedules SET next = ?2 WHERE name = ?1",
+                rusqlite::params![name, following],
+            )?;
+            let key = format!("schedule:{name}:{due}");
+            let at = u64::try_from(due).unwrap_or(0);
+            self.enqueue_on(&transaction, kind, payload, Some(&key), at)?;
+        }
+        transaction.commit()?;
         Ok(())
     }
 
-    /// Claims and runs one due job; `false` when none was due.
+    /// The kinds that are scheduled here, or wait in the queue, and that this
+    /// worker has not registered.
+    fn unregistered(&self) -> Result<BTreeSet<String>, DbError> {
+        let connection = self.db.get()?;
+        let mut statement = connection
+            .prepare("SELECT DISTINCT kind FROM _jobs WHERE status IN ('queued', 'running')")?;
+        let waiting = statement
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let scheduled = self.schedules.iter().map(|(_, kind, ..)| (*kind).to_owned());
+        Ok(waiting
+            .into_iter()
+            .chain(scheduled)
+            .filter(|kind| !self.runners.contains_key(kind.as_str()))
+            .collect())
+    }
+
+    /// Claims and runs one due job of a kind registered here; `false` when
+    /// none was due.
     ///
     /// # Errors
     ///
     /// SQLite refused.
     pub async fn work_one(&self) -> Result<bool, DbError> {
-        self.enqueue_scheduled()?;
+        self.enqueue_scheduled();
+        let kinds = serde_json::to_string(&self.runners.keys().collect::<Vec<_>>())
+            .map_err(|error| DbError::Task(error.to_string()))?;
         let lease = crate::random_token(16);
         let lease_secs = self.lease.as_secs().max(1);
         let claimed = {
-            let row = self.db.get()?.query_row(CLAIM, [as_i64(self.now())], |row| {
+            let due = rusqlite::params![as_i64(self.now()), kinds];
+            let row = self.db.get()?.query_row(CLAIM, due, |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
@@ -891,8 +939,21 @@ impl Jobs {
 
     /// Works until `shutdown`, polling every `interval` when idle. A
     /// database error is reported on standard error, and the worker tries
-    /// again after `interval`.
+    /// again after `interval`. Kinds of work that wait or are scheduled, and
+    /// that this worker did not register, are named there once, at the start.
     pub async fn run(&self, interval: Duration, shutdown: impl Future<Output = ()>) {
+        match self.unregistered() {
+            Ok(kinds) if kinds.is_empty() => {}
+            Ok(kinds) => {
+                let kinds = kinds.into_iter().collect::<Vec<_>>().join(", ");
+                rustnative_core::log::error(&format!(
+                    "rustnative-server: jobs: this worker has not registered {kinds}: it leaves that work, scheduled or waiting, to a worker that has"
+                ));
+            }
+            Err(error) => {
+                rustnative_core::log::error(&format!("rustnative-server: jobs: {error}"));
+            }
+        }
         let mut shutdown = std::pin::pin!(shutdown);
         loop {
             if let Err(error) = self.work_until_idle().await {
