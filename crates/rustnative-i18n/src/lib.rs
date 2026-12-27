@@ -110,6 +110,8 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
+#[doc(hidden)]
+pub mod panicking;
 mod plural;
 
 pub use plural::{PluralCategory, plural_categories, plural_category};

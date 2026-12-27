@@ -176,6 +176,40 @@ impl Migrations {
         Ok(done)
     }
 
+    /// What [`Self::rollback`] would reverse, in the order it would: the
+    /// dry run.
+    ///
+    /// # Errors
+    ///
+    /// `target` is not applied, or one to reverse is not in this set.
+    pub fn reversing(
+        &self,
+        connection: &Connection,
+        target: Option<&str>,
+    ) -> Result<Vec<&Migration>, DbError> {
+        let refused = DbError::Refused;
+        let applied = Self::applied(connection)?;
+        let keep = match target {
+            None => 0,
+            Some(target) => {
+                applied.iter().position(|name| name == target).ok_or_else(|| {
+                    refused(format!("{target} is not an applied migration; nothing was reversed"))
+                })? + 1
+            }
+        };
+        applied[keep..]
+            .iter()
+            .rev()
+            .map(|name| {
+                self.0.iter().find(|migration| &migration.name == name).ok_or_else(|| {
+                    refused(format!(
+                        "{name} is applied but not in the migrations; nothing was reversed"
+                    ))
+                })
+            })
+            .collect()
+    }
+
     /// Reverses applied migrations, newest first, until `target` is the
     /// newest applied (`None` reverses them all); returns their names.
     ///
@@ -189,33 +223,13 @@ impl Migrations {
         connection: &mut Connection,
         target: Option<&str>,
     ) -> Result<Vec<String>, DbError> {
-        let refused = DbError::Refused;
         Self::ensure_table(connection)?;
         // Immediate: the plan is read under the same write lock that
         // carries it out, so a concurrent `apply` cannot change it between.
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let applied = Self::applied(&transaction)?;
         // L10-F9: the whole plan is checked before any of it runs, so a
         // mistyped target reverses nothing rather than everything.
-        let keep = match target {
-            None => 0,
-            Some(target) => {
-                applied.iter().position(|name| name == target).ok_or_else(|| {
-                    refused(format!("{target} is not an applied migration; nothing was reversed"))
-                })? + 1
-            }
-        };
-        let reverse = applied[keep..]
-            .iter()
-            .rev()
-            .map(|name| {
-                self.0.iter().find(|migration| &migration.name == name).ok_or_else(|| {
-                    refused(format!(
-                        "{name} is applied but not in the migrations; nothing was reversed"
-                    ))
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        let reverse = self.reversing(&transaction, target)?;
         // Review 4: every step in one transaction, so a down that fails
         // part-way leaves the steps before it unreversed too.
         let mut undone = Vec::new();

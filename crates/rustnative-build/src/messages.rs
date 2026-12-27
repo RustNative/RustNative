@@ -168,6 +168,7 @@ fn doc_attribute(text: &str) -> String {
 
 /// The generated module's text.
 fn generate(
+    project: &Path,
     source: &str,
     files: &[(String, PathBuf)],
     bundles: &BTreeMap<String, Bundle>,
@@ -177,7 +178,7 @@ fn generate(
     let includes: Vec<String> = files
         .iter()
         .map(|(locale, path)| {
-            format!("({locale:?}, include_str!({:?}))", path.display().to_string())
+            format!("({locale:?}, include_str!({}))", crate::script::literal(project, path))
         })
         .collect();
     #[expect(clippy::let_underscore_must_use, reason = "formatting into a `String` cannot fail")]
@@ -331,7 +332,7 @@ pub(crate) fn compile_messages_in(script: &Script) -> Result<(), String> {
     if !errors.is_empty() {
         return Err(format!("the message catalogues do not compile:\n{}", errors.join("\n")));
     }
-    let generated = generate(&source, &files, &bundles);
+    let generated = generate(&script.project, &source, &files, &bundles);
     crate::script::write(&script.out.join("messages.rs"), generated.as_bytes())
         .map_err(|error| error.to_string())
 }
@@ -354,7 +355,7 @@ mod tests {
             "# The inbox button.\ninbox-count = { $count ->\n    [one] One\n   *[other] { $count }\n}\ninvited = { $gender ->\n    [feminine] { $name } (her)\n   *[other] { $name }\n}\ntype = Type\n",
         )]);
         let files = vec![("en".to_owned(), PathBuf::from("/p/locales/en.ftl"))];
-        let code = generate("en", &files, &bundles);
+        let code = generate(Path::new("/p"), "en", &files, &bundles);
         assert!(
             code.contains("#[doc = \"~~~text\\nThe inbox button.\\n~~~\"]\n#[must_use]\n"),
             "{code}"
@@ -368,7 +369,12 @@ mod tests {
         );
         assert!(code.contains(".arg(\"gender\", gender.into()).arg(\"name\", name)"), "{code}");
         assert!(code.contains("pub fn r#type()"), "a keyword is escaped");
-        assert!(code.contains("include_str!(\"/p/locales/en.ftl\")"));
+        assert!(
+            code.contains(
+                "include_str!(::core::concat!(::core::env!(\"CARGO_MANIFEST_DIR\"), \"/locales/en.ftl\"))"
+            ),
+            "{code}"
+        );
     }
 
     #[test]
@@ -415,7 +421,8 @@ mod tests {
                 ((*locale).to_owned(), path)
             })
             .collect();
-        let code = generate(files[0].0, &paths, &bundles).replace("::rustnative_core::", "crate::");
+        let code = generate(Path::new("/p"), files[0].0, &paths, &bundles)
+            .replace("::rustnative_core::", "crate::");
         let stand_in = "pub mod i18n {
     #[derive(Default)]
     pub struct Catalogues;

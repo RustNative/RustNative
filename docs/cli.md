@@ -81,7 +81,8 @@ describes every command; the other pages here describe what each is for.
   `deploy export --build` or `soak` can build, that the application
   `inspect stop` reaches is recording. (`deploy export`, `deploy local promote` and
   `rollback`, `generate`, `add`, `fmt`, `tokens import`, `i18n`, `bindgen`,
-  `inspect stop` and `to-test`, `soak`, `upgrade`, `doctor --install`.)
+  `inspect stop` and `to-test`, `soak`, `upgrade`, `doctor --install`,
+  `db migrate` and `rollback`.)
 - `rustnative i18n extract` and `merge` print what a catalogue needs, then
   `wrote <file>`. `extract` printed `added` for each message.
 - `rustnative generate` refuses a name that is a Rust keyword (`Type`) or a

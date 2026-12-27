@@ -37,6 +37,30 @@
 //! - [`ImageLoader`]'s disk entries have a new format (they record their
 //!   URL). Entries written before it are fetched again and replaced.
 //!
+//! # Migration note (2026-12, L8-F6)
+//!
+//! - [`VersionedStore`]'s `save` and `remove` are errors, and leave what is
+//!   stored, whenever `load` of that key is one: `save` used to replace bytes
+//!   that are not JSON and values a migration step fails on, and `remove`
+//!   removed anything. To give such a key up, call `quarantine`, which keeps
+//!   the value aside. Both need an inner store that has `update`.
+//!
+//! # Migration note (2026-12, `U51`)
+//!
+//! - An [`Endpoint`]'s write carries its idempotency key and owner only where
+//!   [`BearerAuth`]'s rule says the request is the client's own. With a
+//!   relative base (empty, or a path that starts with one `/`) that is a plain
+//!   path; it used to be any URL without a readable origin. A client whose
+//!   base is neither that nor a URL with an origin (`api` with no `/`, or
+//!   `https://user@host`) sends nothing for an [`Endpoint`]: every call is an
+//!   error that names the base, and a mutation is
+//!   [`MutationError::NotSent`], so it is kept. Write the base as `/api`, and
+//!   credentials in a header.
+//! - A write that [`BearerAuth`] refuses to send, as the base has no origin or
+//!   is plain `http` to another machine, is [`MutationError::NotSent`] too: it
+//!   was `Rejected`, which dropped it. It is tried again after the growing
+//!   delay, the mutations after it wait, and [`Cache::held_up`] says why.
+//!
 //! # Migration note (2026-12, L8-F12, F13, F16)
 //!
 //! - [`BearerAuth`] sends the token only to the origin of the client's base

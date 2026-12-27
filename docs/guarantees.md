@@ -107,8 +107,9 @@ their fallbacks, and `rustnative_core::panic::is_contained` is always false.
 What still happens runs in the panic hook, before the abort: crash capture
 writes its report (and, on Windows, the minidump), and the terminal
 backend restores the terminal. Restoring other hosts' state (`TeardownPolicy`) needs the
-backend's own code to run, which an abort does not allow. No CI job builds
-with `panic = "abort"` yet (owed, `docs/superpowers/plans/layer-solidity/OWED.md`).
+backend's own code to run, which an abort does not allow. CI builds
+`examples/reference-app` with `panic = "abort"` on Linux; that it compiles
+and links is all this shows.
 
 ## Findings this milestone's suites made
 

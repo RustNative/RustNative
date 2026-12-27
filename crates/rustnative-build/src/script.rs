@@ -64,6 +64,31 @@ pub(crate) fn link_into_binaries(object: &Path) {
     println!("cargo:rustc-link-arg-bins={}", object.display());
 }
 
+/// Makes MSVC's linker write a digest where an executable's time stamp was,
+/// so linking the same objects again gives the same file. Cargo removes the
+/// last link's `.pdb` before it links; `link.exe` would update it in place,
+/// and its identity goes into the executable. Not `rustc-link-arg-bins`: Cargo
+/// refuses that in a package without a binary.
+pub(crate) fn link_reproducibly() {
+    println!("cargo:rustc-link-arg=/Brepro");
+}
+
+/// The Rust expression a generated file names `path` with, for
+/// `include_str!` and `include_bytes!`: from the package's own directory,
+/// so the file says nothing about the machine that built it (L2-F25). Only
+/// a path outside the package is written in full.
+pub(crate) fn literal(project: &Path, path: &Path) -> String {
+    match path.strip_prefix(project) {
+        Ok(relative) => {
+            let relative = relative.components().fold(String::new(), |text, component| {
+                text + "/" + &component.as_os_str().to_string_lossy()
+            });
+            format!("::core::concat!(::core::env!(\"CARGO_MANIFEST_DIR\"), {relative:?})")
+        }
+        Err(_) => format!("{:?}", path.to_string_lossy()),
+    }
+}
+
 /// The operating system and environment of the target being built
 /// (`CARGO_CFG_TARGET_OS`, `CARGO_CFG_TARGET_ENV`), never the machine
 /// running the build script; `None` outside a build script.

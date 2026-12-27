@@ -36,25 +36,12 @@
 //! failures are `Result`s — see [`crate::component::RenderError`] for where
 //! this crate draws that line.
 
-use std::cell::Cell;
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::resume_unwind;
+
+use rustnative_i18n::panicking;
 
 use crate::identity::WindowId;
-
-thread_local! {
-    /// How many containing [`catch`]es this thread is inside.
-    static CONTAINING: Cell<usize> = const { Cell::new(0) };
-    /// Whether the innermost catch leaves the report to whoever receives
-    /// the panic ([`catch_deferred`]): 1 or 0.
-    static DEFERRING: Cell<usize> = const { Cell::new(0) };
-    /// The innermost host callback this thread is running ([`guarded`]),
-    /// and whether it contains a panic.
-    static ENTRY: Cell<Option<(&'static str, bool)>> = const { Cell::new(None) };
-    /// Whether the unwind on this thread is a [`WorkDropped`]'s
-    /// ([`is_cancelling`]).
-    static CANCELLING: Cell<bool> = const { Cell::new(false) };
-}
 
 /// Runs `f`, catching a panic it raises.
 ///
@@ -74,7 +61,7 @@ thread_local! {
 ///
 /// The panic's payload, when `f` panicked.
 pub fn catch<R>(contains: bool, f: impl FnOnce() -> R) -> std::thread::Result<R> {
-    catch_as(contains, false, f)
+    panicking::catch(contains, false, f)
 }
 
 /// [`catch`] around each poll of `work`: for whoever runs a future and
@@ -95,32 +82,13 @@ pub async fn catch_async<F: Future>(work: F) -> std::thread::Result<F::Output> {
     .await
 }
 
-/// [`catch`], with this catch's own report mode: a catch nested in a task's
-/// poll (a boundary, a host callback) owns the report of a panic it
-/// catches, so it is never left waiting for a delivery that will not come.
-fn catch_as<R>(contains: bool, deferred: bool, f: impl FnOnce() -> R) -> std::thread::Result<R> {
-    let outer = DEFERRING.with(|depth| depth.replace(usize::from(deferred)));
-    if contains {
-        CONTAINING.with(|depth| depth.set(depth.get() + 1));
-    }
-    let cancelling = CANCELLING.with(|cancelling| cancelling.replace(false));
-    let outcome = catch_unwind(AssertUnwindSafe(f));
-    // Still so only if this ran in a destructor of that same unwind.
-    CANCELLING.with(|current| current.set(cancelling && std::thread::panicking()));
-    if contains {
-        CONTAINING.with(|depth| depth.set(depth.get() - 1));
-    }
-    DEFERRING.with(|depth| depth.set(outer));
-    outcome
-}
-
 /// Whether a panic raised on this thread now will be contained — for a
 /// panic hook, which runs before any `catch_unwind` returns. See [`catch`].
 ///
 /// Always false when panics abort: nothing can catch one then.
 #[must_use]
 pub fn is_contained() -> bool {
-    !cfg!(panic = "abort") && CONTAINING.with(Cell::get) > 0
+    panicking::is_contained()
 }
 
 /// [`catch`] for a panic whose fate is decided where it is delivered — a
@@ -129,13 +97,13 @@ pub fn is_contained() -> bool {
 /// crash capture only prepares its report, and the receiver writes it
 /// once, contained or not ([`crate::crash`]).
 pub(crate) fn catch_deferred<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> {
-    catch_as(true, true, f)
+    panicking::catch(true, true, f)
 }
 
 /// Whether a panic raised on this thread now is reported where it is
 /// delivered ([`catch_deferred`]).
 pub(crate) fn is_deferred() -> bool {
-    !cfg!(panic = "abort") && DEFERRING.with(Cell::get) > 0
+    panicking::is_deferred()
 }
 
 /// Runs the body of a host callback — a window procedure, a COM or JNI
@@ -159,12 +127,7 @@ pub(crate) fn is_deferred() -> bool {
 /// around it (a task's poll that sent the message) does not make a panic
 /// it will not contain look contained.
 pub fn guarded<R>(entry: &'static str, contains: bool, f: impl FnOnce() -> R) -> Result<R, String> {
-    let outer = ENTRY.with(|current| current.replace(Some((entry, contains))));
-    let containing = CONTAINING.with(|depth| depth.replace(0));
-    let outcome = catch(contains, f);
-    CONTAINING.with(|depth| depth.set(containing));
-    ENTRY.with(|current| current.set(outer));
-    outcome.map_err(|payload| panic_message(payload.as_ref()))
+    panicking::guarded(entry, Some(contains), f).map_err(|payload| panic_message(payload.as_ref()))
 }
 
 /// The text of a panic payload.
@@ -202,14 +165,14 @@ impl WorkDropped {
 /// Unwinds with a `payload` that was caught, saying whether it is a
 /// cancellation ([`is_cancelling`]).
 pub(crate) fn resume(payload: Box<dyn std::any::Any + Send>) -> ! {
-    CANCELLING.with(|cancelling| cancelling.set(payload.is::<WorkDropped>()));
+    panicking::set_cancelling(payload.is::<WorkDropped>());
     resume_unwind(payload)
 }
 
 /// The cancellation this thread unwound with was caught, by something other
 /// than [`catch`].
 pub(crate) fn cancelled() {
-    CANCELLING.with(|cancelling| cancelling.set(false));
+    panicking::set_cancelling(false);
 }
 
 /// Whether this thread unwinds because offloaded work was dropped before it
@@ -221,7 +184,7 @@ pub(crate) fn cancelled() {
 /// panic outside every [`catch`] on that thread reads as a cancellation too.
 #[must_use]
 pub fn is_cancelling() -> bool {
-    std::thread::panicking() && CANCELLING.with(Cell::get)
+    panicking::is_cancelling()
 }
 
 /// Whether a caught `payload` is [`is_cancelling`]'s cancellation, not a
@@ -235,16 +198,18 @@ pub fn is_cancellation(payload: &(dyn std::any::Any + Send)) -> bool {
 /// it runs inside [`guarded`] — for crash capture's report.
 #[must_use]
 pub fn entry() -> Option<&'static str> {
-    ENTRY.with(Cell::get).map(|(entry, _)| entry)
+    panicking::entry().map(|(entry, _)| entry)
 }
 
 /// Whether the innermost [`guarded`] host callback this thread is running
 /// contains a panic — what a callback nested in it (a message sent from
 /// inside it) inherits instead of asking its policy again. `None` outside
-/// every host callback.
+/// every host callback, and in a call into an exported library
+/// (`rustnative_interop`) that none is around: that contains its own panics,
+/// and says nothing of the policy.
 #[must_use]
 pub fn entry_contains() -> Option<bool> {
-    ENTRY.with(Cell::get).map(|(_, contains)| contains)
+    panicking::entry().and_then(|(_, contains)| contains)
 }
 
 /// How an application responds to a component panic caught at a platform
@@ -361,6 +326,8 @@ impl PanicPolicy {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use super::*;
 
     fn report() -> PanicReport {

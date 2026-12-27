@@ -94,7 +94,7 @@ fn metadata(root: &Path, config: &Config) -> Result<Metadata> {
         .map(|name| name.replace('-', "_"))
         .ok_or_else(|| {
             usage(format!(
-                "`{}` has no library target: an Android application is built as a library (add `src/lib.rs` exporting `main` with `rustnative_android::export_main!`)",
+                "`{}` has no library target: an Android application is built as a library (add `src/lib.rs` exporting `main` with `rustnative_host::export_main!`)",
                 config.app.name
             ))
         })?;
@@ -104,7 +104,7 @@ fn metadata(root: &Path, config: &Config) -> Result<Metadata> {
         .and_then(|package| package["manifest_path"].as_str())
         .and_then(|path| Path::new(path).parent().map(|crate_dir| crate_dir.join("java")))
         .filter(|java| java.is_dir())
-        .ok_or_else(|| usage("the application does not depend on rustnative-android, whose Java host library the package needs"))?;
+        .ok_or_else(|| usage("the application does not depend on rustnative-host, which brings rustnative-android, whose Java host library the package needs"))?;
     Ok(Metadata { target_directory, library, java })
 }
 

@@ -184,8 +184,13 @@ pub const MAX_FIELDS: usize = 1000;
 ///
 /// It has more than [`MAX_FIELDS`] fields.
 pub fn form_pairs(text: &str) -> Result<Vec<(String, String)>, String> {
+    pairs_of(text.split('&'))
+}
+
+/// [`form_pairs`] of the text's `fields`, none looked at past the refusal.
+fn pairs_of<'a>(fields: impl Iterator<Item = &'a str>) -> Result<Vec<(String, String)>, String> {
     let mut pairs = Vec::new();
-    for pair in text.split('&').filter(|pair| !pair.is_empty()) {
+    for pair in fields.filter(|pair| !pair.is_empty()) {
         if pairs.len() == MAX_FIELDS {
             return Err(format!("more than {MAX_FIELDS} fields"));
         }
@@ -204,9 +209,17 @@ pub fn form_pairs(text: &str) -> Result<Vec<(String, String)>, String> {
 ///
 /// A field is missing, or a value does not parse as its type.
 pub fn from_pairs<T: DeserializeOwned>(pairs: Vec<(String, String)>) -> Result<T, String> {
-    // Grouped through an index, so the work is linear in the pairs.
-    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut fields: Vec<(String, Vec<String>)> = Vec::new();
+    let map = serde::de::value::MapDeserializer::new(
+        grouped(pairs).into_iter().map(|(key, values)| (key, Text(values))),
+    );
+    T::deserialize(map).map_err(|error: serde::de::value::Error| error.to_string())
+}
+
+/// The values of each name, names in the order they first come. Grouped
+/// through an index, so the work is linear in the pairs.
+fn grouped<K: Clone + Eq + std::hash::Hash>(pairs: Vec<(K, String)>) -> Vec<(K, Vec<String>)> {
+    let mut index: std::collections::HashMap<K, usize> = std::collections::HashMap::new();
+    let mut fields: Vec<(K, Vec<String>)> = Vec::new();
     for (key, value) in pairs {
         if let Some(&at) = index.get(&key) {
             fields[at].1.push(value);
@@ -215,10 +228,7 @@ pub fn from_pairs<T: DeserializeOwned>(pairs: Vec<(String, String)>) -> Result<T
             fields.push((key, vec![value]));
         }
     }
-    let map = serde::de::value::MapDeserializer::new(
-        fields.into_iter().map(|(key, values)| (key, Text(values))),
-    );
-    T::deserialize(map).map_err(|error: serde::de::value::Error| error.to_string())
+    fields
 }
 
 /// A query value, read as whatever its field asks for.
@@ -438,7 +448,29 @@ mod tests {
         assert_eq!(request.query_as::<Search>().unwrap().q, "42");
     }
 
-    // L7-F11
+    thread_local! {
+        /// How often two [`Counted`] names were compared on this thread.
+        static COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[derive(Clone, Eq)]
+    struct Counted(usize);
+
+    impl std::hash::Hash for Counted {
+        fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+            self.0.hash(state);
+        }
+    }
+
+    impl PartialEq for Counted {
+        fn eq(&self, other: &Self) -> bool {
+            COMPARED.with(|compared| compared.set(compared.get() + 1));
+            self.0 == other.0
+        }
+    }
+
+    // L7-F11. The work is counted, not timed: a clock measures the machine's
+    // load too.
     #[test]
     fn a_form_with_too_many_fields_is_refused_in_linear_time() {
         #[derive(serde::Deserialize)]
@@ -446,18 +478,25 @@ mod tests {
             tag: Vec<String>,
         }
         let many = (0..100_000).map(|index| format!("f{index}=x")).collect::<Vec<_>>().join("&");
-        let started = std::time::Instant::now();
         assert!(form_pairs(&many).is_err());
-        assert!(started.elapsed() < Duration::from_millis(100), "{:?}", started.elapsed());
+        let mut looked_at = 0;
+        assert!(pairs_of(many.split('&').inspect(|_| looked_at += 1)).is_err());
+        assert_eq!(looked_at, MAX_FIELDS + 1, "nothing past the first field too many");
         // Grouping is linear: the most fields allowed, all distinct, then
-        // all one name.
+        // all one name. An index compares a name with its own and with the
+        // few whose hashes are alike; a scan compares it with every other.
+        for names in [MAX_FIELDS, 1] {
+            let pairs = (0..MAX_FIELDS).map(|index| (Counted(index % names), String::new()));
+            COMPARED.with(|compared| compared.set(0));
+            assert_eq!(grouped(pairs.collect()).len(), names);
+            let compared = COMPARED.with(std::cell::Cell::get);
+            assert!(compared <= 2 * MAX_FIELDS, "{compared} comparisons for {names} names");
+        }
         let distinct = (0..MAX_FIELDS).map(|index| (format!("f{index}"), "1".to_owned()));
-        let started = std::time::Instant::now();
         let map: std::collections::HashMap<String, u8> = from_pairs(distinct.collect()).unwrap();
         assert_eq!(map.len(), MAX_FIELDS);
         let repeated = form_pairs(&"tag=a&".repeat(MAX_FIELDS)).unwrap();
         assert_eq!(from_pairs::<Tags>(repeated).unwrap().tag.len(), MAX_FIELDS);
-        assert!(started.elapsed() < Duration::from_millis(100), "{:?}", started.elapsed());
     }
 
     #[test]

@@ -12,7 +12,8 @@
 //! before the next child, attribute, or closing tag — and a comment that
 //! trailed code stays on that code's line. A blank line between children
 //! is kept (one, however many the source had). Comments inside copied
-//! Rust travel with it. No comment is dropped.
+//! Rust travel with it, and one between a keyword and its block's `{` stays
+//! between them. No comment is dropped.
 
 use std::ops::Range;
 use std::str::FromStr as _;
@@ -392,7 +393,7 @@ impl<'a> Formatter<'a> {
             }
             Child::If(branch) => self.if_child(branch, indent, next),
             Child::Match { expr, arms } => {
-                let close = self.match_head(expr, next);
+                let close = self.match_head(expr, next, indent);
                 for (index, arm) in arms.iter().enumerate() {
                     let body_end = self.arm_head(arms, index, close, indent);
                     self.block(&arm.body, indent + 4, body_end);
@@ -400,7 +401,7 @@ impl<'a> Formatter<'a> {
                 self.close(close, indent, "}");
             }
             Child::For { pat, expr, body } => {
-                let close = self.for_head(pat, expr, next);
+                let close = self.for_head(pat, expr, next, indent);
                 self.block(body, indent, close);
             }
         }
@@ -414,13 +415,84 @@ impl<'a> Formatter<'a> {
         self.out.push('}');
     }
 
+    /// Writes what the source has in `from..to`, between a keyword and the
+    /// `{`, `=>`, or keyword that follows, and the space after it. That is
+    /// `plain`, or the source's own text when a comment is among it: such a
+    /// comment belongs to the condition, and must not become the first thing
+    /// in the block (L10-F18).
+    fn head(&mut self, from: usize, to: usize, plain: &str, indent: usize) {
+        let mut last = None;
+        for (comment, taken) in self.comments.iter().zip(&mut self.taken) {
+            if comment.start >= from && comment.end <= to {
+                *taken = true;
+                last = Some(comment);
+            }
+        }
+        let written = self.source.get(from..to).map(str::trim);
+        let (Some(last), Some(written)) = (last, written) else {
+            self.out.push_str(plain);
+            self.out.push(' ');
+            return;
+        };
+        self.out.push_str(written);
+        if last.text.starts_with("//") && written.ends_with(last.text) {
+            // What follows would be part of the line comment.
+            self.out.push('\n');
+            self.out.push_str(&" ".repeat(indent));
+        } else {
+            self.out.push(' ');
+        }
+    }
+
+    /// Writes `else`, and the comments around it, from the end of the `}`
+    /// before it to the `{` or `if` at `to`, with a space on either side. A
+    /// comment the source starts a line with starts one here too.
+    #[inline(never)]
+    fn else_head(&mut self, from: usize, to: usize, indent: usize) {
+        let at = self.token_after(from).map_or(from, |token| token.start);
+        let mut parts = vec![(at, "else")];
+        for (comment, taken) in self.comments.iter().zip(&mut self.taken) {
+            if comment.start >= from && comment.end <= to {
+                *taken = true;
+                parts.push((comment.start, comment.text));
+            }
+        }
+        parts.sort_unstable_by_key(|(start, _)| *start);
+        let line = format!("\n{}", " ".repeat(indent));
+        let (mut end, mut before) = (from, "}");
+        for (start, text) in parts {
+            let broken = self.source.get(end..start).is_some_and(|gap| gap.contains('\n'));
+            let beside_comment = before.starts_with('/') || text.starts_with('/');
+            let own_line = before.starts_with("//") || (beside_comment && broken);
+            self.out.push_str(if own_line { &line } else { " " });
+            self.out.push_str(text);
+            (end, before) = (start + text.len(), text);
+        }
+        // What follows would be part of a line comment.
+        self.out.push_str(if before.starts_with("//") { &line } else { " " });
+    }
+
+    /// Where the token that starts at `start` ends.
+    fn token_end(&self, start: usize) -> usize {
+        self.tokens.iter().find(|token| token.start == start).map_or(start, |token| token.end)
+    }
+
+    /// Where the head that ends in `expr` begins and its block's `{` is:
+    /// the bounds of [`Self::head`] for the keyword before `first`.
+    fn head_bounds(&self, first: Span, expr: Span) -> (usize, usize) {
+        let end = expr.byte_range().end;
+        let from = self.token_end(self.token_before(start_of(first)));
+        (from, self.first_token(end, '{').unwrap_or(end))
+    }
+
     /// `match scrutinee {`; returns where its `}` is.
     #[inline(never)]
-    fn match_head(&mut self, expr: &syn::Expr, next: usize) -> usize {
+    fn match_head(&mut self, expr: &syn::Expr, next: usize, indent: usize) -> usize {
         self.out.push_str("match ");
         let text = self.copy(expr.span());
-        self.out.push_str(&text);
-        self.out.push_str(" {");
+        let (from, to) = self.head_bounds(expr.span(), expr.span());
+        self.head(from, to, &text, indent);
+        self.out.push('{');
         self.at_open = true;
         self.brace_after(expr.span().byte_range().end).unwrap_or(next)
     }
@@ -433,52 +505,64 @@ impl<'a> Formatter<'a> {
         let arm_next = arms.get(index + 1).map_or(close, |arm| start_of(arm.pat.span()));
         self.flush(start, indent + 4);
         self.line(start, indent + 4);
-        let pat = self.copy(arm.pat.span());
-        self.out.push_str(&pat);
+        let mut plain = self.copy(arm.pat.span());
         let mut head_end = arm.pat.span().byte_range().end;
         if let Some(guard) = &arm.guard {
-            self.out.push_str(" if ");
-            let guard_text = self.copy(guard.span());
-            self.out.push_str(&guard_text);
+            plain.push_str(" if ");
+            plain.push_str(&self.copy(guard.span()));
             head_end = guard.span().byte_range().end;
         }
-        self.out.push_str(" => ");
-        // A braced body ends at its `}`; a bare one at the next arm.
-        self.first_token(head_end, '>')
+        let arrow = self.first_token(head_end, '>');
+        let to = arrow.map_or(head_end, |arrow| self.token_before(arrow));
+        self.head(start, to, &plain, indent + 4);
+        self.out.push_str("=> ");
+        // A braced body ends at its `}`; a bare one at the `,` before the
+        // next arm, or at that arm: a comment after the `,` is not its own.
+        arrow
             .and_then(|arrow| self.token_after(arrow + 1))
             .filter(|token| token.ch == Some('{') && token.start < arm_next)
-            .map_or(arm_next, |token| token.close)
+            .map_or_else(
+                || {
+                    let last = self.token_before(arm_next);
+                    if self.first_token(last, ',') == Some(last) { last } else { arm_next }
+                },
+                |token| token.close,
+            )
     }
 
     /// `for pattern in expression `; returns where the body's `}` is.
     #[inline(never)]
-    fn for_head(&mut self, pat: &syn::Pat, expr: &syn::Expr, next: usize) -> usize {
+    fn for_head(&mut self, pat: &syn::Pat, expr: &syn::Expr, next: usize, indent: usize) -> usize {
         self.out.push_str("for ");
-        let pat = self.copy(pat.span());
-        self.out.push_str(&pat);
-        self.out.push_str(" in ");
-        let end = expr.span().byte_range().end;
-        let expr = self.copy(expr.span());
-        self.out.push_str(&expr);
-        self.out.push(' ');
-        self.brace_after(end).unwrap_or(next)
+        let plain = format!("{} in {}", self.copy(pat.span()), self.copy(expr.span()));
+        let (from, to) = self.head_bounds(pat.span(), expr.span());
+        self.head(from, to, &plain, indent);
+        self.brace_after(expr.span().byte_range().end).unwrap_or(next)
+    }
+
+    /// `if condition `, up to the `{`.
+    #[inline(never)]
+    fn if_head(&mut self, cond: &syn::Expr, indent: usize) {
+        self.out.push_str("if ");
+        let plain = self.copy(cond.span());
+        let (from, to) = self.head_bounds(cond.span(), cond.span());
+        self.head(from, to, &plain, indent);
     }
 
     fn if_child(&mut self, branch: &IfChild, indent: usize, next: usize) {
-        self.out.push_str("if ");
-        let cond = self.copy(branch.cond.span());
-        self.out.push_str(&cond);
-        self.out.push(' ');
+        self.if_head(&branch.cond, indent);
         let then_close = self.brace_after(branch.cond.span().byte_range().end).unwrap_or(next);
         self.block(&branch.then, indent, then_close);
         match branch.otherwise.as_deref() {
             None => {}
             Some(ElseBranch::If(next_if)) => {
-                self.out.push_str(" else ");
+                let to = self.token_before(start_of(next_if.cond.span()));
+                self.else_head(then_close + 1, to, indent);
                 self.if_child(next_if, indent, next);
             }
             Some(ElseBranch::Block(children)) => {
-                self.out.push_str(" else ");
+                let to = self.first_token(then_close + 1, '{').unwrap_or(then_close + 1);
+                self.else_head(then_close + 1, to, indent);
                 let close = self.brace_after(then_close + 1).unwrap_or(next);
                 self.block(children, indent, close);
             }

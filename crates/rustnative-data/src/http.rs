@@ -35,6 +35,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use parking_lot::Mutex;
+use rustnative_core::services::{origin, same_origin};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, Method, ServiceError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -75,10 +76,8 @@ pub struct Next<'a> {
 
 /// The transport failed: the server was not reached.
 const NOT_REACHED: u8 = 1;
-/// The client is not set up to send the request, now or later.
-const MISCONFIGURED: u8 = 2;
 /// The server answered, whatever an interceptor made of it.
-const ANSWERED: u8 = 3;
+const ANSWERED: u8 = 2;
 
 impl fmt::Debug for Next<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -91,10 +90,12 @@ impl Next<'_> {
     /// base URL: only such a request may carry the application's
     /// credentials (`L8-F12`). A URL whose host could be read two ways (one
     /// with `user@`, a backslash, or a space before the path) has no origin,
-    /// and is never the client's own.
+    /// and is never the client's own. Where the base is empty or a path, as
+    /// in a browser, a plain path is: one `/`, and then neither another nor a
+    /// `\`, which a browser reads as the start of a host.
     #[must_use]
     pub fn to_own_origin(&self, url: &str) -> bool {
-        origin(url).is_some_and(|to| origin(self.base) == Some(to))
+        is_own(self.base, url)
     }
 
     /// Passes `request` to the next interceptor, or to the service after the
@@ -112,34 +113,33 @@ impl Next<'_> {
         self.came_to.store(came_to, Ordering::Relaxed);
         outcome
     }
-
-    /// The error of a request that this client can never send.
-    fn misconfigured(&self, why: impl Into<String>) -> ServiceError {
-        self.came_to.store(MISCONFIGURED, Ordering::Relaxed);
-        ServiceError::new(why.into())
-    }
 }
 
-/// The scheme, host, and port of absolute `url`, or `None` when it has none
-/// or its host could be read two ways.
-fn origin(url: &str) -> Option<(String, String, String)> {
-    let (scheme, rest) = url.split_once("://")?;
-    let scheme = scheme.to_ascii_lowercase();
-    let authority = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
-    if authority.is_empty() || authority.contains(|c: char| "@\\".contains(c) || c <= ' ') {
-        return None;
-    }
-    // The colons inside an IPv6 literal's brackets are not a port's.
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, port)) if !port.contains(']') => (host, port),
-        _ => (authority.as_str(), ""),
-    };
-    let port = match (port, scheme.as_str()) {
-        ("", "https") => "443",
-        ("", "http") => "80",
-        (port, _) => port,
-    };
-    Some((scheme.clone(), host.to_owned(), port.to_owned()))
+/// Whether a request to `url` stays with the server of a client based at
+/// `base`: the one answer for its credentials, idempotency keys, and owners.
+fn is_own(base: &str, url: &str) -> bool {
+    same_origin(base, url) || (is_relative(base) && is_plain_path(url))
+}
+
+/// Whether requests to `base` go to the page's own server, in a browser.
+fn is_relative(base: &str) -> bool {
+    base.is_empty() || is_plain_path(base)
+}
+
+/// Why a client based at `base` does not send.
+fn no_origin(base: &str) -> String {
+    format!(
+        "the client's base URL {:?} has no origin (a scheme and a host, without `user@`), so it is \
+         not known which requests may carry the access token or an idempotency key",
+        loggable(base)
+    )
+}
+
+/// Whether `url` is a path and can name no host. A browser drops tabs and
+/// line ends before it looks for `//`, so no control character is allowed.
+fn is_plain_path(url: &str) -> bool {
+    url.strip_prefix('/').is_some_and(|rest| !rest.starts_with(['/', '\\']))
+        && !url.contains(char::is_control)
 }
 
 /// Whether `host` is this machine, which nothing on the network can read
@@ -200,6 +200,15 @@ impl HttpClient {
         } else {
             format!("{}/{}", self.base.trim_end_matches('/'), path.trim_start_matches('/'))
         }
+    }
+
+    /// Whether it can be told which requests are this client's own: its base
+    /// has an origin, or is relative to the page's.
+    fn knows_its_own(&self) -> Result<(), ServiceError> {
+        if origin(&self.base).is_some() || is_relative(&self.base) {
+            return Ok(());
+        }
+        Err(ServiceError::new(no_origin(&self.base)))
     }
 
     /// Sends `request`; `came_to` then says how far it got.
@@ -536,11 +545,7 @@ impl Interceptor for BearerAuth {
         next: Next<'_>,
     ) -> Result<HttpResponse, ServiceError> {
         if origin(next.base).is_none() {
-            return Err(next.misconfigured(format!(
-                "the client's base URL {:?} has no origin (a scheme and a host, without `user@`), \
-                 so it is not known which requests may carry the access token",
-                loggable(next.base)
-            )));
+            return Err(ServiceError::new(no_origin(next.base)));
         }
         if !next.to_own_origin(request.url()) {
             return next.run(request).await;
@@ -548,7 +553,7 @@ impl Interceptor for BearerAuth {
         let in_the_clear = origin(request.url())
             .is_some_and(|(scheme, host, _)| scheme == "http" && !is_loopback(&host));
         if in_the_clear && !self.plain_http {
-            return Err(next.misconfigured(
+            return Err(ServiceError::new(
                 "the access token is not sent over plain http; use an https base URL, or \
                  BearerAuth::allow_plain_http",
             ));
@@ -629,14 +634,11 @@ impl Logging {
 fn loggable(url: &str) -> String {
     let end = url.find(['?', '#']).unwrap_or(url.len());
     let (head, rest) = url.split_at(end);
-    let head = match head.split_once("://") {
-        Some((scheme, rest)) => {
-            let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-            let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
-            format!("{scheme}://{host}{path}")
-        }
-        None => head.to_owned(),
-    };
+    // Without a scheme too: a base URL that is wrong is quoted in an error.
+    let (before, after) = head.split_at(head.find("//").map_or(0, |slashes| slashes + 2));
+    let (authority, path) = after.split_at(after.find('/').unwrap_or(after.len()));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let head = format!("{before}{host}{path}");
     if rest.is_empty() { head } else { format!("{head}?…") }
 }
 
@@ -950,6 +952,7 @@ impl<Req: Serialize, Res> Endpoint<Req, Res> {
         parameters: &[(&str, &str)],
         body: Option<&Req>,
     ) -> Result<HttpRequest, ServiceError> {
+        client.knows_its_own()?;
         let mut request = HttpRequest::new((self.method)(), client.url(&self.path(parameters)?))
             .header("Accept", "application/json")?;
         if let Some(body) = body {
@@ -959,7 +962,7 @@ impl<Req: Serialize, Res> Endpoint<Req, Res> {
         }
         // An endpoint may name another host, which the key is nothing to and
         // the owner is no business of.
-        if origin(request.url()) == origin(&client.base) { carrying(request) } else { Ok(request) }
+        if is_own(&client.base, request.url()) { carrying(request) } else { Ok(request) }
     }
 
     /// Calls the endpoint for a mutation
@@ -975,14 +978,17 @@ impl<Req: Serialize, Res> Endpoint<Req, Res> {
     ///   or it answered and an interceptor then failed, as when an access
     ///   token could not be refreshed.
     /// - [`MutationError::NotSent`]: an interceptor failed before it passed
-    ///   the request on.
+    ///   the request on, as [`BearerAuth`] does when the client is not set up
+    ///   to send it the token, or the client's base URL is neither one with an
+    ///   origin, nor empty, nor a path, so that it is not known whether the
+    ///   write may carry its key. An update of the application can put
+    ///   either right, so the write is kept.
     /// - [`MutationError::Conflict`]: another `409`, with its body as the
     ///   server's version (`None` when that is not JSON).
     /// - [`MutationError::OutcomeUnknown`]: the write was sent before, and the
     ///   server cannot say whether that had its effect.
-    /// - [`MutationError::Rejected`]: anything else but a 2xx, the parameters
-    ///   do not fill the path ([`Self::path`]), or the client is not set up to
-    ///   send it ([`BearerAuth`]).
+    /// - [`MutationError::Rejected`]: anything else but a 2xx, or the
+    ///   parameters do not fill the path ([`Self::path`]).
     ///
     /// A `RustNative` server marks the answer to a write it has run before with
     /// `x-rn-replayed`, and names the status of the first answer in
@@ -1000,6 +1006,7 @@ impl<Req: Serialize, Res> Endpoint<Req, Res> {
         parameters: &[(&str, &str)],
         body: Option<&Req>,
     ) -> Result<(), MutationError> {
+        client.knows_its_own().map_err(|error| MutationError::NotSent(error.to_string()))?;
         let request = self
             .request(client, parameters, body)
             .map_err(|error| MutationError::Rejected(error.to_string()))?;
@@ -1008,7 +1015,6 @@ impl<Req: Serialize, Res> Endpoint<Req, Res> {
             let why = error.to_string();
             match came_to.load(Ordering::Relaxed) {
                 NOT_REACHED => MutationError::Unreachable(why),
-                MISCONFIGURED => MutationError::Rejected(why),
                 ANSWERED => MutationError::NotYet(why),
                 _ => MutationError::NotSent(why),
             }
@@ -1066,7 +1072,8 @@ impl<Req: Serialize, Res: DeserializeOwned> Endpoint<Req, Res> {
     ///
     /// # Errors
     ///
-    /// The parameters do not fill the path ([`Self::path`]), the transport
+    /// The parameters do not fill the path ([`Self::path`]), the client's base
+    /// URL is one that [`Self::write`] sends nothing for, the transport
     /// failed, the server answered other than 2xx, or the body was not a
     /// `Res`.
     pub async fn call(

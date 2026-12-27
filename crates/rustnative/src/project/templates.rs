@@ -103,7 +103,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 // The Android entry: Android loads this crate as a library and calls `run`
 // when the launcher activity starts (`rustnative run android`).
 #[cfg(target_os = "android")]
-rustnative_android::export_main!(run);
+rustnative_host::export_main!(run);
 "#;
 
 /// The generated `src/main.rs`: the shell that runs the application — or,
@@ -258,7 +258,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 // The Android entry: Android loads this crate as a library and calls `run`
 // when the launcher activity starts (`rustnative run android`).
 #[cfg(target_os = "android")]
-rustnative_android::export_main!(run);
+rustnative_host::export_main!(run);
 "#;
 
 /// The markup template's `src/main.rs`: the same shell as [`MAIN_RS`].

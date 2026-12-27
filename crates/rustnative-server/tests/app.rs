@@ -413,15 +413,15 @@ async fn it_mounts_inside_an_existing_service() {
     assert_eq!(fetch("/elsewhere").await, "host");
 }
 
-// L7-F11: a form of 10^5 fields, under the body limit, is refused within a
-// fixed time instead of being grouped field by field.
+// L7-F11: a form of 10^5 fields, under the body limit, is refused for their
+// number, before they are grouped. That nothing past the limit is looked at is
+// counted in rustnative-web (`a_form_with_too_many_fields_is_refused_in_linear_time`).
 #[tokio::test]
 async fn a_form_with_too_many_fields_is_refused_at_once() {
     let service = app(&counter());
     let token = "t".repeat(32);
     let form = (0..100_000).map(|index| format!("f{index}=x")).collect::<Vec<_>>().join("&");
     assert!(form.len() < 1024 * 1024, "under the default body limit");
-    let started = std::time::Instant::now();
     let response = send(
         &service,
         request("POST", "/submit")
@@ -432,7 +432,7 @@ async fn a_form_with_too_many_fields_is_refused_at_once() {
     )
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+    assert!(text(&response).contains("more than 1000 fields"), "{}", text(&response));
 }
 
 // L9-F54: addresses rotated within one IPv6 /64 share one bucket.

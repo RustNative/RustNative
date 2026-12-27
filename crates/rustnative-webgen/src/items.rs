@@ -14,25 +14,35 @@ use crate::{Translation, refuse};
 /// A struct's fields.
 #[derive(Debug, Clone)]
 pub struct StructDef {
+    /// Each field and its type, in order.
     pub fields: Vec<(String, Ty)>,
     /// A tuple struct (fields named `0`, `1`, …).
     pub tuple: bool,
+    /// Whether it derives `Copy`.
     pub copy: bool,
+    /// Whether it derives `Default`.
     pub default: bool,
 }
 
 /// A variant's shape.
 #[derive(Debug, Clone)]
 pub enum Shape {
+    /// No fields.
     Unit,
+    /// Fields by position.
     Tuple(Vec<Ty>),
+    /// Named fields.
     Struct(Vec<(String, Ty)>),
 }
 
+/// An enum's variants.
 #[derive(Debug, Clone)]
 pub struct EnumDef {
+    /// Each variant and its shape, in order.
     pub variants: Vec<(String, Shape)>,
+    /// Whether it derives `Copy`.
     pub copy: bool,
+    /// The variant marked `#[default]`.
     pub default: Option<String>,
 }
 
@@ -47,9 +57,12 @@ pub enum Receiver {
     Mut,
 }
 
+/// A function's or a method's signature.
 #[derive(Debug, Clone)]
 pub struct FnSig {
+    /// The type of each parameter, without `self`.
     pub params: Vec<Ty>,
+    /// What it returns.
     pub ret: Ty,
     /// How it takes `self`, if it does.
     pub receiver: Option<Receiver>,
@@ -58,12 +71,19 @@ pub struct FnSig {
 /// Everything the translator knows about a client module.
 #[derive(Debug, Default)]
 pub struct Module {
+    /// The module's name.
     pub name: String,
+    /// Its structs, by name.
     pub structs: HashMap<String, StructDef>,
+    /// Its enums, by name.
     pub enums: HashMap<String, EnumDef>,
+    /// Its free functions, by name.
     pub fns: HashMap<String, FnSig>,
+    /// Its methods, by type and name.
     pub methods: HashMap<(String, String), FnSig>,
+    /// Its constants, by name.
     pub consts: HashMap<String, Ty>,
+    /// The type of the message its component's `update` takes.
     pub message: Ty,
 }
 
@@ -84,10 +104,12 @@ pub fn orderable(ty: &Ty) -> bool {
 }
 
 impl Module {
+    /// Whether `name` is a type this module declares.
     pub fn is_local(&self, name: &str) -> bool {
         self.structs.contains_key(name) || self.enums.contains_key(name)
     }
 
+    /// What `ty` is to the translator, among this module's types.
     pub fn read(&self, ty: &syn::Type) -> Ty {
         read(ty, &|name| self.is_local(name))
     }

@@ -59,6 +59,25 @@
 //!   `icon::ico_from_bytes`.
 //! - An explicit `AndroidProject::version_code` outside
 //!   `1..=2_100_000_000`, the codes Google Play accepts, is refused.
+//!
+//! # Migration (layer-solidity U51)
+//!
+//! - `assets::assets_source` takes the package's directory first: the files
+//!   inside it are named from `CARGO_MANIFEST_DIR`, not by their path on this
+//!   machine. `embed_assets` is called as before.
+//! - [`embed_resources`] links what the package links with `/Brepro` for
+//!   MSVC, so its time stamp is a digest and not a time: linking the same
+//!   objects again with Cargo gives the same file.
+//!
+//! # Paths of the building machine
+//!
+//! The generated Rust for messages and assets names no directory of the
+//! machine that built it. A lowered `.rsx` file still does where it declares a
+//! `.rs` child module: `#[path]` takes a string only, so the path ends up in
+//! panic locations and debug information, as that of every compiled file
+//! does. A release that must not carry it is built with
+//! `RUSTFLAGS="--remap-path-prefix=<directory>=."`, for the project's
+//! directory and for Cargo's home.
 
 #![deny(missing_docs)]
 #![forbid(unsafe_code)]
@@ -141,6 +160,10 @@ impl std::error::Error for BuildError {}
 /// carrying on if the Windows SDK is not installed. A target other than
 /// Windows has nothing to embed.
 ///
+/// For MSVC the package is also linked with `/Brepro`, so no time stamp goes
+/// into an executable: linking the same objects again gives the same file, as
+/// Cargo removes the last link's `.pdb` before it links.
+///
 /// # Panics
 ///
 /// Panics only if `rustnative.toml` itself is wrong — a mistake in the project
@@ -156,6 +179,7 @@ pub fn embed_resources() {
         }
         return;
     }
+    script::link_reproducibly();
     match try_embed_resources() {
         Ok(true) => {}
         Ok(false) => script::warn(NO_RESOURCE_COMPILER),

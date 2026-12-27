@@ -1040,6 +1040,8 @@ struct Backend {
     service: AppService,
     runtime: tokio::runtime::Runtime,
     silent: AtomicBool,
+    /// Sent with every request, as a browser would.
+    cookie: String,
     /// Each request's idempotency key and answer.
     seen: Mutex<Vec<(String, u16)>>,
 }
@@ -1047,12 +1049,13 @@ struct Backend {
 impl Backend {
     /// `/add` counts the writes it runs; `/rename` answers 409 unless the
     /// payload says `force`; `/refuse` always answers 422; `/break` counts
-    /// the write and panics.
+    /// the write and panics; `/busy` answers 429 once, then as `/add`.
     fn start() -> (Arc<Self>, Arc<AtomicU32>) {
         use rustnative_server::{Json, ServerApp, post};
         let effects = Arc::new(AtomicU32::new(0));
         let (added, renamed) = (Arc::clone(&effects), Arc::clone(&effects));
         let broken = Arc::clone(&effects);
+        let (late, busy) = (Arc::clone(&effects), Arc::new(AtomicBool::new(true)));
         let service = ServerApp::new()
             .route(
                 "/add",
@@ -1101,14 +1104,104 @@ impl Backend {
                 .csrf_exempt()
                 .public(),
             )
+            .route(
+                "/busy",
+                post(move || {
+                    let (late, busy) = (Arc::clone(&late), Arc::clone(&busy));
+                    async move {
+                        if busy.swap(false, Ordering::SeqCst) {
+                            return (http::StatusCode::TOO_MANY_REQUESTS, "not now");
+                        }
+                        late.fetch_add(1, Ordering::SeqCst);
+                        (http::StatusCode::OK, "added")
+                    }
+                })
+                .csrf_exempt()
+                .public(),
+            )
             .into_service();
+        (Arc::new(Self::of(service)), effects)
+    }
+
+    fn of(service: AppService) -> Self {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let (silent, seen) = (AtomicBool::new(false), Mutex::default());
-        (Arc::new(Self { service, runtime, silent, seen }), effects)
+        Self { service, runtime, silent, cookie: String::new(), seen }
+    }
+
+    /// A server with sessions, and someone signed in to it. `/out` signs
+    /// them out and counts that it ran; the session cannot be ended while the
+    /// store of ended ones is down.
+    fn signed_in() -> (Arc<Self>, Arc<AtomicU32>, Arc<EndedStore>) {
+        use rustnative_server::auth::Authentication;
+        use rustnative_server::auth::session::{Session, Sessions};
+        use rustnative_server::{ServerApp, config::Secret, post};
+        let (ran, ended) = (Arc::new(AtomicU32::new(0)), Arc::new(EndedStore::default()));
+        let runs = Arc::clone(&ran);
+        let (before, after) = Sessions::new(&Secret::new([1; 32]), Duration::from_secs(3600))
+            .with_ended(Arc::clone(&ended) as _)
+            .middleware();
+        let service = ServerApp::new()
+            .before(before)
+            .after(after)
+            .before(Authentication::<String>::sessions().middleware())
+            .route(
+                "/in",
+                post(|session: Session| async move {
+                    session.sign_in(&"Ada");
+                    "in"
+                })
+                .csrf_exempt()
+                .public(),
+            )
+            .route(
+                "/out",
+                post(move |session: Session| {
+                    runs.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        session.clear();
+                        "out"
+                    }
+                })
+                .csrf_exempt()
+                .public(),
+            )
+            .into_service();
+        let mut backend = Self::of(service);
+        let call = http::Request::post("/in").body(bytes::Bytes::new()).unwrap();
+        let answer = backend.runtime.block_on(backend.service.handle(call, None));
+        let mut cookies = answer.headers().get_all("set-cookie").iter();
+        let session = cookies.rfind(|cookie| cookie.as_bytes().starts_with(b"__Host-session="));
+        let session = session.expect("signed in").to_str().unwrap();
+        session.split(';').next().unwrap().clone_into(&mut backend.cookie);
+        (Arc::new(backend), ran, ended)
     }
 
     fn keys(&self) -> Vec<String> {
         self.seen.lock().iter().map(|(key, _)| key.clone()).collect()
+    }
+
+    fn answers(&self) -> Vec<u16> {
+        self.seen.lock().iter().map(|(_, status)| *status).collect()
+    }
+}
+
+/// A store of ended sessions that can be down.
+#[derive(Default)]
+struct EndedStore {
+    down: AtomicBool,
+}
+
+impl rustnative_server::auth::session::EndedSessions for EndedStore {
+    fn end(&self, _: &str, _: u64) -> Result<(), rustnative_server::ServerError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(rustnative_server::ServerError::internal("down"));
+        }
+        Ok(())
+    }
+
+    fn has_ended(&self, _: &str) -> Result<bool, rustnative_server::ServerError> {
+        Ok(false)
     }
 }
 
@@ -1123,6 +1216,9 @@ impl HttpService for Backend {
                 key.clone_from(value);
             }
             call = call.header(name, value);
+        }
+        if !self.cookie.is_empty() {
+            call = call.header("cookie", &self.cookie);
         }
         let call = call.body(bytes::Bytes::from(request.body_bytes().to_vec())).unwrap();
         let answer = self.runtime.block_on(self.service.handle(call, None));
@@ -1151,7 +1247,7 @@ fn run_with(
     let client = client().with_offline_queue(store.clone(), policy);
     let http = HttpClient::new(backend.clone(), "https://api.example.com");
     let rename = http.clone();
-    for path in ["refuse", "break"] {
+    for path in ["refuse", "break", "busy", "out"] {
         let http = http.clone();
         client.register_mutation(path, move |request| {
             let http = http.clone();
@@ -1243,10 +1339,163 @@ fn a_refusal_lost_in_a_crash_is_still_a_refusal_for_the_next_run() {
 
     let mut run = run_with(&store, &backend, ConflictPolicy::ClientWins);
     run.0.settle();
-    let answers: Vec<u16> = backend.seen.lock().iter().map(|(_, status)| *status).collect();
-    assert_eq!(answers, [422, 422]);
+    assert_eq!(backend.answers(), [422, 422]);
     assert_eq!((status(&run.1).rejected, status(&run.1).unknown), (1, 0));
     assert_eq!(run.1.queued_mutations(), []);
+}
+
+#[test]
+fn a_sign_out_that_did_not_hold_is_not_taken_for_one_that_did() {
+    // U47 re-review 2 S1: the handler signed out, and then the session could
+    // not be ended, so a 5xx left. Asked again, the server says 409 and that
+    // the first answer was a 500.
+    let (backend, ran, ended) = Backend::signed_in();
+    let store = Arc::new(MemoryStateStore::new());
+    let mut run = run_with(&store, &backend, ConflictPolicy::ServerWins);
+    ended.down.store(true, Ordering::SeqCst);
+    run.1.mutate(Mutation::new("out", ()));
+    run.0.settle();
+    assert_eq!(backend.answers(), [500]);
+    assert_eq!((status(&run.1).unknown, run.1.queued_mutations().len()), (0, 1), "not yet");
+
+    ended.down.store(false, Ordering::SeqCst);
+    run.0.advance(Duration::from_secs(6));
+    assert_eq!(backend.answers(), [500, 409]);
+    assert_eq!((status(&run.1).unknown, status(&run.1).rejected), (1, 0));
+    assert_eq!(ran.load(Ordering::SeqCst), 1, "not run again");
+    assert_eq!(run.1.queued_mutations(), []);
+}
+
+#[test]
+fn a_conflict_lost_in_a_crash_still_brings_the_servers_version() {
+    // U47 re-review 2 S1: only with the server's version can the next run
+    // merge.
+    let merge = ConflictPolicy::Merge(|client, server| {
+        server.filter(|theirs| theirs.as_str() == Some("theirs")).map(|_| client.clone())
+    });
+    let (backend, effects) = Backend::start();
+    let store = Arc::new(MemoryStateStore::new());
+    let mut run = run_with(&store, &backend, merge);
+    backend.silent.store(true, Ordering::SeqCst);
+    run.1.mutate(Mutation::new("rename", "mine"));
+    run.0.settle();
+    end(run);
+
+    let mut run = run_with(&store, &backend, merge);
+    run.0.settle();
+    assert_eq!(backend.answers(), [409, 409, 200], "lost, given again, and merged");
+    assert_eq!(effects.load(Ordering::SeqCst), 1);
+    assert_eq!((status(&run.1).rejected, status(&run.1).unknown), (0, 0));
+    assert_eq!(run.1.queued_mutations(), []);
+}
+
+#[test]
+fn a_handler_that_was_busy_runs_the_write_when_it_is_asked_again() {
+    // U47 re-review 2 S1: a handler's 429 releases the key; kept, every
+    // repeat would be told 429.
+    let (backend, effects) = Backend::start();
+    let store = Arc::new(MemoryStateStore::new());
+    let mut run = run_with(&store, &backend, ConflictPolicy::ServerWins);
+    run.1.mutate(Mutation::new("busy", "eggs"));
+    run.0.settle();
+    assert_eq!((backend.answers(), effects.load(Ordering::SeqCst)), (vec![429], 0));
+    run.0.advance(Duration::from_secs(6));
+    let keys = backend.keys();
+    assert_eq!((backend.answers(), effects.load(Ordering::SeqCst)), (vec![429, 200], 1));
+    assert_eq!(keys[0], keys[1], "one write, under one key");
+    assert_eq!((status(&run.1).rejected, run.1.queued_mutations()), (0, vec![]));
+}
+
+/// Keeps, of each request, whether it carried a key, and an owner, and
+/// whether [`Next::to_own_origin`] called it the client's own.
+#[derive(Clone, Default)]
+struct Asked(Arc<Mutex<Vec<[bool; 3]>>>);
+
+#[async_trait::async_trait]
+impl Interceptor for Asked {
+    async fn intercept(
+        &self,
+        request: HttpRequest,
+        next: Next<'_>,
+    ) -> Result<HttpResponse, ServiceError> {
+        let has = |wanted: &str| request.headers().iter().any(|(name, _)| name == wanted);
+        let own = next.to_own_origin(request.url());
+        self.0.lock().push([has("idempotency-key"), has("x-rn-owner"), own]);
+        Ok(HttpResponse::new(200, vec![], b"null".to_vec()))
+    }
+}
+
+#[test]
+fn a_write_carries_its_key_and_owner_only_to_the_clients_own_server() {
+    // U46, U51: two URLs without an origin counted as the same one, so with a
+    // browser client's relative base a write to any host carried both.
+    const API: &str = "https://api.example.com";
+    for (base, path, own) in [
+        (API, "x", true),
+        (API, "https://API.example.com:443/x", true),
+        ("", "x", true),
+        ("/v1", "x?next=https://evil.test/", true),
+        (API, "https://evil.test/x", false),
+        (API, "https://evil.test\\@api.example.com/x", false),
+        ("", "https://evil.test/x", false),
+        ("", "https://evil.test\\@x/", false),
+        ("", "\\evil.test/x", false),
+        ("", "\t/evil.test/x", false),
+    ] {
+        let mut app = Harness::new(&["a"], &["milk"]);
+        let asked = Asked::default();
+        let http = HttpClient::new(Backend::start().0, base).with(asked.clone());
+        let client = client();
+        client.register_mutation("go", move |_| {
+            let http = http.clone();
+            async move { Endpoint::<(), ()>::post(path).write(&http, &[], None).await }
+        });
+        client.set_owner(Owner::Principal("ada".into()));
+        client.mutate(Mutation::new("go", ()));
+        app.settle();
+        assert_eq!(*asked.0.lock(), [[own; 3]], "{path:?} from {base:?}");
+    }
+}
+
+#[test]
+fn a_client_that_cannot_tell_its_own_requests_sends_none_and_keeps_the_write() {
+    // U51: such a client's writes went out without a key, unsaid, and one
+    // sent again could run twice.
+    for base in [
+        "api",
+        "ada:pw@api.example.com",
+        "https://ada:pw@api.example.com",
+        "//ada:pw@evil.test",
+        "/\\evil.test",
+    ] {
+        let mut app = Harness::new(&["a"], &["milk"]);
+        let (asked, said) = (Asked::default(), Arc::new(Mutex::new(Vec::new())));
+        let http = HttpClient::new(Backend::start().0, base).with(asked.clone());
+        let store = Arc::new(MemoryStateStore::new());
+        let client = client().with_offline_queue(store, ConflictPolicy::ServerWins);
+        let heard = Arc::clone(&said);
+        client.register_mutation("go", move |_| {
+            let (http, heard) = (http.clone(), Arc::clone(&heard));
+            async move {
+                // Its own path, and one with a host.
+                for path in ["x", "https://api.example.com/x"] {
+                    let called = Endpoint::<(), ()>::post(path).call(&http, &[], None).await;
+                    heard.lock().push(called.unwrap_err().to_string());
+                }
+                Endpoint::<(), ()>::post("x").write(&http, &[], None).await
+            }
+        });
+        client.set_owner(Owner::SignedOut);
+        client.mutate(Mutation::new("go", ()));
+        app.settle();
+        assert!(asked.0.lock().is_empty(), "{base:?}: something was sent");
+        let said = said.lock();
+        assert_eq!(said.len(), 2, "{base:?}");
+        for error in said.iter() {
+            assert!(error.contains("has no origin") && !error.contains("pw"), "{base:?}: {error}");
+        }
+        assert_eq!((status(&client).rejected, client.queued_mutations().len()), (0, 1), "{base:?}");
+    }
 }
 
 #[test]
@@ -2500,9 +2749,50 @@ fn a_failed_write_says_whether_the_network_time_or_nothing_will_help() {
     assert!(matches!(error, MutationError::Unreachable(_)), "{error:?}");
     let error = write(HttpClient::new(Arc::new(Locked), api).with(token()));
     assert!(matches!(error, MutationError::NotYet(_)), "{error:?}");
-    for base in ["http://api.example.com", "api.example.com"] {
+    for base in ["http://api.example.com", "api.example.com", "", "/api"] {
         let error = write(HttpClient::new(Arc::new(Locked), base).with(token()));
-        assert!(matches!(error, MutationError::Rejected(_)), "{base}: {error:?}");
+        assert!(matches!(error, MutationError::NotSent(_)), "{base:?}: {error:?}");
+    }
+}
+
+#[test]
+fn a_write_the_client_is_not_set_up_to_send_waits_in_sight_for_one_that_is() {
+    // U51: it was `Rejected`, so a mistake in the base URL lost the queue.
+    for base in ["http://api.example.com", "", "/api"] {
+        let mut app = Harness::new(&["a"], &["milk"]);
+        let asked = Asked::default();
+        let token = BearerAuth::new("old", || {
+            Box::pin(async { Err(ServiceError::new("the sign-in is down")) })
+        });
+        let http = HttpClient::new(Backend::start().0, base).with(token).with(asked.clone());
+        let client = client();
+        client.register_mutation("go", move |_| {
+            let http = http.clone();
+            async move { Endpoint::<(), ()>::post("x").write(&http, &[], None).await }
+        });
+        client.set_owner(Owner::SignedOut);
+        client.mutate(Mutation::new("go", 1));
+        client.mutate(Mutation::new("go", 2));
+        // At the usual pace, and not in silence.
+        for (seconds, attempts) in [(0, 1), (4, 1), (1, 2), (9, 2), (1, 3)] {
+            app.advance(Duration::from_secs(seconds));
+            let held = held_up(&client).unwrap();
+            assert_eq!(held.attempts, attempts, "{base:?}");
+            assert!(held.error.contains("the access token"), "{base:?}: {held:?}");
+        }
+        assert!(asked.0.lock().is_empty(), "{base:?}: something was sent");
+        assert_eq!((status(&client).rejected, client.queued_mutations().len()), (0, 2), "{base:?}");
+
+        // The application is put right.
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&sent);
+        client.register_mutation("go", move |request| {
+            seen.lock().push(request.payload);
+            async { Ok(()) }
+        });
+        app.advance(Duration::from_secs(20));
+        assert_eq!(*sent.lock(), [1, 2], "{base:?}");
+        assert_eq!((held_up(&client), client.queued_mutations()), (None, vec![]), "{base:?}");
     }
 }
 

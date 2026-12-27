@@ -194,19 +194,23 @@ fn newer(key: &str, version: u32, latest: u32) -> ServiceError {
 ///
 /// Once there are migrations, values must be JSON: [`StateStore::save`]
 /// refuses anything else rather than store it as `null` (with none, see
-/// below). A value written by a *newer* version of the
-/// application (after the person rolls back an update) is neither read nor
-/// overwritten: both `load` and `save` refuse it, so going forward again
-/// finds it intact.
+/// below).
+///
+/// **What this version cannot read, it does not destroy.** That is a value
+/// written by a *newer* version of the application (after the person rolls
+/// back an update: going forward again finds it intact), one that a
+/// migration step fails on, and bytes that are not JSON once there are
+/// steps. `load`, `save`, `update`, and `remove` are all errors for such a
+/// key and leave it as it is. To give the key up, call
+/// [`StateStore::quarantine`], which keeps the value aside.
 ///
 /// Bytes that are not JSON (GTK's window placement is the text `800 600 0`)
 /// pass through untouched while there is nothing to migrate (no steps):
 /// `save` stores them as they are and `load` returns them as they are. Once
-/// there are steps, no migration can read them: `load` is an error and
-/// `save` refuses, so they are never lost and never stored as `null`.
+/// there are steps, no migration can read them.
 ///
-/// [`StateStore::save`] looks at what is stored and replaces it in one step,
-/// so it needs a store that can ([`StateStore::update`]).
+/// `save` and `remove` look at what is stored and change it in one step, so
+/// they need a store that can ([`StateStore::update`]).
 pub struct VersionedStore {
     inner: Arc<dyn StateStore>,
     migrations: Migrations,
@@ -242,7 +246,7 @@ impl VersionedStore {
         };
         if version > latest {
             // Written by a newer version of the application: not ours to
-            // read, and (in `save`) not ours to overwrite (L3-F17, L8-F6).
+            // read, and so not ours to replace (L3-F17, L8-F6).
             return Err(newer(key, version, latest));
         }
         let value = self
@@ -272,23 +276,16 @@ impl StateStore for VersionedStore {
         self.inner.load(key)?.map(|bytes| self.opened(key, &bytes)).transpose()
     }
 
-    /// Never over a newer version's value, whatever the caller did with the
-    /// failed load (L8-F6): looked at and replaced in one step, so another
-    /// process of that version cannot store it in between (U46).
+    /// Never over a value this version cannot read, whatever the caller did
+    /// with the failed load (L8-F6): an [`Self::update`], so what `load`
+    /// refuses is what this refuses, and another process cannot store such a
+    /// value in between (U46).
     fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
-        let sealed = self.sealed(key, value)?;
-        let latest = self.migrations.latest();
-        let mut refused = Ok(());
-        self.inner.update(key, &mut |stored| match stored.and_then(open) {
-            Some((version, _)) if version > latest => {
-                refused = Err(newer(key, version, latest));
-                StateChange::Keep
-            }
-            _ => StateChange::Save(sealed.clone()),
-        })?;
-        refused
+        self.update(key, &mut |_| StateChange::Save(value.to_vec()))
     }
 
+    /// The one way in that replaces or removes a stored value, and only one
+    /// that `Self::opened` could read.
     fn update(
         &self,
         key: &str,
@@ -311,8 +308,9 @@ impl StateStore for VersionedStore {
         refused
     }
 
+    /// Never a value this version cannot read, as [`Self::save`].
     fn remove(&self, key: &str) -> Result<(), ServiceError> {
-        self.inner.remove(key)
+        self.update(key, &mut |_| StateChange::Remove)
     }
 
     fn quarantine(&self, key: &str) -> Result<(), ServiceError> {

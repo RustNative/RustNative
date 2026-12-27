@@ -1149,4 +1149,4 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(target_os = "android")]
-rustnative_android::export_main!(run);
+rustnative_host::export_main!(run);

@@ -120,8 +120,10 @@ target, and the target's reason. Adding a target surfaces every unguarded use
 at once. A web project lists `["web"]` (`rustnative new --web` writes it), so
 its server binary — compiled for Windows or Linux — is checked against the
 Web's table, which realizes shadows, rather than against the compiling
-machine's. Planned targets (`macos`, `ios`, `ipados`, `tui`, `embedded`) are
-accepted and checked once their tables exist; an unknown name is an error.
+machine's. Planned targets (`macos`, `ios`, `ipados`, `embedded`) are
+accepted beside a shipped one, and checked once their tables exist. An unknown
+name is an error, and so is a list with no shipped target in it (`[]`,
+`["macos"]`): its styles would be checked against nothing.
 
 Without `targets`, the native backend of the operating system the project is
 compiled for is checked — right for a native application built where it

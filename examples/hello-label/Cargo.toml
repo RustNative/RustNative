@@ -23,7 +23,3 @@ serde_json = "1"
 
 [build-dependencies]
 rustnative-build.workspace = true
-
-# `export_main!`, the entry Android's launcher activity calls.
-[target.'cfg(target_os = "android")'.dependencies]
-rustnative-android.workspace = true

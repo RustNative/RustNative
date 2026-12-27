@@ -17,6 +17,7 @@ pub use hosted::{
     DocumentService, FileDocuments, ShareRequest, ShareService, WorkConstraints, WorkScheduler,
 };
 pub use memory::{MemoryClipboard, MemoryStorage};
+pub use redirect::{origin, same_origin};
 pub use url_policy::UrlPolicy;
 
 use std::error::Error;

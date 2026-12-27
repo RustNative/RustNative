@@ -881,20 +881,6 @@ fn only_a_backends_ownership_modules_name_its_host_binding() {
 const BACKEND_EXAMPLES: [&str; 3] = ["gdi-font-diagnostic", "android-device-tests", "bench-app"];
 const BACKEND_CRATES: [&str; 3] = ["rustnative_windows", "rustnative_linux", "rustnative_android"];
 
-/// `rustnative_android::export_main!`: the Android entry point has no
-/// host-neutral spelling yet (OWED, Task 1.11: `rustnative-host` should
-/// re-export it).
-fn is_android_entry(stream: &TokenStream, line: usize) -> bool {
-    let mut found = false;
-    each_token(stream.clone(), &mut |tokens, at| {
-        found |= ident_is(tokens.get(at), "rustnative_android")
-            && tokens[at].span().start().line == line
-            && ident_is(tokens.get(at + 3), "export_main")
-            && is_punct(tokens.get(at + 4), '!', None);
-    });
-    found
-}
-
 fn example_violations(root: &Path) -> (usize, Vec<String>) {
     let mut bad = Vec::new();
     let mut scanned = 0;
@@ -911,9 +897,6 @@ fn example_violations(root: &Path) -> (usize, Vec<String>) {
         for source in sources(&src) {
             scanned += 1;
             for (line, _) in root_paths(&source.tokens, &BACKEND_CRATES) {
-                if is_android_entry(&source.tokens, line) {
-                    continue;
-                }
                 bad.push(format!(
                     "example `{name}` names a backend at {}: an application names none (2.4); \
                      use rustnative-host",
@@ -1017,7 +1000,7 @@ fn every_check_rejects_the_canary() {
         &ownership_violations(&root, &[("rustnative-windows", &["windows_sys"], &["native"])]),
         &["stray.rs:2", "stray.rs:5"],
     );
-    expect("examples", &example_violations(&root).1, &["main.rs:3", "main.rs:8"]);
+    expect("examples", &example_violations(&root).1, &["main.rs:3", "main.rs:7", "main.rs:8"]);
 }
 
 // ---- L0-F4: one reading of a rectangle's extent -----------------------------

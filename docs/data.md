@@ -334,13 +334,13 @@ version.
   the version, and migrates on load. Milestone 30's persisted component
   state therefore survives an update that changes its shape.
 - A value written before versioning counts as version 1.
-- A value from a newer version is neither read nor overwritten: `load`
-  and `save` both refuse it, so rolling an update back and then forward
-  again finds it intact.
-- `save` refuses bytes that are not JSON once there are migrations, and
-  `load` of such bytes is an error, so they are never stored or read as
-  `null`. With no migrations, bytes that are not JSON pass through
-  untouched.
+- A value that this version cannot read is never replaced or removed.
+  `load`, `save`, `update`, and `remove` all refuse it. That is a value from
+  a newer version (so rolling an update back and then forward again finds it
+  intact), one that a migration step fails on, and stored bytes that are not
+  JSON. `quarantine` sets such a value aside, and keeps it.
+- `save` refuses bytes that are not JSON once there are migrations. With no
+  migrations, bytes that are not JSON pass through untouched.
 - `dry_run` reports what a migration would do without writing anything.
 
 ## Navigation state
@@ -382,6 +382,8 @@ A `LocalTable<T>` is kept in memory, and in the state store if asked.
     through the same client: a 401 to that request is an error.
   - A base URL without an origin (no scheme, or a `user@`) makes every
     request fail, rather than go out without the token.
+  - A mutation refused for either reason is kept, and `Cache::held_up` says
+    why: nothing was sent, and an update of the application can put it right.
   - The token is one person's. On signing in as another, make a new
     `BearerAuth` and `HttpClient`.
 - `Retry` retries idempotent requests on a transport error or a 5xx.
@@ -398,7 +400,9 @@ An interceptor of your own that adds a credential asks
 
 `Endpoint::get("todos/{id}")` declares a typed call. Each value is
 percent-encoded, so it stays one path segment; a missing value, an empty
-segment, and `.` or `..` are errors.
+segment, and `.` or `..` are errors. So is every call through a client whose
+base URL is neither one with an origin, nor empty, nor a path such as `/api`:
+nothing is sent, and a mutation is kept.
 
 On Windows, `WinHttp` is the host service, and it enforces
 `CertificatePins`. For a pinned host:

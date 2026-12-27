@@ -473,10 +473,13 @@ fn implementation(idl: &rustnative_interop::Idl) -> String {
 }
 
 /// Type-checks `<directory>/check.rs` — the generated Rust, implemented —
-/// against the interop runtime's own source, with every warning an error.
+/// against the interop runtime's own source and that of the one crate it
+/// uses, with every warning an error.
 fn check_rust(directory: &std::path::Path) {
     let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
-    let runtime = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("runtime.rs");
+    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let runtime = manifest.join("src").join("runtime.rs");
+    let i18n = manifest.with_file_name("rustnative-i18n").join("src").join("lib.rs");
     std::fs::write(
         directory.join("interop.rs"),
         format!("#[path = {:?}]\npub mod runtime;\n", runtime.display().to_string()),
@@ -493,9 +496,20 @@ fn check_rust(directory: &std::path::Path) {
     };
     run(&[
         "--crate-name",
+        "rustnative_i18n",
+        "--cap-lints",
+        "allow",
+        i18n.to_str().unwrap(),
+        "-o",
+        "librustnative_i18n.rmeta",
+    ]);
+    run(&[
+        "--crate-name",
         "rustnative_interop",
         "--cap-lints",
         "allow",
+        "--extern",
+        "rustnative_i18n=librustnative_i18n.rmeta",
         "interop.rs",
         "-o",
         "librustnative_interop.rmeta",
@@ -507,6 +521,8 @@ fn check_rust(directory: &std::path::Path) {
         "warnings",
         "--extern",
         "rustnative_interop=librustnative_interop.rmeta",
+        "-L",
+        "dependency=.",
         "check.rs",
     ]);
 }

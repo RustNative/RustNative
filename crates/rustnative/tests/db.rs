@@ -144,6 +144,30 @@ fn rollback_to_a_name_not_applied_is_refused_and_reverses_nothing() {
     let _ = std::fs::remove_dir_all(project);
 }
 
+// L10.10: the plan is printed, newest first, and nothing of it is done; what
+// the rollback would refuse, its dry run does too.
+#[test]
+fn a_rollback_can_be_looked_at_before_it_is_made() {
+    let (project, run) = project("rollback-dry");
+    let database = project.join("app.db");
+    assert!(run(&["db", "migrate", "app.db", "--create"]).0);
+    let before = std::fs::read(&database).unwrap();
+    let (ok, text) = run(&["db", "rollback", "app.db", "--dry-run"]);
+    let at = |name: &str| text.find(&format!("would reverse {name}"));
+    assert!(ok && at("0002_notes").is_some() && at("0002_notes") < at("0001_users"), "{text}");
+    let (ok, text) = run(&["db", "rollback", "app.db", "--to", "0001_users", "--dry-run"]);
+    assert!(ok && text.contains("0002_notes") && !text.contains("0001_users"), "{text}");
+    let (ok, text) = run(&["db", "rollback", "app.db", "--to", "0001_user", "--dry-run"]);
+    assert!(!ok && text.contains("0001_user"), "{text}");
+    assert_eq!(std::fs::read(&database).unwrap(), before, "not a byte is changed");
+    assert_eq!(applied(&database), ["0001_users", "0002_notes"]);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
+    let _ = std::fs::remove_dir_all(project);
+}
+
 // L10-F21: a mistyped database path is refused, not created; a new database
 // is made only when asked for.
 #[test]

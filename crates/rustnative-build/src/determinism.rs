@@ -118,6 +118,26 @@ fn generated_files_parse_as_what_they_are() {
     ico_holds_a_png(&std::fs::read(out.join("demo.ico")).expect("icon"));
 }
 
+// L2-F25: the executable carried the build machine's paths, by way of the
+// Rust that includes a catalogue or an asset.
+#[test]
+fn generated_rust_names_no_directory_of_the_machine_that_built_it() {
+    let project = project("paths");
+    let out = project.join("out");
+    generate(&project, &out);
+    // The directory's own name is in every way of writing its path.
+    let directory = project.file_name().expect("a name").to_string_lossy().into_owned();
+    let mut included = 0;
+    for (path, bytes) in snapshot(&out) {
+        if path.extension().is_some_and(|extension| extension == "rs") {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains(&directory), "{}: {text}", path.display());
+            included += text.matches("include_").count();
+        }
+    }
+    assert!(included >= 3, "two catalogues and an asset: {included}");
+}
+
 #[test]
 fn a_malformed_configuration_stops_every_reader() {
     // L2-F8, L2.17: each reader of `rustnative.toml` reports a broken file

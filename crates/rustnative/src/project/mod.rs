@@ -62,21 +62,16 @@ pub enum FrameworkSource {
 impl FrameworkSource {
     fn dependencies(&self) -> String {
         match self {
-            // The host crate picks the backend for each target; the Android
-            // crate is named too because its `export_main!` is the entry
-            // the launcher activity calls.
+            // The host crate picks the backend for each target, and has the
+            // entry Android's launcher activity calls.
             Self::Published(version) => {
-                format!(
-                    "rustnative-core = \"{version}\"\nrustnative-host = \"{version}\"\n\
-                     rustnative-android = \"{version}\"\n"
-                )
+                format!("rustnative-core = \"{version}\"\nrustnative-host = \"{version}\"\n")
             }
             Self::Path(path) => {
                 let path = normalized(path);
                 format!(
                     "rustnative-core = {{ path = \"{path}/crates/rustnative-core\" }}\n\
-                     rustnative-host = {{ path = \"{path}/crates/rustnative-host\" }}\n\
-                     rustnative-android = {{ path = \"{path}/crates/rustnative-android\" }}\n"
+                     rustnative-host = {{ path = \"{path}/crates/rustnative-host\" }}\n"
                 )
             }
         }
@@ -301,7 +296,9 @@ mod tests {
         let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
         assert!(manifest.contains("name = \"demo-app\""));
         assert!(manifest.contains("rustnative-host = \"0.1\""), "one crate picks the backend");
-        assert!(!manifest.contains("rustnative-windows"), "the project names no desktop backend");
+        for backend in ["rustnative-windows", "rustnative-android"] {
+            assert!(!manifest.contains(backend), "the project names no backend: {manifest}");
+        }
         assert!(
             manifest.contains("[build-dependencies]\nrustnative-build = \"0.1\""),
             "{manifest}"

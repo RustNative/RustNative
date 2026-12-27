@@ -104,6 +104,35 @@ fn an_unversioned_value_that_is_not_json_is_not_read_as_null() {
 }
 
 #[test]
+fn what_this_version_cannot_read_is_neither_replaced_nor_removed() {
+    // L8-F6 (E1): `save` took bytes it could not read for nothing stored.
+    let cannot = |v: Value| if v == json!("bad") { Err("no such count".to_owned()) } else { Ok(v) };
+    let versions = || Migrations::new().step(2, cannot, Ok);
+    for (why, stored) in [
+        ("not JSON, from before versioning", &b"800 600 0"[..]),
+        ("a step fails on it", &br#""bad""#[..]),
+        ("from a newer version", &br#"{"$version":3,"value":1}"#[..]),
+        ("from no version there is", &br#"{"$version":0,"value":1}"#[..]),
+    ] {
+        let raw = Arc::new(MemoryStateStore::new());
+        raw.save("k", stored).unwrap();
+        let store = VersionedStore::new(raw.clone(), versions());
+        assert!(store.load("k").is_err(), "{why}");
+        assert!(store.save("k", b"0").is_err(), "{why}: save");
+        assert!(store.update("k", &mut |_| StateChange::Remove).is_err(), "{why}: update");
+        assert!(store.remove("k").is_err(), "{why}: remove");
+        assert_eq!(raw.load("k").unwrap().as_deref(), Some(stored), "{why}: as it was");
+
+        // The way out keeps it.
+        store.quarantine("k").unwrap();
+        assert_eq!(raw.quarantined("k").as_deref(), Some(stored), "{why}: set aside");
+        store.save("k", b"0").unwrap();
+        store.remove("k").unwrap();
+        assert_eq!(raw.load("k").unwrap(), None, "{why}: a value it can read is removed");
+    }
+}
+
+#[test]
 fn the_frozen_store_formats_still_load() {
     // tests/fixtures/versioned-store: v1 is a value saved before versioning,
     // v2 the envelope this version writes.

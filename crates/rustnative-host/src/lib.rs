@@ -21,6 +21,9 @@
 //!   push, and store billing (answered "unavailable, because…" where the
 //!   host or build has none).
 //! - [`run`] does both and runs the application.
+//! - `export_main!`, on Android only, exports the application's `main` for
+//!   the launcher activity to call:
+//!   `#[cfg(target_os = "android")] rustnative_host::export_main!(run);`.
 //! - [`terminal`] and [`terminal_services`] are the terminal backend
 //!   (Milestone 38), for a binary that is also a terminal application:
 //!   chosen by the application ([`wants_terminal`]), never by target.
@@ -55,6 +58,12 @@
 //! - [`install_crash_capture`] returns whether capture is on.
 //! - [`wants_terminal`] reads `RUSTNATIVE_TARGET` in debug builds only; a
 //!   release build is switched by `--tui`, which `rustnative run tui` passes.
+//!
+//! # Migration (layer solidity, U51)
+//!
+//! - An Android application's entry is `rustnative_host::export_main!`. The
+//!   macro in `rustnative_android` is the same one and still works; an
+//!   application that names that crate for nothing else can drop it.
 //!
 //! The browser is not a host here: a web application is pages and islands
 //! served by `rustnative-server`, and its capabilities are the browser's
@@ -134,6 +143,13 @@ pub use rustnative_linux::LinuxPlatform as HostPlatform;
 
 #[cfg(target_os = "android")]
 pub use rustnative_android::AndroidPlatform as HostPlatform;
+
+/// Exports the application's `main` for Android, which loads it as a library
+/// and calls it when the launcher activity starts: the entry of an
+/// application that names no backend. There only when compiling for Android,
+/// as the entry itself is.
+#[cfg(target_os = "android")]
+pub use rustnative_android::export_main;
 
 #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "android")))]
 pub use NoBackend as HostPlatform;

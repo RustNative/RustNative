@@ -11,6 +11,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::services::{origin, same_origin};
+
 /// One scoped permission to use a service.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -96,10 +98,7 @@ impl GrantSet {
     pub fn allows_url(&self, url: &str) -> bool {
         self.unrestricted
             || self.grants.iter().any(|grant| match grant {
-                Grant::Origins(origins) => {
-                    let origin = origin_of(url);
-                    origins.iter().any(|allowed| origin_of(allowed) == origin)
-                }
+                Grant::Origins(origins) => origins.iter().any(|allowed| same_origin(allowed, url)),
                 _ => false,
             })
     }
@@ -140,13 +139,6 @@ fn resolve(path: &Path) -> Option<PathBuf> {
     Some(path.to_path_buf())
 }
 
-/// `scheme://host[:port]` of `url`, lower-cased.
-fn origin_of(url: &str) -> String {
-    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    format!("{}://{}", scheme.to_ascii_lowercase(), authority.to_ascii_lowercase())
-}
-
 /// A service handle obtained through a grant — the typestate `C21` asks
 /// for: holding a `Granted<S>` is proof the grant was checked.
 #[derive(Debug, Clone)]
@@ -183,6 +175,13 @@ mod tests {
             !grants.allows_url("http://api.example.com/"),
             "a different scheme is a different origin"
         );
+        assert!(grants.allows_url("https://api.example.com:443/v1"), "https's own port");
+        // Programs differ on the host of such a URL, and a grant of one is
+        // no grant of anything.
+        let ambiguous = "https://evil.test\\@api.example.com/";
+        assert!(!grants.allows_url(ambiguous));
+        let odd = GrantSet::none().with(Grant::Origins(vec![ambiguous.into(), "/v1".into()]));
+        assert!(!odd.allows_url(ambiguous) && !odd.allows_url("/v1"));
         assert!(!grants.allows(&Grant::Clipboard));
         assert!(GrantSet::unrestricted().allows(&Grant::Clipboard));
     }
@@ -315,9 +314,13 @@ impl crate::services::HttpService for OriginGuard {
         let mut hops = 0;
         loop {
             if !self.grants.allows_url(request.url()) {
+                // The origin alone: a path or a query can hold a secret.
+                let to = origin(request.url()).map_or_else(
+                    || "a URL without one clear host".to_owned(),
+                    |(scheme, host, port)| format!("{scheme}://{host}:{port}"),
+                );
                 return Err(crate::services::ServiceError::new(format!(
-                    "not granted: {} is outside this scope's origins",
-                    origin_of(request.url())
+                    "not granted: {to} is outside this scope's origins"
                 )));
             }
             let response = self.inner.execute(request.clone()).await?;

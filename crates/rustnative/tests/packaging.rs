@@ -14,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use windows_sys::Win32::Foundation::FreeLibrary;
 use windows_sys::Win32::Storage::FileSystem::{
@@ -80,15 +81,19 @@ fn package_dir() -> PathBuf {
     packaged_project().join("target").join("package")
 }
 
-/// The release executable the packages were built from.
-fn executable() -> PathBuf {
+/// The release executable the packages were built from, for the caller alone
+/// while it holds the lock: one test maps the file, which another links again.
+fn executable() -> (MutexGuard<'static, ()>, PathBuf) {
+    static IN_USE: Mutex<()> = Mutex::new(());
     let _ = packaged_project();
-    workspace().join("target").join("release").join("packaged.exe")
+    let held = IN_USE.lock().unwrap_or_else(PoisonError::into_inner);
+    (held, workspace().join("target").join("release").join("packaged.exe"))
 }
 
 #[test]
 fn the_executable_carries_the_version_information_rf_toml_declares() {
-    let path = wide(&executable().display().to_string());
+    let (_held, executable) = executable();
+    let path = wide(&executable.display().to_string());
     // SAFETY: `path` is a NUL-terminated wide string that lives for the call.
     let size = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), std::ptr::null_mut()) };
     assert!(size > 0, "the executable has a version resource");
@@ -121,7 +126,8 @@ fn the_executable_carries_the_version_information_rf_toml_declares() {
 
 #[test]
 fn the_executable_carries_the_application_manifest() {
-    let path = wide(&executable().display().to_string());
+    let (_held, executable) = executable();
+    let path = wide(&executable.display().to_string());
     // SAFETY: `path` is NUL-terminated; `LOAD_LIBRARY_AS_DATAFILE` maps the
     // file without running any of its code.
     let module =
@@ -148,11 +154,19 @@ fn the_executable_carries_the_application_manifest() {
 #[test]
 fn the_portable_zip_is_reproducible_and_its_checksums_verify() {
     let project = packaged_project();
+    let (_held, executable) = executable();
     let zip = package_dir().join("packaged-0.1.0.zip");
     let first = std::fs::read(&zip).expect("the archive was written");
 
-    // Packaging again — a separate process, a separate build — produces the
-    // same bytes.
+    // Packaging again — a separate process, a separate build, and a second
+    // link: the source is as new as an edit would make it — produces the
+    // same bytes. The linker used to stamp the time into the executable, and
+    // the identity of the first link's `.pdb`.
+    let linked = || std::fs::metadata(&executable).and_then(|it| it.modified()).expect("a time");
+    let before = linked();
+    let main = project.join("src").join("main.rs");
+    let source = std::fs::read(&main).expect("the project's source");
+    std::fs::write(&main, source).expect("written again");
     let again = rustnative()
         .current_dir(project)
         .args(["package", "windows", "--format", "zip"])
@@ -160,6 +174,8 @@ fn the_portable_zip_is_reproducible_and_its_checksums_verify() {
         .output()
         .expect("rustnative runs");
     assert!(again.status.success(), "{}", stderr(&again));
+    assert_ne!(linked(), before, "the executable was linked again");
+    assert!(executable.with_extension("pdb").is_file(), "minidumps need the new `.pdb`");
     let second = std::fs::read(&zip).expect("the archive was rewritten");
     assert_eq!(first, second, "two builds of the same files are byte-identical");
 
@@ -172,7 +188,7 @@ fn the_portable_zip_is_reproducible_and_its_checksums_verify() {
     let (hash, name) = line.split_once("  ").expect("`<hash>  <name>`");
     assert_eq!(name.trim_end_matches(char::from(0)).trim(), "packaged.exe", "{line}");
     assert_eq!(hash.len(), 64, "a SHA-256 in hexadecimal: {hash}");
-    let expected = sha256_of(&std::fs::read(executable()).unwrap());
+    let expected = sha256_of(&std::fs::read(&executable).unwrap());
     assert_eq!(hash, expected, "the checksum is of the executable that was packaged");
 }
 
@@ -250,6 +266,7 @@ fn makeappx() -> Option<PathBuf> {
 /// Sanity: the helpers above point at files that exist.
 #[test]
 fn the_packaged_project_builds_what_these_tests_read() {
-    assert!(executable().is_file(), "{}", executable().display());
+    let (_held, executable) = executable();
+    assert!(executable.is_file(), "{}", executable.display());
     assert!(Path::new(&package_dir()).is_dir());
 }

@@ -82,6 +82,12 @@
 //!   program, a C# `DllImport`, a `dlsym`/`GetProcAddress` lookup) renames
 //!   each `<library>_…` to `rn_<library>_…` and each `<LIBRARY>_…` macro to
 //!   `RN_<LIBRARY>_…`.
+//!
+//! # Migration (layer solidity, U51)
+//!
+//! - In a library that also turns on `rustnative_core`'s crash capture, a
+//!   panic answered as `PANICKED` is reported as contained, without a dump and
+//!   at most once per interval, where it was reported as a crash.
 #![deny(missing_docs)]
 
 pub mod generate;

@@ -61,6 +61,9 @@ pub enum DbCommand {
         /// applied is refused, and nothing is reversed.
         #[arg(long)]
         to: Option<String>,
+        /// List what would be reversed, and reverse nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
     /// Fold every migration into one. It keeps the newest migration's
     /// name, so a database already at the newest has nothing to apply; the
@@ -262,10 +265,19 @@ pub fn run(here: &Path, command: &DbCommand) -> Result<()> {
             }
             Ok(())
         }
-        DbCommand::Rollback { database, to } => {
+        DbCommand::Rollback { database, to, dry_run } => {
             let migrations = Migrations::from_dir(&directory)
                 .map_err(io(format!("read {}", directory.display())))?;
             let mut connection = open(database, false, "")?;
+            if *dry_run {
+                // Never committed: reading the plan makes the bookkeeping
+                // table where there is none.
+                let looking = connection.transaction().map_err(usage)?;
+                for migration in migrations.reversing(&looking, to.as_deref()).map_err(usage)? {
+                    println!("db: would reverse {}\n{}", migration.name, migration.down);
+                }
+                return Ok(());
+            }
             for name in migrations.rollback(&mut connection, to.as_deref()).map_err(usage)? {
                 println!("db: reversed {name}");
             }

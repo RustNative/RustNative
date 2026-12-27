@@ -10,7 +10,6 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::{CStr, CString, c_char};
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::ThreadId;
@@ -70,9 +69,12 @@ pub fn last_error() -> *const c_char {
 }
 
 /// Runs a generated function's body, containing a panic and recording the
-/// message of any failure.
+/// message of any failure. Where the library also has `rustnative_core`'s
+/// crash capture on, the panic is reported as a contained one. A callback
+/// of a user interface that the body causes still goes by its application's
+/// panic policy.
 pub fn guard(body: impl FnOnce() -> Result<(), (i32, String)>) -> i32 {
-    match catch_unwind(AssertUnwindSafe(body)) {
+    match rustnative_i18n::panicking::guarded("a call into the library", None, body) {
         Ok(Ok(())) => status::OK,
         Ok(Err((code, message))) => {
             set_last_error(&message);

@@ -48,7 +48,7 @@ impl HttpRequest {
             return Err(ServiceError::new("a redirect from https to http is not followed"));
         }
         let mut next = self.clone();
-        let same_origin = origin(&self.url) == origin(&url);
+        let same_origin = same_origin(&self.url, &url);
         next.url = url;
         if !same_origin {
             next.headers.retain(|(name, _)| !is_credential_header(name));
@@ -63,11 +63,40 @@ impl HttpRequest {
     }
 }
 
-/// `scheme://authority` of absolute `url`, lower-cased.
-fn origin(url: &str) -> String {
-    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    format!("{scheme}://{authority}").to_ascii_lowercase()
+/// The origin of absolute `url`: its scheme, host, and port, in lower case
+/// and with the port `http` and `https` leave out. `None` when it has none, or
+/// when its host could be read two ways (one with `user@`, a backslash, or a
+/// space before the path): programs differ on which host such a URL names.
+///
+/// The one reading of an origin, for redirects, grants, and credentials. To
+/// compare two, ask [`same_origin`].
+#[must_use]
+pub fn origin(url: &str) -> Option<(String, String, String)> {
+    let (scheme, rest) = split_scheme(url)?;
+    let (scheme, rest) = (scheme.to_ascii_lowercase(), rest.strip_prefix("//")?);
+    let authority = rest.split(['/', '?', '#']).next()?.to_ascii_lowercase();
+    if authority.is_empty() || authority.contains(|c: char| "@\\".contains(c) || c <= ' ') {
+        return None;
+    }
+    // The colons inside an IPv6 literal's brackets are not a port's.
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((host, port)) if !port.contains(']') => (host, port),
+        _ => (authority.as_str(), ""),
+    };
+    let port = match (port, scheme.as_str()) {
+        ("", "https") => "443",
+        ("", "http") => "80",
+        (port, _) => port,
+    };
+    Some((scheme.clone(), host.to_owned(), port.to_owned()))
+}
+
+/// Whether both URLs have an [`origin`] and it is the same. Two URLs without
+/// one say nothing about each other, so comparing two [`origin`]s with `==`
+/// is a mistake: `None` equals `None`.
+#[must_use]
+pub fn same_origin(one: &str, other: &str) -> bool {
+    origin(one).is_some_and(|one| origin(other) == Some(one))
 }
 
 fn scheme_of(url: &str) -> &str {
@@ -199,6 +228,50 @@ mod tests {
         }
         assert_eq!(resolve(base, "file:///etc/passwd"), None);
         assert_eq!(resolve(base, "javascript:alert(1)"), None);
+    }
+
+    // L8-F12, L3-F36: one reading of an origin, and none where the host is
+    // ambiguous.
+    #[test]
+    fn an_origin_is_read_one_way_or_not_at_all() {
+        let of = |scheme: &str, host: &str, port: &str| {
+            Some((scheme.to_owned(), host.to_owned(), port.to_owned()))
+        };
+        assert_eq!(origin("HTTPS://API.example.com/a?b#c"), of("https", "api.example.com", "443"));
+        assert_eq!(origin("https://api.example.com:443"), of("https", "api.example.com", "443"));
+        assert_eq!(origin("http://[::1]/"), of("http", "[::1]", "80"));
+        assert_eq!(origin("http://[::1]:8080/"), of("http", "[::1]", "8080"));
+        for none in
+            ["/a", "api.example.com", "https://", "https:///a", "https://a@b/", "https://a\\b/"]
+                .into_iter()
+                .chain(["//a/b", "/a?next=https://b/", " https://a/"])
+        {
+            assert_eq!(origin(none), None, "{none}");
+            assert!(!same_origin(none, none), "{none}");
+        }
+    }
+
+    #[test]
+    fn a_redirect_keeps_credentials_only_where_both_hosts_are_known() {
+        let kept = |from: &str, to: &str| {
+            let request =
+                HttpRequest::new(Method::Get, from).header("Authorization", "Bearer t").unwrap();
+            let answer =
+                HttpResponse::new(307, vec![("Location".into(), to.to_owned())], Vec::new());
+            !request.redirected(&answer).unwrap().unwrap().headers().is_empty()
+        };
+        assert!(kept("https://api.example.com/a", "https://api.example.com:443/b"));
+        assert!(!kept("https://api.example.com/a", "https://api.example.com:444/b"));
+        assert!(!kept("https://evil.test\\@api.example.com/a", "/b"), "which host is it?");
+        // A `Location` with no scheme: `//` names a host, and nothing else
+        // does, since the next URL is written out with this one's.
+        let base = "https://api.example.com/a";
+        for own in ["/\\evil.test/x", "\\\\evil.test/x", "/\t/evil.test/x"] {
+            assert!(kept(base, own), "{own:?}");
+        }
+        for foreign in ["//evil.test/x", "//evil.test\\@api.example.com/", "///evil.test/x"] {
+            assert!(!kept(base, foreign), "{foreign:?}");
+        }
     }
 
     #[test]

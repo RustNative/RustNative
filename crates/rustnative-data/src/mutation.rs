@@ -492,7 +492,8 @@ pub enum MutationError {
     /// as [`QueryClient::set_online`] says that the network is back.
     Unreachable(String),
     /// As far as is known it was not sent: something the handler needed first
-    /// failed (a signature from another service, say). That says nothing about the
+    /// failed (a signature from another service, say), or its client is not set
+    /// up to send it (a base URL that is wrong). That says nothing about the
     /// server, so the client goes on showing itself online or offline as it
     /// did. The mutation is kept and sent again as after [`Self::NotYet`].
     NotSent(String),

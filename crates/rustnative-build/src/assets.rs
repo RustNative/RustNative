@@ -68,10 +68,13 @@ fn base64(bytes: &[u8]) -> String {
 /// Names starting with a dot (`.env`, `.DS_Store`, `.git`) are not
 /// embedded, so they are never served (L2-F22).
 ///
+/// A file inside `project`, the package that compiles the source, is named
+/// from `CARGO_MANIFEST_DIR`: the source holds no path of this machine.
+///
 /// # Errors
 ///
 /// The directory cannot be read, or links to a directory that contains it.
-pub fn assets_source(directory: &Path) -> std::io::Result<String> {
+pub fn assets_source(project: &Path, directory: &Path) -> std::io::Result<String> {
     let paths = script::files(directory)?;
     let mut source = String::from(
         "/// The embedded assets (`rustnative_build::embed_assets`).\npub static ASSETS: &[::rustnative_server::assets::Asset] = &[\n",
@@ -99,10 +102,10 @@ pub fn assets_source(directory: &Path) -> std::io::Result<String> {
         )]
         let _ = writeln!(
             source,
-            "    ::rustnative_server::assets::Asset {{ path: {relative:?}, hashed: {hashed:?}, content_type: {:?}, integrity: \"sha256-{}\", bytes: include_bytes!({:?}) }},",
+            "    ::rustnative_server::assets::Asset {{ path: {relative:?}, hashed: {hashed:?}, content_type: {:?}, integrity: \"sha256-{}\", bytes: include_bytes!({}) }},",
             content_type(&relative),
             base64(&digest),
-            path.to_string_lossy()
+            script::literal(project, &path)
         );
     }
     source.push_str("];\n");
@@ -129,7 +132,7 @@ pub fn embed_assets(directory: &str) {
 pub(crate) fn embed_assets_in(script: &Script, directory: &str) -> Result<(), String> {
     let directory = script.project.join(directory);
     script::watch(&directory);
-    let source = assets_source(&directory)
+    let source = assets_source(&script.project, &directory)
         .map_err(|error| format!("assets {}: {error}", directory.display()))?;
     script::write(&script.out.join("assets.rs"), source.as_bytes())
         .map_err(|error| error.to_string())
@@ -156,7 +159,7 @@ mod tests {
         std::fs::write(root.join("app.js"), "x").expect("write");
         std::fs::create_dir_all(root.join(".well-known")).expect("dir");
         std::fs::write(root.join(".well-known").join("assetlinks.json"), "[]").expect("write");
-        let source = assets_source(&root).expect("source");
+        let source = assets_source(&root, &root).expect("source");
         assert!(source.contains("\"app.js\""), "{source}");
         assert!(source.contains("\".well-known/assetlinks.json\""), "{source}");
         assert!(!source.contains(".env"), "{source}");

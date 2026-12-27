@@ -956,12 +956,12 @@ mod tests {
         fn text(&mut self, _: i32, _: i32, _: &str, _: f32, _: Color, _: GridRect) {}
     }
 
-    /// The fastest of three runs of `list` on an 80×24 terminal, and how
+    /// The fastest of five runs of `list` on an 80×24 terminal, and how
     /// many units the last one drew.
     fn timed(list: &DrawList) -> (std::time::Duration, usize) {
         let mut best = std::time::Duration::MAX;
         let mut drawn = 0;
-        for _ in 0..3 {
+        for _ in 0..5 {
             let mut terminal = Terminal(0);
             let started = std::time::Instant::now();
             rasterize(list, GridRect::new(0, 0, 80, 24), CELL, &mut terminal);
@@ -971,16 +971,15 @@ mod tests {
         (best, drawn)
     }
 
-    // L5-F12, L5-F13: the work is the units drawn, not the shape's size.
-    #[test]
-    fn a_huge_shape_costs_what_it_draws() {
-        const HUGE: f32 = 1e9;
+    /// Shapes `size` pixels large, and how many units of the terminal each
+    /// draws: the same for every size from 10⁴ on.
+    fn large_shapes(size: f32) -> [(&'static str, DrawList, usize); 6] {
         let red = Paint::color(RED);
-        let off_screen = RectF::new(-HUGE / 2.0, 1000.0, HUGE, HUGE);
-        let covering = RectF::new(-HUGE / 2.0, -HUGE / 2.0, HUGE, HUGE);
+        let off_screen = RectF::new(-size / 2.0, 1000.0, size, size);
+        let covering = RectF::new(-size / 2.0, -size / 2.0, size, size);
         let triangle =
-            Path::new().move_to(-HUGE, -HUGE).line_to(HUGE, -HUGE).line_to(0.0, HUGE).close();
-        let cases = [
+            Path::new().move_to(-size, -size).line_to(size, -size).line_to(0.0, size).close();
+        [
             ("an off-screen ellipse", DrawList::new().fill_ellipse(off_screen, red), 0),
             ("a covering ellipse", DrawList::new().fill_ellipse(covering, red), 80 * 24),
             ("a covering path", DrawList::new().fill_path(triangle.clone(), red), 80 * 24),
@@ -988,14 +987,27 @@ mod tests {
             ("a stroked rectangle", DrawList::new().stroke_rect(covering, red), 0),
             (
                 "a long line",
-                DrawList::new().stroke_line(Vec2::new(-HUGE, 8.0), Vec2::new(HUGE, 8.0), red),
+                DrawList::new().stroke_line(Vec2::new(-size, 8.0), Vec2::new(size, 8.0), red),
                 80,
             ),
-        ];
-        for (name, list, expected) in cases {
-            let (took, drawn) = timed(&list);
-            assert_eq!(drawn, expected, "{name}");
-            assert!(took < std::time::Duration::from_millis(1), "{name} took {took:?}");
+        ]
+    }
+
+    // L5-F12, L5-F13: the work is the units drawn, not the shape's size. A
+    // shape 10⁵ times as large is held to what the small ones cost in the same
+    // run, not to a time: a clock measures the machine's load too.
+    #[test]
+    fn a_huge_shape_costs_what_it_draws() {
+        let time = |size: f32| {
+            large_shapes(size).map(|(name, list, expected)| {
+                let (took, drawn) = timed(&list);
+                assert_eq!(drawn, expected, "{name} of {size} pixels");
+                (name, took)
+            })
+        };
+        let small = time(1e4).into_iter().map(|(_, took)| took).max().unwrap();
+        for (name, took) in time(1e9) {
+            assert!(took < small * 20, "{name} took {took:?}, a small shape at most {small:?}");
         }
     }
 

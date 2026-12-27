@@ -47,13 +47,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[cfg(target_os = "android")]
-rustnative_android::export_main!(run);
+rustnative_host::export_main!(run);
 ```
 
 ```toml
 # Cargo.toml
-[target.'cfg(target_os = "android")'.dependencies]
-rustnative-android = "0.1"
+[dependencies]
+rustnative-host = "0.1"
 ```
 
 `rustnative build android` asks Cargo for a `cdylib` (`cargo rustc --lib
@@ -247,7 +247,7 @@ fn register_work() {
 }
 
 #[cfg(target_os = "android")]
-rustnative_android::export_main!(run, work = register_work);
+rustnative_host::export_main!(run, work = register_work);
 ```
 
 `AndroidWork::schedule("sync", Constraints { network: true, ..Default::default() })`

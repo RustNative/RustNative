@@ -93,6 +93,10 @@ jobs:
       # they are `#[ignore]`d in the run above.
       - name: the soak scenarios, briefly
         run: 'cargo test -p rustnative-cli --bin rustnative -- soak:: --ignored --test-threads 1'
+      # An application may choose `panic = "abort"` (`docs/guarantees.md`):
+      # the framework must compile and link under it.
+      - name: the reference application, with panics that abort
+        run: CARGO_PROFILE_DEV_PANIC=abort cargo build -p reference-app
       - name: cargo doc
         run: cargo doc --workspace --no-deps
 

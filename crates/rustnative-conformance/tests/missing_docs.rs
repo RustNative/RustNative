@@ -23,10 +23,7 @@ use syn::visit_mut::VisitMut;
 /// Crates whose public API is undocumented today, each with what is owed.
 /// An entry is removed when the crate is documented; the guard fails if an
 /// entry outlives its gap.
-const OWED: &[(&str, &str)] = &[(
-    "rustnative-webgen",
-    "the compiler's public items in items.rs (L4-F20; OWED.md); webgen allows missing_docs crate-wide",
-)];
+const OWED: &[(&str, &str)] = &[];
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))

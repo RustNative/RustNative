@@ -1073,7 +1073,7 @@ mod tests {
     use super::*;
 
     /// The commands without `--dry-run`, and why each destroys nothing.
-    const KEEPS: [(&str, &str); 26] = [
+    const KEEPS: [(&str, &str); 28] = [
         ("new", "refuses a folder that is there"),
         ("update keygen", "refuses a file that is there"),
         ("update manifest", "prints"),
@@ -1099,7 +1099,9 @@ mod tests {
         ("lsp", "runs until it is stopped"),
         ("__echo-lsp", "runs until it is stopped"),
         ("doctor", "has it, with --install"),
-        ("db", "U47 owns these: each destructive one has its own"),
+        ("db diff", "writes the next pair, beside the others"),
+        ("db squash", "keeps the previous history in migrations.before-squash"),
+        ("db grant-admin", "makes the first administrator, and never replaces one"),
     ];
 
     /// Every command that does something, by its full name, and whether it
@@ -1129,7 +1131,14 @@ mod tests {
         for (keeper, _) in KEEPS {
             assert!(commands.iter().any(|(name, _)| of(name, keeper)), "no command `{keeper}`");
         }
-        for name in ["deploy export", "deploy local promote", "deploy local rollback", "fmt"] {
+        for name in [
+            "db migrate",
+            "db rollback",
+            "deploy export",
+            "deploy local promote",
+            "deploy local rollback",
+            "fmt",
+        ] {
             assert!(commands.contains(&(name.to_owned(), true)), "{name}");
         }
     }

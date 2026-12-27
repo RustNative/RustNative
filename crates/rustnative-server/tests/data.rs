@@ -50,6 +50,10 @@ fn migrations_apply_roll_back_and_dry_run() {
     assert_eq!(Migrations::applied(&connection).unwrap(), [] as [&str; 0]);
     assert_eq!(all.apply(&mut connection).unwrap().len(), 2);
     assert!(all.apply(&mut connection).unwrap().is_empty(), "applying twice is nothing");
+    let reversing: Vec<_> =
+        all.reversing(&connection, None).unwrap().into_iter().map(|m| m.name.clone()).collect();
+    assert_eq!(reversing, ["0002_notes", "0001_users"], "newest first, and reverses nothing");
+    assert_eq!(Migrations::applied(&connection).unwrap().len(), 2);
     assert_eq!(all.rollback(&mut connection, Some("0001_users")).unwrap(), ["0002_notes"]);
     assert!(connection.prepare("SELECT * FROM notes").is_err());
     assert_eq!(all.rollback(&mut connection, None).unwrap(), ["0001_users"]);

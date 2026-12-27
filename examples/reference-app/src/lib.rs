@@ -16,5 +16,5 @@ mod android {
         Ok(())
     }
 
-    rustnative_android::export_main!(main);
+    rustnative_host::export_main!(main);
 }

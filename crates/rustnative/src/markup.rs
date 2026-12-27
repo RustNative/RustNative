@@ -763,7 +763,8 @@ mod tests {
             }
         }
         let mut checked = 0;
-        let mut skipped = 0;
+        let mut commented = 0;
+        let mut carriers = [0, 0];
         for file in &files {
             // Only the compile-fail fixtures may fail to format; any other
             // error (a dropped comment, unlexable output) is a regression.
@@ -771,10 +772,7 @@ mod tests {
             let fixture = shown.contains("/tests/ui/") || shown.contains("/tests/style_ui/");
             let once = match format_file(file) {
                 Ok(once) => once,
-                Err(_) if fixture => {
-                    skipped += 1;
-                    continue;
-                }
+                Err(_) if fixture => continue,
                 Err(error) => panic!("{}: {error}", file.display()),
             };
             let source = std::fs::read_to_string(file).expect("reads");
@@ -798,8 +796,117 @@ mod tests {
                 file.display()
             );
             checked += 1;
+            carriers[usize::from(is_rsx(file))] += 1;
+            commented += usize::from(!comment_texts(&source).is_empty());
         }
-        assert_eq!(checked + skipped, files.len());
+        // What the laws were held to: enough files, of both kinds, and some
+        // with a comment to lose.
         assert!(checked >= 20, "only {checked} of {} files formatted", files.len());
+        assert!(carriers.iter().all(|seen| *seen > 0), "`.rs` and `.rsx`: {carriers:?}");
+        assert!(commented > 0, "no file with a comment in it was formatted");
+    }
+
+    /// Markup with every construct, and white space at each place between two
+    /// tokens where a comment may stand.
+    const SPACED: &str = "fn v() -> Node {
+    rsx! { < Column key = \"root\" gap = { 8 } .. { rest } >
+        <> < Label key = \"f\" text = \"F\" /> </>
+        if first { < Label key = \"a\" text = \"A\" /> }
+        else if let Some ( x ) = second { < Label key = \"b\" text = { x } /> }
+        else { < Label key = \"c\" text = \"C\" /> }
+        match kind { Kind :: A => < Label key = \"d\" text = \"D\" /> ,
+            Kind :: B | Kind :: C if ready => { < Label key = \"e\" text = \"E\" /> } }
+        for ( index , item ) in items { < Label key = { index } text = { item } /> }
+        { other }
+    </ Column > }
+}
+";
+
+    /// `SPACED` with `comment` at each such place in turn, and the text just
+    /// before it.
+    fn commented_everywhere(comment: &str) -> Vec<(String, String)> {
+        let body = SPACED.find("rsx! {").expect("the markup") + "rsx! {".len();
+        let end = SPACED.rfind(" }\n}").expect("its end");
+        let mut found = Vec::new();
+        for (at, _) in SPACED.match_indices([' ', '\n']) {
+            let (before, after) = SPACED.split_at(at);
+            if at >= body && at <= end && !before.ends_with([' ', '\n']) {
+                found.push((before.to_owned(), format!("{before} {comment}{after}")));
+            }
+        }
+        found
+    }
+
+    /// The laws again, with `comment` at every place one may stand.
+    fn keeps_everywhere(kind: &str, comment: &str) {
+        let plain = meaning(Path::new("spaced.rs"), SPACED);
+        let places = commented_everywhere(comment);
+        assert!(places.len() > 100, "only {} places", places.len());
+        for (index, (before, source)) in places.iter().enumerate() {
+            // Each text lexed is looked through for every span after it, so
+            // the places took time by their square.
+            forget_lexed_text();
+            let path = scratch(&format!("place-{kind}.rs"), source);
+            let once = format_file(&path)
+                .unwrap_or_else(|error| panic!("{kind} {index}, after {before}: {error}"));
+            assert_eq!(comment_texts(&once), [comment.trim_end()], "after {before}:\n{once}");
+            assert_eq!(meaning(&path, &once), plain, "after {before}:\n{once}");
+            std::fs::write(&path, &once).expect("write");
+            assert_eq!(format_file(&path).expect("formats again"), once, "after {before}");
+        }
+    }
+
+    // L10-F18, in two tests, which run side by side.
+    #[test]
+    fn a_block_comment_anywhere_in_markup_is_kept_and_changes_nothing() {
+        keeps_everywhere("block", "/* note */");
+    }
+
+    #[test]
+    fn a_line_comment_anywhere_in_markup_is_kept_and_changes_nothing() {
+        keeps_everywhere("line", "// note\n");
+    }
+
+    // U51 review 1: it was moved up beside the `}`.
+    #[test]
+    fn a_comment_on_its_own_line_before_else_stays_on_its_own_line() {
+        for comment in ["// note", "/* note */"] {
+            for head in ["else {", "else if let"] {
+                let source = SPACED.replace(
+                    &format!("}}\n        {head}"),
+                    &format!("}}\n        {comment}\n        {head}"),
+                );
+                assert_ne!(source, SPACED);
+                let path = scratch("own-line.rs", &source);
+                let formatted = format_file(&path).expect("formats");
+                let lines: Vec<&str> = formatted.lines().map(str::trim).collect();
+                let kept = lines.windows(3).any(|lines| {
+                    lines[0] == "}" && lines[1] == comment && lines[2].starts_with(head)
+                });
+                assert!(kept, "{formatted}");
+                std::fs::write(&path, &formatted).expect("write");
+                assert_eq!(format_file(&path).expect("formats again"), formatted);
+            }
+        }
+    }
+
+    // L10-F18: a comment on a condition became the first line of the block.
+    #[test]
+    fn a_comment_between_a_keyword_and_its_block_stays_there() {
+        for (comment, after) in [("/* note */", " {"), ("// note\n", "\n")] {
+            for head in ["if", "first", "match", "kind", "for", "in", "items"] {
+                let spaced = format!(" {head} ");
+                let at = SPACED.find(&spaced).expect("the head") + spaced.len() - 1;
+                let (before, rest) = SPACED.split_at(at);
+                let rs = scratch("head.rs", &format!("{before} {comment}{rest}"));
+                let formatted = format_file(&rs).expect("formats");
+                let kept = format!("{head} {}", comment.trim_end());
+                let (_, tail) =
+                    formatted.split_once(&kept).unwrap_or_else(|| panic!("{kept}:\n{formatted}"));
+                if matches!(head, "first" | "kind" | "items") {
+                    assert!(tail.starts_with(after), "{kept}:\n{formatted}");
+                }
+            }
+        }
     }
 }

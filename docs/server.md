@@ -174,6 +174,7 @@ rustnative db diff add_email --no-prompt --drop users.name
 rustnative db migrate app.db --create   # --create only for a new database
 rustnative db migrate app.db --dry-run
 rustnative db migrate app.db
+rustnative db rollback app.db --to 0001_users --dry-run
 rustnative db rollback app.db --to 0001_users
 rustnative db squash
 rustnative db grant-admin app.db ada    # the auth kit's first administrator
@@ -186,7 +187,8 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   an existing file that is not a database.
 - `rollback` runs as one transaction. `--to` with a name that is not an
   applied migration, a migration missing from `migrations/`, or a `down`
-  that fails part-way all leave the database as it was.
+  that fails part-way all leave the database as it was. `--dry-run` prints
+  each `down` it would run, newest first, and changes nothing.
 - `diff` never drops a column that looks renamed unless told to: answer
   the question, or pass `--rename table.from:to` or `--drop table.column`.
   With `--no-prompt` (or with no answer on standard input), an unanswered

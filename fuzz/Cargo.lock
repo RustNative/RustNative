@@ -1118,6 +1118,9 @@ version = "0.1.0"
 [[package]]
 name = "rustnative-interop"
 version = "0.1.0"
+dependencies = [
+ "rustnative-i18n",
+]
 
 [[package]]
 name = "rustnative-macros"

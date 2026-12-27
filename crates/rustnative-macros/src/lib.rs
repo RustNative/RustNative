@@ -5,6 +5,14 @@
 //! native spans, so a diagnostic points at the attribute, element, or class
 //! string in the `.rs` file with no remapping. Use them through
 //! `rustnative-core`, which re-exports them.
+//!
+//! # Migration (layer solidity, U51)
+//!
+//! `[style] targets` in `rustnative.toml` that is empty, or names only targets
+//! with no backend yet (`macos`, `ios`, `ipados`, `embedded`), is an error: it
+//! checked no style at all. Add a target that has one (`windows`, `linux`,
+//! `android`, `web`, `headless`, `tui`), or leave `targets` out to check the
+//! native backend of the operating system compiled for.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
@@ -162,7 +170,7 @@ fn project_in(root: &Path) -> Result<Project, String> {
 const SHIPPED_TARGETS: &[&str] = &["windows", "linux", "android", "web", "headless", "tui"];
 
 /// Targets on the roadmap with no backend yet: accepted in `[style]
-/// targets` and checked once their tables exist.
+/// targets` beside a shipped one, and checked once their tables exist.
 const PLANNED_TARGETS: &[&str] = &["macos", "ios", "ipados", "embedded"];
 
 /// One backend a style is checked against: its table, the operating system
@@ -172,7 +180,8 @@ type CheckedTarget = (rustnative_style::StyleCapabilities, Option<&'static str>,
 
 /// The backends to check a style against, given the project's declared
 /// targets: exactly those (the planned ones have no table yet), or — when
-/// none are declared — the native backend of the OS compiled for.
+/// none are declared — the native backend of the OS compiled for. Never an
+/// empty list: a style checked against nothing would pass whatever it says.
 fn checked_targets(declared: Option<&[String]>) -> Result<Vec<CheckedTarget>, String> {
     let Some(declared) = declared else {
         return Ok(vec![
@@ -191,13 +200,22 @@ fn checked_targets(declared: Option<&[String]>) -> Result<Vec<CheckedTarget>, St
             SHIPPED_TARGETS.iter().chain(PLANNED_TARGETS).copied().collect::<Vec<_>>().join(", ")
         ));
     }
-    Ok(declared
+    let checked: Vec<CheckedTarget> = declared
         .iter()
         .filter_map(|target| table_for(target).map(|table| (table, target)))
         // The constant is named for the target (`TUI` for `tui`), not for
         // the backend's display name ("terminal").
         .map(|(table, target)| (table, None, target.to_ascii_uppercase()))
-        .collect())
+        .collect();
+    if checked.is_empty() {
+        return Err(format!(
+            "`[style] targets` in rustnative.toml names no backend that exists yet, so no style \
+             would be checked: add one of {}, or leave `targets` out to check the native backend \
+             of the operating system compiled for",
+            SHIPPED_TARGETS.join(", ")
+        ));
+    }
+    Ok(checked)
 }
 
 /// The capability table of the backend named `target`, if one is shipped.
@@ -483,6 +501,16 @@ mod tests {
             [("Windows", None), ("Android", None)],
             "ipados has no table yet"
         );
+    }
+
+    // L2-F33: each of these was checked against no backend at all.
+    #[test]
+    fn targets_that_check_nothing_are_refused() {
+        for declared in [vec![], vec!["macos".to_owned()], vec!["ios".to_owned(), "ipados".into()]]
+        {
+            let message = checked_targets(Some(&declared)).unwrap_err();
+            assert!(message.contains("no style would be checked"), "{declared:?}: {message}");
+        }
     }
 
     #[test]

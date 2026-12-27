@@ -35,7 +35,6 @@
     clippy::manual_let_else,
     clippy::must_use_candidate,
     clippy::unnested_or_patterns,
-    missing_docs,
     reason = "a compiler's internals: tables of one arm per construct, where arms that read alike are still separate rules"
 )]
 

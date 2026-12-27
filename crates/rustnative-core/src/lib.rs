@@ -492,6 +492,16 @@
 //! in its rustflags, which a build that ships must not have. A backend asks
 //! [`perf::ends_when_interactive`] and does not read the variable.
 //!
+//! # Migration note (2026-12, `U51`)
+//!
+//! [`services::origin`] is the one reading of a URL's origin, and
+//! [`services::same_origin`] the one comparison, for redirects,
+//! [`Grant::Origins`], and `rustnative_data`'s credentials. `https://host` and
+//! `https://host:443` are now one origin. A URL with no scheme, or whose host
+//! could be read two ways (`user@`, a backslash, a space), has none: a grant
+//! neither allows nor names one, and a redirect to or from one carries no
+//! credentials.
+//!
 //! # Documentation coverage
 //!
 //! Every public item — including individual struct fields and enum
