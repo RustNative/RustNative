@@ -894,9 +894,11 @@ impl Host {
             work()
         };
         let mut actors = actors();
-        // This one's, and the map's: nobody else is waiting for it, and
-        // nobody can start to while the map is held.
-        if Arc::strong_count(&lock) == 2 {
+        // Given up while the map is held: of two requests that end together,
+        // the second finds the map's alone. Nobody can start to wait
+        // meanwhile.
+        drop(lock);
+        if actors.get(&actor).is_some_and(|lock| Arc::strong_count(lock) == 1) {
             actors.remove(&actor);
         }
         done
@@ -1346,6 +1348,7 @@ mod tests {
     // remembers only those with a request.
     #[test]
     fn an_actor_is_forgotten_once_nobody_waits_for_it() {
+        const ROUNDS: usize = 20_000;
         let path = std::env::temp_dir().join(format!("rn-actors-{}.wasm", std::process::id()));
         std::fs::write(&path, calling("sched_yield", &[])).unwrap();
         let options =
@@ -1365,5 +1368,34 @@ mod tests {
         });
         assert_eq!(busy.into_inner(), 32);
         assert!(host.actors.lock().unwrap().is_empty());
+
+        // L10-F17, reopened: two requests that ended together each took the
+        // other for one that still waits, and nobody forgot the actor. A
+        // round each, for an actor of its own, that both are waiting for
+        // before the first is done.
+        let first = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    for round in 1..=ROUNDS {
+                        let actor = round.to_string();
+                        host.in_turn(&format!("/actors/{actor}"), || {
+                            // The other one may have begun the next round
+                            // already, so not only this one counts.
+                            let begun = first.fetch_max(round, std::sync::atomic::Ordering::SeqCst);
+                            if begun >= round {
+                                return;
+                            }
+                            let holders =
+                                || Arc::strong_count(&host.actors.lock().unwrap()[&actor]);
+                            while holders() < 3 {
+                                std::thread::yield_now();
+                            }
+                        });
+                    }
+                });
+            }
+        });
+        assert_eq!(host.actors.lock().unwrap().len(), 0, "of {ROUNDS} actors, still remembered");
     }
 }
