@@ -1312,7 +1312,7 @@ fn session_message(hwnd: HWND, message: u32, wparam: WPARAM) -> LRESULT {
             // (`WM_ENDSESSION`), so a refused shutdown tells it nothing
             // (L6-F23).
             with_runtime_when_free("WM_QUERYENDSESSION", hwnd, |runtime| {
-                super::lifecycle::idle_flush(runtime);
+                super::lifecycle::flush(runtime);
             });
             1
         }
@@ -1325,7 +1325,7 @@ fn session_message(hwnd: HWND, message: u32, wparam: WPARAM) -> LRESULT {
                     if super::lifecycle::is_primary(runtime) {
                         super::lifecycle::notify(runtime, rustnative_core::Lifecycle::Terminating);
                     } else {
-                        super::lifecycle::idle_flush(runtime);
+                        super::lifecycle::flush(runtime);
                     }
                 });
             }

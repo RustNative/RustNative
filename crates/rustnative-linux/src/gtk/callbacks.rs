@@ -18,19 +18,28 @@
 //! other way: every registration's callback argument outside this module
 //! is a [`callback!`] or [`dbus_method!`].
 
+use std::marker::PhantomData;
+
 use rustnative_core::WindowId;
 
-/// The backend a callback made now is bound to: its generation, or `None`
-/// when no backend runs on this thread.
-pub(crate) fn generation() -> Option<u64> {
-    super::backend::current().map(|backend| backend.generation())
+/// The backend a callback is bound to, by its generation. Not `Send`, and so
+/// neither is a bound callback: generations are per thread, and one handed
+/// to another thread would find itself bound to a backend that is not there
+/// and do nothing. What crosses threads is `callback!(@unbound …)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Bound(u64, PhantomData<*const ()>);
+
+/// The backend a callback made now is bound to, or `None` when no backend
+/// runs on this thread.
+pub(crate) fn generation() -> Option<Bound> {
+    super::backend::current().map(|backend| Bound(backend.generation(), PhantomData))
 }
 
 /// Runs a callback's body made under `generation`, guarded, for `window`;
 /// `fallback()` when it panicked, or when the backend it was made under is
 /// no longer the running one.
 pub(crate) fn run<R>(
-    generation: Option<u64>,
+    generation: Option<Bound>,
     entry: &'static str,
     window: Option<WindowId>,
     fallback: impl FnOnce() -> R,
@@ -52,8 +61,12 @@ pub(crate) fn run<R>(
 ///
 /// `callback!(@unbound …)` makes a closure bound to no backend, for one
 /// the toolkit keeps for the life of the process (a class's action), which
-/// must work under every backend that runs.
+/// must work under every backend that runs, and for one that runs on another
+/// thread than the one it is made on ([`Bound`]).
 macro_rules! callback {
+    (@unbound $entry:expr, $window:expr, $fallback:expr, move || $body:expr) => {
+        move || $crate::gtk::callbacks::run(None, $entry, $window, $fallback, || $body)
+    };
     (@unbound $entry:expr, $window:expr, $fallback:expr, move |$($argument:pat_param),*| $body:expr) => {
         move |$($argument),*| {
             $crate::gtk::callbacks::run(None, $entry, $window, $fallback, || $body)
@@ -77,20 +90,37 @@ macro_rules! callback {
     };
 }
 
-/// A D-Bus method handler: `dbus_method!(entry, move |connection, sender,
-/// path, interface, method, parameters, invocation| body)`. A panic answers
-/// the caller with an error rather than leaving it to time out.
+/// A D-Bus method handler: `dbus_method!(entry, move |method, parameters,
+/// invocation| body)`. Only the person this process runs as is served: the
+/// bus lets another user's process call what we export when its policy does,
+/// and an activation or a tray command is not theirs to give (L6-F32). A
+/// panic answers the caller with an error rather than leaving it to time out.
 macro_rules! dbus_method {
-    ($entry:expr, move |$a:pat_param, $b:pat_param, $c:pat_param, $d:pat_param, $method:pat_param, $parameters:pat_param, $invocation:ident| $body:expr) => {{
+    ($entry:expr, move |$method:pat_param, $parameters:pat_param, $invocation:ident| $body:expr) => {{
         let generation = $crate::gtk::callbacks::generation();
-        move |$a, $b, $c, $d, $method, $parameters, $invocation: gtk::gio::DBusMethodInvocation| {
+        move |connection,
+              sender,
+              _,
+              _,
+              $method,
+              $parameters,
+              $invocation: gtk::gio::DBusMethodInvocation| {
             let reply = $invocation.clone();
             $crate::gtk::callbacks::run(
                 generation,
                 $entry,
                 None,
                 move || reply.return_error(gtk::gio::DBusError::Failed, "the handler failed"),
-                || $body,
+                || {
+                    if $crate::desktop::same_user(&connection, sender) != Some(true) {
+                        $invocation.return_error(
+                            gtk::gio::DBusError::AccessDenied,
+                            "only the person running this application may ask",
+                        );
+                        return;
+                    }
+                    $body
+                },
             )
         }
     }};

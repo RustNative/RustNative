@@ -10,9 +10,9 @@
 //! | `notify::focus-widget` | — | `FocusGained`/`FocusLost` |
 //! | the display's `GdkClipboard` | — | `ClipboardChanged` |
 //!
-//! Tab traversal is GTK's own: focusable widgets are in declarative order
-//! (the renderer keeps them so), and GTK moves focus the way every GTK
-//! application does.
+//! Tab traversal is GTK's own, except that a container visits its children
+//! in declarative order, as on the other backends, where GTK would sort them
+//! by position (`RnLayout`'s `focus`).
 
 mod drop;
 pub(crate) mod keys;
@@ -25,13 +25,13 @@ use gtk::glib;
 use gtk::prelude::*;
 use rustnative_core::{
     ClipboardAction, Composition, Event, GestureRecognizer, InputRequest, KeyCode, KeyModifiers,
-    NodeId, WindowId,
+    NodeId, PointerButtons, Rect, WindowId,
 };
 
 pub(crate) use drop::sync_drop_target;
 
 use super::backend::{Work, answer, post};
-use super::registry::WindowRegistry;
+use super::registry::{WindowRegistry, WindowRuntime};
 
 /// One window's input bookkeeping.
 pub(crate) struct InputState {
@@ -43,15 +43,21 @@ pub(crate) struct InputState {
     pub(crate) sequences: HashMap<usize, u32>,
     pub(crate) next_sequence_id: u32,
     pub(crate) focused: Option<NodeId>,
+    /// Back and Forward, while held.
+    pub(crate) side_buttons: PointerButtons,
+    /// Where each node said its caret is, in its own coordinates.
+    pub(crate) carets: HashMap<NodeId, Rect>,
+    /// What the input method was last told of it, in its client's.
+    pub(crate) caret_told: Option<(gtk::IMContext, gtk::gdk::Rectangle)>,
     /// The answer to the drag in progress.
     pub(crate) drop_effect: rustnative_core::DropEffect,
     /// The key controller, whose input method is switched on for custom
     /// text targets and off for GTK's own text widgets (which have theirs).
     key_controller: Option<gtk::EventControllerKey>,
     /// The focused node's own ([`InputState::change_input_method`]).
-    im: Option<gtk::IMMulticontext>,
+    pub(crate) im: Option<gtk::IMContext>,
     clipboard: Option<(gtk::gdk::Clipboard, glib::SignalHandlerId)>,
-    pub(crate) long_press: Option<glib::SourceId>,
+    pub(crate) long_press: crate::gtk::timer::Timer,
 }
 
 impl Default for InputState {
@@ -64,11 +70,14 @@ impl Default for InputState {
             sequences: HashMap::new(),
             next_sequence_id: 1,
             focused: None,
+            side_buttons: PointerButtons::none(),
+            carets: HashMap::new(),
+            caret_told: None,
             drop_effect: rustnative_core::DropEffect::None,
             key_controller: None,
             im: None,
             clipboard: None,
-            long_press: None,
+            long_press: crate::gtk::timer::Timer::default(),
         }
     }
 }
@@ -89,9 +98,7 @@ impl InputState {
         if let Some((clipboard, handler)) = self.clipboard.take() {
             clipboard.disconnect(handler);
         }
-        if let Some(source) = self.long_press.take() {
-            source.remove();
-        }
+        self.long_press.stop();
         if let Some(im) = &self.im {
             im.set_client_widget(None::<&gtk::Widget>);
         }
@@ -179,32 +186,37 @@ pub(crate) fn attach(
 
     // Focus moves within the toplevel the root is in (the host's, when
     // embedded), known once the root is realized.
-    match window.downcast_ref::<gtk::Window>() {
-        Some(toplevel) => {
-            toplevel.connect_focus_widget_notify(crate::gtk::callbacks::callback!(
-                "connect_focus_widget_notify",
-                None,
-                || (),
-                move |_| post(Work::FocusChanged(id))
-            ));
-        }
-        None => {
-            window.connect_realize(crate::gtk::callbacks::callback!(
-                "root realize",
-                Some(id),
-                || (),
-                move |widget| {
-                    if let Some(toplevel) = widget.root().and_downcast::<gtk::Window>() {
+    if let Some(toplevel) = window.downcast_ref::<gtk::Window>() {
+        toplevel.connect_focus_widget_notify(crate::gtk::callbacks::callback!(
+            "connect_focus_widget_notify",
+            None,
+            || (),
+            move |_| post(Work::FocusChanged(id))
+        ));
+    } else {
+        // One toplevel is listened to at a time: a host may move the
+        // root to another window, and realizes it again when it does.
+        let heard = std::cell::RefCell::new(None::<(gtk::Window, glib::SignalHandlerId)>);
+        window.connect_realize(crate::gtk::callbacks::callback!(
+            "root realize",
+            Some(id),
+            || (),
+            move |widget| {
+                if let Some((last, handler)) = heard.take() {
+                    last.disconnect(handler);
+                }
+                if let Some(toplevel) = widget.root().and_downcast::<gtk::Window>() {
+                    let handler =
                         toplevel.connect_focus_widget_notify(crate::gtk::callbacks::callback!(
                             "connect_focus_widget_notify",
                             None,
                             || (),
                             move |_| post(Work::FocusChanged(id))
                         ));
-                    }
+                    heard.replace(Some((toplevel, handler)));
                 }
-            ));
-        }
+            }
+        ));
     }
 
     let clipboard = window.clipboard();
@@ -225,7 +237,7 @@ fn input_method(
     id: WindowId,
     client: Option<&gtk::Widget>,
     node: Option<NodeId>,
-) -> gtk::IMMulticontext {
+) -> gtk::IMContext {
     let im = gtk::IMMulticontext::new();
     im.set_client_widget(client);
     let step = move |composition| {
@@ -259,7 +271,7 @@ fn input_method(
         || (),
         move |_| step(Composition::Cancelled)
     ));
-    im
+    im.upcast()
 }
 
 impl InputState {
@@ -296,7 +308,7 @@ impl WindowRegistry {
         });
         if handled {
             self.render(window)?;
-            self.sync()?;
+            self.after_change(window)?;
         }
         Ok(handled)
     }
@@ -313,7 +325,7 @@ impl WindowRegistry {
         if pressed {
             self.dispatch(window, Event::KeyDown { target, key, modifiers })?;
             if let Some(shortcut) = clipboard_shortcut(key, modifiers) {
-                self.clipboard_shortcut(window, target, shortcut);
+                self.clipboard_shortcut(window, target, shortcut)?;
             }
             Ok(())
         } else {
@@ -325,7 +337,8 @@ impl WindowRegistry {
     /// input method to match what now has focus.
     pub(crate) fn focus_changed(&mut self, window: WindowId) -> Result<(), crate::Error> {
         let Some(runtime) = self.windows.get_mut(&window) else { return Ok(()) };
-        let focus_widget = runtime.window.as_ref().and_then(gtk::prelude::GtkWindowExt::focus);
+        // The toplevel the root is in: this window's, or an embedding host's.
+        let focus_widget = runtime.root.root().and_then(|toplevel| RootExt::focus(&toplevel));
         // A menu takes the window's focus while it is open and gives it
         // back. The person is still working in the node they opened it
         // from, and that is where the chosen command goes (L3 RP8).
@@ -344,6 +357,7 @@ impl WindowRegistry {
             widget.is::<gtk::Text>()
                 || widget.is::<gtk::TextView>()
                 || widget.is::<gtk::Entry>()
+                || widget.is::<gtk::PasswordEntry>()
                 || widget.is::<gtk::SpinButton>()
         });
         // A date picker owns its input too (`Composition`), though what has
@@ -356,6 +370,7 @@ impl WindowRegistry {
         if previous != next || runtime.input.im.is_none() != native_text {
             runtime.input.change_input_method(window, next, native_text);
         }
+        place_caret(runtime);
         if previous == next {
             return Ok(());
         }
@@ -368,8 +383,8 @@ impl WindowRegistry {
         Ok(())
     }
 
-    /// Applies the pointer-capture and drag-feedback requests components
-    /// made during the dispatch that just finished.
+    /// Applies the pointer-capture, drag-feedback and caret requests
+    /// components made during the dispatch that just finished.
     pub(crate) fn apply_input_requests(&mut self, window: WindowId) {
         let requests = self.with_application(|application| application.take_input_requests(window));
         let Some(runtime) = self.windows.get_mut(&window) else { return };
@@ -382,9 +397,15 @@ impl WindowRegistry {
                 {
                     runtime.input.change_input_method(window, node, false);
                 }
+                InputRequest::SetCaretArea { node, area } => {
+                    if runtime.renderer.snapshot.contains(node) {
+                        runtime.input.carets.insert(node, area);
+                    }
+                }
                 other => pointer::apply_request(runtime, other),
             }
         }
+        place_caret(runtime);
     }
 
     fn clipboard_shortcut(
@@ -392,21 +413,22 @@ impl WindowRegistry {
         window: WindowId,
         target: Option<NodeId>,
         shortcut: ClipboardShortcut,
-    ) {
+    ) -> Result<(), crate::Error> {
         let action = match shortcut {
             ClipboardShortcut::Copy => ClipboardAction::Copy,
             ClipboardShortcut::Cut => ClipboardAction::Cut,
             ClipboardShortcut::Paste => {
                 // GDK reads the clipboard asynchronously; the paste is
                 // reported with its text once it has arrived.
-                let Some(clipboard) = self
-                    .windows
-                    .get(&window)
-                    .and_then(|runtime| runtime.window.clone())
-                    .map(|w| w.clipboard())
+                let Some(clipboard) =
+                    self.windows.get(&window).map(|runtime| runtime.root.clipboard())
                 else {
-                    return;
+                    return Ok(());
                 };
+                // Reported once: by the read, or by its time limit when the
+                // clipboard's owner never answers (review A15).
+                let unread = std::rc::Rc::new(std::cell::Cell::new(Some(target)));
+                let waited = std::rc::Rc::clone(&unread);
                 clipboard.read_text_async(
                     gtk::gio::Cancellable::NONE,
                     crate::gtk::callbacks::callback!(
@@ -414,25 +436,65 @@ impl WindowRegistry {
                         Some(window),
                         || (),
                         move |text| {
-                            let text = text.ok().flatten().map(|text| text.to_string());
-                            post(Work::Event(
-                                window,
-                                Event::Clipboard {
-                                    target,
-                                    action: ClipboardAction::Paste { text },
-                                },
-                            ));
+                            if let Some(target) = unread.take() {
+                                let action = pasted(text);
+                                post(Work::Event(window, Event::Clipboard { target, action }));
+                            }
                         }
                     ),
                 );
-                return;
+                glib::timeout_add_local_once(
+                    crate::services::clipboard::READ_LIMIT,
+                    crate::gtk::callbacks::callback!(
+                        "clipboard read limit",
+                        Some(window),
+                        || (),
+                        move || {
+                            if let Some(target) = waited.take() {
+                                let action = ClipboardAction::PasteFailed;
+                                post(Work::Event(window, Event::Clipboard { target, action }));
+                            }
+                        }
+                    ),
+                );
+                return Ok(());
             }
         };
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a clipboard event the window does not handle needs no answer"
-        )]
-        let _ = self.dispatch(window, Event::Clipboard { target, action });
+        self.dispatch(window, Event::Clipboard { target, action })
+    }
+}
+
+/// What a read of the clipboard's text means: GDK answers a clipboard that
+/// holds no text with `NotSupported`; any other error is a failed read.
+fn pasted(read: Result<Option<glib::GString>, glib::Error>) -> ClipboardAction {
+    match read {
+        Ok(text) => ClipboardAction::Paste { text: text.map(|text| text.to_string()) },
+        Err(error) if error.matches(gtk::gio::IOErrorEnum::NotSupported) => {
+            ClipboardAction::Paste { text: None }
+        }
+        Err(_) => ClipboardAction::PasteFailed,
+    }
+}
+
+/// Tells the input method where the focused node's caret is, so its
+/// candidates open beside it: where the node said
+/// ([`InputRequest::SetCaretArea`]), or its corner. Runs after every change,
+/// as a render or a scroll moves the node, and says only what is new.
+fn place_caret(runtime: &mut WindowRuntime) {
+    let Some(im) = &runtime.input.im else { return };
+    let Some(node) = runtime.input.focused else { return };
+    let client = runtime.input.key_controller.as_ref().and_then(EventControllerExt::widget);
+    let (Some(client), Some(widget)) = (client, runtime.renderer.widget(node)) else { return };
+    let area = runtime.input.carets.get(&node).copied().unwrap_or(Rect::new(0, 0, 0, 0));
+    let corner = crate::gtk::point(f64::from(area.x), f64::from(area.y));
+    let Some(corner) = widget.compute_point(&client, &corner) else { return };
+    let (x, y) = crate::gtk::pixel(corner);
+    let place = gtk::gdk::Rectangle::new(x, y, area.width, area.height);
+    // Another context has been told nothing yet.
+    let told = Some((im.clone(), place));
+    if runtime.input.caret_told != told {
+        im.set_cursor_location(&place);
+        runtime.input.caret_told = told;
     }
 }
 
@@ -478,5 +540,17 @@ mod tests {
         assert_eq!(clipboard_shortcut(KeyCode::Delete, shift), Some(ClipboardShortcut::Cut));
         assert_eq!(clipboard_shortcut(KeyCode::Insert, shift), Some(ClipboardShortcut::Paste));
         assert_eq!(clipboard_shortcut(KeyCode::Character('V'), shift), None);
+    }
+
+    // L6-F75
+    #[test]
+    fn a_clipboard_that_could_not_be_read_is_not_an_empty_one() {
+        let failed = |kind| Err(glib::Error::new(kind, "no"));
+        assert_eq!(pasted(failed(gtk::gio::IOErrorEnum::Closed)), ClipboardAction::PasteFailed);
+        assert_eq!(
+            pasted(failed(gtk::gio::IOErrorEnum::NotSupported)),
+            ClipboardAction::Paste { text: None }
+        );
+        assert_eq!(pasted(Ok(Some("a".into()))), ClipboardAction::Paste { text: Some("a".into()) });
     }
 }

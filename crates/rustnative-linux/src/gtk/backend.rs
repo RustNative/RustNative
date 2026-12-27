@@ -54,6 +54,8 @@ pub(crate) enum Work {
     CloseRequested(WindowId),
     /// A window's native object is gone.
     Destroyed(WindowId),
+    /// The desktop said the process's life changes (`gtk::lifecycle`).
+    Lifecycle(rustnative_core::Lifecycle),
     /// A desktop setting the environment follows changed.
     HostTraitsChanged,
     /// A key press or release that was not a shortcut.
@@ -101,6 +103,7 @@ impl std::fmt::Debug for Work {
             Self::Resized(window, size) => write!(f, "Resized({window:?}, {size:?})"),
             Self::CloseRequested(window) => write!(f, "CloseRequested({window:?})"),
             Self::Destroyed(window) => write!(f, "Destroyed({window:?})"),
+            Self::Lifecycle(lifecycle) => write!(f, "Lifecycle({lifecycle:?})"),
             Self::HostTraitsChanged => f.write_str("HostTraitsChanged"),
             Self::Key { window, key, pressed, .. } => {
                 write!(f, "Key({window:?}, {key:?}, {pressed})")
@@ -125,6 +128,10 @@ pub(crate) struct Backend {
     /// Every window and its renderer. Borrowed only by [`Self::enter`].
     registry: RefCell<WindowRegistry>,
     queue: RefCell<VecDeque<Work>>,
+    /// Work for the main loop's next turn ([`post_later`]). Apart from the
+    /// queue, which may be draining: work that posts more of itself would
+    /// never let the drain end (review B2).
+    later: RefCell<VecDeque<Work>>,
     /// Whether work is running now — a `post` during it queues.
     busy: Cell<bool>,
     /// Whether an idle drain has been scheduled.
@@ -141,6 +148,26 @@ pub(crate) struct Backend {
     /// Windows whose close after a panic is already scheduled: one close
     /// per window, however often its callbacks panic before it runs.
     pending_closes: RefCell<std::collections::HashSet<WindowId>>,
+    /// Whether the close a component's `quit` asks for is already scheduled.
+    quitting: Cell<bool>,
+}
+
+/// The backend made this thread's running one by [`Backend::attach`]:
+/// dropping it, on return or on unwind, releases every window and lets
+/// another application run on the thread (review B3).
+pub(crate) struct Running(Rc<Backend>);
+
+impl std::ops::Deref for Running {
+    type Target = Backend;
+    fn deref(&self) -> &Backend {
+        &self.0
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.0.detach();
+    }
 }
 
 thread_local! {
@@ -171,14 +198,34 @@ pub(crate) fn post(work: Work) {
 /// widget tree must not change under it.
 pub(crate) fn post_later(work: Work) {
     if let Some(backend) = current() {
-        backend.queue.borrow_mut().push_back(work);
-        backend.schedule_drain();
+        backend.later.borrow_mut().push_back(work);
+        backend.schedule_later();
     }
 }
 
+/// Asks the primary window to close, as the person would, from the main
+/// loop: once however often it is asked before then, and below GTK's redraw
+/// priority. A component that quits again each time it keeps its window open
+/// neither holds the loop nor starves its painting (review B2).
+pub(crate) fn quit_later() {
+    let Some(backend) = current() else { return };
+    if backend.quitting.replace(true) {
+        return;
+    }
+    glib::idle_add_local_once(super::callbacks::callback!("quit", None, || (), move || {
+        if let Some(backend) = current() {
+            backend.quitting.set(false);
+        }
+        post(Work::CloseRequested(WindowId::PRIMARY));
+    }));
+}
+
 /// Runs `f` now, for a callback GTK needs an answer from before it returns
-/// (whether a key was a shortcut, whether a drop is accepted). Queued work
-/// runs first, so the answer reflects everything the person already did.
+/// (whether a key was a shortcut, whether a drop is accepted). What the
+/// person did before is queued by [`post`] and runs first, so the answer
+/// reflects it. What GTK reports while it lays out or paints is queued by
+/// [`post_later`] (a new size, scale, surface size, or host traits) and may
+/// still be waiting.
 /// `None` when no backend is running, work is already running (the answer
 /// cannot wait, so the caller takes its default), or `f` failed.
 pub(crate) fn answer<R>(
@@ -241,7 +288,6 @@ pub(crate) fn guarded<R>(
             if let Some(backend) = backend {
                 match action {
                     PanicAction::Terminate => {
-                        super::teardown::restore();
                         backend.finish(Some(Error::ComponentPanicked { message }));
                     }
                     PanicAction::CloseWindow(target) => backend.close_after_panic(target),
@@ -276,15 +322,16 @@ impl Backend {
     ///
     /// # Safety
     ///
-    /// `application` must outlive the backend's use of it: the caller calls
-    /// [`Self::detach`] before the borrow ends (`run` and the test harness
-    /// both do, on every path).
-    pub(crate) unsafe fn attach(application: &mut Application, embedded: bool) -> Rc<Self> {
+    /// `application` must outlive the [`Running`] returned, which ends the
+    /// backend's use of it as it drops: the caller keeps it on its stack
+    /// inside the borrow.
+    pub(crate) unsafe fn attach(application: &mut Application, embedded: bool) -> Running {
         // SAFETY: forwarded from this function's contract.
         let application = unsafe { HostRef::new(application) };
         let backend = Rc::new(Self {
             registry: RefCell::new(WindowRegistry::new(application, embedded)),
             queue: RefCell::new(VecDeque::new()),
+            later: RefCell::new(VecDeque::new()),
             busy: Cell::new(false),
             drain_scheduled: Cell::new(false),
             finished: Cell::new(false),
@@ -295,16 +342,22 @@ impl Backend {
                 last.get()
             }),
             pending_closes: RefCell::new(std::collections::HashSet::new()),
+            quitting: Cell::new(false),
         });
         CURRENT.with(|current| *current.borrow_mut() = Some(Rc::clone(&backend)));
-        backend
+        Running(backend)
     }
 
     /// Stops being the current backend and releases every window. After
-    /// this, no callback can reach the application.
+    /// this, no callback can reach the application. Again, it does nothing:
+    /// not even to another application that runs by then.
     pub(crate) fn detach(&self) {
-        CURRENT.with(|current| current.borrow_mut().take());
+        CURRENT.with(|current| {
+            current.borrow_mut().take_if(|running| std::ptr::eq(&raw const **running, self))
+        });
+        self.finished.set(true);
         self.queue.borrow_mut().clear();
+        self.later.borrow_mut().clear();
         if let Ok(mut registry) = self.registry.try_borrow_mut() {
             registry.release_all();
         }
@@ -325,6 +378,16 @@ impl Backend {
     /// failure ended it).
     pub(crate) fn is_finished(&self) -> bool {
         self.finished.get()
+    }
+
+    /// Saves what a run that is over still has in memory. Posted work would
+    /// be discarded.
+    pub(crate) fn save_finished(&self) {
+        if self.finished.get() && !self.busy.get() {
+            self.enter(|registry| {
+                super::lifecycle::flush(registry, "flushing the state of a run that is over");
+            });
+        }
     }
 
     /// The failure that ended the run, if one did.
@@ -355,17 +418,20 @@ impl Backend {
     /// Panics if work is already running: every entry point goes through
     /// [`post`], which never nests.
     pub(crate) fn enter<R>(&self, f: impl FnOnce(&mut WindowRegistry) -> R) -> R {
+        /// Also when `f` panics, which some callers let through to the host.
+        struct Busy<'a>(&'a Cell<bool>);
+        impl Drop for Busy<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
         assert!(!self.busy.get(), "backend work never nests (see `gtk::backend`)");
         self.busy.set(true);
-        let result = {
-            let mut registry = self.registry.borrow_mut();
-            f(&mut registry)
-        };
-        self.busy.set(false);
-        result
+        let _busy = Busy(&self.busy);
+        f(&mut self.registry.borrow_mut())
     }
 
-    fn schedule_drain(&self) {
+    fn schedule_later(&self) {
         if self.drain_scheduled.replace(true) {
             return;
         }
@@ -380,6 +446,8 @@ impl Backend {
                 move || {
                     if let Some(backend) = current() {
                         backend.drain_scheduled.set(false);
+                        let later = backend.later.take();
+                        backend.queue.borrow_mut().extend(later);
                         backend.drain();
                     }
                     glib::ControlFlow::Break
@@ -423,9 +491,10 @@ impl Backend {
             | Work::ClosePanicked(window)
             | Work::ScaleChanged(window)
             | Work::SurfaceAllocated(window, _) => Some(*window),
-            Work::HostTraitsChanged | Work::Call(_) => None,
+            Work::HostTraitsChanged | Work::Lifecycle(_) | Work::Call(_) => None,
         };
-        let _ = self.guarded(window.unwrap_or(WindowId::PRIMARY), |registry| {
+        // `None` is a failure or a panic, which `guarded` recorded.
+        self.guarded(window.unwrap_or(WindowId::PRIMARY), |registry| {
             registry.handle(work).map(|flow| (flow, ()))
         });
     }
@@ -454,8 +523,6 @@ impl Backend {
                 None
             }
             Err(message) => {
-                // The borrow was released by unwinding; the flag was not.
-                self.busy.set(false);
                 self.panicked(window, message);
                 None
             }
@@ -518,7 +585,6 @@ impl Backend {
         });
         match action {
             PanicAction::Terminate => {
-                super::teardown::restore();
                 self.finish(Some(Error::ComponentPanicked { message }));
             }
             PanicAction::CloseWindow(target) => {

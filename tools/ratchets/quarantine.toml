@@ -175,3 +175,31 @@ step = "everything else that changed (report only)"
 owner = "omar"
 expires = 2027-03-31
 reason = "report only by design (task 1.8): only the security-critical set is to block; renew once the survivors reported here have been looked at"
+
+[[gate]]
+workflow = "ci.yml"
+job = "linux-wayland"
+owner = "omar"
+expires = 2027-01-31
+reason = "new (U43, task 6.5): blocking after a green week"
+
+[[gate]]
+workflow = "ci.yml"
+job = "linux-portal"
+owner = "omar"
+expires = 2027-01-31
+reason = "new (U43, task 6.5): blocking after a green week"
+
+[[gate]]
+workflow = "ci.yml"
+job = "linux-other-user"
+owner = "omar"
+expires = 2027-01-31
+reason = "new (U43, task 6.5): blocking after a green week"
+
+[[gate]]
+workflow = "ci.yml"
+job = "linux-ibus"
+owner = "omar"
+expires = 2027-01-31
+reason = "new (U43, the ibus-hangul probe): blocking after a green week"

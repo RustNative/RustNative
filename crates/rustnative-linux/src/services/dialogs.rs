@@ -31,10 +31,16 @@ fn filters(groups: &[(String, Vec<String>)]) -> Option<gtk::gio::ListStore> {
 
 fn chosen(file: Result<gtk::gio::File, gtk::glib::Error>) -> Result<Option<String>, ServiceError> {
     match file {
-        Ok(file) => Ok(file
-            .path()
-            .map(|path| path.to_string_lossy().into_owned())
-            .or_else(|| Some(file.uri().to_string()))),
+        // The contract is a path the application can open, as on the other
+        // backends: not a URI (`smb://…`), nor a name changed to fit
+        // UTF-8 (L6-F32).
+        Ok(file) => match file.path().as_deref().and_then(std::path::Path::to_str) {
+            Some(path) => Ok(Some(path.to_owned())),
+            None => Err(ServiceError::new(format!(
+                "{} is not a file this computer can open by a path",
+                file.uri()
+            ))),
+        },
         // Dismissed or cancelled: the person chose nothing.
         Err(error)
             if error.matches(gtk::DialogError::Dismissed)
@@ -69,5 +75,21 @@ impl FileDialogService for LinuxFileDialogs {
             }
         })
         .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // L6-F32
+    #[test]
+    fn what_was_chosen_is_a_path_or_an_error() {
+        let local = gtk::gio::File::for_path("/tmp/a b.txt");
+        assert_eq!(chosen(Ok(local)).expect("a path").as_deref(), Some("/tmp/a b.txt"));
+        let remote = gtk::gio::File::for_uri("rustnative-test://host/share/a.txt");
+        assert!(chosen(Ok(remote)).is_err_and(|error| error.to_string().contains("share/a.txt")));
+        let dismissed = gtk::glib::Error::new(gtk::DialogError::Dismissed, "closed");
+        assert_eq!(chosen(Err(dismissed)).expect("an answer"), None);
     }
 }

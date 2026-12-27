@@ -1,12 +1,12 @@
 //! Embedding inward on GTK (Milestone 40, Phase 7): a GTK host places the
 //! application's primary window as a widget in its own tree, the embedded
-//! tree works under the host's loop, and dropping the root leaves the host
-//! as it was.
+//! tree works under the host's loop, and the root's end leaves the host as
+//! it was.
 
 use std::time::Duration;
 
 use gtk::prelude::*;
-use rustnative_core::{Application, Component, Event, Node, NodeId, Size, Window};
+use rustnative_core::{Application, Component, Event, Node, NodeId, Services, Size, Window};
 
 use super::testing::{on_gtk, pump_for, pump_until};
 
@@ -63,25 +63,32 @@ fn a_gtk_host_places_the_application_as_a_widget_and_gets_its_tree_back() {
 
         let mut application =
             Application::new(Counter::new(()), Window::new("Embedded", Size::new(320, 200)));
-        let root = crate::LinuxPlatform::new().embed(&mut application).expect("embedded");
-        root.widget().set_vexpand(true);
-        content.append(root.widget());
-        host.present();
-        pump_until("the embedded tree to be laid out", Duration::from_secs(20), || {
-            root.widget().width() > 0 && root.widget().height() > 0
-        });
+        crate::LinuxPlatform::new()
+            .embed(&mut application, |root| {
+                root.widget().set_vexpand(true);
+                content.append(root.widget());
+                host.present();
+                pump_until("the embedded tree to be laid out", Duration::from_secs(20), || {
+                    root.widget().width() > 0 && root.widget().height() > 0
+                });
 
-        let button =
-            find::<gtk::Button>(root.widget(), &|button| button.label().as_deref() == Some("More"))
+                let button = find::<gtk::Button>(root.widget(), &|button| {
+                    button.label().as_deref() == Some("More")
+                })
                 .expect("the button");
-        button.emit_clicked();
-        pump_for(Duration::from_millis(50));
-        let label = find::<gtk::Label>(root.widget(), &|label| label.text().starts_with("count:"))
-            .expect("the label");
-        assert_eq!(label.text(), "count: 1", "the embedded tree works under the host's loop");
-        assert!(!root.finished());
-
-        drop(root);
+                button.emit_clicked();
+                pump_for(Duration::from_millis(50));
+                let label =
+                    find::<gtk::Label>(root.widget(), &|label| label.text().starts_with("count:"))
+                        .expect("the label");
+                assert_eq!(
+                    label.text(),
+                    "count: 1",
+                    "the embedded tree works under the host's loop"
+                );
+                assert!(!root.finished());
+            })
+            .expect("embedded");
         pump_for(Duration::from_millis(30));
         let children: Vec<gtk::Widget> =
             std::iter::successors(content.first_child(), gtk::Widget::next_sibling).collect();
@@ -89,5 +96,159 @@ fn a_gtk_host_places_the_application_as_a_widget_and_gets_its_tree_back() {
         assert!(children[0].is::<gtk::Label>());
         drop(application);
         host.destroy();
+    });
+}
+
+/// A store that takes nothing, as a full disk does.
+struct Full;
+
+impl rustnative_core::StateStore for Full {
+    fn load(&self, _key: &str) -> Result<Option<Vec<u8>>, rustnative_core::ServiceError> {
+        Ok(None)
+    }
+    fn save(&self, _key: &str, _value: &[u8]) -> Result<(), rustnative_core::ServiceError> {
+        Err(rustnative_core::ServiceError::new("the disk is full"))
+    }
+    fn remove(&self, _key: &str) -> Result<(), rustnative_core::ServiceError> {
+        Ok(())
+    }
+    fn update(
+        &self,
+        _key: &str,
+        _change: &mut dyn FnMut(Option<&[u8]>) -> rustnative_core::StateChange,
+    ) -> Result<(), rustnative_core::ServiceError> {
+        Err(rustnative_core::ServiceError::new("the disk is full"))
+    }
+}
+
+/// Has a persisted value it changes as it renders for the first time.
+struct Keeper;
+
+impl Component for Keeper {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("kept", "")
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        let value = context.persisted("value", 0_u32);
+        if value.get() == 0 {
+            value.set(&1);
+        }
+        self.view()
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+// The host learns that the last state was not saved (OWED, U22), and the
+// guest's end is one end: closing again, and returning, do nothing more.
+#[test]
+fn a_host_that_closes_the_guest_learns_its_state_was_not_saved() {
+    on_gtk(|| {
+        let mut application = Application::with_services(
+            Keeper,
+            Window::new("Embedded", Size::new(320, 200)),
+            Services::default().with_state_store(std::sync::Arc::new(Full)),
+        );
+        crate::LinuxPlatform::new()
+            .embed(&mut application, |root| {
+                let refused = root.close().expect_err("the store refuses");
+                assert!(refused.to_string().contains("the disk is full"), "{refused}");
+                assert!(root.finished());
+                assert!(root.close().is_ok(), "closed once");
+            })
+            .expect("embedded");
+    });
+}
+
+/// A store whose window placement cannot even be asked for: it is read as
+/// the application starts, outside any callback's guard.
+struct Broken;
+
+impl rustnative_core::StateStore for Broken {
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, rustnative_core::ServiceError> {
+        assert!(!key.contains("window-placement"), "the store panicked on purpose");
+        Ok(None)
+    }
+    fn save(&self, _key: &str, _value: &[u8]) -> Result<(), rustnative_core::ServiceError> {
+        Ok(())
+    }
+    fn remove(&self, _key: &str) -> Result<(), rustnative_core::ServiceError> {
+        Ok(())
+    }
+    fn update(
+        &self,
+        _key: &str,
+        _change: &mut dyn FnMut(Option<&[u8]>) -> rustnative_core::StateChange,
+    ) -> Result<(), rustnative_core::ServiceError> {
+        Err(rustnative_core::ServiceError::new("nothing here is changed in one step"))
+    }
+}
+
+// U43 review B3: whoever starts an application, a panic while it starts
+// leaves the thread free for the next.
+#[test]
+fn a_panic_while_starting_lets_the_next_application_run() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    on_gtk(|| {
+        let start = |how: &str| {
+            let outcome = catch_unwind(AssertUnwindSafe(|| {
+                let mut application = Application::with_services(
+                    Counter::new(()),
+                    Window::new("Stillborn", Size::new(90, 90)),
+                    Services::default().with_state_store(std::sync::Arc::new(Broken)),
+                );
+                match how {
+                    "external" => {
+                        drop(crate::LinuxPlatform::new().with_external(&mut application, |_| ()));
+                    }
+                    "run" => drop(rustnative_core::Platform::run(
+                        &mut crate::LinuxPlatform::new(),
+                        &mut application,
+                    )),
+                    _ => {
+                        // SAFETY: `application` outlives the harness, a
+                        // temporary of this statement.
+                        drop(unsafe { super::testing::Harness::attach(&mut application) });
+                    }
+                }
+            }));
+            assert!(outcome.is_err(), "{how}: the panic reaches the host");
+            assert!(super::backend::current().is_none(), "{how}: nothing runs on the thread");
+        };
+        for how in ["external", "run", "harness"] {
+            start(how);
+            let mut next =
+                Application::new(Counter::new(()), Window::new("Next", Size::new(200, 100)));
+            crate::LinuxPlatform::new()
+                .with_external(&mut next, |guest| assert!(!guest.finished()))
+                .expect("the next application starts");
+        }
+    });
+}
+
+// L6-F54: one application runs on a thread at a time. A second would have
+// silenced the first, whose callbacks find the running backend by thread.
+#[test]
+fn a_second_application_on_the_thread_is_refused() {
+    on_gtk(|| {
+        let counter =
+            || Application::new(Counter::new(()), Window::new("Embedded", Size::new(320, 200)));
+        let (mut outer, mut inner) = (counter(), counter());
+        crate::LinuxPlatform::new()
+            .with_external(&mut outer, |guest| {
+                let refused = crate::LinuxPlatform::new().embed(&mut inner, |_| ());
+                let refused = refused.expect_err("one at a time").to_string();
+                assert!(refused.contains("already running"), "{refused}");
+                assert!(!guest.finished(), "the first runs on");
+            })
+            .expect("external");
     });
 }

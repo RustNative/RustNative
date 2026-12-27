@@ -1,8 +1,8 @@
 //! Realizing resolved styles through GTK's own CSS engine.
 //!
 //! Every widget GTK draws is styled by CSS, so this backend realizes a
-//! node's style the way a GTK application does: one display-wide
-//! `GtkCssProvider` holds a rule per distinct style, named by a hash of
+//! node's style the way a GTK application does: display-wide
+//! `GtkCssProvider`s hold a rule per distinct style, named by a hash of
 //! its content (`rn-s<hash>`), and a node's widget carries that class.
 //! Colours, borders, radii, shadows, fonts, and the interaction states
 //! (`:hover`, `:active`, `:focus-within`, `:disabled`) are CSS; GTK paints
@@ -20,6 +20,15 @@
 //! applications. A property a component or a custom theme sets is realized
 //! exactly.
 //!
+//! # What is kept
+//!
+//! A rule lives as long as something carries its class: a class is an
+//! `Rc<str>` its widget's `HostObject` holds, and a rule nothing holds is
+//! dropped when its provider is next rewritten. New rules go into a
+//! provider of their own, merged with the ones before it once it is as
+//! large, so a rule is parsed again O(log n) times, not once per rule
+//! written after it, and there are at most O(log n) providers (L6-F32).
+//!
 //! # Text scale
 //!
 //! GTK already scales its own fonts by the desktop's text-scaling factor
@@ -27,8 +36,10 @@
 //! GTK does not scale, multiplied by the environment's text scale — so an
 //! explicit font follows the person's setting exactly once.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::hash::{Hash, Hasher};
+use std::rc::{Rc, Weak};
 
 use gtk::prelude::*;
 use rustnative_core::{
@@ -37,12 +48,29 @@ use rustnative_core::{
 };
 use rustnative_style::family::{FontFamily, first_family};
 
+/// One rule, and the class that names it: dead once nothing but the sheet
+/// holds the class.
+struct Rule {
+    class: Rc<str>,
+    css: String,
+}
+
+/// Rules GTK parsed together.
+struct Level {
+    provider: gtk::CssProvider,
+    rules: Vec<Rule>,
+}
+
 /// The display-wide style sheet and the classes already written into it.
 pub(crate) struct StyleSheet {
-    provider: gtk::CssProvider,
-    /// Every rule, by class name, in the order written.
-    rules: Vec<(String, String)>,
-    written: HashSet<String>,
+    /// Every rule GTK has, in providers each larger than the next.
+    levels: Vec<Level>,
+    /// Rules written since the last [`Self::flush`].
+    fresh: Vec<Rule>,
+    /// Every rule's class, by the hash its name is made of.
+    written: HashMap<u64, Weak<str>>,
+    /// The theme nodes are resolved against ([`Self::set_theme`]).
+    theme: Theme,
     /// The theme whose resolutions are "the host's look": the default
     /// theme, with the host's palette.
     baseline: Theme,
@@ -50,63 +78,103 @@ pub(crate) struct StyleSheet {
     /// The desktop's UI font family, which `system-ui` means here.
     system_family: String,
     /// Classes computed for a node's style, so a re-render of an unchanged
-    /// node does not hash its style again.
-    cache: HashMap<StyleKey, Option<String>>,
-    dirty: bool,
+    /// node does not write its rule again.
+    cache: HashMap<StyleKey, Option<Weak<str>>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+/// Classes remembered before the cache starts over (a style made from data
+/// would otherwise grow it without bound).
+const CACHE_CAP: usize = 4096;
+
+/// What a class depends on besides the sheet's theme, baseline, and scale.
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct StyleKey {
     kind: NodeKind,
-    override_style: StyleOverrideKey,
-    theme: u64,
+    style: StyleOverride,
 }
 
-/// `StyleOverride` has no `Hash`; its debug text is a faithful key.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct StyleOverrideKey(String);
+impl Hash for StyleKey {
+    /// `StyleOverride` has no `Hash`: this reads the parts that vary, and
+    /// two styles it cannot tell apart are told apart by `Eq`.
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.kind.hash(state);
+        let mut part = |style: &VisualStyle| {
+            style.foreground_override().hash(state);
+            style.background_override().hash(state);
+            style.border_override().hash(state);
+            style.border_radius_override().hash(state);
+            if let Some(typography) = style.typography_override() {
+                (&typography.family, typography.size, typography.weight).hash(state);
+            }
+            if let Some(EdgeInsets { top, end, bottom, start }) = style.padding_override() {
+                (top, end, bottom, start).hash(state);
+            }
+        };
+        part(self.style.properties());
+        for of in [
+            ControlState::Hovered,
+            ControlState::Focused,
+            ControlState::Pressed,
+            ControlState::Disabled,
+        ] {
+            if let Some(style) = self.style.states().get(of) {
+                part(style);
+            }
+        }
+    }
+}
 
 impl std::fmt::Debug for StyleSheet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("StyleSheet").field("rules", &self.rules.len()).finish_non_exhaustive()
+        f.debug_struct("StyleSheet").field("rules", &self.rules()).finish_non_exhaustive()
     }
 }
 
 impl StyleSheet {
-    /// A style sheet installed on the default display at application
-    /// priority, so its rules win over the desktop's theme.
+    /// An empty style sheet for the default display. Its providers are
+    /// installed at application priority, so its rules win over the
+    /// desktop's theme.
     pub(crate) fn install() -> Self {
-        let provider = gtk::CssProvider::new();
-        if let Some(display) = gtk::gdk::Display::default() {
-            gtk::style_context_add_provider_for_display(
-                &display,
-                &provider,
-                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-            );
-        }
         Self {
-            provider,
-            rules: Vec::new(),
-            written: HashSet::new(),
+            levels: Vec::new(),
+            fresh: Vec::new(),
+            written: HashMap::new(),
+            theme: Theme::default(),
             baseline: Theme::default(),
             text_scale: 1.0,
             system_family: system_font_family(),
             cache: HashMap::new(),
-            dirty: false,
         }
     }
 
     /// Removes this style sheet from the display.
     pub(crate) fn uninstall(&self) {
-        if let Some(display) = gtk::gdk::Display::default() {
-            gtk::style_context_remove_provider_for_display(&display, &self.provider);
+        for level in &self.levels {
+            remove_provider(&level.provider);
         }
     }
 
-    /// Sets the theme that stands for the host's look.
+    /// How many rules it holds.
+    pub(crate) fn rules(&self) -> usize {
+        self.fresh.len() + self.levels.iter().map(|level| level.rules.len()).sum::<usize>()
+    }
+
+    /// Sets the theme nodes are resolved against: once per render, so a
+    /// lookup does not compare themes.
+    pub(crate) fn set_theme(&mut self, theme: &Theme) {
+        if self.theme != *theme {
+            self.theme = theme.clone();
+            self.cache.clear();
+        }
+    }
+
+    /// Sets the theme that stands for the host's look, and reads the
+    /// desktop's font again.
     pub(crate) fn set_baseline(&mut self, baseline: Theme) {
-        if self.baseline != baseline {
+        let system_family = system_font_family();
+        if self.baseline != baseline || self.system_family != system_family {
             self.baseline = baseline;
+            self.system_family = system_family;
             self.cache.clear();
         }
     }
@@ -122,34 +190,33 @@ impl StyleSheet {
         true
     }
 
-    /// The class realizing `override_style` on a node of `kind` under
-    /// `theme`, writing its rule if it is new — or `None` when the node
-    /// looks exactly as the host's own widget does.
+    /// The class realizing `override_style` on a node of `kind`, writing
+    /// its rule if it is new — or `None` when the node looks exactly as the
+    /// host's own widget does. The rule lives while the class is held.
     pub(crate) fn class_for(
         &mut self,
         kind: NodeKind,
         override_style: &StyleOverride,
-        theme: &Theme,
-    ) -> Option<String> {
-        let key = StyleKey {
-            kind,
-            override_style: StyleOverrideKey(format!("{override_style:?}")),
-            theme: theme_key(theme),
-        };
-        if let Some(class) = self.cache.get(&key) {
-            return class.clone();
+    ) -> Option<Rc<str>> {
+        let key = StyleKey { kind, style: override_style.clone() };
+        match self.cache.get(&key) {
+            Some(None) => return None,
+            Some(Some(class)) => {
+                if let Some(class) = class.upgrade() {
+                    return Some(class);
+                }
+            }
+            None => {}
         }
-        let class = self.compute(kind, override_style, theme);
-        self.cache.insert(key, class.clone());
+        let class = self.compute(kind, override_style);
+        if self.cache.len() >= CACHE_CAP {
+            self.cache.clear();
+        }
+        self.cache.insert(key, class.as_ref().map(Rc::downgrade));
         class
     }
 
-    fn compute(
-        &mut self,
-        kind: NodeKind,
-        override_style: &StyleOverride,
-        theme: &Theme,
-    ) -> Option<String> {
+    fn compute(&mut self, kind: NodeKind, override_style: &StyleOverride) -> Option<Rc<str>> {
         let mut body = String::new();
         for (state, selector) in [
             (ControlState::Normal, ""),
@@ -158,7 +225,7 @@ impl StyleSheet {
             (ControlState::Pressed, ":active"),
             (ControlState::Disabled, ":disabled"),
         ] {
-            let resolved = theme.resolve(kind, state, override_style);
+            let resolved = self.theme.resolve(kind, state, override_style);
             let host = self.baseline.resolve(kind, state, &StyleOverride::default());
             let declarations = self.declarations(resolved.properties(), host.properties());
             if !declarations.is_empty() {
@@ -171,7 +238,8 @@ impl StyleSheet {
         }
         // A leaf's own padding insets its content; CSS here has no logical
         // sides, so each direction gets its own rule.
-        if let Some(padding) = theme
+        if let Some(padding) = self
+            .theme
             .resolve(kind, ControlState::Normal, override_style)
             .properties()
             .padding_override()
@@ -197,13 +265,23 @@ impl StyleSheet {
         if body.is_empty() {
             return None;
         }
-        let class = format!("rn-s{:016x}", fnv64(body.as_bytes()));
-        if self.written.insert(class.clone()) {
-            let rule = body.replace("{SELF}", &format!(".{class}"));
-            self.rules.push((class.clone(), rule));
-            self.dirty = true;
+        Some(self.write("rn-s", &body))
+    }
+
+    /// The class of the rule `body` (`{SELF}` stands for the class),
+    /// written unless a rule for it still lives.
+    fn write(&mut self, prefix: &str, body: &str) -> Rc<str> {
+        let hash = fnv64(body.as_bytes());
+        if let Some(class) = self.written.get(&hash).and_then(Weak::upgrade) {
+            return class;
         }
-        Some(class)
+        let class: Rc<str> = format!("{prefix}{hash:016x}").into();
+        self.written.insert(hash, Rc::downgrade(&class));
+        self.fresh.push(Rule {
+            class: Rc::clone(&class),
+            css: body.replace("{SELF}", &format!(".{class}")),
+        });
+        class
     }
 
     /// The CSS declarations for the properties of `style` that differ from
@@ -271,31 +349,49 @@ impl StyleSheet {
     /// The class realizing `typography` alone (for measuring text in the
     /// font a node will be drawn in), writing its rule if it is new — or
     /// `None` when it is the host's own font, which the widget keeps.
-    pub(crate) fn font_class(&mut self, typography: &Typography) -> Option<String> {
+    pub(crate) fn font_class(&mut self, typography: &Typography) -> Option<Rc<str>> {
         if typography == self.baseline.typography() {
             return None;
         }
-        Some(self.write_font_class(typography))
+        let body = format!("{{SELF}} {{ {} }}", self.css_font(typography));
+        Some(self.write("rn-f", &body))
     }
 
-    fn write_font_class(&mut self, typography: &Typography) -> String {
-        let body = self.css_font(typography);
-        let class = format!("rn-f{:016x}", fnv64(body.as_bytes()));
-        if self.written.insert(class.clone()) {
-            self.rules.push((class.clone(), format!(".{class} {{ {body} }}")));
-            self.dirty = true;
-        }
-        class
-    }
-
-    /// Writes new rules into the provider. One `load` per render, not one
-    /// per rule: loading re-parses the whole sheet.
+    /// Gives GTK the rules written since the last flush, in a provider of
+    /// their own with every no larger one before it merged in and every
+    /// dead rule left out. One `load` per render, not one per rule.
     pub(crate) fn flush(&mut self) {
-        if !std::mem::take(&mut self.dirty) {
+        if self.fresh.is_empty() {
             return;
         }
-        let css: String = self.rules.iter().map(|(_, rule)| rule.as_str()).collect();
-        load(&self.provider, &css);
+        let mut rules = std::mem::take(&mut self.fresh);
+        while self.levels.last().is_some_and(|level| level.rules.len() <= rules.len()) {
+            if let Some(level) = self.levels.pop() {
+                remove_provider(&level.provider);
+                rules.extend(level.rules);
+            }
+        }
+        rules.retain(|rule| Rc::strong_count(&rule.class) > 1);
+        if !rules.is_empty() {
+            let css: String = rules.iter().map(|rule| rule.css.as_str()).collect();
+            let provider = gtk::CssProvider::new();
+            load(&provider, &css);
+            if let Some(display) = gtk::gdk::Display::default() {
+                gtk::style_context_add_provider_for_display(
+                    &display,
+                    &provider,
+                    gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                );
+            }
+            self.levels.push(Level { provider, rules });
+        }
+        self.written.retain(|_, class| class.strong_count() > 0);
+    }
+}
+
+fn remove_provider(provider: &gtk::CssProvider) {
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_remove_provider_for_display(&display, provider);
     }
 }
 
@@ -394,8 +490,13 @@ fn css_family(family: &str, system: &str) -> String {
     }
 }
 
+/// `name` as a CSS string. A quote, a backslash, or a control character (a
+/// newline ends a CSS string, and what follows it is read as rules for the
+/// whole display) is in no font's name, and is left out.
 fn quoted(name: &str) -> String {
-    format!("\"{}\"", name.replace(['"', '\\'], ""))
+    let name: String =
+        name.chars().filter(|c| !matches!(c, '"' | '\\') && !c.is_control()).collect();
+    format!("\"{name}\"")
 }
 
 /// The family of the desktop's UI font (`gtk-font-name`, "Cantarell 11" →
@@ -407,10 +508,6 @@ fn system_font_family() -> String {
         .and_then(|description| description.family().map(|family| family.to_string()))
         .filter(|family| !family.is_empty())
         .unwrap_or_else(|| "sans-serif".to_owned())
-}
-
-fn theme_key(theme: &Theme) -> u64 {
-    fnv64(format!("{theme:?}").as_bytes())
 }
 
 /// FNV-1a, 64 bits: a stable name for a rule's content.
@@ -432,6 +529,77 @@ mod tests {
         // One family parser (U31 fix round 4).
         assert_eq!(css_family(r#""A, B", serif"#, "X"), "\"A, B\"");
         assert_eq!(css_family("ui-monospace", "X"), "monospace");
+    }
+
+    // L6-F32
+    #[test]
+    fn a_family_name_cannot_end_its_string_and_add_a_rule() {
+        let css = css_family("Evil\n} * { color: red } .x { font-family: \"y", "X");
+        assert_eq!(css.matches('"').count(), 2, "{css}");
+        assert!(!css.contains(char::is_control), "{css}");
+        assert_eq!(css_family("A\u{c}B\\", "X"), "\"AB\"");
+    }
+
+    // L6-F32: what no node wears any more is forgotten, and what one still
+    // wears is not.
+    #[test]
+    fn a_style_made_from_data_does_not_grow_the_sheet() {
+        crate::gtk::testing::on_gtk(|| {
+            let mut sheet = StyleSheet::install();
+            let style = |n: u8, m: u8| {
+                StyleOverride::new(VisualStyle::new().background(Color::rgb(n, m, 7)))
+            };
+            let worn = sheet.class_for(NodeKind::Label, &style(255, 255)).expect("a class");
+            sheet.flush();
+            for n in 0..20 {
+                for m in 0..50 {
+                    let class = sheet.class_for(NodeKind::Label, &style(n, m)).expect("a class");
+                    sheet.flush();
+                    drop(class);
+                }
+            }
+            assert!(sheet.rules() < 40, "{} rules for one style in use", sheet.rules());
+            assert!(sheet.levels.len() < 12, "{} providers", sheet.levels.len());
+            let css: String = sheet
+                .levels
+                .iter()
+                .flat_map(|level| &level.rules)
+                .map(|r| r.css.as_str())
+                .collect();
+            assert!(css.contains(&*worn), "the style in use kept its rule");
+            assert_eq!(sheet.class_for(NodeKind::Label, &style(255, 255)), Some(worn));
+            // A dropped style that comes back is written again.
+            let back = sheet.class_for(NodeKind::Label, &style(0, 0)).expect("a class");
+            sheet.flush();
+            let written =
+                sheet.levels.iter().flat_map(|level| &level.rules).any(|r| r.class == back);
+            assert!(written, "a style that came back has a rule");
+            sheet.uninstall();
+        });
+    }
+
+    // L6-F37: `Eq` tells apart what `Hash` does not read.
+    #[test]
+    fn styles_that_differ_get_different_classes() {
+        crate::gtk::testing::on_gtk(|| {
+            let mut sheet = StyleSheet::install();
+            let px = rustnative_style::Fixed::from_int;
+            let shadow = |blur| {
+                let layer = ShadowLayer {
+                    x: px(0),
+                    y: px(1),
+                    blur: px(blur),
+                    spread: px(0),
+                    color: Color::rgb(0, 0, 0),
+                    inset: false,
+                };
+                StyleOverride::new(VisualStyle::new().shadow(vec![layer]))
+            };
+            let one = sheet.class_for(NodeKind::Label, &shadow(1));
+            assert!(one.is_some());
+            assert_ne!(one, sheet.class_for(NodeKind::Label, &shadow(2)));
+            assert_eq!(one, sheet.class_for(NodeKind::Label, &shadow(1)));
+        });
     }
 
     #[test]

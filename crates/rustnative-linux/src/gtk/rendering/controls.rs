@@ -6,7 +6,7 @@
 //! | Column, Row | `RnLayout`; inside a `GtkScrolledWindow` when it scrolls |
 //! | Label | `GtkLabel` (wrapping, not selectable) |
 //! | Button | `GtkButton` |
-//! | `TextInput` | `GtkEntry` |
+//! | `TextInput` | `GtkEntry`; `GtkPasswordEntry` when masked (`secret`) |
 //! | `TabBar` | a tab-list `RnLayout` of grouped `GtkToggleButton`s, each a tab |
 //! | Checkbox, Radio | `GtkCheckButton` (a radio joins its siblings' group) |
 //! | Toggle | `GtkSwitch` beside its `GtkLabel`, labelled by it |
@@ -35,7 +35,7 @@ use rustnative_core::{
     NodeKind, Overflow, Scalar, TreeNode, WindowId,
 };
 
-use super::{HostObject, Shape};
+use super::{HostObject, Shape, secret};
 use crate::gtk::accessibility::construct_role;
 use crate::gtk::backend::{Work, post, post_later};
 use crate::gtk::layout_widget::{RnControl, RnLayout};
@@ -45,14 +45,19 @@ fn report(window: WindowId, event: Event) {
     post(Work::Event(window, event));
 }
 
-/// Whether `node` is a container that scrolls.
-pub(crate) fn scrolls(node: &TreeNode) -> bool {
-    let overflow = match node.kind {
+/// What `node`, a container, does with content beyond its bounds; `None`
+/// for any other node.
+pub(crate) fn overflow_of(node: &TreeNode) -> Option<Overflow> {
+    match node.kind {
         NodeKind::Column => node.column_style.map(|style| style.overflow),
         NodeKind::Row => node.row_style.map(|style| style.overflow),
         _ => None,
-    };
-    overflow == Some(Overflow::Scroll)
+    }
+}
+
+/// Whether `node` is a container that scrolls.
+pub(crate) fn scrolls(node: &TreeNode) -> bool {
+    overflow_of(node) == Some(Overflow::Scroll)
 }
 
 /// The shape a node would be realized in.
@@ -66,6 +71,7 @@ pub(crate) fn shape_of(node: &TreeNode) -> Shape {
         NodeKind::Control => {
             node.control.as_ref().map_or(Shape::Plain, |control| Shape::Control(variant(control)))
         }
+        NodeKind::TextInput if node.masked => Shape::Secret,
         NodeKind::TabBar => Shape::Tabs(node.tabs.as_ref().map_or(0, |tabs| tabs.labels().len())),
         _ => Shape::Plain,
     }
@@ -79,11 +85,13 @@ pub(crate) fn interactive(node: &TreeNode) -> bool {
 }
 
 /// Whether `object` can no longer realize `node` and must be replaced: its
-/// kind, its construct-only role, or its shape changed.
+/// kind, its construct-only role, or its shape changed. A masked field shows
+/// its text in clear itself, so that showing a password moves nothing.
 pub(crate) fn needs_replacement(object: &HostObject, node: &TreeNode) -> bool {
+    let shown = object.shape == Shape::Secret && node.kind == NodeKind::TextInput;
     object.kind != node.kind
         || object.role != construct_role(node)
-        || object.shape != shape_of(node)
+        || (object.shape != shape_of(node) && !shown)
 }
 
 /// The name of a control's variant, which decides its widget type.
@@ -93,7 +101,9 @@ pub(crate) const fn variant(control: &Control) -> &'static str {
         Control::Radio { .. } => "radio",
         Control::Toggle { .. } => "toggle",
         Control::Slider { .. } => "slider",
-        Control::Progress { .. } => "progress",
+        // Two shapes, because only an unknown one moves by itself.
+        Control::Progress { percent: Some(_) } => "progress",
+        Control::Progress { percent: None } => "progress-unknown",
         Control::Select { .. } => "select",
         Control::ListBox { .. } => "list-box",
         Control::DatePicker { .. } => "date-picker",
@@ -193,10 +203,26 @@ pub(crate) fn create(node: &TreeNode, window: WindowId) -> Result<HostObject, cr
             signals.push((button.clone().upcast(), handler));
             (button.upcast(), None)
         }
+        NodeKind::TextInput if node.masked => {
+            let entry = secret::field(role).ok_or_else(|| crate::Error::Toolkit {
+                operation: "making a masked field",
+                detail: "GTK made a password entry with no text inside".to_owned(),
+                context: crate::NativeContext::none().with_node(id),
+            })?;
+            let handler = entry.connect_changed(crate::gtk::callbacks::callback!(
+                "connect_changed",
+                None,
+                || (),
+                move |entry| {
+                    report(window, Event::TextChanged { target: id, value: secret::value(entry) });
+                }
+            ));
+            signals.push((entry.clone().upcast(), handler));
+            (entry.upcast(), None)
+        }
         NodeKind::TextInput => {
             let entry: gtk::Entry =
                 glib::Object::builder().property("accessible-role", role).build();
-            entry.set_text(node.text.as_deref().unwrap_or_default());
             let handler = entry.connect_changed(crate::gtk::callbacks::callback!(
                 "connect_changed",
                 None,
@@ -266,6 +292,7 @@ pub(crate) fn create(node: &TreeNode, window: WindowId) -> Result<HostObject, cr
                 shape,
                 signals,
                 drop: None,
+                class: None,
             });
         }
         NodeKind::Surface => {
@@ -279,7 +306,16 @@ pub(crate) fn create(node: &TreeNode, window: WindowId) -> Result<HostObject, cr
         }
     };
     widget.set_widget_name(&widget_name(node.id));
-    let object = HostObject { kind: node.kind, widget, content, role, shape, signals, drop: None };
+    let object = HostObject {
+        kind: node.kind,
+        widget,
+        content,
+        role,
+        shape,
+        signals,
+        drop: None,
+        class: None,
+    };
     update(&object, node);
     Ok(object)
 }
@@ -370,7 +406,13 @@ fn create_control(
             signals.push((spin.clone().upcast(), handler));
             spin.upcast()
         }
-        Control::Progress { .. } => gtk::ProgressBar::new().upcast(),
+        Control::Progress { percent } => {
+            let bar = gtk::ProgressBar::new();
+            if percent.is_none() {
+                pulse(&bar);
+            }
+            bar.upcast()
+        }
         Control::Select { .. } => {
             let dropdown =
                 gtk::DropDown::new(Some(gtk::StringList::new(&[])), None::<gtk::Expression>);
@@ -493,6 +535,76 @@ fn create_control(
     }
 }
 
+/// From one pulse of an unknown progress bar to the next (GTK moves the
+/// block smoothly between them).
+const PULSE_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// Keeps `bar` moving for as long as it is on the screen: a component does
+/// not render to say "still going" (L6-F43). Without animations the bar is
+/// empty and nothing wakes for it: GTK redraws a pulsing bar on every frame,
+/// whether or not its block moves (review B6).
+fn pulse(bar: &gtk::ProgressBar) {
+    let moving = std::rc::Rc::new(std::cell::Cell::new(false));
+    let weak = bar.downgrade();
+    let start = std::rc::Rc::new(move || {
+        let Some(bar) = weak.upgrade() else { return };
+        if !bar.settings().is_gtk_enable_animations() {
+            // The one way out of GTK's activity mode.
+            bar.set_fraction(0.0);
+            return;
+        }
+        if !bar.is_mapped() || moving.replace(true) {
+            return;
+        }
+        bar.pulse();
+        let (weak, moving) = (weak.clone(), std::rc::Rc::clone(&moving));
+        glib::timeout_add_local(
+            PULSE_INTERVAL,
+            crate::gtk::callbacks::callback!(
+                "progress pulse",
+                None,
+                || glib::ControlFlow::Break,
+                move || {
+                    if let Some(bar) = weak.upgrade().filter(gtk::prelude::WidgetExt::is_mapped) {
+                        if bar.settings().is_gtk_enable_animations() {
+                            bar.pulse();
+                            return glib::ControlFlow::Continue;
+                        }
+                    }
+                    moving.set(false);
+                    glib::ControlFlow::Break
+                }
+            ),
+        );
+    });
+    let mapped = std::rc::Rc::clone(&start);
+    bar.connect_map(crate::gtk::callbacks::callback!(
+        "progress map",
+        None,
+        || (),
+        move |_| mapped()
+    ));
+    let settings = bar.settings();
+    let handler = settings.connect_gtk_enable_animations_notify(crate::gtk::callbacks::callback!(
+        "progress animations",
+        None,
+        || (),
+        move |_| start()
+    ));
+    // The settings live as long as the display does.
+    let handler = std::cell::RefCell::new(Some(handler));
+    bar.connect_destroy(crate::gtk::callbacks::callback!(
+        @unbound "progress destroy",
+        None,
+        || (),
+        move |_| {
+            if let Some(handler) = handler.take() {
+                settings.disconnect(handler);
+            }
+        }
+    ));
+}
+
 /// A widget of the kind that realizes `control`, configured with its
 /// content — what the measurer measures.
 pub(crate) fn prototype(control: &Control) -> gtk::Widget {
@@ -527,8 +639,10 @@ pub(crate) fn update(object: &HostObject, node: &TreeNode) {
             }
         }
         NodeKind::TextInput => {
-            if let Some(entry) = object.widget.downcast_ref::<gtk::Entry>() {
-                let text = node.text.as_deref().unwrap_or_default();
+            let text = node.text.as_deref().unwrap_or_default();
+            if let Some(entry) = object.widget.downcast_ref::<gtk::PasswordEntry>() {
+                secret::update(entry, text, node.masked);
+            } else if let Some(entry) = object.widget.downcast_ref::<gtk::Entry>() {
                 // Setting an unchanged value would move the caret to the
                 // end mid-typing.
                 if entry.text() != text {
@@ -626,9 +740,9 @@ fn update_control(widget: &gtk::Widget, control: &Control) {
         }
         Control::Progress { percent } => {
             if let Some(bar) = widget.downcast_ref::<gtk::ProgressBar>() {
-                match percent {
-                    Some(percent) => bar.set_fraction(f64::from((*percent).min(100)) / 100.0),
-                    None => bar.pulse(),
+                // An unknown one pulses by its own clock ([`pulse`]).
+                if let Some(percent) = percent {
+                    bar.set_fraction(f64::from((*percent).min(100)) / 100.0);
                 }
             }
         }

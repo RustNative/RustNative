@@ -100,11 +100,16 @@ pub(crate) fn accelerator(shortcut: Shortcut) -> Option<String> {
 }
 
 fn menu_item(label: &str, action: &str, accel: Option<&str>) -> gio::MenuItem {
-    let item = gio::MenuItem::new(Some(label), Some(&format!("{GROUP}.{action}")));
+    let label = crate::desktop::literal_label(label);
+    let item = gio::MenuItem::new(Some(&label), Some(&format!("{GROUP}.{action}")));
     if let Some(accel) = accel {
         item.set_attribute_value("accel", Some(&accel.to_variant()));
     }
     item
+}
+
+fn append_submenu(menu: &gio::Menu, label: &str, submenu: &gio::Menu) {
+    menu.append_submenu(Some(&crate::desktop::literal_label(label)), submenu);
 }
 
 /// Builds `items` into `menu`, adding each selectable item's action to
@@ -132,7 +137,7 @@ fn fill(
         if item.is_submenu() {
             let submenu = gio::Menu::new();
             fill(&submenu, item.children(), window, group, entries);
-            section.append_submenu(Some(item.label()), &submenu);
+            append_submenu(&section, item.label(), &submenu);
             continue;
         }
         let name = format!("item{}", entries.len());
@@ -184,13 +189,13 @@ impl WindowMenu {
             if item.is_submenu() {
                 let submenu = gio::Menu::new();
                 fill(&submenu, item.children(), window, &group, &mut entries);
-                model.append_submenu(Some(item.label()), &submenu);
+                append_submenu(&model, item.label(), &submenu);
             } else if !item.is_separator() {
                 // A menu bar shows only menus: an action at the top level
                 // opens a menu holding just itself.
                 let submenu = gio::Menu::new();
                 fill(&submenu, std::slice::from_ref(item), window, &group, &mut entries);
-                model.append_submenu(Some(item.label()), &submenu);
+                append_submenu(&model, item.label(), &submenu);
             }
         }
         host.insert_action_group(GROUP, Some(&group));
@@ -256,6 +261,64 @@ mod tests {
     use rustnative_core::KeyModifiers;
 
     use super::*;
+
+    /// Every label in `menu`, its sections and submenus included.
+    fn labels(menu: &gio::MenuModel) -> Vec<String> {
+        (0..menu.n_items())
+            .flat_map(|index| {
+                let label = menu
+                    .item_attribute_value(index, "label", Some(glib::VariantTy::STRING))
+                    .and_then(|label| label.get::<String>());
+                let below = ["section", "submenu"]
+                    .into_iter()
+                    .filter_map(|link| menu.item_link(index, link))
+                    .flat_map(|menu| labels(&menu))
+                    .collect::<Vec<_>>();
+                label.into_iter().chain(below)
+            })
+            .collect()
+    }
+
+    // L6-F75
+    #[test]
+    fn an_underscore_in_a_label_is_shown_not_read_as_an_access_key() {
+        super::super::testing::on_gtk(|| {
+            const COMMAND: CommandId = CommandId::new("test.underscore");
+            let bar = MenuBar::new([
+                MenuItem::submenu(
+                    "top",
+                    "my_menu",
+                    [
+                        MenuItem::action("open", "snake_case.rs"),
+                        MenuItem::submenu("more", "more_menu", [MenuItem::action("a", "a__b")]),
+                        MenuItem::command("run", "run_it", COMMAND),
+                    ],
+                ),
+                MenuItem::action("alone", "on_its_own"),
+            ]);
+            let host = gtk::Label::new(None);
+            let mut menu = WindowMenu::build(&bar, WindowId::PRIMARY, &host);
+            // A changed shortcut writes the item, and its label, again.
+            let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
+            menu.refresh(|_| {
+                Some((true, None, Some(Shortcut::new(KeyCode::Character('R'), ctrl))))
+            });
+            let mut shown = labels(&menu.widget().menu_model().expect("a model"));
+            shown.sort();
+            assert_eq!(
+                shown,
+                [
+                    "a____b",
+                    "more__menu",
+                    "my__menu",
+                    "on__its__own",
+                    "on__its__own",
+                    "run__it",
+                    "snake__case.rs",
+                ]
+            );
+        });
+    }
 
     #[test]
     fn shortcuts_become_gtk_accelerators() {

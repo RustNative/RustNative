@@ -50,6 +50,29 @@ mod imp {
         pub(super) virtual_children: RefCell<Vec<crate::gtk::virtual_accessible::RnVirtual>>,
     }
 
+    /// Moves focus into the child that has it, else to the next (or, going
+    /// backward, previous) child that takes it; from the start if none has.
+    fn focus_child_after(
+        container: &gtk::Widget,
+        direction: gtk::DirectionType,
+        backward: bool,
+    ) -> bool {
+        let step = |child: &gtk::Widget| {
+            if backward { child.prev_sibling() } else { child.next_sibling() }
+        };
+        let mut child = container
+            .focus_child()
+            .or_else(|| if backward { container.last_child() } else { container.first_child() });
+        while let Some(current) = child {
+            // GTK itself passes over a hidden or insensitive child.
+            if current.child_focus(direction) {
+                return true;
+            }
+            child = step(&current);
+        }
+        false
+    }
+
     #[glib::object_subclass]
     impl ObjectSubclass for RnLayout {
         const NAME: &'static str = "RnLayout";
@@ -122,6 +145,47 @@ mod imp {
                         if orientation == gtk::Orientation::Horizontal { width } else { height }
                     });
                     (size, size, -1, -1)
+                },
+            )
+        }
+
+        // GTK sorts a container's children by where their centers are; the
+        // framework's order is the declared one, on every backend. The rest
+        // is `gtk_widget_real_focus`.
+        fn focus(&self, direction: gtk::DirectionType) -> bool {
+            crate::gtk::backend::guarded(
+                "RnLayout::focus",
+                crate::gtk::registry::window_of(&*self.obj()),
+                || false,
+                || {
+                    let backward = match direction {
+                        gtk::DirectionType::TabForward => false,
+                        gtk::DirectionType::TabBackward => true,
+                        _ => return self.parent_focus(direction),
+                    };
+                    let container = self.obj();
+                    let container: &gtk::Widget = container.upcast_ref();
+                    if !container.is_focusable() {
+                        return focus_child_after(container, direction, backward);
+                    }
+                    let focus = container.root().and_then(|root| RootExt::focus(&root));
+                    match focus {
+                        Some(focus) if focus == *container => {
+                            !backward && focus_child_after(container, direction, backward)
+                        }
+                        Some(focus) if focus.is_ancestor(container) => {
+                            focus_child_after(container, direction, backward)
+                                || (backward && container.grab_focus())
+                        }
+                        _ if backward => {
+                            focus_child_after(container, direction, backward)
+                                || container.grab_focus()
+                        }
+                        _ => {
+                            container.grab_focus()
+                                || focus_child_after(container, direction, backward)
+                        }
+                    }
                 },
             )
         }

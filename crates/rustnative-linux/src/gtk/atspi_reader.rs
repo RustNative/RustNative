@@ -15,6 +15,9 @@ use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 
+/// `ATSPI_ROLE_PASSWORD_TEXT`.
+const PASSWORD_TEXT: u32 = 40;
+
 /// One accessible, as AT-SPI2 reports it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Accessible {
@@ -155,10 +158,17 @@ impl Client {
     }
 
     fn read(&self, bus: &str, path: &str, depth: usize) -> Accessible {
-        let role = self
-            .call(bus, path, "org.a11y.atspi.Accessible", "GetRoleName", None)
-            .and_then(|reply| reply.child_value(0).get::<String>())
-            .unwrap_or_default();
+        // GTK tells a password field from another by the role's number only.
+        let number = self
+            .call(bus, path, "org.a11y.atspi.Accessible", "GetRole", None)
+            .and_then(|reply| reply.child_value(0).get::<u32>());
+        let role = if number == Some(PASSWORD_TEXT) {
+            "password text".to_owned()
+        } else {
+            self.call(bus, path, "org.a11y.atspi.Accessible", "GetRoleName", None)
+                .and_then(|reply| reply.child_value(0).get::<String>())
+                .unwrap_or_default()
+        };
         let states = self
             .call(bus, path, "org.a11y.atspi.Accessible", "GetState", None)
             .and_then(|reply| reply.child_value(0).get::<Vec<u32>>())
@@ -249,6 +259,15 @@ impl Client {
             .and_then(|reply| reply.child_value(0).get::<bool>())
             .unwrap_or(false)
     }
+
+    /// An accessible's text, all of it, and how many characters it says it
+    /// has: what the Text interface answers any client.
+    fn text(&self, bus: &str, path: &str) -> Option<(String, i32)> {
+        const TEXT: &str = "org.a11y.atspi.Text";
+        let text = self.call(bus, path, TEXT, "GetText", Some(&(0_i32, -1_i32).to_variant()))?;
+        let count = self.property(bus, path, TEXT, "CharacterCount")?;
+        Some((text.child_value(0).get()?, count.get()?))
+    }
 }
 
 /// A request the reader thread carries out.
@@ -263,6 +282,8 @@ pub(crate) enum Request {
     Actions { bus: String, path: String },
     /// Perform an action.
     DoAction { bus: String, path: String, index: i32 },
+    /// Read an accessible's text.
+    Text { bus: String, path: String },
 }
 
 /// What a request answered.
@@ -272,6 +293,7 @@ pub(crate) enum Answer {
     Value(Option<f64>),
     Done(bool),
     Actions(Vec<String>),
+    Text(Option<(String, i32)>),
 }
 
 /// Carries out `request` on a reader thread while the calling (GTK)
@@ -286,6 +308,7 @@ pub(crate) fn ask(request: Request) -> Answer {
             Request::SetValue { bus, path, value } => {
                 Answer::Done(client.set_value(&bus, &path, value))
             }
+            Request::Text { bus, path } => Answer::Text(client.text(&bus, &path)),
             Request::Actions { bus, path } => Answer::Actions(client.actions(&bus, &path)),
             Request::DoAction { bus, path, index } => {
                 Answer::Done(client.do_action(&bus, &path, index))
@@ -334,13 +357,25 @@ pub(crate) fn listen(member: &'static str, during: impl FnOnce()) -> Vec<String>
                         None,
                         None,
                         gio::DBusSignalFlags::NONE,
-                        move |signal| {
-                            recorded
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .push(signal.parameters.print(false).to_string());
-                        },
+                        crate::gtk::callbacks::callback!(
+                            @unbound "AT-SPI event",
+                            None,
+                            || (),
+                            move |signal| {
+                                recorded
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .push(signal.parameters.print(false).to_string());
+                            }
+                        ),
                     );
+                    // A newer GTK (4.22) tells nothing until a client asked
+                    // the registry for it.
+                    let registry = "org.a11y.atspi.Registry";
+                    let asked = ("object:", Vec::<String>::new(), "").to_variant();
+                    client
+                        .call(registry, "/org/a11y/atspi/registry", registry, "RegisterEvent", Some(&asked))
+                        .expect("the registry takes a listener");
                     #[expect(
                         clippy::let_underscore_must_use,
                         reason = "the receiver may have hung up, and then no one is waiting for the answer"
@@ -360,6 +395,8 @@ pub(crate) fn listen(member: &'static str, during: impl FnOnce()) -> Vec<String>
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+    // The registry's word of the listener reaches GTK.
+    crate::gtk::testing::pump_for(Duration::from_millis(200));
     during();
     let until = Instant::now() + Duration::from_millis(700);
     while Instant::now() < until {

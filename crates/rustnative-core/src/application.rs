@@ -532,6 +532,32 @@ impl Application {
         first_error.map_or(Ok(()), Err)
     }
 
+    /// Takes what waits to be written, so that a thread of the backend's
+    /// choosing makes the writes ([`crate::StateWrites::write`]) and the UI
+    /// thread does not wait for the disk. `None` when nothing waits, or what
+    /// was taken before is still being written; then
+    /// [`Self::has_unsaved_state`] says whether to ask again.
+    ///
+    /// Every flush, and so every [`Self::lifecycle`] step that saves and the
+    /// closing of a window, waits for these writes first: a thread that still
+    /// holds them, neither written nor dropped, and flushes waits for itself,
+    /// for ever. Writes that failed, or were never made, are buffered again.
+    pub fn take_state_writes(&mut self) -> Option<crate::StateWrites> {
+        let mut ids = self.windows.keys().copied().collect::<Vec<_>>();
+        ids.sort();
+        let open = ids
+            .iter()
+            .filter_map(|id| Some(self.windows.get(id)?.components.state_cache()))
+            .collect::<Vec<_>>();
+        let writes = crate::StateWrites::new(
+            open.iter()
+                .chain(&self.orphaned_state)
+                .filter_map(|cache| cache.borrow_mut().take_writes()),
+        );
+        self.orphaned_state.retain(|cache| cache.borrow().is_dirty());
+        writes
+    }
+
     /// Whether any window — or a window closed with writes its store
     /// refused — has persisted-state writes not yet flushed: what a
     /// backend's idle flush waits on.

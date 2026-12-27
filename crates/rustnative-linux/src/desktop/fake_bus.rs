@@ -12,6 +12,7 @@
     reason = "test support: a fake service that cannot start is a failed test, said as such"
 )]
 
+use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 
@@ -19,7 +20,8 @@ use gio::prelude::*;
 
 /// A method handler: `(method, parameters) -> reply`, where the reply is
 /// the method's out-arguments as a tuple variant (`()` for none), or the
-/// message of a D-Bus error.
+/// message of a D-Bus error, after its name and `: ` where it is not the
+/// general `org.freedesktop.DBus.Error.Failed`.
 pub(crate) type Handler =
     Arc<dyn Fn(&str, &glib::Variant) -> Result<glib::Variant, String> + Send + Sync>;
 
@@ -47,12 +49,25 @@ enum Command {
     Stop,
 }
 
+/// What a fake recorded, shared with its thread.
+#[derive(Clone, Default)]
+struct Recorded {
+    calls: Arc<Mutex<Vec<Call>>>,
+    /// Our end of each inhibitor lock given out (`Inhibit`): it reads the
+    /// end of the stream once the holder closed its own.
+    locks: Arc<Mutex<Vec<UnixStream>>>,
+}
+
 /// A running fake service.
 pub(crate) struct FakeService {
-    calls: Arc<Mutex<Vec<Call>>>,
+    recorded: Recorded,
     commands: mpsc::Sender<Command>,
     wake: glib::MainContext,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// The bus connection of the code under test, kept open as a running
+    /// application keeps it: GLib closes it with its last user, and what was
+    /// still to be sent is lost.
+    _bus: gio::DBusConnection,
 }
 
 impl FakeService {
@@ -64,11 +79,11 @@ impl FakeService {
     /// When there is no session bus (the test is not running under
     /// `dbus-run-session`) or the name cannot be owned.
     pub(crate) fn start(name: &str, objects: Vec<Object>) -> Self {
-        let calls = Arc::new(Mutex::new(Vec::new()));
+        let recorded = Recorded::default();
         let (commands, receive) = mpsc::channel::<Command>();
         let (ready, started) = mpsc::channel::<glib::MainContext>();
         let name = name.to_owned();
-        let recorded = Arc::clone(&calls);
+        let shared = recorded.clone();
         let thread = std::thread::spawn(move || {
             let context = glib::MainContext::new();
             context
@@ -88,7 +103,7 @@ impl FakeService {
                     .expect("connecting to the session bus");
                     let mut registrations = Vec::new();
                     for object in objects {
-                        registrations.push(register(&connection, object, &recorded));
+                        registrations.push(register(&connection, object, &shared));
                     }
                     let reply = connection
                         .call_sync(
@@ -106,8 +121,14 @@ impl FakeService {
                     assert_eq!(reply.child_value(0).get::<u32>(), Some(1), "owning {name}");
                     ready.send(context.clone()).expect("the test waits for the fake");
                     loop {
-                        context.iteration(true);
-                        match receive.try_recv() {
+                        // Every command there is: two sent together wake the
+                        // context once.
+                        let command = receive.try_recv();
+                        if matches!(command, Err(mpsc::TryRecvError::Empty)) {
+                            context.iteration(true);
+                            continue;
+                        }
+                        match command {
                             Ok(Command::Emit { path, interface, signal, parameters }) => {
                                 #[expect(
                                     clippy::let_underscore_must_use,
@@ -126,8 +147,7 @@ impl FakeService {
                                 )]
                                 let _ = connection.flush_sync(gio::Cancellable::NONE);
                             }
-                            Ok(Command::Stop) | Err(mpsc::TryRecvError::Disconnected) => break,
-                            Err(mpsc::TryRecvError::Empty) => {}
+                            Ok(Command::Stop) | Err(_) => break,
                         }
                     }
                     for registration in registrations {
@@ -146,12 +166,25 @@ impl FakeService {
                 .expect("the fake's context is free");
         });
         let wake = started.recv().expect("the fake service starts");
-        Self { calls, commands, wake, thread: Some(thread) }
+        let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+            .expect("the session bus the fake is on");
+        Self { recorded, commands, wake, thread: Some(thread), _bus: bus }
     }
 
     /// Every call received so far.
     pub(crate) fn calls(&self) -> Vec<Call> {
-        self.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+        self.recorded.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+
+    /// How many of the inhibitor locks given out are still held.
+    pub(crate) fn locks_held(&self) -> usize {
+        use std::io::Read as _;
+        let mut locks =
+            self.recorded.locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Nothing is ever written: a read either would block (held) or
+        // finds the end of the stream (let go).
+        locks.retain_mut(|lock| !lock.read(&mut [0]).is_ok_and(|read| read == 0));
+        locks.len()
     }
 
     /// The calls of `method` received so far.
@@ -201,24 +234,39 @@ impl Drop for FakeService {
 fn register(
     connection: &gio::DBusConnection,
     object: Object,
-    calls: &Arc<Mutex<Vec<Call>>>,
+    recorded: &Recorded,
 ) -> gio::RegistrationId {
     let node = gio::DBusNodeInfo::for_xml(&object.xml).expect("valid introspection XML");
     let interface = node.interfaces().first().cloned().expect("one interface");
     let handler = object.handler;
-    let calls = Arc::clone(calls);
+    let recorded = recorded.clone();
     connection
         .register_object(&object.path, &interface)
         .method_call(move |_, _, path, _, method, parameters, invocation| {
-            calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Call {
+            recorded.calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Call {
                 path: path.to_owned(),
                 method: method.to_owned(),
                 parameters: parameters.clone(),
             });
+            // logind's lock is a descriptor, which a plain reply cannot carry.
+            if method == "Inhibit" {
+                let (ours, theirs) = UnixStream::pair().expect("a socket pair");
+                ours.set_nonblocking(true).expect("a nonblocking read");
+                recorded.locks.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(ours);
+                invocation.return_value_with_unix_fd_list(
+                    Some(&(glib::variant::Handle(0),).to_variant()),
+                    Some(&gio::UnixFDList::from_array([theirs])),
+                );
+                return;
+            }
             match handler(method, &parameters) {
                 Ok(reply) => invocation.return_value(Some(&reply)),
                 Err(message) => {
-                    invocation.return_dbus_error("org.freedesktop.DBus.Error.Failed", &message);
+                    let (name, message) = message
+                        .split_once(": ")
+                        .filter(|(name, _)| name.starts_with("org."))
+                        .unwrap_or(("org.freedesktop.DBus.Error.Failed", &message));
+                    invocation.return_dbus_error(name, message);
                 }
             }
         })

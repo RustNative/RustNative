@@ -34,6 +34,8 @@ mod inspect_integration;
 mod integration;
 pub(crate) mod layout_widget;
 pub(crate) mod lifecycle;
+#[cfg(test)]
+mod lifecycle_integration;
 mod measure;
 pub(crate) mod menu;
 #[cfg(test)]
@@ -42,17 +44,19 @@ pub(crate) mod registry;
 pub(crate) mod rendering;
 #[cfg(test)]
 mod services_integration;
+pub(crate) mod session_end;
 #[cfg(test)]
 mod style_integration;
 pub(crate) mod surface;
 #[cfg(test)]
 mod surface_integration;
-mod teardown;
 #[cfg(test)]
 pub(crate) mod testing;
+pub(crate) mod timer;
 pub(crate) mod virtual_accessible;
 #[cfg(test)]
 mod virtual_list_integration;
+mod x11;
 
 use rustnative_core::{Application, Capability};
 
@@ -136,6 +140,18 @@ pub(crate) fn decorated_by_server(session: &Session) -> bool {
         Some(DisplayServer::Wayland) => matches!(session.desktop(), DesktopEnvironment::Kde),
         _ => false,
     }
+}
+
+/// `(x, y)` as GTK's own coordinates.
+#[allow(clippy::cast_possible_truncation, reason = "widget coordinates are f32 in GTK")]
+pub(crate) fn point(x: f64, y: f64) -> gtk::graphene::Point {
+    gtk::graphene::Point::new(x as f32, y as f32)
+}
+
+/// The pixel nearest to `point`.
+#[allow(clippy::cast_possible_truncation, reason = "a pixel coordinate inside one window")]
+pub(crate) fn pixel(point: gtk::graphene::Point) -> (i32, i32) {
+    (point.x().round() as i32, point.y().round() as i32)
 }
 
 /// A failure on a path where carrying on is right — the state flush on

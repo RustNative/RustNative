@@ -11,11 +11,15 @@
 //! and exits.
 //!
 //! The session bus is per login session, so two people signed in to one
-//! machine each get their own instance.
+//! machine each get their own instance. A bus whose policy lets another
+//! user in changes nothing: a call from another user is refused, and a name
+//! another user holds is not our running instance.
 
 use std::collections::HashMap;
 
 use gio::prelude::*;
+
+use super::held::Held;
 
 const INTERFACE: &str = "org.freedesktop.Application";
 const XML: &str = r#"<node><interface name="org.freedesktop.Application">
@@ -41,44 +45,17 @@ pub enum Claim {
     First(Instance),
     /// Another instance runs.
     AlreadyRunning,
-    /// There is no session bus (or the id is not a bus name): every launch
-    /// runs on its own.
+    /// There is no session bus, the id is not a bus name, or another user
+    /// holds it: every launch runs on its own.
     Unavailable,
 }
 
-/// The first instance's registration.
+/// The first instance's registration. The name goes first, so that a launch
+/// never finds it owned with nothing served behind it.
 #[derive(Debug)]
 pub struct Instance {
-    connection: gio::DBusConnection,
-    registration: Option<gio::RegistrationId>,
-    name: String,
-}
-
-impl Drop for Instance {
-    fn drop(&mut self) {
-        if let Some(registration) = self.registration.take() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best effort while tearing down: the bus connection may already be closed"
-            )]
-            let _ = self.connection.unregister_object(registration);
-        }
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "best effort while tearing down: the bus connection may already be closed"
-        )]
-        let _ = self.connection.call_sync(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "ReleaseName",
-            Some(&(self.name.as_str(),).to_variant()),
-            None,
-            gio::DBusCallFlags::NONE,
-            2_000,
-            gio::Cancellable::NONE,
-        );
-    }
+    _name: Held,
+    _object: Held,
 }
 
 /// The object path for `app_id` (`com.example.Notes` → `/com/example/Notes`).
@@ -108,6 +85,16 @@ fn token_of(data: &HashMap<String, glib::Variant>) -> Option<String> {
         .find_map(|key| data.get(*key).and_then(glib::Variant::get::<String>))
 }
 
+/// What an `Open` of `uris` asks for: one activation per link, or only to
+/// come forward when none is one. The token brings the window forward once.
+fn opened(uris: Vec<String>, mut token: Option<String>) -> Vec<Activation> {
+    let links: Vec<String> = uris.into_iter().filter(|uri| super::is_link(uri)).collect();
+    if links.is_empty() {
+        return vec![Activation { url: None, token }];
+    }
+    links.into_iter().map(|url| Activation { url: Some(url), token: token.take() }).collect()
+}
+
 /// Claims the single instance of `app_id`; `activated` hears every later
 /// launch. Runs on the thread whose main context delivers `activated`.
 pub fn claim(app_id: &str, activated: impl Fn(Activation) + 'static) -> Claim {
@@ -129,65 +116,70 @@ fn claim_on(
     // sees the name always finds the interface.
     let Ok(info) = gio::DBusNodeInfo::for_xml(XML) else { return Claim::Unavailable };
     let Some(interface) = info.lookup_interface(INTERFACE) else { return Claim::Unavailable };
-    let registration = connection
+    let Ok(registration) = connection
         .register_object(&object_path(app_id), &interface)
         .method_call(crate::gtk::callbacks::dbus_method!(
             "single-instance method",
-            move |_, _, _, _, method, parameters, invocation| {
-                let activation = match method {
+            move |method, parameters, invocation| {
+                let activations = match method {
                     "Open" => parameters
                         .get::<(Vec<String>, HashMap<String, glib::Variant>)>()
-                        .map(|(uris, data)| Activation {
-                            url: uris.into_iter().next(),
-                            token: token_of(&data),
-                        }),
+                        .map(|(uris, data)| opened(uris, token_of(&data))),
                     "Activate" => parameters
                         .get::<(HashMap<String, glib::Variant>,)>()
-                        .map(|(data,)| Activation { url: None, token: token_of(&data) }),
+                        .map(|(data,)| opened(Vec::new(), token_of(&data))),
                     "ActivateAction" => parameters
                         .get::<(String, Vec<glib::Variant>, HashMap<String, glib::Variant>)>()
-                        .map(|(_, _, data)| Activation { url: None, token: token_of(&data) }),
+                        .map(|(_, _, data)| opened(Vec::new(), token_of(&data))),
                     _ => None,
                 };
-                if let Some(activation) = activation {
-                    activated(activation);
-                }
+                activations.unwrap_or_default().into_iter().for_each(&activated);
                 invocation.return_value(None);
             }
         ))
         .build()
-        .ok();
-    let reply = connection.call_sync(
-        Some("org.freedesktop.DBus"),
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-        "RequestName",
-        // DBUS_NAME_FLAG_DO_NOT_QUEUE
-        Some(&(app_id, 4_u32).to_variant()),
-        None,
-        gio::DBusCallFlags::NONE,
-        2_000,
-        gio::Cancellable::NONE,
-    );
-    match reply.ok().and_then(|reply| reply.child_value(0).get::<u32>()) {
-        // DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER, or already ours.
-        Some(1 | 4) => Claim::First(Instance {
-            connection: connection.clone(),
-            registration,
-            name: app_id.to_owned(),
-        }),
-        Some(_) => {
-            if let Some(registration) = registration {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "best effort while tearing down: the bus connection may already be closed"
-                )]
-                let _ = connection.unregister_object(registration);
+    else {
+        return Claim::Unavailable;
+    };
+    // Withdrawn again on every way out but the first instance's.
+    let object = Held::object(connection, registration);
+    // Twice: an owner the bus cannot say anything about may just have gone,
+    // and then the name is free (review A12).
+    for _ in 0..2 {
+        let reply = connection.call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "RequestName",
+            // DBUS_NAME_FLAG_DO_NOT_QUEUE
+            Some(&(app_id, 4_u32).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            2_000,
+            gio::Cancellable::NONE,
+        );
+        match reply.ok().and_then(|reply| reply.child_value(0).get::<u32>()) {
+            // DBUS_REQUEST_NAME_REPLY_PRIMARY_OWNER, or already ours.
+            Some(1 | 4) => {
+                return Claim::First(Instance {
+                    _name: Held::name(connection, app_id),
+                    _object: object,
+                });
             }
-            Claim::AlreadyRunning
+            Some(_) => match super::same_user(connection, Some(app_id)) {
+                Some(true) => return Claim::AlreadyRunning,
+                Some(false) => return Claim::Unavailable,
+                None => {}
+            },
+            // The bus may have granted it all the same, and a name with
+            // nothing behind it would swallow every later launch.
+            None => {
+                drop(Held::name(connection, app_id));
+                return Claim::Unavailable;
+            }
         }
-        None => Claim::Unavailable,
     }
+    Claim::Unavailable
 }
 
 /// This launch's activation token, from the environment the launcher set.
@@ -216,19 +208,37 @@ fn forward_on(
         Some(url) => ("Open", (vec![url.to_owned()], platform_data(token)).to_variant()),
         None => ("Activate", (platform_data(token),).to_variant()),
     };
-    connection
-        .call_sync(
-            Some(app_id),
-            &object_path(app_id),
-            INTERFACE,
-            method,
-            Some(&arguments),
-            None,
-            gio::DBusCallFlags::NO_AUTO_START,
-            5_000,
-            gio::Cancellable::NONE,
-        )
-        .is_ok()
+    // A link may carry a secret (a sign-in's code): never to another user. So
+    // the connection asked about is the one called, whoever owns the name by
+    // then (review A11).
+    let owner = connection.call_sync(
+        Some("org.freedesktop.DBus"),
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetNameOwner",
+        Some(&(app_id,).to_variant()),
+        None,
+        gio::DBusCallFlags::NONE,
+        2_000,
+        gio::Cancellable::NONE,
+    );
+    let Some(owner) = owner.ok().and_then(|reply| reply.child_value(0).get::<String>()) else {
+        return false;
+    };
+    super::same_user(connection, Some(&owner)) == Some(true)
+        && connection
+            .call_sync(
+                Some(&owner),
+                &object_path(app_id),
+                INTERFACE,
+                method,
+                Some(&arguments),
+                None,
+                gio::DBusCallFlags::NO_AUTO_START,
+                5_000,
+                gio::Cancellable::NONE,
+            )
+            .is_ok()
 }
 
 #[cfg(test)]
@@ -242,6 +252,24 @@ mod tests {
         assert!(is_bus_name("com.example.Notes"));
         assert!(!is_bus_name("Notes"), "a bus name needs two elements");
         assert!(!is_bus_name(":1.42"));
+    }
+
+    // L6-F32
+    #[test]
+    fn every_link_of_an_open_is_delivered_and_what_is_no_link_is_not() {
+        let uris = ["notes://a", "notes://b\r\n", "/etc/passwd", "notes://c"].map(str::to_owned);
+        let link = |url: &str, token: Option<&str>| Activation {
+            url: Some(url.to_owned()),
+            token: token.map(str::to_owned),
+        };
+        assert_eq!(
+            opened(uris.to_vec(), Some("t".to_owned())),
+            [link("notes://a", Some("t")), link("notes://c", None)]
+        );
+        assert_eq!(
+            opened(vec!["nothing".to_owned()], Some("t".to_owned())),
+            [Activation { url: None, token: Some("t".to_owned()) }]
+        );
     }
 
     #[test]
@@ -282,6 +310,24 @@ mod tests {
                                 gio::Cancellable::NONE,
                             )
                             .expect("a second connection");
+                            // Review A11: a name can change hands between the
+                            // check and the call, a connection cannot.
+                            let addressed =
+                                std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+                            let log = std::sync::Arc::clone(&addressed);
+                            connection.add_filter(crate::gtk::callbacks::callback!(
+                                @unbound "test message filter",
+                                None,
+                                || None,
+                                move |_, message, incoming| {
+                                    let ours = !incoming
+                                        && message.interface().is_some_and(|on| on == INTERFACE);
+                                    if let (true, Some(to)) = (ours, message.destination()) {
+                                        log.lock().expect("the log").push(to.to_string());
+                                    }
+                                    Some(message.clone())
+                                }
+                            ));
                             let claimed =
                                 matches!(claim_on(&connection, &id, |_| {}), Claim::AlreadyRunning);
                             let opened = forward_on(
@@ -291,6 +337,12 @@ mod tests {
                                 Some("token-1"),
                             );
                             let activated = forward_on(&connection, &id, None, None);
+                            let addressed = addressed.lock().expect("the log").clone();
+                            assert_eq!(addressed.len(), 2, "{addressed:?}");
+                            assert!(
+                                addressed.iter().all(|to| to.starts_with(':')),
+                                "{addressed:?}"
+                            );
                             (claimed, opened, activated)
                         })
                         .expect("a free context")
@@ -318,5 +370,116 @@ mod tests {
                 assert!(matches!(claim("NotABusName", |_| {}), Claim::Unavailable));
             })
             .expect("a free context");
+    }
+
+    /// What a process of another user is to do to the session bus:
+    /// `open <id>` or `hold <id>`.
+    const OTHER_USER_DOES: &str = "RUSTNATIVE_OTHER_USER_DOES";
+
+    /// Runs as the other user, started by
+    /// [`another_user_can_neither_open_a_link_here_nor_pass_for_this_application`].
+    #[test]
+    #[ignore = "the other user's half of a test, run by it"]
+    fn child_another_user_does() {
+        let what = std::env::var(OTHER_USER_DOES).expect("what to do");
+        let (what, app_id) = what.split_once(' ').expect("two words");
+        let connection = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+            .expect("the bus lets another user in");
+        if what == "hold" {
+            let held = claim(app_id, |_| {});
+            assert!(matches!(held, Claim::First(_)), "{held:?}");
+            println!("held");
+            // Until the parent closes its end.
+            let read = std::io::Read::read_to_end(&mut std::io::stdin(), &mut Vec::new());
+            assert!(read.is_ok());
+            return;
+        }
+        let refused = connection
+            .call_sync(
+                Some(app_id),
+                &object_path(app_id),
+                INTERFACE,
+                "Open",
+                Some(&(vec!["notes://theirs".to_owned()], platform_data(None)).to_variant()),
+                None,
+                gio::DBusCallFlags::NO_AUTO_START,
+                5_000,
+                gio::Cancellable::NONE,
+            )
+            .expect_err("a call from another user");
+        // Ours, not the bus daemon's own policy.
+        assert!(refused.message().contains("only the person running"), "{refused}");
+    }
+
+    // Task 6.5: run by the CI job `linux-other-user`, whose runner lets it
+    // start a process as `nobody`; `RUSTNATIVE_OTHER_USER` names the user.
+    #[test]
+    #[ignore = "needs a second user and a sudo that asks nothing"]
+    fn another_user_can_neither_open_a_link_here_nor_pass_for_this_application() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let user = std::env::var("RUSTNATIVE_OTHER_USER").expect("the second user's name");
+        // The build directory may be closed to the other user.
+        let directory =
+            std::env::temp_dir().join(format!("rustnative-other-user-{}", std::process::id()));
+        std::fs::create_dir(&directory).expect("a directory");
+        let program = directory.join("tests");
+        std::fs::copy(std::env::current_exe().expect("this binary"), &program).expect("a copy");
+        for path in [&directory, &program] {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+                .expect("readable by all");
+        }
+        let bus = std::env::var("DBUS_SESSION_BUS_ADDRESS").expect("a session bus");
+        let run = |what: &str, app_id: &str| {
+            std::process::Command::new("sudo")
+                .args(["-n", "-u", &user, "env"])
+                .arg(format!("DBUS_SESSION_BUS_ADDRESS={bus}"))
+                .arg(format!("{OTHER_USER_DOES}={what} {app_id}"))
+                .arg(&program)
+                .args(["desktop::single_instance::tests::child_another_user_does", "--exact"])
+                .args(["--ignored", "--nocapture"])
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .spawn()
+                .expect("sudo starts it")
+        };
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let ours = format!("dev.rustnative.Ours{}", std::process::id());
+                let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+                let log = std::rc::Rc::clone(&heard);
+                let claimed = claim(&ours, move |activation| log.borrow_mut().push(activation));
+                assert!(matches!(claimed, Claim::First(_)));
+                let mut opening = run("open", &ours);
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+                let status = loop {
+                    assert!(std::time::Instant::now() < until, "the other user's call hangs");
+                    if let Some(status) = opening.try_wait().expect("a child") {
+                        break status;
+                    }
+                    if !context.iteration(false) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                };
+                assert!(status.success(), "it was not refused as it should be");
+                assert_eq!(*heard.borrow(), [], "nothing of it was delivered");
+
+                let theirs = format!("dev.rustnative.Theirs{}", std::process::id());
+                let mut holding = run("hold", &theirs);
+                let mut said = std::io::BufReader::new(holding.stdout.take().expect("piped"));
+                let mut line = String::new();
+                while !line.contains("held") {
+                    line.clear();
+                    let read = std::io::BufRead::read_line(&mut said, &mut line);
+                    assert!(read.is_ok_and(|read| read > 0), "the other user holds no name");
+                }
+                let claimed = claim(&theirs, |_| {});
+                assert!(matches!(claimed, Claim::Unavailable), "{claimed:?}");
+                assert!(!forward(&theirs, Some("notes://secret"), None), "a link was sent to them");
+                drop(holding.stdin.take());
+                assert!(holding.wait().is_ok_and(|status| status.success()));
+            })
+            .expect("a free context");
+        std::fs::remove_dir_all(&directory).expect("cleaned up");
     }
 }

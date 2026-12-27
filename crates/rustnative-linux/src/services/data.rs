@@ -22,9 +22,9 @@ impl Conditions for LinuxConditions {
     }
 
     fn charging(&self) -> bool {
-        // UPower's `OnBattery`; a machine without UPower (a desktop, a
-        // container) is taken to be on external power, as Windows reports
-        // a desktop.
+        // UPower's `OnBattery`; without UPower, what the kernel says of the
+        // batteries. A machine with none (a desktop, a container) is on
+        // external power, as Windows reports a desktop.
         let reply =
             gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE).ok().and_then(|bus| {
                 bus.call_sync(
@@ -43,13 +43,26 @@ impl Conditions for LinuxConditions {
         let on_battery = reply
             .and_then(|reply| reply.child_value(0).as_variant())
             .and_then(|value| value.get::<bool>())
-            .unwrap_or(false);
+            .unwrap_or_else(|| discharging(std::path::Path::new("/sys/class/power_supply")));
         !on_battery
     }
 }
 
+/// Whether a battery that powers the machine is discharging, by the kernel's
+/// list of power supplies in `directory`.
+fn discharging(directory: &std::path::Path) -> bool {
+    let Ok(supplies) = std::fs::read_dir(directory) else { return false };
+    supplies.filter_map(Result::ok).any(|supply| {
+        let says = |file: &str, what: &str| {
+            std::fs::read_to_string(supply.path().join(file)).is_ok_and(|text| text.trim() == what)
+        };
+        // A mouse's or a headset's battery has the scope `Device`.
+        says("type", "Battery") && !says("scope", "Device") && says("status", "Discharging")
+    })
+}
+
 /// Decodes the formats of gdk-pixbuf's loaders that report their size
-/// before they allocate ([`SIZE_FIRST`]: PNG, JPEG, GIF, BMP, TIFF, ICO,
+/// before they allocate (`SIZE_FIRST`: PNG, JPEG, GIF, BMP, TIFF, ICO,
 /// TGA, PNM, XPM, XBM, and SVG), scaling down while decoding where the
 /// loader can. Every other loader is refused outright, before it sees the
 /// bytes: it might allocate before it says how large the image is. Of the
@@ -278,8 +291,36 @@ mod tests {
         ani.extend_from_slice(&4_u32.to_le_bytes());
         ani.extend_from_slice(b"ACON");
         let error = PixbufDecoder.decode(&ani, Some((64, 64))).err().unwrap_or_default();
-        assert!(error.contains("not known to report its size"), "{error}");
+        // A gdk-pixbuf built without that loader has none to refuse.
+        let none =
+            gdk_pixbuf::PixbufLoader::with_mime_type("application/x-navi-animation").is_err();
+        let refusal =
+            if none { "not an image gdk-pixbuf reads" } else { "not known to report its size" };
+        assert!(error.contains(refusal), "{error}");
         assert_eq!(PixbufDecoder.dimensions(&ani), None);
+    }
+
+    // L6-F32
+    #[test]
+    fn without_upower_the_kernel_says_whether_a_battery_powers_the_machine() {
+        let root = std::env::temp_dir().join(format!("rustnative-power-{}", std::process::id()));
+        let supply = |name: &str, files: &[(&str, &str)]| {
+            let directory = root.join(name);
+            std::fs::create_dir_all(&directory).expect("a directory");
+            for (file, text) in files {
+                std::fs::write(directory.join(file), format!("{text}\n")).expect("a file");
+            }
+        };
+        assert!(!discharging(&root), "no batteries at all");
+        supply("AC", &[("type", "Mains")]);
+        let mouse = [("type", "Battery"), ("scope", "Device"), ("status", "Discharging")];
+        supply("hid", &mouse);
+        assert!(!discharging(&root), "a mouse does not power the machine");
+        supply("BAT0", &[("type", "Battery"), ("status", "Discharging")]);
+        assert!(discharging(&root));
+        supply("BAT0", &[("status", "Charging")]);
+        assert!(!discharging(&root));
+        std::fs::remove_dir_all(&root).expect("cleaned up");
     }
 
     #[test]

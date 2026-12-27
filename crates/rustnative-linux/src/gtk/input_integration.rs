@@ -14,10 +14,10 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use rustnative_core::{
-    Application, ClipboardAction, Command, CommandId, Component, ComponentContext, Composition,
-    Cursor, DragData, DropEffect, Event, InputInterest, InputRequests, KeyCode, KeyModifiers,
-    LayoutStyle, Node, NodeId, PointerButton, PointerButtons, PointerKind, PointerPhase, Shortcut,
-    Size, SizeMode, WheelDelta, Window, WindowId,
+    Alignment, Application, ClipboardAction, Command, CommandId, Component, ComponentContext,
+    Composition, Cursor, DragData, DropEffect, Event, InputInterest, InputRequests, KeyCode,
+    KeyModifiers, LayoutStyle, Node, NodeId, PointerButton, PointerButtons, PointerKind,
+    PointerPhase, Rect, RowStyle, Shortcut, Size, SizeMode, WheelDelta, Window, WindowId,
 };
 
 use super::backend::{Work, post};
@@ -52,6 +52,11 @@ impl Component for Surface {
         if matches!(event, Event::DragEnter { .. } | Event::DragOver { .. }) {
             if let Some(input) = &self.input {
                 input.set_drop_effect(DropEffect::Copy);
+            }
+        }
+        if matches!(event, Event::KeyDown { key: KeyCode::Function(2), .. }) {
+            if let Some(input) = &self.input {
+                input.set_caret_area("custom", Rect::new(7, 9, 1, 16));
             }
         }
         self.log.borrow_mut().push(event);
@@ -312,6 +317,277 @@ fn pointer_samples_reach_the_interested_node_in_its_coordinates() {
 }
 
 #[test]
+fn a_finger_and_a_pen_reach_the_component_as_what_they_are() {
+    on_gtk(|| {
+        let log: Log = Rc::default();
+        let (mut application, log) = launch(&log);
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let (x, y) = pad_origin(&harness);
+        for (kind, id) in [(PointerKind::Touch, 11), (PointerKind::Pen, 12)] {
+            for (phase, buttons) in [
+                (PointerPhase::Down, PointerButtons::none().with(PointerButton::Primary)),
+                (PointerPhase::Up, PointerButtons::none()),
+            ] {
+                let raw = Raw::Sample {
+                    phase,
+                    pointer: id,
+                    sequence: (kind == PointerKind::Touch).then_some(1),
+                    kind,
+                    x: x + 10.0,
+                    y: y + 10.0,
+                    button: Some(PointerButton::Primary),
+                    buttons,
+                    modifiers: KeyModifiers::default(),
+                    pressure: (kind == PointerKind::Pen).then_some(0.5),
+                    tilt: (kind == PointerKind::Pen).then_some((10.0, -20.0)),
+                    rotation: None,
+                };
+                super::backend::answer(WindowId::PRIMARY, |registry| {
+                    registry.pointer(WindowId::PRIMARY, raw)
+                });
+            }
+        }
+        harness.pump();
+        let downs: Vec<(PointerKind, Option<f32>, bool)> = log
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                Event::PointerDown { pointer, .. } => {
+                    Some((pointer.kind(), pointer.pressure(), pointer.tilt().is_some()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(downs, [(PointerKind::Touch, None, false), (PointerKind::Pen, Some(0.5), true)]);
+    });
+}
+
+// L6-F41
+#[test]
+fn a_back_button_is_held_until_its_own_release() {
+    on_gtk(|| {
+        let log: Log = Rc::default();
+        let (mut application, log) = launch(&log);
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let (x, y) = pad_origin(&harness);
+        // What GDK says: it has no modifier for this button.
+        let none = PointerButtons::none();
+        for (phase, button) in [
+            (PointerPhase::Down, Some(PointerButton::Back)),
+            (PointerPhase::Move, None),
+            (PointerPhase::Up, Some(PointerButton::Back)),
+            (PointerPhase::Move, None),
+        ] {
+            super::backend::answer(WindowId::PRIMARY, |registry| {
+                registry.pointer(WindowId::PRIMARY, sample(phase, x + 10.0, y + 10.0, button, none))
+            });
+        }
+        harness.pump();
+        let held: Vec<bool> = log
+            .borrow()
+            .iter()
+            .filter_map(|event| match event {
+                Event::PointerDown { pointer, .. }
+                | Event::PointerMove { pointer, .. }
+                | Event::PointerUp { pointer, .. } => {
+                    Some(pointer.buttons().contains(PointerButton::Back))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(held, [true, true, false, false]);
+    });
+}
+
+mod heard_im {
+    //! An input method that writes down where it is told the caret is.
+
+    use std::cell::Cell;
+
+    use gtk::glib;
+    use gtk::subclass::prelude::*;
+
+    #[derive(Default)]
+    pub struct HeardIm(pub(super) Cell<Option<(i32, i32, i32, i32)>>);
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for HeardIm {
+        const NAME: &'static str = "RnTestHeardIm";
+        type Type = super::HeardIm;
+        type ParentType = gtk::IMContext;
+    }
+
+    impl ObjectImpl for HeardIm {}
+
+    impl IMContextImpl for HeardIm {
+        fn set_cursor_location(&self, area: &gtk::gdk::Rectangle) {
+            crate::gtk::backend::guarded(
+                "HeardIm::set_cursor_location",
+                None,
+                || (),
+                || self.0.set(Some((area.x(), area.y(), area.width(), area.height()))),
+            );
+        }
+    }
+}
+
+gtk::glib::wrapper! {
+    pub struct HeardIm(ObjectSubclass<heard_im::HeardIm>) @extends gtk::IMContext;
+}
+
+// L6-F66, and U43 review T2: what the input method itself was told.
+#[test]
+fn the_input_method_is_told_where_the_caret_is() {
+    on_gtk(|| {
+        let log: Log = Rc::default();
+        let (mut application, _log) = launch(&log);
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let window = harness.gtk_window(WindowId::PRIMARY).expect("a window");
+        window.present();
+        let custom = harness.expect("custom");
+        custom.grab_focus();
+        harness.pump();
+        // A context that comes once the caret was told to another one.
+        let im: HeardIm = gtk::glib::Object::new();
+        harness.with_registry(|registry| {
+            let input = &mut registry.windows.get_mut(&WindowId::PRIMARY).expect("open").input;
+            input.im = Some(im.clone().upcast());
+            registry.after_change(WindowId::PRIMARY).expect("applied");
+        });
+        let told = || {
+            harness.pump();
+            gtk::subclass::prelude::ObjectSubclassIsExt::imp(&im).0.get()
+        };
+        let corner = || {
+            let origin = gtk::graphene::Point::new(0.0, 0.0);
+            let point = custom.compute_point(&window, &origin).expect("same tree");
+            #[allow(clippy::cast_possible_truncation, reason = "a pixel coordinate")]
+            (point.x().round() as i32, point.y().round() as i32)
+        };
+        pump_until("the corner, before the node says more", Duration::from_secs(2), || {
+            let (x, y) = corner();
+            told() == Some((x, y, 0, 0))
+        });
+        post(Work::Key {
+            window: WindowId::PRIMARY,
+            key: KeyCode::Function(2),
+            modifiers: KeyModifiers::default(),
+            pressed: true,
+        });
+        pump_until("the caret the node drew", Duration::from_secs(2), || {
+            let (x, y) = corner();
+            told() == Some((x + 7, y + 9, 1, 16))
+        });
+    });
+}
+
+/// A row whose children have their centers at different heights.
+struct Uneven;
+
+impl Component for Uneven {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn update(&mut self, _event: Event) {}
+    fn view(&self) -> Node {
+        let tall = LayoutStyle::new().width(SizeMode::Fixed(80)).height(SizeMode::Fixed(120));
+        let low = LayoutStyle::new().width(SizeMode::Fixed(80)).height(SizeMode::Fixed(30));
+        Node::row_with_layout(
+            "row",
+            [
+                Node::button_with_layout("first", "First", tall),
+                Node::button_with_layout("second", "Second", low),
+                Node::button_with_layout("third", "Third", tall),
+            ],
+            LayoutStyle::new(),
+            RowStyle::new().align_items(Alignment::Start),
+        )
+    }
+}
+
+#[test]
+fn tab_follows_the_declared_order_whatever_the_children_s_places() {
+    on_gtk(|| {
+        let mut application =
+            Application::new(Uneven::new(()), Window::new("Tab", Size::new(320, 240)));
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let window = harness.gtk_window(WindowId::PRIMARY).expect("a window");
+        window.present();
+        harness.settle();
+        let walk = |direction| {
+            window.child_focus(direction);
+            let focus = gtk::prelude::GtkWindowExt::focus(&window).expect("something has focus");
+            ["first", "second", "third"]
+                .into_iter()
+                .find(|key| harness.expect(key) == focus)
+                .expect("one of the three")
+        };
+        let forward = [0; 3].map(|_| walk(gtk::DirectionType::TabForward));
+        assert_eq!(forward, ["first", "second", "third"]);
+        let backward = [0; 2].map(|_| walk(gtk::DirectionType::TabBackward));
+        assert_eq!(backward, ["second", "first"]);
+    });
+}
+
+// L6-F11
+#[test]
+fn a_shortcut_works_on_a_layout_without_latin_letters() {
+    /// The keycode of C on every evdev keyboard, XTest's included.
+    const C: u32 = 54;
+    if std::env::var("RUSTNATIVE_PRIVATE_X").as_deref() != Ok("1") {
+        crate::skip::skip("changes the X server's layouts (tools/linux-session.sh xvfb)");
+        return;
+    }
+    // On the GTK thread, so no other test types while the layouts differ.
+    let read = on_gtk(|| {
+        let layouts = |layouts: &str| {
+            std::process::Command::new("setxkbmap").args(["-layout", layouts]).status()
+        };
+        let set = layouts("us,ru,il").ok()?;
+        assert!(set.success(), "setxkbmap sets the layouts");
+        let display = gtk::gdk::Display::default().expect("a display");
+        let typed = |group| {
+            display
+                .translate_key(C, gtk::gdk::ModifierType::empty(), group)
+                .map(|(keyval, _, _, _)| keyval)
+        };
+        // GDK hears of the new layouts from the server.
+        let start = std::time::Instant::now();
+        while typed(1) != Some(gtk::gdk::Key::Cyrillic_es)
+            && start.elapsed() < Duration::from_secs(5)
+        {
+            super::testing::pump_for(Duration::from_millis(20));
+        }
+        let read = [0_u32, 1, 2].map(|group| {
+            typed(i32::try_from(group).expect("small")).map(|keyval| {
+                super::input::keys::key_code(
+                    keyval,
+                    super::input::keys::unshifted(&display, C, group),
+                )
+            })
+        });
+        assert!(layouts("us").is_ok_and(|status| status.success()), "the layout is put back");
+        Some(read)
+    });
+    match read {
+        Some(read) => {
+            assert_eq!(read, [Some(KeyCode::Character('C')); 3], "US, Russian and Hebrew");
+        }
+        None => crate::skip::skip("setxkbmap is not installed"),
+    }
+}
+
+#[test]
 fn a_drop_negotiates_through_the_component() {
     on_gtk(|| {
         let log: Log = Rc::default();
@@ -422,5 +698,136 @@ fn real_x11_input_reaches_the_component() {
                 .iter()
                 .any(|event| matches!(event, Event::KeyDown { key: KeyCode::Character('H'), .. }))
         );
+    });
+}
+
+/// Gives the X server its plain layout back.
+struct UsKeyboard;
+
+impl Drop for UsKeyboard {
+    fn drop(&mut self) {
+        let restored = std::process::Command::new("setxkbmap").args(["us", "-option"]).status();
+        if !restored.is_ok_and(|status| status.success()) {
+            eprintln!("the X server keeps this test's keyboard layout");
+        }
+    }
+}
+
+// L6-F11, and U43 review T1: the keys of a person whose layout is Russian
+// at that moment, from the X server to the command they mean, once.
+#[test]
+fn a_real_ctrl_s_on_a_russian_layout_reaches_its_command_once() {
+    if std::env::var("RUSTNATIVE_PRIVATE_X").as_deref() != Ok("1") {
+        crate::skip::skip(
+            "it changes the X server's keyboard, so it needs a private one \
+             (tools/linux-session.sh xvfb)",
+        );
+        return;
+    }
+    on_gtk(|| {
+        let run = |program: &str, arguments: &[&str]| {
+            let status = std::process::Command::new(program).args(arguments).status();
+            assert!(status.is_ok_and(|status| status.success()), "{program} {arguments:?}");
+        };
+        let log: Log = Rc::default();
+        let (mut application, log) = launch(&log);
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let window = harness.gtk_window(WindowId::PRIMARY).expect("a window");
+        window.present();
+        harness.expect("custom").grab_focus();
+        let xid = window
+            .surface()
+            .and_downcast::<gdk4_x11::X11Surface>()
+            .expect("an X11 surface")
+            .xid()
+            .to_string();
+        // With no window manager, the keyboard follows the pointer.
+        run("xdotool", &["mousemove", "--window", &xid, "20", "20"]);
+        let _restored = UsKeyboard;
+        // xdotool sends every key in the first layout, so that is the Russian
+        // one, whose S key types ы.
+        run("setxkbmap", &["-layout", "ru,us"]);
+        super::testing::pump_for(Duration::from_millis(200));
+        // Keys by their code, as a keyboard sends them.
+        run("xdotool", &["key", "39"]);
+        let typed = |log: &Log| {
+            events(log, |event| matches!(event, Event::TextInput { text, .. } if text == "ы"))
+        };
+        pump_until("the layout to be Russian", Duration::from_secs(5), || {
+            harness.pump();
+            !typed(&log).is_empty()
+        });
+        log.borrow_mut().clear();
+        run("xdotool", &["key", "ctrl+39"]);
+        super::testing::pump_for(Duration::from_millis(500));
+        harness.pump();
+        let commands = events(&log, |event| matches!(event, Event::Command { .. }));
+        assert_eq!(commands, [Event::Command { id: SAVE }]);
+        assert!(typed(&log).is_empty(), "a shortcut types nothing");
+    });
+}
+
+/// A real input method: `ibus-hangul` composes two syllables from keys the
+/// X server delivers, into GTK's own field and into a node the application
+/// draws itself. The CI job `linux-ibus` starts the daemon and its Hangul
+/// engine, already in Hangul mode.
+#[test]
+#[ignore = "needs an ibus daemon with its Hangul engine"]
+fn ibus_hangul_composes_into_a_field_and_into_a_drawn_node() {
+    on_gtk(|| {
+        let log: Log = Rc::default();
+        let (mut application, log) = launch(&log);
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let window = harness.gtk_window(WindowId::PRIMARY).expect("a window");
+        window.present();
+        harness.pump();
+        let xid = window
+            .surface()
+            .and_downcast::<gdk4_x11::X11Surface>()
+            .expect("an X11 surface")
+            .xid()
+            .to_string();
+        // ㅎㅏㄴ ㄱㅡㄹ on the two-set layout; the space commits the last.
+        let keys = |keys: &[&str]| {
+            let mut arguments = vec!["windowfocus", "--sync", &xid, "key", "--delay", "60"];
+            arguments.extend(keys);
+            let pressed = std::process::Command::new("xdotool").args(arguments).status();
+            assert!(pressed.is_ok_and(|status| status.success()), "xdotool presses keys");
+        };
+        let word = ["g", "k", "s", "r", "m", "f", "space"];
+        let soon = Duration::from_secs(10);
+
+        harness.expect("field").grab_focus();
+        harness.pump();
+        keys(&word);
+        pump_until("the word in the field", soon, || {
+            harness.pump();
+            harness.expect_as::<gtk::Entry>("field").text().trim_end() == "한글"
+        });
+
+        log.borrow_mut().clear();
+        harness.expect("custom").grab_focus();
+        harness.pump();
+        keys(&word);
+        let committed = || -> String {
+            log.borrow()
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Composition { composition: Composition::Committed { text }, .. }
+                    | Event::TextInput { text, .. } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect()
+        };
+        pump_until("the word in the drawn node", soon, || {
+            harness.pump();
+            committed().trim_end() == "한글"
+        });
+        let previews = events(&log, |event| {
+            matches!(event, Event::Composition { composition: Composition::Updated { .. }, .. })
+        });
+        assert!(previews.len() >= 4, "each syllable was shown as it grew: {previews:?}");
     });
 }

@@ -7,7 +7,9 @@
 //!    window, every widget callback, and every queued work item that runs
 //!    while the loop does.
 //! 2. The backend is single-threaded: GTK is only ever touched from the
-//!    thread that initialized it, and so is this reference.
+//!    thread that initialized it, and so is this reference. That thread owns
+//!    GLib's default main context for the life of the process (`gtk::init`
+//!    acquires it), which a debug build checks at every use.
 //! 3. Every use goes through [`HostRef::with`], whose closure scope makes
 //!    the borrow's extent visible; the backend's work queue guarantees no
 //!    callback re-enters while one is running (`backend::Backend::enter`).
@@ -26,6 +28,14 @@ use std::ptr::NonNull;
 pub(crate) struct HostRef<T> {
     ptr: NonNull<T>,
     _owner: PhantomData<*mut T>,
+}
+
+/// Point 2, checked: this thread owns the main context GTK runs on.
+fn assert_main_context() {
+    debug_assert!(
+        gtk::glib::MainContext::default().is_owner(),
+        "the application is only reached from the GTK thread, which owns the default main context"
+    );
 }
 
 impl<T> Clone for HostRef<T> {
@@ -52,6 +62,7 @@ impl<T> HostRef<T> {
     /// may still be dereferenced; [`HostRef::with`] is the only access
     /// path.
     pub(crate) unsafe fn new(value: &mut T) -> Self {
+        assert_main_context();
         Self { ptr: NonNull::from(value), _owner: PhantomData }
     }
 
@@ -63,6 +74,7 @@ impl<T> HostRef<T> {
     /// `f`, and `f` must not reach a path that calls `with` on another copy
     /// of this reference.
     pub(crate) unsafe fn with<R>(self, f: impl FnOnce(&mut T) -> R) -> R {
+        assert_main_context();
         // SAFETY: non-null by construction; live and unaliased per this
         // function's contract and the module's points 1–3.
         f(unsafe { &mut *self.ptr.as_ptr() })
@@ -75,13 +87,28 @@ mod tests {
 
     #[test]
     fn host_ref_round_trips_a_borrow_it_was_built_from() {
-        let mut value = 41_u32;
-        // SAFETY: `value` outlives `host`, and is not otherwise touched
-        // while `host` is used.
-        let host = unsafe { HostRef::new(&mut value) };
-        // SAFETY: no other borrow of `value` is live.
-        unsafe { host.with(|slot| *slot += 1) };
-        // SAFETY: as above.
-        assert_eq!(unsafe { host.with(|slot| *slot) }, 42);
+        crate::gtk::testing::on_gtk(|| {
+            let mut value = 41_u32;
+            // SAFETY: `value` outlives `host`, and is not otherwise touched
+            // while `host` is used.
+            let host = unsafe { HostRef::new(&mut value) };
+            // SAFETY: no other borrow of `value` is live.
+            unsafe { host.with(|slot| *slot += 1) };
+            // SAFETY: as above.
+            assert_eq!(unsafe { host.with(|slot| *slot) }, 42);
+        });
+    }
+
+    // Plan task 6.5: the thread that owns GTK's main context is the only one
+    // that may turn the borrow back into a reference.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "the application is only reached from the GTK thread")]
+    fn a_host_ref_is_refused_off_the_gtk_thread() {
+        // The GTK thread is up, so it (and not this one) owns the context.
+        crate::gtk::testing::on_gtk(|| ());
+        let mut value = 0_u32;
+        // SAFETY: refused before anything is dereferenced.
+        let _host = unsafe { HostRef::new(&mut value) };
     }
 }

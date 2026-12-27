@@ -54,7 +54,7 @@ const ENTRIES: [&str; 3] = ["guarded", "guarded_com", "guard"];
 /// Host callbacks that are not wrapped: file (relative to `crates/`),
 /// function, whether it is a signal handler (and so must contain no
 /// panicking call), and why.
-const ALLOWED: [(&str, &str, bool, &str); 16] = [
+const ALLOWED: [(&str, &str, bool, &str); 18] = [
     (
         "rustnative-tui/src/term/unix.rs",
         "on_signal",
@@ -92,6 +92,18 @@ const ALLOWED: [(&str, &str, bool, &str); 16] = [
         "method_call",
         false,
         "a test-only fake D-Bus service (cfg(test))",
+    ),
+    (
+        "rustnative-linux/src/gtk/services_integration.rs",
+        "formats",
+        false,
+        "a test-only content provider (cfg(test))",
+    ),
+    (
+        "rustnative-linux/src/gtk/services_integration.rs",
+        "write_mime_type_future",
+        false,
+        "a test-only content provider (cfg(test))",
     ),
     (
         "rustnative-windows/src/native/test_support.rs",
@@ -386,7 +398,8 @@ const REGISTRATION_MODULE: &str = "rustnative-linux/src/gtk/callbacks.rs";
 ///   imports from a toolkit crate (`use gtk::CustomFilter;` then
 ///   `CustomFilter::new(..)`);
 /// - any call, method or not, whose name says it takes one: a signal's
-///   `connect_…`, the main loop's `idle_add…`, `timeout_add…`, `invoke…`
+///   `connect_…`, the main loop's `idle_add…`, `timeout_add…`, `invoke…`,
+///   `…_source_new` (`unix_signal_source_new`, `timeout_source_new`)
 ///   and `add_tick_callback`, a bus name's `bus_own_name`/`bus_watch_name`,
 ///   a D-Bus object's `method_call`, a class's `install_action`, a
 ///   binding's `transform_to`/`transform_from`, a `…_func` setter
@@ -397,8 +410,9 @@ const REGISTRATION_MODULE: &str = "rustnative-linux/src/gtk/callbacks.rs";
 ///   value)` takes two).
 const TOOLKIT_CRATES: [&str; 6] = ["glib", "gio", "gtk", "gdk", "gdk_pixbuf", "soup"];
 const REGISTRATION_PREFIXES: [&str; 3] = ["connect_", "idle_add", "timeout_add"];
-const REGISTRATION_SUFFIXES: [&str; 2] = ["_async", "_func"];
-const REGISTRATION_NAMES: [&str; 11] = [
+const REGISTRATION_SUFFIXES: [&str; 3] = ["_async", "_func", "_source_new"];
+const REGISTRATION_NAMES: [&str; 14] = [
+    "add_filter",
     "invoke",
     "invoke_local",
     "invoke_with_priority",
@@ -410,6 +424,8 @@ const REGISTRATION_NAMES: [&str; 11] = [
     "transform_from",
     "bus_own_name",
     "bus_watch_name",
+    "subscribe_to_signal",
+    "call_with_unix_fd_list",
 ];
 ///
 /// Known residual: the name list is open-world. A callback-taking builder
@@ -418,6 +434,15 @@ const REGISTRATION_NAMES: [&str; 11] = [
 /// imported toolkit type with a closure; a new kind of registration needs
 /// its name added here.
 const _RESIDUAL: () = ();
+
+/// GLib's timeouts and Unix signals, called through a toolkit path: the
+/// binding's signature makes their first argument a `Duration`, a number of
+/// seconds or a signal's number, so a variable there holds no callable.
+fn takes_a_number_first(path: &str, name: &str) -> bool {
+    path.starts_with("glib::")
+        && (name.starts_with("timeout_add")
+            || matches!(name, "timeout_source_new" | "unix_signal_source_new"))
+}
 
 /// One-argument D-Bus object handlers (two arguments: a builder's).
 const ONE_ARGUMENT_NAMES: [&str; 2] = ["property", "set_property"];
@@ -588,8 +613,9 @@ fn registrations(file: &str, code: &str) -> Vec<Callback> {
         // On a registration by name, anything that is not plain data may be
         // a callable; on a toolkit path, a closure or a foreign macro (a
         // `glib::clone!`, a `closure_local!`) is one.
-        let callable = arguments.iter().any(|argument| {
-            !is_made_here(argument)
+        let number_first = takes_a_number_first(&before[path_start..open], name);
+        let callable = arguments.iter().enumerate().any(|(index, argument)| {
+            !(is_made_here(argument) || (index == 0 && number_first))
                 && if named {
                     !is_data(argument)
                 } else {
@@ -798,6 +824,8 @@ fn the_scan_reads_signatures_bodies_and_entries() {
         "binding.transform_from(|_, value| Some(value));\n",
         "object.add_weak_ref_notify(move || gone());\n",
         "klass.install_action(\"a\", None, |_, _, _| act());\n",
+        "connection.add_filter(|_, message, _| Some(message.clone()));\n",
+        "unix_signal_source_new(15, None, PRIORITY, move || heard());\n",
         "builder.set_property(move |_, _, _, _, _, _| true);\n",
         "use gtk::CustomFilter;\nlet filter = CustomFilter::new(|object| keep(object));\n",
         "object.set_property(\"name\", value);\nbuilder.property(\"name\", value);\n",
@@ -817,6 +845,8 @@ fn the_scan_reads_signatures_bodies_and_entries() {
             ("transform_from", false),
             ("add_weak_ref_notify", false),
             ("install_action", false),
+            ("add_filter", false),
+            ("unix_signal_source_new", false),
             ("set_property", false),
             ("new", false),
         ]
@@ -833,6 +863,10 @@ fn the_scan_reads_signatures_bodies_and_entries() {
         "widget.connect_clicked(callback!(\"a\", Some(window), || (), move |_| ()));\n",
         "stream.read_bytes_async(64, glib::Priority::DEFAULT, None, callback!(\"r\", None, || (), move |r| done(r)));\n",
         "klass.install_action(\"a\", None, callback!(@unbound \"a\", crate::gtk::registry::window_of(c), || (), move |c, _, _| act(c)));\n",
+        "glib::timeout_add_local_once(delay, callback!(\"t\", None, || (), move || rang()));\n",
+        "glib::timeout_add_local_once(delay, rang);\n",
+        "glib::unix_signal_source_new(signal, name, callback!(\"s\", None, || (), move || heard()));\n",
+        "elsewhere::timeout_add_local_once(delay, callback!(\"t\", None, || (), move || rang()));\n",
     );
     let found = callbacks("x.rs", contract);
     let names: Vec<(&str, bool)> =
@@ -848,6 +882,10 @@ fn the_scan_reads_signatures_bodies_and_entries() {
             ("connect_clicked", true),
             ("read_bytes_async", true),
             ("install_action", true),
+            ("timeout_add_local_once", true),
+            ("timeout_add_local_once", false),
+            ("unix_signal_source_new", false),
+            ("timeout_add_local_once", false),
         ]
     );
     // The module itself may hand them anything.

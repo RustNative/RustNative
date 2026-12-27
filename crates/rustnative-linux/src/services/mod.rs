@@ -20,7 +20,7 @@
 //! that touch GTK run their GTK half on the GTK thread ([`on_gtk`]) and
 //! await it.
 
-mod clipboard;
+pub(crate) mod clipboard;
 mod data;
 mod dialogs;
 mod http;
@@ -47,6 +47,27 @@ pub use secure_storage::LinuxSecureStorage;
 pub use state_store::FileStateStore;
 pub use system::LinuxSystem;
 
+/// Runs `work` for whoever holds the other end of `reply`, and drops it as
+/// soon as nobody does: a caller that gave up on a dialog or a request
+/// (dropped its future) takes it back rather than leaving it to run.
+pub(crate) async fn answer<R>(
+    mut reply: tokio::sync::oneshot::Sender<R>,
+    work: impl Future<Output = R>,
+) {
+    let mut work = std::pin::pin!(work);
+    let outcome = std::future::poll_fn(|context| {
+        if reply.poll_closed(context).is_ready() {
+            return std::task::Poll::Ready(None);
+        }
+        work.as_mut().poll(context).map(Some)
+    })
+    .await;
+    if let Some(outcome) = outcome {
+        // Refused only when the caller went this moment.
+        drop(reply.send(outcome));
+    }
+}
+
 /// Runs `work` on the GTK thread — the default main context's owner — and
 /// awaits its result from wherever the caller is.
 pub(crate) async fn on_gtk<R, F, W>(work: W) -> Result<R, ServiceError>
@@ -55,22 +76,18 @@ where
     F: Future<Output = Result<R, ServiceError>> + 'static,
     R: Send + 'static,
 {
-    let (reply, answer) = tokio::sync::oneshot::channel();
+    let (reply, answered) = tokio::sync::oneshot::channel();
     gtk::glib::MainContext::default().invoke(crate::gtk::callbacks::callback!(
-        "service invoke",
+        @unbound "service invoke",
         None,
         || (),
         move || {
             gtk::glib::MainContext::default().spawn_local(async move {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
-                )]
-                let _ = reply.send(work().await);
+                answer(reply, work()).await;
             });
         }
     ));
-    answer.await.map_err(|_| ServiceError::new("the GTK main loop ended before answering"))?
+    answered.await.map_err(|_| ServiceError::new("the GTK main loop ended before answering"))?
 }
 
 /// Runs `work` on the GTK thread and waits for it — directly when this is
@@ -86,7 +103,7 @@ where
     }
     let (reply, answer) = std::sync::mpsc::channel();
     context.invoke(crate::gtk::callbacks::callback!(
-        "blocking service invoke",
+        @unbound "blocking service invoke",
         None,
         || (),
         move || {
@@ -106,6 +123,25 @@ where
 mod tests {
     use super::*;
     use crate::gtk::testing;
+
+    #[test]
+    fn work_nobody_waits_for_is_dropped() {
+        struct Dropped(std::rc::Rc<std::cell::Cell<bool>>);
+        impl Drop for Dropped {
+            fn drop(&mut self) {
+                self.0.set(true);
+            }
+        }
+        let (reply, waiting) = tokio::sync::oneshot::channel::<()>();
+        let gone = std::rc::Rc::new(std::cell::Cell::new(false));
+        let held = Dropped(std::rc::Rc::clone(&gone));
+        drop(waiting);
+        gtk::glib::MainContext::new().block_on(answer(reply, async move {
+            let _held = held;
+            std::future::pending::<()>().await;
+        }));
+        assert!(gone.get());
+    }
 
     /// Checklist row 7: service work asked for from any thread runs on the
     /// GTK thread, the default main context's owner, and its answer comes

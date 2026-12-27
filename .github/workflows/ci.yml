@@ -132,12 +132,12 @@ jobs:
             image: fedora:latest
             packaging: rpm gzip
             setup: |
-              dnf -y install gcc pkgconf-pkg-config git curl gtk4-devel libsoup3-devel xorg-x11-server-Xvfb xdotool dbus-daemon dbus-tools at-spi2-core gnome-keyring mesa-dri-drivers mesa-libEGL libglvnd-gles dejavu-sans-fonts google-noto-sans-fonts glibc-langpack-en glibc-langpack-de glibc-langpack-fr glibc-langpack-tr rpm
+              dnf -y install gcc pkgconf-pkg-config git curl gtk4-devel libsoup3-devel xorg-x11-server-Xvfb setxkbmap xdotool dbus-daemon dbus-tools at-spi2-core gnome-keyring mesa-dri-drivers mesa-libEGL libglvnd-gles dejavu-sans-fonts google-noto-sans-fonts glibc-langpack-en glibc-langpack-de glibc-langpack-fr glibc-langpack-tr rpm
           - distro: arch
             image: archlinux:latest
             packaging: pacman gzip
             setup: |
-              pacman -Syu --noconfirm --needed base-devel git curl gtk4 libsoup3 xorg-server-xvfb xdotool dbus at-spi2-core gnome-keyring mesa ttf-dejavu noto-fonts
+              pacman -Syu --noconfirm --needed base-devel git curl gtk4 libsoup3 xorg-server-xvfb xorg-setxkbmap xdotool dbus at-spi2-core gnome-keyring mesa ttf-dejavu noto-fonts
               sed -i 's/^#\(en_US\|en_NZ\|de_DE\|fr_FR\|tr_TR\)\.UTF-8/\1.UTF-8/' /etc/locale.gen
               locale-gen
     container: ${{ matrix.image }}
@@ -199,6 +199,121 @@ jobs:
       - name: the linter finds no error
         continue-on-error: true
         run: cargo test -p rustnative-cli --bin rustnative -- --ignored --nocapture the_distributions_linters_find_no_error
+
+  linux-wayland:
+    # Task 6.5: the same tests as a Wayland client of a headless Weston.
+    # Tests that need the private X server skip, so the session is not
+    # declared complete here.
+    name: Linux backend (GTK 4 on headless Weston)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: GTK, libsoup, and what this leg adds
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev dbus dbus-x11 at-spi2-core weston xdotool gnome-keyring locales
+          sudo locale-gen en_NZ.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 tr_TR.UTF-8
+      - name: cargo test -p rustnative-linux (Wayland)
+        run: |
+          command -v weston
+          tools/linux-session.sh wayland bash -c '[[ -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]]'
+          tools/linux-session.sh wayland cargo test -p rustnative-linux
+
+  linux-portal:
+    # Task 6.5: xdg-desktop-portal itself, with its GTK dialogs, instead
+    # of the tests' stand-in.
+    name: Linux backend (a real desktop portal)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: GTK, libsoup, and what this leg adds
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev dbus dbus-x11 at-spi2-core xvfb xdotool xdg-desktop-portal xdg-desktop-portal-gtk gsettings-desktop-schemas
+      - name: build the tests
+        run: cargo test -p rustnative-linux --no-run
+      - name: the portal answers, and takes its dialog back
+        env:
+          XDG_CURRENT_DESKTOP: GNOME
+        run: |
+          tools/linux-session.sh xvfb bash -euo pipefail -c '
+            /usr/libexec/xdg-desktop-portal-gtk &
+            gdbus wait --session --timeout 30 org.freedesktop.impl.portal.desktop.gtk
+            /usr/libexec/xdg-desktop-portal &
+            gdbus wait --session --timeout 30 org.freedesktop.portal.Desktop
+            cargo test -p rustnative-linux -- --ignored --exact desktop::portal::tests::the_real_portal_answers_and_takes_its_dialog_back
+          ' | tee portal.log
+          # A test that was renamed or skipped is none passed, not a success.
+          grep -q "test result: ok. 1 passed" portal.log
+
+  linux-other-user:
+    # Task 6.5: a second user on the session bus can neither hand this
+    # application a link nor pass for it. The runner's sudo asks nothing.
+    name: Linux backend (another user on the bus)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: GTK, libsoup, and what this leg adds
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev dbus dbus-x11 at-spi2-core xvfb xdotool sudo
+      - name: build the tests
+        run: cargo test -p rustnative-linux --no-run
+      - name: another user is refused
+        env:
+          RUSTNATIVE_OTHER_USER: nobody
+        run: |
+          tools/linux-session.sh xvfb cargo test -p rustnative-linux -- --ignored --exact desktop::single_instance::tests::another_user_can_neither_open_a_link_here_nor_pass_for_this_application | tee other.log
+          # A test that was renamed or skipped is none passed, not a success.
+          grep -q "test result: ok. 1 passed" other.log
+
+  linux-ibus:
+    # A real input method composing Hangul from real X keys, into a field
+    # and into a node the application draws.
+    name: Linux backend (ibus-hangul)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: GTK, libsoup, and what this leg adds
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev dbus dbus-x11 at-spi2-core xvfb xdotool ibus ibus-hangul ibus-gtk4 dconf-gsettings-backend dconf-service
+      - name: build the tests
+        run: cargo test -p rustnative-linux --no-run
+      - name: Hangul composes
+        env:
+          GTK_IM_MODULE: ibus
+        run: |
+          tools/linux-session.sh xvfb bash -euo pipefail -c '
+            /usr/libexec/dconf-service &
+            gsettings set org.freedesktop.ibus.engine.hangul initial-input-mode hangul
+            ibus-daemon --daemonize --replace --xim --panel disable
+            for _ in $(seq 1 100); do ibus engine hangul && break; sleep 0.2; done
+            [[ "$(ibus engine)" == hangul ]]
+            cargo test -p rustnative-linux -- --ignored --exact gtk::input_integration::ibus_hangul_composes_into_a_field_and_into_a_drawn_node
+          ' | tee ibus.log
+          # A test that was renamed or skipped is none passed, not a success.
+          grep -q "test result: ok. 1 passed" ibus.log
 
   android:
     # Milestone 35: the Android backend for the four ABIs, linted for the

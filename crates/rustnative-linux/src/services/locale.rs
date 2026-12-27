@@ -93,7 +93,8 @@ fn load(locale: &Locale) -> Option<Loaded> {
         // object, which the returned `Loaded` frees.
         let handle =
             unsafe { libc::newlocale(libc::LC_ALL_MASK, name.as_ptr(), std::ptr::null_mut()) };
-        (!handle.is_null()).then_some(Loaded(handle))
+        // Made only when there is one: dropping a null one crashes glibc.
+        (!handle.is_null()).then(|| Loaded(handle))
     })
 }
 
@@ -115,10 +116,15 @@ fn in_locale<R>(locale: &Loaded, call: impl FnOnce() -> R) -> R {
     result
 }
 
+/// Room for any formatted `f64`: 309 digits, a separator of up to 4 bytes
+/// for every second one, 255 decimals, and a sign, a point and a currency's
+/// symbol. (128 bytes cut `1e200` short with no sign of it, L6-F32.)
+const NUMBER_BYTES: usize = 2_048;
+
 /// `printf("%'.*f")`: the locale's decimal point and digit grouping.
 fn grouped(locale: &Loaded, value: f64, decimals: u8) -> String {
     in_locale(locale, || {
-        let mut buffer = vec![0_u8; 128];
+        let mut buffer = vec![0_u8; NUMBER_BYTES];
         // SAFETY: the format takes an `int` precision and a `double`; the
         // buffer and its size match.
         let written = unsafe {
@@ -223,7 +229,7 @@ impl LocaleService for LinuxLocale {
             return format!("{currency} {value:.2}");
         };
         if info(&loaded, INT_CURR_SYMBOL).trim().eq_ignore_ascii_case(currency) {
-            let mut buffer = vec![0_u8; 128];
+            let mut buffer = vec![0_u8; NUMBER_BYTES];
             // SAFETY: `%n` takes one `double`; the buffer and its size match.
             let written = unsafe {
                 strfmon_l(buffer.as_mut_ptr().cast(), buffer.len(), loaded.0, c"%n".as_ptr(), value)
@@ -303,6 +309,17 @@ mod tests {
         assert_eq!(long_date_format("%d.%m.%Y"), "%A, %-d. %B %Y");
         assert_eq!(long_date_format("%m/%d/%Y"), "%A, %B %-d, %Y");
         assert_eq!(weekday(Date { year: 2026, month: 9, day: 24 }), 4, "a Thursday");
+    }
+
+    // L6-F32
+    #[test]
+    fn the_largest_number_keeps_every_digit() {
+        let service = LinuxLocale;
+        for tag in ["C", "en-NZ", "hi-IN", "fr-FR"] {
+            let written = service.format_number(&Locale::new(tag), -f64::MAX, u8::MAX);
+            let digits = written.chars().filter(char::is_ascii_digit).count();
+            assert_eq!(digits, 309 + 255, "{tag}: {written}");
+        }
     }
 
     #[test]

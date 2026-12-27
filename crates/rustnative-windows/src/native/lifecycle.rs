@@ -8,7 +8,7 @@
 //! | `WM_POWERBROADCAST` / `PBT_APMRESUMEAUTOMATIC` | `Lifecycle::Resuming` | — |
 //! | the low-memory resource notification (`native::memory_watch`) | `Lifecycle::LowMemory` | flushed before and after |
 //! | the last window closed (the loop ends) | `Lifecycle::Terminating` | flushed before and after |
-//! | a burst of writes went quiet for [`IDLE_FLUSH`] | nothing | flushed |
+//! | a burst of writes went quiet for [`IDLE_FLUSH`] | nothing | written on a thread |
 //!
 //! "Before and after": before the event, so what was written is on disk
 //! even if Windows does not wait; after it, so what the components write
@@ -16,7 +16,10 @@
 //!
 //! The idle flush is what bounds how much a crash can lose: a component
 //! that saved something a second and a half ago has it on disk, without
-//! every keystroke costing a disk write.
+//! every keystroke costing a disk write. It happens while a person works, so
+//! a thread makes the writes and no key press waits for a slow disk. The
+//! other flushes are made here, because Windows or the process waits for
+//! them; each waits for the thread first (`Application::take_state_writes`).
 //!
 //! The primary window's placement (position, size, maximized) is saved in
 //! the same store when it closes and restored when it next opens — on the
@@ -56,12 +59,38 @@ pub(crate) fn after_dispatch(runtime: &Runtime) {
     best_effort(armed, "SetTimer(state flush)", "state is flushed at the next lifecycle point");
 }
 
-/// The idle flush timer fired.
+/// The idle flush timer fired: a thread writes what waits to be written.
 pub(crate) fn idle_flush(runtime: &Runtime) {
+    stop_timer(runtime);
+    let Some(writes) = runtime.with_application(rustnative_core::Application::take_state_writes)
+    else {
+        // The last ones may still be being written: again in a while.
+        after_dispatch(runtime);
+        return;
+    };
+    let started =
+        std::thread::Builder::new().name("rustnative-state".to_owned()).spawn(move || {
+            best_effort(
+                writes.write().is_ok(),
+                "flush_state(idle)",
+                "the writes stay buffered and are retried",
+            );
+        });
+    if started.is_err() {
+        flush(runtime);
+    }
+}
+
+/// Writes what waits to be written before it returns: the session may end.
+pub(crate) fn flush(runtime: &Runtime) {
+    stop_timer(runtime);
+    let flushed = runtime.with_application(rustnative_core::Application::flush_state);
+    best_effort(flushed.is_ok(), "flush_state", "the writes stay buffered and are retried");
+}
+
+fn stop_timer(runtime: &Runtime) {
     // SAFETY: `runtime.window` is live; the timer is this module's.
     ignored_by_contract(unsafe { KillTimer(runtime.window, FLUSH_TIMER_ID) });
-    let flushed = runtime.with_application(rustnative_core::Application::flush_state);
-    best_effort(flushed.is_ok(), "flush_state(idle)", "the writes stay buffered and are retried");
 }
 
 /// Reports a lifecycle step to the application, flushing persisted state

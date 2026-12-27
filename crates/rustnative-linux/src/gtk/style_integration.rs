@@ -11,6 +11,9 @@ use rustnative_core::{
     Size, Window, WindowId, keys,
 };
 
+use super::atspi_reader::{Answer, Request};
+use super::callbacks::callback;
+use super::rendering::secret::text_of;
 use super::testing::{Harness, on_gtk};
 use crate::desktop::fake_bus::{FakeService, Object};
 
@@ -411,7 +414,10 @@ fn pixels(widget: &gtk::Widget) -> (usize, usize, Vec<u8>) {
     paintable.snapshot(&snapshot, f64::from(width), f64::from(height));
     let node = snapshot.to_node().expect("the widget draws something");
     let renderer = widget.native().expect("in a window").renderer().expect("a renderer");
-    let texture = renderer.render_texture(&node, None);
+    // All of it: without a frame the texture is only what was drawn on.
+    #[allow(clippy::cast_precision_loss, reason = "a window's size")]
+    let frame = gtk::graphene::Rect::new(0.0, 0.0, width as f32, height as f32);
+    let texture = renderer.render_texture(&node, Some(&frame));
     let (width, height) = (
         usize::try_from(texture.width()).unwrap_or(0),
         usize::try_from(texture.height()).unwrap_or(0),
@@ -458,6 +464,126 @@ fn the_linux_capability_table_is_what_gtk_paints() {
             rustnative_core::Platform::style_capabilities(&crate::LinuxPlatform::new()).backend,
             "Linux"
         );
+    });
+}
+
+/// One node for each row of the style table the painted box above does not
+/// show.
+struct Table;
+
+impl Component for Table {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        use rustnative_core::{
+            Color, ColumnStyle, LayoutStyle, Overflow, SizeMode, Typography, VisualStyle, classes,
+        };
+        let fixed = LayoutStyle::new().width(SizeMode::Fixed(100)).height(SizeMode::Fixed(40));
+        let open = ColumnStyle::new().overflow(Overflow::Visible);
+        Node::column(
+            "root",
+            [
+                Node::label("title", "Title").with_style(
+                    VisualStyle::new().foreground(Color::rgb(10, 120, 200)).typography(
+                        Typography { family: "monospace".to_owned(), size: 22, weight: 700 },
+                    ),
+                ),
+                Node::column_with_layout("card", [], fixed, ColumnStyle::new())
+                    .with_class(classes!("bg-white shadow-lg")),
+                Node::column_with_layout("open", [], fixed, open),
+                Node::label("gone", "Gone").hidden(true),
+            ],
+        )
+        .with_class(classes!("bg-white p-8"))
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+// Plan 6.2: every row the table answers, read back from GTK. The match has
+// no wildcard, so a new property does not compile until it is read here.
+#[test]
+fn every_row_of_the_style_table_is_read_back_from_gtk() {
+    use rustnative_core::{StyleProperty as P, StyleSupport};
+    on_gtk(|| {
+        let mut application =
+            Application::new(Table::new(()), Window::new("Table", Size::new(320, 320)));
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let title = harness.expect("title");
+        let font = title.pango_context().font_description().expect("the title's font");
+        let placed = harness.with_registry(|registry| {
+            registry.windows[&WindowId::PRIMARY].renderer.placed_rects().clone()
+        });
+        let card = placed[&NodeId::from_key("card")];
+        for (property, support) in rustnative_style::LINUX.rows() {
+            assert!(!matches!(support, StyleSupport::Unavailable(_)), "{property}: {support:?}");
+            match property {
+                P::Foreground => {
+                    let color = title.color();
+                    assert!((color.green() - 120.0 / 255.0).abs() < 0.01, "{color}");
+                }
+                P::FontFamily => {
+                    assert!(font.family().is_some_and(|family| family.starts_with("monospace")));
+                }
+                P::FontSize => {
+                    assert!(font.is_size_absolute());
+                    assert_eq!(font.size(), 22 * gtk::pango::SCALE);
+                }
+                P::FontWeight => assert_eq!(font.weight(), gtk::pango::Weight::Bold),
+                // Below the card, where only its shadow darkens the page.
+                P::Shadow => {
+                    let root = harness.expect("root");
+                    let (width, _, bytes) = pixels(&root);
+                    let origin = gtk::graphene::Point::new(50.0, 43.0);
+                    let below =
+                        harness.expect("card").compute_point(&root, &origin).expect("one tree");
+                    #[allow(
+                        clippy::cast_possible_truncation,
+                        clippy::cast_sign_loss,
+                        reason = "a pixel inside the window"
+                    )]
+                    let (x, y) = (below.x() as usize, below.y() as usize);
+                    // The page's white is the window's to paint.
+                    let at = (y * width + x) * 4;
+                    let (red, alpha) = (u32::from(bytes[at]), u32::from(bytes[at + 3]));
+                    let shown = 255 - (255 - red) * alpha / 255;
+                    assert!(shown < 253, "a shadow below the card: {red} at {alpha}");
+                }
+                P::Overflow => {
+                    assert_eq!(harness.expect("open").overflow(), gtk::Overflow::Visible);
+                    assert_eq!(harness.expect("card").overflow(), gtk::Overflow::Hidden);
+                }
+                P::Display => assert!(!harness.expect("gone").is_visible()),
+                // `the_linux_capability_table_is_what_gtk_paints`.
+                P::Background | P::BorderColor | P::BorderRadius | P::Opacity => {}
+                // The layout engine's (its own suites), which this backend
+                // realizes by placing each widget where it says.
+                P::PaddingTop
+                | P::PaddingEnd
+                | P::PaddingBottom
+                | P::PaddingStart
+                | P::MarginTop
+                | P::MarginEnd
+                | P::MarginBottom
+                | P::MarginStart
+                | P::Width
+                | P::Height
+                | P::MinWidth
+                | P::MinHeight
+                | P::MaxWidth
+                | P::MaxHeight
+                | P::Gap
+                | P::AlignItems
+                | P::AlignSelf => assert_eq!((card.width, card.height), (100, 40)),
+            }
+        }
     });
 }
 
@@ -572,5 +698,179 @@ fn a_font_change_measures_and_lays_the_window_out_again() {
         );
         settings.set_gtk_font_name(previous.as_deref());
         harness.settle();
+    });
+}
+
+/// A field that hides what is typed until it is asked to show it, another
+/// that does the opposite, and a progress bar that does not know how far it
+/// is.
+struct Secret {
+    masked: bool,
+    secret: String,
+}
+
+impl Component for Secret {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { masked: true, secret: "hunter2".to_owned() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "root",
+            [
+                Node::text_input("secret", self.secret.clone()).masked(self.masked),
+                Node::text_input("open", "in clear").masked(!self.masked),
+                Node::button("show", "Show"),
+                Node::control("busy", Control::Progress { percent: None }),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { .. } => self.masked = !self.masked,
+            Event::TextChanged { target, value } if target == NodeId::from_key("secret") => {
+                self.secret = value;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// What a screen reader is answered: every accessible's role and text, by the
+/// Text interface, in the window titled `title`.
+fn texts(title: &str) -> Vec<(String, Option<(String, i32)>)> {
+    let window = super::atspi_reader::window(title);
+    let mut found = Vec::new();
+    let mut waiting = vec![window];
+    while let Some(accessible) = waiting.pop() {
+        let (bus, path) = (accessible.bus.clone(), accessible.path.clone());
+        let Answer::Text(text) = super::atspi_reader::ask(Request::Text { bus, path }) else {
+            unreachable!("a text request answers a text")
+        };
+        found.push((accessible.role.clone(), text));
+        waiting.extend(accessible.children);
+    }
+    found
+}
+
+// L6-F28, U43 review B1: read from the bus by another client, as Orca does:
+// the Text interface, and the events of what is typed.
+#[test]
+fn a_masked_field_is_drawn_and_told_as_marks() {
+    on_gtk(|| {
+        let mut application =
+            Application::new(Secret::new(()), Window::new("Masked field", Size::new(240, 200)));
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let entry = harness.expect_as::<gtk::PasswordEntry>("secret");
+        let text = text_of(&entry).expect("the text inside");
+        assert!(!text.is_visible(), "GTK draws marks");
+        assert_eq!(text.input_purpose(), gtk::InputPurpose::Password);
+
+        // GTK tells the marks it draws, which are the font's; the field has ours.
+        let drawn = |count: usize| text.invisible_char().to_string().repeat(count);
+        let told = texts("Masked field");
+        let password: Vec<_> = told.iter().filter(|(role, _)| role == "password text").collect();
+        assert_eq!(password, [&("password text".to_owned(), Some((drawn(7), 7)))], "{told:?}");
+        // The reader reads: the field in clear is there.
+        assert!(told.iter().any(|(_, text)| *text == Some(("in clear".into(), 8))), "{told:?}");
+        assert!(!format!("{told:?}").contains("hunter2"), "{told:?}");
+
+        // Typed as GTK types: into the text inside, at the caret.
+        let open = text_of(&harness.expect_as::<gtk::Entry>("open")).expect("the text inside");
+        let heard = super::atspi_reader::listen("TextChanged", || {
+            EditableExt::insert_text(&text, "Q", &mut 2);
+            text.delete_text(0, 1);
+            EditableExt::insert_text(&open, "Z", &mut 0);
+        });
+        assert!(heard.iter().any(|event| event.contains('Z')), "the listener hears: {heard:?}");
+        assert!(heard.iter().any(|event| event.contains(&drawn(1))), "{heard:?}");
+        assert!(!heard.iter().any(|event| event.contains(['Q', 'h'])), "{heard:?}");
+
+        // Shown, it is the same field, with what was typed.
+        harness.click("show");
+        assert_eq!(harness.expect_as::<gtk::PasswordEntry>("secret"), entry, "the same field");
+        assert!(text.is_visible());
+        assert_eq!(entry.text(), "uQnter2", "the component had the characters");
+        harness.click("show");
+        assert!(!text.is_visible());
+        assert_eq!(entry.text(), "\u{2022}".repeat(7));
+    });
+}
+
+// U43 review B1: a field that becomes a masked one is another widget.
+#[test]
+fn a_field_masked_while_typed_in_keeps_the_keyboard_and_the_caret() {
+    on_gtk(|| {
+        let mut application =
+            Application::new(Secret::new(()), Window::new("Masked later", Size::new(240, 200)));
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let open = harness.expect_as::<gtk::Entry>("open");
+        open.grab_focus();
+        open.select_region(2, 4);
+        harness.click("show");
+        let masked = harness.expect_as::<gtk::PasswordEntry>("open");
+        let text = text_of(&masked).expect("the text inside");
+        assert_eq!(masked.text(), "\u{2022}".repeat(8));
+        let focus = masked.root().and_then(|root| RootExt::focus(&root));
+        assert_eq!(focus, Some(text.clone().upcast()));
+        assert_eq!(text.selection_bounds(), Some((2, 4)));
+    });
+}
+
+// L6-F43
+#[test]
+fn an_unknown_progress_moves_without_a_render_and_stands_still_without_animations() {
+    on_gtk(|| {
+        let mut application =
+            Application::new(Secret::new(()), Window::new("Busy", Size::new(240, 160)));
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let bar = harness.expect("busy");
+        // How many places the block is at over a second.
+        let places = || {
+            let block = bar
+                .last_child()
+                .and_then(|trough| trough.first_child())
+                .expect("a trough with its block");
+            let seen = std::cell::RefCell::new(std::collections::BTreeSet::new());
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(1);
+            while std::time::Instant::now() < until {
+                super::testing::pump_for(std::time::Duration::from_millis(50));
+                if let Some(bounds) = block.compute_bounds(&bar) {
+                    #[allow(clippy::cast_possible_truncation, reason = "a pixel in the window")]
+                    seen.borrow_mut().insert(bounds.x() as i32);
+                }
+            }
+            seen.into_inner().len()
+        };
+        let settings = gtk::Settings::default().expect("GTK settings");
+        assert!(settings.is_gtk_enable_animations(), "the session animates");
+        assert!(places() >= 3, "it moves by itself");
+        settings.set_gtk_enable_animations(false);
+        // GTK finishes the step it was drawing.
+        super::testing::pump_for(std::time::Duration::from_millis(500));
+        let still = places();
+        // U43 review B6: and it costs no frames, which GTK's own animation
+        // of a pulsing bar would.
+        let clock = bar.frame_clock().expect("a shown bar has a frame clock");
+        let frames = std::rc::Rc::new(std::cell::Cell::new(0_u32));
+        let counted = std::rc::Rc::clone(&frames);
+        let counting =
+            clock.connect_after_paint(callback!("test frame counter", None, || (), move |_| {
+                counted.set(counted.get() + 1);
+            }));
+        super::testing::pump_for(std::time::Duration::from_secs(1));
+        clock.disconnect(counting);
+        settings.set_gtk_enable_animations(true);
+        assert!(still <= 1, "{still} places without animations");
+        assert!(frames.get() < 5, "{} frames in a second for a still bar", frames.get());
+        assert!(places() >= 3, "it moves again");
     });
 }

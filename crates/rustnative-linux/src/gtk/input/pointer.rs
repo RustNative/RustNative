@@ -95,17 +95,6 @@ fn kind_of(event: &gdk::Event) -> PointerKind {
     }
 }
 
-fn release_mask(number: u32) -> gdk::ModifierType {
-    match number {
-        1 => gdk::ModifierType::BUTTON1_MASK,
-        2 => gdk::ModifierType::BUTTON2_MASK,
-        3 => gdk::ModifierType::BUTTON3_MASK,
-        8 => gdk::ModifierType::BUTTON4_MASK,
-        9 => gdk::ModifierType::BUTTON5_MASK,
-        _ => gdk::ModifierType::empty(),
-    }
-}
-
 fn button_of(number: u32) -> Option<PointerButton> {
     match number {
         1 => Some(PointerButton::Primary),
@@ -117,15 +106,16 @@ fn button_of(number: u32) -> Option<PointerButton> {
     }
 }
 
-/// The buttons held in `state`.
+/// The buttons held in `state`. Back and Forward (buttons 8 and 9) have no
+/// mask in GDK, whose `BUTTON4_MASK` and `BUTTON5_MASK` are X's old wheel
+/// buttons; [`WindowRegistry::pointer`] adds them from their own presses
+/// (L6-F41).
 pub(crate) fn buttons_of(state: gdk::ModifierType) -> PointerButtons {
     let mut buttons = PointerButtons::none();
     for (mask, button) in [
         (gdk::ModifierType::BUTTON1_MASK, PointerButton::Primary),
         (gdk::ModifierType::BUTTON2_MASK, PointerButton::Middle),
         (gdk::ModifierType::BUTTON3_MASK, PointerButton::Secondary),
-        (gdk::ModifierType::BUTTON4_MASK, PointerButton::Back),
-        (gdk::ModifierType::BUTTON5_MASK, PointerButton::Forward),
     ] {
         if state.contains(mask) {
             buttons = buttons.with(button);
@@ -171,8 +161,7 @@ fn translate(native: &gtk::Native, root: &RnLayout, event: &gdk::Event) -> Optio
     let at = || -> Option<(f64, f64)> {
         let (x, y) = event.position()?;
         let (surface_x, surface_y) = native.surface_transform();
-        #[allow(clippy::cast_possible_truncation, reason = "widget coordinates are f32 in GTK")]
-        let point = gtk::graphene::Point::new((x - surface_x) as f32, (y - surface_y) as f32);
+        let point = crate::gtk::point(x - surface_x, y - surface_y);
         let local = native.compute_point(root, &point)?;
         Some((f64::from(local.x()), f64::from(local.y())))
     };
@@ -210,9 +199,6 @@ fn translate(native: &gtk::Native, root: &RnLayout, event: &gdk::Event) -> Optio
             let number =
                 event.downcast_ref::<gdk::ButtonEvent>().map_or(0, gdk::ButtonEvent::button);
             let (x, y) = at()?;
-            // GDK reports the state before the event; the portable sample
-            // carries the buttons still held after it.
-            let held = modifier - release_mask(number);
             Some(Raw::Sample {
                 phase: PointerPhase::Up,
                 pointer: mouse_or_pen,
@@ -221,7 +207,7 @@ fn translate(native: &gtk::Native, root: &RnLayout, event: &gdk::Event) -> Optio
                 x,
                 y,
                 button: button_of(number),
-                buttons: buttons_of(held),
+                buttons: buttons_of(modifier),
                 modifiers: keys::modifiers(modifier),
                 pressure: event.axis(gdk::AxisUse::Pressure),
                 tilt: tilt_of(event),
@@ -246,6 +232,29 @@ fn translate(native: &gtk::Native, root: &RnLayout, event: &gdk::Event) -> Optio
             Some(Raw::Scroll { x, y, delta })
         }
         _ => None,
+    }
+}
+
+/// The buttons held after a `phase` of `button`, when `before` it `held`
+/// were: GDK reports an event's state as it was before the event.
+pub(crate) fn held_after(
+    held: PointerButtons,
+    phase: PointerPhase,
+    button: Option<PointerButton>,
+) -> PointerButtons {
+    match (phase, button) {
+        (PointerPhase::Down, Some(button)) => held.with(button),
+        (PointerPhase::Up, Some(released)) => [
+            PointerButton::Primary,
+            PointerButton::Secondary,
+            PointerButton::Middle,
+            PointerButton::Back,
+            PointerButton::Forward,
+        ]
+        .into_iter()
+        .filter(|button| *button != released && held.contains(*button))
+        .fold(PointerButtons::none(), PointerButtons::with),
+        _ => held,
     }
 }
 
@@ -274,15 +283,14 @@ fn node_at(runtime: &WindowRuntime, x: f64, y: f64) -> Option<NodeId> {
 
 /// `(x, y)` in the root, in `node`'s widget's coordinates.
 fn local(runtime: &WindowRuntime, node: NodeId, x: f64, y: f64) -> Point {
-    #[allow(clippy::cast_possible_truncation, reason = "widget coordinates are f32 in GTK")]
-    let point = gtk::graphene::Point::new(x as f32, y as f32);
+    let point = crate::gtk::point(x, y);
     let converted = runtime
         .renderer
         .widget(node)
         .and_then(|widget| runtime.root.compute_point(widget, &point))
         .unwrap_or(point);
-    #[allow(clippy::cast_possible_truncation, reason = "a pixel coordinate inside one window")]
-    Point::new(converted.x().round() as i32, converted.y().round() as i32)
+    let (x, y) = crate::gtk::pixel(converted);
+    Point::new(x, y)
 }
 
 /// Whether `node` sits inside a container that scrolls.
@@ -326,6 +334,9 @@ impl WindowRegistry {
         };
         match raw {
             Raw::Left => {
+                // A side button released outside is not heard of; better
+                // forgotten than held for ever.
+                runtime.input.side_buttons = PointerButtons::none();
                 self.set_hover(window, None)?;
                 Ok(glib::Propagation::Proceed)
             }
@@ -366,6 +377,18 @@ impl WindowRegistry {
                         })
                     }
                     None => pointer,
+                };
+                let buttons = if sequence.is_none() {
+                    if matches!(button, Some(PointerButton::Back | PointerButton::Forward)) {
+                        runtime.input.side_buttons =
+                            held_after(runtime.input.side_buttons, phase, button);
+                    }
+                    let side = [PointerButton::Back, PointerButton::Forward];
+                    side.into_iter()
+                        .filter(|button| runtime.input.side_buttons.contains(*button))
+                        .fold(held_after(buttons, phase, button), PointerButtons::with)
+                } else {
+                    buttons
                 };
                 let under = node_at(runtime, x, y);
                 if phase == PointerPhase::Move && kind != PointerKind::Touch {
@@ -533,9 +556,7 @@ impl WindowRegistry {
     /// recognizer in the window.
     fn arm_long_press(&mut self, window: WindowId) {
         let Some(runtime) = self.windows.get_mut(&window) else { return };
-        if let Some(source) = runtime.input.long_press.take() {
-            source.remove();
-        }
+        runtime.input.long_press.stop();
         let now = runtime.input.epoch.elapsed();
         let next = runtime
             .input
@@ -544,25 +565,16 @@ impl WindowRegistry {
             .filter_map(rustnative_core::GestureRecognizer::next_deadline)
             .min();
         if let Some(deadline) = next {
-            runtime.input.long_press = Some(glib::timeout_add_local_once(
+            runtime.input.long_press.set(
                 deadline.saturating_sub(now).max(std::time::Duration::from_millis(1)),
-                crate::gtk::callbacks::callback!(
-                    "timeout_add_local_once",
-                    None,
-                    || (),
-                    move || {
-                        // The source has fired; forgetting its id is the backend's job.
-                        post(Work::LongPress(window));
-                    }
-                ),
-            ));
+                move || post(Work::LongPress(window)),
+            );
         }
     }
 
     /// The long-press timer fired.
     pub(crate) fn long_press(&mut self, window: WindowId) -> Result<(), crate::Error> {
         let Some(runtime) = self.windows.get_mut(&window) else { return Ok(()) };
-        runtime.input.long_press = None;
         let now = runtime.input.epoch.elapsed();
         let fired: Vec<(NodeId, Gesture)> = runtime
             .input
@@ -612,6 +624,7 @@ pub(crate) fn prune(runtime: &mut WindowRuntime) {
     let snapshot = &runtime.renderer.snapshot;
     runtime.input.captures.retain(|_, capture| snapshot.contains(capture.node));
     runtime.input.recognizers.retain(|id, _| snapshot.contains(*id));
+    runtime.input.carets.retain(|id, _| snapshot.contains(*id));
     if runtime.input.hover.is_some_and(|id| !snapshot.contains(id)) {
         runtime.input.hover = None;
     }
@@ -665,5 +678,19 @@ mod tests {
             held,
             PointerButtons::none().with(PointerButton::Primary).with(PointerButton::Secondary)
         );
+        // L6-F41: these masks are the wheel's, not Back and Forward.
+        let wheel = gdk::ModifierType::BUTTON4_MASK | gdk::ModifierType::BUTTON5_MASK;
+        assert!(buttons_of(wheel).is_empty());
+    }
+
+    #[test]
+    fn a_button_is_held_from_its_press_to_its_release() {
+        let none = PointerButtons::none();
+        let back = held_after(none, PointerPhase::Down, Some(PointerButton::Back));
+        assert_eq!(back, none.with(PointerButton::Back));
+        let both = held_after(back, PointerPhase::Down, Some(PointerButton::Primary));
+        assert_eq!(held_after(both, PointerPhase::Move, None), both);
+        assert_eq!(held_after(both, PointerPhase::Up, Some(PointerButton::Primary)), back);
+        assert!(held_after(back, PointerPhase::Up, Some(PointerButton::Back)).is_empty());
     }
 }

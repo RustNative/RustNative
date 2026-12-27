@@ -4,12 +4,13 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
-use raw_window_handle::{HandleError, HasWindowHandle, RawWindowHandle};
+use gtk::prelude::{CastNone as _, DisplayExt as _};
+use raw_window_handle::{HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle};
 use rustnative_core::{
     Application, Component, Event, LayoutStyle, Node, NodeId, Size, SizeMode, SurfaceId, Window,
 };
 
-use super::testing::{Harness, on_gtk, pump_until};
+use super::testing::{Harness, on_gtk, pump_for, pump_until};
 
 type Log = Rc<RefCell<Vec<(SurfaceId, Size)>>>;
 
@@ -110,9 +111,7 @@ fn a_rendered_surface_is_a_live_native_surface_that_follows_its_node() {
         match (std::env::var("GDK_BACKEND").as_deref(), raw) {
             (Ok("wayland"), RawWindowHandle::Wayland(_)) => {}
             (Ok("x11"), RawWindowHandle::Xlib(xlib)) => {
-                let raw_display = raw_window_handle::HasDisplayHandle::display_handle(&handle)
-                    .expect("a display")
-                    .as_raw();
+                let raw_display = handle.display_handle().expect("a display").as_raw();
                 let raw_window_handle::RawDisplayHandle::Xlib(display) = raw_display else {
                     panic!("an Xlib display")
                 };
@@ -143,5 +142,97 @@ fn a_rendered_surface_is_a_live_native_surface_that_follows_its_node() {
             "a removed node's surface is gone"
         );
         assert!(crate::native_surface(surface).is_none());
+    });
+}
+
+/// Whether the display server still has `surface`: X is asked by another
+/// client (an error reply on GDK's own connection ends the process). A
+/// Wayland surface cannot be asked after, so its being there is only that
+/// nothing below is a protocol error.
+fn exists(surface: RawWindowHandle) -> bool {
+    let RawWindowHandle::Xlib(window) = surface else { return true };
+    std::process::Command::new("xdotool")
+        .args(["getwindowgeometry", &window.window.to_string()])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .expect("xdotool (tools/linux-session.sh)")
+        .success()
+}
+
+// L6-F31: the UI thread destroyed the surface while a render thread was
+// presenting into it.
+#[test]
+fn a_native_surface_lasts_as_long_as_a_handle_to_it() {
+    on_gtk(|| {
+        let log: Log = Rc::default();
+        let mut application = Application::new(
+            Viewport::new(log.clone()),
+            Window::new("Held surface", Size::new(240, 200)),
+        );
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        pump_until("the surface's first size", Duration::from_secs(5), || {
+            harness.pump();
+            !log.borrow().is_empty()
+        });
+        let surface = log.borrow()[0].0;
+        let handle = crate::native_surface(surface).expect("a live surface");
+        let raw = handle.window_handle().expect("available").as_raw();
+        harness.click("hide");
+        assert!(crate::native_surface(surface).is_none(), "a removed node has no surface");
+        assert!(matches!(handle.window_handle(), Err(HandleError::Unavailable)));
+        assert!(exists(raw), "what was borrowed is still there");
+        // Its window closing does not take it either.
+        drop(harness);
+        assert!(exists(raw), "nor does it go with its window");
+        std::thread::spawn(move || drop(handle)).join().expect("the render thread");
+        pump_for(Duration::from_millis(50));
+        if matches!(raw, RawWindowHandle::Xlib(_)) {
+            assert!(!exists(raw), "gone with the last handle, wherever that was dropped");
+        }
+    });
+}
+
+// U43 review B8: the X server destroys a toplevel's children with it, and a
+// request about a window that is gone ends the process unless GDK is told to
+// expect it. Here the child goes first, by itself.
+#[test]
+fn a_surface_whose_x_window_is_gone_does_not_end_the_process() {
+    on_gtk(|| {
+        let log: Log = Rc::default();
+        let mut application = Application::new(
+            Viewport::new(log.clone()),
+            Window::new("Lost surface", Size::new(240, 200)),
+        );
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        pump_until("the surface's first size", Duration::from_secs(5), || {
+            harness.pump();
+            !log.borrow().is_empty()
+        });
+        let handle = crate::native_surface(log.borrow()[0].0).expect("a live surface");
+        let RawWindowHandle::Xlib(child) = handle.window_handle().expect("available").as_raw()
+        else {
+            // Wayland's requests name objects of ours, which stay ours.
+            return;
+        };
+        let display = gtk::gdk::Display::default().and_downcast::<gdk4_x11::X11Display>();
+        let display = display.expect("an X11 display");
+        super::x11::request(&display, |display| {
+            // SAFETY: a live display and window; only this module's requests
+            // name it from here on, which is what is tested.
+            unsafe { x11::xlib::XDestroyWindow(display, child.window) }
+        });
+        // Moved, taken off the screen, and let go.
+        harness.click("grow");
+        super::testing::wait_frames(&harness.expect("root"), 3);
+        harness.click("hide");
+        drop(handle);
+        pump_for(Duration::from_millis(100));
+        // The server's answers to all of that have arrived.
+        display.sync();
+        pump_for(Duration::from_millis(100));
+        harness.click("grow");
     });
 }

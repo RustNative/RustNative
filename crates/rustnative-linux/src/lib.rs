@@ -39,6 +39,44 @@
 //!     Ok(())
 //! }
 //! ```
+//!
+//! # Migration (2026-12, U43)
+//!
+//! - `LinuxPlatform::start_external` is `with_external`, and `embed` takes a
+//!   closure: the guest lives for the closure's extent, so no safe code can
+//!   leave windows holding a dangling application. Run the host's main loop
+//!   inside it. `ExternalLoop::close` and `EmbeddedRoot::close` end the
+//!   guest early and return what saving its last state said.
+//! - One application runs on a thread at a time: a second `run`,
+//!   `with_external` or `embed` there is an error.
+//! - `SurfaceHandle` is `Clone` and no longer `Copy`: each one keeps the
+//!   surface until it is dropped, so a render thread must drop the handle it
+//!   holds when the surface goes away.
+//! - A window whose component answers a close request with `keep_open` stays
+//!   open. `SIGTERM`, `SIGINT` and `SIGHUP` end the application as closing
+//!   its last window does, and the system waits for its state before it
+//!   sleeps or shuts down. Another `SIGTERM` or `SIGINT` a second or more
+//!   later, or 30 seconds (`RUSTNATIVE_LINUX_EXIT_SECONDS`), ends a process
+//!   that is stuck. `run` takes the place of the application's own handlers
+//!   for these signals; install yours after it. When the run ends, a signal
+//!   of the same request that is still on its way is dropped; any other one,
+//!   and all that come after `run` returned, are the application's, by
+//!   default the process's end.
+//! - A letter key is the Latin letter of its key on a layout that has none,
+//!   so `Ctrl+C` is `Ctrl+C` in Russian. A pointer's `Down` includes the
+//!   button that went down, Back and Forward among them.
+//! - `LinuxSecureStorage` will not wait for the person on the GTK thread:
+//!   with a locked keyring, ask it from a task. It answers `Unavailable`
+//!   within five seconds where there is no keyring, or one that hangs.
+//! - `LinuxFileDialogs` returns an error for a place that is no file path
+//!   (`smb://…`), where it returned the URI as one.
+//! - Every link of one `Open` is delivered, not the first; what is no link
+//!   (a control character, over 32 767 UTF-16 units) is not. A call from
+//!   another user of the machine is refused.
+//! - A media source is a file path or a `file:`, `http:` or `https:` URL;
+//!   any other (`smb://`, `sftp://`) is refused.
+//! - A notification's body is text: markup in it is shown, not read.
+//! - `Capability::Storage` is advertised.
 #![deny(missing_docs)]
 
 pub mod desktop;

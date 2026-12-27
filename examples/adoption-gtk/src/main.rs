@@ -78,30 +78,23 @@ mod gtk_host {
         // Rung 1: the subtree, embedded in the host's layout.
         let mut application =
             Application::new(Planner::new(()), Window::new("Planner", Size::new(420, 400)));
-        let root = match LinuxPlatform::new().embed(&mut application) {
-            Ok(root) => root,
-            Err(error) => {
-                eprintln!("{error}");
-                std::process::exit(1);
+        let outcome = LinuxPlatform::new().embed(&mut application, |root| -> Result<(), String> {
+            root.widget().set_vexpand(true);
+            content.append(root.widget());
+            host.present();
+
+            if !self_test {
+                // The host's own loop; the subtree runs under it.
+                let main_loop = gtk::glib::MainLoop::new(None, false);
+                let quit = main_loop.clone();
+                host.connect_close_request(move |_| {
+                    quit.quit();
+                    gtk::glib::Propagation::Proceed
+                });
+                main_loop.run();
+                return Ok(());
             }
-        };
-        root.widget().set_vexpand(true);
-        content.append(root.widget());
-        host.present();
 
-        if !self_test {
-            // The host's own loop; the subtree runs under it.
-            let main_loop = gtk::glib::MainLoop::new(None, false);
-            let quit = main_loop.clone();
-            host.connect_close_request(move |_| {
-                quit.quit();
-                gtk::glib::Propagation::Proceed
-            });
-            main_loop.run();
-            return;
-        }
-
-        let outcome = (|| -> Result<(), String> {
             iterate_until("the subtree to be laid out", || root.widget().height() > 0)?;
             if !calendar.is_ancestor(root.widget()) {
                 return Err("the host's calendar is adopted into the subtree".to_owned());
@@ -116,8 +109,8 @@ mod gtk_host {
                     .is_some()
             })?;
             Ok(())
-        })();
-        drop(root);
+        });
+        let outcome = outcome.unwrap_or_else(|error| Err(error.to_string()));
         drop(application);
         let outcome = outcome.and_then(|()| {
             // Borrowed: the host has its calendar back, out of any tree.

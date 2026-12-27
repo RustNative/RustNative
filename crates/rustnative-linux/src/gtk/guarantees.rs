@@ -5,32 +5,41 @@
 //! Input enters through the platform's own event path (U38 re-review 1,
 //! R4): keys and the pointer are real X events sent with XTest (`xdotool`)
 //! on the private X server (`tools/linux-session.sh xvfb`), so they reach
-//! the window's key and pointer controllers exactly as a person's do; the
+//! the window's key and pointer controllers exactly as a person's do; a
+//! resize is the X window's own, a paste is what another X client holds as
+//! the CLIPBOARD and a real Ctrl+V, and the system's sleep is a signal from
+//! logind's name on the private system bus; the
 //! close is GTK's own (`close-request`); Invoke goes through AT-SPI from
 //! another connection, as a screen reader performs it
-//! (`accessibility_integration.rs`). What cannot enter that way stays a
-//! declared gap (`rustnative_conformance::gaps`). The composition suites are
-//! the exception, and say so: their steps enter where the backend's own
-//! input method hands them over, below an installed one (`OWED.md`).
+//! (`accessibility_integration.rs`). `click`, `type_text` and `scroll` call
+//! the widgets, one step past their controllers. What cannot enter that way
+//! stays a declared gap (`rustnative_conformance::gaps`). The composition
+//! suites are the exception, and say so: their steps enter where the
+//! backend's own input method hands them over, below an installed one
+//! (`OWED.md`).
 
 use std::time::Duration;
 
 use gtk::prelude::*;
 use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
 use rustnative_core::{
-    AccessibleAction, Application, Component, Composition, KeyCode, KeyModifiers, MotionPreference,
-    NodeId, Window, WindowId,
+    AccessibleAction, Application, Component, Composition, Control, Event, ImageData, KeyCode,
+    KeyModifiers, LayoutStyle, Lifecycle, MenuBar, MenuItem, MotionPreference, Node, NodeId, Size,
+    SizeMode, Window, WindowId, classes,
 };
 
 use super::atspi_reader::{self, Answer, Request};
 use super::backend::{Work, post};
-use super::testing::{Harness, on_gtk, pump_for};
+use super::lifecycle_integration::{logind, prepare};
+use super::testing::{Harness, on_gtk, pump_for, pump_until};
+use crate::desktop::fake_bus::FakeService;
 
 /// The GTK harness as a conformance host.
 struct LinuxHost;
 
 struct LinuxDriver<'a> {
     harness: &'a Harness,
+    logind: Option<&'a FakeService>,
 }
 
 impl Driver for LinuxDriver<'_> {
@@ -157,6 +166,66 @@ impl Driver for LinuxDriver<'_> {
             widget = current.parent();
         }
         Ok(None)
+    }
+
+    fn resize(&mut self, size: Size) -> Result<(), Unsupported> {
+        let window = self.window();
+        let surface = window.surface().ok_or(Unsupported)?;
+        let (width, height) = self
+            .harness
+            .with_registry(|registry| registry.windows[&WindowId::PRIMARY].root.allocated_size());
+        // What the X window has around the content: a title bar, and the
+        // shadow, when GTK draws them.
+        let dimension = |asked: u32, whole: i32, content: i32| {
+            (i32::try_from(asked).unwrap_or(i32::MAX).saturating_add(whole - content)).to_string()
+        };
+        let (width, height) = (
+            dimension(size.width, surface.width(), width),
+            dimension(size.height, surface.height(), height),
+        );
+        xdotool(&["windowsize", &self.xid(), &width, &height]);
+        self.settle();
+        Ok(())
+    }
+
+    fn lifecycle(&mut self, lifecycle: Lifecycle) -> Result<(), Unsupported> {
+        let logind = self.logind.ok_or(Unsupported)?;
+        let soon = Duration::from_secs(10);
+        let sleeping = match lifecycle {
+            Lifecycle::Suspending => true,
+            Lifecycle::Resuming => false,
+            _ => return Err(Unsupported),
+        };
+        // The backend holds logind's lock while it is awake, so the lock
+        // says when it has heard the last signal, and handled this one.
+        pump_until("the inhibitor lock", soon, || logind.locks_held() == usize::from(sleeping));
+        prepare(logind, "PrepareForSleep", sleeping);
+        pump_until("the backend to answer", soon, || logind.locks_held() == usize::from(!sleeping));
+        self.harness.pump();
+        Ok(())
+    }
+
+    // Copied by another X client, a second connection to the server, so the
+    // text crosses it as between two programs; and the keys a person presses.
+    fn paste(&mut self, key: &str, text: &str) -> Result<(), Unsupported> {
+        thread_local! {
+            static OTHER: Option<gtk::gdk::Display> = gtk::gdk::Display::open(None);
+        }
+        let other = OTHER.with(Clone::clone).ok_or(Unsupported)?;
+        other.clipboard().set_text(text);
+        let clipboard = self.window().clipboard();
+        pump_until("the other client's copy", Duration::from_secs(5), || {
+            !clipboard.is_local()
+                && clipboard.formats().contain_mime_type("text/plain;charset=utf-8")
+        });
+        self.settle();
+        let entry = self.harness.expect_as::<gtk::Entry>(key);
+        self.keyboard_to_window();
+        entry.grab_focus_without_selecting();
+        entry.set_position(-1);
+        xdotool(&["key", "ctrl+v"]);
+        self.settle();
+        Ok(())
     }
 
     // GTK's own close: the window emits `close-request`, as for its close
@@ -304,11 +373,12 @@ impl ConformanceHost for LinuxHost {
         C: Component,
         F: Fn() -> C + 'static,
     {
+        let logind = logind();
         let mut application = Application::new(root(), window);
         // SAFETY: `application` is declared before the harness and outlives
         // it.
         let harness = unsafe { Harness::attach(&mut application) };
-        script(&mut LinuxDriver { harness: &harness });
+        script(&mut LinuxDriver { harness: &harness, logind: logind.as_ref() });
     }
 }
 
@@ -322,4 +392,176 @@ fn the_shared_guarantee_suites_hold_on_linux() {
         return;
     }
     on_gtk(|| rustnative_conformance::suites::all(&mut LinuxHost));
+}
+
+/// A styled subtree, with a picture and a native surface, that a button
+/// shows and hides.
+struct Churn {
+    showing: bool,
+    image: ImageData,
+}
+
+impl Component for Churn {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        let image = ImageData::rgba(2, 2, vec![128_u8; 16], false).expect("four pixels");
+        Self { showing: false, image }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let mut children = vec![Node::button("toggle", "Toggle")];
+        if self.showing {
+            children.push(
+                Node::column(
+                    "panel",
+                    (0..10)
+                        .flat_map(|index| {
+                            [
+                                Node::label(format!("label-{index}"), format!("Item {index}"))
+                                    .with_class(classes!(
+                                        "font-bold text-sm bg-sky-100 text-sky-900"
+                                    )),
+                                Node::button(format!("button-{index}"), "Go"),
+                                Node::text_input(format!("field-{index}"), "text"),
+                                Node::text_input(format!("secret-{index}"), "text").masked(true),
+                            ]
+                        })
+                        .chain([
+                            Node::control("picture", Control::Image { image: self.image.clone() }),
+                            Node::control("busy", Control::Progress { percent: None }),
+                            Node::native_surface(
+                                "scene",
+                                LayoutStyle::new()
+                                    .width(SizeMode::Fixed(40))
+                                    .height(SizeMode::Fixed(20)),
+                            ),
+                        ]),
+                )
+                .with_class(classes!("bg-white border-sky-300 rounded-lg")),
+            );
+        }
+        Node::column("root", children)
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { target } if target == NodeId::from_key("toggle")) {
+            self.showing = !self.showing;
+        }
+    }
+}
+
+const COUNTING: &str = "RUSTNATIVE_GTK_COUNTING";
+
+/// This process's open descriptors, and the live instances of the types the
+/// subtree is made of (0 for each on a GLib built without its counters).
+fn host_resources() -> Vec<i32> {
+    use gtk::glib::translate::IntoGlib as _;
+    let descriptors = std::fs::read_dir("/proc/self/fd").expect("/proc").count();
+    let mut counts = vec![i32::try_from(descriptors).unwrap_or(i32::MAX)];
+    for name in [
+        "RnLayout",
+        "GtkLabel",
+        "GtkButton",
+        "GtkEntry",
+        "GtkPasswordEntry",
+        "GtkText",
+        "GtkEntryBuffer",
+        "RnSecretBuffer",
+        "GtkPicture",
+        "GtkProgressBar",
+        "GtkWindow",
+        "GtkPopoverMenuBar",
+        "GdkMemoryTexture",
+        "GtkCssProvider",
+    ] {
+        counts.push(gtk::glib::Type::from_name(name).map_or(0, |kind| {
+            // SAFETY: a registered type; the call only reads its counter.
+            unsafe { gtk::glib::gobject_ffi::g_type_get_instance_count(kind.into_glib()) }
+        }));
+    }
+    counts
+}
+
+/// Runs in a process of its own ([`COUNTING`]): descriptors are the
+/// process's, and the other tests open some.
+#[test]
+fn child_counts_what_mounting_leaves() {
+    if std::env::var_os(COUNTING).is_none() {
+        return;
+    }
+    on_gtk(|| {
+        let mut application =
+            Application::new(Churn::new(()), Window::new("Churn", Size::new(320, 640)));
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let mut shown = Vec::new();
+        let mut cycles = |count| {
+            for _ in 0..count {
+                harness.click("toggle");
+                let mut widgets = vec![harness.expect("panel")];
+                while let Some(widget) = widgets.pop() {
+                    shown.push(widget.downgrade());
+                    let next = std::iter::successors(widget.first_child(), WidgetExt::next_sibling);
+                    widgets.extend(next);
+                }
+                harness.click("toggle");
+                // A window of its own, with a menu bar.
+                let second = harness.with_registry(|registry| {
+                    let menu = MenuBar::new([MenuItem::submenu(
+                        "file",
+                        "File",
+                        [MenuItem::action("open", "Open")],
+                    )]);
+                    let window = Window::new("Second", Size::new(120, 80)).with_menu(menu);
+                    let id = registry.with_application(|application| {
+                        application.open_window(Churn::new(()), window, None)
+                    });
+                    registry.sync().expect("opened");
+                    shown.push(
+                        registry.windows[&id].root.clone().upcast::<gtk::Widget>().downgrade(),
+                    );
+                    id
+                });
+                harness.pump();
+                super::backend::post(super::backend::Work::CloseRequested(second));
+                harness.pump();
+            }
+            pump_for(Duration::from_millis(200));
+            harness.pump();
+            host_resources()
+        };
+        // What GTK makes at first use, and what is kept by design, is made
+        // by now.
+        let before = cycles(10);
+        let after = cycles(100);
+        let alive = shown.iter().filter(|widget| widget.upgrade().is_some()).count();
+        assert!(shown.len() > 110 * 30, "the walk saw the subtree: {}", shown.len());
+        assert_eq!(alive, 0, "of {} widgets", shown.len());
+        assert!(
+            after.iter().zip(&before).all(|(after, before)| after <= before),
+            "descriptors and instances: {before:?} before, {after:?} after 100 cycles"
+        );
+    });
+}
+
+// Plan 6.3, and U43 review T4: windows, menus, pictures and native surfaces
+// too. An application that starts and ends is the other tests' every case.
+#[test]
+fn widgets_objects_and_descriptors_return_to_baseline() {
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["gtk::guarantees::child_counts_what_mounting_leaves", "--exact"])
+        .env(COUNTING, "1")
+        // Read once, as GObject starts.
+        .env("GOBJECT_DEBUG", "instance-count")
+        .output()
+        .expect("the child runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success() && said.contains("1 passed"), "{said}");
 }

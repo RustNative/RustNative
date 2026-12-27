@@ -98,18 +98,12 @@ pub(crate) fn capabilities(
     )
 }
 
-/// The first command-line argument that looks like a URL — how a desktop
-/// entry's `%u` hands one to the application.
+/// The first command-line argument that is a link — how a desktop entry's
+/// `%u` hands one to the application.
 #[cfg(target_os = "linux")]
-pub(crate) fn launch_url(mut arguments: impl Iterator<Item = String>) -> Option<String> {
+pub(crate) fn launch_url(arguments: impl Iterator<Item = String>) -> Option<String> {
     // The program name is not a candidate.
-    let _ = arguments.next();
-    arguments.find(|argument| {
-        argument.split_once("://").is_some_and(|(scheme, _)| {
-            !scheme.is_empty()
-                && scheme.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
-        })
-    })
+    arguments.skip(1).find(|argument| crate::desktop::is_link(argument))
 }
 
 #[cfg(all(test, target_os = "linux"))]

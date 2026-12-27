@@ -10,7 +10,9 @@
 //! drift from the widget the first time a theme changed its padding.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::rc::Rc;
 
 use gtk::prelude::*;
 use rustnative_core::{Control, IntrinsicMeasurer, NodeKind, Size, Typography};
@@ -42,19 +44,76 @@ pub(crate) struct Prototypes {
     entry: gtk::Entry,
     tabs: gtk::Label,
     measured: RefCell<HashMap<MeasureKey, Size>>,
+    /// The font classes measured with, held so their rules stay written
+    /// from one measurement to the next (`rendering::styling`).
+    fonts: RefCell<HashSet<Rc<str>>>,
     /// Advanced whenever what was measured stops holding, so a layout
     /// cache measured before lays out anew (`IntrinsicMeasurer::revision`).
     revision: std::cell::Cell<u64>,
 }
 
-/// What a measurement depends on: what is measured, its text or control,
-/// the width it may take, and its font.
+/// What a measurement depends on. Typed, so making a key costs what
+/// comparing one does: an image is its size here, never its pixels
+/// (L6-F37).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-struct MeasureKey {
-    what: String,
-    text: String,
-    max_width: Option<i32>,
-    font: Option<String>,
+enum MeasureKey {
+    /// A text-carrying node: its kind, its text, the width it may take, and
+    /// its font (family, size, weight).
+    Text { kind: NodeKind, text: String, max_width: Option<i32>, font: Option<(String, u16, u16)> },
+    /// A picture, whose natural size is its pixels' width and height.
+    Image { width: u32, height: u32 },
+    /// Any other control.
+    Control(ControlKey),
+}
+
+/// A control as a measurement key. `Control` has no `Hash`: this reads
+/// what the variants vary by, and `Eq` tells the rest apart.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ControlKey(Control);
+
+impl Hash for ControlKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(&self.0).hash(state);
+        match &self.0 {
+            Control::Checkbox { label: text, .. }
+            | Control::Radio { label: text, .. }
+            | Control::Toggle { label: text, .. }
+            | Control::Link { text } => text.hash(state),
+            Control::Slider { value, min, max } | Control::Spinner { value, min, max } => {
+                (value, min, max).hash(state);
+            }
+            Control::Progress { percent } => percent.hash(state),
+            Control::Select { options: items, selected } | Control::ListBox { items, selected } => {
+                (items, selected).hash(state);
+            }
+            Control::DatePicker { date } => date.hash(state),
+            _ => {}
+        }
+    }
+}
+
+impl MeasureKey {
+    fn control(control: &Control) -> Self {
+        match control {
+            Control::Image { image } => {
+                Self::Image { width: image.width(), height: image.height() }
+            }
+            // A scrolled field is as large as its scroller asks for, however
+            // long its text, which would otherwise be kept once per edit.
+            Control::MultilineText { .. } => {
+                Self::Control(ControlKey(Control::MultilineText { value: String::new() }))
+            }
+            // GTK makes room for the ends of the range, whatever the value,
+            // which a person types or drags through.
+            Control::Spinner { min, max, .. } => {
+                Self::Control(ControlKey(Control::Spinner { value: *min, min: *min, max: *max }))
+            }
+            Control::Slider { min, max, .. } => {
+                Self::Control(ControlKey(Control::Slider { value: *min, min: *min, max: *max }))
+            }
+            other => Self::Control(ControlKey(other.clone())),
+        }
+    }
 }
 
 /// Measurements kept before the cache starts over (a list scrolled through
@@ -66,6 +125,7 @@ impl Prototypes {
     /// Forgets every measurement: the fonts, theme, or text scale changed.
     pub(crate) fn forget(&self) {
         self.measured.borrow_mut().clear();
+        self.fonts.borrow_mut().clear();
         self.revision.set(self.revision.get() + 1);
     }
 
@@ -83,6 +143,7 @@ impl Prototypes {
         let mut measured = self.measured.borrow_mut();
         if measured.len() >= MEASURED_CAP {
             measured.clear();
+            self.fonts.borrow_mut().clear();
         }
         measured.insert(key, size);
         size
@@ -102,6 +163,7 @@ impl Default for Prototypes {
             entry: gtk::Entry::new(),
             tabs,
             measured: RefCell::default(),
+            fonts: RefCell::default(),
             revision: std::cell::Cell::new(0),
         }
     }
@@ -127,8 +189,9 @@ impl GtkMeasurer<'_> {
     fn dress(&self, widget: &impl IsA<gtk::Widget>, typography: Option<&Typography>) {
         let class =
             typography.and_then(|typography| self.styles.borrow_mut().font_class(typography));
-        if class.is_some() {
+        if let Some(class) = &class {
             self.styles.borrow_mut().flush();
+            self.prototypes.fonts.borrow_mut().insert(Rc::clone(class));
         }
         super::rendering::styling::apply_class(widget.as_ref(), class.as_deref());
     }
@@ -169,7 +232,10 @@ impl IntrinsicMeasurer for GtkMeasurer<'_> {
         max_width: Option<i32>,
         typography: Option<&Typography>,
     ) -> Size {
-        let text = text.unwrap_or_default();
+        // An entry's natural width is GTK's default character count, not its
+        // text: a field does not grow as it fills, and what a person types is
+        // no part of a key, which would keep it, once per edit (review B4).
+        let text = if kind == NodeKind::TextInput { "" } else { text.unwrap_or_default() };
         if matches!(
             kind,
             NodeKind::Control
@@ -180,11 +246,12 @@ impl IntrinsicMeasurer for GtkMeasurer<'_> {
         ) {
             return Size::new(0, 0);
         }
-        let key = MeasureKey {
-            what: format!("{kind:?}"),
+        let key = MeasureKey::Text {
+            kind,
             text: text.to_owned(),
             max_width,
-            font: typography.map(|typography| format!("{typography:?}")),
+            font: typography
+                .map(|typography| (typography.family.clone(), typography.size, typography.weight)),
         };
         self.prototypes.remembered(key, || self.measure_uncached(kind, text, max_width, typography))
     }
@@ -194,13 +261,7 @@ impl IntrinsicMeasurer for GtkMeasurer<'_> {
     }
 
     fn measure_control(&self, control: &Control) -> Size {
-        let key = MeasureKey {
-            what: "control".to_owned(),
-            text: format!("{control:?}"),
-            max_width: None,
-            font: None,
-        };
-        self.prototypes.remembered(key, || {
+        self.prototypes.remembered(MeasureKey::control(control), || {
             // Measured on a real widget of the kind that realizes it.
             let widget = controls::prototype(control);
             self.widget(&widget, None)
@@ -222,12 +283,7 @@ impl GtkMeasurer<'_> {
                 self.prototypes.button.set_label(text);
                 self.widget(&self.prototypes.button, typography)
             }
-            NodeKind::TextInput => {
-                // An entry's natural width is GTK's default character
-                // count, not its text: a field does not grow as it fills.
-                self.prototypes.entry.set_text(text);
-                self.widget(&self.prototypes.entry, typography)
-            }
+            NodeKind::TextInput => self.widget(&self.prototypes.entry, typography),
             NodeKind::TabBar => {
                 // The tab labels side by side, as the snapshot's text says.
                 self.prototypes.tabs.set_text(text);
@@ -236,5 +292,91 @@ impl GtkMeasurer<'_> {
             }
             _ => Size::new(0, 0),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rustnative_core::ImageData;
+
+    use super::*;
+
+    fn image(side: u32, shade: u8) -> Control {
+        let bytes = usize::try_from(side * side * 4).expect("a small image");
+        let image = ImageData::rgba(side, side, vec![shade; bytes], false).expect("an image");
+        Control::Image { image }
+    }
+
+    // L6-F37
+    #[test]
+    fn a_pictures_key_is_its_size_not_its_pixels() {
+        assert_eq!(MeasureKey::control(&image(8, 1)), MeasureKey::control(&image(8, 2)));
+        assert_ne!(MeasureKey::control(&image(8, 1)), MeasureKey::control(&image(9, 1)));
+        let key = format!("{:?}", MeasureKey::control(&image(64, 1)));
+        assert!(key.len() < 100, "a key of {} bytes", key.len());
+    }
+
+    // L6-F37, U43 review B4: no key holds what a person typed.
+    #[test]
+    fn typing_in_a_field_keeps_one_measurement_and_none_of_the_text() {
+        crate::gtk::testing::on_gtk(|| {
+            let prototypes = Prototypes::default();
+            let styles = RefCell::new(StyleSheet::install());
+            let measurer = GtkMeasurer::new(&prototypes, &styles);
+            let field = |text: &str| measurer.measure(NodeKind::TextInput, Some(text), Some(300));
+            let spinner =
+                |value| measurer.measure_control(&Control::Spinner { value, min: 0, max: 99_999 });
+            let slider =
+                |value| measurer.measure_control(&Control::Slider { value, min: 0, max: 99_999 });
+            let empty = (field(""), spinner(0), slider(0));
+            for typed in 1..50 {
+                let text = format!("hunter{typed}");
+                assert_eq!((field(&text), spinner(typed), slider(typed)), empty);
+            }
+            assert_eq!(prototypes.measured.borrow().len(), 3);
+            let keys = format!("{:?}", prototypes.measured.borrow().keys());
+            assert!(!keys.contains("hunter"), "{keys}");
+            // The keys say the size does not depend on the value: GTK agrees,
+            // and a masked field is as large as one in clear.
+            let entry = gtk::Entry::new();
+            entry.set_text(&"long text ".repeat(40));
+            assert_eq!(measurer.widget(&entry, None), empty.0);
+            let secret = masked_field();
+            assert_eq!(measurer.widget(&secret, None), empty.0);
+            for control in [
+                Control::Spinner { value: 99_999, min: 0, max: 99_999 },
+                Control::Slider { value: 99_999, min: 0, max: 99_999 },
+            ] {
+                let size = measurer.measure_control(&control);
+                assert_eq!(measurer.widget(&controls::prototype(&control), None), size);
+            }
+        });
+    }
+
+    fn masked_field() -> gtk::PasswordEntry {
+        crate::gtk::rendering::secret::field(gtk::AccessibleRole::TextBox)
+            .expect("a password entry")
+    }
+
+    // L6-F37
+    #[test]
+    fn typing_in_a_multi_line_field_keeps_one_measurement() {
+        crate::gtk::testing::on_gtk(|| {
+            let prototypes = Prototypes::default();
+            let styles = RefCell::new(StyleSheet::install());
+            let measurer = GtkMeasurer::new(&prototypes, &styles);
+            let field = |lines: usize| Control::MultilineText { value: "line\n".repeat(lines) };
+            let empty = measurer.measure_control(&field(0));
+            for lines in 1..50 {
+                assert_eq!(measurer.measure_control(&field(lines)), empty);
+            }
+            assert_eq!(prototypes.measured.borrow().len(), 1);
+            // The key says the size does not depend on the text: GTK agrees.
+            let long = measurer.widget(&controls::prototype(&field(400)), None);
+            assert_eq!(long, empty);
+            let of = |control| measurer.measure_control(&control);
+            let check = |label: &str| Control::Checkbox { label: label.into(), checked: false };
+            assert!(of(check("A much longer label")).width > of(check("A")).width);
+        });
     }
 }

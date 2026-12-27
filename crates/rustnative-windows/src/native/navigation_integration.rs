@@ -4,11 +4,13 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use rustnative_core::{
     Application, Component, ComponentContext, Event, KeyCode, LayoutStyle, Lifecycle,
-    MemoryStateStore, Node, NodeId, Persisted, Services, Size, StateStore, Window, WindowId,
+    MemoryStateStore, Node, NodeId, Persisted, ServiceError, Services, Size, StateChange,
+    StateStore, Window, WindowId,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Controls::TCM_GETITEMRECT;
@@ -83,7 +85,7 @@ impl Component for Tabbed {
     }
 }
 
-fn application(log: &Log, store: &MemoryStateStore) -> Application {
+fn application(log: &Log, store: &(impl StateStore + Clone + 'static)) -> Application {
     let services = Services::default().with_state_store(Arc::new(store.clone()));
     Application::with_services(
         Tabbed::new(log.clone()),
@@ -259,7 +261,89 @@ fn writes_are_flushed_once_they_go_quiet() {
     // What the idle-flush timer delivers once it elapses.
     let window = harness.hwnd(WindowId::PRIMARY);
     harness.send(window, WM_TIMER, FLUSH_TIMER_ID, 0);
-    assert!(store.keys().iter().any(|key| key.ends_with("#choices")));
+    // A thread writes them.
+    for _ in 0..500 {
+        if store.keys().iter().any(|key| key.ends_with("#choices")) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("not written: {:?}", store.keys());
+}
+
+/// A store on a disk so slow that a save waits to be let through.
+#[derive(Clone)]
+struct SlowDisk {
+    inner: MemoryStateStore,
+    /// Closed until the test lets go of its end.
+    gate: Arc<Mutex<mpsc::Receiver<()>>>,
+    saves: Arc<Mutex<Vec<String>>>,
+}
+
+impl SlowDisk {
+    fn wait(&self, key: &str) {
+        if key.ends_with("#choices") {
+            // An end, so that a window that waits fails the test, and does
+            // not hang it.
+            let opened = self.gate.lock().unwrap().recv_timeout(Duration::from_secs(5));
+            assert!(opened.is_err(), "nothing is sent, the end is dropped");
+        }
+    }
+}
+
+impl StateStore for SlowDisk {
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        self.inner.load(key)
+    }
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+        self.wait(key);
+        if key.ends_with("#choices") {
+            self.saves.lock().unwrap().push(String::from_utf8_lossy(value).into_owned());
+        }
+        self.inner.save(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<(), ServiceError> {
+        self.inner.remove(key)
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        self.wait(key);
+        self.inner.update(key, change)
+    }
+}
+
+// U43 re-review 1: the idle flush made its writes on the window's thread, so
+// a person's next key press waited for the disk.
+#[test]
+fn the_idle_flush_does_not_wait_for_a_slow_disk_and_the_end_of_the_session_does() {
+    let log = Log::default();
+    let (open, gate) = mpsc::channel();
+    let store = SlowDisk {
+        inner: MemoryStateStore::new(),
+        gate: Arc::new(Mutex::new(gate)),
+        saves: Arc::default(),
+    };
+    let mut application = application(&log, &store);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let tabs = harness.expect_control(WindowId::PRIMARY, "tabs");
+    let window = harness.hwnd(WindowId::PRIMARY);
+    let saves = || store.saves.lock().unwrap().clone();
+
+    click_tab(&mut harness, tabs, 1);
+    harness.send(window, WM_TIMER, FLUSH_TIMER_ID, 0);
+    assert!(saves().is_empty(), "the window waited for the disk");
+    // Changed again while the first value is on its way.
+    click_tab(&mut harness, tabs, 0);
+    harness.send(window, WM_TIMER, FLUSH_TIMER_ID, 0);
+    assert!(saves().is_empty(), "the window waited for the disk");
+
+    drop(open);
+    harness.send(window, WM_QUERYENDSESSION, 0, 0);
+    assert_eq!(saves(), ["1", "2"], "both are written, the newest last");
 }
 
 #[test]

@@ -14,7 +14,27 @@ use crate::toolkit::RunOptions;
 /// Initializes GTK on this thread, answering a missing display server as
 /// [`Error::NoDisplay`].
 pub(crate) fn init() -> Result<(), Error> {
-    gtk::init().map_err(|error| Error::NoDisplay { detail: error.to_string() })
+    gtk::init().map_err(|error| Error::NoDisplay { detail: error.to_string() })?;
+    // GTK calls itself initialized after an attempt that found no display,
+    // too, and then dies at the first widget: a later attempt opens one here.
+    if gtk::gdk::Display::default().is_none() && gtk::gdk::Display::open(None).is_none() {
+        return Err(Error::NoDisplay { detail: "no display server answers".to_owned() });
+    }
+    Ok(())
+}
+
+/// Refuses to start an application while another runs on this thread (from
+/// one of its callbacks, or beside an embedded one): there is one running
+/// backend per GTK thread, and a second would silence the first.
+pub(crate) fn refuse_nested() -> Result<(), Error> {
+    if super::backend::current().is_none() {
+        return Ok(());
+    }
+    Err(Error::Toolkit {
+        operation: "starting the application",
+        detail: "another application is already running on this thread".to_owned(),
+        context: crate::NativeContext::none(),
+    })
 }
 
 pub(crate) fn run_application(
@@ -23,6 +43,7 @@ pub(crate) fn run_application(
     _session: &Session,
 ) -> Result<(), Error> {
     init()?;
+    refuse_nested()?;
     // The id names the application to the desktop: its Wayland app id and
     // X11 class (which match it to its desktop entry), and its one instance.
     let mut _instance = None;
@@ -64,8 +85,14 @@ pub(crate) fn run_application(
     let _ = application.enable_inspection_from_env();
 
     // SAFETY: `application` is borrowed for this whole function, and the
-    // backend is detached (below) before the borrow is used again or ends.
+    // backend is dropped, and so detached, before the borrow is used again
+    // or ends: below, or as a panic of the application's unwinds.
     let backend = unsafe { Backend::attach(application, false) };
+    // Held until the final flush below is done (L6-F30): a signal asks the
+    // loop to end, and the system waits for the lock before it sleeps or
+    // shuts down.
+    let signals = super::session_end::ExitSignals::watch();
+    let inhibitor = backend.enter(|registry| registry.lifecycle_watchers().inhibitor());
     // Host traits are in the environment before the first window renders,
     // so the first frame is already in the person's scheme, scale, and
     // direction.
@@ -87,11 +114,9 @@ pub(crate) fn run_application(
         backend.drain();
         backend.run_loop();
     }
-    super::teardown::restore();
     if let Some(error) = backend.take_error() {
         failure.get_or_insert(error);
     }
-    backend.detach();
     drop(backend);
     // Every window is gone: the application is terminating. State is
     // flushed whether the loop ended cleanly or not.
@@ -100,6 +125,8 @@ pub(crate) fn run_application(
         "flushing state at exit",
         "the last changes are lost",
     );
+    drop(inhibitor);
+    drop(signals);
     failure.map_or(Ok(()), Err)
 }
 

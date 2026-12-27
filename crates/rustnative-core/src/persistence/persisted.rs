@@ -5,7 +5,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -45,6 +45,53 @@ pub(crate) struct StateCache {
     /// Why this window's values are not persisted although the application
     /// has a store: reported the first time one is used.
     unpersisted: Option<String>,
+    /// The writes [`Self::take_writes`] gave out, until they are settled.
+    writing: Option<Writing>,
+}
+
+/// Writes being made away from the cache they were buffered in.
+struct Writing {
+    keys: BTreeSet<String>,
+    /// What was made of them; closed without an answer if they never were.
+    made: mpsc::Receiver<StateCache>,
+}
+
+/// Buffered writes taken from an application
+/// ([`crate::Application::take_state_writes`]), to be made on any thread by
+/// [`Self::write`]. Dropped unwritten, they wait for the next flush again.
+///
+/// Until one or the other, every flush of that application waits. A thread
+/// that holds them and flushes waits for itself, for ever.
+#[must_use = "the writes are made by `write`"]
+#[derive(Debug)]
+pub struct StateWrites(Vec<(StateCache, mpsc::Sender<StateCache>)>);
+
+impl StateWrites {
+    pub(crate) fn new(
+        parts: impl IntoIterator<Item = (StateCache, mpsc::Sender<StateCache>)>,
+    ) -> Option<Self> {
+        let parts = parts.into_iter().collect::<Vec<_>>();
+        (!parts.is_empty()).then_some(Self(parts))
+    }
+
+    /// Makes the writes, in the order [`crate::Application::flush_state`]
+    /// would.
+    ///
+    /// # Errors
+    ///
+    /// The first write that failed. The rest were made, and the failed ones
+    /// wait for the next flush.
+    pub fn write(self) -> Result<(), ServiceError> {
+        let mut first_error = None;
+        for (mut part, made) in self.0 {
+            if let Err(error) = part.flush() {
+                first_error.get_or_insert(error);
+            }
+            // Refused only when the application has gone.
+            drop(made.send(part));
+        }
+        first_error.map_or(Ok(()), Err)
+    }
 }
 
 impl fmt::Debug for StateCache {
@@ -176,6 +223,8 @@ impl StateCache {
     /// Sets the stored value of `key` aside because it is unusable
     /// (`why`), so it is kept and reported, and `key` reads as nothing.
     fn set_aside(&mut self, key: &str, why: &str) {
+        // Not while a write to the same key is on its way.
+        self.settle(true);
         if self.dirty.contains(key) && !self.migrated.contains_key(key) {
             // Bytes this run wrote and has not stored: nothing to keep.
             return;
@@ -223,12 +272,80 @@ impl StateCache {
         self.problems.insert(key.to_owned(), ServiceError::new(problem));
     }
 
-    /// Whether there are writes not yet in the store.
+    /// Whether there are writes not yet known to be in the store.
     pub(crate) fn is_dirty(&self) -> bool {
-        !self.dirty.is_empty()
+        !self.dirty.is_empty() || self.writing.is_some()
     }
 
-    /// Writes every buffered change to the store.
+    /// Takes the buffered writes, to be made without this cache: a part of
+    /// it with what they need. `None` when nothing waits, or the writes
+    /// taken before are still being made: there is one set at a time, so an
+    /// older value never follows a newer one into the store.
+    pub(crate) fn take_writes(&mut self) -> Option<(Self, mpsc::Sender<Self>)> {
+        if !self.settle(false) {
+            return None;
+        }
+        if self.store.is_none() && self.problems.is_empty() {
+            // Nowhere to write to: the buffer *is* the storage.
+            self.dirty.clear();
+        }
+        if self.dirty.is_empty() {
+            return None;
+        }
+        let keys = std::mem::take(&mut self.dirty);
+        let mut part = Self {
+            store: self.store.clone(),
+            problems: std::mem::take(&mut self.problems),
+            ..Self::default()
+        };
+        for key in &keys {
+            if let Some(value) = self.values.get(key) {
+                part.values.insert(key.clone(), value.clone());
+            }
+            if let Some(old_key) = self.migrated.get(key) {
+                part.migrated.insert(key.clone(), old_key.clone());
+            }
+        }
+        part.dirty.clone_from(&keys);
+        let (sender, made) = mpsc::channel();
+        self.writing = Some(Writing { keys, made });
+        Some((part, sender))
+    }
+
+    /// Takes back what came of the writes given out, and with `wait` waits
+    /// for it: what could not be stored is buffered again. `false` while
+    /// they are still being made.
+    fn settle(&mut self, wait: bool) -> bool {
+        let Some(writing) = self.writing.take() else { return true };
+        let made = if wait {
+            writing.made.recv().ok()
+        } else {
+            match writing.made.try_recv() {
+                Ok(part) => Some(part),
+                Err(mpsc::TryRecvError::Disconnected) => None,
+                Err(mpsc::TryRecvError::Empty) => {
+                    self.writing = Some(writing);
+                    return false;
+                }
+            }
+        };
+        match made {
+            Some(part) => {
+                for key in writing.keys {
+                    if !part.migrated.contains_key(&key) {
+                        self.migrated.remove(&key);
+                    }
+                }
+                self.dirty.extend(part.dirty);
+            }
+            // Never made, or stopped half-way by a store that panicked.
+            None => self.dirty.extend(writing.keys),
+        }
+        true
+    }
+
+    /// Writes every buffered change to the store, after those that
+    /// [`Self::take_writes`] gave out.
     ///
     /// A key whose write fails stays buffered, so the next flush tries it
     /// again; the first error is reported after every other key has been
@@ -238,6 +355,7 @@ impl StateCache {
     /// that failed, write refused, value set aside, or window that does not
     /// persist since the last flush is reported first, all in one error.
     pub(crate) fn flush(&mut self) -> Result<(), ServiceError> {
+        self.settle(true);
         let problems = std::mem::take(&mut self.problems);
         let mut first_error = (!problems.is_empty()).then(|| {
             let messages = problems.values().map(ToString::to_string).collect::<Vec<_>>();
@@ -616,6 +734,79 @@ mod tests {
         for key in ["a", "b", "c"] {
             assert_eq!(inner.load(key).unwrap().as_deref(), Some(&b"9"[..]), "{key} is not lost");
         }
+    }
+
+    /// A store whose saves wait to be let through, as on a slow disk.
+    struct Slow {
+        inner: MemoryStateStore,
+        gate: std::sync::Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl Slow {
+        /// Until the test lets go of its end, for good.
+        fn wait(&self) {
+            assert_eq!(self.gate.lock().unwrap().recv(), Err(mpsc::RecvError));
+        }
+    }
+
+    impl StateStore for Slow {
+        fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+            self.inner.load(key)
+        }
+        fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+            self.wait();
+            self.inner.save(key, value)
+        }
+        fn remove(&self, key: &str) -> Result<(), ServiceError> {
+            self.inner.remove(key)
+        }
+        fn update(
+            &self,
+            key: &str,
+            change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+        ) -> Result<(), ServiceError> {
+            self.wait();
+            self.inner.update(key, change)
+        }
+    }
+
+    // U43 re-review 1
+    #[test]
+    fn a_flush_waits_for_the_writes_given_out_and_the_newest_value_stays() {
+        let inner = MemoryStateStore::new();
+        let (open, gate) = mpsc::channel();
+        let store = Arc::new(Slow { inner: inner.clone(), gate: gate.into() });
+        let cache = Rc::new(RefCell::new(StateCache::new(Some(store))));
+        let value = Persisted::new("k".to_owned(), 0u8, Rc::clone(&cache));
+        value.set(&1);
+        let writes = StateWrites::new(cache.borrow_mut().take_writes()).expect("one write");
+        let storing = std::thread::spawn(move || writes.write());
+        value.set(&2);
+        assert!(cache.borrow_mut().take_writes().is_none(), "one set at a time");
+        assert!(cache.borrow().is_dirty());
+        assert_eq!(inner.load("k").unwrap(), None, "nobody waited for the store");
+        drop(open);
+        cache.borrow_mut().flush().unwrap();
+        assert_eq!(inner.load("k").unwrap().as_deref(), Some(&b"2"[..]));
+        assert!(!cache.borrow().is_dirty());
+        storing.join().unwrap().unwrap();
+    }
+
+    // U43 re-review 1
+    #[test]
+    fn writes_given_out_that_fail_or_are_dropped_are_buffered_again() {
+        let inner = MemoryStateStore::new();
+        let store = Arc::new(FailingOnce { inner: inner.clone(), failed: false.into() });
+        let cache = Rc::new(RefCell::new(StateCache::new(Some(store))));
+        Persisted::new("k".to_owned(), 0u8, Rc::clone(&cache)).set(&9);
+        drop(StateWrites::new(cache.borrow_mut().take_writes()).expect("one write"));
+        let writes = StateWrites::new(cache.borrow_mut().take_writes()).expect("taken again");
+        assert!(writes.write().is_err());
+        let writes = StateWrites::new(cache.borrow_mut().take_writes()).expect("and again");
+        writes.write().unwrap();
+        assert!(cache.borrow_mut().take_writes().is_none());
+        assert!(!cache.borrow().is_dirty(), "settled");
+        assert_eq!(inner.load("k").unwrap().as_deref(), Some(&b"9"[..]));
     }
 
     /// A store whose first `load` fails, as a file an antivirus scanner

@@ -98,6 +98,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_state_store_keeps_the_conformance_suites_promises() {
+        struct Files(FileStateStore);
+        impl rustnative_conformance::services::ServiceHost for Files {
+            fn services(&self) -> rustnative_core::Services {
+                rustnative_core::Services::default()
+                    .with_state_store(std::sync::Arc::new(self.0.clone()))
+            }
+        }
+        let directory =
+            std::env::temp_dir().join(format!("rustnative-state-{}", std::process::id()));
+        let files = Files(FileStateStore::in_directory(&directory).expect("a store"));
+        let outcome = rustnative_conformance::services::state_store(&files);
+        std::fs::remove_dir_all(&directory).expect("cleaned up");
+        assert_eq!(outcome, rustnative_conformance::services::Outcome::Passed);
+    }
+
+    #[test]
     fn the_state_home_follows_the_xdg_specification() {
         let env = |pairs: &'static [(&'static str, &'static str)]| {
             move |name: &str| {

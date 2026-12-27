@@ -7,25 +7,37 @@
 //! - **embedding inward** ([`EmbeddedRoot`]): the same, with the primary
 //!   window realized as a widget the host places in its own widget tree
 //!   ([`EmbeddedRoot::widget`]), sized by the host's layout like any other
-//!   child; dropping the root removes the framework's widgets and nothing
-//!   of the host's.
+//!   child; its end removes the framework's widgets and nothing of the
+//!   host's.
+//!
+//! Both are **closure-scoped**: the host's loop runs inside a closure that
+//! is lent the guest (`LinuxPlatform::with_external`,
+//! `LinuxPlatform::embed`), and everything of the framework's is released
+//! when the closure returns or unwinds. The guest is never the host's to
+//! keep, so it cannot be leaked with `mem::forget` and leave widgets
+//! pointing at an `Application` whose borrow has ended (L6-F54).
 //!
 //! Where the framework would end its own loop (its primary window closing,
-//! a failure), it records that instead of quitting a loop that is not its
-//! own: see [`ExternalLoop::finished`] and [`ExternalLoop::take_error`].
+//! a failure, the system shutting down), it records that instead of
+//! quitting a loop that is not its own: see [`ExternalLoop::finished`] and
+//! [`ExternalLoop::take_error`].
 
 use std::marker::PhantomData;
-use std::rc::Rc;
 
 use gtk::prelude::*;
-use rustnative_core::{Application, WindowId};
+use rustnative_core::{Application, ServiceError, WindowId};
 
-use super::backend::Backend;
+use super::backend::{Backend, Running};
 use crate::Error;
 
-/// The application running under the host's main loop.
+/// The application running under the host's main loop. Lent to the closure
+/// given to [`crate::LinuxPlatform::with_external`] for as long as it runs.
 pub struct ExternalLoop<'a> {
-    backend: Rc<Backend>,
+    backend: Running,
+    /// Keeps the system from sleeping or shutting down before the final
+    /// flush (`super::lifecycle`).
+    inhibitor: super::lifecycle::Inhibitor,
+    closed: bool,
     _application: PhantomData<&'a mut Application>,
 }
 
@@ -36,25 +48,41 @@ impl std::fmt::Debug for ExternalLoop<'_> {
 }
 
 impl<'a> ExternalLoop<'a> {
-    pub(crate) fn start(application: &'a mut Application, embedded: bool) -> Result<Self, Error> {
+    /// Brings `application`'s windows up, lends them to `run`, and closes
+    /// them when `run` returns or unwinds.
+    pub(crate) fn run<R>(
+        application: &'a mut Application,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> Result<R, Error> {
+        let mut guest = Self::start(application, false)?;
+        Ok(run(&mut guest))
+    }
+
+    fn start(application: &'a mut Application, embedded: bool) -> Result<Self, Error> {
         // A host that already initialized GTK is fine: `init` is idempotent.
         super::app::init()?;
-        // SAFETY: `application` is borrowed for `'a`, which this value
-        // carries, and `Drop` detaches before that borrow can end.
+        super::app::refuse_nested()?;
+        // SAFETY: `application` is borrowed for `'a`. The value returned
+        // lives only in `run`'s stack frame, which that borrow outlives,
+        // and is dropped there, which detaches the backend: nothing outside
+        // `run` can own it, and so nothing can forget it. Until it is made,
+        // `backend` detaches itself, a panic of the application's included.
         let backend = unsafe { Backend::attach(application, embedded) };
         let started = backend.enter(|registry| {
             registry.refresh_host_traits()?;
             registry.sync()
         });
         // Dropping the guest on failure detaches it.
-        let guest = Self { backend, _application: PhantomData };
+        let inhibitor = backend.enter(|registry| registry.lifecycle_watchers().inhibitor());
+        let guest = Self { backend, inhibitor, closed: false, _application: PhantomData };
         started?;
         guest.backend.drain();
         Ok(guest)
     }
 
-    /// Whether the application has ended (its primary window closed, or a
-    /// failure): the host should drop this and carry on, or exit.
+    /// Whether the application has ended (its primary window closed, a
+    /// failure, or the system is shutting down): the host should return from
+    /// its closure and carry on, or exit.
     #[must_use]
     pub fn finished(&self) -> bool {
         self.backend.is_finished()
@@ -64,28 +92,47 @@ impl<'a> ExternalLoop<'a> {
     pub fn take_error(&mut self) -> Option<Error> {
         self.backend.take_error()
     }
-}
 
-impl Drop for ExternalLoop<'_> {
-    fn drop(&mut self) {
+    /// Closes the application now: its windows go, it hears
+    /// `Lifecycle::Terminating`, and its state is written. Returning from
+    /// the closure does the same, but can only log a write that failed; a
+    /// host that must know (to say so, or to keep its own document open)
+    /// calls this. Closing again does nothing.
+    ///
+    /// # Errors
+    ///
+    /// The store refused the application's last state.
+    pub fn close(&mut self) -> Result<(), ServiceError> {
+        if std::mem::replace(&mut self.closed, true) {
+            return Ok(());
+        }
         self.backend.detach();
-        // State is on disk before the borrow of the application ends.
-        // `Drop` cannot return the error, so it is said: the host's last
-        // save did not reach its store.
+        // State is on disk before the borrow of the application ends, and
+        // before the system may go on.
         let flushed = self.backend.enter(|registry| {
             registry.with_application(|application| {
                 application.lifecycle(rustnative_core::Lifecycle::Terminating)
             })
         });
-        if let Err(error) = flushed {
-            rustnative_core::log::error(&format!(
-                "rustnative: the embedded application's final state was not saved: {error}"
-            ));
-        }
+        // Its host may carry on for as long as it likes (re-review R2).
+        drop(self.inhibitor.hand_over());
+        flushed
     }
 }
 
-/// The application's primary window as a widget in the host's tree.
+impl Drop for ExternalLoop<'_> {
+    fn drop(&mut self) {
+        super::best_effort(
+            self.close(),
+            "saving the embedded application's final state",
+            "its last changes are lost",
+        );
+    }
+}
+
+/// The application's primary window as a widget in the host's tree. Lent to
+/// the closure given to [`crate::LinuxPlatform::embed`] for as long as it
+/// runs.
 #[derive(Debug)]
 pub struct EmbeddedRoot<'a> {
     guest: ExternalLoop<'a>,
@@ -93,7 +140,17 @@ pub struct EmbeddedRoot<'a> {
 }
 
 impl<'a> EmbeddedRoot<'a> {
-    pub(crate) fn start(application: &'a mut Application) -> Result<Self, Error> {
+    /// Realizes `application`'s primary window as a widget, lends it to
+    /// `run`, and releases it when `run` returns or unwinds.
+    pub(crate) fn run<R>(
+        application: &'a mut Application,
+        run: impl FnOnce(&mut Self) -> R,
+    ) -> Result<R, Error> {
+        let mut root = Self::start(application)?;
+        Ok(run(&mut root))
+    }
+
+    fn start(application: &'a mut Application) -> Result<Self, Error> {
         let guest = ExternalLoop::start(application, true)?;
         let widget = guest
             .backend
@@ -127,15 +184,31 @@ impl<'a> EmbeddedRoot<'a> {
     pub fn take_error(&mut self) -> Option<Error> {
         self.guest.take_error()
     }
-}
 
-impl Drop for EmbeddedRoot<'_> {
-    fn drop(&mut self) {
+    /// Takes the widget out of the host's box and closes the application,
+    /// as [`ExternalLoop::close`] does.
+    ///
+    /// # Errors
+    ///
+    /// The store refused the application's last state.
+    pub fn close(&mut self) -> Result<(), ServiceError> {
+        self.unparent();
+        self.guest.close()
+    }
+
+    fn unparent(&self) {
         // A box gives the widget up here; in any other container the host
         // removes it (GTK has no container-independent removal). The
         // guest's drop then releases everything the framework created.
         if let Some(container) = self.widget.parent().and_downcast::<gtk::Box>() {
             container.remove(&self.widget);
         }
+    }
+}
+
+impl Drop for EmbeddedRoot<'_> {
+    fn drop(&mut self) {
+        // The guest's own drop, next, closes the application.
+        self.unparent();
     }
 }

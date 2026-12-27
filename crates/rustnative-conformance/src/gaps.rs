@@ -76,24 +76,6 @@ pub const GAPS: &[Gap] = &[
         reason: "the field is a GtkEntry, whose input-method context is private to its GtkText; driving it needs a test input-method module loaded through GTK_IM_MODULE",
     },
     Gap {
-        backend: "linux",
-        suite: "a_lifecycle_change_reaches_the_root",
-        kind: Kind::Unwritten,
-        reason: "logind's PrepareForSleep arrives on the system bus; the driver must emit it there (a private system bus with a logind stand-in), not call the handler below it",
-    },
-    Gap {
-        backend: "linux",
-        suite: "a_paste_inserts_into_the_field",
-        kind: Kind::Unwritten,
-        reason: "the suites run on the private X server, whose clipboard the test can own; the driver must own the CLIPBOARD selection and send Ctrl+V through XTest, and is not written",
-    },
-    Gap {
-        backend: "linux",
-        suite: "a_resize_reaches_the_window_width",
-        kind: Kind::Unwritten,
-        reason: "GTK 4 has no call to resize a mapped window; the driver must resize the X window itself (xdotool windowsize on the private X server), and is not written",
-    },
-    Gap {
         backend: "terminal",
         suite: "a_composition_commits_into_the_field",
         kind: Kind::Platform,

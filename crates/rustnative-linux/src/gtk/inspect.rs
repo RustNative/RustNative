@@ -126,7 +126,8 @@ impl InspectBackend for GtkInspect<'_> {
 }
 
 /// Answers waiting inspection requests for `runtime`'s window. Returns
-/// whether any was answered.
+/// whether any request was answered. A request to quit is taken after this
+/// work, as every one is (`WindowRegistry::flow`).
 pub(crate) fn poll(
     runtime: &WindowRuntime,
     application: &mut rustnative_core::Application,

@@ -20,33 +20,87 @@ pub struct LinuxPlatform {
 
 #[cfg(target_os = "linux")]
 impl LinuxPlatform {
-    /// Runs `application` under the host's own main loop (guest-runtime
-    /// mode, Milestone 40): its windows open now and work as the host's
-    /// loop iterates GLib's default context. Drop the result to close them.
+    /// Brings up `application`'s windows without running a main loop and
+    /// lends them to `run`, in which the host's own loop drives them by
+    /// iterating GLib's default context (guest-runtime mode, `PLAN.md`
+    /// Milestone 40). See [`crate::ExternalLoop`]. The windows close when
+    /// `run` returns or unwinds.
+    ///
+    /// ```no_run
+    /// # use rustnative_core::{Application, Component, Event, Node, Size, Window};
+    /// # struct Hello;
+    /// # impl Component for Hello {
+    /// #     type Props = ();
+    /// #     type Message = ();
+    /// #     fn new((): ()) -> Self { Self }
+    /// #     fn props(&self) -> &() { &() }
+    /// #     fn set_props(&mut self, (): ()) {}
+    /// #     fn view(&self) -> Node { Node::label("hello", "Hello") }
+    /// #     fn update(&mut self, _: Event) {}
+    /// # }
+    /// let mut application = Application::new(Hello, Window::new("Hello", Size::new(320, 200)));
+    /// rustnative_linux::LinuxPlatform::new().with_external(&mut application, |guest| {
+    ///     // The host's `MainLoop::run`, or its own iteration of the
+    ///     // context, until `guest.finished()`.
+    ///     while !guest.finished() {
+    ///         gtk::glib::MainContext::default().iteration(true);
+    ///     }
+    /// })?;
+    /// # Ok::<(), rustnative_linux::Error>(())
+    /// ```
+    ///
+    /// The guest cannot be returned, stored, or leaked past the borrow of
+    /// `application` (L6-F54):
+    ///
+    /// ```compile_fail
+    /// # use rustnative_core::{Application, Component, Event, Node, Size, Window};
+    /// # struct Hello;
+    /// # impl Component for Hello {
+    /// #     type Props = ();
+    /// #     type Message = ();
+    /// #     fn new((): ()) -> Self { Self }
+    /// #     fn props(&self) -> &() { &() }
+    /// #     fn set_props(&mut self, (): ()) {}
+    /// #     fn view(&self) -> Node { Node::label("hello", "Hello") }
+    /// #     fn update(&mut self, _: Event) {}
+    /// # }
+    /// let mut application = Application::new(Hello, Window::new("Hello", Size::new(320, 200)));
+    /// let escaped = rustnative_linux::LinuxPlatform::new()
+    ///     .with_external(&mut application, |guest| guest);
+    /// ```
     ///
     /// # Errors
     ///
-    /// There is no display, or the first windows could not be realized.
-    pub fn start_external<'a>(
+    /// There is no display, the first windows could not be realized, or
+    /// another application is already running on this thread.
+    pub fn with_external<'a, R>(
         &self,
         application: &'a mut Application,
-    ) -> Result<crate::ExternalLoop<'a>, Error> {
+        run: impl FnOnce(&mut crate::ExternalLoop<'a>) -> R,
+    ) -> Result<R, Error> {
         application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());
-        crate::gtk::embed::ExternalLoop::start(application, false)
+        crate::gtk::embed::ExternalLoop::run(application, run)
     }
 
-    /// Realizes `application`'s primary window as a widget for the host to
-    /// place in its own widget tree (embedding inward, Milestone 40).
+    /// Realizes `application`'s primary window as a widget and lends it to
+    /// `run`, in which the host places it in its own widget tree and runs
+    /// its own loop (embedding inward, `PLAN.md` Milestone 40). See
+    /// [`crate::EmbeddedRoot`]. The widget is released, and nothing of the
+    /// host's, when `run` returns or unwinds.
+    ///
+    /// The root exists only for `run`'s extent, so no safe code can keep it
+    /// past the borrow of `application` (L6-F54).
     ///
     /// # Errors
     ///
-    /// As [`Self::start_external`].
-    pub fn embed<'a>(
+    /// As [`Self::with_external`].
+    pub fn embed<'a, R>(
         &self,
         application: &'a mut Application,
-    ) -> Result<crate::EmbeddedRoot<'a>, Error> {
+        run: impl FnOnce(&mut crate::EmbeddedRoot<'a>) -> R,
+    ) -> Result<R, Error> {
         application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());
-        crate::gtk::embed::EmbeddedRoot::start(application)
+        crate::gtk::embed::EmbeddedRoot::run(application, run)
     }
 }
 

@@ -4,6 +4,7 @@
 pub(crate) mod animated;
 pub(crate) mod controls;
 pub(crate) mod realization;
+pub(crate) mod secret;
 pub(crate) mod styling;
 
 use std::collections::HashMap;
@@ -33,6 +34,9 @@ pub(crate) struct HostObject {
     pub(crate) signals: Vec<(glib::Object, glib::SignalHandlerId)>,
     /// The node's drop target, while it declares drop interest.
     pub(crate) drop: Option<gtk::DropTarget>,
+    /// The style class the widget carries, held so its rule stays written
+    /// (`styling`, "What is kept").
+    pub(crate) class: Option<std::rc::Rc<str>>,
 }
 
 impl std::fmt::Debug for HostObject {
@@ -61,6 +65,8 @@ pub(crate) enum Shape {
     Tabs(usize),
     /// A foreign widget of this factory kind.
     Foreign(String),
+    /// A text field that is, or once was, masked (`secret`).
+    Secret,
 }
 
 impl HostObject {

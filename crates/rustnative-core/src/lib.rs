@@ -701,7 +701,7 @@ pub use node::{
 };
 pub use panic::{PanicAction, PanicPolicy, PanicReport};
 pub use permission::{FixedPermissions, Permission, PermissionService, PermissionState};
-pub use persistence::{MemoryStateStore, Persisted, StateChange, StateStore};
+pub use persistence::{MemoryStateStore, Persisted, StateChange, StateStore, StateWrites};
 pub use platform::{Platform, UnsupportedPlatform};
 pub use reconcile::{FocusPlace, TreeDiff, TreeNode, TreeOp, TreeSnapshot};
 #[cfg(feature = "threads")]

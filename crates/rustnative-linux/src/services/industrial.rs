@@ -27,15 +27,21 @@ impl PrintService for LinuxPrinting {
             let names = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
             let found = std::sync::Arc::clone(&names);
             // `wait`: returns once every backend (CUPS, the file printer)
-            // has listed its printers.
+            // has listed its printers, so no other backend runs meanwhile;
+            // GTK's binding asks for a closure that could cross threads.
             gtk::enumerate_printers(
-                crate::gtk::callbacks::callback!("printer found", None, || false, move |printer| {
-                    found
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .push(printer.name().to_string());
-                    false
-                }),
+                crate::gtk::callbacks::callback!(
+                    @unbound "printer found",
+                    None,
+                    || false,
+                    move |printer| {
+                        found
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .push(printer.name().to_string());
+                        false
+                    }
+                ),
                 true,
             );
             Ok(std::mem::take(
@@ -141,12 +147,13 @@ fn configure(file: &std::fs::File, settings: SerialSettings) -> Result<(), Servi
     let speed = speed(settings.baud).ok_or_else(|| {
         ServiceError::new(format!("{} baud is not a standard rate", settings.baud))
     })?;
-    // SAFETY: plain data, filled by `tcgetattr` before use.
-    let mut options: libc::termios = unsafe { std::mem::zeroed() };
-    // SAFETY: an open descriptor and a termios to fill.
-    if unsafe { libc::tcgetattr(file.as_raw_fd(), &raw mut options) } != 0 {
-        return Err(error("not a serial port"));
-    }
+    // SAFETY: plain data, for which zeroes are valid, and an open descriptor
+    // from which `tcgetattr` fills it.
+    let current = unsafe {
+        let mut options: libc::termios = std::mem::zeroed();
+        (libc::tcgetattr(file.as_raw_fd(), &raw mut options) == 0).then_some(options)
+    };
+    let mut options = current.ok_or_else(|| error("not a serial port"))?;
     // SAFETY: the structure `tcgetattr` filled.
     unsafe {
         libc::cfmakeraw(&raw mut options);

@@ -188,6 +188,317 @@ fn a_second_window_opens_and_closes_through_the_application() {
     });
 }
 
+// L6-F42: a window that closed is released, not kept for the life of the
+// run.
+#[test]
+fn a_closed_window_leaves_nothing_in_the_backend() {
+    on_gtk(|| {
+        let mut application = opener();
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let mut roots = Vec::new();
+        for _ in 0..3 {
+            let id = harness.with_registry(|registry| {
+                let id = registry.with_application(|application| {
+                    application.open_window(
+                        Counter::new(()),
+                        Window::new("Second", Size::new(200, 150)),
+                        Some(WindowId::PRIMARY),
+                    )
+                });
+                registry.sync().expect("opened");
+                roots.push(registry.windows[&id].root.downgrade());
+                id
+            });
+            harness.settle();
+            let main = harness.gtk_window(WindowId::PRIMARY).expect("open");
+            assert!(!main.is_sensitive(), "a modal window is open over it");
+            super::backend::post(super::backend::Work::CloseRequested(id));
+            harness.pump();
+            assert!(main.is_sensitive(), "the parent answers again");
+        }
+        assert_eq!(harness.live_windows(), [WindowId::PRIMARY]);
+        pump_until("the closed windows' widgets to go", Duration::from_secs(10), || {
+            roots.iter().all(|root| root.upgrade().is_none())
+        });
+    });
+}
+
+/// Keeps its window open while its work is unsaved, and quits when told the
+/// work may go.
+struct Editor {
+    windows: Option<rustnative_core::WindowRequests>,
+    unsaved: bool,
+}
+
+impl Component for Editor {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { windows: None, unsaved: true }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::button("discard", "Discard")
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.windows = Some(context.windows());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        let Some(windows) = &self.windows else { return };
+        match event {
+            Event::WindowCloseRequested { window } if self.unsaved => windows.keep_open(window),
+            Event::Click { .. } => {
+                self.unsaved = false;
+                windows.quit();
+            }
+            _ => {}
+        }
+    }
+}
+
+// L6-F38: closing asks, and a component's `quit` (no inspector attached)
+// closes as the person would.
+#[test]
+fn a_component_keeps_its_window_open_and_then_quits() {
+    on_gtk(|| {
+        let mut application =
+            Application::new(Editor::new(()), Window::new("Editor", Size::new(200, 120)));
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        harness.gtk_window(WindowId::PRIMARY).expect("open").close();
+        harness.pump();
+        assert!(!harness.finished(), "unsaved work keeps the window");
+        assert!(harness.gtk_window(WindowId::PRIMARY).is_some_and(|window| window.is_visible()));
+
+        harness.click("discard");
+        pump_until("the application to quit", Duration::from_secs(10), || harness.finished());
+        assert_eq!(harness.live_windows(), [] as [WindowId; 0]);
+        assert!(harness.take_error().is_none());
+    });
+}
+
+/// Keeps its window open and quits, each time it is asked to close. Counts
+/// the questions since the test last set the count back.
+struct Undecided {
+    windows: Option<rustnative_core::WindowRequests>,
+    asked: Rc<RefCell<u32>>,
+}
+
+impl Component for Undecided {
+    type Props = Rc<RefCell<u32>>;
+    type Message = ();
+    fn new(asked: Self::Props) -> Self {
+        Self { windows: None, asked }
+    }
+    fn props(&self) -> &Self::Props {
+        &self.asked
+    }
+    fn set_props(&mut self, asked: Self::Props) {
+        self.asked = asked;
+    }
+    fn view(&self) -> Node {
+        Node::button("quit", "Quit")
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.windows = Some(context.windows());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        let Some(windows) = &self.windows else { return };
+        match event {
+            Event::WindowCloseRequested { window } => {
+                let mut asked = self.asked.borrow_mut();
+                *asked += 1;
+                // Bounded, so that a loop that never ends fails the test.
+                assert!(*asked < 1_000, "asked again without the main loop turning");
+                windows.keep_open(window);
+                windows.quit();
+            }
+            Event::Click { .. } => windows.quit(),
+            _ => {}
+        }
+    }
+}
+
+// U43 review B2: the queue was asked for more while it drained, for ever.
+#[test]
+fn a_component_that_quits_whenever_it_is_closed_does_not_hold_the_loop() {
+    on_gtk(|| {
+        let asked = Rc::new(RefCell::new(0));
+        let mut application = Application::new(
+            Undecided::new(Rc::clone(&asked)),
+            Window::new("Undecided", Size::new(200, 120)),
+        );
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let click = || {
+            super::backend::post(super::backend::Work::Event(
+                WindowId::PRIMARY,
+                Event::Click { target: NodeId::from_key("quit") },
+            ));
+        };
+        // Twice before the loop turns: the person is asked once.
+        click();
+        click();
+        assert_eq!(*asked.borrow(), 0, "not from within the event");
+        pump_until("the question", Duration::from_secs(5), || *asked.borrow() > 0);
+        assert_eq!(*asked.borrow(), 1);
+        // One question a turn of the loop, and it paints between them.
+        let window = harness.gtk_window(WindowId::PRIMARY).expect("kept open");
+        // Counted from each turn on: how many turns fit in a frame is the
+        // machine's (over 1 000 in five frames on a fast one).
+        let turn = Rc::clone(&asked);
+        let turns = glib::timeout_add_local(
+            Duration::from_millis(1),
+            super::callbacks::callback!(
+                "test turns",
+                None,
+                || glib::ControlFlow::Break,
+                move || {
+                    turn.replace(0);
+                    glib::ControlFlow::Continue
+                }
+            ),
+        );
+        super::testing::wait_frames(&window, 5);
+        turns.remove();
+        assert_eq!(harness.take_error().map(|error| error.to_string()), None);
+        assert!(!harness.finished());
+    });
+}
+
+/// Moves a field between containers, one of which goes as it leaves, or
+/// changes the kind of what holds the keyboard.
+struct Mover {
+    step: usize,
+}
+
+impl Component for Mover {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { step: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let field = Node::text_input("field", "some text");
+        let button = Node::button("next", "Next");
+        let children = match self.step {
+            0 => vec![Node::column("first", [Node::label("title", "Title"), field]), button],
+            // Out of a container that is removed in the same render.
+            1 => vec![Node::column("second", [field]), button],
+            // Out of one that stays, into a new one deeper down.
+            2 => vec![
+                Node::column("second", [Node::column("third", [field])]),
+                Node::label("more", "More"),
+                button,
+            ],
+            _ => vec![button],
+        };
+        Node::column("root", children)
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.step += 1;
+        }
+    }
+}
+
+// U43 fix round 1 (found by U42): a node that stays keeps its widget, the
+// keyboard and the caret, wherever the render moves it.
+#[test]
+fn a_field_that_moves_out_of_a_removed_container_keeps_the_keyboard() {
+    on_gtk(|| {
+        let mut application =
+            Application::new(Mover::new(()), Window::new("Mover", Size::new(300, 200)));
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let field = harness.expect_as::<gtk::Entry>("field");
+        field.grab_focus();
+        field.select_region(2, 4);
+        harness.pump();
+        let window = harness.gtk_window(WindowId::PRIMARY).expect("open");
+        let focus = || gtk::prelude::GtkWindowExt::focus(&window);
+        let focused = focus();
+        assert!(focused.as_ref().is_some_and(|widget| widget.is_ancestor(&field)));
+        for step in 1..=2 {
+            harness.click("next");
+            super::testing::wait_frames(&window, 3);
+            assert_eq!(harness.expect_as::<gtk::Entry>("field"), field, "step {step}");
+            assert_eq!(focus(), focused, "step {step}");
+            assert_eq!(field.selection_bounds(), Some((2, 4)), "step {step}");
+        }
+        // Removed, it gives the keyboard up.
+        harness.click("next");
+        super::testing::wait_frames(&window, 3);
+        assert_ne!(focus(), focused);
+    });
+}
+
+/// A node that is hidden in the window, and in a box that is hidden and
+/// disabled at first one that is hidden and one that is disabled.
+struct Nested {
+    shut: bool,
+}
+
+impl Component for Nested {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { shut: true }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let inside = [
+            Node::label("gone", "Gone").hidden(true),
+            Node::button("off", "Off").disabled(true),
+            Node::button("on", "On"),
+        ];
+        Node::column(
+            "root",
+            [
+                Node::button("open", "Open"),
+                Node::label("away", "Away").hidden(true),
+                Node::column("box", inside).hidden(self.shut).disabled(self.shut),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.shut = false;
+        }
+    }
+}
+
+// What a widget is by itself was read as what it is with its parents, so a
+// node first realized inside something hidden or disabled was neither once
+// that was shown: a window before it opens is such a thing.
+#[test]
+fn a_node_first_seen_in_something_hidden_and_disabled_stays_so_itself() {
+    on_gtk(|| {
+        let mut application =
+            Application::new(Nested::new(()), Window::new("Nested", Size::new(200, 200)));
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        assert!(!harness.expect("away").is_visible());
+        harness.click("open");
+        assert!(harness.expect("on").is_visible() && harness.expect("on").is_sensitive());
+        assert!(!harness.expect("gone").is_visible());
+        assert!(!harness.expect("off").is_sensitive());
+    });
+}
+
 type Log = Rc<RefCell<Vec<String>>>;
 
 /// Spawns a task on its first render whose output is its message.
@@ -633,6 +944,36 @@ fn child_contains_gtk_callback_panics() {
 #[test]
 fn child_ends_on_a_gtk_callback_panic() {
     panic_in_callbacks_under(rustnative_core::PanicPolicy::Terminate);
+}
+
+/// Set in the child below, which has no display.
+const NO_DISPLAY: &str = "RUSTNATIVE_TEST_NO_DISPLAY";
+
+/// Only does something as the child of the test below.
+#[test]
+fn child_starts_gtk_twice_without_a_display() {
+    if std::env::var_os(NO_DISPLAY).is_none() {
+        return;
+    }
+    for attempt in ["the first", "a later one"] {
+        let started = super::app::init();
+        assert!(matches!(started, Err(crate::Error::NoDisplay { .. })), "{attempt}: {started:?}");
+    }
+}
+
+// GTK answers the second attempt as if there were a display, and the first
+// widget then ended the process with a segmentation fault.
+#[test]
+fn starting_again_without_a_display_is_refused_again() {
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["gtk::integration::child_starts_gtk_twice_without_a_display", "--exact"])
+        .env(NO_DISPLAY, "1")
+        .env("GDK_BACKEND", "x11")
+        .env_remove("DISPLAY")
+        .output()
+        .expect("the child runs");
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success() && said.contains("1 passed"), "{said}");
 }
 
 fn reports_of(child: &str) -> Vec<rustnative_core::crash::CrashReport> {

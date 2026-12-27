@@ -6,13 +6,20 @@
 //! virtual key is — so `Ctrl+Shift+S` is `Character('S')` with Shift held,
 //! and `Shift+1` is `Character('1')`, not `'!'` — while any other printable
 //! key is reported by the character it types.
+//!
+//! On a layout that has no Latin letters (Russian, Greek, Hebrew, Arabic, …)
+//! a key is named by the same key of the person's Latin layout, as GTK's own
+//! accelerators and Windows' virtual keys do, so `Ctrl+С` there is `Ctrl+C`
+//! (L6-F11). The text typed is not affected: it comes from the input method.
+//! A person whose layouts are all without Latin letters has no such key, and
+//! gets the letter the key types.
 
 use gtk::gdk;
 use gtk::prelude::*;
 use rustnative_core::{KeyCode, KeyModifiers};
 
 /// The portable key for `keyval` (and, for letters and digits, the
-/// unshifted keysym of `keycode` in `group`, when the display knows it).
+/// [`unshifted`] keysym of the same key, when the display knows it).
 pub(crate) fn key_code(keyval: gdk::Key, unshifted: Option<gdk::Key>) -> KeyCode {
     use gdk::Key;
     let named = match keyval {
@@ -47,12 +54,20 @@ pub(crate) fn key_code(keyval: gdk::Key, unshifted: Option<gdk::Key>) -> KeyCode
         return KeyCode::Character(character.to_ascii_uppercase());
     }
     match keyval.to_unicode().filter(|character| !character.is_control()) {
+        // A letter where the Latin layout has punctuation: `Ctrl+Б` is `Ctrl+,`.
+        Some(character) if character.is_alphabetic() && base.is_some_and(is_ascii_mark) => {
+            KeyCode::Character(base.unwrap_or(character))
+        }
         Some(character) if character.is_alphabetic() => {
             KeyCode::Character(character.to_uppercase().next().unwrap_or(character))
         }
         Some(character) => KeyCode::Character(character),
         None => KeyCode::Unknown(raw),
     }
+}
+
+fn is_ascii_mark(character: char) -> bool {
+    character.is_ascii_punctuation()
 }
 
 /// The portable modifiers held in `state`.
@@ -65,9 +80,16 @@ pub(crate) fn modifiers(state: gdk::ModifierType) -> KeyModifiers {
     }
 }
 
-/// The unshifted keysym of `keycode` on `display`'s active layout `group`.
+/// The unshifted keysym of `keycode` on `display`'s active layout `group`, or
+/// on the first Latin layout when `group` has no Latin letters.
 pub(crate) fn unshifted(display: &gdk::Display, keycode: u32, group: u32) -> Option<gdk::Key> {
     let group = i32::try_from(group).unwrap_or(0);
+    let latin = display.map_keyval(gdk::Key::a).unwrap_or_default();
+    let group = if latin.iter().any(|key| key.group() == group) {
+        group
+    } else {
+        latin.iter().map(gdk::KeymapKey::group).min().unwrap_or(group)
+    };
     display
         .translate_key(keycode, gdk::ModifierType::empty(), group)
         .map(|(keyval, _, _, _)| keyval)
@@ -98,6 +120,19 @@ mod tests {
         // Other printable keys type what they type.
         assert_eq!(key_code(Key::comma, Some(Key::comma)), KeyCode::Character(','));
         assert_eq!(key_code(Key::Shift_L, None), KeyCode::Unknown(Key::Shift_L.into_glib()));
+    }
+
+    // L6-F11
+    #[test]
+    fn a_letter_of_another_script_is_the_latin_key_it_shares() {
+        assert_eq!(key_code(Key::Cyrillic_es, Some(Key::c)), KeyCode::Character('C'));
+        assert_eq!(key_code(Key::Cyrillic_be, Some(Key::comma)), KeyCode::Character(','));
+        // Hebrew's W types an apostrophe.
+        assert_eq!(key_code(Key::apostrophe, Some(Key::w)), KeyCode::Character('W'));
+        // A letter of a Latin layout stays itself.
+        assert_eq!(key_code(Key::eacute, Some(Key::eacute)), KeyCode::Character('É'));
+        // With no Latin layout, what the key types.
+        assert_eq!(key_code(Key::Cyrillic_es, Some(Key::Cyrillic_es)), KeyCode::Character('С'));
     }
 
     #[test]

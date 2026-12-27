@@ -9,14 +9,18 @@
 //! its own: when its TLS handshake completes, the server's certificate is
 //! checked against the pins, and a mismatch cancels the request before a
 //! byte of it is written. Redirects are not followed for a pinned host, so a
-//! redirect cannot lead the request somewhere the pins do not cover.
+//! redirect cannot lead the request somewhere the pins do not cover. Every
+//! hop's host is looked up in the pins, as libsoup is given it, and a client
+//! with pins connects to no host it cannot look up ([`HostPins::NotPlain`]).
 //!
 //! The request's limits (`L3-F36`) are enforced here: its time limit is a
 //! timer on the HTTP thread that cancels the request; the body is read in
 //! chunks and a body past the response limit fails the request; and
-//! [`Redirects::Follow`] lets libsoup follow at most `MAX_REDIRECTS`,
-//! never from `https` to `http` (a further redirect cancels the request),
-//! and without credential headers to another origin.
+//! redirects are followed here, not by libsoup, as
+//! [`HttpRequest::redirected`] says on every backend (`L3-F35`): at most
+//! `MAX_REDIRECTS`, never from `https` to `http`, and without credential
+//! headers to another origin. The time limit is one for the whole chain.
+//! A caller that drops the request's future cancels it.
 //! Headers arrive checked by [`HttpRequest::header`] (`L6-F5`).
 
 use std::sync::{Arc, OnceLock};
@@ -111,29 +115,66 @@ impl HttpService for SoupHttp {
         let (reply, answer) = tokio::sync::oneshot::channel();
         let worker =
             worker().ok_or_else(|| ServiceError::new("the HTTP thread could not start"))?;
-        worker.invoke(crate::gtk::callbacks::callback!("http invoke", None, || (), move || {
-            glib::MainContext::ref_thread_default().spawn_local(async move {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
-                )]
-                let _ = reply.send(send(&agent, &pins, &request).await);
-            });
-        }));
+        worker.invoke(crate::gtk::callbacks::callback!(
+            @unbound "http invoke",
+            None,
+            || (),
+            move || {
+                glib::MainContext::ref_thread_default().spawn_local(async move {
+                    super::answer(reply, send(&agent, &pins, &request)).await;
+                });
+            }
+        ));
         answer.await.map_err(|_| ServiceError::new("the HTTP thread stopped"))?
     }
 }
 
-/// `uri`'s origin: scheme, host, and port (the scheme's default when none
-/// is given).
-fn origin(uri: &glib::Uri) -> (String, String, i32) {
-    let scheme = uri.scheme().to_ascii_lowercase();
-    let port = match (uri.port(), scheme.as_str()) {
-        (-1, "https") => 443,
-        (-1, _) => 80,
-        (port, _) => port,
-    };
-    (scheme, uri.host().map(|host| host.to_ascii_lowercase()).unwrap_or_default(), port)
+/// How a request ends early: the first reason given is its error, and
+/// whatever libsoup is doing for it is cancelled.
+#[derive(Clone, Default)]
+struct Refusal {
+    cancellable: gio::Cancellable,
+    reason: Arc<std::sync::Mutex<Option<String>>>,
+}
+
+impl Refusal {
+    fn refuse(&self, reason: String) {
+        self.reason.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_or_insert(reason);
+        self.cancellable.cancel();
+    }
+
+    /// Refuses for a check of `host`'s certificate that failed to run; what
+    /// the handler of the signal it runs in answers.
+    fn unchecked(&self, host: &str) -> Option<glib::Value> {
+        self.refuse(format!("{host}'s certificate could not be checked"));
+        None
+    }
+
+    fn reason(&self) -> Option<String> {
+        self.reason.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+    }
+}
+
+/// A request under way; dropped, with its future or at its end, it stops the
+/// clock and whatever is still running for it.
+struct Running {
+    refusal: Refusal,
+    timer: glib::JoinHandle<()>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.timer.abort();
+        self.refusal.cancellable.cancel();
+    }
+}
+
+/// `url`, and its host.
+fn parse(url: &str) -> Result<(glib::Uri, String), ServiceError> {
+    let uri = glib::Uri::parse(url, glib::UriFlags::ENCODED)
+        .map_err(|error| ServiceError::new(format!("`{url}` is not a URL: {error}")))?;
+    let host = uri.host().map(|host| host.to_string()).unwrap_or_default();
+    Ok((uri, host))
 }
 
 async fn send(
@@ -141,10 +182,121 @@ async fn send(
     pins: &CertificatePins,
     request: &HttpRequest,
 ) -> Result<HttpResponse, ServiceError> {
-    let uri = glib::Uri::parse(request.url(), glib::UriFlags::ENCODED)
-        .map_err(|error| ServiceError::new(format!("`{}` is not a URL: {error}", request.url())))?;
-    let host = uri.host().map(|host| host.to_string()).unwrap_or_default();
+    let refusal = Refusal::default();
+    let (clock, limit) = (refusal.clone(), request.time_limit());
+    let timer = glib::MainContext::ref_thread_default().spawn_local(async move {
+        glib::timeout_future(limit).await;
+        clock.refuse("the request timed out".to_owned());
+    });
+    let _running = Running { refusal: refusal.clone(), timer };
+    let outcome = follow(agent, pins, request, &refusal).await;
+    match refusal.reason() {
+        Some(reason) => Err(ServiceError::new(reason)),
+        None => outcome,
+    }
+}
+
+/// Sends `request`, and the requests its answers redirect it to.
+async fn follow(
+    agent: &str,
+    pins: &CertificatePins,
+    request: &HttpRequest,
+    refusal: &Refusal,
+) -> Result<HttpResponse, ServiceError> {
+    // The caller's policy, read once: core marks the request a redirect
+    // leads to `Redirects::Stop`.
+    let follow = request.redirect_policy() == Redirects::Follow;
+    let mut request = request.clone();
+    for _ in 0..=HttpRequest::MAX_REDIRECTS {
+        let (head, stream) = exchange(agent, pins, &request, refusal).await?;
+        let next = if follow { next_hop(pins, &request, &head)? } else { None };
+        if let Some(next) = next {
+            request = next;
+        } else {
+            let body = read_body(&stream, request.response_limit(), refusal).await?;
+            return Ok(HttpResponse::new(head.status(), head.headers().to_vec(), body));
+        }
+    }
+    Err(ServiceError::new(format!("more than {} redirects", HttpRequest::MAX_REDIRECTS)))
+}
+
+/// The request that follows `head`, the answer to `request`, if it is a
+/// redirect to follow. A pinned host's is not, wherever in the chain it is: a
+/// redirect cannot lead the request somewhere the pins do not cover.
+fn next_hop(
+    pins: &CertificatePins,
+    request: &HttpRequest,
+    head: &HttpResponse,
+) -> Result<Option<HttpRequest>, ServiceError> {
+    if pins.lookup(&parse(request.url())?.1) != HostPins::NotPinned {
+        return Ok(None);
+    }
+    // The core decides what a redirect may lead to (`L3-F35`).
+    request.redirected(head).transpose()
+}
+
+/// Has the TLS handshake of `message` refuse the request unless the server's
+/// certificate, by its digest, is one of `digests`. Runs on the HTTP thread
+/// as the handshake completes, before the request is written. A check that
+/// failed to run is a refusal too: nothing is sent unchecked.
+fn check_pins(
+    message: &soup::Message,
+    host: String,
+    digests: Vec<[u8; 32]>,
+    refusal: Refusal,
+    digest_of: impl Fn(gio::IOStream) -> Option<[u8; 32]> + 'static,
+) {
+    // Connected by name: the binding's typed handler assumes a stream with
+    // every event, and libsoup passes none while resolving.
+    message.connect_local(
+        "network-event",
+        false,
+        crate::gtk::callbacks::callback!(
+            "http network event",
+            None,
+            || refusal.unchecked(&host),
+            move |values| {
+                let event =
+                    values.get(1).and_then(|value| value.get::<gio::SocketClientEvent>().ok());
+                if event != Some(gio::SocketClientEvent::TlsHandshaked) {
+                    return None;
+                }
+                let digest = values
+                    .get(2)
+                    .and_then(|value| value.get::<Option<gio::IOStream>>().ok())
+                    .flatten()
+                    .and_then(&digest_of);
+                if !digest.is_some_and(|digest| digests.contains(&digest)) {
+                    refusal.refuse(format!("{host}'s certificate matches none of its pins"));
+                }
+                None
+            }
+        ),
+    );
+}
+
+/// The SHA-256 digest of the certificate the other end of `connection`
+/// presented.
+fn presented(connection: gio::IOStream) -> Option<[u8; 32]> {
+    let certificate = connection.downcast::<gio::TlsConnection>().ok()?.peer_certificate()?;
+    sha256(&certificate.property::<Option<glib::ByteArray>>("certificate")?)
+}
+
+/// Sends `request` once and returns its answer's head, and the stream its
+/// body is read from.
+async fn exchange(
+    agent: &str,
+    pins: &CertificatePins,
+    request: &HttpRequest,
+    refusal: &Refusal,
+) -> Result<(HttpResponse, gio::InputStream), ServiceError> {
+    let (uri, host) = parse(request.url())?;
     let digests = match pins.lookup(&host) {
+        HostPins::Pinned(_) if uri.scheme() != "https" => {
+            return Err(ServiceError::new(format!(
+                "{host} is pinned, and cannot be reached over plain HTTP"
+            )));
+        }
         HostPins::Pinned(digests) => Some(digests),
         HostPins::NotPinned => None,
         HostPins::NotPlain => {
@@ -153,11 +305,6 @@ async fn send(
             )));
         }
     };
-    if digests.is_some() && uri.scheme() != "https" {
-        return Err(ServiceError::new(format!(
-            "{host} is pinned, and cannot be reached over plain HTTP"
-        )));
-    }
     let message = soup::Message::from_uri(request.method().as_str(), &uri);
     let headers = message
         .request_headers()
@@ -171,166 +318,66 @@ async fn send(
     {
         message.set_request_body_from_bytes(None, Some(&glib::Bytes::from(request.body_bytes())));
     }
-    let cancellable = gio::Cancellable::new();
-    let refused = Arc::new(std::sync::Mutex::new(None::<String>));
-    let refuse = {
-        let (cancel, verdict) = (cancellable.clone(), Arc::clone(&refused));
-        move |reason: String| {
-            let mut verdict = verdict.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            verdict.get_or_insert(reason);
-            cancel.cancel();
-        }
-    };
-    if request.redirect_policy() == Redirects::Stop {
-        message.add_flags(soup::MessageFlags::NO_REDIRECT);
-    } else {
-        // `restarted` runs before each redirect is sent. (It also runs for
-        // an authentication retry, which needs an auth manager this
-        // session does not have, so every restart here is a redirect.)
-        let refuse = refuse.clone();
-        // The scheme of the hop before, so a downgrade is refused at any
-        // hop, not only from the first (review N3).
-        let secure = std::cell::Cell::new(uri.scheme() == "https");
-        let home = origin(&uri);
-        let followed = std::cell::Cell::new(0_u32);
-        message.connect_restarted(crate::gtk::callbacks::callback!(
-            "http restarted",
-            None,
-            || (),
-            move |message| {
-                followed.set(followed.get() + 1);
-                let next = message.uri();
-                let downgrade =
-                    secure.get() && next.as_ref().is_some_and(|uri| uri.scheme() == "http");
-                secure.set(next.as_ref().is_some_and(|uri| uri.scheme() == "https"));
-                if downgrade {
-                    refuse("a redirect from https to http is not followed".to_owned());
-                } else if followed.get() > HttpRequest::MAX_REDIRECTS {
-                    refuse(format!("more than {} redirects", HttpRequest::MAX_REDIRECTS));
-                } else if next.as_ref().map(origin) != Some(home.clone()) {
-                    // Another origin: no credentials go with it (libsoup before
-                    // the CVE-2025-46421 fix would send them).
-                    if let Some(headers) = message.request_headers() {
-                        for name in rustnative_core::services::CREDENTIAL_HEADERS {
-                            headers.remove(name);
-                        }
-                    }
-                }
-            }
-        ));
-    }
-    let timer = {
-        let (refuse, limit) = (refuse.clone(), request.time_limit());
-        glib::MainContext::ref_thread_default().spawn_local(async move {
-            glib::timeout_future(limit).await;
-            refuse("the request timed out".to_owned());
-        })
-    };
-    let outcome =
-        exchange(&message, &cancellable, digests, &host, &refused, request.response_limit()).await;
-    timer.abort();
-    if let Some(reason) = refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
-        return Err(ServiceError::new(reason));
-    }
-    let body = outcome
-        .map_err(|error| ServiceError::new(format!("the request to {host} failed: {error}")))?;
-    let mut response_headers = Vec::new();
-    if let Some(received) = message.response_headers() {
-        received.foreach(|name, value| response_headers.push((name.to_owned(), value.to_owned())));
-    }
-    let status = u16::try_from(message.status().into_glib()).unwrap_or(0);
-    Ok(HttpResponse::new(status, response_headers, body))
-}
-
-/// Sends `message` and reads its body, at most `limit` bytes (a longer one
-/// is refused through `refused`).
-async fn exchange(
-    message: &soup::Message,
-    cancellable: &gio::Cancellable,
-    digests: Option<Vec<[u8; 32]>>,
-    host: &str,
-    refused: &Arc<std::sync::Mutex<Option<String>>>,
-    limit: usize,
-) -> Result<Vec<u8>, glib::Error> {
+    message.add_flags(soup::MessageFlags::NO_REDIRECT);
     if let Some(digests) = digests {
-        message.add_flags(soup::MessageFlags::NEW_CONNECTION | soup::MessageFlags::NO_REDIRECT);
-        let (host, cancel, verdict) = (host.to_owned(), cancellable.clone(), Arc::clone(refused));
-        // Runs on the HTTP thread as the handshake completes, before the
-        // request is written.
-        // Connected by name: the binding's typed handler assumes a stream
-        // with every event, and libsoup passes none while resolving.
-        message.connect_local(
-            "network-event",
-            false,
-            crate::gtk::callbacks::callback!("http network event", None, || None, move |values| {
-                let event =
-                    values.get(1).and_then(|value| value.get::<gio::SocketClientEvent>().ok());
-                if event != Some(gio::SocketClientEvent::TlsHandshaked) {
-                    return None;
-                }
-                let connection = values
-                    .get(2)
-                    .and_then(|value| value.get::<Option<gio::IOStream>>().ok())
-                    .flatten();
-                let digest = connection
-                    .and_then(|connection| connection.downcast::<gio::TlsConnection>().ok())
-                    .as_ref()
-                    .and_then(gio::prelude::TlsConnectionExt::peer_certificate)
-                    .and_then(|certificate| {
-                        certificate.property::<Option<glib::ByteArray>>("certificate")
-                    })
-                    .and_then(|der| sha256(&der));
-                if !digest.is_some_and(|digest| digests.contains(&digest)) {
-                    *verdict.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                        Some(format!("{host}'s certificate matches none of its pins"));
-                    cancel.cancel();
-                }
-                None
-            }),
-        );
+        message.add_flags(soup::MessageFlags::NEW_CONNECTION);
+        check_pins(&message, host.clone(), digests, refusal.clone(), presented);
     }
-    let dropped = || glib::Error::new(gio::IOErrorEnum::Cancelled, "libsoup dropped the request");
     let (done, result) = tokio::sync::oneshot::channel();
-    #[expect(
-        clippy::needless_borrow,
-        reason = "the `ffi_entries` scan reads a bare variable beside a callback as a possible callable; a borrow is plain data"
-    )]
     SESSION.with(soup::Session::clone).send_async(
         &message,
         glib::Priority::DEFAULT,
-        Some(cancellable),
+        Some(&refusal.cancellable),
         crate::gtk::callbacks::callback!("http send", None, || (), move |outcome| {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the receiver may have hung up, and then no one is waiting for the answer"
-            )]
-            let _ = done.send(outcome);
+            // Refused only when the request was dropped meanwhile.
+            drop(done.send(outcome));
         }),
     );
-    let stream = result.await.map_err(|_| dropped())??;
+    let stream = result
+        .await
+        .map_err(|_| dropped())?
+        .map_err(|error| ServiceError::new(format!("the request to {host} failed: {error}")))?;
+    let mut headers = Vec::new();
+    if let Some(received) = message.response_headers() {
+        received.foreach(|name, value| headers.push((name.to_owned(), value.to_owned())));
+    }
+    let status = u16::try_from(message.status().into_glib()).unwrap_or(0);
+    Ok((HttpResponse::new(status, headers, Vec::new()), stream))
+}
+
+fn dropped() -> ServiceError {
+    ServiceError::new("libsoup dropped the request")
+}
+
+/// Reads a body of at most `limit` bytes; a longer one refuses the request.
+async fn read_body(
+    stream: &gio::InputStream,
+    limit: usize,
+    refusal: &Refusal,
+) -> Result<Vec<u8>, ServiceError> {
     let mut body = Vec::new();
     loop {
         let (done, result) = tokio::sync::oneshot::channel();
         stream.read_bytes_async(
             64 * 1024,
             glib::Priority::DEFAULT,
-            Some(cancellable),
+            Some(&refusal.cancellable),
             crate::gtk::callbacks::callback!("http read", None, || (), move |outcome| {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
-                )]
-                let _ = done.send(outcome);
+                // As above.
+                drop(done.send(outcome));
             }),
         );
-        let chunk = result.await.map_err(|_| dropped())??;
+        let chunk = result
+            .await
+            .map_err(|_| dropped())?
+            .map_err(|error| ServiceError::new(format!("the response stopped: {error}")))?;
         if chunk.is_empty() {
             return Ok(body);
         }
         if body.len() + chunk.len() > limit {
-            *refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some(format!("the response is larger than the request's limit of {limit} bytes"));
-            cancellable.cancel();
+            refusal.refuse(format!(
+                "the response is larger than the request's limit of {limit} bytes"
+            ));
             return Ok(body);
         }
         body.extend_from_slice(&chunk);
@@ -400,6 +447,14 @@ mod tests {
         count: usize,
         answer: impl Fn(u16) -> Vec<u8> + Send + 'static,
     ) -> (u16, std::thread::JoinHandle<usize>) {
+        serve_heard(count, move |port, _| answer(port))
+    }
+
+    /// [`serve`], whose `answer` also gets the request's head.
+    fn serve_heard(
+        count: usize,
+        answer: impl Fn(u16, &str) -> Vec<u8> + Send + 'static,
+    ) -> (u16, std::thread::JoinHandle<usize>) {
         use std::io::{Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let port = listener.local_addr().map_or(0, |address| address.port());
@@ -423,7 +478,7 @@ mod tests {
                     clippy::let_underscore_must_use,
                     reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
                 )]
-                let _ = stream.write_all(&answer(port));
+                let _ = stream.write_all(&answer(port, &String::from_utf8_lossy(&request)));
             }
             seen
         });
@@ -435,6 +490,92 @@ mod tests {
             drop(std::net::TcpStream::connect(("127.0.0.1", port)));
         }
         server.join().unwrap_or_default()
+    }
+
+    /// The conformance suite's host: the real client, and a server of the
+    /// test's own on loopback.
+    struct Loopback {
+        port: u16,
+    }
+
+    impl rustnative_conformance::services::ServiceHost for Loopback {
+        fn services(&self) -> rustnative_core::Services {
+            rustnative_core::Services::default().with_http(Arc::new(SoupHttp::new()))
+        }
+
+        fn block_on<F: Future>(&self, future: F) -> F::Output {
+            run(future)
+        }
+
+        fn http_origin(&self) -> Option<String> {
+            Some(format!("http://127.0.0.1:{}", self.port))
+        }
+    }
+
+    // L3-F35: the suite every host runs, against the real client.
+    #[test]
+    fn the_client_keeps_the_conformance_suites_http_promises() {
+        const ECHO: &[u8] = b"HTTP/1.1 200 OK\r\nX-Conformance: yes\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+        const MOVED: &[u8] = b"HTTP/1.1 302 Found\r\nLocation: /conformance/echo\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        // The suite's requests in order: echo; moved, followed to echo;
+        // moved, not followed; echo, not following.
+        let expected = [ECHO, MOVED, ECHO, MOVED, ECHO];
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let (port, server) = serve(expected.len(), move |_| {
+            let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            expected[n].to_vec()
+        });
+        let outcome = rustnative_conformance::services::http(&Loopback { port });
+        assert_eq!(outcome, rustnative_conformance::services::Outcome::Passed);
+        assert_eq!(finish(port, 0, server), expected.len(), "requests sent");
+    }
+
+    // L3-F35: as core says, and as the Windows backend does.
+    #[test]
+    fn a_post_turned_get_by_a_redirect_carries_no_body_headers() {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = Arc::clone(&heads);
+        let (port, server) = serve_heard(2, move |port, head| {
+            heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(head.to_owned());
+            if next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 0 {
+                format!("HTTP/1.1 303 See Other\r\nLocation: http://127.0.0.1:{port}/done\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+            } else {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            }
+        });
+        let request = HttpRequest::new(
+            rustnative_core::Method::Post,
+            format!("http://127.0.0.1:{port}/form"),
+        )
+        .header("Content-Type", "application/json")
+        .expect("a header")
+        .body(b"{}".to_vec());
+        let outcome = run(SoupHttp::new().execute(request));
+        finish(port, 0, server);
+        assert_eq!(outcome.map(|response| response.status()).ok(), Some(200));
+        let heads = heads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(heads.len() == 2 && heads[1].starts_with("GET /done"), "{heads:?}");
+        assert!(!heads[1].to_ascii_lowercase().contains("content-type"), "{heads:?}");
+    }
+
+    #[test]
+    fn a_request_nobody_waits_for_is_cancelled() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let port = listener.local_addr().map_or(0, |address| address.port());
+        let request = HttpRequest::get(format!("http://127.0.0.1:{port}/"));
+        let service = SoupHttp::new();
+        let mut waiting = service.execute(request);
+        let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(waiting.as_mut().poll(&mut context).is_pending());
+        let (mut stream, _) = listener.accept().expect("a connection");
+        stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).expect("a timeout");
+        let mut buffer = [0_u8; 1024];
+        assert!(stream.read(&mut buffer).expect("a request") > 0);
+        drop(waiting);
+        // The rest of the request, if any, and then the end.
+        while stream.read(&mut buffer).expect("the client hung up in time") > 0 {}
     }
 
     #[test]
@@ -525,7 +666,7 @@ mod tests {
 
     #[test]
     fn a_pinned_host_is_refused_over_plain_http_and_on_a_mismatch() {
-        let pins = CertificatePins::new().pin("example.com", [0; 32]).unwrap();
+        let pins = CertificatePins::new().pin("example.com", [0; 32]).expect("a host");
         let http = SoupHttp::new().with_pins(pins);
         let outcome = run(http.execute(HttpRequest::get("http://example.com/")));
         assert!(outcome.is_err_and(|error| error.to_string().contains("plain HTTP")));
@@ -536,5 +677,134 @@ mod tests {
             Err(error) => eprintln!("skipped the TLS half (offline?): {error}"),
             Ok(response) => panic!("a mismatched pin was accepted: {}", response.status()),
         }
+    }
+
+    // U44's review A1: a host written another way than its pin was looked up
+    // as one without pins, and connected to. On the first hop and on a later.
+    #[test]
+    fn a_client_with_pins_sends_nothing_to_a_host_it_cannot_look_up() {
+        let pins = CertificatePins::new().pin("localhost", [0; 32]).expect("a host");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        listener.set_nonblocking(true).expect("a port that can be asked");
+        let quiet = listener.local_addr().map_or(0, |address| address.port());
+        // GLib gives some of these in ASCII: what counts is the host libsoup
+        // gets, so either refusal is right, and only a connection is wrong.
+        // A newer GLib refuses the encoded address itself.
+        let hosts =
+            ["LOCALHOST.", "127%2E0%2E0%2E1", "\u{ff4c}ocalhost", "localhost\u{3002}", "127.1"];
+        for host in hosts {
+            let pins = pins.clone().pin("127.0.0.1", [0; 32]).expect("a host");
+            let request = HttpRequest::get(format!("http://{host}:{quiet}/"));
+            let error = run(SoupHttp::new().with_pins(pins).execute(request));
+            let error = error.expect_err(host).to_string();
+            assert!(
+                ["plain HTTP", "not a plain host", "not a URL"]
+                    .iter()
+                    .any(|why| error.contains(why)),
+                "{host}: {error}"
+            );
+        }
+        for host in ["LOCALHOST.", "127.1"] {
+            let (port, server) = serve(1, move |_| {
+                format!("HTTP/1.1 302 Found\r\nLocation: http://{host}:{quiet}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+            });
+            let request = HttpRequest::get(format!("http://127.0.0.1:{port}/"));
+            let outcome = run(SoupHttp::new().with_pins(pins.clone()).execute(request));
+            assert_eq!(finish(port, 0, server), 1, "the first hop has no pins");
+            assert!(outcome.is_err(), "{host}: {outcome:?}");
+        }
+        let nobody = listener.accept().map(|_| ()).expect_err("something was sent");
+        assert_eq!(nobody.kind(), std::io::ErrorKind::WouldBlock);
+    }
+
+    // Decided here, since a pinned host is one with a certificate, which
+    // loopback has not.
+    #[test]
+    fn a_pinned_hosts_redirect_is_not_followed_wherever_it_is_in_the_chain() {
+        let pins = CertificatePins::new().pin("pinned.example", [0; 32]).expect("a host");
+        let head = HttpResponse::new(
+            302,
+            vec![("Location".to_owned(), "https://elsewhere.example/".to_owned())],
+            Vec::new(),
+        );
+        let next = |url: &str| next_hop(&pins, &HttpRequest::get(url), &head).expect("a URL");
+        assert!(next("https://first.example/").is_some());
+        assert!(next("https://Pinned.example./").is_none());
+    }
+
+    // Core marks what a redirect leads to `Redirects::Stop`: a client that
+    // reads the policy from it again follows one redirect only.
+    #[test]
+    fn every_redirect_of_a_chain_is_followed() {
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let (port, server) = serve(4, move |port| {
+            match next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) {
+                hop @ 0..3 => format!("HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/{hop}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes(),
+                _ => b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec(),
+            }
+        });
+        let request = HttpRequest::get(format!("http://127.0.0.1:{port}/"));
+        let outcome = run(SoupHttp::new().execute(request));
+        let seen = finish(port, 4, server);
+        assert_eq!((outcome.map(|response| response.status()).ok(), seen), (Some(200), 4));
+    }
+
+    // U43 review A14
+    #[test]
+    fn a_pin_check_that_panics_refuses_the_request() {
+        let message = soup::Message::new("GET", "https://pinned.example/").expect("a message");
+        let refusal = Refusal::default();
+        check_pins(&message, "pinned.example".to_owned(), vec![[0; 32]], refusal.clone(), |_| {
+            panic!("the certificate could not be read")
+        });
+        let stream = gio::SimpleIOStream::new(
+            &gio::MemoryInputStream::new(),
+            &gio::MemoryOutputStream::new_resizable(),
+        );
+        message.emit_by_name::<()>(
+            "network-event",
+            &[&gio::SocketClientEvent::TlsHandshaked, &stream],
+        );
+        assert!(refusal.reason().is_some_and(|reason| reason.contains("could not be checked")));
+        assert!(refusal.cancellable.is_cancelled());
+    }
+
+    // U43 review A8: made on the GTK thread, the hand-over to the HTTP thread
+    // was bound to the GTK thread's backend, and did nothing.
+    #[test]
+    fn a_request_awaited_on_the_gtk_thread_is_answered() {
+        crate::gtk::testing::on_gtk(|| {
+            let mut application = rustnative_core::Application::new(
+                Nothing,
+                rustnative_core::Window::new("HTTP", rustnative_core::Size::new(100, 100)),
+            );
+            // SAFETY: `application` outlives `_harness`, declared after it.
+            let _harness = unsafe { crate::gtk::testing::Harness::attach(&mut application) };
+            let (port, server) = serve(1, |_| {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            });
+            let request = HttpRequest::get(format!("http://127.0.0.1:{port}/"));
+            let outcome = glib::MainContext::default().block_on(SoupHttp::new().execute(request));
+            let _ = finish(port, 1, server);
+            assert_eq!(outcome.map(|response| response.status()).ok(), Some(200));
+        });
+    }
+
+    struct Nothing;
+
+    impl rustnative_core::Component for Nothing {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> rustnative_core::Node {
+            rustnative_core::Node::label("nothing", "")
+        }
+        fn update(&mut self, _: rustnative_core::Event) {}
     }
 }

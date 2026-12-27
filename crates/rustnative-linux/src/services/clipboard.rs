@@ -6,6 +6,10 @@ use rustnative_core::{ClipboardService, ServiceError};
 
 use super::on_gtk;
 
+/// How long the program that owns the clipboard may take to hand its text
+/// over: one that hangs would leave the read waiting for good.
+pub(crate) const READ_LIMIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// The system clipboard's plain text.
 ///
 /// ```no_run
@@ -29,9 +33,9 @@ fn clipboard() -> Result<gtk::gdk::Clipboard, ServiceError> {
 impl ClipboardService for LinuxClipboard {
     async fn read_text(&self) -> Result<Option<String>, ServiceError> {
         on_gtk(|| async {
-            clipboard()?
-                .read_text_future()
+            gtk::glib::future_with_timeout(READ_LIMIT, clipboard()?.read_text_future())
                 .await
+                .map_err(|_| ServiceError::new("the clipboard's owner does not answer"))?
                 .map(|text| text.map(|text| text.to_string()))
                 .map_err(|error| ServiceError::new(format!("reading the clipboard: {error}")))
         })

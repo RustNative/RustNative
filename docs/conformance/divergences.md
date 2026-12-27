@@ -44,9 +44,6 @@ methods").
 | android | `a_resize_reaches_the_window_width` | unwritten | RnLayout.onSizeChanged reports every size change, so laying the root out at another size, or rotating the activity, drives it; the driver is not written |
 | android | `hovering_enters_the_node` | unwritten | the driver must enter through RnPointer: an ACTION_HOVER_MOVE MotionEvent (SOURCE_MOUSE) through dispatchGenericMotionEvent, not the pointer route below it; unverified until a device run |
 | linux | `a_composition_commits_into_the_field` | unwritten | the field is a GtkEntry, whose input-method context is private to its GtkText; driving it needs a test input-method module loaded through GTK_IM_MODULE |
-| linux | `a_lifecycle_change_reaches_the_root` | unwritten | logind's PrepareForSleep arrives on the system bus; the driver must emit it there (a private system bus with a logind stand-in), not call the handler below it |
-| linux | `a_paste_inserts_into_the_field` | unwritten | the suites run on the private X server, whose clipboard the test can own; the driver must own the CLIPBOARD selection and send Ctrl+V through XTest, and is not written |
-| linux | `a_resize_reaches_the_window_width` | unwritten | GTK 4 has no call to resize a mapped window; the driver must resize the X window itself (xdotool windowsize on the private X server), and is not written |
 | terminal | `a_composition_commits_into_the_field` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `a_focus_move_commits_what_was_composed` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `an_accessibility_invoke_reaches_the_node` | platform | a terminal exposes no accessibility tree to assistive technology |

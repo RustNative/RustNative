@@ -257,10 +257,11 @@ impl Renderer {
     /// small provider on the widget alone, replaced each frame and removed
     /// when the animation ends.
     pub(crate) fn apply_style_class(&mut self, node: &rustnative_core::TreeNode) {
-        let Some(object) = self.registry.get(node.id) else { return };
-        let class =
-            self.styles.borrow_mut().class_for(node.kind, &node.style_override, &self.theme);
+        let Some(object) = self.registry.get_mut(node.id) else { return };
+        let class = self.styles.borrow_mut().class_for(node.kind, &node.style_override);
         styling::apply_class(&object.widget, class.as_deref());
+        object.class = class;
+        let widget = object.widget.clone();
         self.styles.borrow_mut().flush();
         let overrides = self.animated.get(node.id);
         let mut css = String::new();
@@ -282,7 +283,6 @@ impl Renderer {
                 styling::css_color(background)
             );
         }
-        let widget = object.widget.clone();
         if css.is_empty() {
             if let Some(provider) = self.animation_providers.remove(&node.id) {
                 remove_widget_provider(&widget, &provider);

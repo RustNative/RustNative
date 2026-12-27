@@ -109,6 +109,80 @@ impl std::fmt::Debug for Renderer {
     }
 }
 
+/// Where a window's keyboard is before a render.
+struct Focus {
+    node: NodeId,
+    widget: gtk::Widget,
+    /// What is selected in the text it is in, and that text.
+    selection: Option<((i32, i32), gtk::glib::GString)>,
+}
+
+/// What is selected in `text`, or where its caret is.
+fn selected(text: &gtk::Text) -> (i32, i32) {
+    text.selection_bounds().unwrap_or((text.position(), text.position()))
+}
+
+impl Focus {
+    fn of(registry: &NativeRegistry, window_root: &RnLayout) -> Option<Self> {
+        let widget = RootExt::focus(&window_root.root()?)?;
+        let node = registry.node_for_widget(&widget)?;
+        let selection =
+            widget.downcast_ref::<gtk::Text>().map(|text| (selected(text), text.text()));
+        Some(Self { node, widget, selection })
+    }
+
+    /// Whether the keyboard is in `widget` or something inside it.
+    fn is_in(&self, widget: &gtk::Widget) -> bool {
+        self.widget == *widget || self.widget.is_ancestor(widget)
+    }
+
+    /// Gives the keyboard back to the node that had it, if that node is
+    /// still there: GTK takes it from a widget that leaves its container, be
+    /// it only for another one, and a replaced widget is gone. The node hears
+    /// nothing: the focus it is told of is where the render left it.
+    fn restore(self, registry: &NativeRegistry, window_root: &RnLayout) {
+        let Some(root) = window_root.root() else { return };
+        let within = |widget: &gtk::Widget| widget.root().as_ref() == Some(&root);
+        let now = RootExt::focus(&root);
+        if now.is_some_and(|now| now != self.widget && within(&now)) {
+            return;
+        }
+        let Some(object) = registry.get(self.node) else { return };
+        let target = if within(&self.widget) {
+            // GTK lets go of the selection of a text that leaves its
+            // container, be it only for another one.
+            if let (Some(text), Some((selection, content))) =
+                (self.widget.downcast_ref::<gtk::Text>(), &self.selection)
+            {
+                if selected(text) != *selection && text.text() == *content {
+                    // GDK takes the X server's word that the selection was
+                    // cleared for news when it was claimed again within the
+                    // same millisecond, and lets go of it once more.
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    text.select_region(selection.0, selection.1);
+                }
+            }
+            self.widget
+        } else if let Some(text) =
+            object.widget.dynamic_cast_ref::<gtk::Editable>().and_then(super::secret::text_of)
+        {
+            if let Some(((start, end), _)) = self.selection {
+                text.select_region(start, end);
+            }
+            text.upcast()
+        } else {
+            if !object.widget.grab_focus() {
+                object.widget.child_focus(gtk::DirectionType::TabForward);
+            }
+            return;
+        };
+        root.set_focus(Some(&target));
+        // GTK planned to move the focus on when the widget left, and forgets
+        // that once asked for the widget that has it.
+        root.set_focus(Some(&target));
+    }
+}
+
 impl Renderer {
     pub(crate) fn new(window: rustnative_core::WindowId, styles: Rc<RefCell<StyleSheet>>) -> Self {
         Self {
@@ -204,6 +278,7 @@ impl Renderer {
         self.collect_appearance_transitions(&diff);
         let theme_changed = &self.theme != theme;
         self.theme = theme.clone();
+        self.styles.borrow_mut().set_theme(theme);
         let direction_changed = std::mem::replace(&mut self.direction, direction) != direction;
         self.place_all |= direction_changed;
         let restyle_all = std::mem::take(&mut self.restyle_all) || theme_changed;
@@ -214,6 +289,8 @@ impl Renderer {
 
         let mut touched_parents: HashSet<Option<NodeId>> = HashSet::new();
         let mut replaced = false;
+        let mut moved = false;
+        let focus = Focus::of(&self.registry, window_root);
         // The snapshot answers "what are this node's children" while
         // operations run; the diff answers "what was it".
         for operation in diff.operations() {
@@ -246,10 +323,18 @@ impl Renderer {
                     touched_parents.insert(*parent);
                     touched_parents.insert(diff.previous(*id).and_then(|node| node.parent));
                     self.reparent(*id, *parent, window_root);
+                    moved = true;
                 }
                 TreeOp::Remove(node) => {
+                    // What stays but leaves a container that goes is kept by
+                    // the registry, and put where it belongs at its own
+                    // operation, the last.
                     touched_parents.insert(node.parent);
-                    if is_virtual_item(&self.snapshot, node) {
+                    // A widget with the keyboard is no other row's to have.
+                    let keyboard = self.registry.get(node.id).is_some_and(|object| {
+                        focus.as_ref().is_some_and(|focus| focus.is_in(&object.widget))
+                    });
+                    if is_virtual_item(&self.snapshot, node) && !keyboard {
                         self.park(node, window_root);
                     } else {
                         self.remove(node.id);
@@ -270,6 +355,9 @@ impl Renderer {
         }
         for parent in touched_parents {
             self.reorder(parent, window_root);
+        }
+        if let Some(focus) = focus.filter(|_| moved || replaced) {
+            focus.restore(&self.registry, window_root);
         }
         self.group_radios(&diff);
         self.accessibility.commit(&self.snapshot, &diff, &self.registry, self.window);
@@ -482,12 +570,24 @@ impl Renderer {
         self.apply_opacity(node.id);
         let Some(object) = self.registry.get(node.id) else { return };
         crate::mappers::apply(&object.widget, node, MappedProperty::Visibility, || {
-            if object.widget.is_visible() == node.hidden {
+            // Its own, not whether it shows: that is also its parents'.
+            if object.widget.get_visible() == node.hidden {
                 object.widget.set_visible(!node.hidden);
             }
         });
-        if object.widget.is_sensitive() == node.disabled {
+        if object.widget.get_sensitive() == node.disabled {
             object.widget.set_sensitive(!node.disabled);
+        }
+        // GTK clips a container's content unless it is told not to.
+        if let Some(overflow) = super::controls::overflow_of(node) {
+            let overflow = if overflow == rustnative_core::Overflow::Visible {
+                gtk::Overflow::Visible
+            } else {
+                gtk::Overflow::Hidden
+            };
+            if object.widget.overflow() != overflow {
+                object.widget.set_overflow(overflow);
+            }
         }
         // A widget without a cursor of its own shows its parent's, which is
         // "the nearest declared cursor walking up" by construction.

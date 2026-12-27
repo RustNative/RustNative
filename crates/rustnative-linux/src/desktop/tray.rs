@@ -14,6 +14,8 @@ use std::rc::Rc;
 
 use gio::prelude::*;
 
+use super::held::Held;
+
 const WATCHER: &str = "org.kde.StatusNotifierWatcher";
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const ITEM_INTERFACE: &str = "org.kde.StatusNotifierItem";
@@ -94,8 +96,10 @@ struct State {
 pub struct Tray {
     connection: gio::DBusConnection,
     state: Rc<RefCell<State>>,
-    registrations: Vec<gio::RegistrationId>,
     name: String,
+    /// Given up first: it is what tells the host that the item is gone.
+    _owned: Held,
+    _objects: Vec<Held>,
 }
 
 impl std::fmt::Debug for Tray {
@@ -119,7 +123,7 @@ fn layout(state: &State) -> glib::Variant {
         .enumerate()
         .map(|(index, (_, label))| {
             let properties = HashMap::from([
-                ("label".to_owned(), label.to_variant()),
+                ("label".to_owned(), super::literal_label(label).to_variant()),
                 ("enabled".to_owned(), true.to_variant()),
             ]);
             glib::Variant::from_variant(&menu_item(
@@ -159,17 +163,18 @@ impl Tray {
             revision: 1,
         }));
         let action: Rc<dyn Fn(String)> = Rc::new(action);
-        let mut registrations = Vec::new();
+        let mut objects = Vec::new();
 
         let item = gio::DBusNodeInfo::for_xml(ITEM_XML).map_err(|error| error.to_string())?;
         let item = item.lookup_interface(ITEM_INTERFACE).ok_or("the item interface")?;
         let (properties, activate) = (Rc::clone(&state), Rc::clone(&action));
-        registrations.push(
+        objects.push(Held::object(
+            &connection,
             connection
                 .register_object(ITEM_PATH, &item)
                 .method_call(crate::gtk::callbacks::dbus_method!(
                     "tray item method",
-                    move |_, _, _, _, method, _, invocation| {
+                    move |method, _, invocation| {
                         if method == "Activate" || method == "SecondaryActivate" {
                             activate(rustnative_core::surfaces::ACTIVATE.to_owned());
                         }
@@ -204,17 +209,19 @@ impl Tray {
                 ))
                 .build()
                 .map_err(|error| error.to_string())?,
-        );
+        ));
 
         let menu = gio::DBusNodeInfo::for_xml(MENU_XML).map_err(|error| error.to_string())?;
         let menu = menu.lookup_interface(MENU_INTERFACE).ok_or("the menu interface")?;
         let (calls, chosen) = (Rc::clone(&state), Rc::clone(&action));
-        registrations.push(
+        objects.push(Held::object(
+            &connection,
             connection
                 .register_object(MENU_PATH, &menu)
                 .method_call(crate::gtk::callbacks::dbus_method!(
                     "tray menu method",
-                    move |_, _, _, _, method, parameters, invocation| {
+                    move |method, parameters, invocation| {
+                        let mut picked = None;
                         let state = calls.borrow();
                         let reply = match method {
                             "GetLayout" => Some(glib::Variant::tuple_from_iter([
@@ -234,7 +241,7 @@ impl Tray {
                                             id,
                                             HashMap::from([(
                                                 "label".to_owned(),
-                                                label.to_variant(),
+                                                super::literal_label(label).to_variant(),
                                             )]),
                                         ))
                                     })
@@ -250,23 +257,10 @@ impl Tray {
                                     parameters.child_value(1).get::<String>(),
                                 );
                                 if event.as_deref() == Some("clicked") {
-                                    let chosen_id = id
+                                    picked = id
                                         .and_then(|id| usize::try_from(id).ok()?.checked_sub(1))
                                         .and_then(|index| state.menu.get(index))
                                         .map(|(id, _)| id.clone());
-                                    if let Some(item) = chosen_id {
-                                        // Delivered after the call returns, with the
-                                        // state no longer borrowed.
-                                        let chosen = Rc::clone(&chosen);
-                                        glib::MainContext::ref_thread_default().invoke_local(
-                                            crate::gtk::callbacks::callback!(
-                                                "tray menu choice",
-                                                None,
-                                                || (),
-                                                move || chosen(item)
-                                            ),
-                                        );
-                                    }
                                 }
                                 None
                             }
@@ -277,7 +271,21 @@ impl Tray {
                             }
                             _ => None,
                         };
+                        // The choice runs at once, and may change this menu:
+                        // with the call answered and the menu not borrowed.
+                        drop(state);
                         invocation.return_value(reply.as_ref());
+                        if let Some(item) = picked {
+                            let chosen = Rc::clone(&chosen);
+                            glib::MainContext::ref_thread_default().invoke_local(
+                                crate::gtk::callbacks::callback!(
+                                    "tray menu choice",
+                                    None,
+                                    || (),
+                                    move || chosen(item)
+                                ),
+                            );
+                        }
                     }
                 ))
                 .property(crate::gtk::callbacks::callback!(
@@ -293,10 +301,10 @@ impl Tray {
                 ))
                 .build()
                 .map_err(|error| error.to_string())?,
-        );
+        ));
 
         let name = format!("org.kde.StatusNotifierItem-{}-1", std::process::id());
-        let owned = connection
+        let request = connection
             .call_sync(
                 Some("org.freedesktop.DBus"),
                 "/org/freedesktop/DBus",
@@ -310,10 +318,12 @@ impl Tray {
             )
             .ok()
             .and_then(|reply| reply.child_value(0).get::<u32>());
-        let tray = Self { connection, state, registrations, name };
-        if !matches!(owned, Some(1 | 4)) {
+        // Also when the bus did not answer: it may have granted the name.
+        let owned = Held::name(&connection, &name);
+        if !matches!(request, Some(1 | 4)) {
             return Err("the tray item's bus name is taken".to_owned());
         }
+        let tray = Self { connection, state, name, _owned: owned, _objects: objects };
         tray.connection
             .call_sync(
                 Some(WATCHER),
@@ -344,39 +354,11 @@ impl Tray {
             (ITEM_PATH, ITEM_INTERFACE, "NewTitle", None),
             (MENU_PATH, MENU_INTERFACE, "LayoutUpdated", Some((revision, 0_i32).to_variant())),
         ] {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a signal no one can receive is dropped; the next change emits again"
-            )]
-            let _ = self.connection.emit_signal(None, path, interface, signal, parameters.as_ref());
-        }
-    }
-}
-
-impl Drop for Tray {
-    fn drop(&mut self) {
-        // Releasing the name is what tells the host the item is gone.
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "best effort while tearing down: the bus connection may already be closed"
-        )]
-        let _ = self.connection.call_sync(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus",
-            "ReleaseName",
-            Some(&(self.name.as_str(),).to_variant()),
-            None,
-            gio::DBusCallFlags::NONE,
-            2_000,
-            gio::Cancellable::NONE,
-        );
-        for registration in self.registrations.drain(..) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best effort while tearing down: the bus connection may already be closed"
-            )]
-            let _ = self.connection.unregister_object(registration);
+            crate::gtk::best_effort(
+                self.connection.emit_signal(None, path, interface, signal, parameters.as_ref()),
+                "telling the tray host of a change",
+                "it shows the icon as it was",
+            );
         }
     }
 }
@@ -397,16 +379,16 @@ pub fn set_progress(app_id: &str, progress: Option<f32>) {
         "/com/canonical/unity/launcherentry/{}",
         glib::compute_checksum_for_string(glib::ChecksumType::Md5, &uri).unwrap_or_default()
     );
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "a signal no one can receive is dropped; the next change emits again"
-    )]
-    let _ = connection.emit_signal(
-        None,
-        &path,
-        "com.canonical.Unity.LauncherEntry",
-        "Update",
-        Some(&(uri, properties).to_variant()),
+    crate::gtk::best_effort(
+        connection.emit_signal(
+            None,
+            &path,
+            "com.canonical.Unity.LauncherEntry",
+            "Update",
+            Some(&(uri, properties).to_variant()),
+        ),
+        "showing progress on the launcher icon",
+        "it shows the last one",
     );
 }
 
@@ -415,12 +397,16 @@ mod tests {
     use super::*;
     use crate::desktop::fake_bus::{FakeService, Object};
 
+    /// Held by each test that shows an icon: a process has one, by its id.
+    static ONE_ICON: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn the_icon_registers_and_its_menu_and_clicks_come_back() {
         if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
             crate::skip::skip("no session bus (run under tools/linux-session.sh)");
             return;
         }
+        let _one = ONE_ICON.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let context = glib::MainContext::new();
         context
             .with_thread_default(|| {
@@ -438,7 +424,7 @@ mod tests {
                     "notes",
                     "accessories-text-editor",
                     "Notes",
-                    vec![("new".into(), "New note".into()), ("quit".into(), "Quit".into())],
+                    vec![("new".into(), "New note_1".into()), ("quit".into(), "Quit".into())],
                     move |action| log.borrow_mut().push(action),
                 )
                 .expect("shown");
@@ -473,7 +459,10 @@ mod tests {
                 let tooltip = wait(ask(ITEM_PATH, "org.freedesktop.DBus.Properties", "Get", (ITEM_INTERFACE, "ToolTip").to_variant()));
                 assert!(format!("{tooltip:?}").contains("Notes"), "{tooltip:?}");
                 let menu_layout = wait(ask(MENU_PATH, MENU_INTERFACE, "GetLayout", (0_i32, -1_i32, Vec::<String>::new()).to_variant()));
-                assert!(format!("{menu_layout:?}").contains("New note"), "{menu_layout:?}");
+                // L6-F75: `_` is an access key to the host, `__` an underscore.
+                assert!(format!("{menu_layout:?}").contains("New note__1"), "{menu_layout:?}");
+                let group = wait(ask(MENU_PATH, MENU_INTERFACE, "GetGroupProperties", (vec![1_i32], Vec::<String>::new()).to_variant()));
+                assert!(format!("{group:?}").contains("New note__1"), "{group:?}");
                 wait(ask(ITEM_PATH, ITEM_INTERFACE, "Activate", (0_i32, 0_i32).to_variant()));
                 wait(ask(MENU_PATH, MENU_INTERFACE, "Event", (2_i32, "clicked", glib::Variant::from_variant(&0_i32.to_variant()), 0_u32).to_variant()));
                 let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -487,7 +476,113 @@ mod tests {
                 tray.update("Notes (2)", vec![("new".into(), "New note".into())]);
                 let updated = wait(ask(MENU_PATH, MENU_INTERFACE, "GetLayout", (0_i32, -1_i32, Vec::<String>::new()).to_variant()));
                 assert!(!format!("{updated:?}").contains("Quit"), "{updated:?}");
-                set_progress("dev.rustnative.Test", Some(0.5));
+            })
+            .expect("a free context");
+    }
+
+    // Review A7: "Pause" turns into "Resume" as it is chosen.
+    #[test]
+    fn a_menu_choice_may_change_the_menu_it_was_chosen_from() {
+        let _one = ONE_ICON.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::gtk::testing::on_gtk(|| {
+            let xml = r#"<node><interface name="org.kde.StatusNotifierWatcher">
+                <method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method>
+                </interface></node>"#;
+            let _watcher = FakeService::start(
+                WATCHER,
+                vec![Object {
+                    path: WATCHER_PATH.into(),
+                    xml: xml.into(),
+                    handler: std::sync::Arc::new(|_, _| Ok(().to_variant())),
+                }],
+            );
+            let shown: Rc<RefCell<Option<Tray>>> = Rc::default();
+            let chosen = Rc::new(RefCell::new(Vec::new()));
+            let (tray, log) = (Rc::clone(&shown), Rc::clone(&chosen));
+            let menu = |label: &str| vec![("pause".to_owned(), label.to_owned())];
+            let updated = menu("Resume");
+            let made = Tray::show("player", "media", "Player", menu("Pause"), move |action| {
+                if let Some(tray) = &*tray.borrow() {
+                    tray.update("Paused", updated.clone());
+                }
+                log.borrow_mut().push(action);
+            })
+            .expect("shown");
+            let state = Rc::clone(&made.state);
+            let name = made.name.clone();
+            shown.replace(Some(made));
+
+            // The host's side, on a thread, so that this one can serve it.
+            let host = std::thread::spawn(move || {
+                let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+                    .expect("a session bus");
+                let nothing = glib::Variant::from_variant(&0_i32.to_variant());
+                bus.call_sync(
+                    Some(&name),
+                    MENU_PATH,
+                    MENU_INTERFACE,
+                    "Event",
+                    Some(&(1_i32, "clicked", nothing, 0_u32).to_variant()),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    5_000,
+                    gio::Cancellable::NONE,
+                )
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+            });
+            crate::gtk::testing::pump_until(
+                "the host's call",
+                std::time::Duration::from_secs(10),
+                || host.is_finished(),
+            );
+            assert_eq!(host.join().expect("the host"), Ok(()));
+            assert_eq!(*chosen.borrow(), ["pause"], "the choice ran to its end");
+            assert_eq!(state.borrow().menu, menu("Resume"));
+            drop(shown.take());
+        });
+    }
+
+    #[test]
+    fn progress_reaches_the_launcher_entry() {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            crate::skip::skip("no session bus (run under tools/linux-session.sh)");
+            return;
+        }
+        let context = glib::MainContext::new();
+        context
+            .with_thread_default(|| {
+                let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+                    .expect("a session bus");
+                let heard = Rc::new(RefCell::new(Vec::new()));
+                let log = Rc::clone(&heard);
+                let _listening = bus.subscribe_to_signal(
+                    None,
+                    Some("com.canonical.Unity.LauncherEntry"),
+                    Some("Update"),
+                    None,
+                    None,
+                    gio::DBusSignalFlags::NONE,
+                    crate::gtk::callbacks::callback!(
+                        @unbound "launcher entry",
+                        None,
+                        || (),
+                        move |signal| log.borrow_mut().push(signal.parameters.print(false).to_string())
+                    ),
+                );
+                set_progress("dev.rustnative.Progress", Some(0.5));
+                set_progress("dev.rustnative.Progress", None);
+                let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                while heard.borrow().len() < 2 {
+                    assert!(std::time::Instant::now() < until, "no Update: {heard:?}");
+                    if !context.iteration(false) {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                }
+                let heard = heard.borrow();
+                assert!(heard[0].contains("application://dev.rustnative.Progress.desktop"), "{heard:?}");
+                assert!(heard[0].contains("0.5") && heard[0].contains("true"), "{heard:?}");
+                assert!(heard[1].contains("false"), "hidden again: {heard:?}");
             })
             .expect("a free context");
     }

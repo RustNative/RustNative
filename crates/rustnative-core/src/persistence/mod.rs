@@ -23,7 +23,10 @@
 //!   [`crate::Application::flush_state`], which the platform backend calls
 //!   before delivering [`crate::Lifecycle::Suspending`] or
 //!   [`crate::Lifecycle::Terminating`], when the last window closes, and
-//!   shortly after a burst of writes goes quiet.
+//!   shortly after a burst of writes goes quiet. That last one need not
+//!   hold the UI thread for the disk: [`crate::Application::take_state_writes`]
+//!   gives the writes to a thread, and every later flush waits for them, so
+//!   a value never overtakes a newer one and the end of a run misses none.
 //!
 //! Values are serialized as JSON: readable when a state file needs
 //! debugging, and tolerant of a field added in a later version (with
@@ -87,8 +90,8 @@ mod persisted;
 mod process;
 mod store;
 
-pub use persisted::Persisted;
 pub(crate) use persisted::StateCache;
+pub use persisted::{Persisted, StateWrites};
 #[doc(hidden)]
 pub use process::{begin_another_process, process_number};
 pub use store::{MemoryStateStore, StateChange, StateStore};

@@ -15,6 +15,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use gtk::prelude::*;
+use rustnative_core::services::UrlPolicy;
 use rustnative_core::{HostContent, NodeId, Size};
 
 use crate::{Error, NativeContext};
@@ -95,39 +96,42 @@ pub(crate) fn create(kind: &str, node: NodeId) -> Result<ForeignWidget, Error> {
         .with(|factories| factories.borrow().get(kind).map(|factory| Rc::clone(&factory.create)));
     // An application factory registered for the exact kind wins over the
     // backend's own host content.
-    let created = match registered {
-        Some(create) => create(),
-        None => match HostContent::from_kind(kind) {
-            Some(hosted) => host_content(&hosted),
-            None => {
-                return Err(Error::ForeignUnavailable {
-                    kind: kind.to_owned(),
-                    reason: "no factory is registered",
-                    context,
-                });
-            }
-        },
+    let created = match (registered, HostContent::from_kind(kind)) {
+        (Some(create), _) => create().ok_or("the factory created nothing"),
+        (None, Some(hosted)) => host_content(&hosted),
+        (None, None) => Err("no factory is registered"),
     };
-    created.ok_or_else(|| Error::ForeignUnavailable {
-        kind: kind.to_owned(),
-        reason: "the factory created nothing",
-        context,
-    })
+    created.map_err(|reason| Error::ForeignUnavailable { kind: kind.to_owned(), reason, context })
+}
+
+/// The file a media `source` names: a path, or a `file`, `http` or `https`
+/// URL that core's [`UrlPolicy`] lets reach the system. GIO would mount and
+/// connect out to whatever else a URL names (`smb://`, `sftp://`), so
+/// anything else is refused (L6-F44).
+fn media_file(source: &str) -> Result<gtk::gio::File, &'static str> {
+    const REFUSED: &str = "a media source is a path or a file, http or https URL";
+    let Some((scheme, _)) = source.split_once("://") else {
+        return Ok(gtk::gio::File::for_path(source));
+    };
+    if !["file", "http", "https"].iter().any(|allowed| scheme.eq_ignore_ascii_case(allowed)) {
+        return Err(REFUSED);
+    }
+    UrlPolicy::standard()
+        .allow_scheme("file")
+        .and_then(|policy| policy.check(source).map(gtk::gio::File::for_uri))
+        .map_err(|_| REFUSED)
 }
 
 /// The backend's own host content.
-fn host_content(content: &HostContent) -> Option<ForeignWidget> {
+fn host_content(content: &HostContent) -> Result<ForeignWidget, &'static str> {
     match content {
         HostContent::Media { source } => {
-            let file = if source.contains("://") {
-                gtk::gio::File::for_uri(source)
-            } else {
-                gtk::gio::File::for_path(source)
-            };
-            let video = gtk::Video::for_file(Some(&file));
-            Some(ForeignWidget { widget: video.upcast(), ownership: Ownership::Owned })
+            let video = gtk::Video::for_file(Some(&media_file(source)?));
+            Ok(ForeignWidget { widget: video.upcast(), ownership: Ownership::Owned })
         }
-        HostContent::Camera { .. } | HostContent::Web { .. } => None,
+        HostContent::Camera { .. } | HostContent::Web { .. } => {
+            Err("this backend has no such host content")
+        }
     }
 }
 
@@ -147,4 +151,32 @@ pub(crate) fn media_available() -> bool {
                 })
             })
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // L6-F44
+    #[test]
+    fn a_media_source_that_makes_gio_connect_elsewhere_is_refused() {
+        for refused in [
+            "smb://host/share/clip.mp4",
+            "sftp://host/clip.mp4",
+            "SMB://host/clip.mp4",
+            "mailto://someone",
+            "https://",
+            "https://host/a b",
+            "://clip.mp4",
+        ] {
+            assert!(media_file(refused).is_err(), "{refused}");
+        }
+        for allowed in ["clip.mp4", "/srv/media/clip one.mp4", "file:///srv/clip.mp4"] {
+            assert!(media_file(allowed).is_ok_and(|file| file.is_native()), "{allowed}");
+        }
+        let https = media_file("https://example.com/clip.mp4").expect("allowed");
+        assert_eq!(https.uri(), "https://example.com/clip.mp4");
+        let kind = HostContent::Media { source: "smb://host/clip.mp4".into() }.kind();
+        assert!(create(&kind, NodeId::from_key("clip")).is_err());
+    }
 }

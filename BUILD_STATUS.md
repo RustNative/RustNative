@@ -442,7 +442,7 @@ gtk4-rs 0.10, the release that keeps the workspace's Rust 1.85 floor).
   and desktop answers (`WindowPlacement`, `ServerSideDecorations`, no
   `GlobalMenuBar`). The desktop-shell platform group was decided at its
   second member: no shared crate (`docs/conformance/platform-groups.md`).
-- **Embedding**: `start_external`, `embed`, and `register_foreign`
+- **Embedding**: `with_external`, `embed`, and `register_foreign`
   (`examples/adoption-gtk`).
 - **Tooling**: `rustnative build|run|package linux` — `.deb`, tarball, and
   AppImage, with the desktop entry, AppStream metadata, and icon; a `doctor`

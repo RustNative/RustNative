@@ -29,7 +29,7 @@ use rustnative_core::{
 
 use super::backend::{Work, post};
 use super::rendering::{HostObject, NativeRegistry};
-use super::virtual_accessible::{Elements, RnVirtual};
+use super::virtual_accessible::{Element, Elements, RnVirtual};
 
 /// The GTK role for a portable role.
 pub(crate) const fn gtk_role(role: AccessibilityRole) -> Gtk {
@@ -111,7 +111,7 @@ pub(crate) fn accessible_of(object: &HostObject) -> gtk::Widget {
 
 /// What was last applied to one node, to apply only what changes.
 #[derive(Debug, Clone, PartialEq)]
-struct Applied {
+pub(crate) struct Applied {
     name: Option<String>,
     description: Option<String>,
     value: Option<AccessibleValue>,
@@ -133,9 +133,8 @@ struct Applied {
 #[derive(Debug, Default)]
 pub(crate) struct AccessibilityBridge {
     applied: HashMap<NodeId, Applied>,
-    /// Each node's virtual elements, and what was applied to each.
+    /// Each node's virtual elements, each with what was applied to it.
     elements: HashMap<NodeId, Elements>,
-    element_applied: HashMap<NodeId, Applied>,
     /// The widget each node's properties were applied to: a replaced widget
     /// starts from nothing.
     widgets: HashMap<NodeId, gtk::Widget>,
@@ -247,13 +246,13 @@ impl AccessibilityBridge {
         let mut items = Vec::new();
         for element in declared {
             let role = gtk_role(element.info().role());
-            let existing = previous
-                .items
-                .iter()
-                .find(|(id, existing)| *id == element.id() && existing.role() == role)
-                .map(|(_, existing)| existing.clone());
-            let fresh = existing.is_none();
-            let virtual_element = existing.unwrap_or_else(|| {
+            let existing = previous.items.iter().find(|item| {
+                item.id == element.id()
+                    && item.accessible.role() == role
+                    && item.accessible.is_in(&host_widget)
+            });
+            let accessible = existing.map(|item| item.accessible.clone());
+            let accessible = accessible.unwrap_or_else(|| {
                 let created = RnVirtual::new(&host_widget, role, element.bounds(), window);
                 let (target, id) = (node.id, element.id());
                 created.on_value_requested(move |value| {
@@ -280,7 +279,7 @@ impl AccessibilityBridge {
                 });
                 created
             });
-            virtual_element.set_bounds(element.bounds());
+            accessible.set_bounds(element.bounds());
             let info = element.info();
             let next = Applied {
                 name: info.name_hint().map(str::to_owned),
@@ -299,12 +298,11 @@ impl AccessibilityBridge {
                 controls: Vec::new(),
                 automation_id: None,
             };
-            let before = if fresh { None } else { self.element_applied.get(&element.id()) };
+            let before = existing.map(|item| &item.applied);
             if before != Some(&next) {
-                apply(virtual_element.upcast_ref(), before, &next, registry);
-                self.element_applied.insert(element.id(), next);
+                apply(accessible.upcast_ref(), before, &next, registry);
             }
-            items.push((element.id(), virtual_element));
+            items.push(Element { id: element.id(), accessible, applied: next });
         }
         let elements = Elements { items };
         elements.link(&host);
@@ -312,26 +310,49 @@ impl AccessibilityBridge {
     }
 }
 
-/// Applies what differs between `previous` and `next` to `widget`.
+/// Applies what differs between `previous` and `next` to `widget`. What
+/// `next` no longer says is taken back, so the widget reads as if it had
+/// never been said (its own label names it again, say): each part is
+/// either set or reset (L6-F43).
 fn apply(
     widget: &gtk::Accessible,
     previous: Option<&Applied>,
     next: &Applied,
     registry: &NativeRegistry,
 ) {
+    use gtk::AccessibleProperty as Kind;
+
     let changed = |differs: &dyn Fn(&Applied) -> bool| previous.is_none_or(differs);
+    // Nothing was said about a widget seen for the first time, so there is
+    // nothing to take back from it.
+    let reset = |kinds: &[Kind]| {
+        if previous.is_some() {
+            for kind in kinds {
+                widget.reset_property(*kind);
+            }
+        }
+    };
     let mut properties: Vec<accessible::Property<'_>> = Vec::new();
     if changed(&|previous| previous.name != next.name) {
-        if let Some(name) = &next.name {
-            properties.push(accessible::Property::Label(name));
+        match &next.name {
+            Some(name) => properties.push(accessible::Property::Label(name)),
+            None => reset(&[Kind::Label]),
         }
     }
     if changed(&|previous| previous.description != next.description) {
-        if let Some(description) = &next.description {
-            properties.push(accessible::Property::Description(description));
+        match &next.description {
+            Some(description) => properties.push(accessible::Property::Description(description)),
+            None => reset(&[Kind::Description]),
         }
     }
     if changed(&|previous| previous.value != next.value) {
+        let range = matches!(next.value, Some(AccessibleValue::Range { .. }));
+        if !range {
+            reset(&[Kind::ValueMin, Kind::ValueMax, Kind::ValueNow]);
+        }
+        if !matches!(next.value, Some(AccessibleValue::Text(_))) {
+            reset(&[Kind::ValueText]);
+        }
         match &next.value {
             Some(AccessibleValue::Range { min, max, current, .. }) => {
                 properties.push(accessible::Property::ValueMin(f64::from(min.get())));
@@ -351,8 +372,9 @@ fn apply(
         properties.push(accessible::Property::Required(next.required));
     }
     if changed(&|previous| previous.level != next.level) {
-        if let Some(level) = next.level {
-            properties.push(accessible::Property::Level(i32::from(level)));
+        match next.level {
+            Some(level) => properties.push(accessible::Property::Level(i32::from(level))),
+            None => reset(&[Kind::Level]),
         }
     }
     if !properties.is_empty() {
@@ -361,12 +383,14 @@ fn apply(
 
     let mut states: Vec<accessible::State> = Vec::new();
     if changed(&|previous| previous.checked != next.checked) {
-        if let Some(checked) = next.checked {
-            states.push(accessible::State::Checked(match checked {
+        match next.checked {
+            Some(checked) => states.push(accessible::State::Checked(match checked {
                 CheckedState::Checked => gtk::AccessibleTristate::True,
                 CheckedState::Unchecked => gtk::AccessibleTristate::False,
                 CheckedState::Mixed => gtk::AccessibleTristate::Mixed,
-            }));
+            })),
+            None if previous.is_some() => widget.reset_state(gtk::AccessibleState::Checked),
+            None => {}
         }
     }
     if changed(&|previous| previous.expanded != next.expanded) {
@@ -400,13 +424,16 @@ fn apply(
                 accessible::Relation::PosInSet(i32::try_from(index).unwrap_or(i32::MAX)),
                 accessible::Relation::SetSize(i32::try_from(size).unwrap_or(i32::MAX)),
             ]);
+        } else if previous.is_some() {
+            widget.reset_relation(gtk::AccessibleRelation::PosInSet);
+            widget.reset_relation(gtk::AccessibleRelation::SetSize);
         }
     }
     if changed(&|previous| previous.automation_id != next.automation_id) {
-        if let (Some(id), Some(widget)) =
-            (&next.automation_id, widget.downcast_ref::<gtk::Widget>())
-        {
-            set_automation_id(widget, id);
+        if let Some(widget) = widget.downcast_ref::<gtk::Widget>() {
+            if next.automation_id.is_some() || previous.is_some() {
+                set_automation_id(widget, next.automation_id.as_deref());
+            }
         }
     }
 }
@@ -428,17 +455,21 @@ fn relation(widget: &gtk::Accessible, kind: gtk::AccessibleRelation, targets: &[
 
 /// The automation id, as the buildable id GTK reports to AT-SPI as
 /// `AccessibleId` — what a `GtkBuilder` file's `id` sets, and the one
-/// stable, non-localized identifier the AT-SPI tree carries.
-fn set_automation_id(widget: &gtk::Widget, id: &str) {
-    let value = std::ffi::CString::new(id.replace('\0', "")).unwrap_or_default();
+/// stable, non-localized identifier the AT-SPI tree carries; `None` takes
+/// it back.
+fn set_automation_id(widget: &gtk::Widget, id: Option<&str>) {
+    let value = id.map_or(std::ptr::null_mut(), |id| {
+        std::ffi::CString::new(id.replace('\0', "")).unwrap_or_default().into_raw()
+    });
     // SAFETY: "gtk-builder-set-id" is the key `GtkWidget` keeps its buildable
-    // id under, as a `char*`; the value is a NUL-terminated string GLib
-    // frees with `free_c_string` when it is replaced or the object goes.
+    // id under, as a `char*`; the value is null (which removes the key)
+    // or a NUL-terminated string GLib frees with `free_c_string` when it is
+    // replaced or the object goes.
     unsafe {
         glib::gobject_ffi::g_object_set_data_full(
             widget.as_ptr().cast(),
             c"gtk-builder-set-id".as_ptr(),
-            value.into_raw().cast(),
+            value.cast(),
             Some(free_c_string),
         );
     }

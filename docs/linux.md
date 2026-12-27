@@ -103,11 +103,49 @@ rather than assumed — see `docs/styling.md`.
 
 ## Input
 
-Keyboard, pointer, touch, and pen come from GTK's event controllers;
+Keyboard, pointer, touch, and pen come from GTK's event controllers; a
+letter on a layout without Latin letters is the Latin one its key has;
 commands' shortcuts are offered first, in the capture phase, so a shortcut
 works from anywhere in the window. Text is GTK's input method
 (`GtkIMMulticontext`: IBus, Fcitx, the compositor's text-input), with
-composition reported as on Windows. Drag-and-drop is `GtkDropTarget`.
+composition reported as on Windows. A syllable that is being composed in a
+native text field is lost when a render moves the field into another
+container, because GTK takes the input method from a widget it moves; what was
+committed stays, with the keyboard and the caret. A masked field accepts no
+`•`, typed or pasted, while it is masked: it could be one of its own marks
+coming back. Drag-and-drop is `GtkDropTarget`.
+
+## Ending
+
+A component may keep a window open (`WindowRequests::keep_open`) or end the
+application (`quit`). What else ends it:
+
+| What happens | What the application gets |
+|---|---|
+| `SIGTERM`, `SIGINT`, `SIGHUP` | It ends as closing its last window does: it hears `Lifecycle::Terminating` and its state is written |
+| another `SIGTERM` or `SIGINT`, a second or more after the first of these | The process ends at once with 128 + the signal, whatever it is doing (Ctrl+C, and again). One ending may send several signals (a closing terminal its `SIGHUP`s and the session's end a `SIGTERM`), so `SIGHUP` never counts and one that comes sooner is dropped and does not start the second again. When the run ends, a signal of the same request that is still on its way is dropped; any other one, and all that come after `run` returned, are the application's, by default the process's end |
+| 30 seconds after the first signal | The process ends the same way if it has not ended by itself: a component that loops, a file system that hangs. `RUSTNATIVE_LINUX_EXIT_SECONDS` sets another limit, from 1 |
+| logind says that the system will sleep or shut down | It holds a delay lock, so the system waits (as long as logind allows, 5 seconds by default) until every window heard and the state is saved. An embedded application lets the lock go when its host closes it, and one that has finished holds nothing up |
+| the desktop portal says that the session may end (`QUERY_END`) | What was written is saved before the portal is answered. The person may still cancel, so no component hears of it |
+| the desktop portal says that the session is ending | It ends as for a signal |
+| the display server goes away first | GDK ends the process with status 1. No component hears of it, and what is on disk is what the last flush wrote, which is at most 1.5 seconds, and the time the disk takes, behind what the application wrote |
+
+Signals the process was started ignoring (`nohup`) stay ignored. While `run`
+lasts it takes the place of handlers the application installed itself for these
+three signals, and it leaves the default ones behind: install yours after it.
+`with_external` and `embed` touch none. The terminal backend tells a second
+signal from the same ending by the same rule, and has its own time limits
+(`RUSTNATIVE_TUI_HANGUP_SECONDS`).
+
+What is written while a person types is saved by a thread, so no key press
+waits for a slow disk. The saves before a suspend, a shutdown and the end wait
+for that thread and then for the disk.
+
+A logout is not a signal, and which of the last three comes first is the
+desktop's choice: the portal's session states need `xdg-desktop-portal` with
+version 2 or later of its Inhibit interface, and a desktop whose own backend
+fills them in (GNOME's does). An application that must not lose its last
+seconds saves as it goes and does not wait for `Terminating`.
 
 ## Accessibility
 
@@ -118,6 +156,11 @@ their own (`RnVirtual`). Live regions announce through
 `gtk_accessible_announce`. The integration tests read the tree back through
 AT-SPI2 itself, as Orca does (`gtk::atspi_reader`).
 
+A masked field is a `GtkPasswordEntry` whose characters GTK never has: the
+backend keeps them and gives GTK one mark for each, so a screen reader, the
+clipboard, the primary selection and undo find marks. GTK's own hidden entries
+answer assistive technology with the characters.
+
 ## Services
 
 | Service | Linux |
@@ -127,7 +170,7 @@ AT-SPI2 itself, as Orca does (`gtk::atspi_reader`).
 | `LinuxSystem` | the OpenURI portal or GIO's default handler, for a URL the core's `UrlPolicy` allows (`http`, `https`, and `mailto` by default; `with_url_policy` widens it); notifications through the notification server, or the Notification portal in a sandbox |
 | `SoupHttp` | libsoup 3, the system's trust store, the desktop's proxy; certificate pins checked at the TLS handshake, before a byte is sent |
 | `LinuxLocale` | glibc's locales (`strfmon`, `strftime`, `strcoll`, `towupper`) |
-| `LinuxSecureStorage` | the Secret Service (GNOME Keyring, KWallet, KeePassXC) |
+| `LinuxSecureStorage` | the Secret Service (GNOME Keyring, KWallet, KeePassXC); `Unavailable` within five seconds without one. It keeps no application from another's secrets (`isolated_per_app` is `false`), and a locked keyring is only opened from a task, never on the GTK thread. An operation holds its caller for at most five seconds beside the person's own time, so call it from a task |
 | `LinuxPermissions` | ungated outside a sandbox; the Camera and Location portals inside Flatpak or Snap |
 | `LinuxPrinting` | GTK's print operation over CUPS, or a PDF file |
 | `LinuxSerial` | termios on `/dev/tty*` |
@@ -212,10 +255,12 @@ reproducible (`SOURCE_DATE_EPOCH`).
 A GTK application adopts Rust Native the way a Win32 one does
 (`docs/interop`):
 
-- `LinuxPlatform::start_external` runs the application under the host's
-  main loop;
-- `LinuxPlatform::embed` returns the primary window as a widget the host
-  places in its own tree;
+- `LinuxPlatform::with_external(&mut app, |guest| …)` runs the application
+  under the host's main loop, which the host runs inside the closure;
+- `LinuxPlatform::embed(&mut app, |root| …)` gives the closure the primary
+  window as a widget the host places in its own tree;
+- `close()` on either ends the guest and returns what saving its last state
+  said; returning from the closure ends it too, and can only log that;
 - `register_foreign` adopts the host's widgets as leaves of the tree.
 
 The `adoption-gtk` example does all three.
@@ -231,19 +276,26 @@ tools/linux-session.sh x11     cargo test -p rustnative-linux
 tools/linux-session.sh xvfb    cargo test -p rustnative-linux   # XTest input injection
 ```
 
+Three more CI jobs run what a private session cannot: `linux-portal`
+(xdg-desktop-portal itself), `linux-other-user`
+(`RUSTNATIVE_OTHER_USER=nobody`: a second user on the bus, through `sudo`)
+and `linux-ibus` (Hangul composed by IBus). Their tests are `#[ignore]`d, so
+that a run without what they need does not report them as passed; each job
+runs its own with `--ignored --exact` and fails unless one test passed.
+
 The shared guarantee suites (`rustnative-conformance`) run over the GTK
 harness as they do over the Windows one.
 
 Besides GTK and libsoup, the tests need the session's pieces: an X server
-for Xvfb runs, `xdotool`, the D-Bus daemon and `dbus-run-session`, the
+for Xvfb runs, `xdotool`, `setxkbmap`, the D-Bus daemon and `dbus-run-session`, the
 AT-SPI2 bus, `gnome-keyring`, fonts, and the `en_NZ`, `de_DE`, `fr_FR`,
 and `tr_TR` UTF-8 locales the locale tests read back:
 
 | Family | Packages | Locales |
 |---|---|---|
-| Debian | `xvfb xdotool dbus dbus-x11 at-spi2-core gnome-keyring locales` | `sudo locale-gen en_NZ.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 tr_TR.UTF-8` |
-| Fedora | `xorg-x11-server-Xvfb xdotool dbus-daemon dbus-tools at-spi2-core gnome-keyring mesa-dri-drivers dejavu-sans-fonts` | `glibc-langpack-{en,de,fr,tr}` |
-| Arch | `xorg-server-xvfb xdotool dbus at-spi2-core gnome-keyring mesa ttf-dejavu` | uncomment them in `/etc/locale.gen`, then `sudo locale-gen` |
+| Debian | `xvfb x11-xkb-utils xdotool dbus dbus-x11 at-spi2-core gnome-keyring locales` | `sudo locale-gen en_NZ.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 tr_TR.UTF-8` |
+| Fedora | `xorg-x11-server-Xvfb setxkbmap xdotool dbus-daemon dbus-tools at-spi2-core gnome-keyring mesa-dri-drivers dejavu-sans-fonts` | `glibc-langpack-{en,de,fr,tr}` |
+| Arch | `xorg-server-xvfb xorg-setxkbmap xdotool dbus at-spi2-core gnome-keyring mesa ttf-dejavu` | uncomment them in `/etc/locale.gen`, then `sudo locale-gen` |
 
 Under WSL, GTK 4.16 and newer (Fedora, Arch, Kali) first try a Vulkan
 renderer and print `Vulkan: … Failed to enumerate drm devices` once per

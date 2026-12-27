@@ -89,7 +89,9 @@ x11 | xvfb)
     # inject real input (XTest) and have it land, because no compositor
     # decides focus there. `x11` prefers the session's own server.
     if [[ "$server" == "xvfb" ]] || ! x11_reachable; then
-        display=":$((90 + RANDOM % 9))"
+        # Of this run alone: two that met on one number shared a server, and
+        # the first to end took it from the other.
+        display=":$((100 + $$ % 50000))"
         Xvfb "$display" -screen 0 1600x1000x24 -nolisten tcp >/dev/null 2>&1 &
         cleanup_pids+=("$!")
         export DISPLAY="$display"
@@ -111,11 +113,23 @@ esac
 export GTK_A11Y=atspi
 export NO_AT_BRIDGE=0
 
+# GLib counts the live instances of each type only when told to as it
+# starts; the inspector and the leak tests read the counts.
+export GOBJECT_DEBUG="${GOBJECT_DEBUG:-instance-count}"
+
 # The private bus starts nothing but the accessibility bus on demand. A
 # desktop's own services (the portal, a keyring, a notification server)
 # would otherwise be started by the first call to their name — and differ
 # from one distribution to the next — taking names the tests' fakes must own
 # and routing dialogs to a portal instead of GTK's in-process chooser.
+#
+# With RUSTNATIVE_OTHER_USER the bus also lets other users in, which a
+# session bus never does: the tests that a call from one is refused need one
+# that arrives.
+other_users=""
+if [[ -n "${RUSTNATIVE_OTHER_USER:-}" ]]; then
+    other_users='<allow user="*"/>'
+fi
 bus_dir="$(mktemp -d)"
 cleanup_dirs+=("$bus_dir")
 mkdir -p "$bus_dir/services"
@@ -135,6 +149,7 @@ cat > "$bus_dir/session.conf" <<CONF
     <allow send_destination="*" eavesdrop="true"/>
     <allow eavesdrop="true"/>
     <allow own="*"/>
+    $other_users
   </policy>
 </busconfig>
 CONF
@@ -165,5 +180,8 @@ dbus-run-session --config-file="$bus_dir/session.conf" -- bash -c '
             echo "linux-session: org.a11y.Bus gave no address within 10 s (is at-spi2-core installed?); accessibility tests will not find their windows" >&2
         fi
     fi
+    # The private bus is the system bus too, so a test can stand in for
+    # logind, and nothing a test does reaches the machine itself.
+    export DBUS_SYSTEM_BUS_ADDRESS="$DBUS_SESSION_BUS_ADDRESS"
     exec "$@"
 ' linux-session "$@"

@@ -55,7 +55,6 @@ pub(crate) struct WindowRuntime {
     pub(crate) renderer: Renderer,
     /// The content size the tree is laid out at.
     pub(crate) size: Size,
-    pub(crate) destroyed: bool,
     /// The window this one is modal to, if any.
     pub(crate) modal_parent: Option<WindowId>,
     /// Whether a wake is already on its way to the loop.
@@ -123,7 +122,12 @@ impl std::fmt::Debug for WindowRuntime {
 /// Every window of one run.
 pub(crate) struct WindowRegistry {
     application: HostRef<Application>,
+    /// The open windows: a window that closed is released and leaves the map
+    /// (L6-F42).
     pub(crate) windows: HashMap<WindowId, WindowRuntime>,
+    /// Whether the primary window closed, which ends the run. The
+    /// application still lists it, so it is not opened again.
+    primary_gone: bool,
     pub(crate) styles: Rc<RefCell<StyleSheet>>,
     /// The widget an embedded primary window's root is handed to, instead
     /// of a `GtkWindow` (`LinuxPlatform::embed`).
@@ -180,6 +184,7 @@ impl WindowRegistry {
         Self {
             application,
             windows: HashMap::new(),
+            primary_gone: false,
             styles: Rc::new(RefCell::new(StyleSheet::install())),
             embedded,
             portal,
@@ -226,7 +231,7 @@ impl WindowRegistry {
     /// Applies what the application asked of its surfaces (the tray, the
     /// launcher's progress, notifications from the tray).
     fn apply_surfaces(&mut self) {
-        use rustnative_core::surfaces::{ACTIVATE, NOTIFICATION, SurfaceCommand};
+        use rustnative_core::surfaces::{NOTIFICATION, SurfaceCommand};
         let commands =
             self.with_application(|application| application.services().surfaces().take());
         let action = |action: String| {
@@ -258,10 +263,16 @@ impl WindowRegistry {
                         };
                         // Without a tray host the icon is not shown; the
                         // capability says so up front.
-                        self.tray = crate::desktop::tray::Tray::show(
+                        match crate::desktop::tray::Tray::show(
                             &app_id, &icon, &tooltip, menu, action,
-                        )
-                        .ok();
+                        ) {
+                            Ok(tray) => self.tray = Some(tray),
+                            refused => super::best_effort(
+                                refused.map(drop),
+                                "showing the tray icon",
+                                "the application runs without one",
+                            ),
+                        }
                     }
                 }
                 SurfaceCommand::HideTray => self.tray = None,
@@ -275,19 +286,24 @@ impl WindowRegistry {
                     let application =
                         glib::application_name().map(|name| name.to_string()).unwrap_or_default();
                     glib::MainContext::default().spawn_local(async move {
-                        let clicked: Box<dyn Fn()> =
-                            Box::new(move || action(NOTIFICATION.to_owned()));
-                        #[expect(
-                            clippy::let_underscore_must_use,
-                            reason = "a notification the desktop cannot show is not an application error"
-                        )]
-                        let _ = crate::desktop::notifications::notify(
-                            &application,
-                            &title,
-                            &body,
-                            Some(clicked),
-                        )
-                        .await;
+                        // Bound to this run: a click after it is no one's.
+                        let clicked: Box<dyn Fn()> = Box::new(super::callbacks::callback!(
+                            "notification click",
+                            None,
+                            || (),
+                            move || action(NOTIFICATION.to_owned())
+                        ));
+                        super::best_effort(
+                            crate::desktop::notifications::notify(
+                                &application,
+                                &title,
+                                &body,
+                                Some(clicked),
+                            )
+                            .await,
+                            "showing a notification",
+                            "the person does not see it",
+                        );
                     });
                 }
                 // A jump list is the desktop entry's actions, fixed when the
@@ -296,7 +312,6 @@ impl WindowRegistry {
                 _ => {}
             }
         }
-        let _ = ACTIVATE;
     }
 
     /// Reads the host's traits, makes GTK follow them, feeds them into the
@@ -310,12 +325,7 @@ impl WindowRegistry {
         self.with_application(|application| super::host_traits::apply(application, &traits));
         self.motion = traits.motion;
         self.set_motion_preference(traits.motion);
-        let live: Vec<WindowId> = self
-            .windows
-            .iter()
-            .filter(|(_, runtime)| !runtime.destroyed)
-            .map(|(id, _)| *id)
-            .collect();
+        let live: Vec<WindowId> = self.windows.keys().copied().collect();
         for window in live {
             // The desktop's theme decides the widgets' padding and fonts, so
             // every node is restyled and measured again.
@@ -349,13 +359,16 @@ impl WindowRegistry {
             Work::Resized(window, size) => self.resized(window, size)?,
             Work::CloseRequested(window) => self.close_requested(window)?,
             Work::Destroyed(window) => {
-                if let Some(runtime) = self.windows.get_mut(&window) {
-                    runtime.destroyed = true;
-                }
-                if window == WindowId::PRIMARY && !self.embedded {
-                    return Ok(Flow::Finished);
+                // Usually this backend's own `destroy`, whose window has
+                // left the map already. One that GTK destroyed by itself is
+                // released here, and leaves the application's set too.
+                if self.windows.contains_key(&window) {
+                    self.with_application(|application| application.close_window(window));
+                    self.destroy(window);
+                    self.sync()?;
                 }
             }
+            Work::Lifecycle(lifecycle) => self.lifecycle_changed(lifecycle)?,
             Work::HostTraitsChanged => self.refresh_host_traits()?,
             Work::Key { window, key, modifiers, pressed } => {
                 self.key(window, key, modifiers, pressed)?;
@@ -407,12 +420,36 @@ impl WindowRegistry {
         Ok(self.flow())
     }
 
-    /// Whether anything is left to run.
+    /// What the backend does after a piece of work: every path that lets the
+    /// application run ends here, so a request to quit is taken whatever
+    /// asked for it (a component's `quit`, the inspector). The primary
+    /// window is then asked to close as the person would ask it, from the
+    /// main loop (`backend::quit_later`).
     pub(crate) fn flow(&self) -> Flow {
-        let live = self.windows.values().any(|runtime| !runtime.destroyed);
-        let primary_gone =
-            self.windows.get(&WindowId::PRIMARY).is_some_and(|runtime| runtime.destroyed);
-        if live && !primary_gone { Flow::Continue } else { Flow::Finished }
+        if self.primary_gone || self.windows.is_empty() {
+            return Flow::Finished;
+        }
+        if self.with_application(Application::take_quit_request) {
+            super::backend::quit_later();
+        }
+        Flow::Continue
+    }
+
+    /// Tells the whole application its process's life changed: state is
+    /// flushed, every window's tree hears it, and state is flushed again
+    /// (`Application::lifecycle`); then what the trees changed is realized.
+    fn lifecycle_changed(&mut self, lifecycle: rustnative_core::Lifecycle) -> Result<(), Error> {
+        super::best_effort(
+            self.with_application(|application| application.lifecycle(lifecycle)),
+            "flushing state",
+            "the last changes may be lost if the process is ended",
+        );
+        let windows: Vec<WindowId> = self.windows.keys().copied().collect();
+        for window in windows {
+            self.render(window)?;
+            self.after_change(window)?;
+        }
+        Ok(())
     }
 
     /// Delivers `event` to `window`'s components and realizes the result.
@@ -426,23 +463,13 @@ impl WindowRegistry {
     }
 
     /// What follows every change the application made.
-    fn after_change(&mut self, window: WindowId) -> Result<(), Error> {
+    pub(crate) fn after_change(&mut self, window: WindowId) -> Result<(), Error> {
         self.apply_input_requests(window);
         self.apply_animation_requests(window);
         self.schedule_deferred(window);
         let unsaved = self.with_application(|application| application.has_unsaved_state());
         self.lifecycle.after_change(unsaved);
-        self.sync()?;
-        // Asked to end, by the development loop restarting the application
-        // or by a component: the primary window is closed as the person
-        // closing it would, so state is flushed and placement saved.
-        if self.with_application(rustnative_core::Application::take_quit_request) {
-            let primary = self.windows.get(&WindowId::PRIMARY).filter(|primary| !primary.destroyed);
-            if let Some(window) = primary.and_then(|primary| primary.window.as_ref()) {
-                window.close();
-            }
-        }
-        Ok(())
+        self.sync()
     }
 
     fn pump(&mut self, window: WindowId) -> Result<(), Error> {
@@ -473,7 +500,7 @@ impl WindowRegistry {
 
     fn resized(&mut self, window: WindowId, size: Size) -> Result<(), Error> {
         let Some(runtime) = self.windows.get_mut(&window) else { return Ok(()) };
-        if runtime.size == size || runtime.destroyed {
+        if runtime.size == size {
             return Ok(());
         }
         runtime.size = size;
@@ -526,9 +553,6 @@ impl WindowRegistry {
             }
         }
         let Some(runtime) = self.windows.get_mut(&window) else { return Ok(()) };
-        if runtime.destroyed {
-            return Ok(());
-        }
         runtime
             .renderer
             .render(&tree, &theme, direction, &runtime.root, runtime.size)
@@ -628,17 +652,14 @@ impl WindowRegistry {
     /// Brings the native windows in line with the application's set.
     pub(crate) fn sync(&mut self) -> Result<(), Error> {
         let desired = self.with_application(|application| application.window_ids());
-        let closing: Vec<WindowId> = self
-            .windows
-            .iter()
-            .filter(|(id, runtime)| !runtime.destroyed && !desired.contains(id))
-            .map(|(id, _)| *id)
-            .collect();
+        let closing: Vec<WindowId> =
+            self.windows.keys().copied().filter(|id| !desired.contains(id)).collect();
         for id in closing {
             self.destroy(id);
         }
         for id in desired {
-            if !self.windows.contains_key(&id) {
+            let ended = id == WindowId::PRIMARY && self.primary_gone;
+            if !ended && !self.windows.contains_key(&id) {
                 self.create_window(id)?;
             }
         }
@@ -647,18 +668,14 @@ impl WindowRegistry {
         Ok(())
     }
 
-    /// Tears `id`'s window down.
+    /// Tears `id`'s window down and forgets it.
     fn destroy(&mut self, id: WindowId) {
-        let Some(runtime) = self.windows.get_mut(&id) else { return };
-        if runtime.destroyed {
-            return;
-        }
-        runtime.destroyed = true;
+        let Some(mut runtime) = self.windows.remove(&id) else { return };
+        self.primary_gone |= id == WindowId::PRIMARY;
         runtime.renderer.release();
         runtime.input.release();
         runtime.animation.release();
         runtime.surfaces.release();
-        let modal_parent = runtime.modal_parent;
         GTK_WINDOWS.with(|windows| windows.borrow_mut().remove(&id));
         let window = runtime.window.take();
         runtime.menu = None;
@@ -672,10 +689,13 @@ impl WindowRegistry {
             }
             window.destroy();
         }
-        if let Some(parent) = modal_parent.and_then(|parent| self.windows.get(&parent)) {
-            if let Some(window) = &parent.window {
-                window.set_sensitive(true);
-            }
+        // The parent answers again once no other window is modal to it.
+        let Some(parent) = runtime.modal_parent else { return };
+        if self.windows.values().any(|other| other.modal_parent == Some(parent)) {
+            return;
+        }
+        if let Some(window) = self.windows.get(&parent).and_then(|parent| parent.window.as_ref()) {
+            window.set_sensitive(true);
         }
     }
 
@@ -788,7 +808,6 @@ impl WindowRegistry {
             root,
             renderer: Renderer::new(id, Rc::clone(&self.styles)),
             size,
-            destroyed: false,
             modal_parent,
             wake_pending: Arc::clone(&wake_pending),
             input,
@@ -810,8 +829,10 @@ impl WindowRegistry {
         let host = rustnative_core::HostWake::new(
             move || {
                 if !wake_pending.swap(true, Ordering::AcqRel) {
+                    // Unbound: made on the task's thread. The next backend
+                    // to run has at most a window of this id to pump.
                     context.invoke(crate::gtk::callbacks::callback!(
-                        "invoke",
+                        @unbound "invoke",
                         None,
                         || (),
                         move || post(Work::Pump(id))

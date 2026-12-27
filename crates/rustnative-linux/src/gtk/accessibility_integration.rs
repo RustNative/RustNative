@@ -335,3 +335,84 @@ fn a_removed_node_leaves_the_accessible_tree() {
         assert!(atspi_reader::window("A11y removal").named("Transient note").is_none());
     });
 }
+
+/// Everything the model can say about a node and one virtual element, said
+/// until it is clicked away.
+struct Retracted {
+    said: bool,
+}
+
+impl Component for Retracted {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { said: true }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        use rustnative_core::{Rect, VirtualElement};
+        let role = AccessibilityRole::Slider;
+        let said = |info: AccessibilityInfo| {
+            // Its range stays: without one the box is another widget, which
+            // was never told anything.
+            let info = info.range(0.0, 5.0, 3.0, 1.0);
+            if self.said {
+                info.name("Said name")
+                    .description("Said description")
+                    .checked(CheckedState::Mixed)
+                    .automation_id("said-id")
+            } else {
+                info
+            }
+        };
+        let element =
+            VirtualElement::new("part", said(AccessibilityInfo::new(role)), Rect::new(0, 0, 9, 9));
+        Node::column(
+            "root",
+            [
+                Node::button("hush", "Hush"),
+                Node::column("box", [])
+                    .with_accessibility(said(AccessibilityInfo::new(role)).element(element)),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.said = false;
+        }
+    }
+}
+
+// L6-F43
+#[test]
+fn what_a_node_no_longer_says_is_taken_back() {
+    on_gtk(|| {
+        use gtk::prelude::*;
+        let mut application = Application::new(
+            Retracted::new(()),
+            Window::new("A11y retraction", Size::new(240, 120)),
+        );
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let sliders = |window: &Accessible| {
+            let outer = window.find(&|a| a.role == "slider").expect("the custom slider").clone();
+            let inner = outer.children.first().expect("its virtual element").clone();
+            [outer, inner]
+        };
+        for slider in sliders(&atspi_reader::window("A11y retraction")) {
+            assert_eq!(slider.name, "Said name");
+            assert_eq!(slider.description, "Said description");
+            assert!(slider.has_state(STATE_INDETERMINATE));
+        }
+        harness.click("hush");
+        for slider in sliders(&atspi_reader::window("A11y retraction")) {
+            assert_eq!(slider.name, "", "the name is taken back");
+            assert_eq!(slider.description, "", "the description is taken back");
+            assert!(!slider.has_state(STATE_INDETERMINATE), "the check state is taken back");
+        }
+        assert_eq!(harness.expect("box").buildable_id(), None, "the automation id is taken back");
+    });
+}

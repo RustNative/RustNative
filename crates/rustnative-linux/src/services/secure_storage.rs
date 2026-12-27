@@ -10,7 +10,18 @@
 //!
 //! Traits, stated: `hardware_backed` is false — the keyring is encrypted
 //! with the person's login password, not a TPM; `biometric_gating` is
-//! false — no Secret Service gates a read on a fingerprint.
+//! false — no Secret Service gates a read on a fingerprint;
+//! `isolated_per_app` is false — the `application` attribute keeps two
+//! applications' secrets apart, not away from each other: any program on
+//! the person's session bus may ask for any of them (L6-F9).
+//!
+//! # Where to call it
+//!
+//! A call returns within five seconds when there is no keyring, or one that
+//! does not answer, however many calls to the service it needs. A locked keyring asks the person, who may take minutes, and a
+//! call on the GTK thread would hold every window still until then. There it
+//! returns an error instead of asking (L6-F51): read secrets from a task
+//! (`TaskSpawner::spawn_blocking`), where it waits for the person.
 //!
 //! The secret crosses the session bus in the `plain` algorithm: the session
 //! bus is the person's own, and the transfer encryption the specification
@@ -18,12 +29,15 @@
 // ponytail: `plain` transfer, `dh-ietf1024-sha256-aes128-cbc-pkcs7` when a
 // threat model counts other processes on the person's own session bus.
 
+use std::cell::Cell;
 use std::collections::HashMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gio::prelude::*;
 use rustnative_core::ServiceError;
 use rustnative_core::product::{SecureStorage, SecureStorageTraits};
+
+use crate::desktop::held::{Held, Method};
 
 const SERVICE: &str = "org.freedesktop.secrets";
 const SERVICE_PATH: &str = "/org/freedesktop/secrets";
@@ -31,8 +45,21 @@ const SERVICE_INTERFACE: &str = "org.freedesktop.Secret.Service";
 const COLLECTION_INTERFACE: &str = "org.freedesktop.Secret.Collection";
 const ITEM_INTERFACE: &str = "org.freedesktop.Secret.Item";
 const PROMPT_INTERFACE: &str = "org.freedesktop.Secret.Prompt";
-/// How long a call may take; a prompt waits for the person instead.
-const CALL_TIMEOUT_MS: i32 = 10_000;
+/// The service's own answer that something is locked.
+const IS_LOCKED: &str = "org.freedesktop.Secret.Error.IsLocked";
+/// How long the first call may take: a keyring that has not opened a session
+/// by then is taken to be absent.
+const OPEN_LIMIT: Duration = Duration::from_secs(4);
+/// How long all of an operation's calls may take together, the first
+/// included: windows stand still for no longer when it is made on the GTK
+/// thread. It starts again once the person answered a prompt, which is never
+/// waited for there.
+const OPERATION_LIMIT: Duration = Duration::from_secs(5);
+/// How long a session or a prompt is given back for when the service makes
+/// it after its operation ended.
+// ponytail: a thread waits for it; a service that hangs for good costs one
+// per operation for this long.
+const LATE_LIMIT_MS: i32 = 120_000;
 /// How long a prompt may wait for the person.
 const PROMPT_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -42,13 +69,15 @@ type Secret = (glib::variant::ObjectPath, Vec<u8>, Vec<u8>, String);
 #[derive(Debug, Clone)]
 pub struct LinuxSecureStorage {
     app: String,
+    /// The service's bus name: [`SERVICE`], or a test's own.
+    service: &'static str,
 }
 
 impl LinuxSecureStorage {
     /// The store for application `app` (its id).
     #[must_use]
     pub fn new(app: &str) -> Self {
-        Self { app: app.to_owned() }
+        Self { app: app.to_owned(), service: SERVICE }
     }
 
     fn attributes(&self, name: &str) -> HashMap<String, String> {
@@ -68,27 +97,87 @@ fn path(text: &str) -> Result<glib::variant::ObjectPath, ServiceError> {
         .map_err(|_| error("answer", format!("`{text}` is not an object path")))
 }
 
+/// A call that failed.
+struct Failure {
+    error: ServiceError,
+    /// Whether the service said that what was asked for is locked.
+    locked: bool,
+}
+
+impl From<Failure> for ServiceError {
+    fn from(failure: Failure) -> Self {
+        failure.error
+    }
+}
+
+impl Failure {
+    fn new(what: &str, error: &glib::Error) -> Self {
+        let locked = gio::DBusError::remote_error(error).is_some_and(|name| name == IS_LOCKED);
+        Self { error: self::error(what, error), locked }
+    }
+
+    fn too_slow(what: &str) -> Self {
+        Self { error: error(what, "it did not answer in time"), locked: false }
+    }
+}
+
+/// An object the service makes for the caller, and how it is given back.
+#[derive(Clone, Copy)]
+struct Given {
+    /// Where its path is in the answer.
+    at: usize,
+    interface: &'static str,
+    give_back: &'static str,
+}
+
+const SESSION: Given =
+    Given { at: 1, interface: "org.freedesktop.Secret.Session", give_back: "Close" };
+
+const fn prompt_at(at: usize) -> Given {
+    Given { at, interface: PROMPT_INTERFACE, give_back: "Dismiss" }
+}
+
+/// An object given: its path, and what gives it back; no such thing for the
+/// path `/`, which is none.
+type Object = (glib::variant::ObjectPath, Option<Held>);
+
 /// A connection with a session open on it: the session is the connection's.
 struct Session {
     connection: gio::DBusConnection,
-    session: glib::variant::ObjectPath,
+    service: &'static str,
+    /// When the operation's time is up.
+    until: Cell<Instant>,
+    /// Closed with the operation.
+    opened: Object,
 }
 
 impl Session {
-    fn open() -> Result<Self, ServiceError> {
+    fn open(service: &'static str) -> Result<Self, ServiceError> {
+        let started = Instant::now();
         let connection = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
             .map_err(|e| error("be reached", e))?;
-        let mut this = Self { connection, session: path("/")? };
-        let reply = this.call(
+        let mut this = Self {
+            connection,
+            service,
+            until: Cell::new(started + OPEN_LIMIT),
+            opened: (path("/")?, None),
+        };
+        this.opened = this.ask_for(
+            SESSION,
             SERVICE_PATH,
             SERVICE_INTERFACE,
             "OpenSession",
             &("plain", "".to_variant()).to_variant(),
             "open a session",
         )?;
-        this.session =
-            reply.child_value(1).get().ok_or_else(|| error("open a session", "no session path"))?;
+        this.until.set(started + OPERATION_LIMIT);
         Ok(this)
+    }
+
+    /// How much of the operation's time is left.
+    fn left(&self, what: &str) -> Result<Duration, Failure> {
+        let left = self.until.get().saturating_duration_since(Instant::now());
+        if left.is_zero() { Err(Failure::too_slow(what)) } else { Ok(left) }
     }
 
     fn call(
@@ -98,47 +187,96 @@ impl Session {
         method: &str,
         arguments: &glib::Variant,
         what: &str,
-    ) -> Result<glib::Variant, ServiceError> {
+    ) -> Result<glib::Variant, Failure> {
+        let left = i32::try_from(self.left(what)?.as_millis()).unwrap_or(i32::MAX).max(1);
         self.connection
             .call_sync(
-                Some(SERVICE),
+                Some(self.service),
                 object,
                 interface,
                 method,
                 Some(arguments),
                 None,
                 gio::DBusCallFlags::NONE,
-                CALL_TIMEOUT_MS,
+                left,
                 gio::Cancellable::NONE,
             )
-            .map_err(|e| error(what, e))
+            .map_err(|e| Failure::new(what, &e))
     }
 
-    /// Completes `prompt` (`/` is none) and returns whether it was not
-    /// dismissed.
-    fn prompt(&self, prompt: &glib::variant::ObjectPath) -> Result<bool, ServiceError> {
-        if prompt.as_str() == "/" {
-            return Ok(true);
+    /// Makes a call that answers with an object to give back. One that comes
+    /// after the operation's time is given back at once: the answer is heard
+    /// on a thread that waits for it longer than the caller does.
+    fn ask_for(
+        &self,
+        given: Given,
+        object: &str,
+        interface: &'static str,
+        method: &'static str,
+        arguments: &glib::Variant,
+        what: &str,
+    ) -> Result<Object, Failure> {
+        let left = self.left(what)?;
+        let (tell, told) = std::sync::mpsc::channel();
+        let (connection, service) = (self.connection.clone(), self.service);
+        let (object, arguments) = (object.to_owned(), arguments.clone());
+        std::thread::Builder::new()
+            .name("rustnative-keyring".to_owned())
+            .spawn(move || {
+                let reply = connection.call_sync(
+                    Some(service),
+                    &object,
+                    interface,
+                    method,
+                    Some(&arguments),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    LATE_LIMIT_MS,
+                    gio::Cancellable::NONE,
+                );
+                // Dropped, and so given back, when nobody waits any more.
+                drop(tell.send(reply.map(|reply| given.object(&connection, service, &reply))));
+            })
+            .map_err(|e| Failure { error: error(what, e), locked: false })?;
+        told.recv_timeout(left)
+            .map_err(|_| Failure::too_slow(what))?
+            .map_err(|e| Failure::new(what, &e))?
+            .ok_or_else(|| Failure { error: error(what, "no object path"), locked: false })
+    }
+
+    /// Completes the prompt and returns whether the person did not dismiss
+    /// it; true for none. It is taken away however else this ends. Refuses on
+    /// the GTK thread, whose windows would stand still for as long as the
+    /// person takes.
+    fn prompt(&self, (prompt, held): Object) -> Result<bool, ServiceError> {
+        let Some(held) = held else { return Ok(true) };
+        if glib::MainContext::default().is_owner() {
+            return Err(error(
+                "ask the person to unlock the keyring",
+                "this is the GTK thread, whose windows would freeze; ask from a task",
+            ));
         }
-        // The Completed signal is delivered to a context of our own, so a
-        // prompt completes on any thread — the GTK thread included.
+        // The Completed signal is delivered to a context of our own.
         let context = glib::MainContext::new();
         context
             .with_thread_default(|| {
                 let outcome = std::rc::Rc::new(std::cell::Cell::new(None));
                 let seen = std::rc::Rc::clone(&outcome);
                 let _subscription = self.connection.subscribe_to_signal(
-                    Some(SERVICE),
+                    Some(self.service),
                     Some(PROMPT_INTERFACE),
                     Some("Completed"),
                     Some(prompt.as_str()),
                     None,
                     gio::DBusSignalFlags::NONE,
-                    move |signal| {
-                        seen.set(Some(
+                    crate::gtk::callbacks::callback!(
+                        @unbound "keyring prompt completed",
+                        None,
+                        || (),
+                        move |signal| seen.set(Some(
                             signal.parameters.child_value(0).get::<bool>() != Some(true),
-                        ));
-                    },
+                        ))
+                    ),
                 );
                 self.call(
                     prompt.as_str(),
@@ -147,20 +285,9 @@ impl Session {
                     &("",).to_variant(),
                     "prompt",
                 )?;
-                let until = std::time::Instant::now() + PROMPT_TIMEOUT;
+                let until = Instant::now() + PROMPT_TIMEOUT;
                 while outcome.get().is_none() {
-                    if std::time::Instant::now() > until {
-                        #[expect(
-                            clippy::let_underscore_must_use,
-                            reason = "best effort: the secret service may already have closed the prompt or session"
-                        )]
-                        let _ = self.call(
-                            prompt.as_str(),
-                            PROMPT_INTERFACE,
-                            "Dismiss",
-                            &().to_variant(),
-                            "dismiss a prompt",
-                        );
+                    if Instant::now() > until {
                         return Err(error("prompt", "the person did not answer"));
                     }
                     // Polled, so the deadline holds even if the service
@@ -169,6 +296,10 @@ impl Session {
                         std::thread::sleep(Duration::from_millis(10));
                     }
                 }
+                // Answered: there is no prompt any more, and the service has
+                // its time again.
+                held.keep();
+                self.until.set(Instant::now() + OPERATION_LIMIT);
                 Ok(outcome.get().unwrap_or(false))
             })
             .map_err(|e| error("prompt", e))?
@@ -176,15 +307,15 @@ impl Session {
 
     /// Unlocks `objects`, prompting if the service must.
     fn unlock(&self, objects: Vec<glib::variant::ObjectPath>) -> Result<(), ServiceError> {
-        let reply = self.call(
+        let prompt = self.ask_for(
+            prompt_at(1),
             SERVICE_PATH,
             SERVICE_INTERFACE,
             "Unlock",
             &(objects,).to_variant(),
             "unlock",
         )?;
-        let prompt = reply.child_value(1).get().ok_or_else(|| error("unlock", "no prompt path"))?;
-        if self.prompt(&prompt)? { Ok(()) } else { Err(error("unlock", "the person declined")) }
+        if self.prompt(prompt)? { Ok(()) } else { Err(error("unlock", "the person declined")) }
     }
 
     /// The default collection.
@@ -232,36 +363,40 @@ impl Session {
     }
 
     fn secret(&self, value: &[u8]) -> Secret {
-        (self.session.clone(), Vec::new(), value.to_vec(), "application/octet-stream".to_owned())
+        (self.opened.0.clone(), Vec::new(), value.to_vec(), "application/octet-stream".to_owned())
     }
 }
 
-impl Drop for Session {
-    fn drop(&mut self) {
-        if self.session.as_str() != "/" {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best effort: the secret service may already have closed the prompt or session"
-            )]
-            let _ = self.call(
-                self.session.as_str(),
-                "org.freedesktop.Secret.Session",
-                "Close",
-                &().to_variant(),
-                "close the session",
-            );
-        }
+impl Given {
+    fn object(
+        self,
+        connection: &gio::DBusConnection,
+        service: &str,
+        reply: &glib::Variant,
+    ) -> Option<Object> {
+        let path = reply.try_child_get::<glib::variant::ObjectPath>(self.at).ok()??;
+        let held = (path.as_str() != "/").then(|| {
+            let method = Method {
+                service,
+                path: path.as_str(),
+                interface: self.interface,
+                name: self.give_back,
+            };
+            Held::by_call(connection, method, None)
+        });
+        Some((path, held))
     }
 }
 
 impl SecureStorage for LinuxSecureStorage {
     fn traits(&self) -> SecureStorageTraits {
-        // The Secret Service answers any program on the session bus.
-        SecureStorageTraits::default()
+        // The Secret Service answers any program on the session bus, and
+        // states no limit on a secret's length.
+        SecureStorageTraits { isolated_per_app: false, ..SecureStorageTraits::default() }
     }
 
     fn put(&self, name: &str, secret: &[u8]) -> Result<(), ServiceError> {
-        let session = Session::open()?;
+        let session = Session::open(self.service)?;
         let collection = session.collection()?;
         let properties: HashMap<String, glib::Variant> = HashMap::from([
             (format!("{ITEM_INTERFACE}.Label"), format!("{} — {name}", self.app).to_variant()),
@@ -269,7 +404,8 @@ impl SecureStorage for LinuxSecureStorage {
         ]);
         let arguments = (properties, session.secret(secret), true).to_variant();
         let create = || {
-            session.call(
+            session.ask_for(
+                prompt_at(1),
                 collection.as_str(),
                 COLLECTION_INTERFACE,
                 "CreateItem",
@@ -277,16 +413,16 @@ impl SecureStorage for LinuxSecureStorage {
                 "store the secret",
             )
         };
-        // A locked keyring: unlock it, then store.
-        let reply = create().or_else(|_| {
-            session.unlock(vec![collection.clone()])?;
-            create()
-        })?;
-        let prompt = reply
-            .child_value(1)
-            .get()
-            .ok_or_else(|| error("store the secret", "no prompt path"))?;
-        if session.prompt(&prompt)? {
+        // Only what the service says is locked is unlocked: any other failure
+        // may have stored the secret, or would come again (review A4).
+        let prompt = match create() {
+            Err(failure) if failure.locked => {
+                session.unlock(vec![collection.clone()])?;
+                create()?
+            }
+            other => other?,
+        };
+        if session.prompt(prompt)? {
             Ok(())
         } else {
             Err(error("store the secret", "the person declined"))
@@ -294,7 +430,7 @@ impl SecureStorage for LinuxSecureStorage {
     }
 
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, ServiceError> {
-        let session = Session::open()?;
+        let session = Session::open(self.service)?;
         let Some(item) = session.search(&self.attributes(name))?.into_iter().next() else {
             return Ok(None);
         };
@@ -302,7 +438,7 @@ impl SecureStorage for LinuxSecureStorage {
             item.as_str(),
             ITEM_INTERFACE,
             "GetSecret",
-            &(session.session.clone(),).to_variant(),
+            &(session.opened.0.clone(),).to_variant(),
             "read the secret",
         )?;
         let (_, _, value, _) = reply
@@ -313,20 +449,17 @@ impl SecureStorage for LinuxSecureStorage {
     }
 
     fn delete(&self, name: &str) -> Result<(), ServiceError> {
-        let session = Session::open()?;
+        let session = Session::open(self.service)?;
         for item in session.search(&self.attributes(name))? {
-            let reply = session.call(
+            let prompt = session.ask_for(
+                prompt_at(0),
                 item.as_str(),
                 ITEM_INTERFACE,
                 "Delete",
                 &().to_variant(),
                 "delete the secret",
             )?;
-            let prompt = reply
-                .child_value(0)
-                .get()
-                .ok_or_else(|| error("delete the secret", "no prompt path"))?;
-            if !session.prompt(&prompt)? {
+            if !session.prompt(prompt)? {
                 return Err(error("delete the secret", "the person declined"));
             }
         }
@@ -361,9 +494,9 @@ mod tests {
             .ok()?;
         daemon.stdin.take()?.write_all(b"test-only-password").ok()?;
         // Ready once the default keyring answers.
-        let until = std::time::Instant::now() + Duration::from_secs(10);
-        while std::time::Instant::now() < until {
-            if Session::open().and_then(|session| session.collection()).is_ok() {
+        let until = Instant::now() + Duration::from_secs(10);
+        while Instant::now() < until {
+            if Session::open(SERVICE).and_then(|session| session.collection()).is_ok() {
                 return Some(daemon);
             }
             std::thread::sleep(Duration::from_millis(100));
@@ -371,6 +504,216 @@ mod tests {
         #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
         let _ = daemon.kill();
         None
+    }
+
+    // Task 6.5
+    #[test]
+    fn without_a_keyring_the_store_says_so_within_seconds() {
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none() {
+            crate::skip::skip("no session bus (run under tools/linux-session.sh)");
+            return;
+        }
+        // A name nobody owns and no service file starts.
+        let absent = LinuxSecureStorage {
+            app: "com.example.Tests".to_owned(),
+            service: "dev.rustnative.NoSecrets",
+        };
+        // One that is there and never answers.
+        let hangs = LinuxSecureStorage { service: "dev.rustnative.HungSecrets", ..absent.clone() };
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let held = std::sync::Mutex::new(held);
+        let hung = secret_service(
+            hangs.service,
+            std::sync::Arc::new(move |method, _| {
+                // Until the test is done with it.
+                drop(held.lock().map(|held| held.recv()));
+                Ok(match method {
+                    "OpenSession" => ("".to_variant(), path_of("/session")).to_variant(),
+                    _ => ().to_variant(),
+                })
+            }),
+        );
+        for store in [absent, hangs] {
+            let started = Instant::now();
+            assert!(store.get("token").is_err(), "{}", store.service);
+            let took = started.elapsed();
+            assert!(took < Duration::from_secs(5), "{} took {took:?}", store.service);
+        }
+        // Review A5's shape: the session it opens after all is closed.
+        drop(release);
+        let until = Instant::now() + Duration::from_secs(5);
+        while hung.calls_to("Close").is_empty() {
+            assert!(Instant::now() < until, "the late session stays open");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// A Secret Service whose methods all answer through `handler`.
+    fn secret_service(
+        name: &str,
+        handler: crate::desktop::fake_bus::Handler,
+    ) -> crate::desktop::fake_bus::FakeService {
+        let service = r#"<node><interface name="org.freedesktop.Secret.Service">
+            <method name="OpenSession"><arg type="s" direction="in"/><arg type="v" direction="in"/>
+              <arg type="v" direction="out"/><arg type="o" direction="out"/></method>
+            <method name="SearchItems"><arg type="a{ss}" direction="in"/>
+              <arg type="ao" direction="out"/><arg type="ao" direction="out"/></method>
+            <method name="ReadAlias"><arg type="s" direction="in"/>
+              <arg type="o" direction="out"/></method>
+            <method name="Unlock"><arg type="ao" direction="in"/>
+              <arg type="ao" direction="out"/><arg type="o" direction="out"/></method>
+            </interface></node>"#;
+        let session = r#"<node><interface name="org.freedesktop.Secret.Session">
+            <method name="Close"/></interface></node>"#;
+        let prompt = r#"<node><interface name="org.freedesktop.Secret.Prompt">
+            <method name="Prompt"><arg type="s" direction="in"/></method>
+            <method name="Dismiss"/></interface></node>"#;
+        let collection = r#"<node><interface name="org.freedesktop.Secret.Collection">
+            <method name="CreateItem"><arg type="a{sv}" direction="in"/>
+              <arg type="(oayays)" direction="in"/><arg type="b" direction="in"/>
+              <arg type="o" direction="out"/><arg type="o" direction="out"/></method>
+            </interface></node>"#;
+        let objects = [
+            (SERVICE_PATH, service),
+            ("/session", session),
+            ("/prompt", prompt),
+            ("/collection", collection),
+        ];
+        crate::desktop::fake_bus::FakeService::start(
+            name,
+            objects
+                .into_iter()
+                .zip(std::iter::repeat_n(handler, objects.len()))
+                .map(|((path, xml), handler)| crate::desktop::fake_bus::Object {
+                    path: path.to_owned(),
+                    xml: xml.to_owned(),
+                    handler,
+                })
+                .collect(),
+        )
+    }
+
+    // L6-F51
+    #[test]
+    fn a_locked_keyring_does_not_hold_the_gtk_thread_for_the_person() {
+        crate::gtk::testing::on_gtk(|| {
+            let nothing: Vec<glib::variant::ObjectPath> = Vec::new();
+            let locked = vec![path_of("/item")];
+            let answers = HashMap::from([
+                ("OpenSession", ("".to_variant(), path_of("/session")).to_variant()),
+                ("SearchItems", (nothing.clone(), locked).to_variant()),
+                ("Unlock", (nothing, path_of("/prompt")).to_variant()),
+            ]);
+            let service = secret_service(
+                "dev.rustnative.LockedSecrets",
+                std::sync::Arc::new(move |method, _| {
+                    Ok(answers.get(method).cloned().unwrap_or_else(|| ().to_variant()))
+                }),
+            );
+            let store = LinuxSecureStorage {
+                app: "com.example.Tests".to_owned(),
+                service: "dev.rustnative.LockedSecrets",
+            };
+            let started = Instant::now();
+            let refused = store.get("token").expect_err("the keyring is locked");
+            assert!(refused.to_string().contains("from a task"), "{refused}");
+            assert!(started.elapsed() < Duration::from_secs(5));
+            assert!(service.calls_to("Prompt").is_empty(), "nobody was asked");
+            // Sent, not waited for.
+            crate::gtk::testing::pump_until("the prompt to go", Duration::from_secs(5), || {
+                service.calls_to("Dismiss").len() == 1 && service.calls_to("Close").len() == 1
+            });
+        });
+    }
+
+    /// A keyring whose `CreateItem` answers with `create`, in order.
+    fn storing(name: &'static str, create: Vec<Result<glib::Variant, String>>) -> Storing {
+        let left = std::sync::Mutex::new(create.into_iter());
+        let nothing: Vec<glib::variant::ObjectPath> = Vec::new();
+        let service = secret_service(
+            name,
+            std::sync::Arc::new(move |method, _| match method {
+                "OpenSession" => Ok(("".to_variant(), path_of("/session")).to_variant()),
+                "ReadAlias" => Ok((path_of("/collection"),).to_variant()),
+                "Unlock" => Ok((nothing.clone(), path_of("/")).to_variant()),
+                "CreateItem" => left
+                    .lock()
+                    .map_err(|_| "a test that panicked")?
+                    .next()
+                    .unwrap_or_else(|| Err("asked too often".to_owned())),
+                _ => Ok(().to_variant()),
+            }),
+        );
+        let store = LinuxSecureStorage { app: "com.example.Tests".to_owned(), service: name };
+        Storing { service, store }
+    }
+
+    struct Storing {
+        service: crate::desktop::fake_bus::FakeService,
+        store: LinuxSecureStorage,
+    }
+
+    // Review A4
+    #[test]
+    fn a_keyring_is_unlocked_only_when_it_says_that_it_is_locked() {
+        let stored = || Ok((path_of("/item"), path_of("/")).to_variant());
+        let locked = Err(format!("{IS_LOCKED}: unlock it first"));
+        let keyring = storing("dev.rustnative.StoresLocked", vec![locked, stored()]);
+        keyring.store.put("token", b"secret").expect("stored once unlocked");
+        assert_eq!(keyring.service.calls_to("Unlock").len(), 1);
+
+        let refused = Err("the disk is full".to_owned());
+        let keyring = storing("dev.rustnative.StoresNothing", vec![refused, stored()]);
+        assert!(keyring.store.put("token", b"secret").is_err());
+        assert!(keyring.service.calls_to("Unlock").is_empty(), "it was not locked");
+        assert_eq!(keyring.service.calls_to("CreateItem").len(), 1, "nor is it asked again");
+    }
+
+    // Review A4: the calls share one limit, on whichever thread they are made.
+    #[test]
+    fn a_keyring_that_stops_answering_holds_its_caller_for_one_limit() {
+        crate::gtk::testing::on_gtk(|| {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            let held = std::sync::Mutex::new(held);
+            let service = secret_service(
+                "dev.rustnative.StopsAnswering",
+                std::sync::Arc::new(move |method, _| match method {
+                    "OpenSession" => Ok(("".to_variant(), path_of("/session")).to_variant()),
+                    "ReadAlias" => {
+                        // Most of the limit, and then nothing at all.
+                        std::thread::sleep(Duration::from_secs(3));
+                        Ok((path_of("/collection"),).to_variant())
+                    }
+                    _ => {
+                        drop(held.lock().map(|held| held.recv()));
+                        Err("too late".to_owned())
+                    }
+                }),
+            );
+            let store = LinuxSecureStorage {
+                app: "com.example.Tests".to_owned(),
+                service: "dev.rustnative.StopsAnswering",
+            };
+            let started = Instant::now();
+            assert!(store.put("token", b"secret").is_err());
+            let took = started.elapsed();
+            assert!(took < OPERATION_LIMIT + Duration::from_secs(1), "{took:?}");
+            assert!(service.calls_to("Unlock").is_empty(), "no answer is not a lock");
+            drop(release);
+        });
+    }
+
+    struct Keyring(LinuxSecureStorage);
+
+    impl rustnative_conformance::services::ServiceHost for Keyring {
+        fn services(&self) -> rustnative_core::Services {
+            rustnative_core::Services::default()
+                .with_secure_storage(std::sync::Arc::new(self.0.clone()))
+        }
+    }
+
+    fn path_of(text: &str) -> glib::variant::ObjectPath {
+        path(text).expect("an object path")
     }
 
     #[test]
@@ -398,7 +741,12 @@ mod tests {
         assert_eq!(store.get("token").unwrap(), None);
         assert_eq!(other.get("token").unwrap().as_deref(), Some(&b"theirs"[..]));
         store.delete("never stored").unwrap();
-        assert!(!store.traits().hardware_backed);
+        // L6-F9: any program of the same person may ask for them.
+        assert!(!store.traits().hardware_backed && !store.traits().isolated_per_app);
+        assert_eq!(
+            rustnative_conformance::services::secure_storage(&Keyring(store)),
+            rustnative_conformance::services::Outcome::Passed
+        );
         #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
         let _ = daemon.kill();
         #[expect(

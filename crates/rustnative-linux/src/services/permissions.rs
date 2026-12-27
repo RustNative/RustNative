@@ -75,46 +75,20 @@ async fn ask(permission: Permission) -> Result<Response, String> {
             let connection = gio::bus_get_future(gio::BusType::Session)
                 .await
                 .map_err(|error| error.to_string())?;
-            let session_token = format!("rustnative_location_{}", std::process::id());
-            let session_options: HashMap<String, glib::Variant> =
-                HashMap::from([("session_handle_token".to_owned(), session_token.to_variant())]);
-            let reply = connection
-                .call_future(
-                    Some(portal::PORTAL),
-                    portal::PATH,
-                    "org.freedesktop.portal.Location",
-                    "CreateSession",
-                    Some(&(session_options,).to_variant()),
-                    None,
-                    gio::DBusCallFlags::NONE,
-                    10_000,
-                )
-                .await
-                .map_err(|error| format!("the Location portal refused a session: {error}"))?;
-            let session: glib::variant::ObjectPath =
-                reply.child_value(0).get().ok_or("the Location portal returned no session")?;
-            let answer = portal::request("org.freedesktop.portal.Location", "Start", |token| {
-                (session.clone(), "", options(token)).to_variant()
+            // Asking is the point: the session is closed however this ends,
+            // by a caller that goes away while the person is asked too.
+            let (session, _open) = portal::open_session(
+                &connection,
+                "org.freedesktop.portal.Location",
+                "CreateSession",
+            )
+            .await?;
+            let session = glib::variant::ObjectPath::try_from(session)
+                .map_err(|_| "the Location portal's session has no path")?;
+            portal::request("org.freedesktop.portal.Location", "Start", |token| {
+                (session, "", options(token)).to_variant()
             })
-            .await;
-            // Asking was the point; the session is not kept running.
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "asking was the point, as said above; closing the session is best effort"
-            )]
-            let _ = connection
-                .call_future(
-                    Some(portal::PORTAL),
-                    session.as_str(),
-                    "org.freedesktop.portal.Session",
-                    "Close",
-                    None,
-                    None,
-                    gio::DBusCallFlags::NONE,
-                    2_000,
-                )
-                .await;
-            answer
+            .await
         }
         _ => Ok(Response::Granted(HashMap::new())),
     }
@@ -209,6 +183,63 @@ mod tests {
             sandboxed.state(Permission::Microphone).expect("answered"),
             PermissionState::Granted
         );
+    }
+
+    // Review A6
+    #[test]
+    fn a_location_request_nobody_waits_for_closes_its_dialog_and_its_session() {
+        use crate::desktop::fake_bus::{FakeService, Object};
+        use crate::gtk::testing::{pump_for, pump_until};
+        use gio::prelude::*;
+        use std::time::Duration;
+        const SESSION: &str = "/org/freedesktop/portal/desktop/session/elsewhere/1";
+        const DIALOG: &str = "/org/freedesktop/portal/desktop/request/elsewhere/1";
+        crate::gtk::testing::on_gtk(|| {
+            let location = r#"<node><interface name="org.freedesktop.portal.Location">
+                <method name="CreateSession"><arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
+                <method name="Start"><arg type="o" direction="in"/><arg type="s" direction="in"/>
+                  <arg type="a{sv}" direction="in"/><arg type="o" direction="out"/></method>
+                </interface></node>"#;
+            let closes = |interface: &str| {
+                format!(
+                    r#"<node><interface name="{interface}"><method name="Close"/></interface></node>"#
+                )
+            };
+            let object = |path: &str, xml: String| Object {
+                path: path.into(),
+                xml,
+                handler: Arc::new(|method, _| {
+                    let made = match method {
+                        "CreateSession" => SESSION,
+                        "Start" => DIALOG,
+                        _ => return Ok(().to_variant()),
+                    };
+                    let made = glib::variant::ObjectPath::try_from(made).map_err(|_| "a path")?;
+                    Ok((made,).to_variant())
+                }),
+            };
+            let portal = FakeService::start(
+                portal::PORTAL,
+                vec![
+                    object(portal::PATH, location.into()),
+                    object(SESSION, closes("org.freedesktop.portal.Session")),
+                    object(DIALOG, closes("org.freedesktop.portal.Request")),
+                ],
+            );
+            let asking = glib::MainContext::default().spawn_local(async {
+                drop(ask(Permission::Location).await);
+            });
+            let soon = Duration::from_secs(5);
+            pump_until("the dialog", soon, || !portal.calls_to("Start").is_empty());
+            pump_for(Duration::from_millis(200));
+            assert!(portal.calls_to("Close").is_empty(), "the person is being asked");
+            crate::gtk::testing::give_up(asking);
+            pump_until("both to close", soon, || {
+                let paths: Vec<String> =
+                    portal.calls_to("Close").into_iter().map(|call| call.path).collect();
+                paths == [DIALOG, SESSION]
+            });
+        });
     }
 
     #[test]

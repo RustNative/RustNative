@@ -52,13 +52,82 @@ fn the_clipboard_round_trips_through_gdk() {
     });
 }
 
-fn notification_server(calls: Arc<Mutex<u32>>) -> FakeService {
+mod silent {
+    use std::future::Future;
+    use std::pin::Pin;
+
+    use gtk::subclass::prelude::*;
+    use gtk::{gdk, gio, glib};
+
+    /// Text that its owner promises and never hands over.
+    #[derive(Default)]
+    pub(super) struct Silent;
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Silent {
+        const NAME: &'static str = "RnTestSilentClipboard";
+        type Type = Owner;
+        type ParentType = gdk::ContentProvider;
+    }
+
+    impl ObjectImpl for Silent {}
+
+    impl ContentProviderImpl for Silent {
+        fn formats(&self) -> gdk::ContentFormats {
+            gdk::ContentFormats::new(&["text/plain;charset=utf-8"])
+        }
+
+        fn write_mime_type_future(
+            &self,
+            _: &str,
+            _: &gio::OutputStream,
+            _: glib::Priority,
+        ) -> Pin<Box<dyn Future<Output = Result<(), glib::Error>> + 'static>> {
+            Box::pin(std::future::pending())
+        }
+    }
+
+    glib::wrapper! {
+        pub(super) struct Owner(ObjectSubclass<Silent>) @extends gdk::ContentProvider;
+    }
+}
+
+// Review A15: the clipboard's owner is another client (a display connection
+// of its own), and hangs.
+#[test]
+fn a_clipboard_whose_owner_never_answers_fails_to_read() {
+    // On Wayland only a client with the keyboard may offer a selection.
+    if std::env::var("RUSTNATIVE_PRIVATE_X").as_deref() != Ok("1") {
+        crate::skip::skip("needs the private X server (tools/linux-session.sh xvfb)");
+        return;
+    }
+    on_gtk(|| {
+        let other = gtk::gdk::Display::open(None).expect("a second display connection");
+        let owner: silent::Owner = glib::Object::new();
+        other.clipboard().set_content(Some(&owner)).expect("offered");
+        let ours = gtk::gdk::Display::default().expect("a display").clipboard();
+        super::testing::pump_until("the other client's offer", Duration::from_secs(5), || {
+            !ours.is_local() && ours.formats().contain_mime_type("text/plain;charset=utf-8")
+        });
+        let read = drive(async { crate::LinuxClipboard.read_text().await });
+        assert!(read.is_err_and(|error| error.to_string().contains("does not answer")));
+        other.clipboard().set_content(None::<&gtk::gdk::ContentProvider>).expect("taken back");
+        other.close();
+    });
+}
+
+/// A notification server that says it can do `capabilities`.
+fn notification_server(
+    calls: Arc<Mutex<u32>>,
+    capabilities: &'static [&'static str],
+) -> FakeService {
     let xml = r#"<node><interface name="org.freedesktop.Notifications">
         <method name="Notify">
           <arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/>
           <arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="as" direction="in"/>
           <arg type="a{sv}" direction="in"/><arg type="i" direction="in"/><arg type="u" direction="out"/>
         </method>
+        <method name="GetCapabilities"><arg type="as" direction="out"/></method>
         <signal name="ActionInvoked"><arg type="u"/><arg type="s"/></signal>
         </interface></node>"#;
     FakeService::start(
@@ -66,7 +135,10 @@ fn notification_server(calls: Arc<Mutex<u32>>) -> FakeService {
         vec![Object {
             path: "/org/freedesktop/Notifications".into(),
             xml: xml.into(),
-            handler: Arc::new(move |_, _| {
+            handler: Arc::new(move |method, _| {
+                if method == "GetCapabilities" {
+                    return Ok((capabilities.to_vec(),).to_variant());
+                }
                 let mut count = calls.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 *count += 1;
                 Ok((40_u32 + *count,).to_variant())
@@ -75,13 +147,50 @@ fn notification_server(calls: Arc<Mutex<u32>>) -> FakeService {
     )
 }
 
+/// The conformance suites' host: the real services on the GTK thread, and a
+/// notification server of the test's own.
+struct Desktop {
+    server: FakeService,
+}
+
+impl rustnative_conformance::services::ServiceHost for Desktop {
+    fn services(&self) -> rustnative_core::Services {
+        rustnative_core::Services::default()
+            .with_clipboard(Arc::new(crate::LinuxClipboard))
+            .with_system(Arc::new(crate::LinuxSystem::named("Notes")))
+    }
+
+    fn block_on<F: Future>(&self, future: F) -> F::Output {
+        glib::MainContext::default().block_on(future)
+    }
+
+    fn notifications_shown(&self) -> Option<Vec<(String, String)>> {
+        let text = |call: &crate::desktop::fake_bus::Call, at| {
+            call.parameters.child_value(at).get::<String>().unwrap_or_default()
+        };
+        let calls = self.server.calls_to("Notify");
+        Some(calls.iter().map(|call| (text(call, 3), text(call, 4))).collect())
+    }
+}
+
+// Task 6.2
+#[test]
+fn the_services_keep_the_conformance_suites_promises() {
+    use rustnative_conformance::services::{Outcome, clipboard, notifications};
+    on_gtk(|| {
+        let desktop = Desktop { server: notification_server(Arc::default(), &["body"]) };
+        assert_eq!(clipboard(&desktop), Outcome::Passed);
+        assert_eq!(notifications(&desktop), Outcome::Passed);
+    });
+}
+
 #[test]
 fn a_notification_reaches_the_notification_server_and_its_click_comes_back() {
     on_gtk(|| {
-        let server = notification_server(Arc::default());
+        let server = notification_server(Arc::default(), &["body", "body-markup"]);
         drive(async {
             crate::LinuxSystem::named("Notes")
-                .notify("Saved".into(), "All changes saved".into())
+                .notify("Saved".into(), "<b>All</b> changes & more".into())
                 .await
         })
         .expect("delivered");
@@ -102,7 +211,8 @@ fn a_notification_reaches_the_notification_server_and_its_click_comes_back() {
             .expect("the Notify signature");
         assert_eq!(
             (application.as_str(), title.as_str(), body.as_str()),
-            ("Notes", "Saved", "All changes saved")
+            // L6-F32: the server renders markup, and is given none.
+            ("Notes", "Saved", "&lt;b&gt;All&lt;/b&gt; changes &amp; more")
         );
 
         // A notification with a click handler offers the default action,

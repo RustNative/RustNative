@@ -216,6 +216,11 @@ impl RnVirtual {
         self.imp().bounds.set(bounds);
     }
 
+    /// Whether `host` is the widget the element was made for.
+    pub(crate) fn is_in(&self, host: &gtk::Widget) -> bool {
+        self.imp().host.upgrade().as_ref() == Some(host)
+    }
+
     /// The element's role.
     pub(crate) fn role(&self) -> gtk::AccessibleRole {
         self.imp().role.get().unwrap_or(gtk::AccessibleRole::Generic)
@@ -233,10 +238,19 @@ impl RnVirtual {
     }
 }
 
-/// One node's virtual elements, by element id, in declaration order.
+/// One virtual element, with what was last applied to it: both go together
+/// (L6-F42).
+#[derive(Debug)]
+pub(crate) struct Element {
+    pub(crate) id: NodeId,
+    pub(crate) accessible: RnVirtual,
+    pub(crate) applied: super::accessibility::Applied,
+}
+
+/// One node's virtual elements, in declaration order.
 #[derive(Debug, Default)]
 pub(crate) struct Elements {
-    pub(crate) items: Vec<(NodeId, RnVirtual)>,
+    pub(crate) items: Vec<Element>,
 }
 
 impl Elements {
@@ -244,14 +258,14 @@ impl Elements {
     /// child, and hands the first to the host.
     pub(crate) fn link(&self, host: &super::layout_widget::RnLayout) {
         let widget_child = host.first_child().map(glib::object::Cast::upcast::<gtk::Accessible>);
-        for (index, (_, element)) in self.items.iter().enumerate() {
+        for (index, element) in self.items.iter().enumerate() {
             let next = self
                 .items
                 .get(index + 1)
-                .map(|(_, next)| next.clone().upcast::<gtk::Accessible>())
+                .map(|next| next.accessible.clone().upcast::<gtk::Accessible>())
                 .or_else(|| widget_child.clone());
-            element.set_next(next);
+            element.accessible.set_next(next);
         }
-        host.set_virtual_children(self.items.iter().map(|(_, element)| element.clone()).collect());
+        host.set_virtual_children(self.items.iter().map(|item| item.accessible.clone()).collect());
     }
 }

@@ -27,7 +27,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use rustnative_core::{Application, NodeId, WindowId};
 
-use super::backend::Backend;
+use super::backend::{Backend, Running};
 use super::registry::WindowRegistry;
 
 type Job = Box<dyn FnOnce() + Send>;
@@ -92,7 +92,7 @@ pub(crate) fn on_gtk<R: Send + 'static>(body: impl FnOnce() -> R + Send + 'stati
 
 /// Drives an [`Application`] through the real GTK backend.
 pub(crate) struct Harness {
-    backend: Rc<Backend>,
+    backend: Running,
 }
 
 impl Drop for Harness {
@@ -106,6 +106,13 @@ impl Drop for Harness {
 /// Iterations after which [`Harness::pump_pending`] takes a main context
 /// still busy for a task that keeps waking itself as settled.
 const BUSY_ITERATIONS: usize = 64;
+
+/// The caller of `asking` gives up: the handle keeps the future, and what is
+/// in it, until it is dropped.
+pub(crate) fn give_up(asking: gtk::glib::JoinHandle<()>) {
+    asking.abort();
+    drop(asking);
+}
 
 /// Iterates the main context for `duration` — for what needs the frame
 /// clock (allocation happens on a frame, and frames are paced by the
@@ -162,7 +169,7 @@ impl Harness {
     /// `application` must outlive the harness: declare it before the
     /// harness in the same scope.
     pub(crate) unsafe fn attach(application: &mut Application) -> Self {
-        // SAFETY: forwarded from this function's contract; `Drop` detaches.
+        // SAFETY: forwarded from this function's contract; `Running` detaches.
         let backend = unsafe { Backend::attach(application, false) };
         backend
             .enter(|registry| {
@@ -183,7 +190,7 @@ impl Harness {
         // load (WSLg's Xwayland, a CI runner).
         pump_until("the windows to be allocated", Duration::from_secs(20), || {
             self.with_registry(|registry| {
-                registry.windows.values().filter(|runtime| !runtime.destroyed).all(|runtime| {
+                registry.windows.values().all(|runtime| {
                     let (width, height) = runtime.root.allocated_size();
                     width > 0 && height > 0
                 })
@@ -295,14 +302,8 @@ impl Harness {
 
     /// Window ids the backend has not torn down.
     pub(crate) fn live_windows(&self) -> Vec<WindowId> {
-        let mut ids: Vec<WindowId> = self.with_registry(|registry| {
-            registry
-                .windows
-                .iter()
-                .filter(|(_, runtime)| !runtime.destroyed)
-                .map(|(id, _)| *id)
-                .collect()
-        });
+        let mut ids: Vec<WindowId> =
+            self.with_registry(|registry| registry.windows.keys().copied().collect());
         ids.sort_unstable_by_key(|id| id.get());
         ids
     }

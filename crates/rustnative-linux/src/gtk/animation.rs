@@ -178,7 +178,7 @@ impl WindowRegistry {
     /// is animating.
     fn sync_frames(&mut self, window: WindowId) {
         let Some(runtime) = self.windows.get_mut(&window) else { return };
-        let active = runtime.animation.timeline.is_active() && !runtime.destroyed;
+        let active = runtime.animation.timeline.is_active();
         match (active, runtime.animation.tick.is_some()) {
             (true, false) => {
                 runtime.animation.tick =

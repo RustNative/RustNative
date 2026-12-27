@@ -15,8 +15,11 @@ use super::super::rendering::HostObject;
 fn drag_data(value: Option<&gtk::glib::Value>) -> DragData {
     let Some(value) = value else { return DragData::new() };
     if let Ok(files) = value.get::<gdk::FileList>() {
-        return DragData::new()
-            .with_files(files.files().into_iter().filter_map(|file| file.path()));
+        // A file with no local path cannot be named to the component. Taking
+        // the others would lose it silently, so the drop is refused as a
+        // whole and its source hears that it failed.
+        let paths: Option<Vec<_>> = files.files().into_iter().map(|file| file.path()).collect();
+        return paths.map_or_else(DragData::new, |paths| DragData::new().with_files(paths));
     }
     if let Ok(text) = value.get::<String>() {
         return DragData::new().with_text(text);
@@ -122,5 +125,23 @@ impl WindowRegistry {
         }
         self.dispatch(window, event)?;
         Ok(self.windows.get(&window).map_or(DropEffect::None, |runtime| runtime.input.drop_effect))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_drop_with_a_file_that_has_no_path_is_refused_whole() {
+        crate::gtk::testing::on_gtk(|| {
+            let local = gtk::gio::File::for_path("/tmp/a.txt");
+            let remote = gtk::gio::File::for_uri("rustnative-test://host/b.txt");
+            let of = |files: &[gtk::gio::File]| {
+                drag_data(Some(&gdk::FileList::from_array(files).to_value()))
+            };
+            assert!(!of(std::slice::from_ref(&local)).is_empty());
+            assert!(of(&[local, remote]).is_empty(), "one of two is not a drop");
+        });
     }
 }
