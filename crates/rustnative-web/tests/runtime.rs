@@ -24,6 +24,21 @@ use rustnative_web::css::StyleSheet;
 use rustnative_web::dom::Realizer;
 use serde_json::{Value, json};
 
+/// A grid whose children are placed at, and span, every size of number.
+fn far_grid<const N: usize>(columns: [Track; N]) -> Node {
+    let numbers = [0, 1, 2, 3, 9_998, 9_999, 10_000, usize::MAX];
+    let children = numbers.iter().flat_map(|&at| {
+        numbers.iter().map(move |&span| {
+            let placement =
+                GridPlacement { row: at, column: at, row_span: span, column_span: span };
+            let layout = LayoutStyle::new().grid(placement);
+            Node::label_with_layout(format!("{at}-{span}"), "x", layout)
+        })
+    });
+    let style = GridStyle::new(columns);
+    Node::grid("far-grid", style, LayoutStyle::new(), children.collect::<Vec<_>>())
+}
+
 fn corpus() -> Vec<Node> {
     let item = |text: &str| {
         Node::label(text.to_lowercase(), text)
@@ -124,6 +139,9 @@ fn corpus() -> Vec<Node> {
                 Node::label_with_layout("g2", "2", LayoutStyle::new().width(SizeMode::Fixed(20))),
             ],
         ),
+        // L3-F26: placements past the grid, brought into it alike.
+        far_grid([Track::Auto, Track::Auto, Track::Auto]),
+        far_grid([]),
         Node::virtual_list_with_layout(
             "vlist",
             VirtualListStyle::new(100, ItemExtent::Fixed(20)),
@@ -137,6 +155,14 @@ fn corpus() -> Vec<Node> {
             LayoutStyle::new().height(SizeMode::Fixed(200)),
             (150_000_000..150_000_004)
                 .map(|index| Node::label(format!("far-{index}"), format!("Item {index}")).with_item_index(index)),
+        ),
+        // Items past the list's end are after all of it, whatever their number.
+        Node::virtual_list_with_layout(
+            "beyond-vlist",
+            VirtualListStyle::new(10, ItemExtent::Fixed(20)),
+            LayoutStyle::new().height(SizeMode::Fixed(200)),
+            [8, 10, (1 << 53) - 1]
+                .map(|index| Node::label(format!("beyond-{index}"), "x").with_item_index(index)),
         ),
         // Longer than a JavaScript number counts: both sides stop at 2^53.
         Node::virtual_list_with_layout(
@@ -256,7 +282,11 @@ fn the_javascript_realizer_writes_what_the_rust_one_writes() {
         return;
     }
     // As a page's root, and as an island in a disabled container (U36 M7).
-    let flows = [json!({ "t": "root" }), json!({ "t": "root", "disabled": true })];
+    let flows = [
+        json!({ "t": "root" }),
+        json!({ "t": "root", "disabled": true }),
+        json!({ "t": "grid", "columns": 2 }),
+    ];
     let corpus = corpus();
     let cases: Vec<Value> = corpus
         .iter()
@@ -306,6 +336,27 @@ process.stdout.write(JSON.stringify(out));
         cases.len(),
         failures.join("\n")
     );
+}
+
+// L3-F26: counting one past such an item overflowed. A JavaScript number
+// cannot hold the index, so the corpus above has a smaller one.
+#[test]
+fn an_item_with_the_largest_index_is_after_the_whole_list() {
+    let spacers = |last: usize| {
+        let list = Node::virtual_list_with_layout(
+            "list",
+            VirtualListStyle::new(10, ItemExtent::Fixed(20)),
+            LayoutStyle::new().height(SizeMode::Fixed(200)),
+            [8, last].map(|index| Node::label(format!("item-{index}"), "x").with_item_index(index)),
+        );
+        let mut sheet = StyleSheet::new();
+        let element =
+            Realizer::new(&mut sheet, "i0-", &list).island(&list, &json!({ "t": "root" }));
+        let element = serde_json::to_string(&element).unwrap();
+        assert!(element.contains("rn-spacer"), "{element}");
+        element.replace(&last.to_string(), "LAST")
+    };
+    assert_eq!(spacers(usize::MAX), spacers(987));
 }
 
 // L6-F28: as an attribute, the value was in every copy of the page's markup.

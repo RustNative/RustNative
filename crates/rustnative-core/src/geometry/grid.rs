@@ -99,6 +99,24 @@ impl GridPlacement {
         self.column_span = if columns == 0 { 1 } else { columns };
         self
     }
+
+    /// Where this goes in a grid of `columns` columns (at least 1): on its
+    /// last column at most, on its 10,000th row at most (see
+    /// [`GridPlacement::row`]), and with each span cut to end there. Every
+    /// layout places a child by this, the browser's too, so any numbers can
+    /// be added up afterwards.
+    #[must_use]
+    pub fn within(self, columns: usize) -> Self {
+        let columns = columns.max(1);
+        let row = self.row.min(MAX_GRID_ROWS - 1);
+        let column = self.column.min(columns - 1);
+        Self {
+            row,
+            column,
+            row_span: self.row_span.clamp(1, MAX_GRID_ROWS - row),
+            column_span: self.column_span.clamp(1, columns - column),
+        }
+    }
 }
 
 /// The most rows an explicit [`GridPlacement`] can reach: a placement's row
@@ -130,14 +148,7 @@ pub(crate) fn place(columns: usize, placements: &[Option<GridPlacement>]) -> Vec
     let mut placed = vec![None; placements.len()];
     for (index, placement) in placements.iter().enumerate() {
         if let Some(placement) = placement {
-            let column = placement.column.min(columns - 1);
-            let row = placement.row.min(MAX_GRID_ROWS - 1);
-            let clamped = GridPlacement {
-                row,
-                column,
-                column_span: placement.column_span.max(1).min(columns - column),
-                row_span: placement.row_span.max(1).min(MAX_GRID_ROWS - row),
-            };
+            let clamped = placement.within(columns);
             occupy(&clamped, &mut taken);
             placed[index] = Some(clamped);
         }
@@ -240,6 +251,27 @@ mod tests {
         assert_eq!(placed[0].row, MAX_GRID_ROWS - 1);
         assert_eq!(placed[0].row_span, 1);
         assert_eq!(placed[1], GridPlacement::at(0, 0), "the rest still fill from the top");
+    }
+
+    #[test]
+    fn a_placement_from_data_ends_within_its_grid() {
+        for number in [0, 1, 4, 9_999, 10_000, usize::MAX] {
+            for columns in [0, 1, 4, usize::MAX] {
+                let any = GridPlacement {
+                    row: number,
+                    column: number,
+                    row_span: number,
+                    column_span: number,
+                };
+                let within = any.within(columns);
+                assert!(within.row_span > 0 && within.column_span > 0);
+                assert!(within.row + within.row_span <= MAX_GRID_ROWS, "{within:?}");
+                assert!(within.column + within.column_span <= columns.max(1), "{within:?}");
+                assert_eq!(within.within(columns), within);
+            }
+        }
+        let inside = GridPlacement::at(2, 1).span(3, 2);
+        assert_eq!(inside.within(3), inside, "one that fits is left as it is");
     }
 
     #[test]

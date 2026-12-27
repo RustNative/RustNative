@@ -726,7 +726,9 @@ impl<'a> Realizer<'a> {
             Node::Column(column) => {
                 if let Some(grid) = column.grid() {
                     let mut element = Element::new("div");
-                    for child in self.children(node, column.children(), Flow::Grid) {
+                    for child in
+                        self.children(node, column.children(), Flow::Grid(grid.columns.len()))
+                    {
                         element = element.child(child);
                     }
                     self.decorate(
@@ -807,7 +809,7 @@ impl<'a> Realizer<'a> {
             // say they are, so the scroll range is the whole list's.
             let extents = style.extents();
             let first = realized.iter().copied().min().unwrap_or(0);
-            let end = realized.iter().copied().max().map_or(0, |last| last + 1);
+            let end = realized.iter().copied().max().map_or(0, |last| last.saturating_add(1));
             let (start, end) = (extents.offset_of(first), extents.offset_of(end));
             let rest = extents.total() - end;
             // A longer list's spacers are cut, and its items are placed from

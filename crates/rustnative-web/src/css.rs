@@ -62,14 +62,17 @@ pub enum Flow {
     Column(Alignment),
     /// A row: width is the main axis.
     Row(Alignment),
-    /// A grid: the node fills its cell.
-    Grid,
+    /// A grid with this many columns: the node fills its cell.
+    ///
+    /// Migration (2026-12): it had no number. Give the length of the grid's
+    /// `columns`, by which a placement past them is brought into the grid.
+    Grid(usize),
     /// The page's root: it fills the viewport.
     Root,
 }
 
 impl Flow {
-    /// The runtime's form (`{t: "column", a}`, `{t: "grid"}`, …), which an
+    /// The runtime's form (`{t: "column", a}`, `{t: "grid", columns}`, …), which an
     /// island's page data carries so the browser lays its root out the same
     /// way.
     #[must_use]
@@ -78,7 +81,7 @@ impl Flow {
         match self {
             Self::Column(a) => serde_json::json!({ "t": "column", "a": align(a) }),
             Self::Row(a) => serde_json::json!({ "t": "row", "a": align(a) }),
-            Self::Grid => serde_json::json!({ "t": "grid" }),
+            Self::Grid(columns) => serde_json::json!({ "t": "grid", "columns": columns }),
             Self::Root => serde_json::json!({ "t": "root" }),
         }
     }
@@ -89,10 +92,15 @@ impl Flow {
         let align = || {
             value.get("a").and_then(|a| serde_json::from_value(a.clone()).ok()).unwrap_or_default()
         };
+        let columns = || {
+            let columns = value.get("columns").and_then(serde_json::Value::as_u64);
+            columns.and_then(|columns| usize::try_from(columns).ok())
+        };
         match value.get("t").and_then(serde_json::Value::as_str) {
             Some("column") => Self::Column(align()),
             Some("row") => Self::Row(align()),
-            Some("grid") => Self::Grid,
+            // A page from before a deploy does not say how many.
+            Some("grid") => Self::Grid(columns().unwrap_or(usize::MAX)),
             _ => Self::Root,
         }
     }
@@ -223,7 +231,7 @@ pub fn layout_css(layout: &LayoutStyle, flow: Flow, container: &Container<'_>) -
             let alignment = layout.align_self.unwrap_or(align_items);
             cross_axis(&mut out, "height", layout.height, alignment);
         }
-        Flow::Grid => {
+        Flow::Grid(columns) => {
             for (property, mode, self_property) in
                 [("width", layout.width, "justify-self"), ("height", layout.height, "align-self")]
             {
@@ -235,14 +243,15 @@ pub fn layout_css(layout: &LayoutStyle, flow: Flow, container: &Container<'_>) -
                     );
                 }
             }
-            if let Some(placement) = layout.grid {
+            // Within the grid (L3-F26), so the additions hold.
+            if let Some(placement) = layout.grid.map(|placement| placement.within(columns)) {
                 let _ = write!(
                     out,
                     "grid-area:{} / {} / span {} / span {};",
                     placement.row + 1,
                     placement.column + 1,
-                    placement.row_span.max(1),
-                    placement.column_span.max(1)
+                    placement.row_span,
+                    placement.column_span
                 );
             }
         }
@@ -604,7 +613,7 @@ fn contextual_body(
             main(&mut out, "width", width);
             cross(&mut out, "height", height, align_self.unwrap_or(align_items));
         }
-        Flow::Grid | Flow::Root => {
+        Flow::Grid(_) | Flow::Root => {
             for (property, value) in [("width", width), ("height", height)] {
                 match value {
                     SizeValue::Length(length) => {
@@ -958,13 +967,40 @@ mod tests {
         let grid = GridStyle::new([Track::Fixed(80), Track::Fraction(2), Track::Auto]).gap(6);
         let css = layout_css(
             &LayoutStyle::new().grid(GridPlacement::at(1, 2)),
-            Flow::Grid,
+            Flow::Grid(3),
             &Container::Grid(&grid),
         );
         assert_eq!(
             css,
             "grid-area:2 / 3 / span 1 / span 1;grid-template-columns:80px 2fr auto;gap:6px;"
         );
+    }
+
+    // L3-F26: a placement from data is brought into the grid as core's own
+    // layout brings it; one more than the largest number is none.
+    #[test]
+    fn a_placement_past_the_grid_is_written_within_it() {
+        let area = |placement, flow| {
+            layout_css(&LayoutStyle::new().grid(placement), flow, &Container::None)
+        };
+        let far = GridPlacement {
+            row: usize::MAX,
+            column: usize::MAX,
+            row_span: usize::MAX,
+            column_span: usize::MAX,
+        };
+        assert_eq!(area(far, Flow::Grid(3)), "grid-area:10000 / 3 / span 1 / span 1;");
+        assert_eq!(area(far, Flow::Grid(0)), "grid-area:10000 / 1 / span 1 / span 1;");
+        let wide = GridPlacement { row: 1, column: 1, row_span: usize::MAX, column_span: 9 };
+        assert_eq!(area(wide, Flow::Grid(3)), "grid-area:2 / 2 / span 9999 / span 2;");
+        let none = GridPlacement { row: 0, column: 0, row_span: 0, column_span: 0 };
+        assert_eq!(area(none, Flow::Grid(3)), "grid-area:1 / 1 / span 1 / span 1;");
+
+        // The page tells the browser, and the browser a live session.
+        assert_eq!(Flow::from_json(&Flow::Grid(3).to_json()), Flow::Grid(3));
+        let older = Flow::from_json(&serde_json::json!({ "t": "grid" }));
+        assert_eq!(area(GridPlacement::at(1, 2), older), "grid-area:2 / 3 / span 1 / span 1;");
+        assert!(!area(far, older).is_empty(), "and nothing overflows");
     }
 
     #[test]

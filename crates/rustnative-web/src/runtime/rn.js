@@ -1082,8 +1082,8 @@ function crossAxis(property, size, alignment) {
   return `${property}:${px(size.Fixed)}px;max-${property}:100%;align-self:${ALIGN[effective]};`;
 }
 
-/// `css::layout_css`: `flow` is `{t: "column"|"row", a}`, `{t: "grid"}`, or
-/// `{t: "root"}`; `container` is `{t: "none"}`, `{t: "linear", ...}`, or
+/// `css::layout_css`: `flow` is `{t: "column"|"row", a}`,
+/// `{t: "grid", columns}`, or `{t: "root"}`; `container` is `{t: "none"}`, `{t: "linear", ...}`, or
 /// `{t: "grid", grid}`.
 /** @param {any} layout @param {any} flow @param {any} container */
 export function layoutCss(layout, flow, container) {
@@ -1101,7 +1101,9 @@ export function layoutCss(layout, flow, container) {
     }
     const placement = layout.grid;
     if (placement) {
-      out += `grid-area:${placement.row + 1} / ${placement.column + 1} / span ${maxOf(1, placement.row_span)} / span ${maxOf(1, placement.column_span)};`;
+      // `GridPlacement::within`: any number is brought into the grid (L3-F26).
+      const columns = maxOf(1, flow.columns), row = minOf(placement.row, 9999), column = minOf(placement.column, columns - 1);
+      out += `grid-area:${row + 1} / ${column + 1} / span ${minOf(maxOf(1, placement.row_span), 10000 - row)} / span ${minOf(maxOf(1, placement.column_span), columns - column)};`;
     }
   } else {
     out += height.Fixed !== undefined ? `flex:0 0 auto;height:${px(height.Fixed)}px;` : "flex:1 0 auto;";
@@ -1526,7 +1528,7 @@ export class Realizer {
       }
       case "grid": {
         const element = el("div");
-        element.c = this.children(node, { t: "grid" });
+        element.c = this.children(node, { t: "grid", columns: node.grid.columns.length });
         return this.decorate(element, node, flow, "rn-grid", { t: "grid", grid: node.grid }, "None", null);
       }
       case "column":

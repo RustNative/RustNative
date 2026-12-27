@@ -48,7 +48,7 @@ imposes a content-based minimum the way flexbox does by default.
 | `align_items` | `align-items` (`flex-start`, `center`, `flex-end`, `stretch`) |
 | `overflow: Visible` / `Clip` / `Scroll` | `overflow: visible` / `hidden` / `auto` |
 | grid tracks `Fixed(n)` / `Auto` / `Fraction(n)` | `n px` / `auto` / `n fr` in `grid-template-columns` and `-rows`; further rows `auto` |
-| grid placement | `grid-area: row+1 / column+1 / span rows / span columns` |
+| grid placement | `grid-area: row+1 / column+1 / span rows / span columns`, brought into the grid as a native layout does it (`GridPlacement::within`): on its last column and its 10,000th row at most |
 | a grid child's size | it fills its cell; a fixed size is capped at the cell and sits at its start |
 
 ## The root

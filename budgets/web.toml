@@ -7,8 +7,8 @@ target = "web"
 [budget]
 # The JavaScript the home route (one island) loads: the runtime and the
 # island's module. 140 until 2026-12: it follows the runtime's limit below
-# (the runtime and the home route's island are 149.79 KB).
-route_script_kb = { max = 150, tolerance = 0.05 }            # 149.79
+# (the runtime and the home route's island are 149.97 KB).
+route_script_kb = { max = 150, tolerance = 0.05 }            # 149.97
 # The browser runtime alone, as shipped: what every island page shares.
 # The limit is the next half KB above the measured size: one byte under a
 # limit, the next honest change would fail for nothing.
@@ -28,7 +28,8 @@ route_script_kb = { max = 150, tolerance = 0.05 }            # 149.79
 # 148: an editor in focus is told of that, for its hidden field (U20c, U41b).
 # 149: it writes the font families of client modules as CSS that ends nowhere
 # else, for which it reads a family list as the style crate does (L1-F17).
-runtime_js_kb = { max = 149, tolerance = 0 }                 # 148.92
+# 149.5: a grid placement is brought into its grid, as on the other backends.
+runtime_js_kb = { max = 149.5, tolerance = 0 }               # 149.10
 # What ten unrelated routes with a heavy module add to it: nothing, since
 # each route loads only its own modules.
 unrelated_routes_script_growth_kb = { max = 0, tolerance = 0 }  # 0
