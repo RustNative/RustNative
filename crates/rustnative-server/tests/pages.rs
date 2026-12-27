@@ -11,8 +11,8 @@ use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use rustnative_core::{Component, ComponentContext, Event, Node};
-use rustnative_server::{ServerApp, get};
+use rustnative_core::{Component, ComponentContext, Event, ImageData, Node};
+use rustnative_server::{Path, ServerApp, get};
 use rustnative_web::{Head, Page, Strategy, pending};
 
 struct Slow {
@@ -296,6 +296,185 @@ impl Component for Greeting {
         Node::label("greeting", format!("Hello {}", self.name))
     }
     fn update(&mut self, _: Event) {}
+}
+
+/// A photograph, of `.0`'s bytes.
+struct Photo(u8);
+
+impl Component for Photo {
+    type Props = u8;
+    type Message = ();
+    fn new(fill: u8) -> Self {
+        Self(fill)
+    }
+    fn props(&self) -> &u8 {
+        &self.0
+    }
+    fn set_props(&mut self, fill: u8) {
+        self.0 = fill;
+    }
+    fn view(&self) -> Node {
+        Node::column("page", [Node::image("photo", photo(self.0))])
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+fn photo(fill: u8) -> ImageData {
+    ImageData::rgba(100, 100, vec![fill; 100 * 100 * 4], false).unwrap()
+}
+
+async fn logo() -> Page {
+    Page::new::<Photo>(head(), 0).partial()
+}
+
+async fn picture(Path(id): Path<u8>) -> Page {
+    Page::new::<Photo>(head(), id)
+}
+
+async fn cover(Path(id): Path<u8>) -> Page {
+    Page::new::<Photo>(head(), id).partial()
+}
+
+/// The status of `GET path`, and the address of the image its page shows.
+fn shown(address: std::net::SocketAddr, path: &str) -> (String, String) {
+    let html = fetch(address, path, "x=1");
+    let status = html.split(' ').nth(1).unwrap().to_owned();
+    let image = html.split_once("<img").and_then(|(_, rest)| rest.split_once("src=\""));
+    let image = image.map(|(_, rest)| rest.split('"').next().unwrap().to_owned());
+    (status, image.unwrap_or_default())
+}
+
+// L7-F13
+#[test]
+fn a_prerendered_shells_images_are_there_as_long_as_it_is() {
+    let address = gallery();
+    let (_, image) = shown(address, "/logo");
+    assert!(image.starts_with("/_rn/img/"), "{image}");
+    for id in 1..20 {
+        shown(address, &format!("/pictures/{id}"));
+    }
+    // The shell is not rendered again, and nobody asked for its image.
+    assert_eq!(shown(address, "/logo").1, image);
+    assert_eq!(shown(address, &image).0, "200");
+    // Shells whose images pass the bound are dropped, not their images only.
+    for id in 1..20 {
+        shown(address, &format!("/covers/{id}"));
+        let (_, image) = shown(address, "/logo");
+        assert_eq!(shown(address, &image).0, "200", "after {id} covers");
+    }
+}
+
+/// A server that keeps three and a half photographs.
+fn gallery() -> std::net::SocketAddr {
+    let each: usize =
+        rustnative_web::image::variants(&photo(1)).iter().map(|variant| variant.webp.len()).sum();
+    serve(
+        ServerApp::new()
+            .image_bytes(each * 3 + each / 2)
+            .route("/logo", get(logo).public())
+            .route("/pictures/:id", get(picture).public())
+            .route("/covers/:id", get(cover).public())
+            .route("/album", get(album).public())
+            .route("/numbered", get(numbered).public()),
+    )
+}
+
+// L7-F13: a browser asks for a page's images after it has the page, when the
+// page's shell may be gone.
+#[test]
+fn a_shell_sent_again_keeps_its_images_from_being_the_oldest() {
+    let address = gallery();
+    let (_, image) = shown(address, "/logo");
+    shown(address, "/covers/20");
+    shown(address, "/covers/21");
+    // From its shell, whose image is the store's oldest until now.
+    assert_eq!(shown(address, "/logo").1, image);
+    // A fourth shell takes the others' place, and another page needs room.
+    shown(address, "/covers/22");
+    shown(address, "/pictures/1");
+    assert_eq!(shown(address, &image).0, "200", "the page was sent a moment ago");
+}
+
+/// A page that says how many times it was rendered.
+struct Numbered;
+
+impl Component for Numbered {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        static RENDERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let render = RENDERS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Node::label("numbered", format!("render {render}."))
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+async fn numbered() -> Page {
+    Page::new::<Numbered>(head(), ()).partial()
+}
+
+/// More photographs than the server keeps.
+struct Album;
+
+impl Component for Album {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "album",
+            (0..5)
+                .map(|id| Node::image(format!("photo-{id}"), photo(100 + id)))
+                .collect::<Vec<_>>(),
+        )
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+async fn album() -> Page {
+    Page::new::<Album>(head(), ()).partial()
+}
+
+// L7-F13
+#[test]
+fn a_page_with_more_images_than_the_server_keeps_drops_no_other_shell() {
+    let address = gallery();
+    let render = || {
+        let html = fetch(address, "/numbered", "x=1");
+        let (_, rest) = html.split_once("render ").unwrap();
+        rest.split_once('.').unwrap().0.to_owned()
+    };
+    let first = render();
+    assert_eq!(render(), first, "its shell is kept");
+    for _ in 0..3 {
+        assert_eq!(shown(address, "/album").0, "200");
+        assert_eq!(render(), first, "and still is");
+    }
+}
+
+// L7-F9, plan item L7.12
+#[test]
+fn a_page_says_its_servers_version_or_its_runtime() {
+    let build = |app: ServerApp| {
+        let html = fetch(serve(app.route("/logo", get(logo).public())), "/logo", "x=1");
+        let (_, rest) = html.split_once("data-rn-build=\"").unwrap();
+        rest.split_once('"').unwrap().0.to_owned()
+    };
+    assert_eq!(build(ServerApp::new()), rustnative_web::runtime::hash());
+    assert_eq!(build(ServerApp::new().version("v7")), "v7");
 }
 
 struct Visitor(String);

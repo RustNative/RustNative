@@ -45,6 +45,14 @@ jobs:
       # SHA-pinned actions, and the claimed-targets list.
       - name: tools/gate/gate.sh lint
         run: tools/gate/gate.sh lint
+      # Plan task 5.3: the browser runtime under TypeScript's strict check.
+      # Its types are comments (`crates/rustnative-web/build.rs` strips them).
+      - name: tsc --checkJs --strict (the browser runtime)
+        # `npm ci` installs what tools/tsc/package-lock.json names by hash, or fails.
+        run: |
+          npm ci --prefix tools/tsc --ignore-scripts --no-audit --no-fund
+          node tools/tsc/node_modules/typescript/bin/tsc -p crates/rustnative-web/src/runtime/jsconfig.json
+          node tools/tsc/node_modules/typescript/bin/tsc -p crates/rustnative-web/src/runtime/jsconfig.sw.json
 
   test-linux:
     name: build + test (ubuntu)
@@ -742,6 +750,46 @@ jobs:
         run: cargo test -p rustnative-tui -p rustnative-drawlist -p tui-demo
       - name: the real-terminal tests under a pty of a known size
         run: script -q /dev/null sh -c "stty cols 100 rows 30; cargo test -p rustnative-tui --test real_terminal -- --include-ignored --skip over_ssh"
+
+  browser-firefox:
+    # Plan task 5.3: the runtime's own tests in Firefox, over geckodriver
+    # (the runner image has both). What needs the DevTools protocol, which
+    # Firefox does not speak, is skipped here by name. Quarantined until its
+    # first green runs.
+    name: browser runtime (Firefox)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    env:
+      RUSTNATIVE_BROWSER_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: cargo test -p rustnative-web --test browser_runtime
+        run: RUSTNATIVE_BROWSER="$(command -v geckodriver)" cargo test -p rustnative-web --test browser_runtime -- --skip a_new_build_never_shows_its_page_in_the_old_builds_runtime
+
+  browser-safari:
+    # The same in Safari, which allows one automated session at a time.
+    # Quarantined until its first green runs.
+    name: browser runtime (Safari)
+    runs-on: macos-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    env:
+      RUSTNATIVE_BROWSER_REQUIRED: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: let Safari be driven
+        run: sudo safaridriver --enable
+      - name: cargo test -p rustnative-web --test browser_runtime
+        run: RUSTNATIVE_BROWSER=/usr/bin/safaridriver cargo test -p rustnative-web --test browser_runtime -- --test-threads 1 --skip a_new_build_never_shows_its_page_in_the_old_builds_runtime
 
   features:
     # Plan task 1.1: every feature combination, to depth 2, builds — on

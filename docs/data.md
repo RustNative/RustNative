@@ -285,8 +285,8 @@ let schema = Schema::new()
   client subset. A test translates it to JavaScript and holds the browser's
   answers to the server's (`tests/forms_client.rs`). They differ in one
   case: a whole number past ±(2^53 - 1), which JavaScript cannot hold
-  exactly. The server and native clients read it. The translated rule panics
-  and stops the island instead of rounding it.
+  exactly. The server and native clients read it. In the browser the field
+  has the error of a value that is no whole number.
 - A storage constraint violation maps back to its field. One the schema does
   not map fails the submission without showing its database name, which is
   written to standard error.

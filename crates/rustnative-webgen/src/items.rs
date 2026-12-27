@@ -944,6 +944,51 @@ fn function(
     errors.append(&mut refusals);
 }
 
+/// What a value of the module's type `state` looks like as data, as a hash:
+/// the fields and variants of it and of each module type it holds. The
+/// runtime reads a state it kept back only into a module of the same shape
+/// (`L7-F16`).
+fn shape(items: &[syn::Item], state: &str) -> String {
+    use quote::ToTokens;
+
+    let fields = |fields: &syn::Fields| -> String {
+        fields
+            .iter()
+            .map(|field| {
+                let name = field.ident.as_ref().map(ToString::to_string).unwrap_or_default();
+                format!("{name}:{};", field.ty.to_token_stream())
+            })
+            .collect::<Vec<_>>()
+            .concat()
+    };
+    let types: HashMap<String, String> = items
+        .iter()
+        .filter_map(|item| match item {
+            syn::Item::Struct(item) => Some((item.ident.to_string(), fields(&item.fields))),
+            syn::Item::Enum(item) => {
+                let variants = item.variants.iter();
+                let variants = variants.map(|it| format!("{}({})", it.ident, fields(&it.fields)));
+                Some((item.ident.to_string(), variants.collect()))
+            }
+            _ => None,
+        })
+        .collect();
+    let mut seen = vec![state.to_owned()];
+    let mut text = String::new();
+    let mut next = 0;
+    while let Some(name) = seen.get(next).cloned() {
+        next += 1;
+        let Some(definition) = types.get(&name) else { continue };
+        text.extend([name.as_str(), "=", definition.as_str(), "\n"]);
+        for word in definition.split(|c: char| !c.is_alphanumeric() && c != '_') {
+            if types.contains_key(word) && !seen.iter().any(|known| known == word) {
+                seen.push(word.to_owned());
+            }
+        }
+    }
+    rustnative_style::web::class_name("", &text)
+}
+
 pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<syn::Error>> {
     let mut errors = Vec::new();
     let mut info = collect(module, &mut errors);
@@ -1186,8 +1231,9 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
     };
     out.line(
         &format!(
-            "return {{ name: {}, update: {}, message: {}, init: {}, view: {state}$view }};",
+            "return {{ name: {}, shape: {}, update: {}, message: {}, init: {}, view: {state}$view }};",
             string(&info.name),
+            string(&shape(items, &state)),
             optional("update"),
             optional("message"),
             optional("init")

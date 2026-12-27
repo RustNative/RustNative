@@ -1,0 +1,8 @@
+{
+  "name": "rustnative-tsc",
+  "description": "The TypeScript compiler that checks the browser runtime (crates/rustnative-web/src/runtime/jsconfig.json); nothing of it ships.",
+  "private": true,
+  "devDependencies": {
+    "typescript": "5.7.3"
+  }
+}

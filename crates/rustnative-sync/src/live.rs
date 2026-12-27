@@ -6,8 +6,9 @@
 //!   and sends the tree as a [`WireNode`] whenever it changed.
 //! - The client ([`LiveClient`] and the [`RemoteView`] component) shows the
 //!   latest tree through the ordinary reconciler and sends events back.
-//!   Typing is echoed locally at once (the optimistic hook) and replaced by
-//!   the server's tree when it arrives.
+//!   A control's new value (a text, a number, a tick, a choice, a tab, a
+//!   date) shows at once and stays until the server has answered it; then
+//!   the server's tree says what it is.
 //! - A session belongs to the connection that started it: its id and its
 //!   secret are 128-bit random tokens, sent only to that connection
 //!   ([`ServerFrame::Welcome`]), and a resume must present both. Another
@@ -42,11 +43,11 @@ use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
 use rustnative_core::panic::catch_async;
-use rustnative_core::wire::{WireKeys, WireNode};
-use rustnative_core::{Component, ComponentTree, Event, Node};
+use rustnative_core::wire::{WireKeys, WireKind, WireNode};
+use rustnative_core::{Component, ComponentTree, Control, Event, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{mpsc as async_mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc as async_mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 /// An event, as it travels from the client.
@@ -79,6 +80,27 @@ pub enum WireEvent {
         target: String,
         /// Its new value.
         value: i64,
+    },
+    /// A choice made in a select or a list box.
+    SelectionChanged {
+        /// The node's wire key.
+        target: String,
+        /// The chosen item, if any.
+        index: Option<usize>,
+    },
+    /// A tab chosen.
+    TabSelected {
+        /// The tab bar's wire key.
+        target: String,
+        /// The chosen tab.
+        index: usize,
+    },
+    /// A date picker's new date.
+    DateChanged {
+        /// The node's wire key.
+        target: String,
+        /// The date.
+        date: rustnative_core::CalendarDate,
     },
     /// A virtual list scrolled: the items its viewport now shows.
     VisibleRangeChanged {
@@ -113,41 +135,52 @@ pub enum WireEvent {
     },
 }
 
-/// An action's wire name, and the action a wire name stands for — the
-/// actions with no payload, the ones a browser element can be activated with.
+/// The action `name` stands for: one with no payload, which a browser
+/// element can be activated with.
 fn action_from_name(name: &str) -> Option<rustnative_core::AccessibleAction> {
-    use rustnative_core::AccessibleAction as Action;
-    Some(match name {
-        "invoke" => Action::Invoke,
-        "increment" => Action::Increment,
-        "decrement" => Action::Decrement,
-        "expand" => Action::Expand,
-        "collapse" => Action::Collapse,
-        "toggle" => Action::Toggle,
-        "select" => Action::Select,
-        "scroll_into_view" => Action::ScrollIntoView,
-        "focus" => Action::Focus,
-        _ => return None,
-    })
+    rustnative_core::AccessibleActionKind::from_name(name)?.action()
 }
 
+/// [`action_from_name`]'s inverse.
 fn action_name(action: &rustnative_core::AccessibleAction) -> Option<&'static str> {
-    use rustnative_core::AccessibleAction as Action;
-    Some(match action {
-        Action::Invoke => "invoke",
-        Action::Increment => "increment",
-        Action::Decrement => "decrement",
-        Action::Expand => "expand",
-        Action::Collapse => "collapse",
-        Action::Toggle => "toggle",
-        Action::Select => "select",
-        Action::ScrollIntoView => "scroll_into_view",
-        Action::Focus => "focus",
-        Action::SetValue(_) | Action::SetRangeValue(_) => return None,
-    })
+    action.kind().action().is_some().then(|| action.kind().name())
 }
 
 impl WireEvent {
+    /// Whether this event says all that `earlier` did: the whole new value
+    /// of the same control, so `earlier` need not be sent again.
+    fn replaces(&self, earlier: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(earlier)
+            && self.whole().is_some()
+            && self.whole() == earlier.whole()
+    }
+
+    /// The control or list whose whole new state this is, if it is one: only
+    /// the last of them counts.
+    fn whole(&self) -> Option<&str> {
+        match self {
+            Self::VisibleRangeChanged { target, .. } => Some(target),
+            _ => self.value_of(),
+        }
+    }
+
+    /// The control whose whole new value this is, if it is one: it shows on
+    /// the client at once. `VALUES` in the browser runtime has the same ones.
+    fn value_of(&self) -> Option<&str> {
+        match self {
+            Self::TextChanged { target, .. }
+            | Self::Toggled { target, .. }
+            | Self::ValueChanged { target, .. }
+            | Self::SelectionChanged { target, .. }
+            | Self::TabSelected { target, .. }
+            | Self::DateChanged { target, .. } => Some(target),
+            Self::Click { .. }
+            | Self::VisibleRangeChanged { .. }
+            | Self::KeyDown { .. }
+            | Self::AccessibilityAction { .. } => None,
+        }
+    }
+
     /// The wire form of a client event, for the events the mode carries.
     /// A target is named by [`rustnative_core::wire::arrived_key`]: for a
     /// node that came off the wire, the key it arrived under, whatever
@@ -167,6 +200,15 @@ impl WireEvent {
             Event::Toggled { target, on } => Self::Toggled { target: key(target)?, on: *on },
             Event::ValueChanged { target, value } => {
                 Self::ValueChanged { target: key(target)?, value: *value }
+            }
+            Event::SelectionChanged { target, index } => {
+                Self::SelectionChanged { target: key(target)?, index: *index }
+            }
+            Event::TabSelected { target, index } => {
+                Self::TabSelected { target: key(target)?, index: *index }
+            }
+            Event::DateChanged { target, date } => {
+                Self::DateChanged { target: key(target)?, date: *date }
             }
             Event::VisibleRangeChanged { target, range } => Self::VisibleRangeChanged {
                 target: key(target)?,
@@ -204,6 +246,9 @@ impl WireEvent {
             | Self::TextChanged { target, .. }
             | Self::Toggled { target, .. }
             | Self::ValueChanged { target, .. }
+            | Self::SelectionChanged { target, .. }
+            | Self::TabSelected { target, .. }
+            | Self::DateChanged { target, .. }
             | Self::VisibleRangeChanged { target, .. } => &[target],
             Self::KeyDown { target, .. } => &[target.as_deref().unwrap_or_default()],
             Self::AccessibilityAction { target, element, action } => &[target, element, action],
@@ -220,6 +265,16 @@ impl WireEvent {
             Self::Toggled { target, on } => Event::Toggled { target: node(&target)?, on },
             Self::ValueChanged { target, value } => {
                 Event::ValueChanged { target: node(&target)?, value }
+            }
+            Self::SelectionChanged { target, index } => {
+                Event::SelectionChanged { target: node(&target)?, index }
+            }
+            Self::TabSelected { target, index } => {
+                Event::TabSelected { target: node(&target)?, index }
+            }
+            // A day the calendar has: reading it refused any other.
+            Self::DateChanged { target, date } => {
+                Event::DateChanged { target: node(&target)?, date }
             }
             Self::VisibleRangeChanged { target, first, last_exclusive } => {
                 Event::VisibleRangeChanged {
@@ -305,6 +360,36 @@ pub enum ClientFrame {
     },
 }
 
+/// The number of `text`, a frame that could not be read: its event holds a
+/// number no `i64` does, or is of a kind another build has. It is answered
+/// all the same, or the client would keep it, and the value it is, for good.
+fn unreadable_event(text: &str) -> Option<u64> {
+    // The rest is passed over, whatever is in it.
+    #[derive(Deserialize)]
+    struct Numbered {
+        sequence: u64,
+    }
+    let numbered: Numbered = serde_json::from_str(text).ok()?;
+    if rustnative_core::dev::is_dev() {
+        rustnative_core::log::error(&format!(
+            "rustnative-sync: event {} of a live session cannot be read (a number out of range, \
+             or a kind this build does not know): it is acknowledged and does nothing",
+            numbered.sequence
+        ));
+    }
+    Some(numbered.sequence)
+}
+
+/// What a client takes from every frame that answers events, one it cannot
+/// read the rest of too.
+#[derive(Deserialize)]
+struct Answer {
+    acknowledged: u64,
+    snapshot: Option<Value>,
+    #[serde(default)]
+    sealed: Option<String>,
+}
+
 /// What the server sends.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
@@ -323,8 +408,8 @@ pub enum ServerFrame {
         tree: Box<WireNode>,
         /// The last event applied.
         acknowledged: u64,
-        /// The root component's state, for a client component that takes
-        /// over ([`RenderMode::Auto`]); never read back by the server.
+        /// What the application hands a client component that takes over
+        /// ([`LiveApp::handoff`]); never read back by the server.
         snapshot: Option<Value>,
         /// The root component's state, sealed, to resume with.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -340,10 +425,24 @@ pub enum ServerFrame {
         rules: Value,
         /// The last event applied.
         acknowledged: u64,
-        /// The root component's state, for a client module that takes over
-        /// ([`RenderMode::Auto`]); never read back by the server.
+        /// What the application hands a client module that takes over
+        /// ([`LiveApp::handoff`]); never read back by the server.
         snapshot: Option<Value>,
         /// The root component's state, sealed, to resume with.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sealed: Option<String>,
+    },
+    /// Events the session has taken that changed nothing it shows: what they
+    /// did change is in the state (2026-12). A client that does not know
+    /// this frame resends them, and each is applied once.
+    Acknowledged {
+        /// The last event applied.
+        acknowledged: u64,
+        /// What the application hands a client component that takes over
+        /// ([`LiveApp::handoff`]); never read back by the server.
+        snapshot: Option<Value>,
+        /// The root component's state, sealed, to resume with; absent when it
+        /// is the one this connection was sent last, as in `tree` and `dom`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sealed: Option<String>,
     },
@@ -384,6 +483,17 @@ pub trait LiveApp: Send + Sync + 'static {
     /// only ever one this deployment's servers sealed themselves: `None`
     /// for every new session that brought no sealed state.
     fn root(&self, snapshot: Option<Value>) -> Self::Root;
+
+    /// What a client component that takes this session over starts from
+    /// ([`RenderMode::Auto`], and `Auto` on a page), given the root's
+    /// `state` ([`rustnative_core::Component::inspect`]).
+    ///
+    /// What it returns is sent to the client, readable, with every change:
+    /// return only what the person may see. The default hands over nothing,
+    /// and the session stays on the server (`L7-F8`).
+    fn handoff(&self, _state: &Value) -> Option<Value> {
+        None
+    }
 }
 
 #[cfg(feature = "server")]
@@ -522,7 +632,8 @@ impl Drop for ConnectionSlot<'_> {
 pub type BrowserEncoding = Arc<dyn Fn(&Node, &Value) -> Value + Send + Sync>;
 
 enum Command {
-    Event(WireEvent, u64),
+    /// An event and its number; none where it could not be read.
+    Event(Option<WireEvent>, u64),
     Host(HostFacts),
     /// A connection attaches, numbered so a later detach can tell whether
     /// it is still the one attached.
@@ -797,10 +908,13 @@ fn run_session<A: LiveApp>(
     let mut attached = 0;
     let mut browser: Option<(BrowserEncoding, Value)> = None;
     let mut acknowledged = 0;
+    let mut acknowledged_sent = 0;
     let mut last: Option<Node> = None;
     let mut shortcuts_sent: Option<Vec<(rustnative_core::KeyCode, rustnative_core::KeyModifiers)>> =
         None;
     let mut watch_sent: Option<Vec<String>> = None;
+    // The sealed state the client has from this connection.
+    let mut sealed_sent: Option<String> = None;
     loop {
         // The client's commands are this loop's input: read before every
         // pump. A pump stops on its own budget (L3-F22), so with tasks still
@@ -811,9 +925,10 @@ fn run_session<A: LiveApp>(
             Ok(Command::Event(event, sequence)) => {
                 // Events are resent after a reconnect; each is applied once.
                 if sequence > acknowledged {
-                    // An action this side does not know is acknowledged and
-                    // dropped, so the client stops resending it.
-                    match event.into_event(&keys) {
+                    // An event this side cannot read, or has no node or
+                    // action for, is acknowledged and dropped, so the client
+                    // stops resending it and lets its control go.
+                    match event.and_then(|event| event.into_event(&keys)) {
                         // A shortcut goes to its command, routed from focus;
                         // a key no command takes is an ordinary key event.
                         Some(Event::KeyDown { target, key, modifiers })
@@ -837,6 +952,7 @@ fn run_session<A: LiveApp>(
                 last = None;
                 shortcuts_sent = None;
                 watch_sent = None;
+                sealed_sent = None;
             }
             // Only the connection still attached detaches: one replaced by a
             // resume leaves its successor attached.
@@ -883,11 +999,18 @@ fn run_session<A: LiveApp>(
             keys = WireKeys::of(&view);
             keyed = view.clone();
         }
-        if last.as_ref() != Some(&view) {
+        let changed = last.as_ref() != Some(&view);
+        if changed || acknowledged != acknowledged_sent {
             if let Some(sender) = &outbound {
-                let snapshot = root_snapshot(&tree);
-                let sealed = Sealing::seal(sealing.as_mut(), snapshot.clone());
+                let state = root_snapshot(&tree);
+                let snapshot = state.as_ref().and_then(|state| app.handoff(state));
+                let sealed = Sealing::seal(sealing.as_mut(), state)
+                    .filter(|sealed| sealed_sent.as_ref() != Some(sealed));
+                if sealed.is_some() {
+                    sealed_sent.clone_from(&sealed);
+                }
                 let frame = match &browser {
+                    _ if !changed => ServerFrame::Acknowledged { acknowledged, snapshot, sealed },
                     Some((encode, options)) => {
                         let mut encoded = encode(&view, options);
                         ServerFrame::Dom {
@@ -914,6 +1037,7 @@ fn run_session<A: LiveApp>(
             }
             if outbound.is_some() {
                 last = Some(view);
+                acknowledged_sent = acknowledged;
             }
         }
         // The nodes a component reads the size of, when they change.
@@ -1317,7 +1441,7 @@ impl<A: LiveApp> LiveServer<A> {
                             match serde_json::from_str(&text) {
                                 Ok(ClientFrame::Event { event, sequence }) => {
                                     #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
-                                    let _ = commands.send(Command::Event(event, sequence));
+                                    let _ = commands.send(Command::Event(Some(event), sequence));
                                 }
                                 Ok(ClientFrame::Host(facts)) => {
                                     #[expect(
@@ -1326,7 +1450,13 @@ impl<A: LiveApp> LiveServer<A> {
                                     )]
                                     let _ = commands.send(Command::Host(facts));
                                 }
-                                _ => {}
+                                Err(_) => {
+                                    if let Some(sequence) = unreadable_event(&text) {
+                                        #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
+                                        let _ = commands.send(Command::Event(None, sequence));
+                                    }
+                                }
+                                Ok(ClientFrame::Hello { .. }) => {}
                             }
                         }
                         Some(Ok(Message::Close(_)) | Err(_)) | None => break,
@@ -1398,10 +1528,10 @@ pub struct LiveClient {
 }
 
 struct ClientInner {
-    outbound: async_mpsc::UnboundedSender<ClientFrame>,
     state: Mutex<ClientState>,
     changed: watch::Sender<u64>,
-    sequence: AtomicU64,
+    /// Told when there is an event to send.
+    unsent: Notify,
 }
 
 #[derive(Default)]
@@ -1415,21 +1545,120 @@ struct ClientState {
     /// The last sealed state, offered when the server no longer has the
     /// session.
     sealed: Option<String>,
-    echoes: BTreeMap<String, (String, u64)>,
     connected: bool,
-    /// Events sent but not yet reflected in a tree: resent after a
-    /// reconnect (the server applies each once).
-    unacknowledged: Vec<ClientFrame>,
+    /// The number of the last event.
+    sequence: u64,
+    /// The last event sent on this connection.
+    sent: u64,
+    /// Events the server has not acknowledged, with their numbers: sent
+    /// again after a reconnect (the server applies each once).
+    unacknowledged: Vec<(u64, WireEvent)>,
+    /// Past [`MAX_UNACKNOWLEDGED`]: the last value of each control, which
+    /// goes out once there is room.
+    waiting: Vec<WireEvent>,
+    /// How many events were refused.
+    refused: u64,
 }
 
+/// The most events a client keeps for a server that has not answered them
+/// (`L7-F16`): what it sends at once after a reconnect, which so stays under
+/// [`MAX_CLIENT_FRAMES_PER_SECOND`].
+pub const MAX_UNACKNOWLEDGED: usize = 128;
+
 impl ClientState {
+    /// The server says which session this connection is. Another than the
+    /// one before is a fresh start (this one was gone, and no sealed state
+    /// of it was accepted): what was done in the old one is not done to it.
+    fn welcome(&mut self, session: String, secret: String) {
+        if self.session.as_ref().is_some_and(|before| *before != session) {
+            self.unacknowledged.clear();
+            self.waiting.clear();
+        }
+        self.session = Some(session);
+        self.secret = Some(secret);
+        self.connected = true;
+        self.sent = 0;
+    }
+
+    /// Takes what a frame answers.
+    fn answer(&mut self, Answer { acknowledged, snapshot, sealed }: Answer) {
+        self.snapshot = snapshot;
+        if sealed.is_some() {
+            self.sealed = sealed;
+        }
+        self.acknowledge(acknowledged);
+    }
+
+    /// The server has done what was done up to `acknowledged`: there is
+    /// room for what waited.
     fn acknowledge(&mut self, acknowledged: u64) {
         self.acknowledged = self.acknowledged.max(acknowledged);
         let done = self.acknowledged;
-        self.echoes.retain(|_, (_, sequence)| *sequence > done);
-        self.unacknowledged.retain(
-            |frame| !matches!(frame, ClientFrame::Event { sequence, .. } if *sequence <= done),
-        );
+        self.unacknowledged.retain(|(sequence, _)| *sequence > done);
+        let room = MAX_UNACKNOWLEDGED.saturating_sub(self.unacknowledged.len());
+        let waited: Vec<_> = self.waiting.drain(..room.min(self.waiting.len())).collect();
+        for event in waited {
+            self.push(event);
+        }
+    }
+
+    fn push(&mut self, event: WireEvent) {
+        self.sequence += 1;
+        self.unacknowledged.push((self.sequence, event));
+    }
+
+    /// Takes `event` to send: the one place an event is kept, so nothing
+    /// grows with what is done while the server is away.
+    fn send(&mut self, event: WireEvent) {
+        // One right after another for the same control replaces it.
+        if self.unacknowledged.last().is_some_and(|(_, last)| event.replaces(last)) {
+            self.unacknowledged.pop();
+        }
+        if self.unacknowledged.len() < MAX_UNACKNOWLEDGED {
+            self.push(event);
+        } else if event.whole().is_some() {
+            self.waiting.retain(|earlier| !event.replaces(earlier));
+            self.waiting.push(event);
+        } else {
+            self.refused += 1;
+            if rustnative_core::dev::is_dev() {
+                // Never which key: it may be one of a password.
+                let what = match &event {
+                    WireEvent::Click { target } => format!("a click on {target}"),
+                    WireEvent::AccessibilityAction { target, action, .. } => {
+                        format!("{action} on {target}")
+                    }
+                    _ => "a key".to_owned(),
+                };
+                rustnative_core::log::error(&format!(
+                    "rustnative-sync: refused {what}: the server has not answered \
+                     {MAX_UNACKNOWLEDGED} events"
+                ));
+            }
+        }
+    }
+
+    /// The events not yet sent on this connection.
+    fn unsent(&mut self) -> Vec<ClientFrame> {
+        let sent = std::mem::replace(&mut self.sent, self.sequence);
+        self.unacknowledged
+            .iter()
+            .filter(|(sequence, _)| *sequence > sent)
+            .map(|(sequence, event)| ClientFrame::Event {
+                event: event.clone(),
+                sequence: *sequence,
+            })
+            .collect()
+    }
+
+    /// The new values of controls that the server has not answered, oldest
+    /// first.
+    fn values(&self) -> impl Iterator<Item = &WireEvent> {
+        self.unacknowledged
+            .iter()
+            .map(|(_, event)| event)
+            .chain(&self.waiting)
+            .filter(|event| event.value_of().is_some())
     }
 }
 
@@ -1438,22 +1667,16 @@ impl LiveClient {
     /// on the current tokio runtime.
     #[must_use]
     pub fn connect(url: &str) -> Self {
-        let (outbound, receiver) = async_mpsc::unbounded_channel();
         let inner = Arc::new(ClientInner {
-            outbound,
             state: Mutex::new(ClientState::default()),
             changed: watch::channel(0).0,
-            sequence: AtomicU64::new(0),
+            unsent: Notify::new(),
         });
-        tokio::spawn(catch_async(Self::maintain(Arc::clone(&inner), url.to_owned(), receiver)));
+        tokio::spawn(catch_async(Self::maintain(Arc::clone(&inner), url.to_owned())));
         Self { inner }
     }
 
-    async fn maintain(
-        inner: Arc<ClientInner>,
-        mut url: String,
-        mut outbound: async_mpsc::UnboundedReceiver<ClientFrame>,
-    ) {
+    async fn maintain(inner: Arc<ClientInner>, mut url: String) {
         loop {
             let Ok((socket, _)) = tokio_tungstenite::connect_async(url.as_str()).await else {
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1476,28 +1699,17 @@ impl LiveClient {
             {
                 continue;
             }
-            // Events not yet reflected by the server go (again) first. Those
-            // queued while the connection was down are among them (`send`
-            // keeps each), so the queue's copies are dropped, not sent twice.
-            while outbound.try_recv().is_ok() {}
-            let resend =
-                inner.state.lock().unwrap_or_else(PoisonError::into_inner).unacknowledged.clone();
-            for frame in resend {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
-                )]
-                let _ = sink
-                    .send(Message::Text(serde_json::to_string(&frame).unwrap_or_default()))
-                    .await;
-            }
             let mut redirect = None;
-            loop {
+            // Events wait for the server to say which session this is.
+            let mut welcomed = false;
+            'connection: loop {
                 tokio::select! {
-                    frame = outbound.recv() => {
-                        let Some(frame) = frame else { return };
-                        if sink.send(Message::Text(serde_json::to_string(&frame).unwrap_or_default())).await.is_err() {
-                            break;
+                    () = inner.unsent.notified(), if welcomed => {
+                        let frames = inner.state.lock().unwrap_or_else(PoisonError::into_inner).unsent();
+                        for frame in frames {
+                            if sink.send(Message::Text(serde_json::to_string(&frame).unwrap_or_default())).await.is_err() {
+                                break 'connection;
+                            }
                         }
                     }
                     message = stream.next() => {
@@ -1507,23 +1719,33 @@ impl LiveClient {
                         };
                         match serde_json::from_str::<ServerFrame>(&text) {
                             Ok(ServerFrame::Welcome { session, secret }) => {
-                                let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-                                state.session = Some(session);
-                                state.secret = Some(secret);
-                                state.connected = true;
-                                drop(state);
+                                // Every event not yet acknowledged is unsent
+                                // on this connection.
+                                inner
+                                    .state
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .welcome(session, secret);
                                 inner.changed.send_modify(|version| *version += 1);
+                                welcomed = true;
+                                inner.unsent.notify_one();
                             }
                             Ok(ServerFrame::Tree { tree, acknowledged, snapshot, sealed }) => {
                                 {
                                     let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
                                     state.tree = Some(*tree);
-                                    state.snapshot = snapshot;
-                                    if sealed.is_some() {
-                                        state.sealed = sealed;
-                                    }
-                                    state.acknowledge(acknowledged);
+                                    state.answer(Answer { acknowledged, snapshot, sealed });
                                 }
+                                inner.unsent.notify_one();
+                                inner.changed.send_modify(|version| *version += 1);
+                            }
+                            Ok(ServerFrame::Acknowledged { acknowledged, snapshot, sealed }) => {
+                                inner
+                                    .state
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .answer(Answer { acknowledged, snapshot, sealed });
+                                inner.unsent.notify_one();
                                 inner.changed.send_modify(|version| *version += 1);
                             }
                             Ok(ServerFrame::Drain { to, after_ms, sealed, acknowledged }) => {
@@ -1537,8 +1759,6 @@ impl LiveClient {
                                     // The sealed state includes these; the
                                     // new instance must not apply them again.
                                     state.acknowledge(acknowledged);
-                                    let done = state.acknowledged;
-                                    state.unacknowledged.retain(|frame| !matches!(frame, ClientFrame::Event { sequence, .. } if *sequence <= done));
                                 }
                                 tokio::time::sleep(Duration::from_millis(after_ms)).await;
                                 redirect = (!to.is_empty()).then_some(to);
@@ -1550,8 +1770,21 @@ impl LiveClient {
                                 ServerFrame::Dom { .. }
                                 | ServerFrame::Shortcuts { .. }
                                 | ServerFrame::Watch { .. },
-                            )
-                            | Err(_) => {}
+                            ) => {}
+                            // Of a later build: a frame, or a control in the
+                            // tree, this one does not know. What was shown
+                            // stays; what was done is answered.
+                            Err(_) => {
+                                if let Ok(answer) = serde_json::from_str::<Answer>(&text) {
+                                    inner
+                                        .state
+                                        .lock()
+                                        .unwrap_or_else(PoisonError::into_inner)
+                                        .answer(answer);
+                                    inner.unsent.notify_one();
+                                    inner.changed.send_modify(|version| *version += 1);
+                                }
+                            }
                         }
                     }
                 }
@@ -1566,45 +1799,39 @@ impl LiveClient {
         }
     }
 
-    /// Sends a client event; typing is echoed locally at once.
+    /// Sends a client event; a control's new value shows locally at once.
+    /// With [`MAX_UNACKNOWLEDGED`] events the server has not answered, the
+    /// last value of each control waits for room, and anything else done (a
+    /// click) is refused: [`refused`](Self::refused) counts it.
     pub fn send(&self, event: &Event) {
         let Some(wire) = WireEvent::from_event(event) else { return };
-        let sequence = self.inner.sequence.fetch_add(1, Ordering::SeqCst) + 1;
-        if let WireEvent::TextChanged { target, value } = &wire {
-            self.inner
-                .state
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .echoes
-                .insert(target.clone(), (value.clone(), sequence));
+        let shows = wire.value_of().is_some();
+        let refused = {
+            let mut state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+            let before = state.refused;
+            state.send(wire);
+            state.refused != before
+        };
+        if shows || refused {
             self.inner.changed.send_modify(|version| *version += 1);
         }
-        let frame = ClientFrame::Event { event: wire, sequence };
-        {
-            let mut state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-            // A text change carries the whole text: one right after another
-            // for the same input replaces it in the resend queue, which so
-            // stays under the server's frame rate however long the typing
-            // went on offline.
-            let replaces = |last: &ClientFrame| match (last, &frame) {
-                (
-                    ClientFrame::Event {
-                        event: WireEvent::TextChanged { target: last, .. }, ..
-                    },
-                    ClientFrame::Event { event: WireEvent::TextChanged { target, .. }, .. },
-                ) => last == target,
-                _ => false,
-            };
-            if state.unacknowledged.last().is_some_and(replaces) {
-                state.unacknowledged.pop();
-            }
-            state.unacknowledged.push(frame.clone());
-        }
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the connection may already be gone; its frames are dropped with it"
-        )]
-        let _ = self.inner.outbound.send(frame);
+        self.inner.unsent.notify_one();
+    }
+
+    /// How many events were refused since the client connected, because the
+    /// server had not answered [`MAX_UNACKNOWLEDGED`] before them. Nothing on
+    /// screen says so, so an application should, when this grows:
+    /// [`changed`](Self::changed) answers then too.
+    #[must_use]
+    pub fn refused(&self) -> u64 {
+        self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).refused
+    }
+
+    /// Whether the server has done all that was done here: its state then
+    /// has everything.
+    fn is_settled(&self) -> bool {
+        let state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.unacknowledged.is_empty() && state.waiting.is_empty()
     }
 
     /// The latest tree, with local echoes applied.
@@ -1612,8 +1839,8 @@ impl LiveClient {
     pub fn view(&self) -> Option<Node> {
         let state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
         let mut tree = state.tree.clone()?;
-        for (key, (value, _)) in &state.echoes {
-            echo(&mut tree, key, value);
+        for event in state.values() {
+            echo(&mut tree, event);
         }
         Some(tree.into_node())
     }
@@ -1641,18 +1868,69 @@ impl LiveClient {
     }
 }
 
-fn echo(tree: &mut WireNode, key: &str, value: &str) {
-    use rustnative_core::wire::WireKind;
-    if tree.key == key {
-        if let WireKind::TextInput(field) = &mut tree.content {
-            value.clone_into(&mut field.value);
-        }
+/// Shows the new value `event` is in its control in `tree`.
+fn echo(tree: &mut WireNode, event: &WireEvent) {
+    if event.value_of() == Some(tree.key.as_str()) {
+        show(&mut tree.content, event);
         return;
     }
     if let WireKind::Column { children, .. } | WireKind::Row { children, .. } = &mut tree.content {
+        // The radios directly in one container are one group: a tick in one
+        // takes it from the others.
+        let ticked = matches!(event, WireEvent::Toggled { on: true, .. })
+            && children.iter().any(|child| {
+                event.value_of() == Some(child.key.as_str())
+                    && matches!(child.content, WireKind::Control { control: Control::Radio { .. } })
+            });
         for child in children {
-            echo(child, key, value);
+            if let WireKind::Control { control: Control::Radio { selected, .. } } =
+                &mut child.content
+            {
+                *selected &= !ticked;
+            }
+            echo(child, event);
         }
+    }
+}
+
+/// Puts the value `event` is in `content`, if it is a control that has such
+/// a value.
+fn show(content: &mut WireKind, event: &WireEvent) {
+    match (content, event) {
+        (WireKind::TextInput(field), WireEvent::TextChanged { value, .. }) => {
+            value.clone_into(&mut field.value);
+        }
+        (
+            WireKind::Control { control: Control::MultilineText { value: shown } },
+            WireEvent::TextChanged { value, .. },
+        ) => value.clone_into(shown),
+        (WireKind::TabBar { labels, selected }, WireEvent::TabSelected { index, .. })
+            if *index < labels.len() =>
+        {
+            *selected = *index;
+        }
+        (WireKind::Control { control }, event) => match (control, event) {
+            (
+                Control::Checkbox { checked: shown, .. }
+                | Control::Toggle { on: shown, .. }
+                | Control::Radio { selected: shown, .. },
+                WireEvent::Toggled { on, .. },
+            ) => *shown = *on,
+            (
+                Control::Slider { value: shown, .. } | Control::Spinner { value: shown, .. },
+                WireEvent::ValueChanged { value, .. },
+            ) => *shown = *value,
+            // The choice may be one the server's options no longer have.
+            (
+                Control::Select { options: items, selected } | Control::ListBox { items, selected },
+                WireEvent::SelectionChanged { index, .. },
+            ) if index.is_none_or(|index| index < items.len()) => *selected = *index,
+            (Control::DatePicker { date: shown }, WireEvent::DateChanged { date, .. }) => {
+                *shown = *date;
+            }
+            _ => {}
+        },
+        _ => {}
     }
 }
 
@@ -1701,7 +1979,8 @@ impl PartialEq for LiveClient {
 }
 
 impl LiveClient {
-    /// The root component's state, as last received.
+    /// What the application hands over of the session's state
+    /// ([`LiveApp::handoff`]), as last received.
     #[must_use]
     pub fn snapshot(&self) -> Option<Value> {
         self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).snapshot.clone()
@@ -1718,7 +1997,9 @@ pub enum RenderMode {
     /// Run on the client.
     ClientInteractive,
     /// Server-interactive until the client has the component, then
-    /// client-interactive, carrying the state across.
+    /// client-interactive, carrying the state across: what
+    /// [`LiveApp::handoff`] gives. A session that hands over none stays on
+    /// the server.
     Auto,
 }
 
@@ -1825,8 +2106,15 @@ impl Component for Subtree {
             RenderMode::Auto => {
                 let mount = self.props.modules.get(&self.props.name);
                 if mount.is_some() && self.local.is_none() {
-                    // The switch: take over the server session's state.
-                    self.local = Some(Carried(self.props.client.snapshot()));
+                    // The switch: take over the server session's state. A
+                    // session on screen that hands over none keeps going, and
+                    // so does one that has yet to do what was done here.
+                    let state = self.props.client.snapshot();
+                    if (state.is_some() && self.props.client.is_settled())
+                        || self.props.client.view().is_none()
+                    {
+                        self.local = Some(Carried(state));
+                    }
                 }
                 mount
             }
@@ -1859,9 +2147,276 @@ impl Component for Subtree {
 #[cfg(test)]
 mod tests {
     use rustnative_core::environment::{SizeClass, keys};
-    use rustnative_core::{Component, ComponentContext, ComponentTree, EdgeInsets, Event, Node};
+    use rustnative_core::{
+        Component, ComponentContext, ComponentTree, Control, EdgeInsets, Event, Node,
+    };
 
-    use super::{HostFacts, apply_host};
+    use super::{
+        Arc, Changed, ClientInner, ClientModules, ClientState, HostFacts, LiveClient, Mutex,
+        Notify, PoisonError, RenderMode, Subtree, SubtreeProps, WireEvent, WireNode, apply_host,
+        watch,
+    };
+
+    fn click() -> WireEvent {
+        WireEvent::Click { target: "pay".into() }
+    }
+
+    fn typed(target: &str, value: &str) -> WireEvent {
+        WireEvent::TextChanged { target: target.into(), value: value.into() }
+    }
+
+    // L7-F16
+    #[test]
+    fn what_was_done_in_a_session_that_is_gone_is_not_done_to_the_next() {
+        let mut state = ClientState::default();
+        state.send(click());
+        state.welcome("first".into(), "secret".into());
+        assert_eq!(state.unsent().len(), 1, "done before the first welcome");
+        assert!(state.unsent().is_empty(), "once on a connection");
+        state.send(typed("name", "Ada"));
+        state.welcome("first".into(), "secret".into());
+        assert_eq!((state.unsent().len(), state.values().count()), (2, 1), "a resume");
+        state.welcome("second".into(), "secret".into());
+        assert_eq!((state.unsent().len(), state.values().count()), (0, 0));
+    }
+
+    // L7-F16: what is kept is all there is, sent or not, so this is the
+    // bound of a client whose server is away.
+    #[test]
+    fn events_for_an_unreachable_server_are_bounded_and_no_text_is_dropped() {
+        let mut state = ClientState::default();
+        for value in 0..10_000 {
+            state.send(WireEvent::ValueChanged { target: "slider".into(), value });
+        }
+        assert_eq!(state.unacknowledged.len(), 1, "a drag is its last value");
+        for _ in 0..10_000 {
+            state.send(click());
+        }
+        assert_eq!(state.unacknowledged.len(), super::MAX_UNACKNOWLEDGED);
+        for text in ["A", "Ad", "Ada"] {
+            state.send(typed("name", text));
+            state.send(typed("city", "London"));
+            state.send(click());
+        }
+        assert_eq!(state.unacknowledged.len(), super::MAX_UNACKNOWLEDGED);
+        assert_eq!(state.refused, 10_000 - 127 + 3, "each click there was no room for");
+        let last = [typed("name", "Ada"), typed("city", "London")];
+        assert_eq!(state.waiting, last);
+        assert_eq!(state.values().skip(1).collect::<Vec<_>>(), last.iter().collect::<Vec<_>>());
+        // There is room again: the text goes out, in the order it was typed.
+        state.welcome("first".into(), "secret".into());
+        assert_eq!(state.unsent().len(), super::MAX_UNACKNOWLEDGED);
+        state.acknowledge(10_001);
+        let sent: Vec<_> = state.unsent().into_iter().map(|frame| format!("{frame:?}")).collect();
+        assert!(sent[0].contains("Ada") && sent[1].contains("London"), "{sent:?}");
+        assert_eq!((sent.len(), state.waiting.len()), (2, 0));
+        const { assert!(super::MAX_UNACKNOWLEDGED < super::MAX_CLIENT_FRAMES_PER_SECOND as usize) };
+    }
+
+    /// A client with no connection, in `state`.
+    fn client(state: ClientState) -> LiveClient {
+        LiveClient {
+            inner: Arc::new(ClientInner {
+                state: Mutex::new(state),
+                changed: watch::channel(0).0,
+                unsent: Notify::new(),
+            }),
+        }
+    }
+
+    // L7-F16: every control's new value shows at once, waits past the bound,
+    // and gives way to the server's when it is answered.
+    #[test]
+    fn a_new_value_shows_until_the_server_has_answered_it() {
+        let date = |day| rustnative_core::CalendarDate::new(2026, 12, day).unwrap();
+        let screen = |values: bool| {
+            let options = ["S".to_owned(), "M".to_owned()];
+            Node::column(
+                "form",
+                [
+                    Node::text_input("name", if values { "Ada" } else { "" }),
+                    Node::control(
+                        "note",
+                        Control::MultilineText { value: if values { "Hi" } else { "" }.into() },
+                    ),
+                    Node::spinner("count", if values { 12 } else { 1 }, 0, 99),
+                    Node::slider("volume", if values { 30 } else { 10 }, 0, 100),
+                    Node::control(
+                        "agree",
+                        Control::Checkbox { label: "I agree".into(), checked: values },
+                    ),
+                    Node::row(
+                        "sizes",
+                        [Node::radio("small", "S", values), Node::radio("large", "L", !values)],
+                    ),
+                    Node::control(
+                        "size",
+                        Control::Select { options: options.into(), selected: values.then_some(1) },
+                    ),
+                    Node::tab_bar(
+                        "tabs",
+                        ["One", "Two"],
+                        usize::from(values),
+                        rustnative_core::LayoutStyle::default(),
+                    ),
+                    Node::control(
+                        "day",
+                        Control::DatePicker { date: date(if values { 2 } else { 1 }) },
+                    ),
+                ],
+            )
+        };
+        let arrived = |node: &Node| WireNode::from_node(node).into_node();
+        let done = |state: &mut ClientState| {
+            state.send(typed("name", "Ada"));
+            state.send(typed("note", "Hi"));
+            for (target, value) in [("count", 12), ("volume", 30)] {
+                state.send(WireEvent::ValueChanged { target: target.into(), value });
+            }
+            for target in ["agree", "small"] {
+                state.send(WireEvent::Toggled { target: target.into(), on: true });
+            }
+            state.send(WireEvent::SelectionChanged { target: "size".into(), index: Some(1) });
+            state.send(WireEvent::TabSelected { target: "tabs".into(), index: 1 });
+            state.send(WireEvent::DateChanged { target: "day".into(), date: date(2) });
+        };
+        for clicks in [0, super::MAX_UNACKNOWLEDGED] {
+            let mut state = ClientState {
+                tree: Some(WireNode::from_node(&screen(false))),
+                ..ClientState::default()
+            };
+            for _ in 0..clicks {
+                state.send(click());
+            }
+            done(&mut state);
+            assert_eq!(state.refused, 0, "a value waits");
+            let live = client(state);
+            assert_eq!(live.view(), Some(arrived(&screen(true))), "after {clicks} clicks");
+            live.inner.state.lock().unwrap_or_else(PoisonError::into_inner).acknowledge(1000);
+            live.inner.state.lock().unwrap_or_else(PoisonError::into_inner).acknowledge(1000);
+            assert_eq!(live.view(), Some(arrived(&screen(false))), "the server refused them");
+        }
+    }
+
+    // L7-F16: `VALUES` in the browser runtime and `value_of` here say the same.
+    #[test]
+    fn the_browser_and_the_native_client_hold_the_same_events_values() {
+        // The error for a kind that is none names every kind there is.
+        let none = serde_json::from_str::<WireEvent>(r#"{"event":"?"}"#).unwrap_err().to_string();
+        let kinds: Vec<&str> = none.split('`').skip(3).step_by(2).collect();
+        assert!(kinds.contains(&"click") && kinds.contains(&"date_changed"), "{none}");
+        let event = |kind: &str| {
+            [serde_json::json!("text"), serde_json::json!(1)]
+                .into_iter()
+                .find_map(|value| {
+                    let event = serde_json::json!({
+                        "event": kind, "target": "it", "value": value, "on": true, "index": 1,
+                        "date": rustnative_core::CalendarDate::new(2026, 12, 25),
+                        "first": 0, "last_exclusive": 1, "key": rustnative_core::KeyCode::Enter,
+                        "modifiers": rustnative_core::KeyModifiers::default(),
+                        "element": "bar", "action": "invoke",
+                    });
+                    serde_json::from_value::<WireEvent>(event).ok()
+                })
+                .unwrap_or_else(|| panic!("the fields of {kind} are missing here"))
+        };
+        let mut here: Vec<&str> =
+            kinds.into_iter().filter(|kind| event(kind).value_of().is_some()).collect();
+        let runtime = concat!(env!("CARGO_MANIFEST_DIR"), "/../rustnative-web/src/runtime/rn.js");
+        let runtime = std::fs::read_to_string(runtime).unwrap();
+        let (_, rest) = runtime.split_once("const VALUES = ").unwrap();
+        let mut there: Vec<&str> = serde_json::from_str(rest.split_once(';').unwrap().0).unwrap();
+        here.sort_unstable();
+        there.sort_unstable();
+        assert_eq!(there, here, "VALUES in rn.js, and value_of");
+    }
+
+    // L7-F16
+    #[test]
+    fn a_refused_click_is_told_to_the_application() {
+        let live = client(ClientState::default());
+        {
+            let mut state = live.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+            for _ in 0..super::MAX_UNACKNOWLEDGED {
+                state.send(click());
+            }
+        }
+        let node = WireNode::from_node(&Node::button("pay", "Pay")).into_node();
+        let changes = live.inner.changed.subscribe();
+        live.send(&Event::Click { target: node.id() });
+        assert_eq!(live.refused(), 1);
+        assert!(changes.has_changed().unwrap(), "whoever waits for a change is woken");
+    }
+
+    /// The client's own component: what it carries is in its view.
+    struct Here(Option<serde_json::Value>);
+
+    impl Component for Here {
+        type Props = Option<serde_json::Value>;
+        type Message = Changed;
+        fn new(carried: Self::Props) -> Self {
+            Self(carried)
+        }
+        fn props(&self) -> &Self::Props {
+            &self.0
+        }
+        fn set_props(&mut self, carried: Self::Props) {
+            self.0 = carried;
+        }
+        fn view(&self) -> Node {
+            Node::label("here", format!("here with {:?}", self.0))
+        }
+        fn update(&mut self, _: Event) {}
+    }
+
+    // L7-F8: what the client would start from lacks what is on its way.
+    #[test]
+    fn a_subtree_stays_on_the_server_until_all_done_there_is_acknowledged() {
+        let mut state = ClientState {
+            tree: Some(WireNode::from_node(&Node::label("there", "on the server"))),
+            snapshot: Some(serde_json::json!(7)),
+            ..ClientState::default()
+        };
+        state.send(click());
+        let live = client(state);
+        let modules = ClientModules::new();
+        modules.register::<Here>("tally", |carried| carried);
+        let shown = || {
+            let mut tree = ComponentTree::new(Subtree::new(SubtreeProps {
+                name: "tally".into(),
+                mode: RenderMode::Auto,
+                client: live.clone(),
+                modules: modules.clone(),
+            }));
+            tree.render().unwrap();
+            format!("{:?}", tree.view())
+        };
+        assert!(shown().contains("on the server"), "the click is on its way");
+        live.inner.state.lock().unwrap_or_else(PoisonError::into_inner).acknowledge(1);
+        assert!(shown().contains("here with Some(Number(7))"), "{}", shown());
+    }
+
+    #[test]
+    fn a_choice_a_tab_and_a_date_reach_the_server() {
+        let bar = rustnative_core::NodeId::from_key("bar");
+        let keys = rustnative_core::wire::WireKeys::of(&Node::label("bar", "b"));
+        let date = rustnative_core::CalendarDate::new(2026, 12, 25).unwrap();
+        for event in [
+            Event::SelectionChanged { target: bar, index: Some(2) },
+            Event::SelectionChanged { target: bar, index: None },
+            Event::TabSelected { target: bar, index: 1 },
+            Event::DateChanged { target: bar, date },
+        ] {
+            let wire = serde_json::to_string(&WireEvent::from_event(&event).unwrap()).unwrap();
+            let back: WireEvent = serde_json::from_str(&wire).unwrap();
+            assert_eq!(back.into_event(&keys), Some(event), "{wire}");
+        }
+        let never =
+            r#"{"event":"date_changed","target":"bar","date":{"year":2026,"month":13,"day":1}}"#;
+        // Refused as it is read, by the date itself: no event is made of it.
+        let refused = serde_json::from_str::<WireEvent>(never).unwrap_err().to_string();
+        assert!(refused.contains("2026-13-01 is not a date"), "{refused}");
+    }
 
     // L9-F54: IPv4 clients behind a dual-stack socket keep their own bucket.
     #[test]

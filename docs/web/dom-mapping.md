@@ -28,7 +28,7 @@ same inputs, and a test holds them equal.
 | `TabBar` | `<div role="tablist">` of `<button role="tab">` | the selected tab has `aria-selected="true"` and is the only one in the tab order |
 | check box | `<label>` around `<input type="checkbox">` and its text | the label is laid out; the input has the id and the state |
 | switch (`toggle`) | the same, with `role="switch"` | |
-| radio | `<label>` around `<input type="radio">` | radios of one component share a group name, so arrow keys move between them |
+| radio | `<label>` around `<input type="radio">` | the radios directly in one container are one group, so arrow keys move between them; in a form the chosen one posts its key under the container's |
 | slider | `<input type="range">` | |
 | spinner | `<input type="number" step="1">` | |
 | progress | `<progress max="100">` | no `value` while indeterminate |
@@ -71,7 +71,8 @@ HTML semantics first, ARIA where HTML has none:
   `aria-readonly`/`aria-required` elsewhere; disabled likewise;
 - `labelled_by`, `described_by`, and `controls` as `aria-labelledby`,
   `aria-describedby`, and `aria-controls`, resolved to the element ids of the
-  named nodes (a local key resolves within the naming node's component first);
+  named nodes (a key names a node of the naming node's own component, or
+  nothing);
 - the automation id as `data-automation-id`.
 
 Hidden nodes carry the `hidden` attribute, which the base stylesheet makes
@@ -96,12 +97,18 @@ alone does not know:
   `data-rn-i="{index}"`, and every element its component owns has the id
   `i{index}-{key}` — its key within the component, exactly as the browser's
   realizer names it, so the runtime attaches to the server's markup without
-  a difference. A radio group inside an island is named by the island's
-  scope, as in the browser.
+  a difference. A radio group inside an island is named by its container
+  within the island, as in the browser.
 - **A streamed boundary** (`pending`): a column keyed by the boundary,
   `aria-busy="true"` while it shows its fallback.
 - **A form** (`form`): a `<form method="post" action>` in place of the
   column, with a hidden `_csrf` input first. Inside it a button is
-  `<button type="submit" name="{key}" value="{key}">`, and a check box's
-  input is named by its key, so the browser submits them without
-  JavaScript.
+  `<button type="submit" name="{name}" value="{key}">`, and an input has
+  its name, so the browser submits them without JavaScript. The name is the
+  node's key after the keys of the components between it and the form's own,
+  joined by dots: `title`, `size.group`. A radio's value is its key, and its
+  group's name is the container's. A field whose component is not inside the
+  form's (it was given to the form's component by a parent) has its whole path
+  from the page's root: `shop.name`. Two fields of one name, two options of a
+  group with one value, or a field without a key, are reported in development. An island inside a form names its fields
+  by its own keys only.

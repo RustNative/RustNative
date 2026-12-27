@@ -138,12 +138,16 @@ pub fn directory_in(base: &Path, id: &str) -> Option<PathBuf> {
 }
 
 /// Whether `name` is one Windows reads as a device (`con`, `nul`,
-/// `com1`, …), with or without an extension.
-pub(crate) fn is_device_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name).to_ascii_lowercase();
+/// `com1`, …), with or without an extension: no file can have it there.
+#[must_use]
+pub fn is_device_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end().to_ascii_lowercase();
     let port = stem.strip_prefix("com").or_else(|| stem.strip_prefix("lpt"));
-    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul")
-        || port.is_some_and(|n| n.len() == 1 && n != "0" && n.bytes().all(|b| b.is_ascii_digit()))
+    matches!(stem.as_str(), "con" | "prn" | "aux" | "nul" | "conin$" | "conout$")
+        // Windows reads the superscript digits of Latin-1 as digits too.
+        || port.is_some_and(|n| {
+            matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³")
+        })
 }
 
 /// Turns crash capture on for application `id` at `version`, reporting to
@@ -528,6 +532,10 @@ mod tests {
         }
         assert!(directory_in(base, "dev.example-app_2").is_some());
         assert!(directory_in(base, "com0").is_some() && directory_in(base, "console").is_some());
+        for name in ["NUL.txt", "con .a", "LPT\u{b9}", "CONIN$"] {
+            assert!(is_device_name(name), "{name:?}");
+        }
+        assert!(!is_device_name("com10") && !is_device_name("nul-1") && !is_device_name(""));
     }
 
     // L6-F6

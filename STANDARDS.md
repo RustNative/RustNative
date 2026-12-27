@@ -2236,8 +2236,10 @@ and newline.
 - **JavaScript** (`rn.js`, `sw.js`): ES modules, `"use strict"`, no
   dependencies, no `eval`, `new Function`, `innerHTML`, or
   `document.write` (none today). Behaviour is held equal to Rust by
-  `rustnative-web/tests/runtime.rs`. Enforcement: a forbidden-API scan
-  **[Owed]**, equality E3 **[Enforced]**.
+  `rustnative-web/tests/runtime.rs`. Both pass TypeScript's strict check
+  (`src/runtime/jsconfig.json` and `jsconfig.sw.json`), where what crossed
+  as JSON is `any`. Enforcement: a forbidden-API scan **[Owed]**, equality
+  E3 **[Enforced]**, `tsc` on both in `lint` **[Enforced]**.
 - **Shell** (`tools/*.sh`): `#!/usr/bin/env bash`, `set -euo pipefail`
   (sourced files `set -u` only), quoted expansions, `shellcheck` clean.
   `shellcheck` reports 15 findings: `cd` without a failure branch,

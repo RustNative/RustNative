@@ -195,7 +195,7 @@ order and a test can compare them.
 | `fx.navigate(path)`, `fx.back()` | client-side navigation |
 | `fx.focus(key)` | moves focus to a node |
 | `fx.copy(text)` | writes the clipboard |
-| `fx.store(key, value)`, `fx.load(key, reply)` | local storage |
+| `fx.store(key, value, reply)`, `fx.load(key, reply)` | local storage; the replies are `Result`s, so a full or refused storage reaches the logic |
 | `fx.notify(text)` | an announcement to assistive technology |
 | `fx.publish(topic, value)`, `fx.subscribe(topic, reply)` | values shared between the islands of a page |
 | `fx.download(name, bytes)` | offers a file to save |
@@ -323,9 +323,12 @@ refused, or mean what Rust means where it did not before:
   local named like a module function no longer throws a `ReferenceError`;
   `f32` sums, products and constants are `f32`'s; `Result::expect` and
   `unwrap`'s messages show the error's `{:?}`, `unreachable!(..)`'s and
-  `todo!()`'s use Rust's prefixes; `parse` of an `i64`/`u64` beyond 2⁵³ and
-  `abs_diff` beyond 2⁵³ are overflows in both languages, where JavaScript
+  `todo!()`'s use Rust's prefixes; `abs_diff` beyond 2⁵³ is an overflow in both languages, where JavaScript
   rounded.
+- **`parse` is stricter than Rust (layer-solidity U41).** `parse` of an
+  `i64`, `u64`, `isize` or `usize` past ±(2⁵³ − 1) is an `Err` ("number too
+  large to fit in target type", or "too small") in both languages: the
+  browser cannot hold the number exactly, and it may be what a person typed.
 - **Style configuration.** `rustnative.toml` is read with the `toml`
   crate: a file that is not valid TOML, a `[[style]]` array, `[style.file]`,
   or a non-string `file` is a compile error in the client module, where the

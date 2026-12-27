@@ -4,12 +4,13 @@
 // precache, and the pages to keep over the placeholders below; addresses
 // are the application's own, below its prefix.
 
+const worker = /** @type {ServiceWorkerGlobalScope} */ (/** @type {unknown} */ (self));
 const VERSION = "__RN_VERSION__";
 const PRECACHE = __RN_PRECACHE__;
 const KEEP = __RN_KEEP__;
 const OFFLINE = "__RN_OFFLINE__";
 // The application's prefix: the worker is served at `{prefix}/_rn/sw.js`.
-const BASE = self.location.pathname.slice(0, -"/_rn/sw.js".length);
+const BASE = worker.location.pathname.slice(0, -"/_rn/sw.js".length);
 const ASSETS = `rn-assets-${VERSION}`;
 const PAGES = `rn-pages-${VERSION}`;
 // A queued call is dropped unsent after this many milliseconds
@@ -18,13 +19,17 @@ const PAGES = `rn-pages-${VERSION}`;
 const LIFETIME = __RN_LIFETIME__;
 const LIMIT = 100;
 
+/// A queued call. `stale`: it is never sent again (`tellStale`).
+/** @typedef {{ id?: any, url: string, headers: [string, string][], body: string, key: string, owner: string, at: number, expires: number, tries?: number, next?: number, stale?: true | "unknown" }} Call */
+
 /// Whether a page may be kept for offline use: the server marks the pages
 /// nothing personal shaped (`L7-F7`).
+/** @param {Response} response */
 function keepable(response) {
   return response.ok && response.headers.get("x-rn-offline") === "keep";
 }
 
-self.addEventListener("install", (event) => {
+worker.addEventListener("install", (event) => {
   // The new build waits until the page applies it (`rn:update`).
   event.waitUntil((async () => {
     await (await caches.open(ASSETS)).addAll(PRECACHE.map((path) => BASE + path));
@@ -40,65 +45,77 @@ self.addEventListener("install", (event) => {
   })());
 });
 
-self.addEventListener("activate", (event) => {
+worker.addEventListener("activate", (event) => {
   event.waitUntil((async () => {
     for (const name of await caches.keys()) {
       if ((name.startsWith("rn-assets-") && name !== ASSETS) || (name.startsWith("rn-pages") && name !== PAGES)) await caches.delete(name);
     }
-    await self.clients.claim();
+    await worker.clients.claim();
   })());
 });
 
-self.addEventListener("message", (event) => {
-  if (event.data === "rn:apply-update") self.skipWaiting();
+worker.addEventListener("message", (event) => {
+  if (event.data === "rn:apply-update") worker.skipWaiting();
   if (event.data === "rn:replay") event.waitUntil(replay());
 });
 
-self.addEventListener("sync", (event) => {
+worker.addEventListener("sync", (/** @type {any} */ event) => {
   if (event.tag === "rn-calls") event.waitUntil(replay());
 });
 
+/** @param {URL} url */
 function isAsset(url) {
   // Hashed, immutable: the runtime, client modules, the worker script.
   return url.pathname.startsWith(`${BASE}/_rn/`) && /^(rn\.|m\/|worker\.)/.test(url.pathname.slice(BASE.length + 5));
 }
 
-self.addEventListener("fetch", (event) => {
+/// Keeps `copy`, taken before the page reads the response: a body that is
+/// read cannot be copied. What a full storage refuses is kept another time.
+/** @param {string} name @param {Request} request @param {Response} copy */
+async function put(name, request, copy) {
+  try { await (await caches.open(name)).put(request, copy); } catch (_) { /* asked of the server again */ }
+}
+
+worker.addEventListener("fetch", (event) => {
   const request = event.request;
   const url = new URL(request.url);
-  if (url.origin !== self.location.origin || !url.pathname.startsWith(`${BASE}/`)) return;
+  if (url.origin !== worker.location.origin || !url.pathname.startsWith(`${BASE}/`)) return;
   if (request.method === "POST" && url.pathname.startsWith(`${BASE}/_fn/`)) {
     event.respondWith(call(request));
     return;
   }
   if (request.method !== "GET") return;
   if (isAsset(url)) {
-    event.respondWith(caches.match(request, { cacheName: ASSETS }).then((hit) => hit || fetch(request).then((response) => {
-      if (response.ok) caches.open(ASSETS).then((cache) => cache.put(request, response.clone()));
+    // A storage that fails is a cache without the asset.
+    event.respondWith(caches.match(request, { cacheName: ASSETS }).catch(() => undefined).then((hit) => hit || fetch(request).then((response) => {
+      // The whole asset only: a cache takes no part of one (`206`).
+      if (response.status === 200) event.waitUntil(put(ASSETS, request, response.clone()));
       return response;
     })));
     return;
   }
   if (request.mode === "navigate") {
     // Network first, so a page is never older than it needs to be; the
-    // last copy, or the offline page, when there is no network.
+    // last copy, or the offline page, when there is no network. A storage
+    // that fails is not that: the page the server sent is shown.
     event.respondWith((async () => {
+      let response;
       try {
-        const response = await fetch(request);
-        await owned(response);
-        if (keepable(response)) await (await caches.open(PAGES)).put(request, response.clone());
-        return response;
+        response = await fetch(request);
       } catch (_) {
         return (await caches.match(request, { cacheName: PAGES }))
           || (await caches.match(BASE + OFFLINE, { cacheName: ASSETS }))
           || Response.error();
       }
+      if (await owned(response) && keepable(response)) event.waitUntil(put(PAGES, request, response.clone()));
+      return response;
     })());
   }
 });
 
 // ------------------------------------------------ calls made offline ----
 
+/** @returns {Promise<IDBDatabase>} */
 function database() {
   return new Promise((resolve, reject) => {
     const open = indexedDB.open("rn-sw", 2);
@@ -115,6 +132,7 @@ function database() {
   });
 }
 
+/** @param {string} name @param {IDBTransactionMode} mode @param {(all: IDBObjectStore) => any} act @returns {Promise<any>} */
 async function store(name, mode, act) {
   const db = await database();
   try {
@@ -122,7 +140,8 @@ async function store(name, mode, act) {
       const transaction = db.transaction(name, mode);
       const result = act(transaction.objectStore(name));
       transaction.oncomplete = () => resolve(result ? result.result : undefined);
-      transaction.onerror = () => reject(transaction.error);
+      // After an error too, and alone when the storage is full.
+      transaction.onabort = () => reject(transaction.error);
     });
   } finally {
     db.close();
@@ -132,6 +151,7 @@ async function store(name, mode, act) {
 /// Writes `call` back to the queue only if it is still there (an owner
 /// change may have dropped it during its fetch): the check and the write
 /// are one transaction, so a drop cannot land between them. Whether it was.
+/** @param {Call} call */
 async function putBack(call) {
   return store("calls", "readwrite", (calls) => {
     let kept = false;
@@ -149,9 +169,24 @@ async function putBack(call) {
 /// Notes the owner the server named on `response` (who is signed in).
 /// When it changes, the pages kept for the previous owner and the calls
 /// queued under any other owner are dropped: signing out clears both.
+/// Whether it could: a storage that fails takes no answer from the page, but
+/// nothing may be kept then, for nobody can say whose it is, and the pages
+/// kept before are dropped.
+/** @param {Response} response */
 async function owned(response) {
   const owner = response.headers.get("x-rn-owner");
-  if (owner === null) return;
+  if (owner === null) return true;
+  try {
+    await own(owner);
+    return true;
+  } catch (_) {
+    await caches.delete(PAGES).catch(() => false);
+    return false;
+  }
+}
+
+/** @param {string} owner */
+async function own(owner) {
   if (await store("meta", "readonly", (meta) => meta.get("owner")) === owner) return;
   await caches.delete(PAGES);
   await store("calls", "readwrite", (calls) => {
@@ -167,7 +202,9 @@ async function owned(response) {
   await store("meta", "readwrite", (meta) => meta.put(owner, "owner"));
 }
 
+/** @param {number} status @param {string} error @param {boolean} queued */
 function answer(status, error, queued) {
+  /** @type {Record<string, string>} */
   const headers = { "content-type": "application/json" };
   if (queued) headers["x-rn-queued"] = "1";
   return new Response(JSON.stringify({ error }), { status, headers });
@@ -180,49 +217,56 @@ function answer(status, error, queued) {
 /// itself after a reset — runs now, and may yet fail) is kept the same
 /// way. A call is kept only with its idempotency key, under the owner
 /// known now, and while fewer than `LIMIT` wait; otherwise it is answered
-/// `503` unqueued.
+/// `503` unqueued. Any other answer that came is handed back, whatever the
+/// storage does: the call may have run.
+/** @param {Request} request */
 async function call(request) {
   const copy = request.clone();
-  try {
-    const response = await fetch(request);
-    await owned(response);
-    if (!(response.status === 409 && response.headers.has("retry-after"))) return response;
-    return await keep(copy, response);
-  } catch (_) {
-    return keep(copy, null);
+  let response = null;
+  try { response = await fetch(request); } catch (_) { /* no network */ }
+  if (response !== null) {
+    const known = await owned(response);
+    if (!known || response.status !== 409 || !response.headers.has("retry-after")) return response;
   }
+  try { return await keep(copy, response); } catch (_) { return response ?? unsent(); }
 }
+
+function unsent() { return answer(503, "offline: the call was not sent", false); }
 
 /// Keeps `copy` to deliver later (`replay`); `response` is the server's
 /// "not yet", or `null` with no network.
+/** @param {Request} copy @param {Response | null} response */
 async function keep(copy, response) {
   const key = copy.headers.get("idempotency-key");
   const owner = await store("meta", "readonly", (meta) => meta.get("owner"));
   const waiting = await store("calls", "readonly", (calls) => calls.count());
   if (key === null || owner === undefined || waiting >= LIMIT) {
-    return response ?? answer(503, "offline: the call was not sent", false);
+    return response ?? unsent();
   }
   const headers = [...copy.headers].filter(([name]) => name !== "x-rn-owner");
   headers.push(["x-rn-owner", owner]);
   const now = Date.now();
+  /** @type {Call} */
   const saved = { url: copy.url, headers, body: await copy.text(), key, owner, at: now, expires: now + LIFETIME };
   // Not yet: the running attempt ends first.
   if (response !== null) { saved.tries = 1; saved.next = now + 5000; later(5000); }
   await store("calls", "readwrite", (calls) => calls.add(saved));
-  try { await self.registration.sync.register("rn-calls"); } catch (_) { /* no Background Sync: the page asks when it is online */ }
+  try { await worker.registration.sync.register("rn-calls"); } catch (_) { /* no Background Sync: the page asks when it is online */ }
   return response === null
     ? answer(503, "offline: the call is queued and will be delivered when the network is back", true)
     : answer(503, "the call is queued: an earlier attempt of it still runs", true);
 }
 
+/** @type {Promise<void> | null} */
 let replaying = null;
 /// Replays in a row that found no network: the next try waits longer.
 let unreachable = 0;
 
 /// Tells every open page about the call `saved` (a `type` event, its address
 /// and body), then removes it. With no page open it stays.
+/** @param {string} type @param {Call} saved */
 async function tell(type, saved) {
-  const pages = await self.clients.matchAll({ type: "window" });
+  const pages = await worker.clients.matchAll({ type: "window" });
   if (pages.length === 0) return;
   for (const page of pages) page.postMessage({ type, url: saved.url, body: saved.body });
   await store("calls", "readwrite", (all) => all.delete(saved.id));
@@ -235,6 +279,7 @@ async function tell(type, saved) {
 /// (`rn:replay`). A marked call is never sent again, and never dropped for
 /// its age before a page is told.
 async function tellStale() {
+  /** @type {Call[]} */
   const calls = await store("calls", "readonly", (all) => all.getAll());
   for (const saved of calls.filter((call) => call.stale)) {
     await tell(saved.stale === "unknown" ? "rn:unknown-calls" : "rn:stale-calls", saved);
@@ -243,6 +288,7 @@ async function tellStale() {
 
 /// Whether `response` is the server's record of an earlier attempt
 /// (`rustnative_server::deferred`), not a new answer.
+/** @param {Response} response */
 function replayed(response) {
   return response.headers.has("x-rn-replayed");
 }
@@ -252,6 +298,7 @@ function replayed(response) {
 /// free again, or the next attempt is told what became of it), or an
 /// earlier attempt of it is still running (`409` with `Retry-After`: that
 /// run may yet fail and release the key).
+/** @param {Response} response */
 function notYet(response) {
   if (replayed(response)) return false;
   return [408, 425, 429].includes(response.status) || response.status >= 500
@@ -263,6 +310,7 @@ function notYet(response) {
 /// `5xx`, or it was cut short (`interrupted`), or an older server does not
 /// say. It is not sent again: a server that has forgotten the key by then
 /// would run it a second time.
+/** @param {Response} response */
 function unknown(response) {
   if (!replayed(response)) return false;
   return response.status >= 500 || (response.status === 409
@@ -271,14 +319,16 @@ function unknown(response) {
 
 /// Whether `response` refuses the call as made for another build (`409`
 /// "version"): it never runs, however often it is sent.
+/** @param {Response} response */
 async function stale(response) {
   if (response.status !== 409) return false;
   try { return (await response.clone().json()).error === "version"; } catch (_) { return false; }
 }
 
 /// Asks to be woken to try the queue again.
+/** @param {number} delay */
 function later(delay) {
-  try { self.registration.sync.register("rn-calls"); } catch (_) { /* no Background Sync */ }
+  try { worker.registration.sync.register("rn-calls"); } catch (_) { /* no Background Sync */ }
   setTimeout(() => { replay(); }, Math.max(delay, 1000));
 }
 
@@ -297,6 +347,7 @@ function replay() {
   replaying ??= (async () => {
     let wait = 0;
     try {
+      /** @type {Call[]} */
       const calls = await store("calls", "readonly", (all) => all.getAll());
       for (const saved of calls) {
         if (saved.stale) continue;
@@ -305,7 +356,7 @@ function replay() {
           await store("calls", "readwrite", (all) => all.delete(saved.id));
           continue;
         }
-        if (saved.next > now) { wait = saved.next - now; break; }
+        if (saved.next && saved.next > now) { wait = saved.next - now; break; }
         let response;
         try {
           response = await fetch(saved.url, { method: "POST", headers: saved.headers, body: saved.body, credentials: "same-origin" });

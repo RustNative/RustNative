@@ -232,6 +232,52 @@ pub enum AccessibleAction {
     Focus,
 }
 
+impl AccessibleActionKind {
+    const NAMES: [(Self, &'static str); 10] = [
+        (Self::Invoke, "invoke"),
+        (Self::Increment, "increment"),
+        (Self::Decrement, "decrement"),
+        (Self::Expand, "expand"),
+        (Self::Collapse, "collapse"),
+        (Self::Toggle, "toggle"),
+        (Self::Select, "select"),
+        (Self::SetValue, "set_value"),
+        (Self::ScrollIntoView, "scroll_into_view"),
+        (Self::Focus, "focus"),
+    ];
+
+    /// Its name where an action crosses as text: a page's `data-actions`,
+    /// and the events of a browser and of a live session.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        Self::NAMES.iter().find(|(kind, _)| *kind == self).map_or("", |(_, name)| name)
+    }
+
+    /// The kind [`Self::name`] calls `name`.
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::NAMES.iter().find(|(_, known)| *known == name).map(|(kind, _)| *kind)
+    }
+
+    /// The action of this kind, for the kinds that carry no value:
+    /// `None` for [`Self::SetValue`].
+    #[must_use]
+    pub fn action(self) -> Option<AccessibleAction> {
+        Some(match self {
+            Self::Invoke => AccessibleAction::Invoke,
+            Self::Increment => AccessibleAction::Increment,
+            Self::Decrement => AccessibleAction::Decrement,
+            Self::Expand => AccessibleAction::Expand,
+            Self::Collapse => AccessibleAction::Collapse,
+            Self::Toggle => AccessibleAction::Toggle,
+            Self::Select => AccessibleAction::Select,
+            Self::ScrollIntoView => AccessibleAction::ScrollIntoView,
+            Self::Focus => AccessibleAction::Focus,
+            Self::SetValue => return None,
+        })
+    }
+}
+
 impl AccessibleAction {
     /// The declared capability this invocation exercises.
     #[must_use]

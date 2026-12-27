@@ -37,7 +37,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::client::Effects;
+use crate::client::{Effects, state_json};
 
 /// Where the device is (`fx.locate`).
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -172,13 +172,19 @@ impl<M: Send + 'static> Effects<M> {
     }
 
     /// Lets the person choose a file (of the types `accept` names:
-    /// `.txt,text/plain`), and reads it as text; `None` if they chose none.
+    /// `.txt,text/plain`), and reads it as text: `Ok(None)` if they chose
+    /// none, and an error where there is no way to ask or the file could
+    /// not be read (`L7-F9`).
+    ///
+    /// Migration (2026-12): `reply` took `Option<FileData>`.
     pub fn open_file(
         &mut self,
         accept: impl Into<String>,
-        reply: impl FnOnce(Option<FileData>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<Option<FileData>, String>) -> M + Send + 'static,
     ) {
-        self.push("openFile", json!([accept.into()]), move |_| once(reply(None)));
+        self.push("openFile", json!([accept.into()]), move |_| {
+            once(reply(Err(UNAVAILABLE.into())))
+        });
     }
 
     /// Saves `text` as a file the person names, starting from `name`.
@@ -192,63 +198,61 @@ impl<M: Send + 'static> Effects<M> {
         self.push("saveFile", args, move |_| once(reply(Err(UNAVAILABLE.into()))));
     }
 
-    /// Stores `value` under `key` in object store `store` (`IndexedDB`).
+    /// Stores `value` under `key` in object store `store` (`IndexedDB`);
+    /// the reply says whether it was kept (`L7-F9`).
+    ///
+    /// Migration (2026-12): it takes a `reply`.
     pub fn db_put(
         &mut self,
         store: impl Into<String>,
         key: impl Into<String>,
         value: &impl Serialize,
+        reply: impl FnOnce(Result<(), String>) -> M + Send + 'static,
     ) {
         let (store, key) = (store.into(), key.into());
-        let value = serde_json::to_value(value).unwrap_or(Value::Null);
-        let bytes = serde_json::to_vec(&value).unwrap_or_default();
         let name = db_name(&store, &key);
-        self.push("dbPut", json!([store, key, value]), move |services| {
-            let storage = services.storage().cloned()?;
-            Some(Box::pin(async move {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a fire-and-forget command: the client has no channel to report its failure back"
-                )]
-                let _ = storage.set(name, bytes).await;
-                None
-            }))
-        });
+        let value = state_json(value).map_err(|error| error.to_string());
+        let args = json!([store, key, value.as_ref().ok()]);
+        self.push("dbPut", args, move |services| Some(keep(services, name, value, reply)));
     }
 
-    /// The value under `key` in object store `store`, if any.
+    /// The value under `key` in object store `store`: `Ok(None)` if there
+    /// is none, and an error if it could not be read.
+    ///
+    /// Migration (2026-12): `reply` took `Option<T>`.
     pub fn db_get<T: DeserializeOwned + Send + 'static>(
         &mut self,
         store: impl Into<String>,
         key: impl Into<String>,
-        reply: impl FnOnce(Option<T>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<Option<T>, String>) -> M + Send + 'static,
     ) {
         let (store, key) = (store.into(), key.into());
         let name = db_name(&store, &key);
-        self.push("dbGet", json!([store, key]), move |services| {
-            let storage = services.storage().cloned();
-            Some(Box::pin(async move {
-                let bytes = match storage {
-                    Some(storage) => storage.get(name).await.ok().flatten(),
-                    None => None,
-                };
-                Some(reply(bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok())))
-            }))
-        });
+        self.push("dbGet", json!([store, key]), move |services| Some(kept(services, name, reply)));
     }
 
-    /// Caches the response at `url` for offline use (Cache Storage).
-    pub fn cache_put(&mut self, url: impl Into<String>) {
-        self.push("cachePut", json!([url.into()]), |_| None);
+    /// Caches the response at `url` for offline use (Cache Storage); the
+    /// reply says whether it was.
+    ///
+    /// Migration (2026-12): it takes a `reply`.
+    pub fn cache_put(
+        &mut self,
+        url: impl Into<String>,
+        reply: impl FnOnce(Result<(), String>) -> M + Send + 'static,
+    ) {
+        self.push("cachePut", json!([url.into()]), move |_| once(reply(Err(UNAVAILABLE.into()))));
     }
 
-    /// The cached response body at `url`, if any.
+    /// The cached response body at `url`: `Ok(None)` if it is not cached,
+    /// and an error where there is no cache.
+    ///
+    /// Migration (2026-12): `reply` took `Option<String>`.
     pub fn cache_get(
         &mut self,
         url: impl Into<String>,
-        reply: impl FnOnce(Option<String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<Option<String>, String>) -> M + Send + 'static,
     ) {
-        self.push("cacheGet", json!([url.into()]), move |_| once(reply(None)));
+        self.push("cacheGet", json!([url.into()]), move |_| once(reply(Err(UNAVAILABLE.into()))));
     }
 
     /// Reads the clipboard's text (the browser asks the person).
@@ -303,9 +307,9 @@ impl<M: Send + 'static> Effects<M> {
         input: &impl Serialize,
         reply: impl FnOnce(Result<Value, String>) -> M + Send + 'static,
     ) {
-        let input = serde_json::to_value(input).unwrap_or(Value::Null);
-        self.push("worker", json!([url.into(), input]), move |_| {
-            once(reply(Err(UNAVAILABLE.into())))
+        let input = state_json(input).map_err(|error| error.to_string());
+        self.push("worker", json!([url.into(), input.as_ref().ok()]), move |_| {
+            once(reply(Err(input.err().unwrap_or_else(|| UNAVAILABLE.into()))))
         });
     }
 
@@ -379,6 +383,48 @@ impl<M: Send + 'static> Effects<M> {
     pub fn release_pointer(&mut self, key: impl Into<String>, pointer_id: u32) {
         self.push("releasePointer", json!([key.into(), pointer_id]), |_| None);
     }
+}
+
+/// Keeps `value` under `name` in the storage service, and replies.
+pub(crate) fn keep<M: Send + 'static>(
+    services: &rustnative_core::Services,
+    name: String,
+    value: Result<Value, String>,
+    reply: impl FnOnce(Result<(), String>) -> M + Send + 'static,
+) -> crate::client::Task<M> {
+    let storage = services.storage().cloned();
+    Box::pin(async move {
+        let result = match (value, storage) {
+            (Ok(value), Some(storage)) => storage
+                .set(name, value.to_string().into_bytes())
+                .await
+                .map_err(|error| error.to_string()),
+            (Err(error), _) => Err(error),
+            (_, None) => Err(UNAVAILABLE.to_owned()),
+        };
+        Some(reply(result))
+    })
+}
+
+/// Replies with what [`keep`] kept under `name`.
+pub(crate) fn kept<M: Send + 'static, T: DeserializeOwned + Send + 'static>(
+    services: &rustnative_core::Services,
+    name: String,
+    reply: impl FnOnce(Result<Option<T>, String>) -> M + Send + 'static,
+) -> crate::client::Task<M> {
+    let storage = services.storage().cloned();
+    Box::pin(async move {
+        let result = match storage {
+            Some(storage) => match storage.get(name).await {
+                Ok(Some(bytes)) => serde_json::from_slice(&bytes)
+                    .map_err(|error| rustnative_core::log::json_error(&error)),
+                Ok(None) => Ok(None),
+                Err(error) => Err(error.to_string()),
+            },
+            None => Err(UNAVAILABLE.to_owned()),
+        };
+        Some(reply(result))
+    })
 }
 
 #[allow(clippy::unnecessary_wraps, reason = "the shape every effect's perform returns")]

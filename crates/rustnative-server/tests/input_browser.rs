@@ -10,6 +10,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::match_same_arms,
     clippy::needless_pass_by_value,
     clippy::must_use_candidate,
     clippy::semicolon_if_nothing_returned,
@@ -103,7 +104,8 @@ pub mod services {
     }
 
     pub enum Msg {
-        Loaded(Option<String>),
+        Stored(Result<(), String>),
+        Loaded(Result<Option<String>, String>),
         Pasted(Result<String, String>),
         Fetched(Result<String, String>),
         Capabilities(Vec<String>),
@@ -113,7 +115,7 @@ pub mod services {
         pub fn update(&mut self, event: Event, fx: &mut Effects<Msg>) {
             if let Event::Click { target } = event {
                 if target == NodeId::from_key("save") {
-                    fx.store("note", &"kept".to_owned());
+                    fx.store("note", &"kept".to_owned(), Msg::Stored);
                     fx.load("note", Msg::Loaded);
                 } else if target == NodeId::from_key("copy") {
                     fx.copy("copied text");
@@ -130,7 +132,10 @@ pub mod services {
         pub fn message(&mut self, message: Msg, fx: &mut Effects<Msg>) {
             let _ = fx;
             match message {
-                Msg::Loaded(value) => self.stored = value.unwrap_or_default(),
+                Msg::Stored(Ok(())) => {}
+                Msg::Stored(Err(error)) => self.stored = format!("error: {error}"),
+                Msg::Loaded(Ok(value)) => self.stored = value.unwrap_or_default(),
+                Msg::Loaded(Err(error)) => self.stored = format!("error: {error}"),
                 Msg::Pasted(Ok(text)) => self.pasted = text,
                 Msg::Pasted(Err(error)) => self.pasted = format!("error: {error}"),
                 Msg::Fetched(Ok(text)) => self.fetched = text,

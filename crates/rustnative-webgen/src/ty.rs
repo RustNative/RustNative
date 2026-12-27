@@ -121,6 +121,8 @@ pub enum Ty {
     Axis,
     A11y,
     Role,
+    /// `AccessibleAction`, by its kind's name.
+    Action,
     Checked,
     Live,
     Visual,
@@ -386,6 +388,7 @@ pub fn read(ty: &syn::Type, local: &dyn Fn(&str) -> bool) -> Ty {
                 "Axis" => Ty::Axis,
                 "AccessibilityInfo" => Ty::A11y,
                 "AccessibilityRole" => Ty::Role,
+                "AccessibleAction" => Ty::Action,
                 "CheckedState" => Ty::Checked,
                 "LiveRegion" => Ty::Live,
                 "VisualStyle" => Ty::Visual,

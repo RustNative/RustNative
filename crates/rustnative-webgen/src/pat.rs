@@ -169,6 +169,12 @@ impl Cx<'_> {
                 if !def.variants.iter().any(|(variant, _)| *variant == name) {
                     return self.fail(span, &format!("`{owner}::{name}`"), "no such variant");
                 }
+            } else if *ty == Ty::Action {
+                // By its kind's name, as the page sends it.
+                let Some((js, _)) = crate::methods::unit_variant(&owner, &name) else {
+                    return self.fail(span, &format!("`{owner}::{name}`"), "a page never sends it");
+                };
+                return Ok((Some(format!("{value} === {js}")), Vec::new()));
             }
             // Module and framework unit variants alike are their names.
             return Ok((Some(format!("{value} === {}", string(&name))), Vec::new()));

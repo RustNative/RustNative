@@ -1,6 +1,6 @@
-//! Images as `data:` URIs: a PNG written without compression (stored
-//! deflate blocks) and base64 — no dependency, and nothing to serve
-//! separately. The server's content security policy allows `data:` images
+//! Images as `data:` URIs, with nothing to serve separately, and PNG files
+//! written without compression (stored deflate blocks), which need no
+//! dependency. The server's content security policy allows `data:` images
 //! (`img-src 'self' data:`); an application with large images serves them
 //! as assets through the image pipeline instead (`crate::image`, `C42-1`).
 
@@ -108,10 +108,14 @@ pub fn base64(bytes: &[u8]) -> String {
     out
 }
 
-/// `image` as a `data:image/png;base64,…` URI.
+/// `image` as a `data:` URI: WebP, lossless and compressed (`L7-F17`), or
+/// PNG for a side longer than the 16,384 pixels WebP has room for.
 #[must_use]
 pub fn data_uri(image: &ImageData) -> String {
-    format!("data:image/png;base64,{}", base64(&encode(image)))
+    crate::image::webp(image).map_or_else(
+        || format!("data:image/png;base64,{}", base64(&encode(image))),
+        |webp| format!("data:image/webp;base64,{}", base64(&webp)),
+    )
 }
 
 #[cfg(test)]
@@ -125,6 +129,14 @@ mod tests {
         assert_eq!(base64(b"Man"), "TWFu");
         assert_eq!(base64(b"Ma"), "TWE=");
         assert_eq!(base64(b"M"), "TQ==");
+    }
+
+    // L7-F17
+    #[test]
+    fn an_inlined_image_is_compressed() {
+        let image = ImageData::rgba(100, 100, vec![7; 40_000], false).expect("an image");
+        let uri = data_uri(&image);
+        assert!(uri.starts_with("data:image/webp;base64,") && uri.len() < 1_000, "{}", uri.len());
     }
 
     #[test]

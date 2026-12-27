@@ -1,12 +1,12 @@
 //! Pages (Web milestone H): a component tree rendered on the server for
-//! one request, as a complete HTML document â€” whole, or streamed with its
+//! one request, as a complete HTML document — whole, or streamed with its
 //! slow parts following the first bytes.
 //!
 //! A [`Page`] is a head, a root component with its props, and how it
 //! renders ([`Strategy`]). [`render`] runs it: a `ComponentTree` per
 //! request, on the calling thread, with the request's services (the
 //! [`RequestInfo`], the render's island registry) and a [`HostExecutor`] of
-//! its own, so the render can wait for the data its components load â€” and
+//! its own, so the render can wait for the data its components load — and
 //! nothing process-wide is on the path. The renderer renders, runs the
 //! request's tasks until none is left (or the page's budget runs out), and
 //! renders again: a render may await, and is deterministic. When the
@@ -16,7 +16,7 @@
 //! The document ships JavaScript only when the tree has an interactive
 //! subtree (selective attachment, `W-IS-1`): each client component's root
 //! is marked `data-rn-i`, the page data (`#rn-data`) lists them with their
-//! state, and one module script â€” the runtime â€” attaches them.
+//! state, and one module script — the runtime — attaches them.
 //!
 //! ```
 //! use rustnative_core::{Component, Event, Node};
@@ -37,17 +37,19 @@
 //!
 //! let page = Page::new::<About>(Head::new("About", "What Rust Native is."), ()).lang("en");
 //! let rendered = render(page, &PageContext::new(Some(RequestInfo::get("/about"))));
-//! assert!(rendered.html.starts_with("<!doctype html><html lang=\"en\">"));
+//! assert!(rendered.html.starts_with("<!doctype html><html lang=\"en\" data-rn-build="));
 //! assert!(rendered.html.contains("<span id=\"about\""));
 //! assert!(!rendered.html.contains("<script"), "no interactive subtree, no JavaScript");
 //! ```
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use rustnative_core::{
-    Clock, Component, ComponentTree, HostExecutor, NodeId, Scheduler, Services, SystemClock, Theme,
+    Clock, Component, ComponentId, ComponentTree, HostExecutor, NodeId, Scheduler, Services,
+    SystemClock, Theme,
 };
 use serde_json::{Map, Value, json};
 
@@ -56,6 +58,7 @@ use crate::css::StyleSheet;
 use crate::dom::{Child, Element, Marks, Realizer};
 use crate::head::Head;
 use crate::html::{escape_into, json_for_script, render_into};
+use crate::image::ImageFiles;
 use crate::request::RequestInfo;
 
 /// How a page renders (`W-MF-2`), declared per route.
@@ -125,7 +128,9 @@ impl Page {
         }
     }
 
-    /// The document's language (`<html lang>`).
+    /// The document's language (`<html lang>`), as a BCP 47 tag. Without
+    /// it, the locale the page's tree renders in (`keys::LOCALE`), which is
+    /// what its translations and number formats are in.
     #[must_use]
     pub fn lang(mut self, lang: &str) -> Self {
         self.lang = Some(lang.to_owned());
@@ -147,9 +152,9 @@ impl Page {
         self
     }
 
-    /// Partial prerendering (`C06-1`): the page's static shell â€” rendered
+    /// Partial prerendering (`C06-1`): the page's static shell — rendered
     /// once with no request, every boundary a dynamic component is in left
-    /// as its fallback â€” is cached and sent at once, and the dynamic parts
+    /// as its fallback — is cached and sent at once, and the dynamic parts
     /// are streamed for each request. Implies [`Strategy::Streamed`].
     #[must_use]
     pub const fn partial(mut self) -> Self {
@@ -212,7 +217,7 @@ impl Page {
 pub struct PageContext {
     /// The request, if the render answers one.
     pub request: Option<RequestInfo>,
-    /// The application's services (HTTP, storage, â€¦); the render adds its
+    /// The application's services (HTTP, storage, …); the render adds its
     /// own extensions to them.
     pub services: Services,
     /// The URL path the runtime and client modules are served under
@@ -224,6 +229,12 @@ pub struct PageContext {
     pub clock: Arc<dyn Clock>,
     /// The build's version, which the runtime sends with server calls.
     pub version: Option<String>,
+    /// Which build the page is of: `<html data-rn-build>`, on every page. The
+    /// runtime swaps in a page of its own build only, and has the browser
+    /// load one of another. By default the runtime's hash
+    /// ([`crate::runtime::hash`]); an export's covers every file its pages
+    /// load, and a server's is its version, if it has one.
+    pub build: String,
     /// The application's offline and install settings, when it has them:
     /// every page then links the manifest and registers the service worker.
     pub pwa: Option<Arc<crate::pwa::Pwa>>,
@@ -239,18 +250,10 @@ pub struct PageContext {
     /// A development server's page: the runtime listens for rebuilds
     /// (`/_rn/dev`) and reloads, or shows the build's errors.
     pub dev: bool,
-    /// Rendering a prerendered shell: its inline `<style>` and `<script>`
-    /// carry [`SHELL_NONCE`], which each request's nonce replaces when the
-    /// cached shell is sent.
-    shell: bool,
+    /// What a prerendered shell's inline `<style>` and `<script>` carry
+    /// where a request's nonce goes ([`Shell::html`]).
+    shell: Option<String>,
 }
-
-/// What a prerendered shell's inline elements carry in place of a nonce:
-/// the shell is rendered once with no request, and each response that sends
-/// it substitutes its own CSP nonce, so the cached shell never carries one
-/// visitor's nonce to another and is never blocked by the policy. Text in
-/// the shell is escaped, so the marker cannot open an element of its own.
-pub const SHELL_NONCE: &str = "rn-shell-nonce-placeholder";
 
 impl std::fmt::Debug for PageContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -272,12 +275,13 @@ impl PageContext {
             base: String::new(),
             clock: Arc::new(SystemClock),
             version: None,
+            build: crate::runtime::hash().to_owned(),
             pwa: None,
             external_css: false,
             images: None,
             fonts: Vec::new(),
             dev: false,
-            shell: false,
+            shell: None,
         }
     }
 
@@ -299,8 +303,7 @@ impl PageContext {
     fn nonce(&self) -> &str {
         match &self.request {
             Some(request) => request.nonce.as_str(),
-            None if self.shell => SHELL_NONCE,
-            None => "",
+            None => self.shell.as_deref().unwrap_or_default(),
         }
     }
 }
@@ -360,6 +363,52 @@ struct Session {
     csrf: String,
     strategy: Strategy,
     sheet: StyleSheet,
+    /// The index of the render's first island: past those of the cached
+    /// shell it fills, which numbered its own.
+    first_island: usize,
+}
+
+/// The islands of the markup a response has sent, by index: each one's data
+/// as it was in the render that wrote the markup, so the browser attaches
+/// it to elements that show that state (`L7-F19`, L7.12).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Sent {
+    islands: BTreeMap<usize, Value>,
+    modules: Vec<&'static ClientModule>,
+    wasm: bool,
+}
+
+impl Sent {
+    /// Notes that `element` was sent, rendered with `realized`.
+    fn note(&mut self, element: &Element, realized: &Realized) {
+        if let Some(index) = element.get("data-rn-i").and_then(|index| index.parse().ok()) {
+            if let Some((spec, module, wasm)) = realized.islands.get(&index) {
+                self.islands.insert(index, spec.clone());
+                self.wasm |= wasm;
+                if let Some(module) = module.filter(|module| !self.modules.contains(module)) {
+                    self.modules.push(module);
+                }
+            }
+        }
+        for child in &element.children {
+            if let Child::Element(child) = child {
+                self.note(child, realized);
+            }
+        }
+    }
+
+    fn specs(&self) -> Vec<Value> {
+        self.islands.values().cloned().collect()
+    }
+}
+
+/// One rendering of a tree: its elements, and its islands' data, each with
+/// the client module it runs and whether it is a WebAssembly subtree.
+struct Realized {
+    element: Element,
+    /// The files of its images, which their store keeps while these live.
+    images: Vec<ImageFiles>,
+    islands: BTreeMap<usize, (Value, Option<&'static ClientModule>, bool)>,
 }
 
 impl Session {
@@ -407,7 +456,16 @@ impl Session {
             csrf: cx.request.as_ref().map(|request| request.csrf.clone()).unwrap_or_default(),
             strategy,
             sheet: StyleSheet::new(),
+            first_island: 0,
         }
+    }
+
+    /// The document of a page declared with `head`, `lang`, and `rtl`.
+    fn document(&self, head: Head, lang: Option<String>, rtl: bool) -> Document {
+        let lang = lang.unwrap_or_else(|| {
+            self.tree.environment(&rustnative_core::keys::LOCALE).tag().to_owned()
+        });
+        Document { head, lang, rtl }
     }
 
     /// One pump. The render's loop is the host's whole queue: every pump
@@ -455,32 +513,43 @@ impl Session {
         }
     }
 
-    /// The tree as elements, with its islands' specs.
-    fn realize(
-        &mut self,
-        cx: &PageContext,
-    ) -> (Element, Vec<Value>, Vec<&'static ClientModule>, bool) {
+    /// The tree as elements, with its islands' data.
+    fn realize(&mut self, cx: &PageContext) -> Realized {
         let view = self.tree.unresolved_view();
         let islands = self.render.islands();
         let mut marks = Marks {
             csrf: self.csrf.clone(),
             forms: self.render.forms(),
             links: self.render.links(),
-            images: cx.images.clone(),
+            images: cx.images.clone().map(|images| (images, cx.assets.clone())),
             client_only: self.strategy == Strategy::ClientOnly,
             ..Marks::default()
         };
-        for (index, island) in islands.iter().enumerate() {
+        for (index, island) in (self.first_island..).zip(&islands) {
             marks.islands.insert(island.owner, index);
+        }
+        if !marks.forms.is_empty() {
+            view.visit(&mut |node, _, _| {
+                let owner = node.id().owner().unwrap_or(ComponentId::ROOT);
+                if let Entry::Vacant(path) = marks.paths.entry(owner) {
+                    path.insert(self.tree.node_component_path(node.id()).unwrap_or_default());
+                }
+            });
         }
         let mut realizer = Realizer::with_marks(&mut self.sheet, "", &view, &marks);
         let element = realizer.root(&view);
         let flows: HashMap<usize, Value> = realizer.island_flows().into_iter().collect();
-        let mut specs = Vec::new();
-        let mut modules: Vec<&'static ClientModule> = Vec::new();
-        let mut wasm = false;
-        for (index, island) in islands.iter().enumerate() {
+        let images = realizer.image_files();
+        // A mistake of the application's, for whoever is writing it.
+        if cx.dev || cfg!(debug_assertions) {
+            for problem in realizer.field_problems() {
+                rustnative_core::log::error(&format!("rustnative-web: {problem}"));
+            }
+        }
+        let mut written = BTreeMap::new();
+        for (index, island) in (self.first_island..).zip(&islands) {
             let Some(flow) = flows.get(&index) else { continue };
+            let mut runs = None;
             let mut spec = Map::new();
             spec.insert("i".into(), json!(index));
             spec.insert("s".into(), island.state.clone());
@@ -494,12 +563,9 @@ impl Session {
                     }
                     spec.insert("m".into(), json!(module.url(&cx.assets)));
                     spec.insert("fns".into(), fns(module));
-                    if !modules.iter().any(|known| std::ptr::eq(*known, *module)) {
-                        modules.push(module);
-                    }
+                    runs = Some(*module);
                 }
                 IslandKind::Wasm { module, component, worker } => {
-                    wasm = true;
                     spec.insert("kind".into(), json!("wasm"));
                     spec.insert("m".into(), json!(format!("{}w/{module}.wasm", cx.assets)));
                     spec.insert("component".into(), json!(component));
@@ -513,23 +579,20 @@ impl Session {
                     if let Some(module) = then {
                         spec.insert("m".into(), json!(module.url(&cx.assets)));
                         spec.insert("fns".into(), fns(module));
-                        if !modules.iter().any(|known| std::ptr::eq(*known, *module)) {
-                            modules.push(module);
-                        }
+                        runs = Some(*module);
                     }
                 }
             }
             if self.strategy == Strategy::ClientOnly {
                 spec.insert("fresh".into(), json!(true));
             }
-            specs.push(Value::Object(spec));
-        }
-        for module in &modules {
-            for token in module.tokens {
+            for token in runs.iter().flat_map(|module| module.tokens) {
                 self.sheet.note_token(token);
             }
+            let wasm = matches!(island.kind, IslandKind::Wasm { .. });
+            written.insert(index, (Value::Object(spec), runs, wasm));
         }
-        (element, specs, modules, wasm)
+        Realized { element, images, islands: written }
     }
 }
 
@@ -547,33 +610,32 @@ fn fns(module: &ClientModule) -> Value {
     )
 }
 
-/// The document up to and including `<body>`.
 /// A page's head and document attributes, kept while its tree renders.
 struct Document {
     head: Head,
-    lang: Option<String>,
+    lang: String,
     rtl: bool,
 }
 
+/// The document up to and including `<body>`.
 fn document_start(document: &Document, cx: &PageContext, css: &str, preload: &[String]) -> String {
     let nonce = cx.nonce();
-    let mut out = String::from("<!doctype html><html");
-    if let Some(lang) = &document.lang {
-        out.push_str(" lang=\"");
-        escape_into(&mut out, lang);
-        out.push('"');
-    }
+    let mut out = String::from("<!doctype html><html lang=\"");
+    escape_into(&mut out, &document.lang);
+    out.push('"');
     if document.rtl {
         out.push_str(" dir=\"rtl\"");
     }
-    out.push_str("><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
+    out.push_str(" data-rn-build=\"");
+    escape_into(&mut out, &cx.build);
+    out.push_str("\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">");
     out.push_str(&document.head.render(nonce));
     if let Some(pwa) = &cx.pwa {
         out.push_str(&pwa.head(&cx.base));
     }
     for face in &cx.fonts {
         out.push_str("<link rel=\"preload\" as=\"font\" type=\"font/ttf\" crossorigin href=\"");
-        escape_into(&mut out, crate::html::address(&face.url));
+        escape_into(&mut out, crate::html::address(&under(cx, &face.url)));
         out.push_str("\">");
     }
     for url in preload {
@@ -592,12 +654,19 @@ fn document_start(document: &Document, cx: &PageContext, css: &str, preload: &[S
     out
 }
 
+/// The framework asset `url` (`/_rn/…`) where this application serves it:
+/// below its prefix.
+fn under(cx: &PageContext, url: &str) -> String {
+    url.strip_prefix("/_rn/").map_or_else(|| url.to_owned(), |rest| format!("{}{rest}", cx.assets))
+}
+
 /// `css` with the site's font faces first.
 fn with_fonts(cx: &PageContext, css: String) -> String {
     if cx.fonts.is_empty() {
         return css;
     }
-    let mut out: String = cx.fonts.iter().map(|face| face.css.as_str()).collect();
+    let mut out: String =
+        cx.fonts.iter().map(|face| face.css.replace(&face.url, &under(cx, &face.url))).collect();
     out.push_str(&css);
     out
 }
@@ -651,29 +720,56 @@ fn document_end(out: &mut String, cx: &PageContext, specs: &[Value]) {
 #[must_use]
 pub fn render(page: Page, cx: &PageContext) -> RenderedPage {
     let Page { head, lang, rtl, build, theme, strategy, budget, status, .. } = page;
-    let document = Document { head, lang, rtl };
     let mut session = Session::start(&build, theme, strategy, cx);
     session.settle(budget);
-    let (element, specs, modules, wasm) = session.realize(cx);
+    let document = session.document(head, lang, rtl);
+    let realized = session.realize(cx);
+    let mut sent = Sent::default();
+    sent.note(&realized.element, &realized);
     let css = with_fonts(cx, session.sheet.css(&session.theme));
-    let preload: Vec<String> = modules.iter().map(|module| module.url(&cx.assets)).collect();
+    let preload: Vec<String> = sent.modules.iter().map(|module| module.url(&cx.assets)).collect();
     let mut html = document_start(&document, cx, &css, &preload);
-    render_into(&mut html, &element);
-    document_end(&mut html, cx, &specs);
+    render_into(&mut html, &realized.element);
+    document_end(&mut html, cx, &sent.specs());
     let stylesheet = cx.external_css.then(|| (stylesheet_url(cx, &css), css));
-    RenderedPage { html, status, modules, dynamic: session.render.is_dynamic(), wasm, stylesheet }
+    let dynamic = session.render.is_dynamic();
+    RenderedPage { html, status, modules: sent.modules, dynamic, wasm: sent.wasm, stylesheet }
 }
 
 /// A page's static shell (`C06-1`): the document up to its first hole
 /// filling, rendered once with no request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Shell {
-    /// The document's start and the body with each boundary's fallback.
-    pub html: String,
+    /// The document's start and the body with each boundary's fallback, cut
+    /// where a nonce goes.
+    parts: Vec<String>,
     /// The element ids of the boundaries left for each request to fill.
     pub holes: Vec<String>,
     /// The classes the shell's stylesheet already has.
     classes: BTreeSet<String>,
+    /// The islands in it, with the state its markup shows.
+    sent: Sent,
+    /// The files of the images it names: they are there as long as it is.
+    images: Vec<ImageFiles>,
+}
+
+impl Shell {
+    /// The shell for a response whose policy has `nonce`. The cached shell
+    /// itself carries none, so one visitor's never reaches another; and the
+    /// nonce goes only where the shell's own elements have one, whatever
+    /// the page's text says (`L7-F17`).
+    #[must_use]
+    pub fn html(&self, nonce: &str) -> String {
+        let mut escaped = String::new();
+        escape_into(&mut escaped, nonce);
+        self.parts.join(&escaped)
+    }
+
+    /// The files of the images it names, which it keeps while it lives.
+    #[must_use]
+    pub fn images(&self) -> &[ImageFiles] {
+        &self.images
+    }
 }
 
 /// The script a streamed document defines once: fills a boundary from its
@@ -708,23 +804,34 @@ fn boundary_ids(render: &ServerRender) -> Vec<(NodeId, String)> {
 /// route's cache.
 #[must_use]
 pub fn prerender_shell(page: &Page, cx: &PageContext) -> Shell {
-    let cx = PageContext { request: None, shell: true, ..cx.clone() };
-    let document = Document { head: page.head.clone(), lang: page.lang.clone(), rtl: page.rtl };
+    let mut cx = PageContext { request: None, shell: None, ..cx.clone() };
     let mut session = Session::start(&page.build, page.theme.clone(), page.strategy, &cx);
     // The shell is what renders without waiting: whatever a component
     // loads is a hole.
     session.pump_ready();
-    let (element, _, _, _) = session.realize(&cx);
+    let document = session.document(page.head.clone(), page.lang.clone(), page.rtl);
+    let realized = session.realize(&cx);
+    let mut sent = Sent::default();
+    sent.note(&realized.element, &realized);
     let css = session.sheet.css(&session.theme);
-    let mut html = document_start(&document, &cx, &css, &[]);
-    render_into(&mut html, &element);
+    let mut body = String::new();
+    render_into(&mut body, &realized.element);
+    // Cut at a marker the page itself does not contain.
+    let without = document_start(&document, &cx, &css, &[]);
+    #[expect(clippy::maybe_infinite_iter, reason = "a page has room for only so many of them")]
+    let marker = (0_u64..)
+        .map(|n| format!("rn-nonce-{n}"))
+        .find(|marker| !without.contains(marker) && !body.contains(marker));
+    cx.shell.clone_from(&marker);
+    let html = document_start(&document, &cx, &css, &[]) + &body;
+    let parts = html.split(cx.nonce()).map(str::to_owned).collect();
     let holes = boundary_ids(&session.render)
         .into_iter()
         .filter(|(id, _)| session.render.unresolved().contains(id))
         .map(|(_, key)| key)
         .collect();
     let classes = session.sheet.classes().map(str::to_owned).collect();
-    Shell { html, holes, classes }
+    Shell { parts, holes, classes, sent, images: realized.images }
 }
 
 /// Renders `page` streamed: `emit` receives the shell at once, then each
@@ -740,22 +847,32 @@ pub fn render_streamed(
     emit: &mut dyn FnMut(String) -> bool,
 ) -> RenderedPage {
     let Page { head, lang, rtl, build, theme, strategy, budget, status, .. } = page;
-    let document = Document { head, lang, rtl };
     let nonce = cx.nonce().to_owned();
     let mut session = Session::start(&build, theme, strategy, cx);
     session.pump_ready();
+    // What the browser has of each island: outside the boundaries nothing
+    // changes once sent, so an island there keeps the state it was sent
+    // with, and one in a boundary has the state its boundary brought.
+    let mut islands = shell.map(|shell| shell.sent.clone()).unwrap_or_default();
+    session.first_island = islands.islands.keys().next_back().map_or(0, |last| last + 1);
 
     // The shell: sent before anything is awaited.
     let (mut first, mut sent, mut open): (String, BTreeSet<String>, Vec<String>);
     if let Some(shell) = shell {
-        first = shell.html.replace(SHELL_NONCE, &nonce);
+        first = shell.html(&nonce);
+        // Its browser asks for its images next, and the shell may be
+        // dropped by then (`L7-F13`).
+        if let Some(images) = &cx.images {
+            images.mark_used(&shell.images);
+        }
         sent = shell.classes.clone();
         open = shell.holes.clone();
     } else {
-        let (element, _, _, _) = session.realize(cx);
+        let realized = session.realize(cx);
+        islands.note(&realized.element, &realized);
         let css = session.sheet.css(&session.theme);
-        first = document_start(&document, cx, &css, &[]);
-        render_into(&mut first, &element);
+        first = document_start(&session.document(head, lang, rtl), cx, &css, &[]);
+        render_into(&mut first, &realized.element);
         sent = session.sheet.classes().map(str::to_owned).collect();
         let unresolved = session.render.unresolved();
         open = boundary_ids(&session.render)
@@ -787,7 +904,7 @@ pub fn render_streamed(
         let ready: Vec<String> =
             open.iter().filter(|id| !unresolved.contains(id)).cloned().collect();
         if !ready.is_empty() {
-            let (element, _, _, _) = session.realize(cx);
+            let realized = session.realize(cx);
             let mut chunk = String::new();
             let new_rules: Vec<(String, String)> = session
                 .sheet
@@ -804,7 +921,8 @@ pub fn render_streamed(
                 style(&mut chunk, &nonce, &css);
             }
             for id in &ready {
-                if let Some(boundary) = find(&element, id) {
+                if let Some(boundary) = find(&realized.element, id) {
+                    islands.note(boundary, &realized);
                     chunk.push_str("<template id=\"rn-f-");
                     escape_into(&mut chunk, id);
                     chunk.push_str("\">");
@@ -828,16 +946,15 @@ pub fn render_streamed(
         }
     }
 
-    let (_, specs, modules, wasm) = session.realize(cx);
     let mut end = String::new();
-    document_end(&mut end, cx, &specs);
+    document_end(&mut end, cx, &islands.specs());
     emit(end);
     RenderedPage {
         html: String::new(),
         status,
-        modules,
+        modules: islands.modules,
         dynamic: session.render.is_dynamic(),
-        wasm,
+        wasm: islands.wasm,
         stylesheet: None,
     }
 }

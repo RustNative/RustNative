@@ -48,6 +48,17 @@ fn corpus() -> Vec<Node> {
         Node::checkbox("agree", "I agree", true),
         Node::toggle("wifi", "Wi-Fi", false),
         Node::radio("small", "Small", true),
+        Node::row(
+            "questions",
+            ["first", "second"].map(|question| {
+                Node::column(
+                    question,
+                    ["yes", "no"].map(|answer| {
+                        Node::radio(format!("{question}-{answer}"), answer, answer == "no")
+                    }),
+                )
+            }),
+        ),
         Node::slider("volume", 3, 0, 10),
         Node::spinner("count", 2, 0, 9),
         Node::progress("load", Some(40)),
@@ -176,6 +187,12 @@ fn corpus() -> Vec<Node> {
             ],
         ),
         Node::label("hidden", "gone").hidden(true),
+        // L7-F17: an `&` of the application's own.
+        Node::label("ampersand", "a").with_style(VisualStyle::new().typography(Typography {
+            family: "Black & White".into(),
+            size: 18,
+            weight: 400,
+        })),
     ]
 }
 
@@ -281,6 +298,7 @@ const made = () => {
     setAttribute: (name, value) => attrs.set(name, String(value)),
     removeAttribute: (name) => attrs.delete(name),
     getAttribute: (name) => attrs.get(name) ?? null,
+    getRootNode: () => document,
   };
 };
 globalThis.document = { createElement: made, activeElement: null };
@@ -320,6 +338,206 @@ process.stdout.write(JSON.stringify(seen));
     );
 }
 
+// U36 N2, for the browser: its own JSON error quotes the text, and a
+// difference quoted both sides, on the page's console.
+#[test]
+fn what_a_page_cannot_use_is_reported_without_what_it_holds() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+globalThis.document = { cookie: "", querySelector: () => null };
+globalThis.localStorage = { getItem: () => "hunter2" };
+globalThis.fetch = async () => new Response("hunter2");
+const loaded = await new Promise((deliver) => rn.perform({ deliver }, "load", ["key", (answer) => answer]));
+const field = { nodeType: 1, localName: "input", childNodes: [], getAttribute: () => "hunter2" };
+process.stdout.write(JSON.stringify([
+  await rn.callServer("f", null), loaded,
+  rn.mismatch(field, { t: "input", a: [["value", "hunter3"]] }),
+  rn.mismatch({ nodeType: 3, nodeValue: "hunter2" }, "hunter3"),
+]));
+"#;
+    let error = "it is not JSON";
+    assert_eq!(
+        run_node(script, &Value::Null),
+        json!([{ "Err": { "Decode": error } }, { "Err": error }, "/input: @value", ": text"])
+    );
+}
+
+// U41 re-review of the landing merge, L1: a frame cut short was quoted, with
+// the value of a masked field in it.
+#[test]
+fn a_frame_that_is_no_json_is_not_quoted() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+globalThis.location = new URL("https://example.test/");
+let socket;
+globalThis.WebSocket = class { constructor() { socket = this; } };
+rn.LiveIsland.prototype.connect.call({ spec: { url: "/live" }, ended: false, receive() {} });
+let error = null;
+try { socket.onmessage({ data: 'hunter2' }); } catch (thrown) { error = thrown.message; }
+process.stdout.write(JSON.stringify(error));
+"#;
+    assert_eq!(run_node(script, &Value::Null), json!("it is not JSON"));
+    // Everything else is read by the same function.
+    assert_eq!(rustnative_web::runtime::RUNTIME_JS.matches("JSON.parse(").count(), 1);
+}
+
+// U41 landing merge: the session's first tree put its own value back into a
+// masked field the person had emptied, which looks as if it held none.
+#[test]
+fn a_masked_field_emptied_before_the_first_frame_stays_empty() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+const shown = { t: "input", a: [["id", "pin"], ["type", "password"], ["value", "one"]] };
+const first = (unanswered) => {
+  const field = { nodeType: 1, localName: "input", id: "pin", type: "password", value: "", childNodes: [] };
+  field.getAttribute = (name) => ({ id: "pin", type: "password" })[name] ?? null;
+  globalThis.document = { getElementById: () => field };
+  rn.LiveIsland.prototype.show.call({ tree: null, root: field, shown, owed: false, unanswered: () => new Set(unanswered) });
+  return field.value;
+};
+process.stdout.write(JSON.stringify([first([]), first(["pin"])]));
+"#;
+    assert_eq!(run_node(script, &Value::Null), json!(["one", ""]));
+}
+
+// U41 landing merge: the copy was made once the cache was open, when the page
+// had read the answer already and it could not be copied any more.
+#[test]
+fn the_worker_copies_an_asset_for_its_cache_before_the_page_reads_it() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import { readFileSync } from "node:fs";
+const worker = JSON.parse(readFileSync(process.argv[2], "utf8")).replace(/= __RN_\w+__;/g, "= [];");
+const handlers = {};
+const kept = [];
+const waits = [];
+globalThis.self = { location: new URL("https://example.test/_rn/sw.js"), addEventListener: (type, run) => { handlers[type] = run; } };
+globalThis.fetch = async () => new Response("module");
+const cache = { put: async (_, response) => { kept.push(await response.text()); } };
+globalThis.caches = {
+  match: async () => undefined,
+  open: () => new Promise((opened) => setTimeout(() => opened(cache), 20)),
+};
+new Function(worker)();
+const ask = async () => {
+  let answer;
+  handlers.fetch({
+    request: new Request("https://example.test/_rn/rn.1.js"),
+    respondWith: (response) => { answer = response; },
+    waitUntil: (work) => waits.push(work),
+  });
+  const read = await (await answer).text();
+  await Promise.all(waits);
+  return read;
+};
+const read = await ask();
+// A part of one is not the asset, and a cache that fails is not the server.
+globalThis.fetch = async () => new Response("part", { status: 206 });
+const part = await ask();
+caches.match = async () => { throw new Error("the storage failed"); };
+process.stdout.write(JSON.stringify([read, part, await ask(), kept]));
+"#;
+    let seen = run_node(script, &json!(rustnative_web::runtime::SW_JS));
+    let expected = json!(["module", "part", "part", ["module"]]);
+    assert_eq!(seen, expected, "what the page read, and what is kept");
+}
+
+// U41 re-review of the landing merge, L2 and L3: a full or refused storage
+// hid the page the server sent behind the offline page, and told the page
+// that a call the server had run was queued.
+#[test]
+fn a_worker_whose_storage_fails_hands_back_what_the_server_said() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import { readFileSync } from "node:fs";
+const worker = JSON.parse(readFileSync(process.argv[2], "utf8")).replace(/= __RN_\w+__;/g, "= [];");
+const handlers = {};
+globalThis.self = { location: new URL("https://example.test/_rn/sw.js"), addEventListener: (type, run) => { handlers[type] = run; } };
+let log = [];
+let full = false;
+globalThis.caches = {
+  match: async (_, { cacheName }) => (cacheName.startsWith("rn-assets") ? new Response("offline page") : undefined),
+  open: async () => ({ put: async (_, response) => { if (full) throw new Error("full"); log.push(`kept ${await response.text()}`); } }),
+  delete: async () => { log.push("pages dropped"); return true; },
+};
+const refuses = { open() { throw new Error("refused"); } };
+// A full storage ends a transaction with `abort` alone.
+const aborts = { open() {
+  const open = { result: { close() {}, transaction: () => {
+    const transaction = { error: new Error("full"), objectStore: () => ({ get: () => ({}), count: () => ({}) }) };
+    setTimeout(() => transaction.onabort?.());
+    return transaction;
+  } } };
+  setTimeout(() => open.onsuccess());
+  return open;
+} };
+new Function(worker)();
+const ask = async (path, storage, reply, init = {}) => {
+  log = [];
+  globalThis.indexedDB = storage;
+  globalThis.fetch = async () => { if (!reply) throw new TypeError("no network"); return new Response(...reply); };
+  const request = new Request(`https://example.test${path}`, init);
+  if (!init.method) Object.defineProperty(request, "mode", { value: "navigate" });
+  const waits = [];
+  let answer;
+  handlers.fetch({ request, respondWith: (response) => { answer = response; }, waitUntil: (work) => waits.push(work) });
+  const response = await Promise.race([answer, new Promise((late) => setTimeout(() => late(new Response("no answer")), 500))]);
+  const said = [response.status, await response.text(), response.headers.get("x-rn-queued")];
+  await Promise.all(waits);
+  return [...said, ...log];
+};
+const page = (headers) => ["page", { headers: { "x-rn-offline": "keep", ...headers } }];
+const post = { method: "POST", body: "{}", headers: { "idempotency-key": "k" } };
+const owner = { "x-rn-owner": "ada" };
+const out = {
+  kept: await ask("/", refuses, page({})),
+  refused: await ask("/", refuses, page(owner)),
+  aborted: await ask("/", aborts, page(owner)),
+  offline: await ask("/", refuses, null),
+  ran: await ask("/_fn/f", refuses, ["ran", { headers: owner }], post),
+  "ran, aborted": await ask("/_fn/f", aborts, ["ran", { headers: owner }], post),
+  running: await ask("/_fn/f", refuses, ["running", { status: 409, headers: { "retry-after": "5" } }], post),
+  unsent: await ask("/_fn/f", refuses, null, post),
+};
+full = true;
+out.full = await ask("/", refuses, page({}));
+process.stdout.write(JSON.stringify(out));
+"#;
+    let dropped = |text: &str| json!([200, text, null, "pages dropped"]);
+    assert_eq!(
+        run_node(script, &json!(rustnative_web::runtime::SW_JS)),
+        json!({
+            "kept": [200, "page", null, "kept page"],
+            "refused": dropped("page"),
+            "aborted": dropped("page"),
+            "offline": [200, "offline page", null],
+            "ran": dropped("ran"),
+            "ran, aborted": dropped("ran"),
+            "running": [409, "running", null],
+            "unsent": [503, r#"{"error":"offline: the call was not sent"}"#, null],
+            "full": [200, "page", null],
+        })
+    );
+}
+
 // Re-review N2: the runtime kept every island's state in the browser's
 // storage by itself, a login form's password with it.
 #[test]
@@ -335,13 +553,15 @@ const listeners = () => {
   return { addEventListener: (type, run) => { (all[type] ??= []).push(run); }, fire: (type, event = {}) => { for (const run of all[type] ?? []) run(event); } };
 };
 class Part {
-  constructor(tag) { Object.assign(this, { nodeType: 1, localName: tag, childNodes: [], parentNode: null, value: "", style: {}, attrs: new Map() }, listeners()); }
+  constructor(tag) { Object.assign(this, { nodeType: 1, localName: tag, childNodes: [], parentNode: null, value: "", style: {}, dataset: {}, attrs: new Map() }, listeners()); }
   get id() { return this.attrs.get("id") ?? ""; }
   get type() { return this.attrs.get("type") ?? "text"; }
   get firstChild() { return this.childNodes[0] ?? null; }
   setAttribute(name, value) { this.attrs.set(name, String(value)); }
   removeAttribute(name) { this.attrs.delete(name); }
   getAttribute(name) { return this.attrs.get(name) ?? null; }
+  getRootNode() { return document; }
+  contains(other) { return other === this || this.childNodes.some((child) => child.contains?.(other)); }
   appendChild(child) { child.parentNode = this; this.childNodes.push(child); return child; }
   insertBefore(child, before) {
     this.childNodes = this.childNodes.filter((each) => each !== child);
@@ -392,9 +612,10 @@ const worker = { postMessage() {} };
 globalThis.CSSStyleSheet = class { cssRules = []; insertRule() {} replaceSync() {} };
 globalThis.CustomEvent = class {};
 globalThis.EventSource = class { constructor() { return source; } };
-globalThis.DOMParser = class { parseFromString() { return { title: "", head: new Page(), body: new Part("body"), documentElement: new Part("html"), querySelectorAll: () => [] }; } };
+globalThis.DOMParser = class { parseFromString() { return { title: "", getElementById: () => null, head: new Page(), body: new Part("body"), documentElement: new Part("html"), querySelectorAll: () => [] }; } };
 class Page extends Part { querySelector() { return null; } querySelectorAll() { return []; } }
 globalThis.window = page;
+globalThis.addEventListener = page.addEventListener;
 globalThis.scrollX = globalThis.scrollY = 0;
 globalThis.scrollTo = () => {};
 globalThis.location = new URL("https://example.test/");
@@ -420,7 +641,7 @@ const root = new Part("div");
 new Part("body").appendChild(root);
 const shown = module(`${typed} view(state) { return ${field(false)}; }`);
 rn.islands[5] = new rn.LiveIsland({ i: 5, m: shown, s: {} }, root);
-for (const type of ["password", "text"]) rn.islands[5].receive({ frame: "dom", acknowledged: 0, element: { t: "input", k: "field", a: [["id", "i5-field"], ["type", type]] } });
+for (const type of ["password", "text"]) rn.islands[5].receive({ frame: "dom", acknowledged: 0, snapshot: {}, element: { t: "input", k: "field", a: [["id", "i5-field"], ["type", type]] } });
 await rn.islands[5].handoff();
 await settle();
 out.shown = [rn.islands[4], rn.islands[5]].map((island) => island.root.find("field").type);
@@ -445,13 +666,13 @@ await left(function update() { rn.applyUpdate(); });
 await left(async function navigation() { await rn.go("https://example.test/next"); });
 process.stdout.write(JSON.stringify(out), () => process.exit(0));
 "#;
-    let kept = json!([{ "3": { "anything": "kept" } }]);
+    let kept = json!([{ "3": { "state": { "anything": "kept" } } }]);
     assert_eq!(
         run_node(script, &json!([])),
         json!({
             "old": [],
             "shown": ["text", "text"],
-            "persisted": { "rn:persist:it3": r#"{"anything":"kept"}"# },
+            "persisted": { "rn:persist:it3": r#"{"state":{"anything":"kept"}}"# },
             "pagehide": kept, "pagehide clear": true,
             "reload": kept, "reload clear": true,
             "update": kept, "update clear": true,
@@ -542,7 +763,6 @@ fn hashing_and_number_formatting_agree_with_rust() {
                 "text": text,
                 "hash": rustnative_web::hash::cyrb53(text),
                 "len": text.len(),
-                "chars": text.chars().count(),
                 "trim": text.trim(),
                 "upper": text.to_uppercase(),
                 "lower": text.to_lowercase(),
@@ -558,7 +778,7 @@ const floats = input.floats.map((c) => {
   const v = c.negative_zero ? -0 : c.value;
   return { display: rn.float(v, "f64"), debug: rn.debugFloat(v), p0: rn.fixed(v, 0), p2: rn.fixed(v, 2), p5: rn.fixed(v, 5), f32: rn.float(Math.fround(v), "f32") };
 });
-const text = input.text.map((c) => ({ hash: rn.cyrb53(c.text), len: rn.utf8len(c.text), chars: rn.charCount(c.text),
+const text = input.text.map((c) => ({ hash: rn.cyrb53(c.text), len: rn.utf8len(c.text),
   trim: rn.trim(c.text), upper: c.text.toUpperCase(), lower: c.text.toLowerCase(), debug: rn.debugString(c.text, '"') }));
 process.stdout.write(JSON.stringify({ floats, text }));
 "#;
@@ -575,7 +795,7 @@ process.stdout.write(JSON.stringify({ floats, text }));
         }
     }
     for (case, result) in text.iter().zip(results["text"].as_array().unwrap()) {
-        for field in ["hash", "len", "chars", "trim", "upper", "lower", "debug"] {
+        for field in ["hash", "len", "trim", "upper", "lower", "debug"] {
             if case[field] != result[field] {
                 failures.push(format!(
                     "{:?} {field}: rust {} js {}",
@@ -604,7 +824,7 @@ const heardBy = (make) => {
     nodeType: 3, nodeValue: "shown", parentNode: null,
     addEventListener: (type, handler) => { (handlers[type] ??= []).push(handler); },
   };
-  const field = { nodeType: 1, id: "i0-name", localName: "input", type: "text", value: "", parentNode: root };
+  const field = { nodeType: 1, id: "i0-name", localName: "input", type: "text", value: "", parentNode: root, getAttribute: () => null };
   root.getRootNode = () => ({ activeElement: field });
   const heard = [];
   const island = make(root, (event) => { heard.push(event); });
@@ -694,5 +914,44 @@ setTimeout(() => process.stdout.write(JSON.stringify(order)), 50);
         order,
         json!(["microtask", "resume 1", "resume 2", "its microtask", "resume 3"]),
         "resumes run in order, each as its own task"
+    );
+}
+
+/// L7-F14: a body and a stored value cross to a WebAssembly subtree and
+/// back byte for byte, whatever they hold; what an earlier runtime stored
+/// as text (frozen: `rn:w:`, until 2026-12) is read as the bytes it was.
+#[test]
+fn a_subtrees_bytes_arrive_as_they_were_sent() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+const kept = new Map([["rn:w:old", "h\u00e9llo \ud83d\ude80"]]);
+globalThis.localStorage = {
+  getItem: (key) => kept.get(key) ?? null,
+  setItem: (key, value) => { kept.set(key, String(value)); },
+  removeItem: (key) => { kept.delete(key); },
+};
+globalThis.location = new URL("http://app.test/");
+globalThis.fetch = async (url, options) => new Response(options.body, { status: 200 });
+const all = String.fromCharCode(...Array(256).keys());
+const same = {};
+const echo = await rn.serviceRequest({ kind: "fetch", method: "POST", url: "http://api.test/", body: all, headers: [] });
+same.fetch = echo.body === all;
+await rn.serviceRequest({ kind: "storage_set", key: "all", value: all });
+same.stored = (await rn.serviceRequest({ kind: "storage_get", key: "all" })).value === all;
+const text = async (key) => Buffer.from((await rn.serviceRequest({ kind: "storage_get", key })).value, "latin1").toString("utf8");
+same.old = await text("old") === "h\u00e9llo \ud83d\ude80";
+await rn.serviceRequest({ kind: "storage_set", key: "old", value: "new" });
+same.rewritten = await text("old") === "new" && !kept.has("rn:w:old");
+await rn.serviceRequest({ kind: "storage_remove", key: "old" });
+same.removed = (await rn.serviceRequest({ kind: "storage_get", key: "old" })).value === null;
+process.stdout.write(JSON.stringify(same));
+"#;
+    assert_eq!(
+        run_node(script, &Value::Null),
+        json!({ "fetch": true, "stored": true, "old": true, "rewritten": true, "removed": true })
     );
 }

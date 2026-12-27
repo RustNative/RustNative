@@ -30,8 +30,11 @@
 //!
 //! [`HostExecutor`]: rustnative_core::HostExecutor
 
-use rustnative_core::{Component, ComponentContext, Event, Node};
+use rustnative_core::{
+    Component, ComponentContext, Event, HttpRequest, HttpResponse, Node, Redirects, ServiceError,
+};
 use serde::Serialize;
+use serde_json::{Value, json};
 
 use crate::client::{Island, IslandKind, ServerRender};
 
@@ -190,6 +193,95 @@ macro_rules! wasm_subtree {
     };
 }
 
+/// `bytes` as text, one character (U+0000 to U+00FF) to a byte: how they
+/// cross to the runtime, unchanged whatever they hold (`L7-F14`).
+fn bytes_text(bytes: &[u8]) -> String {
+    bytes.iter().copied().map(char::from).collect()
+}
+
+/// The bytes [`bytes_text`] wrote, or `None` for text it did not write.
+fn text_bytes(text: &str) -> Option<Vec<u8>> {
+    text.chars().map(|character| u8::try_from(character).ok()).collect()
+}
+
+/// The error the runtime answered a request with, if it did.
+fn error(answer: &Value) -> Option<ServiceError> {
+    answer.get("error").and_then(Value::as_str).map(ServiceError::new)
+}
+
+/// The bytes `answer` has at `field`, if any.
+fn answered_bytes(answer: &Value, field: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+    let Some(text) = answer.get(field).and_then(Value::as_str) else { return Ok(None) };
+    text_bytes(text).map(Some).ok_or_else(|| {
+        ServiceError::new(format!("the runtime answered a {field} that is not bytes"))
+    })
+}
+
+/// `request` as the runtime reads it (`serviceRequest`).
+#[doc(hidden)]
+#[must_use]
+pub fn fetch(request: &HttpRequest) -> Value {
+    json!({
+        "kind": "fetch",
+        "url": request.url(),
+        "method": request.method().as_str(),
+        "headers": request.headers(),
+        "body": bytes_text(request.body_bytes()),
+        // The request's limits (L3-F36), which `rn.js` applies.
+        "timeout": u64::try_from(request.time_limit().as_millis()).unwrap_or(u64::MAX),
+        "limit": request.response_limit(),
+        "redirect": if request.redirect_policy() == Redirects::Stop { "manual" } else { "follow" },
+    })
+}
+
+/// The response in the runtime's `answer` to `request` ([`fetch`]).
+///
+/// # Errors
+///
+/// The request failed, or the server redirected one that does not follow
+/// redirects.
+#[doc(hidden)]
+pub fn fetched(request: &HttpRequest, answer: &Value) -> Result<HttpResponse, ServiceError> {
+    if let Some(error) = error(answer) {
+        return Err(error);
+    }
+    let status = answer
+        .get("status")
+        .and_then(Value::as_u64)
+        .and_then(|status| u16::try_from(status).ok())
+        .unwrap_or(0);
+    // A browser answers a redirect it was told not to follow with an
+    // opaque response (status 0, no `Location`), so a scoped
+    // request, which follows redirects itself to check each hop
+    // against its grant, cannot follow it here: say so rather than
+    // hand back an empty success (U37 fix round 1, review L6).
+    if status == 0 && request.redirect_policy() == Redirects::Stop {
+        return Err(ServiceError::new(
+            "the server redirected, and a browser does not expose where to; a request \
+             scoped to granted origins cannot follow it here",
+        ));
+    }
+    let body = answered_bytes(answer, "body")?.unwrap_or_default();
+    let headers = answer
+        .get("headers")
+        .and_then(|headers| serde_json::from_value(headers.clone()).ok())
+        .unwrap_or_default();
+    Ok(HttpResponse::new(status, headers, body))
+}
+
+#[cfg(test)]
+mod tests {
+    // L7-F14, L7.10
+    #[test]
+    fn every_byte_crosses_to_the_runtime_and_back_unchanged() {
+        let bytes: Vec<u8> = (0..=u8::MAX).collect();
+        let text = super::bytes_text(&bytes);
+        assert_eq!(text.chars().count(), bytes.len());
+        assert_eq!(super::text_bytes(&text), Some(bytes));
+        assert_eq!(super::text_bytes("\u{100}"), None, "not a byte");
+    }
+}
+
 /// The browser host a `wasm_subtree!` module runs its component in.
 #[cfg(target_arch = "wasm32")]
 #[doc(hidden)]
@@ -209,6 +301,8 @@ pub mod host {
     };
     use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
+
+    use super::{answered_bytes, bytes_text, error, fetch, fetched};
 
     #[link(wasm_import_module = "rn")]
     unsafe extern "C" {
@@ -456,55 +550,13 @@ pub mod host {
         Request { id }
     }
 
-    fn error(answer: &Value) -> Option<ServiceError> {
-        answer.get("error").and_then(Value::as_str).map(ServiceError::new)
-    }
-
     /// The component's services, carried out by the runtime.
     struct Bridge;
 
     #[async_trait::async_trait]
     impl HttpService for Bridge {
         async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
-            let headers: Vec<(String, String)> = request.headers().to_vec();
-            let answer = self::request(&json!({
-                "kind": "fetch",
-                "url": request.url(),
-                "method": request.method().as_str(),
-                "headers": headers,
-                "body": String::from_utf8_lossy(request.body_bytes()),
-                // The request's limits (L3-F36), which `rn.js` applies.
-                "timeout": u64::try_from(request.time_limit().as_millis()).unwrap_or(u64::MAX),
-                "limit": request.response_limit(),
-                "redirect": if request.redirect_policy() == rustnative_core::Redirects::Stop { "manual" } else { "follow" },
-            }))
-            .await;
-            if let Some(error) = error(&answer) {
-                return Err(error);
-            }
-            let status = answer
-                .get("status")
-                .and_then(Value::as_u64)
-                .and_then(|status| u16::try_from(status).ok())
-                .unwrap_or(0);
-            // A browser answers a redirect it was told not to follow with an
-            // opaque response (status 0, no `Location`), so a scoped
-            // request, which follows redirects itself to check each hop
-            // against its grant, cannot follow it here: say so rather than
-            // hand back an empty success (U37 fix round 1, review L6).
-            if status == 0 && request.redirect_policy() == rustnative_core::Redirects::Stop {
-                return Err(ServiceError::new(
-                    "the server redirected, and a browser does not expose where to; a request \
-                     scoped to granted origins cannot follow it here",
-                ));
-            }
-            let body =
-                answer.get("body").and_then(Value::as_str).unwrap_or_default().as_bytes().to_vec();
-            let headers = answer
-                .get("headers")
-                .and_then(|headers| serde_json::from_value(headers.clone()).ok())
-                .unwrap_or_default();
-            Ok(HttpResponse::new(status, headers, body))
+            fetched(&request, &self::request(&fetch(&request)).await)
         }
     }
 
@@ -515,11 +567,11 @@ pub mod host {
             if let Some(error) = error(&answer) {
                 return Err(error);
             }
-            Ok(answer.get("value").and_then(Value::as_str).map(|value| value.as_bytes().to_vec()))
+            answered_bytes(&answer, "value")
         }
 
         async fn set(&self, key: String, value: Vec<u8>) -> Result<(), ServiceError> {
-            let value = String::from_utf8_lossy(&value).into_owned();
+            let value = bytes_text(&value);
             let answer =
                 request(&json!({ "kind": "storage_set", "key": key, "value": value })).await;
             error(&answer).map_or(Ok(()), Err)

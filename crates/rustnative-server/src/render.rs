@@ -30,8 +30,9 @@ use crate::response::{Html, escape_into};
 pub fn page(head: &Head, view: &Node, nonce: &str) -> Html {
     let theme = Theme::default();
     let rendered = rustnative_web::render(view, &theme);
+    // The locale a view is in when nothing sets another (`Locale::default`).
     let mut document = String::from(
-        "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">",
+        "<!doctype html><html lang=\"en-US\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">",
     );
     document.push_str(head.render(nonce).as_str());
     document.push_str("<style nonce=\"");

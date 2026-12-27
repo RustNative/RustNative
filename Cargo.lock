@@ -2735,6 +2735,7 @@ dependencies = [
  "image-webp",
  "proptest",
  "quote",
+ "rustnative-conformance",
  "rustnative-core",
  "rustnative-style",
  "rustnative-web-macros",

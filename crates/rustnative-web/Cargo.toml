@@ -39,6 +39,9 @@ skrifa = "0.42"
 async-trait.workspace = true
 
 [dev-dependencies]
+async-trait.workspace = true
+# The HTTP suite every host runs (`tests/browser_runtime.rs`).
+rustnative-conformance.workspace = true
 rustnative-core.workspace = true
 rustnative-web-testing.workspace = true
 # The output-context oracle (`tests/contexts.rs`), and the client

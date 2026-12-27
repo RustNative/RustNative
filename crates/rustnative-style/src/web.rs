@@ -272,6 +272,41 @@ fn parts(condition: &Condition) -> usize {
     .count()
 }
 
+/// The rule text `template` stands for, for class `class` in cascade layer
+/// `rn-<layer>`: what a page's sheet, a client module, and the browser
+/// runtime's `rn.Sheet` all insert.
+///
+/// In a template `&` stands for the class only where a selector starts: at
+/// the beginning, or after a `{` or a `}`. Anywhere else it is part of a
+/// value (`url("/a?b=1&c=2")`) and stays as written: no value holds a brace
+/// ([`is_inert_value`]), so none can put an `&` where a selector starts
+/// (`L7-F17`).
+///
+/// ```
+/// use rustnative_style::web::rule_css;
+///
+/// assert_eq!(
+///     rule_css("d", "d1", "&:hover{background:url(\"a?b&c\");}"),
+///     "@layer rn-d{.d1:hover{background:url(\"a?b&c\");}}"
+/// );
+/// ```
+#[must_use]
+pub fn rule_css(layer: &str, class: &str, template: &str) -> String {
+    let mut out = format!("@layer rn-{layer}{{");
+    let mut selector = true;
+    for character in template.chars() {
+        if selector && character == '&' {
+            out.push('.');
+            out.push_str(class);
+        } else {
+            out.push(character);
+        }
+        selector = matches!(character, '{' | '}');
+    }
+    out.push('}');
+    out
+}
+
 /// Appends one condition's rule: & (the class) with selector, inside
 /// media when it has any.
 pub fn wrap(rules: &mut String, media: &[String], selector: &str, body: &str) {

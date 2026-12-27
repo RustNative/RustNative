@@ -149,6 +149,7 @@ comments.
 | Key | Meaning |
 |---|---|
 | `route_script_kb` | The JavaScript the home route (one island) loads: the runtime and its island's module. |
+| `runtime_js_kb` | The browser runtime alone (`rn.js` as shipped, without comments, indentation and types), which every page with an island shares. |
 | `unrelated_routes_script_growth_kb` | What ten unrelated routes, each with a heavy module, add to it (0: each route loads only its own modules). |
 | `startup_ms` | Navigation to the islands being ready, on CPU x4, 150 ms latency, 1.6 Mb/s. |
 | `lcp_ms` | Largest contentful paint on that profile. |

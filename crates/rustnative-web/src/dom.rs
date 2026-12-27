@@ -26,17 +26,19 @@
 //! | virtual elements (a chart's bars) | a visually hidden tree of ARIA elements inside the node, which becomes a `figure` |
 //! | native surface, foreign object | a `<div>` carrying its accessible name |
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rustnative_core::accessibility::{CheckedState, LiveRegion};
 use rustnative_core::wire::key_of;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibleValue, Alignment, Children, ComponentId,
-    Control, Node, NodeId, SurfaceContent, VirtualElement,
+    Control, ImageData, Node, NodeId, SurfaceContent, VirtualElement,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::css::{self, Container, Display, Flow, Layer, StyleSheet};
+use crate::image::ImageFiles;
 
 /// One element of the browser's tree.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -183,24 +185,6 @@ fn native_role(tag: &str, input_type: Option<&str>, size: bool) -> Accessibility
     }
 }
 
-/// An accessible action's name on the wire (`data-actions`, and the
-/// `accessibility_action` event a server-interactive session receives).
-const fn action_name(kind: rustnative_core::AccessibleActionKind) -> &'static str {
-    use rustnative_core::AccessibleActionKind as Kind;
-    match kind {
-        Kind::Invoke => "invoke",
-        Kind::Increment => "increment",
-        Kind::Decrement => "decrement",
-        Kind::Expand => "expand",
-        Kind::Collapse => "collapse",
-        Kind::Toggle => "toggle",
-        Kind::Select => "select",
-        Kind::SetValue => "set_value",
-        Kind::ScrollIntoView => "scroll_into_view",
-        Kind::Focus => "focus",
-    }
-}
-
 /// A node's gesture policy as the page states it (`data-gestures`), when it
 /// takes pointer input or gestures itself: the browser's side of the
 /// arbitration table (`rustnative_core::input::arbitration`), applied by the
@@ -282,9 +266,14 @@ pub struct Marks {
     /// Islands are rendered by the browser (a client-only page): their
     /// markup is left empty for it.
     pub client_only: bool,
-    /// Where images go as responsive files (`crate::image`); without it,
-    /// images are inlined.
-    pub images: Option<std::sync::Arc<crate::image::ImageStore>>,
+    /// Where images go as responsive files (`crate::image`), and the
+    /// address the framework's assets are under; without it, images are
+    /// inlined.
+    pub images: Option<(std::sync::Arc<crate::image::ImageStore>, String)>,
+    /// The key path of each component that rendered a node
+    /// (`ComponentTree::node_component_path`): what the names in a form
+    /// say of the components in it.
+    pub paths: HashMap<ComponentId, String>,
 }
 
 /// Converts core nodes to [`Element`]s, collecting the stylesheet rules
@@ -300,7 +289,15 @@ pub struct Realizer<'a> {
     /// Each island, how it is laid out, and whether a container it is in
     /// is disabled.
     flows: Vec<(usize, Flow, bool)>,
-    forms: usize,
+    /// The path of the component whose form is being realized.
+    form: Option<String>,
+    /// What is wrong with the names of a form's fields.
+    problems: Vec<String>,
+    /// The files of the images placed.
+    files: RefCell<Vec<ImageFiles>>,
+    /// The container whose children are being realized: the radios directly
+    /// in one are one group (`L7-F26`).
+    container: Option<NodeId>,
     /// Whether an image has been placed yet (the first is fetched first).
     placed_image: bool,
     /// Whether the node being realized is disabled, itself or by a
@@ -344,7 +341,10 @@ impl<'a> Realizer<'a> {
             marks: marks.clone(),
             island: None,
             flows: Vec::new(),
-            forms: 0,
+            form: None,
+            problems: Vec::new(),
+            files: RefCell::default(),
+            container: None,
             placed_image: false,
             disabled: false,
         }
@@ -375,6 +375,20 @@ impl<'a> Realizer<'a> {
         self.element(root, Flow::from_json(flow))
     }
 
+    /// The files of the images realized, which their store keeps while
+    /// these live.
+    #[must_use]
+    pub fn image_files(&self) -> Vec<ImageFiles> {
+        self.files.borrow().clone()
+    }
+
+    /// The fields of the forms realized that a handler cannot tell apart,
+    /// or cannot name: a mistake to report in development.
+    #[must_use]
+    pub fn field_problems(&self) -> &[String] {
+        &self.problems
+    }
+
     /// `id`'s key in the element tree: inside an island, its owner's
     /// nodes go by their local keys, as the browser has them.
     fn wire(&self, id: NodeId) -> String {
@@ -393,6 +407,98 @@ impl<'a> Realizer<'a> {
     /// The element id of the node a relationship names, if the tree has it.
     fn related(&self, to: NodeId) -> Option<String> {
         self.keys.get(&(to.owner(), to.local_key()?)).cloned()
+    }
+
+    /// The files of `image`, where it is one worth a request.
+    fn place_image(&self, image: &ImageData) -> Option<ImageFiles> {
+        let (store, assets) = self.marks.images.as_ref()?;
+        // An island's images are the browser realizer's, which inlines
+        // them: the two must agree.
+        let worth = self.island.is_none()
+            && u64::from(image.width()) * u64::from(image.height())
+                > u64::from(crate::image::INLINE_PIXELS);
+        let files = if worth { store.add(image, assets) } else { None }?;
+        self.files.borrow_mut().push(files.clone());
+        Some(files)
+    }
+
+    /// The name `id`'s value is posted under. In a form: its key, after the
+    /// keys of the components from the form's own down to the one that
+    /// rendered it, `size.group` (L7-F25). So a component used twice in a
+    /// form posts two values, and one more beside them renames nothing.
+    /// Elsewhere, and in an island, which the browser realizes with no form
+    /// around it: its key.
+    fn field_name(&self, id: NodeId) -> String {
+        let mut name = String::new();
+        if let (Some(form), None) = (&self.form, self.island) {
+            let owner = id.owner().unwrap_or(ComponentId::ROOT);
+            let path = self.marks.paths.get(&owner).map_or(form.as_str(), String::as_str);
+            let below = path
+                .strip_prefix(form.as_str())
+                .filter(|below| below.is_empty() || below.starts_with('/'))
+                .unwrap_or(path);
+            for key in below.split('/').filter(|key| !key.is_empty()) {
+                name.push_str(key);
+                name.push('.');
+            }
+        }
+        name.push_str(&id.local_key().unwrap_or_else(|| self.wire(id)));
+        name
+    }
+
+    /// Whether what is being realized posts with a form the page renders. An
+    /// island in one does not: the browser realizes it with no form around it.
+    fn in_form(&self) -> bool {
+        self.form.is_some() && self.island.is_none()
+    }
+
+    /// Notes the fields of `form` that share a name, and those named by no
+    /// key: such a name is another one in the next render. An island's
+    /// controls are in the browser's form too.
+    fn check_fields(&mut self, form: &Element) {
+        let title = form.get("id").unwrap_or("without a key").to_owned();
+        let mut names = BTreeMap::new();
+        let mut options = BTreeSet::new();
+        form.walk(&mut |element| {
+            let Some(name) = element.get("name").filter(|_| is_form_control(&element.tag)) else {
+                return;
+            };
+            let radio = element.get("type") == Some("radio");
+            // The radios of a group share its name.
+            let shared =
+                names.insert(name.to_owned(), radio).is_some_and(|other| !(radio && other));
+            let key = name.rsplit('.').next().unwrap_or(name);
+            if shared {
+                self.problems.push(format!(
+                    "the form {title:?} has several fields named {name:?}: their values cannot be \
+                     told apart"
+                ));
+            } else if key.starts_with('#') || key.contains("~#") {
+                self.problems.push(format!(
+                    "the form {title:?} has a field without a key, which posts as {name:?} in this \
+                     render only"
+                ));
+            } else if radio
+                && !options.insert((name.to_owned(), element.get("value").map(str::to_owned)))
+            {
+                // Each option a component of its own, say, with a radio of
+                // one key in it.
+                self.problems.push(format!(
+                    "the form {title:?} has several options of {name:?} that post {:?}: give each \
+                     radio a key of its own",
+                    element.get("value").unwrap_or_default()
+                ));
+            }
+        });
+    }
+
+    /// The elements of `children`, realized as those of the container
+    /// `parent`.
+    fn children(&mut self, parent: &Node, children: &Children, flow: Flow) -> Vec<Element> {
+        let outer = self.container.replace(parent.id());
+        let elements = children.iter().map(|child| self.element(child, flow)).collect();
+        self.container = outer;
+        elements
     }
 
     /// The element for the tree `root`, laid out as the page's root.
@@ -421,7 +527,11 @@ impl<'a> Realizer<'a> {
         if let Some((owner, index)) = island {
             let scope = std::mem::replace(&mut self.scope, format!("i{index}-"));
             self.island = Some(owner);
+            // The browser realizes the island by itself: what it is in here
+            // groups nothing in it.
+            let container = self.container.take();
             let mut element = self.kind(node, flow);
+            self.container = container;
             self.island = None;
             self.scope = scope;
             element.set("data-rn-i", index.to_string());
@@ -434,12 +544,15 @@ impl<'a> Realizer<'a> {
             return element;
         }
         let form = self.marks.forms.get(&node.id()).cloned();
+        let outer = self.form.clone();
         if form.is_some() {
-            self.forms += 1;
+            let owner = node.id().owner().unwrap_or(ComponentId::ROOT);
+            self.form = Some(self.marks.paths.get(&owner).cloned().unwrap_or_default());
         }
         let mut element = self.kind(node, flow);
         if let Some(action) = form {
-            self.forms -= 1;
+            self.form = outer;
+            self.check_fields(&element);
             // A form that posts without JavaScript: the request-forgery
             // token rides along as a field.
             element.tag = "form".into();
@@ -477,13 +590,14 @@ impl<'a> Realizer<'a> {
                 )
             }
             Node::Button(button) => {
-                let element = if self.forms > 0 {
+                let element = if self.in_form() {
                     // Inside a form, a button submits it, naming itself.
-                    let name = self.wire(node.id());
+                    let name = self.field_name(node.id());
+                    let key = node.id().local_key().unwrap_or_else(|| name.clone());
                     Element::new("button")
                         .attr("type", "submit")
-                        .attr("name", name.clone())
-                        .attr("value", name)
+                        .attr("name", name)
+                        .attr("value", key)
                         .text(text(button.text()))
                 } else {
                     Element::new("button").attr("type", "button").text(text(button.text()))
@@ -499,10 +613,9 @@ impl<'a> Realizer<'a> {
                 )
             }
             Node::TextInput(input) => {
-                let name = node.id().local_key().unwrap_or_default();
                 let element = Element::new("input")
                     .attr("type", if input.is_masked() { "password" } else { "text" })
-                    .attr("name", name)
+                    .attr("name", self.field_name(node.id()))
                     .attr("value", input.value());
                 self.decorate(
                     element,
@@ -541,7 +654,9 @@ impl<'a> Realizer<'a> {
             }
             Node::Control(_) => self.control(node, flow),
             Node::Canvas(canvas) => {
-                let svg = crate::svg::draw_list(canvas.draw_list());
+                let svg = crate::svg::draw_list_with(canvas.draw_list(), &|image| {
+                    self.place_image(image).map(|files| files.src)
+                });
                 let element = Element::new("div").child(svg);
                 self.decorate(
                     element,
@@ -570,10 +685,9 @@ impl<'a> Realizer<'a> {
             }
             Node::Column(column) => {
                 if let Some(grid) = column.grid() {
-                    let children = column.children();
                     let mut element = Element::new("div");
-                    for child in children {
-                        element = element.child(self.element(child, Flow::Grid));
+                    for child in self.children(node, column.children(), Flow::Grid) {
+                        element = element.child(child);
                     }
                     self.decorate(
                         element,
@@ -637,8 +751,7 @@ impl<'a> Realizer<'a> {
         let virtual_list = node.virtualization();
         let mut realized: Vec<usize> = Vec::new();
         let mut items: Vec<Element> = Vec::new();
-        for child in children {
-            let mut item = self.element(child, inner);
+        for (child, mut item) in children.iter().zip(self.children(node, children, inner)) {
             if list {
                 item = as_list_item(item);
             }
@@ -847,15 +960,8 @@ impl<'a> Realizer<'a> {
                 )
             }
             Control::Image { image } => {
-                let store = self.marks.images.clone().filter(|_| {
-                    // An island's images are the browser realizer's, which
-                    // inlines them: the two must agree.
-                    self.island.is_none()
-                        && image.width() * image.height() > crate::image::INLINE_PIXELS
-                });
                 let mut element = Element::new("img");
-                if let Some(store) = store {
-                    let (src, srcset) = store.add(image);
+                if let Some(ImageFiles { src, srcset, .. }) = self.place_image(image) {
                     let sizes = match node.layout().width {
                         rustnative_core::SizeMode::Fixed(width) => {
                             format!("{}px", rustnative_core::SizeMode::px(width))
@@ -912,18 +1018,21 @@ impl<'a> Realizer<'a> {
         native: AccessibilityRole,
     ) -> Element {
         let mut input = input.attr("id", self.element_id(node.id()));
+        let name = self.field_name(node.id());
         if native == AccessibilityRole::RadioButton {
             // Arrow keys move within a radio group: the radios of one
-            // container are one group.
-            let group = node
-                .id()
-                .owner()
-                .filter(|owner| Some(*owner) != self.island)
-                .map_or_else(|| "r".to_owned(), |owner| format!("r{}", owner.get()));
-            input.set("name", format!("{}{group}", self.scope));
-        }
-        if self.forms > 0 && native == AccessibilityRole::CheckBox {
-            input.set("name", self.wire(node.id()));
+            // container are one group (L7-F26). In a form it posts the
+            // chosen radio's key under the container's name (L7-F25); elsewhere
+            // its name is unique in the page, as the container's id is.
+            let group = match self.container {
+                Some(container) if self.in_form() => self.field_name(container),
+                Some(container) => self.element_id(container),
+                None => self.scope.clone(),
+            };
+            input.set("name", group);
+            input.set("value", node.id().local_key().unwrap_or(name));
+        } else {
+            input.set("name", name);
         }
         if self.disabled {
             input.set("disabled", "");
@@ -959,6 +1068,12 @@ impl<'a> Realizer<'a> {
             element.set("id", self.element_id(node.id()));
         }
         element.key = Some(self.wire(node.id()));
+        // A control posts under its key, whatever its kind (L7-F25).
+        if matches!(element.tag.as_str(), "input" | "select" | "textarea")
+            && element.get("name").is_none()
+        {
+            element.set("name", self.field_name(node.id()));
+        }
         let display = match container {
             Container::Grid(_) => Display::Grid,
             Container::Linear { .. } => Display::Flex,
@@ -1047,10 +1162,11 @@ impl<'a> Realizer<'a> {
         if let Some(expanded) = info.expanded_state() {
             out = out.attr("aria-expanded", expanded.to_string());
         }
-        let actions: Vec<&str> = info.actions().map(action_name).collect();
+        let actions: Vec<&str> =
+            info.actions().map(rustnative_core::AccessibleActionKind::name).collect();
         if !actions.is_empty() {
-            // What a server-interactive session answers when assistive
-            // technology activates the element (`rn.js`, `LiveIsland`).
+            // What the island answers when assistive technology activates
+            // the element (`rn.js`, `Host.listen`).
             out = out.attr("data-actions", actions.join(" ")).attr("tabindex", "-1");
         }
         for child in info.elements() {
@@ -1428,6 +1544,23 @@ mod tests {
         let (toggle, _) = realize(&Node::toggle("wifi", "Wi-Fi", false));
         let Child::Element(input) = &toggle.children[0] else { panic!("an input") };
         assert_eq!(input.get("role"), Some("switch"));
+    }
+
+    // L7-F25: options that are components, each with a radio of the same key.
+    #[test]
+    fn options_that_post_one_value_are_reported() {
+        let radio = |value: &str| {
+            Element::new("input").attr("type", "radio").attr("name", "size").attr("value", value)
+        };
+        let problems = |values: [&str; 2]| {
+            let mut sheet = StyleSheet::new();
+            let mut realizer = Realizer::new(&mut sheet, "", &Node::label("root", ""));
+            let form = Element::new("form").attr("id", "order");
+            realizer.check_fields(&form.child(radio(values[0])).child(radio(values[1])));
+            realizer.field_problems().join("\n")
+        };
+        assert_eq!(problems(["small", "large"]), "");
+        assert!(problems(["radio", "radio"]).contains("post \"radio\""), "told apart by nobody");
     }
 
     #[test]

@@ -18,6 +18,11 @@
 //! failure rather than a slow pass. A single protocol call waits at most
 //! [`Browser::set_call_timeout`] (30 seconds by default).
 //!
+//! When `RUSTNATIVE_BROWSER` names `geckodriver` or `safaridriver`, the
+//! browser is Firefox or Safari, driven over WebDriver: one page, and its
+//! navigation, scripts, mouse and keyboard. A step that needs the
+//! `DevTools` protocol (events, emulation, the accessibility tree) fails.
+//!
 //! [`StaticServer`] serves fixed responses on a loopback port, for pages a
 //! test builds itself.
 //!
@@ -54,6 +59,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
+
+mod webdriver;
 
 /// Why a browser step failed.
 #[derive(Debug)]
@@ -187,8 +194,14 @@ fn push_bounded(events: &mut VecDeque<Value>, dropped: &mut u64, event: Value, m
     events.push_back(event);
 }
 
+/// How the browser is spoken to.
+enum Transport {
+    DevTools(Box<WebSocket<TcpStream>>),
+    WebDriver(webdriver::Driver),
+}
+
 struct Connection {
-    socket: WebSocket<TcpStream>,
+    transport: Transport,
     next: u64,
     events: VecDeque<Value>,
     /// Events dropped because nobody claimed them (L4-F14).
@@ -213,8 +226,11 @@ impl Connection {
     }
 
     fn read(&mut self, deadline: Instant) -> Result<Option<Value>> {
+        let Transport::DevTools(socket) = &mut self.transport else {
+            return Ok(None); // WebDriver raises no events
+        };
         loop {
-            match self.socket.read() {
+            match socket.read() {
                 Ok(Message::Text(text)) => {
                     return serde_json::from_str(&text)
                         .map(Some)
@@ -238,13 +254,26 @@ impl Connection {
 
     fn call(&mut self, session: Option<&str>, method: &str, params: &Value) -> Result<Value> {
         self.expired(method)?;
+        let socket = match &mut self.transport {
+            Transport::DevTools(socket) => socket,
+            Transport::WebDriver(driver) => {
+                let answer = driver.call(method, params, self.call_timeout)?;
+                if method == "Page.navigate" {
+                    // It answered because the page has loaded.
+                    let loaded =
+                        json!({ "method": "Page.loadEventFired", "sessionId": webdriver::PAGE });
+                    self.push_event(loaded);
+                }
+                return Ok(answer);
+            }
+        };
         self.next += 1;
         let id = self.next;
         let mut command = json!({ "id": id, "method": method, "params": params });
         if let Some(session) = session {
             command["sessionId"] = json!(session);
         }
-        self.socket
+        socket
             .send(Message::Text(command.to_string()))
             .map_err(|error| Error::Socket(error.to_string()))?;
         let deadline = Instant::now() + self.call_timeout;
@@ -442,26 +471,32 @@ impl Browser {
         )]
         let _ = std::fs::remove_dir_all(&profile);
         std::fs::create_dir_all(&profile)?;
-        let mut command = Command::new(executable);
-        command
-            .arg("--headless=new")
-            .arg("--remote-debugging-port=0")
-            .arg(format!("--user-data-dir={}", profile.display()))
-            .args([
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-extensions",
-                "--disable-background-networking",
-                "--disable-sync",
-                "--disable-component-update",
-                "--mute-audio",
-                "--window-size=1024,768",
-            ])
-            .args(extra)
-            .arg("about:blank")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
+        let driven = webdriver::browser_of(executable);
+        let (mut command, port) = match driven {
+            Some(_) => webdriver::command(executable)?,
+            None => (Command::new(executable), 0),
+        };
+        if driven.is_none() {
+            command
+                .arg("--headless=new")
+                .arg("--remote-debugging-port=0")
+                .arg(format!("--user-data-dir={}", profile.display()))
+                .args([
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-extensions",
+                    "--disable-background-networking",
+                    "--disable-sync",
+                    "--disable-component-update",
+                    "--mute-audio",
+                    "--window-size=1024,768",
+                ])
+                .args(extra)
+                .arg("about:blank")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+        }
         let child = Reaper(Arc::new(Mutex::new(command.spawn()?)));
         // From here on, the watchdog kills the browser at its hard limit
         // whatever happens to this launch (L4.5), and any early return or
@@ -474,8 +509,15 @@ impl Browser {
                 (Arc::clone(&child.0), Arc::clone(&deadline), Arc::clone(&expired));
             std::thread::spawn(move || watch(&child, &deadline, &expired, &stopped));
         }
-        let socket = match Self::connect(&expired, &profile.join("DevToolsActivePort")) {
-            Ok(socket) => socket,
+        let connected = match driven {
+            Some(browser) => {
+                webdriver::Driver::connect(port, browser, &expired).map(Transport::WebDriver)
+            }
+            None => Self::connect(&expired, &profile.join("DevToolsActivePort"))
+                .map(|socket| Transport::DevTools(Box::new(socket))),
+        };
+        let transport = match connected {
+            Ok(transport) => transport,
             Err(error) => {
                 // A browser that never answered is not left running.
                 drop(stop);
@@ -488,7 +530,7 @@ impl Browser {
             child,
             profile,
             connection: Arc::new(Mutex::new(Connection {
-                socket,
+                transport,
                 next: 0,
                 events: VecDeque::new(),
                 dropped: 0,
@@ -602,7 +644,10 @@ impl Browser {
 impl Drop for Browser {
     fn drop(&mut self) {
         drop(self.stop.take());
+        // A WebDriver server outlives the browser it closes.
+        let mut leaves = true;
         if let Ok(mut connection) = self.connection.lock() {
+            leaves = matches!(connection.transport, Transport::DevTools(_));
             connection.call_timeout = Duration::from_secs(5);
             #[expect(
                 clippy::let_underscore_must_use,
@@ -612,7 +657,7 @@ impl Drop for Browser {
         }
         let mut child = self.child.0.lock().unwrap_or_else(PoisonError::into_inner);
         let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
+        while leaves && Instant::now() < deadline {
             if matches!(child.try_wait(), Ok(Some(_))) {
                 break;
             }

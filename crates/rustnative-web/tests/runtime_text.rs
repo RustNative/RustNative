@@ -1,5 +1,5 @@
-//! The runtime as shipped: `build.rs` drops whole-line comments, blank lines
-//! and indentation from `src/runtime/*.js`. These tests check that the
+//! The runtime as shipped: `build.rs` drops whole-line comments, blank
+//! lines, indentation and types from `src/runtime/*.js`. These tests check that the
 //! shipped text is the same program as the source, and that the home route's
 //! script stays inside its budget without a browser to measure it.
 
@@ -39,14 +39,23 @@ pub mod least {
 }
 
 #[test]
-fn only_whole_lines_and_indentation_are_dropped() {
+fn only_comments_types_and_indentation_are_dropped() {
     for (source, shipped) in [(RN_SOURCE, RUNTIME_JS), (SW_SOURCE, SW_JS)] {
         assert!(shipped.len() < source.len());
-        // Every shipped line is a source line, in order, at most unindented.
+        assert!(!shipped.contains("/** @"), "a type is shipped");
+        // Every shipped line is a source line, in order, at most unindented
+        // and without its types.
+        let untyped = |line: &str| {
+            let mut parts = line.split("/** @type {");
+            let first = parts.next().unwrap_or_default().to_owned();
+            parts.fold(first, |text, part| {
+                text + part.split_once("*/ ").map_or("", |(_, code)| code)
+            })
+        };
         let mut lines = source.lines();
         for line in shipped.lines() {
             assert!(
-                lines.any(|original| original == line || original.trim_start() == line),
+                lines.any(|original| original == line || untyped(original.trim_start()) == line),
                 "not a source line, or out of order: {line}"
             );
         }
@@ -93,16 +102,24 @@ process.stdout.write(shape(a) === shape(b) ? "same" : `source:\n${shape(a)}\nshi
     assert_eq!(stdout, "same");
 }
 
-/// `route_script_kb` (`budgets/web.toml`) counts the runtime and the home
+/// `runtime_js_kb` (`budgets/web.toml`) counts the runtime, and
+/// `route_script_kb` the runtime and the home
 /// route's island module, as `examples/web-bench` measures it in a browser:
 /// the runtime and the smallest island module must fit under its `max`.
 #[test]
 fn the_runtime_and_the_least_island_fit_the_route_script_budget() {
     let budgets = include_str!("../../../budgets/web.toml");
-    let line = budgets.lines().find(|line| line.starts_with("route_script_kb")).unwrap();
-    let max: f64 = line.split("max = ").nth(1).unwrap().split(',').next().unwrap().parse().unwrap();
+    let max = |key: &str| -> f64 {
+        let line = budgets.lines().find(|line| line.starts_with(key)).unwrap();
+        line.split("max = ").nth(1).unwrap().split(',').next().unwrap().parse().unwrap()
+    };
     let module = <least::Least as rustnative_web::ClientLogic>::MODULE.js;
     #[expect(clippy::cast_precision_loss, reason = "kilobytes")]
-    let kilobytes = (RUNTIME_JS.len() + module.len()) as f64 / 1024.0;
-    assert!(kilobytes <= max, "{kilobytes:.1} KB over route_script_kb's max of {max} KB");
+    let kilobytes = |bytes: usize| bytes as f64 / 1024.0;
+    for (key, bytes) in
+        [("runtime_js_kb", RUNTIME_JS.len()), ("route_script_kb", RUNTIME_JS.len() + module.len())]
+    {
+        let (size, max) = (kilobytes(bytes), max(key));
+        assert!(size <= max, "{size:.1} KB over {key}'s max of {max} KB");
+    }
 }

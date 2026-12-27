@@ -29,7 +29,7 @@ precache = ["/about"]
 | Request | Strategy |
 |---|---|
 | The runtime, client modules, the worker script (hashed, immutable) | Precached at install; cache first. |
-| A page | Network first; the last copy when there is no network, then the offline page (`/_rn/offline`). |
+| A page | Network first; the last copy when there is no network, then the offline page (`/_rn/offline`). A page that arrived is shown even when the browser's storage is full or refused. |
 | A server call (`POST /_fn/…`) with no network | Kept in IndexedDB and answered `503` (`x-rn-queued: 1`), so the client logic learns it did not go through; delivered, oldest first and each once, through Background Sync where the browser has it, and whenever a page sees the network come back. |
 
 Two kinds of queued call are not delivered, and the page hears of each as an

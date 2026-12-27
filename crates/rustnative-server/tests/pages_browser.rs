@@ -253,6 +253,9 @@ impl LiveApp for TallyApp {
             snapshot.and_then(|value| serde_json::from_value(value).ok()).unwrap_or_default(),
         )
     }
+    fn handoff(&self, state: &serde_json::Value) -> Option<serde_json::Value> {
+        Some(state.clone())
+    }
 }
 
 #[derive(Deserialize)]

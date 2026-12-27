@@ -102,10 +102,9 @@ pub fn compile(text: &str, declarations: bool) -> Result<Compiled, String> {
     );
     let descriptor = rustnative_style::web::set_descriptor(set);
     let rule = match (descriptor["d"].as_str(), rustnative_style::web::declaration_rules(set)) {
-        (Some(class), Some(rules)) => Some((
-            class.to_owned(),
-            format!("@layer rn-d{{{}}}", rules.replace('&', &format!(".{class}"))),
-        )),
+        (Some(class), Some(rules)) => {
+            Some((class.to_owned(), rustnative_style::web::rule_css("d", class, &rules)))
+        }
         _ => None,
     };
     let tokens = descriptor["tokens"]

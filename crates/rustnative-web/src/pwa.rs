@@ -250,7 +250,7 @@ impl Pwa {
         let mut name = String::new();
         crate::html::escape_into(&mut name, &self.name);
         format!(
-            "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
              <title>{name}</title></head><body><main><h1>{name}</h1><p>You are offline, and this page has not been saved for offline use. \
              It will load when the network is back.</p></main></body></html>"
         )

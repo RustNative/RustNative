@@ -215,8 +215,9 @@ fn the_rules_answer_the_same_in_the_browser_and_on_the_server() {
     for (raw, browser) in raw.iter().zip(answers) {
         let server = server(raw);
         if beyond_javascript(raw) {
-            assert_eq!(browser, "panic: attempt to parse with overflow", "for {raw:?}");
             assert!(server.contains("form-range"), "the server reads {raw:?}: {server}");
+            let refused = server.replace("form-range", "form-not-a-number");
+            assert_eq!(browser, refused, "the browser refuses {raw:?} as no whole number");
         } else {
             assert_eq!(browser, server, "the browser's answer (left) for {raw:?}");
         }

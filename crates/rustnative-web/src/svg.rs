@@ -10,7 +10,9 @@
 
 use std::fmt::Write as _;
 
-use rustnative_core::{Color, DrawCommand, DrawList, Paint, Path, PathSegment, RectF, Transform2D};
+use rustnative_core::{
+    Color, DrawCommand, DrawList, ImageData, Paint, Path, PathSegment, RectF, Transform2D,
+};
 
 use crate::css::fixed3;
 use crate::dom::Element;
@@ -99,6 +101,16 @@ fn matrix(transform: &Transform2D) -> String {
 /// sized to its container.
 #[must_use]
 pub fn draw_list(list: &DrawList) -> Element {
+    draw_list_with(list, &|_| None)
+}
+
+/// [`draw_list`], with each image as the address `address` gives it, or
+/// inline where it gives none.
+#[must_use]
+pub(crate) fn draw_list_with(
+    list: &DrawList,
+    address: &dyn Fn(&ImageData) -> Option<String>,
+) -> Element {
     // Each open `Push*` is an element on the stack; `Pop` closes it into
     // its parent.
     let mut stack: Vec<Element> = vec![
@@ -160,7 +172,7 @@ pub fn draw_list(list: &DrawList) -> Element {
             }
             DrawCommand::Image(image, area) => {
                 let element = rect("image", *area)
-                    .attr("href", crate::png::data_uri(image))
+                    .attr("href", address(image).unwrap_or_else(|| crate::png::data_uri(image)))
                     .attr("preserveAspectRatio", "none");
                 push(&mut stack, element);
             }

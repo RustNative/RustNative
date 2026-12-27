@@ -84,14 +84,16 @@ loaded before a deploy can call a server of the next build: when the
 application sets a version (`ServerApp::version`) and the call carries
 another, the server answers `409` with `{"error": "version", "version":
 "<the server's>"}` and does not run the function. The runtime reloads the
-page, which then speaks the new format. A server function whose types
+page, which then speaks the new format; once for each version, so a server
+that keeps refusing makes the call fail instead of a page that never stops
+reloading. A server function whose types
 change in a compatible way (a new optional field) needs no new version.
 
 ## Forms without JavaScript
 
 A `form` renders as `<form method="post" action="…">` with a hidden
-`_csrf` field carrying the token. Its inputs are named by their keys, and
-its buttons are submit buttons named, and valued, by theirs. The body is
+`_csrf` field carrying the token. Its inputs and submit buttons are named
+by their keys below the form (`dom-mapping.md`). The body is
 `application/x-www-form-urlencoded`; the handler reads it with `Form<T>`.
 
 ## Live subtrees
@@ -103,14 +105,30 @@ origin is refused).
 | Frame | From | Fields |
 |---|---|---|
 | `hello` | browser | `session` (to resume, or `null`), `secret` (the session's, from its `welcome`), `sealed` (the last sealed state, to start from if the server no longer has the session), `dom` (`{scope, flow}`: send elements) |
-| `event` | browser | `event` (`click`, `text_changed`, `toggled`, `value_changed`, with `target` the element id without the scope), `sequence` |
+| `event` | browser | `event` (`click`, `text_changed`, `toggled`, `value_changed`, `selection_changed`, `tab_selected`, `date_changed`, `visible_range_changed`, `key_down` for a declared shortcut, `accessibility_action`, with `target` the element id without the scope), `sequence` |
 | `welcome` | server | `session`, `secret` (a resume must present it) |
-| `dom` | server | `element` (the subtree's element), `rules` (the `(class, rule)` pairs it needs), `acknowledged` (the last event applied), `snapshot` (for `Auto` mode's client module; never read back), `sealed` |
+| `dom` | server | `element` (the subtree's element), `rules` (the `(class, rule)` pairs it needs), `acknowledged` (the last event applied), `snapshot` (what `LiveApp::handoff` gives `Auto` mode's client module, `null` by default; never read back), `sealed` |
+| `acknowledged` | server | `acknowledged`, `snapshot`, `sealed`: events were applied and the subtree looks as it did. Here and in `dom`, `sealed` is absent while it is the one this connection was sent last |
 | `drain` | server | `to`, `after_ms`, `sealed`, `acknowledged`: this instance is going away |
 
-A dropped connection reconnects with its session id and secret and resends
-the events not yet acknowledged; within the grace period the session is
-still there. An id without its secret resumes nothing: the connection gets
+A dropped connection reconnects with its session id and secret and, once
+welcomed to the same session, resends the events not yet acknowledged; in a
+fresh session they are dropped. Six events are the whole new value of a
+control: `text_changed`, `value_changed`, `toggled`, `selection_changed`,
+`tab_selected` and `date_changed`. What a control shows while its value is
+not acknowledged stays when an element arrives, as does a composition in
+progress and a number or date typed in part; then the control shows what the
+server says, its old value if the server refused the new one. (A tab bar is
+the exception: its page is the server's, so the tab changes with it.)
+
+At most 128 events are kept. Past that, the last value of each control (and
+the last visible range of each list) waits and goes out as events are
+acknowledged, so no input is lost, and anything else (a click) is refused:
+the runtime dispatches `rn:live-refused` on the document, with
+`{island, event, target}` and never a value, and in development warns in the
+console. Nothing on the screen says so by itself, so an application whose
+clicks matter should listen and show it. Within the grace period the session is still
+there. An id without its secret resumes nothing: the connection gets
 a fresh session. `sealed` is AES-256-GCM under the deployment's key, bound
 to the session, its secret, and an expiry; the browser only carries it, and
 a server without the key (or a forged value) starts the session fresh. No
@@ -120,4 +138,8 @@ a live subtree with are its first paint, and the session starts from
 the session's tree never reaches `update`. A connection sending more than
 200 frames a second is closed.
 In `Auto` mode, once the client module has loaded, the runtime starts it
-from the last `snapshot` and closes the socket.
+from the last `snapshot`, once the server has acknowledged everything done,
+and closes the socket. A session that sent a tree
+and no `snapshot` stays on the server. So does one whose server is gone for
+good with something done and not acknowledged: the island goes on
+reconnecting, rather than start without what the person did.

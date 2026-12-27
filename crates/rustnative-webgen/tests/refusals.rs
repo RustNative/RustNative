@@ -463,3 +463,39 @@ fn a_closure_or_fn_value_with_a_mut_parameter_is_called_with_a_cell() {
     });
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+// L7-F16: what a browser kept is read back only by a module whose state has
+// the same shape, so the shape follows the state's fields and nothing else.
+#[test]
+fn a_states_shape_follows_its_fields_only() {
+    let shape = |item: proc_macro2::TokenStream, step: proc_macro2::TokenStream| {
+        let mut module: syn::ItemMod = syn::parse2(quote! {
+            mod sample {
+                use rustnative_core::{Event, Node};
+                use rustnative_web::Effects;
+                #item
+                #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+                pub struct State { pub items: Vec<Item>, pub count: i32 }
+                impl State {
+                    pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) { #step }
+                    pub fn view(&self) -> Node { Node::label("x", "x") }
+                }
+            }
+        })
+        .unwrap();
+        let js = rustnative_webgen::translate(&mut module).unwrap().js;
+        let at = js.find("shape: ").expect("the module says its state's shape");
+        js.get(at..).unwrap().split(',').next().unwrap().to_owned()
+    };
+    let one = quote! { self.count += 1; };
+    let derives = quote! {
+        #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+    };
+    let first = shape(quote! { #derives pub struct Item { pub name: String } }, one.clone());
+    let documented = quote! { #derives #[doc = "One."] pub struct Item { pub name: String } };
+    assert_eq!(shape(documented, quote! { self.count += 2; }), first);
+    let changed = quote! { #derives pub struct Item { pub name: i32 } };
+    assert_ne!(shape(changed, one.clone()), first, "a field of a type inside the state");
+    let more = quote! { #derives pub struct Item { pub name: String, pub done: bool } };
+    assert_ne!(shape(more, one), first);
+}

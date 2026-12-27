@@ -11,6 +11,7 @@
 //! assert!(face.css.contains("size-adjust:"));
 //! ```
 
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
@@ -51,52 +52,92 @@ pub struct FontFace {
 const FALLBACK: (&str, f64, f64) = ("Arial", ARIAL_AVERAGE, 1.0);
 const ARIAL_AVERAGE: f64 = 0.481_698_5;
 
-/// A `cmap` table (format 4, one segment per character) for `characters`,
-/// each with its glyph in the subset.
-fn cmap(characters: &mut [(char, u16)]) -> Vec<u8> {
-    characters.sort_unstable();
-    let codes: Vec<(u16, u16)> = characters
-        .iter()
-        .filter_map(|(character, glyph)| Some((u16::try_from(u32::from(*character)).ok()?, *glyph)))
-        .collect();
-    let segments = u16::try_from(codes.len() + 1).unwrap_or(u16::MAX);
+/// A run of characters whose glyphs follow one another as the characters
+/// do: the first and last character, and the first's glyph.
+type Run = (u32, u32, u16);
+
+/// `characters` (sorted, each once) as runs, those past `limit` left out.
+fn runs(characters: &[(char, u16)], limit: u32) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    for (character, glyph) in characters {
+        let code = u32::from(*character);
+        if code > limit {
+            break;
+        }
+        match runs.last_mut() {
+            Some((first, last, start))
+                if *last + 1 == code
+                    && u32::from(*start) + (code - *first) == u32::from(*glyph) =>
+            {
+                *last = code;
+            }
+            _ => runs.push((code, code, *glyph)),
+        }
+    }
+    runs
+}
+
+/// The format 4 subtable of the characters up to U+FFFE, or `None` when it
+/// would be longer than its 16-bit length field can say.
+fn cmap_basic(characters: &[(char, u16)]) -> Option<Vec<u8>> {
+    let mut runs: Vec<(u16, u16, u16)> = Vec::new();
+    for (first, last, glyph) in self::runs(characters, 0xFFFE) {
+        let first = u16::try_from(first).ok()?;
+        runs.push((first, u16::try_from(last).ok()?, glyph.wrapping_sub(first)));
+    }
+    // The last segment is the one the format ends with.
+    runs.push((0xFFFF, 0xFFFF, 1));
+    let segments = u16::try_from(runs.len()).ok()?;
+    let length = u16::try_from(16 + runs.len() * 8).ok()?;
     let (search, selector) = binary_search_fields(segments);
-    let mut table = Vec::new();
-    let push = |table: &mut Vec<u8>, value: u16| table.extend_from_slice(&value.to_be_bytes());
-    // The header: version 0, one subtable (Windows, Unicode BMP).
-    for value in [0, 1, 3, 1] {
-        push(&mut table, value);
+    let mut words =
+        vec![4, length, 0, segments * 2, search * 2, selector, segments * 2 - search * 2];
+    words.extend(runs.iter().map(|(_, last, _)| *last));
+    words.push(0);
+    words.extend(runs.iter().map(|(first, _, _)| *first));
+    words.extend(runs.iter().map(|(_, _, delta)| *delta));
+    words.extend(runs.iter().map(|_| 0));
+    Some(words.into_iter().flat_map(u16::to_be_bytes).collect())
+}
+
+/// The format 12 subtable of all of `characters`.
+fn cmap_full(characters: &[(char, u16)]) -> Vec<u8> {
+    let runs = runs(characters, u32::from(char::MAX));
+    let count = u32::try_from(runs.len()).unwrap_or(u32::MAX);
+    let mut table = vec![0, 12, 0, 0];
+    for value in [16 + count * 12, 0, count] {
+        table.extend_from_slice(&value.to_be_bytes());
     }
-    table.extend_from_slice(&12u32.to_be_bytes());
-    let length = 16 + usize::from(segments) * 8;
-    for value in [
-        4,
-        u16::try_from(length).unwrap_or(u16::MAX),
-        0,
-        segments * 2,
-        search * 2,
-        selector,
-        segments * 2 - search * 2,
-    ] {
-        push(&mut table, value);
-    }
-    for (code, _) in &codes {
-        push(&mut table, *code);
-    }
-    push(&mut table, 0xFFFF);
-    push(&mut table, 0);
-    for (code, _) in &codes {
-        push(&mut table, *code);
-    }
-    push(&mut table, 0xFFFF);
-    for (code, glyph) in &codes {
-        push(&mut table, glyph.wrapping_sub(*code));
-    }
-    push(&mut table, 1);
-    for _ in 0..segments {
-        push(&mut table, 0);
+    for (first, last, glyph) in runs {
+        for value in [first, last, u32::from(glyph)] {
+            table.extend_from_slice(&value.to_be_bytes());
+        }
     }
     table
+}
+
+/// A `cmap` table for `characters`, sorted, each with its glyph in the
+/// subset: every character in a format 12 subtable, and for a reader of the
+/// older one, those of the basic plane in a format 4 subtable where they
+/// fit it (`L7-F17`).
+fn cmap(characters: &[(char, u16)]) -> Vec<u8> {
+    let basic = cmap_basic(characters);
+    let full = cmap_full(characters);
+    // Windows' encodings: 1 is the basic plane, 10 all of Unicode.
+    let mut subtables: Vec<(u16, Vec<u8>)> = basic.map(|table| (1, table)).into_iter().collect();
+    subtables.push((10, full));
+    let count = if subtables.len() == 2 { 2_u16 } else { 1 };
+    let mut out: Vec<u8> = [0, count].into_iter().flat_map(u16::to_be_bytes).collect();
+    let mut offset = 4 + u32::from(count) * 8;
+    for (encoding, table) in &subtables {
+        out.extend([3, *encoding].into_iter().flat_map(u16::to_be_bytes));
+        out.extend_from_slice(&offset.to_be_bytes());
+        offset += u32::try_from(table.len()).unwrap_or(u32::MAX);
+    }
+    for (_, table) in subtables {
+        out.extend(table);
+    }
+    out
 }
 
 /// The largest power of two not above `count`, and its log: the fields an
@@ -222,24 +263,20 @@ impl Font {
         let charmap = font.charmap();
         let mut remapper = subsetter::GlyphRemapper::new();
         remapper.remap(0);
-        let mut characters: Vec<(char, u16)> = Vec::new();
-        for character in text.chars().chain([' ', '\u{FFFD}']) {
-            if let Some(glyph) =
-                charmap.map(character).and_then(|glyph| u16::try_from(glyph.to_u32()).ok())
-            {
-                let new = remapper.remap(glyph);
-                if u32::from(character) <= 0xFFFF
-                    && !characters.iter().any(|(known, _)| *known == character)
-                {
-                    characters.push((character, new));
-                }
-            }
-        }
+        // In order, so characters that follow one another get glyphs that do.
+        let wanted: BTreeSet<char> = text.chars().chain([' ', '\u{FFFD}']).collect();
+        let characters: Vec<(char, u16)> = wanted
+            .into_iter()
+            .filter_map(|character| {
+                let glyph = u16::try_from(charmap.map(character)?.to_u32()).ok()?;
+                Some((character, remapper.remap(glyph)))
+            })
+            .collect();
         let subset =
             subsetter::subset(&self.bytes, 0, &remapper).map_err(|error| format!("{error:?}"))?;
         // The subsetter writes fonts for documents that address glyphs
         // directly; a browser maps characters, and requires OS/2.
-        let mut extra = vec![(*b"cmap", cmap(&mut characters))];
+        let mut extra = vec![(*b"cmap", cmap(&characters))];
         if let Some(os2) = font.table_data(Tag::new(b"OS/2")) {
             extra.push((*b"OS/2", os2.as_bytes().to_vec()));
         }
@@ -286,10 +323,37 @@ impl Font {
 mod tests {
     use super::*;
 
+    // L7-F17
+    #[test]
+    fn every_character_finds_its_glyph_through_the_rebuilt_cmap() {
+        // More characters apart from each other than format 4 has room for,
+        // some past U+FFFF, and a run.
+        let scattered = (0x1000..0xD000).step_by(4).chain((0x1_F300..0x1_F400).step_by(3));
+        let characters: Vec<(char, u16)> = ('a'..='z')
+            .map(u32::from)
+            .chain(scattered)
+            .filter_map(char::from_u32)
+            .zip(1..)
+            .collect();
+        assert!(characters.len() > 8_189 && cmap_basic(&characters).is_none());
+        for characters in [&characters[..], &characters[..4_000]] {
+            // A font of no tables but this one.
+            let empty = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            let bytes = with_tables(&empty, vec![(*b"cmap", cmap(characters))]).unwrap();
+            let font = FontRef::new(&bytes).unwrap();
+            for (character, glyph) in characters {
+                let found = font.charmap().map(*character).map(skrifa::GlyphId::to_u32);
+                assert_eq!(found, Some(u32::from(*glyph)), "{character:?}");
+            }
+            assert!(font.charmap().map('A').is_none());
+        }
+    }
+
+    // Only Windows has a font at a known place; there it must be read.
+    #[cfg(windows)]
     #[test]
     fn a_font_is_subset_to_its_text_with_a_matched_fallback() {
-        // The system's own Arial, where this machine has one.
-        let Ok(bytes) = std::fs::read("C:/Windows/Fonts/arial.ttf") else { return };
+        let bytes = std::fs::read("C:/Windows/Fonts/arial.ttf").unwrap();
         let font = Font::new("Brand", 400, bytes.clone()).unwrap();
         let face = font.face("Hello", "/_rn/").unwrap();
         assert!(face.bytes.len() * 10 < bytes.len(), "{} of {}", face.bytes.len(), bytes.len());

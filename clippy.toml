@@ -44,4 +44,4 @@ allow-expect-in-tests = true
 # Proper names the documentation uses (the Linux backend's, and the server's
 # `SQLite`), which `doc_markdown` would otherwise ask to be code (`..` keeps
 # clippy's own list).
-doc-valid-idents = ["..", "SQLite", "XTest", "LXQt", "WSLg", "Xwayland", "GNOME", "KDE", "AppImage", "AppStream", "GDBus", "GLib", "GObject", "OpenURI", "FileChooser", "NetworkManager", "UPower", "UnifiedPush", "KWallet", "KeePassXC", "StatusNotifierItem", "XEmbed", "AppIndicator", "GApplication", "EndeavourOS", "CentOS", "TalkBack", "HyperOS", "AndroidX"]
+doc-valid-idents = ["..", "SQLite", "XTest", "LXQt", "WSLg", "Xwayland", "GNOME", "KDE", "AppImage", "AppStream", "GDBus", "GLib", "GObject", "OpenURI", "FileChooser", "NetworkManager", "UPower", "UnifiedPush", "KWallet", "KeePassXC", "StatusNotifierItem", "XEmbed", "AppIndicator", "GApplication", "EndeavourOS", "CentOS", "TalkBack", "HyperOS", "AndroidX", "WebDriver"]

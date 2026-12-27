@@ -11,9 +11,9 @@ const DOT: &str = ".";
 ///
 /// The one rule the browser answers differently: a JavaScript number holds
 /// whole numbers exactly only to ±(2^53 - 1). Past that, a native client and
-/// the server read what an `i64` holds, and the translated rule panics
-/// (`attempt to parse with overflow`), which stops the island, rather than
-/// round the number. Give an identifier that large a text field.
+/// the server read what an `i64` holds, and the translated rule answers
+/// `None`: the field says that it is no whole number, rather than round it.
+/// Give an identifier that large a text field.
 pub fn whole_number(text: &str) -> Option<i64> {
     text.parse::<i64>().ok()
 }

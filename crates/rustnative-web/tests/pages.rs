@@ -17,7 +17,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use rustnative_core::{Component, ComponentContext, Event, Node};
+use rustnative_core::{
+    AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, Node,
+};
 use rustnative_web::form::form;
 use rustnative_web::page::{self, Page, PageContext, Strategy, render, render_streamed};
 use rustnative_web::{Client, Head, RequestInfo, pending, request};
@@ -312,19 +314,16 @@ impl Component for Greets {
 fn a_partial_page_caches_its_shell_and_streams_its_hole() {
     let page = Page::new::<Greets>(head(), ()).partial();
     let shell = page::prerender_shell(&page, &cx("/greet"));
-    assert!(
-        shell.html.contains(">Greetings</span>") && shell.html.contains(">…</span>"),
-        "{}",
-        shell.html
-    );
-    assert!(!shell.html.contains("Hello"));
+    let html = shell.html("one");
+    assert!(html.contains(">Greetings</span>") && html.contains(">…</span>"), "{html}");
+    assert!(!html.contains("Hello"));
     assert_eq!(shell.holes, vec!["greeting".to_owned()]);
 
-    // Rendered with no request, the shell's inline style carries the
-    // placeholder — never an empty nonce, which the policy would block —
-    // and each response that sends it carries its own.
-    assert!(shell.html.contains(&format!("nonce=\"{}\"", page::SHELL_NONCE)), "{}", shell.html);
-    assert!(!shell.html.contains("nonce=\"\""));
+    // Rendered with no request, the shell has no nonce of its own — never
+    // an empty one, which the policy would block — and each response that
+    // sends it gives it its own.
+    assert!(html.contains("nonce=\"one\""), "{html}");
+    assert!(!html.contains("nonce=\"\""));
 
     let mut chunks = Vec::new();
     let rendered = render_streamed(page, &cx("/greet?name=Ada"), Some(&shell), &mut |chunk| {
@@ -332,16 +331,242 @@ fn a_partial_page_caches_its_shell_and_streams_its_hole() {
         true
     });
     assert!(
-        chunks[0].starts_with(&shell.html.replace(page::SHELL_NONCE, "n0nce")),
+        chunks[0].starts_with(&shell.html("n0nce")),
         "the cached shell goes first, with this response's nonce"
     );
-    assert!(!chunks[0].contains(page::SHELL_NONCE));
     assert!(chunks.concat().contains(">Hello, Ada</span>"));
     assert!(rendered.dynamic, "the greeting read the request");
 
     let explained = page::explain(&Page::new::<Greets>(head(), ()).partial(), &cx("/greet"));
     assert_eq!(explained["boundaries"][0]["boundary"], "greeting");
     assert_eq!(explained["boundaries"][0]["static"], false);
+}
+
+/// A page whose text is what a shell's nonce marker looks like.
+struct Says;
+impl Component for Says {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("text", "rn-nonce-0 rn-shell-nonce-placeholder")
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+// L7-F17
+#[test]
+fn a_shells_nonce_goes_only_where_the_shell_has_one() {
+    let page = Page::new::<Says>(head(), ()).partial();
+    let html = page::prerender_shell(&page, &cx("/")).html("s3cret");
+    assert!(html.contains("rn-nonce-0 rn-shell-nonce-placeholder</span>"), "{html}");
+    assert!(html.contains("<style data-rn nonce=\"s3cret\">"), "{html}");
+}
+
+/// A counter outside a boundary whose count changes while the page
+/// streams, one inside it, and one after it.
+struct Streams {
+    /// How many of its two boundaries have their data.
+    ready: i32,
+}
+impl Component for Streams {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { ready: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn message(&mut self, (): ()) {
+        self.ready += 1;
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let first = self.ready == 0 && context.task_scope().task_count() == 0;
+        if first && request(context).is_some() {
+            for after in [5, 60] {
+                let slept = context.sleep(Duration::from_millis(after));
+                context.spawn(slept);
+            }
+        }
+        let island = |context: &mut ComponentContext<'_, ()>, key: &str, count| {
+            context.child_with_props::<Client<counter::Counter>, _>(
+                key,
+                counter::Counter { count },
+                Client::new,
+            )
+        };
+        // The boundary that is filled last comes first, and what was sent
+        // before it changes as it is filled: a position given anew then
+        // would be another island's.
+        let a = island(context, "a", 10 + self.ready);
+        let b = island(context, "b", 20);
+        let last = (self.ready > 1).then(|| island(context, "last", 40));
+        let last = pending(context, "wait-last", last, || Node::label("later-last", "…"));
+        let late = (self.ready > 0).then(|| island(context, "late", 29 + self.ready));
+        let late = pending(context, "wait", late, || Node::label("later", "…"));
+        Node::column("page", [a, b, last, late])
+    }
+}
+
+/// Each island's index with its count.
+type Counts = Vec<(u64, String)>;
+
+/// Each island's index with the count its markup shows, and with the count
+/// its data has.
+fn bindings(html: &str) -> (Counts, Counts) {
+    let shown = html
+        .split("data-rn-i=\"")
+        .skip(1)
+        .map(|part| {
+            let (index, rest) = part.split_once('"').unwrap();
+            let label = rest.split_once("</span>").unwrap().0;
+            (index.parse().unwrap(), label.rsplit('>').next().unwrap().to_owned())
+        })
+        .collect();
+    let data = html.split_once("id=\"rn-data\">").unwrap().1.split_once("</script>").unwrap().0;
+    let data: Value = serde_json::from_str(data).unwrap();
+    let specs = data["islands"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|spec| (spec["i"].as_u64().unwrap(), spec["s"]["count"].to_string()))
+        .collect();
+    (shown, specs)
+}
+
+// L7-F19, L7.12
+#[test]
+fn every_streamed_island_attaches_to_the_markup_its_state_made() {
+    let page = || Page::new::<Streams>(head(), ());
+    let stream = |page: Page, shell: Option<&page::Shell>| {
+        let mut html = String::new();
+        render_streamed(page, &cx("/"), shell, &mut |chunk| {
+            html.push_str(&chunk);
+            true
+        });
+        html
+    };
+    let streamed = stream(page().strategy(Strategy::Streamed), None);
+    let shell = page::prerender_shell(&page().partial(), &cx("/"));
+    let partial = stream(page().partial(), Some(&shell));
+    for html in [streamed, partial] {
+        let (mut shown, specs) = bindings(&html);
+        shown.sort();
+        assert_eq!(shown, specs, "{html}");
+        let counts: Vec<&str> = specs.iter().map(|(_, count)| count.as_str()).collect();
+        assert_eq!(counts.len(), 4, "{html}");
+        assert_eq!(counts[..2], ["10", "20"], "{html}");
+    }
+}
+
+/// A drawing with a photograph in it, and the photograph itself.
+struct Described;
+impl Component for Described {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let described = |key: &str, by: &str| {
+            Node::button(key, key).with_accessibility(
+                AccessibilityInfo::new(AccessibilityRole::Button).described_by(by),
+            )
+        };
+        Node::column(
+            "page",
+            [
+                context.child::<Says>("first"),
+                context.child::<Says>("second"),
+                Node::label("hint", "Leaves the page"),
+                described("own", "hint"),
+                described("theirs", "text"),
+            ],
+        )
+    }
+}
+
+// L7-F17: two components have a `text`, so naming it from outside them is
+// naming neither; before, it was whichever a hash map gave first.
+#[test]
+fn a_relationship_names_a_node_of_its_own_component_only() {
+    let html = render(Page::new::<Described>(head(), ()), &cx("/described")).html;
+    let described = |text: &str| {
+        let button = html.split("<button").find(|part| part.contains(&format!(">{text}</button>")));
+        button.unwrap().split('>').next().unwrap().contains("aria-describedby=")
+    };
+    assert!(described("own"), "{html}");
+    assert!(!described("theirs"), "{html}");
+}
+
+struct Gallery;
+impl Component for Gallery {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let photo =
+            rustnative_core::ImageData::rgba(200, 100, vec![90; 200 * 100 * 4], false).unwrap();
+        let area = rustnative_core::RectF::new(0.0, 0.0, 200.0, 100.0);
+        let drawing = rustnative_core::DrawList::new().image(photo.clone(), area);
+        let layout = rustnative_core::LayoutStyle::new();
+        Node::column(
+            "page",
+            [Node::canvas("drawing", drawing, layout), Node::image("photo", photo)],
+        )
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+// L7-F13, L7-F17
+#[test]
+fn a_pages_images_are_files_under_the_applications_prefix() {
+    let images = Arc::new(rustnative_web::image::ImageStore::new());
+    let mut cx = cx("/app/gallery");
+    cx.assets = "/app/_rn/".into();
+    cx.images = Some(Arc::clone(&images));
+    let html = render(Page::new::<Gallery>(head(), ()), &cx).html;
+    assert!(!html.contains("data:image"), "{html}");
+    let files = images.files();
+    assert_eq!(files.len(), 1);
+    let address = format!("/app/_rn/{}", files.keys().next().unwrap());
+    assert!(html.contains(&format!("href=\"{address}\"")), "the drawing's: {html}");
+    assert!(html.contains(&format!("src=\"{address}\"")), "{html}");
+}
+
+// L7-F33
+#[test]
+fn a_page_with_no_language_declares_the_locale_it_renders_in() {
+    let html = render(Page::new::<Says>(head(), ()), &cx("/")).html;
+    assert!(html.starts_with("<!doctype html><html lang=\"en-US\" data-rn-build="), "{html}");
+    let html = render(Page::new::<Says>(head(), ()).lang("pl"), &cx("/")).html;
+    assert!(html.starts_with("<!doctype html><html lang=\"pl\" data-rn-build="), "{html}");
 }
 
 /// A form of an input, a check box, and a button.
@@ -383,6 +608,185 @@ fn a_form_posts_without_javascript() {
     assert!(html.contains("<input type=\"text\" name=\"title\""), "{html}");
     assert!(html.contains("name=\"pinned\""), "{html}");
     assert!(html.contains("<button type=\"submit\" name=\"save\" value=\"save\""), "{html}");
+}
+
+/// A form's fields as a component of their own: two questions, a check
+/// box, a slider, a choice, and a counter that runs in the browser.
+struct Fields;
+impl Component for Fields {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("fields", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let question = |key: &str, yes: &str, no: &str| {
+            Node::row(key, [Node::radio(yes, "Yes", true), Node::radio(no, "No", false)])
+        };
+        Node::column(
+            "fields",
+            [
+                question("hungry", "eat", "fast"),
+                question("tired", "sleep", "run"),
+                Node::checkbox("pinned", "Pinned", false),
+                Node::slider("volume", 3, 0, 10),
+                Node::select("size", ["S", "M"], Some(1)),
+                context.child_with_props::<Client<counter::Counter>, _>(
+                    "counter",
+                    counter::Counter::default(),
+                    Client::new,
+                ),
+                Node::button("save", "Save"),
+            ],
+        )
+    }
+}
+
+/// A form whose fields are a child component's, after `.0` others.
+struct Survey(usize);
+impl Component for Survey {
+    type Props = usize;
+    type Message = ();
+    fn new(others: usize) -> Self {
+        Self(others)
+    }
+    fn props(&self) -> &usize {
+        &self.0
+    }
+    fn set_props(&mut self, others: usize) {
+        self.0 = others;
+    }
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let mut children: Vec<Node> =
+            (0..self.0).map(|n| context.child::<Says>(format!("other-{n}"))).collect();
+        children.push(context.child::<Fields>("fields"));
+        form(context, "survey", "/survey", children)
+    }
+}
+
+/// The `name` of each named form control in `html`, with its `value`.
+fn posted(html: &str) -> Vec<(String, String)> {
+    let attribute = |tag: &str, name: &str| {
+        let value = tag.split_once(&format!(" {name}=\""))?.1;
+        Some(value.split_once('"')?.0.to_owned())
+    };
+    html.split('<')
+        .filter(|tag| ["input ", "select ", "button "].iter().any(|name| tag.starts_with(name)))
+        .filter_map(|tag| {
+            Some((attribute(tag, "name")?, attribute(tag, "value").unwrap_or_default()))
+        })
+        .filter(|(name, _)| name != "_csrf")
+        .collect()
+}
+
+// L7-F25, L7-F26
+#[test]
+fn a_field_posts_under_its_components_path_in_the_form() {
+    let html = |others| render(Page::new::<Survey>(head(), others), &cx("/survey")).html;
+    let fields = posted(&html(0));
+    let values = |name: &str| -> Vec<&str> {
+        fields.iter().filter(|(field, _)| field == name).map(|(_, value)| value.as_str()).collect()
+    };
+    // Each row of radios is a question of its own, answered by a key.
+    assert_eq!(values("fields.hungry"), ["eat", "fast"]);
+    assert_eq!(values("fields.tired"), ["sleep", "run"]);
+    for name in ["fields.pinned", "fields.volume", "fields.size"] {
+        assert_eq!(values(name).len(), 1, "{name}: {fields:?}");
+    }
+    assert_eq!(values("fields.save"), ["save"]);
+    // The browser runs the counter with no form around it: its button does
+    // not submit this one.
+    assert!(values("add").is_empty(), "{fields:?}");
+    // How many components come before the fields does not rename them.
+    assert_eq!(posted(&html(3)), fields);
+}
+
+/// One question as a component, as a component library's radio group is:
+/// every instance has the same keys.
+struct Choice;
+impl Component for Choice {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let option = |n: usize| Node::radio(format!("option-{n}"), "An answer", n == 0);
+        Node::column("group", [option(0), option(1)])
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+/// A form below another component, with a field of its own and as many
+/// choices as `.0` names.
+struct Order(&'static [&'static str]);
+impl Component for Order {
+    type Props = &'static [&'static str];
+    type Message = ();
+    fn new(choices: &'static [&'static str]) -> Self {
+        Self(choices)
+    }
+    fn props(&self) -> &&'static [&'static str] {
+        &self.0
+    }
+    fn set_props(&mut self, choices: &'static [&'static str]) {
+        self.0 = choices;
+    }
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let mut children = vec![Node::text_input("name", "")];
+        children.extend(self.0.iter().map(|choice| context.child::<Choice>(*choice)));
+        form(context, "order", "/order", children)
+    }
+}
+
+// L7-F25
+#[test]
+fn a_component_used_twice_in_a_form_posts_two_values() {
+    let html = |choices| render(Page::new::<Order>(head(), choices), &cx("/order")).html;
+    let pair = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+    let of = |choice: &str| {
+        let name = format!("{choice}.group");
+        [pair(&name, "option-0"), pair(&name, "option-1")]
+    };
+    let both = posted(&html(&["size", "colour"]));
+    assert_eq!(both, [&[pair("name", "")][..], &of("size")[..], &of("colour")[..]].concat());
+    // One more beside them, before them, renames nothing.
+    let three = posted(&html(&["speed", "size", "colour"]));
+    assert_eq!(three[3..], both[1..]);
+}
+
+// L7-F9: every page says its build, one that ships no script too.
+#[test]
+fn every_page_says_which_build_it_is_of() {
+    let mut cx = cx("/");
+    let page = |cx: &PageContext| render(Page::new::<Static>(head(), ()), cx).html;
+    let own = format!("data-rn-build=\"{}\"", rustnative_web::runtime::hash());
+    let html = page(&cx);
+    assert!(!html.contains("<script") && html.contains(&own), "{html}");
+    cx.build = "a\"b".into();
+    assert!(page(&cx).contains("data-rn-build=\"a&quot;b\""));
+    let shell = page::prerender_shell(&Page::new::<Static>(head(), ()).partial(), &cx);
+    assert!(shell.html("n").contains("data-rn-build=\"a&quot;b\""));
 }
 
 /// Set when the task holding it is dropped.
@@ -446,7 +850,8 @@ fn the_requests_tasks_end_with_the_response() {
 fn a_document_carries_its_language_direction_and_alternates() {
     let head = head().alternate("fr", "https://example.com/fr/");
     let html = render(Page::new::<Static>(head, ()).lang("ar").rtl(true), &cx("/")).html;
-    assert!(html.starts_with("<!doctype html><html lang=\"ar\" dir=\"rtl\"><head>"), "{html}");
+    let start = "<!doctype html><html lang=\"ar\" dir=\"rtl\" data-rn-build=";
+    assert!(html.starts_with(start), "{html}");
     assert!(
         html.contains("<link rel=\"alternate\" hreflang=\"fr\" href=\"https://example.com/fr/\">")
     );

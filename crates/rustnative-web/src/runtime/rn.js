@@ -20,6 +20,7 @@
 
 // ---------------------------------------------------------------- hash --
 
+/** @param {string} text */
 export function cyrb53(text) {
   let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
   for (let i = 0; i < text.length; i++) {
@@ -34,6 +35,7 @@ export function cyrb53(text) {
   return 4294967296 * (2097151 & h2) + (h1 >>> 0);
 }
 
+/** @param {string} prefix @param {string} text */
 export function className(prefix, text) {
   return prefix + cyrb53(text).toString(36);
 }
@@ -44,33 +46,43 @@ export const MAX_SAFE = 9007199254740991;
 
 /// A panic in client logic: the error Rust raises for the same operation.
 export class Panic extends Error {
+  /** @param {any} message */
   constructor(message) { super(message); this.name = "Panic"; }
 }
 
+/** @param {unknown} message */
 export function panic(message) { throw new Panic(message); }
 
+/** @type {Record<string, any>} */
 const RANGES = {
   i8: [-128, 127], i16: [-32768, 32767], i32: [-2147483648, 2147483647],
   u8: [0, 255], u16: [0, 65535], u32: [0, 4294967295],
   i64: [-MAX_SAFE, MAX_SAFE], isize: [-MAX_SAFE, MAX_SAFE],
   u64: [0, MAX_SAFE], usize: [0, MAX_SAFE],
 };
+/** @type {Record<string, any>} */
 const BITS = { i8: 8, i16: 16, i32: 32, i64: 64, isize: 64, u8: 8, u16: 16, u32: 32, u64: 64, usize: 64 };
+/** @type {Record<string, any>} */
 const SIGNED = { i8: true, i16: true, i32: true, i64: true, isize: true };
 
+/** @param {any} value @param {string} kind @param {string} operation */
 function inRange(value, kind, operation) {
   const range = RANGES[kind];
   if (!(value >= range[0] && value <= range[1])) panic(`attempt to ${operation} with overflow`);
   return value + 0; // never -0
 }
 
+/** @param {any} a @param {unknown} b @param {string} kind */
 export function add(a, b, kind) { return inRange(a + b, kind, "add"); }
+/** @param {any} a @param {any} b @param {string} kind */
 export function sub(a, b, kind) { return inRange(a - b, kind, "subtract"); }
+/** @param {any} a @param {any} b @param {string} kind */
 export function mul(a, b, kind) {
   const product = a * b;
   if (Math.abs(product) > MAX_SAFE) panic("attempt to multiply with overflow");
   return inRange(product, kind, "multiply");
 }
+/** @param {any} a @param {any} b @param {string} kind */
 export function div(a, b, kind) {
   if (b === 0) panic("attempt to divide by zero");
   if (Math.abs(a) > 2147483647 || Math.abs(b) > 2147483647) {
@@ -78,11 +90,13 @@ export function div(a, b, kind) {
   }
   return inRange(Math.trunc(a / b), kind, "divide");
 }
+/** @param {any} a @param {any} b @param {string} kind */
 export function rem(a, b, kind) {
   if (b === 0) panic("attempt to calculate the remainder with a divisor of zero");
   if (b === -1 && a === RANGES[kind][0] && SIGNED[kind]) panic("attempt to calculate the remainder with overflow");
   return (a % b) + 0;
 }
+/** @param {any} a @param {string} kind */
 export function neg(a, kind) { return inRange(-a, kind, "negate"); }
 
 /// `value as kind` for an integer target, from the source type the
@@ -91,12 +105,15 @@ export function neg(a, kind) { return inRange(-a, kind, "negate"); }
 /// (L7-F28). From an integer, Rust's wrapping cast; from a float, its
 /// saturating one (NaN is zero). Either way a result beyond ±(2^53 − 1) is
 /// an overflow, as `rt::cast` and `rt::cast_float` make it in Rust.
+/** @type {Record<string, any>} */
 const FULL = {
   i64: [-(2n ** 63n), 2n ** 63n - 1n], isize: [-(2n ** 63n), 2n ** 63n - 1n],
   u64: [0n, 2n ** 64n - 1n], usize: [0n, 2n ** 64n - 1n],
 };
+/** @param {any} value @param {string} kind @param {unknown} from */
 export function castInt(value, kind, from) {
   const bits = BITS[kind];
+  /** @type {any} */
   let result;
   if (from === "float") {
     if (Number.isNaN(value)) return 0;
@@ -118,22 +135,26 @@ export function castInt(value, kind, from) {
   return result + 0;
 }
 
+/** @param {any} value @param {string} kind */
 export function castFloat(value, kind) {
   if (typeof value === "boolean") value = value ? 1 : 0;
   return kind === "f32" ? Math.fround(value) : value;
 }
 
+/** @param {any} value */
 export function charFromU8(value) { return String.fromCodePoint(value); }
 
 // ---------------------------------------------------- formatting ----
 
 /// A float as Rust's `Display` writes it: the shortest digits that read
 /// back to the same value, never in exponent form.
+/** @param {any} value @param {string} kind */
 export function float(value, kind) {
   if (Number.isNaN(value)) return "NaN";
   if (value === Infinity) return "inf";
   if (value === -Infinity) return "-inf";
   if (value === 0) return Object.is(value, -0) ? "-0" : "0";
+  /** @type {any} */
   let text;
   if (kind === "f32") {
     // At a power of two the interval above is twice as wide as below, so
@@ -168,6 +189,7 @@ export function float(value, kind) {
   return positional(text);
 }
 
+/** @param {string} text */
 function positional(text) {
   const match = /^(-?)(\d+)(?:\.(\d+))?e([+-]\d+)$/.exec(text);
   if (!match) return text;
@@ -175,6 +197,7 @@ function positional(text) {
   const exponent = Number(exponentText);
   const digits = whole + fraction;
   const point = whole.length + exponent;
+  /** @type {any} */
   let out;
   if (point <= 0) out = "0." + "0".repeat(-point) + digits;
   else if (point >= digits.length) out = digits + "0".repeat(point - digits.length);
@@ -186,6 +209,7 @@ function positional(text) {
 
 /// A float with `precision` decimals, rounded half to even on its exact
 /// binary value, as Rust's `{:.N}` does.
+/** @param {any} value @param {number} precision */
 export function fixed(value, precision) {
   if (Number.isNaN(value)) return "NaN";
   if (!Number.isFinite(value)) return value > 0 ? "inf" : "-inf";
@@ -195,6 +219,7 @@ export function fixed(value, precision) {
   const bits = view.getBigUint64(0);
   const exponentBits = Number((bits >> 52n) & 0x7ffn);
   let mantissa = bits & 0xfffffffffffffn;
+  /** @type {any} */
   let exponent;
   if (exponentBits === 0) { exponent = -1074; } else { mantissa |= 1n << 52n; exponent = exponentBits - 1075; }
   // value = mantissa * 2^exponent; scaled = value * 10^precision.
@@ -215,6 +240,7 @@ export function fixed(value, precision) {
 
 /// A value as `{}` writes it, given its static kind (`"f64"`, `"f32"`,
 /// `"int"`, `"str"`, `"char"`, `"bool"`, or `"any"`).
+/** @param {any} value @param {string} kind */
 export function display(value, kind) {
   if (kind === "f64" || kind === "f32") return float(value, kind);
   if (typeof value === "number") return Number.isInteger(value) ? String(value + 0) : float(value, "f64");
@@ -224,6 +250,7 @@ export function display(value, kind) {
   return String(value);
 }
 
+/** @type {Record<string, any>} */
 const ESCAPES = { '"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t", "\0": "\\0" };
 
 /// A string as `{:?}` writes it.
@@ -232,9 +259,11 @@ const ESCAPES = { '"': '\\"', "\\": "\\\\", "\n": "\\n", "\r": "\\r", "\t": "\\t
 // space; `Debug` also escapes every grapheme extender.
 const UNPRINTABLE = /^(?:[\p{Cc}\p{Cf}\p{Cs}\p{Co}\p{Cn}\p{Zl}\p{Zp}]|(?! )\p{Zs})$/u;
 
+/** @param {string} text @param {string} quote */
 export function debugString(text, quote) {
   let out = quote;
   for (const ch of text) {
+    /** @type {any} */
     const code = ch.codePointAt(0);
     if (ch === quote || (ch in ESCAPES && ch !== (quote === '"' ? "'" : '"'))) out += ESCAPES[ch] ?? "\\" + ch;
     else if (UNPRINTABLE.test(ch) || /^\p{Grapheme_Extend}$/u.test(ch)) out += "\\u{" + code.toString(16) + "}";
@@ -244,6 +273,7 @@ export function debugString(text, quote) {
 }
 
 /// Applies a format spec: `{ fill, align, sign, width, zero, radix, upper }`.
+/** @param {string} text @param {any} spec @param {unknown} numeric */
 export function pad(text, spec, numeric) {
   // Sign, then radix prefix, then digits: zeros go between the prefix and
   // the digits (`{:#06x}` of 5 is `0x0005`).
@@ -254,7 +284,7 @@ export function pad(text, spec, numeric) {
     const unsigned = value < 0n ? BigInt.asUintN(bits, value) : value;
     text = unsigned.toString(spec.radix);
     if (spec.upper) text = text.toUpperCase();
-    if (spec.alternate) prefix = { 16: "0x", 2: "0b", 8: "0o" }[spec.radix];
+    if (spec.alternate) prefix = (/** @type {any} */ ({ 16: "0x", 2: "0b", 8: "0o" }))[spec.radix];
   }
   let sign = "";
   if (numeric && text.startsWith("-")) {
@@ -279,27 +309,33 @@ export function pad(text, spec, numeric) {
 
 // --------------------------------------------------------- strings ----
 
+/** @param {string} text */
 export function utf8len(text) {
   let length = 0;
   for (const ch of text) {
+    /** @type {any} */
     const code = ch.codePointAt(0);
     length += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
   }
   return length;
 }
 
-export function charCount(text) { return [...text].length; }
-
 const WHITE = /^[\p{White_Space}]+|[\p{White_Space}]+$/gu;
+/** @param {string} text */
 export function trim(text) { return text.replace(WHITE, ""); }
+/** @param {string} text */
 export function trimStart(text) { return text.replace(/^[\p{White_Space}]+/u, ""); }
+/** @param {string} text */
 export function trimEnd(text) { return text.replace(/[\p{White_Space}]+$/u, ""); }
+/** @param {string} text */
 export function splitWhitespace(text) { return text.split(/[\p{White_Space}]+/u).filter((part) => part !== ""); }
 /// `str::lines`: a line ends at `\n` or `\r\n`; a `\r` not before a `\n`
 /// stays, and a final empty line is not one.
+/** @param {string} text */
 export function lines(text) {
   if (text === "") return [];
   const parts = text.split("\n");
+  /** @type {any} */
   const last = parts.pop();
   const out = parts.map((line) => (line.endsWith("\r") ? line.slice(0, -1) : line));
   if (last !== "") out.push(last);
@@ -307,18 +343,26 @@ export function lines(text) {
 }
 /// `str::split` by a string: an empty separator matches at every
 /// character boundary, both ends included (`"ab"` gives `"", "a", "b", ""`).
+/** @param {string} text @param {any} separator */
 export function split(text, separator) {
   return separator === "" ? ["", ...text, ""] : text.split(separator);
 }
+/** @param {string} text @param {unknown} from @param {any} to */
 export function replaceAll(text, from, to) { return split(text, from).join(to); }
+/** @param {any} ch */
 export function isWhitespace(ch) { return /^\p{White_Space}$/u.test(ch); }
+/** @param {any} ch */
 export function isAlphabetic(ch) { return /^\p{Alphabetic}$/u.test(ch); }
+/** @param {any} ch */
 export function isNumeric(ch) { return /^\p{N}$/u.test(ch); }
+/** @param {unknown} ch */
 export function isAlphanumeric(ch) { return isAlphabetic(ch) || isNumeric(ch); }
 
 /// Orders two strings by code point, as Rust does (JavaScript's `<`
 /// compares UTF-16 units, which differs for characters past U+FFFF).
+/** @param {any} a @param {any} b */
 export function compareStrings(a, b) {
+  /** @type {any} */
   const left = [...a], right = [...b];
   for (let i = 0; i < Math.min(left.length, right.length); i++) {
     const difference = left[i].codePointAt(0) - right[i].codePointAt(0);
@@ -328,6 +372,7 @@ export function compareStrings(a, b) {
 }
 
 /// `a.cmp(b)` for numbers, strings, booleans, and arrays of them.
+/** @param {any} a @param {any} b @returns {any} */
 export function cmp(a, b) {
   if (typeof a === "string") return compareStrings(a, b);
   if (Array.isArray(a)) {
@@ -341,30 +386,26 @@ export function cmp(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+/** @param {string} text @param {string} kind */
 export function parseInt_(text, kind) {
   if (text === "") return { Err: { parse: "cannot parse integer from empty string" } };
-  const signed = SIGNED[kind];
-  if (!(signed ? /^[+-]?\d+$/ : /^\+?\d+$/).test(text)) {
-    if (!signed && /^-\d+$/.test(text)) return { Err: { parse: "invalid digit found in string" } };
-    return { Err: { parse: /^[+-]$/.test(text) ? "invalid digit found in string" : "invalid digit found in string" } };
-  }
+  if (!(SIGNED[kind] ? /^[+-]?\d+$/ : /^\+?\d+$/).test(text)) return { Err: { parse: "invalid digit found in string" } };
+  // Past what the browser holds exactly (`RANGES`) is an error too, as in
+  // `rt::Checked::parse` (L7-F12).
+  const [low, high] = RANGES[kind].map(BigInt);
   const value = BigInt(text);
-  // Rust's range of the type, not the browser's (`RANGES` stops 64-bit kinds at 2^53 - 1).
-  const bits = BigInt(BITS[kind]);
-  const high = signed ? (1n << (bits - 1n)) - 1n : (1n << bits) - 1n;
-  const low = signed ? -(1n << (bits - 1n)) : 0n;
   if (value > high) return { Err: { parse: "number too large to fit in target type" } };
   if (value < low) return { Err: { parse: "number too small to fit in target type" } };
-  // A 64-bit value the browser cannot hold exactly (L7-F12).
-  if (value > BigInt(MAX_SAFE) || value < -BigInt(MAX_SAFE)) panic("attempt to parse with overflow");
   return { Ok: Number(value) };
 }
 
+/** @param {string} text @param {string} kind */
 export function parseFloat_(text, kind) {
   if (text === "") return { Err: { parse: "cannot parse float from empty string" } };
   const match = /^[+-]?(?:(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?|inf|infinity|nan)$/i.test(text);
   if (!match) return { Err: { parse: "invalid float literal" } };
   const lower = text.toLowerCase().replace(/^\+/, "");
+  /** @type {any} */
   let value;
   if (/^-?(inf|infinity)$/.test(lower)) value = lower.startsWith("-") ? -Infinity : Infinity;
   else if (/^-?nan$/.test(lower)) value = NaN;
@@ -372,6 +413,7 @@ export function parseFloat_(text, kind) {
   return { Ok: kind === "f32" ? Math.fround(value) : value };
 }
 
+/** @param {string} text */
 export function parseBool(text) {
   if (text === "true") return { Ok: true };
   if (text === "false") return { Ok: false };
@@ -379,6 +421,7 @@ export function parseBool(text) {
 }
 
 /// The text of an error value (`to_string()` of a parse or server error).
+/** @param {any} error */
 export function errorText(error) {
   if (error && typeof error === "object") {
     if ("parse" in error) return error.parse;
@@ -391,12 +434,14 @@ export function errorText(error) {
 
 // ------------------------------------------------ values and data ----
 
+/** @param {unknown} value */
 export function clone(value) {
   if (value === null || typeof value !== "object") return value;
   if (typeof structuredClone === "function") return structuredClone(value);
-  return JSON.parse(JSON.stringify(value));
+  return decoded(JSON.stringify(value));
 }
 
+/** @param {any} a @param {any} b @returns {any} */
 export function eq(a, b) {
   if (a === b) return true;
   if (typeof a === "number" && typeof b === "number") return a === b;
@@ -409,28 +454,29 @@ export function eq(a, b) {
 }
 
 /// `v[i]`, with Rust's bounds check.
+/** @param {any[]} array @param {number} index */
 export function at(array, index) {
-  if (index < 0 || index >= array.length) {
-    panic(`index out of bounds: the len is ${array.length} but the index is ${index}`);
-  }
-  return array[index];
+  return array[idx(array, index)];
 }
 
+/** @param {unknown} option @param {unknown} what */
 export function unwrap(option, what) {
-  if (option === null || option === undefined) panic(what ?? "called `Option::unwrap()` on a `None` value");
+  if (option == null) panic(what ?? "called `Option::unwrap()` on a `None` value");
   return option;
 }
 
 /// `result.unwrap()`, and `result.expect(what)`: the panic shows the
 /// error as `{:?}` writes it, `debug` (L7-F12).
+/** @param {any} result @param {unknown} what @param {any} [debug] */
 export function unwrapOk(result, what, debug = debugError) {
   if (!("Ok" in result)) {
     const shown = debug(result.Err);
-    panic(what === undefined || what === null ? `called \`Result::unwrap()\` on an \`Err\` value: ${shown}` : `${what}: ${shown}`);
+    panic(what == null ? `called \`Result::unwrap()\` on an \`Err\` value: ${shown}` : `${what}: ${shown}`);
   }
   return result.Ok;
 }
 
+/** @type {Record<string, any>} */
 const PARSE_ERRORS = {
   "cannot parse integer from empty string": "ParseIntError { kind: Empty }",
   "invalid digit found in string": "ParseIntError { kind: InvalidDigit }",
@@ -444,12 +490,14 @@ const PARSE_ERRORS = {
 
 /// A parse or conversion error as `{:?}` writes it; another error as its
 /// text.
+/** @param {any} error */
 export function debugError(error) {
   if (error && typeof error === "object" && "parse" in error) return PARSE_ERRORS[error.parse] ?? error.parse;
   return errorText(error);
 }
 
 /// `a.abs_diff(b)`: beyond ±(2^53 − 1) an overflow, as in `rt` (L7-F12).
+/** @param {any} a @param {any} b @param {string} kind */
 export function absDiff(a, b, kind) {
   const difference = Math.abs(a - b);
   if (difference > MAX_SAFE) panic("attempt to subtract with overflow");
@@ -460,6 +508,7 @@ export function absDiff(a, b, kind) {
 /// sum is -0.0 as in Rust (L7-F22), and an `f32` sum rounds to `f32` at
 /// every step, as Rust adds `f32`s (L7-F12). `kind` is an integer kind,
 /// or `"f32"`/`"f64"`.
+/** @param {any[]} values @param {string} kind */
 export function sum(values, kind) {
   const float = kind === "f32" || kind === "f64";
   let total = float ? -0 : 0;
@@ -469,16 +518,19 @@ export function sum(values, kind) {
   return total;
 }
 
+/** @param {any[]} array @param {number} index */
 export function vecRemove(array, index) {
   if (index >= array.length) panic(`removal index (is ${index}) should be < len (is ${array.length})`);
   return array.splice(index, 1)[0];
 }
 
+/** @param {any[]} array @param {number} index @param {unknown} value */
 export function vecInsert(array, index, value) {
   if (index > array.length) panic(`insertion index (is ${index}) should be <= len (is ${array.length})`);
   array.splice(index, 0, value);
 }
 
+/** @param {any[]} array @param {any} keep */
 export function retain(array, keep) {
   let write = 0;
   for (let read = 0; read < array.length; read++) {
@@ -487,10 +539,7 @@ export function retain(array, keep) {
   array.length = write;
 }
 
-export function sortBy(array, compare) {
-  array.sort(compare);
-}
-
+/** @param {any[]} values @param {any} pick */
 export function minMax(values, pick) {
   let found = false, best = null;
   for (const value of values) {
@@ -511,6 +560,7 @@ export function minMax(values, pick) {
 const END = Symbol("end");
 
 export class It {
+  /** @param {any} next @param {any} [back] @param {any} [size] */
   constructor(next, back = null, size = null) {
     this.next = next;
     this.back = back ?? (() => panic("this iterator cannot be read from the back"));
@@ -519,20 +569,27 @@ export class It {
   [Symbol.iterator]() {
     return { next: () => { const x = this.next(); return x === END ? { done: true, value: undefined } : { done: false, value: x }; } };
   }
+  /** @param {any} f */
   map(f) { return new It(() => { const x = this.next(); return x === END ? END : f(x); }, () => { const x = this.back(); return x === END ? END : f(x); }, () => this.size()); }
+  /** @param {any} f */
   filter(f) {
+    /** @param {() => any} step */
     const pull = (step) => () => { for (;;) { const x = step(); if (x === END || f(x)) return x; } };
     return new It(pull(() => this.next()), pull(() => this.back()));
   }
+  /** @param {any} f */
   filterMap(f) {
+    /** @param {() => any} step */
     const pull = (step) => () => { for (;;) { const x = step(); if (x === END) return END; const y = f(x); if (y !== null) return y; } };
     return new It(pull(() => this.next()), pull(() => this.back()));
   }
   /// `flat_map`/`flatten`; `option`: the items are `Option`s (`null` is
   /// none), not iterables.
+  /** @param {any} f @param {unknown} option */
   flatMap(f, option) {
+    /** @param {unknown} x */
     const inner = (x) => { const y = f(x); return option ? it(y === null ? [] : [y]) : it(y); };
-    let front = null, rear = null;
+    let front = /** @type {any} */ (null), rear = /** @type {any} */ (null);
     const next = () => {
       for (;;) {
         if (front) { const x = front.next(); if (x !== END) return x; front = null; }
@@ -560,11 +617,13 @@ export class It {
     );
   }
   rev() { return new It(() => this.back(), () => this.next(), () => this.size()); }
+  /** @param {any} n */
   skip(n) {
     const skipFront = () => { for (; n > 0; n--) if (this.next() === END) { n = 0; return; } };
     const size = () => Math.max(0, this.size() - n);
     return new It(() => { skipFront(); return this.next(); }, () => (size() > 0 ? this.back() : END), size);
   }
+  /** @param {any} n */
   take(n) {
     return new It(
       () => { if (n === 0) return END; n--; return this.next(); },
@@ -578,9 +637,11 @@ export class It {
       () => Math.min(n, this.size()),
     );
   }
+  /** @param {any} step */
   stepBy(step) {
     if (step === 0) panic("assertion failed: step != 0");
     let first = true;
+    /** @param {any} pull @param {any} k */
     const nth = (pull, k) => { for (let i = 0; i < k; i++) if (pull() === END) return END; return pull(); };
     const size = () => {
       const n = this.size();
@@ -596,7 +657,9 @@ export class It {
       size,
     );
   }
+  /** @param {any} other */
   chain(other) {
+    /** @type {any} */
     let a = this, b = it(other);
     return new It(
       () => { if (a) { const x = a.next(); if (x !== END) return x; a = null; } return b.next(); },
@@ -604,6 +667,7 @@ export class It {
       () => (a ? a.size() : 0) + b.size(),
     );
   }
+  /** @param {any} other */
   zip(other) {
     const b = it(other);
     return new It(
@@ -621,18 +685,26 @@ export class It {
   cloned() { return this.map(clone); }
   count() { let n = 0; while (this.next() !== END) n++; return n; }
   last() { let last = null; for (let x = this.next(); x !== END; x = this.next()) last = x; return last; }
+  /** @param {any} n */
   nth(n) { for (let i = 0; i < n; i++) if (this.next() === END) return null; const x = this.next(); return x === END ? null : x; }
+  /** @param {any} f */
   any(f) { for (let x = this.next(); x !== END; x = this.next()) if (f(x)) return true; return false; }
+  /** @param {any} f */
   all(f) { for (let x = this.next(); x !== END; x = this.next()) if (!f(x)) return false; return true; }
+  /** @param {any} f */
   find(f) { for (let x = this.next(); x !== END; x = this.next()) if (f(x)) return x; return null; }
+  /** @param {any} f */
   position(f) { let i = 0; for (let x = this.next(); x !== END; x = this.next(), i++) if (f(x)) return i; return null; }
+  /** @param {unknown} initial @param {any} f */
   fold(initial, f) { let acc = initial; for (let x = this.next(); x !== END; x = this.next()) acc = f(acc, x); return acc; }
+  /** @param {any} f */
   forEach(f) { for (let x = this.next(); x !== END; x = this.next()) f(x); }
   collect() { const out = []; for (let x = this.next(); x !== END; x = this.next()) out.push(x); return out; }
 }
 
 /// An iterator over an array (read live, as a borrowed slice is), or
 /// `values` itself when it is one.
+/** @param {any[]} values */
 export function it(values) {
   if (values instanceof It) return values;
   const array = Array.isArray(values) ? values : [...values];
@@ -645,16 +717,19 @@ export function it(values) {
 }
 
 /// `v.iter_mut()`: each item a cell over its element (`x.$v`).
+/** @param {any[]} array */
 export function itMut(array) {
-  return it(array.map((_, index) => cellAt(array, index)));
+  return it(array.map((/** @type {unknown} */ _, /** @type {number} */ index) => cellAt(array, index)));
 }
 
 /// A cell over `array[index]`.
+/** @param {any[]} array @param {number} index */
 export function cellAt(array, index) {
   return { get $v() { return array[index]; }, set $v(value) { array[index] = value; } };
 }
 
 /// `start..end` and `start..=end`, counted as they are pulled.
+/** @param {any} start @param {any} end @param {unknown} [inclusive] */
 export function range(start, end, inclusive = false) {
   let front = start, rear = inclusive ? end + 1 : end;
   return new It(
@@ -668,32 +743,44 @@ export function range(start, end, inclusive = false) {
 
 /// A variant's name: a unit variant is a string, one with data an object
 /// with one key.
+/** @param {unknown} value */
 export function tag(value) {
   if (typeof value === "string") return value;
   if (value && typeof value === "object") return Object.keys(value)[0];
   return null;
 }
 
+/** @param {any[]} array @param {number} index */
 export function idx(array, index) {
   if (index < 0 || index >= array.length) panic(`index out of bounds: the len is ${array.length} but the index is ${index}`);
   return index;
 }
 
+/** @param {any} object @param {string} field @param {unknown} value */
 export function w(object, field, value) { object[field] = value; return object; }
+/** @param {any} object @param {string} field @param {unknown} value */
 export function push(object, field, value) { object[field] = [...(object[field] || []), value]; return object; }
-export function or(option, fallback) { return option === null || option === undefined ? fallback : option; }
-export function orElse(option, make) { return option === null || option === undefined ? make() : option; }
+/** @param {unknown} option @param {unknown} fallback */
+export function or(option, fallback) { return option == null ? fallback : option; }
+/** @param {unknown} option @param {() => any} make */
+export function orElse(option, make) { return option == null ? make() : option; }
 
+/** @param {any} value */
 export function round(value) { return value < 0 ? -Math.round(-value) : Math.round(value); }
+/** @param {any} value */
 export function signum(value) { return Number.isNaN(value) ? NaN : value > 0 || Object.is(value, 0) ? 1 : -1; }
+/** @param {any} value */
 export function fract(value) { return value - Math.trunc(value); }
 // `f64::min`/`max`: for 0.0 and -0.0 Rust leaves either answer open; this
 // is what it gives on x86-64 (`minsd`/`maxsd`: the second operand when equal).
+/** @param {any} a @param {any} b */
 export function fmin(a, b) { return Number.isNaN(a) ? b : Number.isNaN(b) ? a : a < b ? a : b; }
+/** @param {any} a @param {any} b */
 export function fmax(a, b) { return Number.isNaN(a) ? b : Number.isNaN(b) ? a : a > b ? a : b; }
 
 /// `base.pow(exponent)`, exact (BigInt), never looping per unit of the
 /// exponent; beyond the type's range, Rust's overflow.
+/** @param {any} base @param {any} exponent @param {string} kind */
 export function pow(base, exponent, kind) {
   const [min, max] = RANGES[kind];
   const b = BigInt(base);
@@ -708,6 +795,7 @@ export function pow(base, exponent, kind) {
 }
 
 /// `clamp` on integers and floats, with Rust's messages.
+/** @param {any} value @param {number} min @param {number} max @param {unknown} float */
 export function clamp(value, min, max, float) {
   if (float) {
     if (!(min <= max)) panic(`min > max, or either was NaN. min = ${debugFloat(min)}, max = ${debugFloat(max)}`);
@@ -719,6 +807,7 @@ export function clamp(value, min, max, float) {
 
 /// A float as `{:?}` writes it: like `Display`, with `.0` on whole
 /// numbers, and in exponent form below 1e-4 and from 1e16.
+/** @param {any} value @param {string} [kind] */
 export function debugFloat(value, kind = "f64") {
   if (!Number.isFinite(value) || value === 0) {
     const text = float(value, kind);
@@ -727,6 +816,7 @@ export function debugFloat(value, kind = "f64") {
   const magnitude = Math.abs(value);
   if (magnitude < 1e-4 || magnitude >= 1e16) {
     // `float`'s own digits, moved into exponent form without rounding again.
+    /** @type {any} */
     const [, sign, whole, fraction] = /^(-?)(\d+)\.?(\d*)$/.exec(float(value, kind));
     const exponent = whole === "0" ? -1 - fraction.search(/[1-9]/) : whole.length - 1;
     const digits = (whole + fraction).replace(/^0+|0+$/g, "");
@@ -736,16 +826,20 @@ export function debugFloat(value, kind = "f64") {
   return text.includes(".") ? text : text + ".0";
 }
 
+/** @type {Record<string, any>} */
 const OPERATIONS = { add, sub, mul, div, rem };
 
 /// `a.checked_op(b)`: the result, or `null` where Rust's is `None`.
 // `a op b` exactly, the type's full bounds, and the word Rust's overflow
 // message uses for the operation.
+/** @type {Record<string, any>} */
 const WORDS = { add: "add", sub: "subtract", mul: "multiply" };
+/** @param {string} operation @param {any} a @param {any} b */
 function exact(operation, a, b) {
   const [x, y] = [BigInt(a), BigInt(b)];
   return operation === "add" ? x + y : operation === "sub" ? x - y : x * y;
 }
+/** @param {string} kind */
 function bounds(kind) {
   return FULL[kind] ?? RANGES[kind].map(BigInt);
 }
@@ -753,6 +847,7 @@ function bounds(kind) {
 /// `a.checked_op(b)`: `null` where Rust's is `None` (beyond the type), and,
 /// as `rt::Checked` makes it in Rust, an overflow where the result fits the
 /// type but not ±(2^53 − 1).
+/** @param {string} operation @param {unknown} a @param {unknown} b @param {string} kind */
 export function checked(operation, a, b, kind) {
   if (operation in WORDS) {
     const result = exact(operation, a, b);
@@ -766,6 +861,7 @@ export function checked(operation, a, b, kind) {
 
 /// `a.saturating_op(b)`: clamped to the type's bounds, then, as in Rust's
 /// `rt::Checked`, an overflow beyond ±(2^53 − 1).
+/** @param {string} operation @param {unknown} a @param {unknown} b @param {string} kind */
 export function saturating(operation, a, b, kind) {
   const [min, max] = bounds(kind);
   let result = exact(operation, a, b);
@@ -774,6 +870,7 @@ export function saturating(operation, a, b, kind) {
   return Number(result) + 0;
 }
 
+/** @param {unknown} a @param {any} b @param {string} kind */
 export function remEuclid(a, b, kind) {
   const r = rem(a, b, kind);
   return r < 0 ? add(r, Math.abs(b), kind) : r;
@@ -781,22 +878,28 @@ export function remEuclid(a, b, kind) {
 
 /// `Iterator::step_by`: every `step`th item from the first; a zero step is
 /// Rust's assertion.
+/** @param {any} value */
 export function isPowerOfTwo(value) {
   return value > 0 && (BigInt(value) & (BigInt(value) - 1n)) === 0n;
 }
 
+/** @param {any} value @param {string} kind */
 export function tryFrom(value, kind) {
   const range = RANGES[kind];
   return value >= range[0] && value <= range[1] ? { Ok: value } : { Err: { parse: "out of range integral type conversion attempted" } };
 }
 
+/** @param {any} code */
 export function charFromU32(code) {
   return code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) ? null : String.fromCodePoint(code);
 }
 
+/** @param {string} text */
 export function asciiUpper(text) { return text.replace(/[a-z]/g, (c) => c.toUpperCase()); }
+/** @param {string} text */
 export function asciiLower(text) { return text.replace(/[A-Z]/g, (c) => c.toLowerCase()); }
 
+/** @param {any} ch @param {number} radix */
 export function toDigit(ch, radix) {
   if (radix < 2 || radix > 36) panic("to_digit: radix is too high (maximum 36)");
   const value = /^[0-9a-zA-Z]$/.test(ch) ? parseInt(ch, 36) : NaN;
@@ -804,6 +907,7 @@ export function toDigit(ch, radix) {
 }
 
 /// `max_by_key` (the last greatest) and `min_by_key` (the first least).
+/** @param {any[]} values @param {any} key @param {any} direction */
 export function byKey(values, key, direction) {
   let found = false, best = null, bestKey = null;
   for (const item of values) {
@@ -813,6 +917,7 @@ export function byKey(values, key, direction) {
   return best;
 }
 
+/** @param {any[]} values @param {string} kind */
 export function product(values, kind) {
   const float = kind === "f32" || kind === "f64";
   let total = 1;
@@ -822,6 +927,7 @@ export function product(values, kind) {
   return total;
 }
 
+/** @param {any[]} array */
 export function dedup(array) {
   let write = 0;
   for (let read = 0; read < array.length; read++) {
@@ -830,11 +936,13 @@ export function dedup(array) {
   array.length = write;
 }
 
+/** @param {any[]} array @param {any} i @param {any} j */
 export function swap(array, i, j) {
   idx(array, i); idx(array, j);
   [array[i], array[j]] = [array[j], array[i]];
 }
 
+/** @param {any[]} array @param {number} index */
 export function swapRemove(array, index) {
   if (index >= array.length) panic(`swap_remove index (is ${index}) should be < len (is ${array.length})`);
   const value = array[index];
@@ -843,9 +951,12 @@ export function swapRemove(array, index) {
   return value;
 }
 
+/** @param {unknown} top @param {unknown} end @param {unknown} bottom @param {unknown} start */
 export function insets(top, end, bottom, start) { return { top, end, bottom, start }; }
 
+/** @param {any} constraints @param {string} field @param {any} value */
 export function constrain(constraints, field, value) {
+  /** @type {Record<string, any>} */
   const next = { ...constraints };
   value = Math.max(0, value);
   if (field === "min_width" || field === "min_height") {
@@ -859,15 +970,18 @@ export function constrain(constraints, field, value) {
   return next;
 }
 
+/** @param {any} placement @param {any} rows @param {number} columns */
 export function span(placement, rows, columns) {
   return { ...placement, row_span: Math.max(1, rows), column_span: Math.max(1, columns) };
 }
 
+/** @param {any} role */
 export function a11yOf(role) {
   if (role && typeof role === "object") { const info = a11y("Heading"); info.level = role.Heading; return info; }
   return a11y(role);
 }
 
+/** @param {any} info @param {number} min @param {number} max @param {any} current */
 export function a11yRange(info, min, max, current) {
   const low = Math.min(min, max), high = Math.max(max, min);
   info.value = { range: [Math.fround(min), Math.fround(max), Math.fround(Math.min(Math.max(current, low), high)), 1] };
@@ -876,12 +990,14 @@ export function a11yRange(info, min, max, current) {
 
 export function visual() { return { fg: null, bg: null, border: null, radius: null, font: null, padding: null, shadow: null }; }
 
+/** @param {number} year @param {number} month @param {number} day */
 export function date(year, month, day) {
   const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
   const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
   return days !== undefined && day >= 1 && day <= days ? { year, month, day } : null;
 }
 
+/** @param {any} value */
 export function dateText(value) {
   const year = value.year < 0 ? "-" + String(-value.year).padStart(4, "0") : String(value.year).padStart(4, "0");
   return `${year}-${String(value.month).padStart(2, "0")}-${String(value.day).padStart(2, "0")}`;
@@ -889,9 +1005,11 @@ export function dateText(value) {
 
 // ------------------------------------------- CSS (mirror of css.rs) ----
 
+/** @param {any} value */
 function roundHalfAway(value) { return value < 0 ? -Math.round(-value) : Math.round(value); }
 
 /// A number with at most three decimals and no trailing zeros.
+/** @param {any} value */
 export function fixed3(value) {
   const milli = roundHalfAway(value * 1000);
   const sign = milli < 0 ? "-" : "";
@@ -902,19 +1020,25 @@ export function fixed3(value) {
   return sign + whole + "." + String(fraction).padStart(3, "0").replace(/0+$/, "");
 }
 
+/** @param {unknown} r @param {unknown} g @param {unknown} b @param {unknown} [a] */
 export function hex(r, g, b, a = 255) {
+  /** @param {any} value */
   const two = (value) => value.toString(16).padStart(2, "0");
   return "#" + two(r) + two(g) + two(b) + (a === 255 ? "" : two(a));
 }
 
+/** @type {Record<string, any>} */
 const ALIGN = { Start: "flex-start", Center: "center", End: "flex-end", Stretch: "stretch" };
+/** @type {Record<string, any>} */
 const OVERFLOW = { Visible: "visible", Clip: "hidden", Scroll: "auto" };
 
+/** @param {string} property @param {any} value */
 function insetCss(property, value) {
   if (!value || (value.top === 0 && value.end === 0 && value.bottom === 0 && value.start === 0)) return "";
   return `${property}-block:${value.top}px ${value.bottom}px;${property}-inline:${value.start}px ${value.end}px;`;
 }
 
+/** @param {any} value */
 function mode(value) {
   if (value === "Auto" || value === "Fill") return value;
   return { Fixed: value.Fixed };
@@ -922,16 +1046,19 @@ function mode(value) {
 
 // A fixed size in CSS pixels, saturating at i32::MAX as `SizeMode::px`
 // does, so a size past it reads as css.rs writes it.
+/** @param {any} fixed */
 function px(fixed) {
   return Math.min(fixed, 2147483647);
 }
 
+/** @param {string} property @param {any} size */
 function mainAxis(property, size) {
   if (size === "Auto") return "flex:0 0 auto;";
   if (size === "Fill") return "flex:1 0 auto;";
   return `flex:0 0 auto;${property}:${px(size.Fixed)}px;`;
 }
 
+/** @param {string} property @param {any} size @param {any} alignment */
 function crossAxis(property, size, alignment) {
   if ((alignment === "Stretch" && size === "Auto") || size === "Fill") return "align-self:stretch;";
   if (size === "Auto") return `align-self:${ALIGN[alignment]};`;
@@ -942,6 +1069,7 @@ function crossAxis(property, size, alignment) {
 /// `css::layout_css`: `flow` is `{t: "column"|"row", a}`, `{t: "grid"}`, or
 /// `{t: "root"}`; `container` is `{t: "none"}`, `{t: "linear", ...}`, or
 /// `{t: "grid", grid}`.
+/** @param {any} layout @param {any} flow @param {any} container */
 export function layoutCss(layout, flow, container) {
   let out = "";
   const width = mode(layout.width), height = mode(layout.height);
@@ -966,16 +1094,17 @@ export function layoutCss(layout, flow, container) {
   out += insetCss("margin", layout.margin);
   const constraints = layout.constraints || {};
   if (constraints.min_width > 0) out += `min-width:${constraints.min_width}px;`;
-  if (constraints.max_width !== null && constraints.max_width !== undefined) out += `max-width:${constraints.max_width}px;`;
+  if (constraints.max_width != null) out += `max-width:${constraints.max_width}px;`;
   if (constraints.min_height > 0) out += `min-height:${constraints.min_height}px;`;
-  if (constraints.max_height !== null && constraints.max_height !== undefined) out += `max-height:${constraints.max_height}px;`;
+  if (constraints.max_height != null) out += `max-height:${constraints.max_height}px;`;
   if (container.t === "linear") {
     const style = container.style;
     out += insetCss("padding", style.padding);
     out += `gap:${Math.max(0, style.gap)}px;align-items:${ALIGN[style.align_items]};overflow:${OVERFLOW[style.overflow]};`;
   } else if (container.t === "grid") {
     const grid = container.grid;
-    const tracks = (list) => list.map((track) => (track === "Auto" ? "auto" : track.Fixed !== undefined ? `${Math.max(0, track.Fixed)}px` : `${track.Fraction}fr`)).join(" ");
+    /** @param {any[]} list */
+    const tracks = (list) => list.map((/** @type {any} */ track) => (track === "Auto" ? "auto" : track.Fixed !== undefined ? `${Math.max(0, track.Fixed)}px` : `${track.Fraction}fr`)).join(" ");
     if (grid.columns.length) out += `grid-template-columns:${tracks(grid.columns)};`;
     if (grid.rows.length) out += `grid-template-rows:${tracks(grid.rows)};`;
     out += insetCss("padding", grid.padding);
@@ -984,27 +1113,31 @@ export function layoutCss(layout, flow, container) {
   return out;
 }
 
+/** @param {any} style */
 function visualDeclarations(style) {
   if (!style) return "";
   let out = "";
   if (style.fg) out += `color:${style.fg};`;
   if (style.bg) out += `background-color:${style.bg};`;
   if (style.border) out += `border:1px solid ${style.border};`;
-  if (style.radius !== null && style.radius !== undefined) out += `border-radius:${style.radius}px;`;
+  if (style.radius != null) out += `border-radius:${style.radius}px;`;
   if (style.font) out += `font-family:${style.font.family};font-size:${style.font.size}px;font-weight:${style.font.weight};`;
   if (style.padding) out += insetCss("padding", style.padding);
   if (style.shadow) out += `box-shadow:${style.shadow};`;
   return out;
 }
 
+/** @type {Record<string, any>} */
 const CURSORS = {
   Default: "default", Pointer: "pointer", Text: "text", Crosshair: "crosshair", Move: "move", NotAllowed: "not-allowed",
   ResizeVertical: "ns-resize", ResizeHorizontal: "ew-resize", Wait: "wait", Progress: "progress", Help: "help",
 };
 
+/** @type {any[]} */
 const STATE_SELECTORS = [["hover", ":hover"], ["focus", ":focus"], ["active", ":active"], ["disabled", ":is(:disabled,[aria-disabled=true])"]];
 
 /// `css::visual_rules`.
+/** @param {unknown} style @param {any} states @param {any} opacity @param {any} cursor */
 export function visualRules(style, states, opacity, cursor) {
   let normal = visualDeclarations(style);
   if (Math.abs(Math.fround(opacity) - 1) > 1.1920929e-7) normal += `opacity:${fixed3(opacity)};`;
@@ -1017,26 +1150,33 @@ export function visualRules(style, states, opacity, cursor) {
   return rules || null;
 }
 
+/** @param {any} condition @param {any} other */
 function implies(condition, other) {
-  const same = (a, b) => b === null || b === undefined || a === b;
+  /** @param {unknown} a @param {unknown} b */
+  const same = (a, b) => b == null || a === b;
   if (!same(condition.state, other.state) || !same(condition.scheme, other.scheme) || !same(condition.dir, other.dir)
     || !same(condition.motion, other.motion) || !same(condition.pointer, other.pointer)) return false;
-  if (other.min === null || other.min === undefined) return true;
-  return condition.min !== null && condition.min !== undefined && condition.min >= other.min;
+  if (other.min == null) return true;
+  return condition.min != null && condition.min >= other.min;
 }
 
+/** @param {any} condition */
 function conditionKey(condition) {
   return JSON.stringify([condition.state ?? null, condition.scheme ?? null, condition.min ?? null, condition.dir ?? null, condition.motion ?? null, condition.pointer ?? null]);
 }
 
+/** @type {any[]} */
 const CONDITION_PARTS = ["state", "scheme", "min", "dir", "motion", "pointer"];
+/** @type {Record<string, any>} */
 const STATE_SELECTOR = { hover: ":hover", focus: ":focus", "focus-visible": ":focus-visible", active: ":active", disabled: ":is(:disabled,[aria-disabled=true])" };
 
 /// `web::condition_css`: the media query and the selector suffix.
+/** @param {any} condition */
 function conditionCss(condition) {
+  /** @type {any[]} */
   const media = [];
   if (condition.scheme) media.push(`(prefers-color-scheme: ${condition.scheme})`);
-  if (condition.min !== null && condition.min !== undefined) media.push(`(min-width: ${condition.min}px)`);
+  if (condition.min != null) media.push(`(min-width: ${condition.min}px)`);
   if (condition.motion === true) media.push("(prefers-reduced-motion: reduce)");
   else if (condition.motion === false) media.push("(prefers-reduced-motion: no-preference)");
   if (condition.pointer) media.push(`(pointer: ${condition.pointer})`);
@@ -1046,7 +1186,9 @@ function conditionCss(condition) {
 }
 
 /// `Condition::and`: both at once, or null when they contradict.
+/** @param {any} a @param {any} b */
 function conjoin(a, b) {
+  /** @type {Record<string, any>} */
   const out = {};
   for (const part of CONDITION_PARTS) {
     const x = a[part] ?? null, y = b[part] ?? null;
@@ -1058,8 +1200,11 @@ function conjoin(a, b) {
 }
 
 /// `web::conjunctions`.
+/** @param {any[]} conditions */
 function conjunctions(conditions) {
+  /** @type {any[]} */
   const out = [];
+  /** @param {unknown} condition */
   const has = (condition) => out.some((other) => conditionKey(other) === conditionKey(condition));
   for (const condition of conditions) if (!has(condition)) out.push(condition);
   for (let index = 0; index < out.length; index++) {
@@ -1068,30 +1213,36 @@ function conjunctions(conditions) {
       if (both && !has(both)) out.push(both);
     }
   }
-  const parts = (condition) => CONDITION_PARTS.filter((part) => condition[part] !== null && condition[part] !== undefined).length;
+  /** @param {any} condition */
+  const parts = (condition) => CONDITION_PARTS.filter((part) => condition[part] != null).length;
   return out
     .map((condition, index) => ({ condition, index }))
     .sort((a, b) => parts(a.condition) - parts(b.condition) || (a.condition.min ?? 0) - (b.condition.min ?? 0) || a.index - b.index)
     .map(({ condition }) => condition);
 }
 
+/** @param {any} media @param {string} selector @param {unknown} body */
 function wrap(media, selector, body) {
   return media.length === 0 ? `&${selector}{${body}}` : `@media ${media.join(" and ")}{&${selector}{${body}}}`;
 }
 
+/** @param {any} size */
 function sizeValueOf(size) {
   if (size === "Auto") return { t: "auto" };
   if (size === "Fill") return { t: "fill" };
   return { t: "len", css: `${px(size.Fixed)}px` };
 }
 
+/** @param {any} flow @param {unknown} width @param {unknown} height @param {unknown} [alignSelf] */
 function contextualBody(flow, width, height, alignSelf) {
   let out = "";
+  /** @param {string} property @param {any} value */
   const main = (property, value) => {
     if (value.t === "len") out += `flex:0 0 auto;${property}:${value.css};`;
     else if (value.t === "auto") out += `flex:0 0 auto;${property}:auto;`;
     else out += `flex:1 0 auto;${property}:auto;`;
   };
+  /** @param {string} property @param {any} value @param {any} alignment */
   const cross = (property, value, alignment) => {
     if ((alignment === "Stretch" && value.t === "auto") || value.t === "fill") out += `${property}:auto;align-self:stretch;`;
     else if (value.t === "auto") out += `${property}:auto;align-self:${ALIGN[alignment]};`;
@@ -1103,17 +1254,20 @@ function contextualBody(flow, width, height, alignSelf) {
   if (flow.t === "column") { main("height", height); cross("width", width, alignSelf ?? flow.a); }
   else if (flow.t === "row") { main("width", width); cross("height", height, alignSelf ?? flow.a); }
   else {
-    for (const [property, value] of [["width", width], ["height", height]]) {
+    for (const [property, value] of /** @type {any} */ ([["width", width], ["height", height]])) {
       out += value.t === "len" ? `${property}:${value.css};` : `${property}:auto;`;
     }
   }
   return out;
 }
 
+/** @type {Record<string, any>} */
 const SELF_KEYWORDS = { start: "Start", center: "Center", end: "End", stretch: "Stretch" };
 
 /// `css::node_rules`, from set descriptors.
+/** @param {any} layout @param {unknown} flow @param {any[]} sets @param {unknown} display */
 export function nodeRules(layout, flow, sets, display) {
+  /** @type {any[]} */
   const contextual = [];
   for (const set of sets) for (const entry of set.ctx) contextual.push(entry);
   if (contextual.length === 0) return null;
@@ -1122,6 +1276,7 @@ export function nodeRules(layout, flow, sets, display) {
     let width = sizeValueOf(mode(layout.width));
     let height = sizeValueOf(mode(layout.height));
     let alignSelf = layout.align_self ?? null;
+    /** @type {any} */
     let shown;
     for (const entry of contextual) {
       if (!implies(condition, entry.c)) continue;
@@ -1145,41 +1300,45 @@ export function nodeRules(layout, flow, sets, display) {
   return rules;
 }
 
+/** @type {any[]} */
 const LAYERS = ["l", "v", "d", "n"];
 
 /// The rules one render needs (`css::StyleSheet`).
 export class Sheet {
   constructor() { this.rules = new Map(LAYERS.map((layer) => [layer, new Map()])); }
-  add(layer, text) {
-    const name = className(layer, text);
+  /// `rustnative_style::web::rule_css`: `&` stands for the class only where
+  /// a selector starts, never inside a value (L7-F17).
+  /** @param {string} layer @param {string} text @param {string} [name] */
+  add(layer, text, name = className(layer, text)) {
+    /** @type {any} */
     const rules = this.rules.get(layer);
-    if (!rules.has(name)) rules.set(name, `@layer rn-${layer}{${text.split("&").join("." + name)}}`);
+    if (!rules.has(name)) rules.set(name, `@layer rn-${layer}{${text.replace(/(^|[{}])&/g, `$1.${name}`)}}`);
     return name;
   }
-  addNamed(layer, name, text) {
-    const rules = this.rules.get(layer);
-    if (!rules.has(name)) rules.set(name, `@layer rn-${layer}{${text.split("&").join("." + name)}}`);
-    return name;
-  }
+  /** @param {string} css */
   layout(css) { return css ? this.add("l", `&{${css}}`) : null; }
   entries() {
+    /** @type {any[]} */
     const out = [];
-    for (const layer of LAYERS) for (const [name, rule] of [...this.rules.get(layer)].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) out.push([name, rule]);
+    for (const layer of LAYERS) for (const [name, rule] of [.../** @type {any} */ (this.rules.get(layer))].sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0))) out.push([name, rule]);
     return out;
   }
 }
 
 // ------------------------------------------ realizer (mirror of dom.rs) ----
 
-function el(tag) { return { t: tag, a: [], c: [] }; }
+/** @param {string} tag @param {Record<string, unknown>} [attributes] @param {unknown[]} children @returns {any} */
+function el(tag, attributes = {}, ...children) { return { t: tag, a: Object.entries(attributes).map(([name, value]) => [name, String(value)]), c: children }; }
 
 // ------------------------------------- output contexts (mirror of html.rs) ----
 
+/** @type {any[]} */
 const URL_SCHEMES = ["http", "https", "mailto", "tel"];
 
 /// `text` if it is an address a page may link, post, or navigate to —
 /// `html::SafeUrl`'s check: `http`, `https`, `mailto`, `tel`, or relative,
 /// with no control character and no space at either end. Otherwise null.
+/** @param {string} text */
 export function safeUrl(text) {
   if (typeof text !== "string" || /[\u0000-\u001f\u007f-\u009f]/.test(text) || text.startsWith(" ") || text.endsWith(" ")) return null;
   const at = text.search(/[:/?#]/);
@@ -1195,11 +1354,13 @@ const REFUSED_TAGS = new Set(["script", "style", "base", "meta", "link", "iframe
 
 /// The tag an element is created as — `html::tag_of`: `span` for a tag
 /// that is not a plain name or that runs, loads, or animates by itself.
+/** @param {string} tag */
 export function tagOf(tag) {
   // No prefix: `createElementNS(SVG, "svg:script")` makes a real script.
   return /^[A-Za-z][A-Za-z0-9_.-]*$/.test(tag) && !REFUSED_TAGS.has(tag.toLowerCase()) ? tag : "span";
 }
 
+/** @param {string} tag @param {string} name @param {any} value */
 function attrValue(tag, name, value) {
   const lower = name.toLowerCase();
   if (!/^[A-Za-z][A-Za-z0-9_:.-]*$/.test(name) || lower.startsWith("on") || lower === "srcdoc") return null;
@@ -1208,24 +1369,22 @@ function attrValue(tag, name, value) {
   if (safeUrl(value) !== null || (image && value.startsWith("data:image/"))) return value;
   return lower === "href" ? "#" : null;
 }
+/** @param {any} element @param {string} name @param {unknown} value */
 function setAttr(element, name, value) {
-  const existing = element.a.find((pair) => pair[0] === name);
+  const existing = element.a.find((/** @type {any} */ pair) => pair[0] === name);
   if (existing) existing[1] = value; else element.a.push([name, value]);
-}
-function getAttr(element, name) {
-  const pair = element.a.find((entry) => entry[0] === name);
-  return pair ? pair[1] : null;
 }
 
 const NATIVE_FOCUSABLE = new Set(["button", "input", "select", "textarea", "a"]);
 const FORM_CONTROLS = new Set(["button", "input", "select", "textarea"]);
 
+/** @param {string} tag @param {string} type @param {unknown} sized */
 function nativeRole(tag, type, sized) {
   switch (tag) {
     case "span": case "label": return "Label";
     case "button": return "Button";
     case "input":
-      return { checkbox: "CheckBox", radio: "RadioButton", range: "Slider", number: "SpinButton" }[type] ?? "TextInput";
+      return (/** @type {any} */ ({ checkbox: "CheckBox", radio: "RadioButton", range: "Slider", number: "SpinButton" }))[type] ?? "TextInput";
     case "textarea": return "TextInput";
     case "progress": return "ProgressBar";
     case "select": return sized ? "List" : "ComboBox";
@@ -1240,6 +1399,7 @@ function nativeRole(tag, type, sized) {
   }
 }
 
+/** @type {Record<string, any>} */
 const ARIA_ROLES = {
   Button: "button", TextInput: "textbox", Group: "group", CheckBox: "checkbox", RadioButton: "radio", Slider: "slider",
   ProgressBar: "progressbar", List: "list", ListItem: "listitem", TabList: "tablist", Tab: "tab", TabPanel: "tabpanel",
@@ -1251,28 +1411,47 @@ const ARIA_ROLES = {
 /// A node's gesture policy as the page states it (`data-gestures`), when it
 /// takes pointer input or gestures itself — the browser's side of the
 /// arbitration table (`rustnative_core::input::arbitration`).
+/** @param {any} input */
 function gesturePolicy(input) {
   if (!input || !(input.pointer || input.gestures)) return null;
-  return { Exclusive: "exclusive", DeferToHost: "defer", Simultaneous: "simultaneous" }[input.policy] ?? "exclusive";
+  return (/** @type {any} */ ({ Exclusive: "exclusive", DeferToHost: "defer", Simultaneous: "simultaneous" }))[input.policy] ?? "exclusive";
 }
 
+/** @param {any} a11y */
 function roleKey(a11y) { return a11y.role === "Heading" ? "Heading" + a11y.level : a11y.role; }
 
 /// Converts runtime nodes to elements (`dom::Realizer`).
 export class Realizer {
+  /** @param {any} sheet @param {string} scope @param {unknown} root */
   constructor(sheet, scope, root) {
     this.sheet = sheet;
     this.scope = scope;
     this.keys = new Set();
     // Whether the node being realized is disabled, itself or by a container it is in.
     this.disabled = false;
+    // The key of the container whose children are being realized.
+    /** @type {any} */
+    this.container = null;
+    /** @param {any} node */
     const collect = (node) => { this.keys.add(node.k); for (const child of node.children || []) collect(child); };
     collect(root);
   }
+  /** @param {string} key */
   elementId(key) { return this.scope + key; }
+  /** @param {string} key */
   related(key) { return this.keys.has(key) ? this.scope + key : null; }
+  /** @param {unknown} node */
   root(node) { return this.element(node, { t: "root" }); }
+  /** @param {any} node @param {unknown} flow */
+  children(node, flow) {
+    const outer = this.container;
+    this.container = node.k;
+    const elements = node.children.map((/** @type {unknown} */ child) => this.element(child, flow));
+    this.container = outer;
+    return elements;
+  }
 
+  /** @param {any} node @param {unknown} flow */
   element(node, flow) {
     const above = this.disabled;
     this.disabled = above || node.disabled;
@@ -1281,48 +1460,34 @@ export class Realizer {
     return element;
   }
 
+  /** @param {any} node @param {unknown} flow */
   placed(node, flow) {
     switch (node.kind) {
       case "label": {
         const level = node.a11y.role === "Heading" && node.a11y.level >= 1 && node.a11y.level <= 6 ? node.a11y.level : 0;
-        const element = el(level ? "h" + level : "span");
-        element.c.push(node.text);
+        const element = el(level ? "h" + level : "span", {}, node.text);
         return this.decorate(element, node, flow, "rn-label", { t: "none" }, level ? "Heading" + level : "Label", node.text);
       }
       case "button": {
-        const element = el("button");
-        setAttr(element, "type", "button");
-        element.c.push(node.text);
+        const element = el("button", { type: "button" }, node.text);
         return this.decorate(element, node, flow, "rn-button", { t: "none" }, "Button", node.text);
       }
       case "input": {
-        const element = el("input");
-        setAttr(element, "type", node.masked ? "password" : "text");
-        setAttr(element, "name", node.k);
-        setAttr(element, "value", node.value);
+        const element = el("input", { type: node.masked ? "password" : "text", name: node.k, value: node.value });
         return this.decorate(element, node, flow, "rn-input", { t: "none" }, "TextInput", null);
       }
       case "tabs": {
         const id = this.elementId(node.k);
-        const element = el("div");
-        setAttr(element, "role", "tablist");
-        node.labels.forEach((label, index) => {
-          const tab = el("button");
-          setAttr(tab, "type", "button");
-          setAttr(tab, "role", "tab");
-          setAttr(tab, "id", `${id}.${index}`);
-          setAttr(tab, "aria-selected", index === node.selected ? "true" : "false");
-          setAttr(tab, "tabindex", index === node.selected ? "0" : "-1");
-          setAttr(tab, "data-i", String(index));
-          tab.c.push(label);
-          element.c.push(tab);
+        const element = el("div", { role: "tablist" });
+        node.labels.forEach((/** @type {string} */ label, /** @type {number} */ index) => {
+          const selected = index === node.selected;
+          element.c.push(el("button", { type: "button", role: "tab", id: `${id}.${index}`, "aria-selected": selected, tabindex: selected ? 0 : -1, "data-i": index }, label));
         });
         return this.decorate(element, node, flow, "rn-tabs", { t: "none" }, "TabList", null);
       }
       case "control": return this.control(node, flow);
       case "canvas": {
-        const element = el("div");
-        element.c.push(node.svg);
+        const element = el("div", {}, node.svg);
         return this.decorate(element, node, flow, "rn-canvas", { t: "none" }, "None", null);
       }
       case "surface": {
@@ -1332,11 +1497,12 @@ export class Realizer {
       }
       case "grid": {
         const element = el("div");
-        for (const child of node.children) element.c.push(this.element(child, { t: "grid" }));
+        element.c = this.children(node, { t: "grid" });
         return this.decorate(element, node, flow, "rn-grid", { t: "grid", grid: node.grid }, "None", null);
       }
       case "column":
       case "row": {
+        /** @type {Record<string, any>} */
         const inner = { t: node.kind, a: node.col.align_items };
         return this.linear(node, flow, inner, { t: "linear", style: node.col }, node.kind === "column" ? "rn-col" : "rn-row");
       }
@@ -1345,36 +1511,30 @@ export class Realizer {
     }
   }
 
+  /** @param {any} node @param {unknown} flow @param {unknown} inner @param {unknown} container @param {string} kind */
   linear(node, flow, inner, container, kind) {
     const role = node.a11y.role;
     const children = node.children;
-    const list = role === "List" && children.length > 0 && children.every((child) => child.a11y.role === "ListItem");
+    const list = role === "List" && children.length > 0 && children.every((/** @type {any} */ child) => child.a11y.role === "ListItem");
     const [tag, native] = role === "Dialog" ? ["dialog", "Dialog"] : list ? ["ul", "List"] : ["div", "None"];
     const element = el(tag);
     if (tag === "dialog") setAttr(element, "open", "");
-    const items = [];
-    const realized = [];
-    for (const child of children) {
-      let item = this.element(child, inner);
-      if (list) item = asListItem(item);
-      if (child.index !== null && child.index !== undefined) realized.push(child.index);
-      items.push(item);
-    }
+    const items = this.children(node, inner).map((/** @type {unknown} */ item) => (list ? asListItem(item) : item));
+    const realized = children.map((/** @type {any} */ child) => child.index).filter((/** @type {number} */ index) => typeof index === "number");
     let classes = kind;
     if (node.virt) {
       classes = kind + " rn-vlist";
       const style = node.virt;
       const first = realized.length ? Math.min(...realized) : 0;
       const end = realized.length ? Math.max(...realized) + 1 : 0;
+      /** @param {number} index */
       const offset = (index) => extentOffset(style, index);
       const before = offset(first);
       const after = Math.max(0, offset(style.item_count) - offset(Math.min(end, style.item_count)));
       const property = style.axis === "Horizontal" ? "width" : "height";
+      /** @param {number} length */
       const spacer = (length) => {
-        const spacer = el("div");
-        setAttr(spacer, "aria-hidden", "true");
-        setAttr(spacer, "class", `rn rn-spacer ${this.sheet.layout(`${property}:${length}px;`) ?? ""}`);
-        return spacer;
+        return el("div", { "aria-hidden": true, class: `rn rn-spacer ${this.sheet.layout(`${property}:${length}px;`) ?? ""}` });
       };
       element.c.push(spacer(before), ...items, spacer(after));
       // Axis, item count, item extent, and overscan: what a scroll needs to
@@ -1386,61 +1546,44 @@ export class Realizer {
     return this.decorate(element, node, flow, classes, container, native, null);
   }
 
+  /** @param {any} node @param {unknown} flow */
   control(node, flow) {
     const control = node.control;
     const kind = typeof control === "string" ? control : Object.keys(control)[0];
     const data = typeof control === "string" ? {} : control[kind];
+    /** @param {HTMLElement} element @param {unknown} native */
     const decorate = (element, native) => this.decorate(element, node, flow, "rn-control", { t: "none" }, native, null);
     switch (kind) {
       case "Checkbox":
       case "Toggle": {
-        const input = el("input");
-        setAttr(input, "type", "checkbox");
+        const input = el("input", { type: "checkbox" });
         if (kind === "Checkbox" ? data.checked : data.on) setAttr(input, "checked", "");
         if (kind === "Toggle") setAttr(input, "role", "switch");
         return this.labelledControl(node, flow, input, data.label, "CheckBox");
       }
       case "Radio": {
-        const input = el("input");
-        setAttr(input, "type", "radio");
+        const input = el("input", { type: "radio" });
         if (data.selected) setAttr(input, "checked", "");
         return this.labelledControl(node, flow, input, data.label, "RadioButton");
       }
       case "Slider": {
-        const element = el("input");
-        setAttr(element, "type", "range");
-        setAttr(element, "min", String(data.min));
-        setAttr(element, "max", String(data.max));
-        setAttr(element, "value", String(data.value));
-        return decorate(element, "Slider");
+        return decorate(el("input", { type: "range", min: data.min, max: data.max, value: data.value }), "Slider");
       }
       case "Spinner": {
-        const element = el("input");
-        setAttr(element, "type", "number");
-        setAttr(element, "min", String(data.min));
-        setAttr(element, "max", String(data.max));
-        setAttr(element, "step", "1");
-        setAttr(element, "value", String(data.value));
-        return decorate(element, "SpinButton");
+        return decorate(el("input", { type: "number", min: data.min, max: data.max, step: 1, value: data.value }), "SpinButton");
       }
       case "Progress": {
-        const element = el("progress");
-        setAttr(element, "max", "100");
-        if (data.percent !== null && data.percent !== undefined) setAttr(element, "value", String(data.percent));
+        const element = el("progress", { max: 100 });
+        if (data.percent != null) setAttr(element, "value", String(data.percent));
         return decorate(element, "ProgressBar");
       }
       case "Select": return decorate(options(el("select"), data.options, data.selected), "ComboBox");
       case "ListBox": {
-        const select = el("select");
-        setAttr(select, "size", String(Math.min(10, Math.max(2, data.items.length))));
+        const select = el("select", { size: Math.min(10, Math.max(2, data.items.length)) });
         return decorate(options(select, data.items, data.selected), "List");
       }
       case "DatePicker": {
-        const element = el("input");
-        setAttr(element, "type", "date");
-        const { year, month, day } = data.date;
-        setAttr(element, "value", `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`);
-        return decorate(element, "TextInput");
+        return decorate(el("input", { type: "date", value: dateText(data.date) }), "TextInput");
       }
       case "Separator": return decorate(el("hr"), "Separator");
       case "Link": {
@@ -1459,12 +1602,14 @@ export class Realizer {
     }
   }
 
+  /** @param {any} node @param {unknown} flow @param {unknown} input @param {string} label @param {unknown} native */
   labelledControl(node, flow, input, label, native) {
     setAttr(input, "id", this.elementId(node.k));
     if (native === "RadioButton") {
-      const owner = node.k.includes("~") ? "r" + node.k.split("~")[0] : "r";
-      setAttr(input, "name", this.scope + owner);
-    }
+      // The radios of one container are one group (L7-F26).
+      setAttr(input, "name", this.scope + (this.container ?? ""));
+      setAttr(input, "value", node.k);
+    } else setAttr(input, "name", node.k);
     if (this.disabled) setAttr(input, "disabled", "");
     this.accessibility(input, node, native, label);
     let wrapper = el("label");
@@ -1474,9 +1619,12 @@ export class Realizer {
     return wrapper;
   }
 
+  /** @param {any} element @param {any} node @param {unknown} flow @param {string} kind @param {any} container @param {unknown} native @param {any} visibleText */
   decorate(element, node, flow, kind, container, native, visibleText) {
     setAttr(element, "id", this.elementId(node.k));
     element.k = node.k;
+    // A control posts under its key, whatever its kind (L7-F25).
+    if (["input", "select", "textarea"].includes(element.t) && getAttr(element, "name") === null) setAttr(element, "name", node.k);
     const display = container.t === "grid" ? "grid" : container.t === "linear" ? "flex" : "revert";
     this.classes(element, node, flow, kind, container, display);
     if (this.disabled) {
@@ -1492,7 +1640,9 @@ export class Realizer {
     return element;
   }
 
+  /** @param {HTMLElement} element @param {any} node @param {unknown} flow @param {string} kind @param {unknown} container @param {unknown} display */
   classes(element, node, flow, kind, container, display) {
+    /** @type {any[]} */
     const classes = ["rn", kind];
     const layout = this.sheet.layout(layoutCss(node.layout, flow, container));
     if (layout) classes.push(layout);
@@ -1500,9 +1650,9 @@ export class Realizer {
     if (visual) classes.push(this.sheet.add("v", visual));
     // One class for all the node's sets, in the order they were added
     // (`web::node_declaration_rules`); one set keeps its build-time name.
-    const declared = (node.sets || []).filter((set) => set.d);
-    if (declared.length === 1) classes.push(this.sheet.addNamed("d", declared[0].d, declared[0].rules));
-    else if (declared.length > 1) classes.push(this.sheet.add("d", declared.map((set) => set.rules).join("")));
+    const declared = (node.sets || []).filter((/** @type {any} */ set) => set.d);
+    if (declared.length === 1) classes.push(this.sheet.add("d", declared[0].rules, declared[0].d));
+    else if (declared.length > 1) classes.push(this.sheet.add("d", declared.map((/** @type {any} */ set) => set.rules).join("")));
     const rules = nodeRules(node.layout, flow, node.sets || [], display);
     if (rules) classes.push(this.sheet.add("n", rules));
     const deduped = classes.filter((name, index) => index === 0 || name !== classes[index - 1]);
@@ -1511,22 +1661,23 @@ export class Realizer {
     if (node.layout.direction) setAttr(element, "dir", node.layout.direction === "Rtl" ? "rtl" : "ltr");
     if (node.command) setAttr(element, "data-command", node.command);
     if (node.shared) setAttr(element, "data-shared", node.shared);
-    if (node.index !== null && node.index !== undefined) setAttr(element, "data-index", String(node.index));
+    if (node.index != null) setAttr(element, "data-index", String(node.index));
     return element;
   }
 
+  /** @param {any} element @param {any} node @param {unknown} native @param {string} visibleText */
   accessibility(element, node, native, visibleText) {
     const a11y = node.a11y;
     const role = roleKey(a11y);
-    const unnamedGroup = a11y.role === "Group" && (a11y.name === null || a11y.name === undefined);
+    const unnamedGroup = a11y.role === "Group" && (a11y.name == null);
     if (role !== native && !unnamedGroup) {
       const name = ARIA_ROLES[a11y.role];
       if (name) setAttr(element, "role", name);
       if (a11y.role === "Heading") setAttr(element, "aria-level", String(a11y.level));
     }
-    if (a11y.name !== null && a11y.name !== undefined && visibleText !== a11y.name && element.t !== "img") setAttr(element, "aria-label", a11y.name);
-    if (a11y.desc !== null && a11y.desc !== undefined) setAttr(element, "aria-description", a11y.desc);
-    if (a11y.auto !== null && a11y.auto !== undefined) setAttr(element, "data-automation-id", a11y.auto);
+    if (a11y.name != null && visibleText !== a11y.name && element.t !== "img") setAttr(element, "aria-label", a11y.name);
+    if (a11y.desc != null) setAttr(element, "aria-description", a11y.desc);
+    if (a11y.auto != null) setAttr(element, "data-automation-id", a11y.auto);
     const nativelyFocusable = NATIVE_FOCUSABLE.has(element.t);
     if (a11y.focusable && !nativelyFocusable && getAttr(element, "tabindex") === null) setAttr(element, "tabindex", "0");
     else if (!a11y.focusable && nativelyFocusable && !["input", "select", "textarea"].includes(element.t)) setAttr(element, "tabindex", "-1");
@@ -1543,8 +1694,8 @@ export class Realizer {
     }
     const nativeCheck = element.t === "input" && ["checkbox", "radio"].includes(getAttr(element, "type"));
     if (a11y.checked && !nativeCheck) setAttr(element, "aria-checked", a11y.checked);
-    if (a11y.expanded !== null && a11y.expanded !== undefined) setAttr(element, "aria-expanded", String(a11y.expanded));
-    if (a11y.selected !== null && a11y.selected !== undefined) setAttr(element, "aria-selected", String(a11y.selected));
+    if (a11y.expanded != null) setAttr(element, "aria-expanded", String(a11y.expanded));
+    if (a11y.selected != null) setAttr(element, "aria-selected", String(a11y.selected));
     if (a11y.readonly) FORM_CONTROLS.has(element.t) ? setAttr(element, "readonly", "") : setAttr(element, "aria-readonly", "true");
     if (a11y.required) FORM_CONTROLS.has(element.t) ? setAttr(element, "required", "") : setAttr(element, "aria-required", "true");
     if (a11y.busy) setAttr(element, "aria-busy", "true");
@@ -1552,41 +1703,32 @@ export class Realizer {
     if (a11y.position) { setAttr(element, "aria-posinset", String(a11y.position[0])); setAttr(element, "aria-setsize", String(a11y.position[1])); }
     const label = a11y.labelledby ? this.related(a11y.labelledby) : null;
     if (label) setAttr(element, "aria-labelledby", label);
-    const described = (a11y.describedby || []).map((key) => this.related(key)).filter((id) => id);
+    const described = (a11y.describedby || []).map((/** @type {string} */ key) => this.related(key)).filter((/** @type {unknown} */ id) => id);
     if (described.length) setAttr(element, "aria-describedby", described.join(" "));
-    const controls = (a11y.controls || []).map((key) => this.related(key)).filter((id) => id);
+    const controls = (a11y.controls || []).map((/** @type {string} */ key) => this.related(key)).filter((/** @type {unknown} */ id) => id);
     if (controls.length) setAttr(element, "aria-controls", controls.join(" "));
   }
 }
 
+/** @param {any} select @param {any[]} items @param {unknown} selected */
 function options(select, items, selected) {
-  if (selected === null || selected === undefined) {
-    const empty = el("option");
-    setAttr(empty, "value", "");
-    setAttr(empty, "selected", "");
-    setAttr(empty, "disabled", "");
-    setAttr(empty, "hidden", "");
-    select.c.push(empty);
+  if (selected == null) {
+    select.c.push(el("option", { value: "", selected: "", disabled: "", hidden: "" }));
   }
-  items.forEach((text, index) => {
-    const option = el("option");
-    setAttr(option, "value", String(index));
-    if (selected === index) setAttr(option, "selected", "");
-    option.c.push(text);
-    select.c.push(option);
+  items.forEach((/** @type {string} */ text, /** @type {number} */ index) => {
+    select.c.push(el("option", { value: index, ...(selected === index && { selected: "" }) }, text));
   });
   return select;
 }
 
+/** @param {any} item */
 function asListItem(item) {
   if (["span", "div", "h1", "h2", "h3", "h4", "h5", "h6"].includes(item.t)) {
     item.t = "li";
-    item.a = item.a.filter(([name, value]) => !(name === "role" && value === "listitem"));
+    item.a = item.a.filter((/** @type {any} */ [name, value]) => !(name === "role" && value === "listitem"));
     return item;
   }
-  const wrapper = el("li");
-  setAttr(wrapper, "class", "rn");
-  wrapper.c.push(item);
+  const wrapper = el("li", { class: "rn" }, item);
   wrapper.k = item.k;
   delete item.k;
   return wrapper;
@@ -1594,18 +1736,21 @@ function asListItem(item) {
 
 /// The items a scrolled virtual list should realize: those its viewport
 /// shows plus its overscan, as `VirtualRange::compute` computes them.
+/** @param {HTMLElement} list */
 export function visibleRange(list) {
   const [axis, count, extent, overscan] = (list.getAttribute("data-vlist") || "").split(" ");
   const items = Number(count), length = Number(extent), extra = Number(overscan) || 0;
   if (!(items > 0) || !(length > 0)) return null;
   const horizontal = axis === "row";
-  const offset = Math.max(0, horizontal ? list.scrollLeft : list.scrollTop);
+  // Right to left, `scrollLeft` runs from zero down (L7-F30).
+  const offset = Math.abs(horizontal ? list.scrollLeft : list.scrollTop);
   const viewport = Math.max(1, horizontal ? list.clientWidth : list.clientHeight);
   const firstVisible = Math.min(items - 1, Math.floor(offset / length));
   const lastVisible = Math.min(items - 1, Math.floor((offset + viewport - 1) / length));
   return { first: Math.max(0, firstVisible - extra), last_exclusive: Math.min(items, lastVisible + 1 + extra) };
 }
 
+/** @param {any} style @param {number} index */
 function extentOffset(style, index) {
   const extent = style.extent.Fixed ?? style.extent.Estimated;
   return extent * index;
@@ -1613,24 +1758,27 @@ function extentOffset(style, index) {
 
 /// Normalizes an element to its serialized form (the form the Rust side's
 /// JSON has): no empty attribute or child lists, no undefined key.
+/** @param {any} element */
 export function normalize(element) {
   if (typeof element === "string") return element;
+  /** @type {Record<string, any>} */
   const out = { t: element.t };
-  if (element.k !== undefined && element.k !== null) out.k = element.k;
-  if (element.a && element.a.length) out.a = element.a.map(([name, value]) => [name, value]);
+  if (element.k != null) out.k = element.k;
+  if (element.a && element.a.length) out.a = element.a.map((/** @type {any} */ [name, value]) => [name, value]);
   // An empty text is no node once parsed: it is no child here either.
-  const children = (element.c || []).filter((child) => child !== "");
+  const children = (element.c || []).filter((/** @type {unknown} */ child) => child !== "");
   if (children.length) out.c = children.map(normalize);
   return out;
 }
 
 /// Realizes `node` as a tree's root (or, with `flow`, as a child laid out
 /// in it) with element ids prefixed by `scope`: `{ element, sheet }`.
+/** @param {unknown} node @param {string} [scope] @param {unknown} [flow] */
 export function realize(node, scope = "", flow = { t: "root" }) {
   const sheet = new Sheet();
   const realizer = new Realizer(sheet, scope, node);
   // An island in a disabled container is disabled with it.
-  realizer.disabled = Boolean(flow.disabled);
+  realizer.disabled = Boolean(/** @type {any} */ (flow).disabled);
   const element = realizer.element(node, flow);
   return { element: normalize(element), sheet };
 }
@@ -1642,52 +1790,66 @@ const DEFAULT_CONTAINER = () => ({ padding: { top: 24, end: 24, bottom: 24, star
 
 export function layout() { return DEFAULT_LAYOUT(); }
 export function containerStyle() { return DEFAULT_CONTAINER(); }
+/** @param {string} role @param {boolean} [focusable] @returns {any} */
 export function a11y(role, focusable = false) {
   return { role, level: null, name: null, desc: null, auto: null, focusable, value: null, checked: null, expanded: null, selected: null, readonly: false, required: false, busy: false, live: null, position: null, labelledby: null, describedby: [], controls: [] };
 }
+/** @param {number} level */
 export function heading(level) { const info = a11y("Heading"); info.level = level; return info; }
 
+/** @param {string} kind @param {string} key @param {unknown} layoutStyle @param {unknown} info @returns {any} */
 function base(kind, key, layoutStyle, info) {
   return { k: String(key), kind, layout: layoutStyle ?? DEFAULT_LAYOUT(), a11y: info, style: null, states: null, opacity: 1, cursor: null, hidden: false, disabled: false, command: null, shared: null, index: null, sets: [] };
 }
 
+/** @param {string} key @param {string} text @param {unknown} layoutStyle */
 export function label(key, text, layoutStyle) { const node = base("label", key, layoutStyle, a11y("Label")); node.text = String(text); return node; }
+/** @param {string} key @param {string} text @param {unknown} layoutStyle */
 export function button(key, text, layoutStyle) { const node = base("button", key, layoutStyle, a11y("Button", true)); node.text = String(text); return node; }
+/** @param {string} key @param {unknown} value @param {unknown} layoutStyle */
 export function textInput(key, value, layoutStyle) { const node = base("input", key, layoutStyle, a11y("TextInput", true)); node.value = String(value); node.masked = false; return node; }
+/** @param {string} key @param {any[]} labels @param {unknown} selected @param {unknown} layoutStyle */
 export function tabBar(key, labels, selected, layoutStyle) { const node = base("tabs", key, layoutStyle, a11y("TabList", true)); node.labels = labels.map(String); node.selected = selected; return node; }
+/** @param {string} key @param {any[]} children @param {unknown} layoutStyle @param {unknown} [style] */
 export function column(key, children, layoutStyle, style) { const node = base("column", key, layoutStyle, a11y("Group")); node.col = style ?? DEFAULT_CONTAINER(); node.virt = null; node.children = flatten(children); return node; }
+/** @param {string} key @param {any[]} children @param {unknown} layoutStyle @param {unknown} style */
 export function row(key, children, layoutStyle, style) { const node = base("row", key, layoutStyle, a11y("Group")); node.col = style ?? DEFAULT_CONTAINER(); node.virt = null; node.children = flatten(children); return node; }
+/** @param {string} key @param {unknown} gridStyle @param {unknown} layoutStyle @param {any[]} children */
 export function grid(key, gridStyle, layoutStyle, children) { const node = base("grid", key, layoutStyle, a11y("Group")); node.grid = gridStyle; node.children = flatten(children); return node; }
+/** @param {string} key @param {any[]} list @param {unknown} layoutStyle @param {any[]} children */
 export function virtualList(key, list, layoutStyle, children) { const node = column(key, children, layoutStyle); node.virt = list; return node; }
 
 /// `Control::normalized`: a control's data with only what a host can show.
+/** @param {string} kind @param {any} data */
 function normalized(kind, data) {
   if (kind === "Slider" || kind === "Spinner") {
     const min = Math.min(data.min, data.max), max = Math.max(data.min, data.max);
     return { ...data, value: Math.min(Math.max(data.value, min), max), min, max };
   }
-  const given = (value) => value !== null && value !== undefined;
-  if (kind === "Progress" && given(data.percent)) return { ...data, percent: Math.min(data.percent, 100) };
+  if (kind === "Progress" && data.percent != null) return { ...data, percent: Math.min(data.percent, 100) };
   const list = kind === "Select" ? data.options : kind === "ListBox" ? data.items : null;
-  if (list && given(data.selected) && data.selected >= list.length) return { ...data, selected: null };
+  if (list && data.selected != null && data.selected >= list.length) return { ...data, selected: null };
   return data;
 }
 
 /// A control node, with the accessibility `Control::accessibility` gives it.
+/** @param {string} key @param {any} value @param {unknown} layoutStyle */
 export function control(key, value, layoutStyle) {
   const kind = typeof value === "string" ? value : Object.keys(value)[0];
   const data = typeof value === "string" ? {} : normalized(kind, value[kind]);
+  /** @type {Record<string, any>} */
   const roles = { Checkbox: "CheckBox", Toggle: "CheckBox", Radio: "RadioButton", Slider: "Slider", Progress: "ProgressBar", Select: "ComboBox", ListBox: "List", DatePicker: "TextInput", MultilineText: "TextInput", Spinner: "SpinButton", Separator: "Separator", Link: "Link", Image: "Image" };
   const info = a11y(roles[kind], !["Progress", "Separator", "Image"].includes(kind));
+  /** @param {unknown} flag */
   const on = (flag) => (flag ? "true" : "false");
   if (kind === "Checkbox") { info.name = data.label; info.checked = on(data.checked); }
   else if (kind === "Toggle") { info.name = data.label; info.checked = on(data.on); }
   else if (kind === "Radio") { info.name = data.label; info.checked = on(data.selected); }
   else if (kind === "Slider" || kind === "Spinner") info.value = { range: [Math.fround(data.min), Math.fround(data.max), Math.fround(data.value), 1] };
-  else if (kind === "Progress") { if (data.percent !== null && data.percent !== undefined) info.value = { range: [0, 100, data.percent, 1] }; else info.busy = true; }
-  else if (kind === "Select") { if (data.selected !== null && data.selected !== undefined) info.value = { text: data.options[data.selected] }; }
-  else if (kind === "ListBox") { if (data.selected !== null && data.selected !== undefined) info.value = { text: data.items[data.selected] }; }
-  else if (kind === "DatePicker") { const { year, month, day } = data.date; info.value = { text: `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}` }; }
+  else if (kind === "Progress") { if (data.percent != null) info.value = { range: [0, 100, data.percent, 1] }; else info.busy = true; }
+  else if (kind === "Select") { if (data.selected != null) info.value = { text: data.options[data.selected] }; }
+  else if (kind === "ListBox") { if (data.selected != null) info.value = { text: data.items[data.selected] }; }
+  else if (kind === "DatePicker") info.value = { text: dateText(data.date) };
   else if (kind === "MultilineText") info.value = { text: data.value };
   else if (kind === "Link") info.name = data.text;
   const node = base("control", key, layoutStyle, info);
@@ -1696,10 +1858,13 @@ export function control(key, value, layoutStyle) {
 }
 
 /// `IntoChildren`: a node, or anything iterable over nodes.
+/** @param {any[]} children */
 export function flatten(children) {
+  /** @type {any[]} */
   const out = [];
+  /** @param {unknown} child */
   const visit = (child) => {
-    if (child === null || child === undefined) return;
+    if (child == null) return;
     if (Array.isArray(child)) child.forEach(visit);
     // An iterator of children (`items.iter().map(..)` in markup).
     else if (child instanceof It) for (const item of child) visit(item);
@@ -1709,78 +1874,104 @@ export function flatten(children) {
   return out;
 }
 
+/** @param {any} target @param {any[]} children */
 export function extendChildren(target, children) { for (const child of flatten(children)) target.push(child); }
 
 // Modifiers: each returns the node, as the builder methods do.
+/** @param {any} node @param {unknown} value */
 export function disabled(node, value) { node.disabled = value; return node; }
+/** @param {any} node @param {unknown} value */
 export function hidden(node, value) { node.hidden = value; return node; }
+/** @param {any} node @param {unknown} value */
 export function masked(node, value) { if (node.kind === "input") node.masked = value; return node; }
+/** @param {any} node @param {unknown} set */
 export function withClass(node, set) { node.sets.push(set); return node; }
+/** @param {any} node @param {unknown} info */
 export function withAccessibility(node, info) { node.a11y = info; return node; }
+/** @param {any} node @param {unknown} style */
 export function withStyle(node, style) { node.style = style; return node; }
+/** @param {any} node @param {any} state @param {unknown} style */
 export function withStateStyle(node, state, style) { node.states = node.states ?? { hover: null, focus: null, active: null, disabled: null }; node.states[state] = style; return node; }
+/** @param {any} node @param {any} value */
 export function withOpacity(node, value) { node.opacity = Math.fround(Math.min(1, Math.max(0, value))); return node; }
+/** @param {any} node @param {unknown} cursor */
 export function withCursor(node, cursor) { node.cursor = cursor; return node; }
+/** @param {any} node @param {unknown} input */
 export function withInput(node, input) { node.input = input; return node; }
 export function inputInterest() { return { pointer: false, wheel: false, gestures: false, drop_target: false, gamepad: false, policy: "Exclusive" }; }
+/** @param {any} node @param {number} index */
 export function withItemIndex(node, index) { node.index = index; return node; }
+/** @param {any} node @param {string} key */
 export function withSharedId(node, key) { node.shared = String(key); return node; }
 
 // --------------------------------------------------------------- DOM ----
 
 const SVG = "http://www.w3.org/2000/svg";
+/** @type {Record<string, any>} */
 const PROPERTIES = { value: "value", checked: "checked", selected: "selected", open: "open" };
 
 /// The host objects this runtime has realized: elements created, counted
 /// for the inspection protocol's lifetimes (`inspect`). The server's markup
 /// an island adopts is counted when the page starts.
+/** @type {Record<string, any>} */
 const census = { created: 0 };
 
 /// Creates the DOM for an element.
+/** @param {any} element @param {boolean} [svg] */
 export function create(element, svg = false) {
   if (typeof element === "string") return document.createTextNode(element);
-  if ((element.a || []).some(([name]) => name === "id")) census.created++;
+  if ((element.a || []).some((/** @type {any} */ [name]) => name === "id")) census.created++;
   const tag = tagOf(element.t);
   const inSvg = svg || tag === "svg";
+  /** @type {any} */
   const node = inSvg ? document.createElementNS(SVG, tag) : document.createElement(tag);
   for (const [name, given] of element.a || []) {
     const value = name === "xmlns" || isSecret(element, name) ? null : attrValue(tag, name, given);
     if (value !== null) node.setAttribute(name, value);
   }
   for (const child of element.c || []) node.appendChild(create(child, inSvg));
-  if (element.t === "input" && getAttrOf(element, "value") !== null) node.value = getAttrOf(element, "value");
+  if (element.t === "input" && getAttr(element, "value") !== null) node.value = getAttr(element, "value");
   return node;
 }
 
-function getAttrOf(element, name) {
-  const pair = (element.a || []).find((entry) => entry[0] === name);
+/** @param {any} element @param {string} name */
+function getAttr(element, name) {
+  const pair = (element.a || []).find((/** @type {any} */ entry) => entry[0] === name);
   return pair ? pair[1] : null;
 }
 
 /// Whether attribute `name` holds a secret: the value of a password input,
 /// which is the input's property only, never an attribute that a copy of the
 /// page's markup would hold (`Element::is_secret`).
+/** @param {any} element @param {string} name */
 function isSecret(element, name) {
-  return name === "value" && element.t === "input" && getAttrOf(element, "type") === "password";
+  return name === "value" && element.t === "input" && getAttr(element, "type") === "password";
 }
 
 /// Whether `element` has a password input in it, empty or not.
+/** @param {any} element @returns {boolean} */
 function hasSecret(element) {
   return typeof element !== "string" && (isSecret(element, "value") || (element.c || []).some(hasSecret));
 }
 
 /// Gives the password inputs of adopted markup their values, which the
 /// markup leaves out; one that was typed in meanwhile keeps what it holds.
+/** @param {any} dom @param {any} element */
 export function fillSecrets(dom, element) {
   if (typeof element === "string") return;
   if (isSecret(element, "value")) {
-    if (dom.value === "") dom.value = getAttrOf(element, "value") ?? "";
+    if (dom.value === "") dom.value = getAttr(element, "value") ?? "";
     return;
   }
-  const childNodes = [...dom.childNodes].filter((node) => node.nodeType === 1 || node.nodeType === 3);
-  (element.c || []).forEach((child, index) => { if (childNodes[index]) fillSecrets(childNodes[index], child); });
+  const childNodes = nodesOf(dom);
+  (element.c || []).forEach((/** @type {any} */ child, /** @type {number} */ index) => { if (childNodes[index]) fillSecrets(childNodes[index], child); });
 }
 
+/// The elements and texts in `dom`: what an element's children stand for.
+/** @param {any} dom @returns {any[]} */
+function nodesOf(dom) { return [...dom.childNodes].filter((node) => node.nodeType === 1 || node.nodeType === 3); }
+
+/** @param {any} old @param {any} next */
 function sameNode(old, next) {
   if (typeof old === "string" || typeof next === "string") return typeof old === typeof next;
   return old.t === next.t && (old.k ?? null) === (next.k ?? null);
@@ -1788,6 +1979,7 @@ function sameNode(old, next) {
 
 /// Patches `dom` (realizing `old`) to realize `next`; returns the node now
 /// in its place.
+/** @param {any} dom @param {any} old @param {any} next @param {boolean} [svg] */
 export function patch(dom, old, next, svg = false) {
   if (typeof next === "string") {
     if (old !== next) dom.nodeValue = next;
@@ -1799,7 +1991,9 @@ export function patch(dom, old, next, svg = false) {
     return replacement;
   }
   const inSvg = svg || next.t === "svg";
+  /** @type {Map<any, any>} */
   const oldAttrs = new Map(old.a || []);
+  /** @type {Map<any, any>} */
   const nextAttrs = new Map(next.a || []);
   for (const [name] of oldAttrs) if (!nextAttrs.has(name)) {
     dom.removeAttribute(name);
@@ -1824,66 +2018,98 @@ export function patch(dom, old, next, svg = false) {
   return dom;
 }
 
+/** @param {any} dom @param {any} value */
 function setValueKeepingSelection(dom, value) {
   const focused = dom === document.activeElement && typeof dom.selectionStart === "number";
   const [start, end] = focused ? [dom.selectionStart, dom.selectionEnd] : [0, 0];
   dom.value = value;
   if (focused) {
-    try { dom.setSelectionRange(Math.min(start, value.length), Math.min(end, value.length)); } catch (_) { /* not a text control */ }
+    // May fail: not a text control.
+    try { dom.setSelectionRange(Math.min(start, value.length), Math.min(end, value.length)); } catch {}
   }
 }
 
+/** @param {any} parent @param {any} old @param {any} next @param {boolean} svg */
 function patchChildren(parent, old, next, svg) {
+  /** @type {any[]} */
   const doms = [...parent.childNodes];
+  /** @type {Map<any, any>} */
   const byKey = new Map();
-  old.forEach((child, index) => {
-    if (typeof child !== "string" && child.k !== undefined && child.k !== null) byKey.set(child.k, index);
+  old.forEach((/** @type {any} */ child, /** @type {number} */ index) => {
+    if (typeof child !== "string" && child.k != null) byKey.set(child.k, index);
   });
   const used = new Set();
-  let reference = parent.firstChild;
-  const placed = [];
-  next.forEach((child, position) => {
+  const placed = next.map((/** @type {any} */ child, /** @type {any} */ position) => {
     let match = -1;
-    if (typeof child !== "string" && child.k !== undefined && child.k !== null) {
+    if (typeof child !== "string" && child.k != null) {
       const index = byKey.get(child.k);
       if (index !== undefined && !used.has(index) && sameNode(old[index], child)) match = index;
     } else if (position < old.length && !used.has(position) && sameNode(old[position], child)
-      && (typeof old[position] === "string" || old[position].k === undefined || old[position].k === null)) {
+      && (typeof old[position] === "string" || old[position].k == null)) {
       match = position;
     }
-    let dom;
-    if (match >= 0) {
-      used.add(match);
-      dom = patch(doms[match], old[match], child, svg);
-    } else {
-      dom = create(child, svg);
-    }
-    placed.push(dom);
+    if (match < 0) return create(child, svg);
+    used.add(match);
+    return patch(doms[match], old[match], child, svg);
   });
-  old.forEach((_, index) => { if (!used.has(index) && doms[index] && doms[index].parentNode === parent) doms[index].remove(); });
-  for (const dom of placed) {
-    if (dom !== reference) parent.insertBefore(dom, reference);
-    else reference = reference.nextSibling;
-    if (dom === reference) reference = reference.nextSibling;
+  // What is not ours, or no longer, goes. Of the rest as few as can be are
+  // moved, and never the child holding the focus: a moved element loses its
+  // focus and scroll position, and a frame in it loads again (L7-F31).
+  const ours = new Set(placed);
+  for (const dom of doms) if (!ours.has(dom)) dom.remove();
+  /** @type {Map<Node, number>} */
+  const places = new Map([...parent.childNodes].map((dom, index) => [dom, index]));
+  const active = parent.getRootNode().activeElement;
+  const held = active ? placed.findIndex((/** @type {HTMLElement} */ dom) => places.has(dom) && dom.contains(active)) : -1;
+  const stay = staying(placed.map((/** @type {HTMLElement} */ dom) => places.get(dom) ?? -1), held);
+  // Where the browser can, a move keeps all of that.
+  const move = parent.moveBefore ?? parent.insertBefore;
+  for (let index = placed.length - 1; index >= 0; index--) {
+    const dom = placed[index];
+    if (!stay.has(index)) (places.has(dom) ? move : parent.insertBefore).call(parent, dom, placed[index + 1] ?? null);
   }
-  // Anything after the placed children that is not ours goes.
-  while (reference) { const nextSibling = reference.nextSibling; if (!placed.includes(reference)) reference.remove(); reference = nextSibling; }
+}
+
+/// The children that need not move, by their new index: the longest run
+/// whose old `places` (-1: a new child) already increase, with the child at
+/// `held` in it.
+/** @param {number[]} places @param {number} held */
+function staying(places, held) {
+  /** @type {number[]} */
+  const ends = [];
+  /** @type {number[]} */
+  const before = [];
+  places.forEach((place, index) => {
+    if (place < 0 || (held >= 0 && index !== held && (index < held) !== (place < places[held]))) return;
+    let [low, high] = [0, ends.length];
+    while (low < high) {
+      const middle = (low + high) >> 1;
+      if (places[ends[middle]] < place) low = middle + 1; else high = middle;
+    }
+    before[index] = ends[low - 1] ?? -1;
+    ends[low] = index;
+  });
+  const stay = new Set();
+  for (let index = ends[ends.length - 1] ?? -1; index >= 0; index = before[index]) stay.add(index);
+  return stay;
 }
 
 /// Where a server-rendered element and a realized one first differ, or
 /// `null` when they agree (the attach check: a mismatch is a bug in one of
-/// the two realizers, reported and repaired, never silent).
+/// the two realizers, reported and repaired, never silent). It names the
+/// place, never what is there: that may be what a person typed.
+/** @param {any} dom @param {any} element @param {string} [path] @returns {any} */
 export function mismatch(dom, element, path = "") {
   if (typeof element === "string") {
-    return dom && dom.nodeType === 3 && dom.nodeValue === element ? null : `${path}: text ${JSON.stringify(element)}`;
+    return dom && dom.nodeType === 3 && dom.nodeValue === element ? null : `${path}: text`;
   }
   if (!dom || dom.nodeType !== 1 || dom.localName !== element.t) return `${path}: <${element.t}>`;
   for (const [name, value] of element.a || []) {
     if (name === "xmlns" || isSecret(element, name)) continue;
-    if (dom.getAttribute(name) !== value) return `${path}/${element.t}: @${name}=${JSON.stringify(value)} but ${JSON.stringify(dom.getAttribute(name))}`;
+    if (dom.getAttribute(name) !== value) return `${path}/${element.t}: @${name}`;
   }
   const children = element.c || [];
-  const childNodes = [...dom.childNodes].filter((node) => node.nodeType === 1 || node.nodeType === 3);
+  const childNodes = nodesOf(dom);
   if (element.t === "textarea") return null;
   if (childNodes.length !== children.length) return `${path}/${element.t}: ${children.length} children but ${childNodes.length}`;
   for (let i = 0; i < children.length; i++) {
@@ -1895,9 +2121,11 @@ export function mismatch(dom, element, path = "") {
 
 // --------------------------------------------------------- islands ----
 
+/** @type {any} */
 let styles = null;
 const inserted = new Set();
 
+/** @param {any} sheet */
 function applySheet(sheet) {
   if (typeof document === "undefined") return;
   if (!styles) {
@@ -1911,12 +2139,14 @@ function applySheet(sheet) {
   }
 }
 
+/** @type {Record<string, any>} */
 const KEYS = {
   Enter: "Enter", " ": "Space", Tab: "Tab", Escape: "Escape", Backspace: "Backspace", ArrowLeft: "ArrowLeft",
   ArrowRight: "ArrowRight", ArrowUp: "ArrowUp", ArrowDown: "ArrowDown", Delete: "Delete", Insert: "Insert",
   Home: "Home", End: "End", PageUp: "PageUp", PageDown: "PageDown",
 };
 
+/** @param {any} event */
 export function keyCode(event) {
   if (KEYS[event.key]) return KEYS[event.key];
   const fn = /^F(\d{1,2})$/.exec(event.key);
@@ -1932,13 +2162,16 @@ export function keyCode(event) {
   return { Unknown: event.keyCode || 0 };
 }
 
+/** @type {Record<string, any>} */
 const POINTER_KINDS = { mouse: "Mouse", touch: "Touch", pen: "Pen" };
 // `PointerEvent.button`'s numbering; `buttons` is already the framework's
 // bit set (primary 1, secondary 2, middle 4, back 8, forward 16).
+/** @type {any[]} */
 const POINTER_BUTTONS = ["Primary", "Middle", "Secondary", "Back", "Forward"];
 
 /// A DOM pointer event as the framework's `PointerEvent`, in the target's
 /// own coordinates.
+/** @param {any} event @param {HTMLElement} element @param {unknown} [samples] */
 export function pointerOf(event, element, samples = true) {
   const box = element.getBoundingClientRect();
   const changed = event.type === "pointerdown" || event.type === "pointerup";
@@ -1946,6 +2179,7 @@ export function pointerOf(event, element, samples = true) {
   const tau = 2 * Math.PI;
   // Pointer Events level 3: altitude and azimuth where the browser has them,
   // converted from tilt-X/tilt-Y where it has only those.
+  /** @type {any} */
   let tilt = null;
   if (pen && typeof event.altitudeAngle === "number") {
     tilt = [Math.fround(event.altitudeAngle), Math.fround(((event.azimuthAngle % tau) + tau) % tau)];
@@ -1954,7 +2188,8 @@ export function pointerOf(event, element, samples = true) {
     const azimuth = ((Math.atan2(Math.tan(y), Math.tan(x)) % tau) + tau) % tau;
     tilt = [Math.fround(Math.atan(1 / Math.hypot(Math.tan(x), Math.tan(y)))), Math.fround(azimuth)];
   }
-  const more = (list) => samples && typeof list === "function" ? list.call(event).map((sample) => pointerOf(sample, element, false)) : [];
+  /** @param {unknown} list */
+  const more = (list) => samples && typeof list === "function" ? list.call(event).map((/** @type {unknown} */ sample) => pointerOf(sample, element, false)) : [];
   return {
     tilt,
     roll: pen && event.twist ? Math.fround((event.twist * Math.PI) / 180) : null,
@@ -1973,35 +2208,278 @@ export function pointerOf(event, element, samples = true) {
 }
 
 /// Whether the pointer button set `bits` holds `button`.
+/** @param {number} bits @param {any} button */
 export function hasButton(bits, button) {
-  return (bits & ({ Primary: 1, Secondary: 2, Middle: 4, Back: 8, Forward: 16 }[button] ?? 0)) !== 0;
+  return (bits & ((/** @type {any} */ ({ Primary: 1, Secondary: 2, Middle: 4, Back: 8, Forward: 16 }))[button] ?? 0)) !== 0;
 }
 
+/** @type {Record<string, any>} */
 export const config = { fns: {}, base: "", csrf: null, assets: "/_rn/", version: null };
+/** @type {any[]} */
 export const islands = [];
+/// The page on screen: another one each time a page is left (`teardown`).
+let page = 0;
+
+/// Tells the page's own scripts of `name`.
+/** @param {string} name @param {unknown} [detail] */
+const tell = (name, detail) => { document.dispatchEvent(new CustomEvent(name, { detail })); };
+
+/// Puts `host` in its place on the page `of`, whose former host ends. A host
+/// that comes once its page was left (its module loaded late) ends instead:
+/// nothing else writes `islands`.
+/** @param {any} host @param {number} of @returns {boolean} */
+function place(host, of) {
+  if (of !== page) { host.end?.(); return false; }
+  const former = islands[host.index];
+  if (former !== host) former?.end?.();
+  islands[host.index] = host;
+  return true;
+}
+/** @type {Map<any, any>} */
 const topics = new Map();
 
-export class Island {
-  constructor(index, module, state, root, flow) {
+/// An island on the page, wherever its logic runs: its element, which of
+/// its nodes an event is for, and what the person does there as the
+/// framework's events, each given to `dispatch`.
+class Host {
+  /** @param {number} index @param {string} name @param {HTMLElement} root @param {unknown} [flow] */
+  constructor(index, name, root, flow) {
     this.index = index;
-    this.module = module;
-    this.state = state;
+    this.name = name;
     this.root = root;
-    this.flow = flow;
+    this.flow = flow ?? { t: "root" };
     this.scope = `i${index}-`;
+    /** @type {any} */
     this.tree = null;
-    this.effects = [];
-    this.scheduled = false;
-    this.failed = null;
-    this.renders = 0;
+    /** @type {any[]} */
     this.subscriptions = [];
     this.listening = new AbortController();
-    // Where a persistent island keeps its state (`localStorage`), if it is one.
-    this.persist = null;
     // Whether it has ever drawn a password input. Its state may hold what is
     // typed there from then on, under any name and also while the input shows
-    // it in clear, so it is written to no storage.
+    // it in clear, so it is written to no storage, by the client module that
+    // takes over neither.
     this.masked = false;
+    // Whether it is over: an ended host does nothing more, whatever still
+    // answers it.
+    this.ended = false;
+    /** @type {Set<() => void>} */
+    this.held = new Set();
+    /** @type {Map<number, any>} */
+    this.captures = new Map();
+  }
+
+  /// Keeps `release` to call when the host ends, or calls it at once if it
+  /// has; what it answers calls it earlier.
+  /** @param {() => void} release */
+  hold(release) {
+    const once = () => { if (this.held.delete(once)) release(); };
+    this.held.add(once);
+    if (this.ended) once();
+    return once;
+  }
+
+  /// Runs `run` after `delay` milliseconds, unless the host has ended; what
+  /// it answers cancels it.
+  /** @param {() => void} run @param {number} delay */
+  later(run, delay) {
+    const timer = setTimeout(() => { cancel(); run(); }, delay);
+    const cancel = this.hold(() => clearTimeout(timer));
+    return cancel;
+  }
+
+  /// The end of the host, however it comes: its page is left, it failed, a
+  /// client module takes over, or its element is gone. What it held of the
+  /// browser is given back (a pointer it captured would otherwise stay
+  /// captured), and nothing it started reaches the page, or its kept state,
+  /// again.
+  end() {
+    if (this.ended) return;
+    this.ended = true;
+    this.listening.abort();
+    for (const release of [...this.held]) release();
+    for (const [pointer, element] of this.captures) {
+      // May fail: already released.
+      try { element.releasePointerCapture(pointer); } catch {}
+    }
+    this.captures.clear();
+  }
+
+  /// `error` ended the island: its last view stays, marked.
+  /** @param {unknown} error */
+  fail(error) {
+    if (this.ended) return;
+    this.end();
+    console.error(`rn: island ${this.index} (${this.name}) failed:`, error);
+    this.root.setAttribute("data-rn-failed", "");
+    tell("rn:failure", { island: this.index, message: errorOf(error) });
+  }
+
+  /// `root` is the island's element now.
+  /** @param {HTMLElement} root */
+  replace(root) {
+    if (root === this.root) return;
+    root.setAttribute("data-rn-i", String(this.index));
+    if (this.root.parentNode) this.root.replaceWith(root);
+    this.root = root;
+    this.listen();
+  }
+
+  /// Shows the values of the last render again.
+  /** @this {any} */
+  putBack() { if (this.tree) this.syncControlled(this.root, this.tree); }
+
+  // A control shows what `element` says, even when the state refused
+  // the person's change (a controlled input).
+  /** @param {any} dom @param {any} element */
+  syncControlled(dom, element) {
+    if (!dom || typeof element === "string") return;
+    if (element.t === "input") {
+      const type = getAttr(element, "type");
+      if (type === "checkbox" || type === "radio") {
+        const checked = getAttr(element, "checked") !== null;
+        if (dom.checked !== checked) dom.checked = checked;
+      } else {
+        const value = getAttr(element, "value") ?? "";
+        if (dom.value !== value) setValueKeepingSelection(dom, value);
+      }
+      return;
+    }
+    if (element.t === "select") {
+      const option = (element.c || []).findIndex((/** @type {unknown} */ child) => getAttr(child, "selected") !== null);
+      if (option >= 0 && dom.selectedIndex !== option) dom.selectedIndex = option;
+    }
+    const children = element.c || [];
+    /** @type {any[]} */
+    const nodes = [...dom.childNodes];
+    for (let i = 0; i < children.length && i < nodes.length; i++) this.syncControlled(nodes[i], children[i]);
+  }
+
+  /// The node `target` is in. What a person does to a control's `<label>`
+  /// they do to the control (L7-F32).
+  /** @param {any} target */
+  keyOf(target) {
+    for (let node = target; node && node !== this.root.parentNode; node = node.parentNode) {
+      const element = (node.localName === "label" && node.control) || node;
+      if (!element.id || !element.id.startsWith(this.scope)) continue;
+      const key = element.id.slice(this.scope.length);
+      const tab = element.getAttribute("role") === "tab" && /\.\d+$/.exec(key);
+      return tab ? { key: key.slice(0, tab.index), tab: Number(element.getAttribute("data-i")), element } : { key, element };
+    }
+    return null;
+  }
+
+  /** @param {string} type @param {(event: any) => void} handler @param {any} [options] */
+  on(type, handler, options = {}) { this.root.addEventListener(type, handler, { ...options, signal: this.listening.signal }); }
+
+  /// `type`'s handler: the key, unless an input method is composing with it.
+  /** @this {any} @param {string} type */
+  key(type) {
+    return (/** @type {any} */ event) => {
+      if (event.isComposing || event.keyCode === 229) return;
+      const found = this.keyOf(event.target);
+      this.dispatch({ type, target: found ? found.key : null, key: keyCode(event), modifiers: { shift: event.shiftKey, ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey } }, event);
+    };
+  }
+
+  /** @this {any} */
+  listen() {
+    // A virtual element (a chart's bar) that declares actions: assistive
+    // technology, or the keyboard, activating it sends the action it asks
+    // for.
+    /** @param {any} element @param {string[]} preferred */
+    const act = (element, preferred) => {
+      const declared = element.getAttribute("data-actions").split(" ");
+      const action = preferred.find((/** @type {string} */ name) => declared.includes(name));
+      const name = element.getAttribute("data-element");
+      const at = name.lastIndexOf("~");
+      if (action) this.dispatch({ type: "AccessibilityAction", target: name.slice(0, at), element: name.slice(at + 1), action });
+      return Boolean(action);
+    };
+    /** @param {any} target */
+    const virtualOf = (target) => target.closest?.("[data-element][data-actions]");
+    /** @param {HTMLElement} element */
+    const activate = (element) => act(element, ["invoke", "toggle", "select", element.getAttribute("aria-expanded") === "true" ? "collapse" : "expand"]);
+    this.on("click", (/** @type {Event} */ event) => {
+      const virtual = virtualOf(event.target);
+      if (virtual) { activate(virtual); return; }
+      const found = this.keyOf(event.target);
+      if (!found) return;
+      if (found.tab !== undefined) { this.dispatch({ type: "TabSelected", target: found.key, index: found.tab }); return; }
+      const element = found.element;
+      if (["input", "select", "textarea"].includes(element.localName)) return;
+      if (element.localName === "a" && element.getAttribute("href") === "#") event.preventDefault();
+      this.dispatch({ type: "Click", target: found.key });
+    });
+    this.on("input", (/** @type {Event} */ event) => {
+      const found = this.keyOf(event.target);
+      if (!found) return;
+      const { type, value } = found.element;
+      if (["textarea", "text", "search", "email", "password"].includes(type)) { this.dispatch({ type: "TextChanged", target: found.key, value }); return; }
+      const number = type === "date" ? null : said(found.element);
+      if (number != null) this.dispatch({ type: "ValueChanged", target: found.key, value: number });
+    });
+    this.on("focusout", (/** @type {any} */ event) => {
+      // Left with what no event says, it shows its value again.
+      if (said(event.target) === null) this.later(() => this.putBack(), 0);
+    });
+    this.on("change", (/** @type {Event} */ event) => {
+      const found = this.keyOf(event.target);
+      if (!found) return;
+      const { type, value, checked, localName } = found.element;
+      const target = found.key;
+      if (type === "checkbox" || type === "radio") this.dispatch({ type: "Toggled", target, on: checked });
+      else if (localName === "select") this.dispatch({ type: "SelectionChanged", target, index: value === "" ? null : Number(value) });
+      else if (type === "date") {
+        const date = said(found.element);
+        if (date) this.dispatch({ type: "DateChanged", target, date });
+      }
+    });
+    const down = this.key("KeyDown");
+    this.on("keydown", (/** @type {any} */ event) => {
+      const virtual = virtualOf(event.target);
+      const handled = virtual && (event.key === "Enter" || event.key === " " ? activate(virtual)
+        : event.key === "ArrowUp" || event.key === "ArrowRight" ? act(virtual, ["increment"])
+        : event.key === "ArrowDown" || event.key === "ArrowLeft" ? act(virtual, ["decrement"])
+        : false);
+      if (handled) event.preventDefault(); else down(event);
+    });
+    // A node whose gestures win (`data-gestures="exclusive"`) keeps the
+    // host's long-press menu from taking its long press.
+    this.on("contextmenu", (/** @type {any} */ event) => {
+      if (event.target.closest && event.target.closest("[data-gestures=exclusive]")) event.preventDefault();
+    });
+    // A virtual list asks for the items its viewport now shows. `scroll`
+    // does not bubble, so it is caught on the way down.
+    /** @type {Map<any, any>} */
+    const ranges = new Map();
+    this.on("scroll", (/** @type {any} */ event) => {
+      const list = event.target;
+      const found = list.hasAttribute("data-vlist") && this.keyOf(list);
+      const range = found && visibleRange(list);
+      if (!range) return;
+      const last = ranges.get(found.key);
+      if (last && last.first === range.first && last.last_exclusive === range.last_exclusive) return;
+      ranges.set(found.key, range);
+      this.dispatch({ type: "VisibleRangeChanged", target: found.key, range });
+    }, { capture: true, passive: true });
+  }
+}
+
+export class Island extends Host {
+  /** @param {number} index @param {any} module @param {unknown} state @param {HTMLElement} root @param {unknown} flow */
+  constructor(index, module, state, root, flow) {
+    super(index, module.name, root, flow);
+    this.module = module;
+    this.state = state;
+    /** @type {any[]} */
+    this.effects = [];
+    this.scheduled = false;
+    this.renders = 0;
+    // Whether the page's markup shows another state than the island's.
+    this.fresh = false;
+    // Where a persistent island keeps its state (`localStorage`), if it is one.
+    /** @type {any} */
+    this.persist = null;
   }
 
   realize() {
@@ -2011,78 +2489,80 @@ export class Island {
     return element;
   }
 
+  /// Takes its place on the page.
+  begin() { this.attach(this.fresh); }
+
   /// Takes over the server's markup. `fresh`: the server left the island
   /// for the browser to render (a client-only page), so there is nothing
   /// to compare.
+  /** @param {unknown} [fresh] */
   attach(fresh = false) {
+    if (this.ended) return;
     const element = this.realize();
     const difference = fresh ? "fresh" : mismatch(this.root, element);
     if (difference) {
       if (!fresh) {
-        console.error(`rn:mismatch island ${this.index} (${this.module.name}) ${difference}`);
-        document.dispatchEvent(new CustomEvent("rn:mismatch", { detail: { island: this.index, at: difference } }));
+        console.error(`rn:mismatch island ${this.index} (${this.name}) ${difference}`);
+        tell("rn:mismatch", { island: this.index, at: difference });
       }
-      const replacement = create(element);
-      replacement.setAttribute("data-rn-i", String(this.index));
-      this.root.replaceWith(replacement);
-      this.root = replacement;
-    } else fillSecrets(this.root, element);
+      this.replace(create(element));
+    } else {
+      fillSecrets(this.root, element);
+      this.listen();
+    }
     this.tree = element;
     this.masked ||= hasSecret(element);
     if (this.masked) this.keep();
-    this.listen();
     if (this.module.init) this.run(() => this.step(this.module.init(this.state, this.fx())));
     // The person may be in one of its fields already (they typed before the
     // page's code arrived), and `focusin` has come and gone: every kind of
     // island hears where the focus is here, as it takes over.
-    const found = this.keyOf(this.root.getRootNode().activeElement);
+    const found = this.keyOf(/** @type {any} */ (this.root.getRootNode()).activeElement);
     if (found) this.dispatch({ type: "FocusGained", target: found.key });
   }
 
   /// Keeps the state a step returns: `update`, `message` and `init` take
   /// the state as a `&mut` cell and give back what it holds after the call
   /// (`*self = ..` replaces it).
+  /** @param {unknown} next */
   step(next) { if (next !== undefined) this.state = next; }
 
   fx() {
     const queue = this.effects;
-    const make = (kind) => (...args) => { queue.push([kind, args]); };
-    return new Proxy({}, { get: (_, kind) => make(kind) });
+    /** @param {string} kind */
+    const make = (kind) => (/** @type {any} */ ...args) => { queue.push([kind, args]); };
+    return new Proxy({}, { get: (_, kind) => make(/** @type {any} */ (kind)) });
   }
 
+  /** @param {() => any} step */
   run(step) {
-    if (this.failed) return;
+    if (this.ended) return;
     try {
       step();
     } catch (error) {
-      this.failed = error;
-      // What the island held of the host is given back: a pointer it
-      // captured would otherwise stay captured by a dead island.
-      for (const [pointer, element] of this.captures ?? []) {
-        try { element.releasePointerCapture(pointer); } catch (_) { /* already released */ }
-      }
-      this.captures?.clear();
-      console.error(`rn: island ${this.index} (${this.module.name}) failed:`, error);
-      this.root.setAttribute("data-rn-failed", "");
-      document.dispatchEvent(new CustomEvent("rn:failure", { detail: { island: this.index, message: String(error && error.message || error) } }));
+      this.fail(error);
       return;
     }
     this.schedule();
   }
 
+  /** @param {unknown} event */
   dispatch(event) { this.run(() => this.step(this.module.update(this.state, event, this.fx()))); }
 
+  /** @param {unknown} message */
   deliver(message) {
     if (!this.module.message) return;
     this.run(() => this.step(this.module.message(this.state, message, this.fx())));
   }
 
+  /** @this {any} */
   schedule() {
     if (this.scheduled) return;
     this.scheduled = true;
     queueMicrotask(() => {
       this.scheduled = false;
-      this.render();
+      if (this.ended) return;
+      try { this.render(); } catch (error) { this.fail(error); return; }
       const effects = this.effects.splice(0);
       for (const [kind, args] of effects) {
         // A custom element's published values are DOM events on it.
@@ -2094,7 +2574,7 @@ export class Island {
 
   render() {
     const element = this.realize();
-    this.root = patch(this.root, this.tree, element);
+    this.replace(patch(this.root, this.tree, element));
     this.tree = element;
     this.renders++;
     this.masked ||= hasSecret(element);
@@ -2105,141 +2585,59 @@ export class Island {
   /// Keeps the state of a persistent island, or nothing of a `masked` one.
   keep() {
     if (!this.persist) return;
+    // May fail: storage refused.
     try {
       if (this.masked) localStorage.removeItem(this.persist);
-      else localStorage.setItem(this.persist, JSON.stringify(this.state));
-    } catch (_) { /* storage refused */ }
+      else localStorage.setItem(this.persist, JSON.stringify(this.kept()));
+    } catch {}
   }
 
-  // A control shows what the state says, even when the state refused the
-  // person's change (a controlled input).
-  syncControlled(dom, element) {
-    if (!dom || typeof element === "string") return;
-    if (element.t === "input") {
-      const type = getAttrOf(element, "type");
-      if (type === "checkbox" || type === "radio") {
-        const checked = getAttrOf(element, "checked") !== null;
-        if (dom.checked !== checked) dom.checked = checked;
-      } else {
-        const value = getAttrOf(element, "value") ?? "";
-        if (dom.value !== value) setValueKeepingSelection(dom, value);
-      }
-      return;
-    }
-    if (element.t === "select") {
-      const option = (element.c || []).findIndex((child) => getAttrOf(child, "selected") !== null);
-      if (option >= 0 && dom.selectedIndex !== option) dom.selectedIndex = option;
-    }
-    const children = element.c || [];
-    const nodes = [...dom.childNodes];
-    for (let i = 0; i < children.length && i < nodes.length; i++) this.syncControlled(nodes[i], children[i]);
-  }
+  /// The state, and the shape it has: what it is read back by (`stateOf`).
+  kept() { return { shape: this.module.shape, state: this.state }; }
 
-  keyOf(target) {
-    for (let node = target; node && node !== this.root.parentNode; node = node.parentNode) {
-      if (node.nodeType === 1 && node.id && node.id.startsWith(this.scope)) {
-        const key = node.id.slice(this.scope.length);
-        return /\.\d+$/.test(key) && node.getAttribute("role") === "tab" ? { key: key.replace(/\.\d+$/, ""), tab: Number(node.getAttribute("data-i")) } : { key, element: node };
-      }
-    }
-    return null;
-  }
-
+  /** @this {any} */
   listen() {
-    const root = this.root;
-    const on = (type, handler, options = {}) => root.addEventListener(type, handler, { ...options, signal: this.listening.signal });
-    on("click", (event) => {
-      const found = this.keyOf(event.target);
-      if (!found) return;
-      if (found.tab !== undefined) { this.dispatch({ type: "TabSelected", target: found.key, index: found.tab }); return; }
-      const element = found.element;
-      if (element.localName === "input" || element.localName === "select" || element.localName === "textarea") return;
-      if (element.localName === "a" && element.getAttribute("href") === "#") event.preventDefault();
-      this.dispatch({ type: "Click", target: found.key });
-    });
-    on("input", (event) => {
-      const found = this.keyOf(event.target);
-      if (!found || !found.element) return;
-      const element = found.element;
-      const type = element.type;
-      if (element.localName === "textarea" || (element.localName === "input" && (type === "text" || type === "search" || type === "email" || type === "password"))) {
-        this.dispatch({ type: "TextChanged", target: found.key, value: element.value });
-      } else if (type === "range" || type === "number") {
-        if (element.value !== "" && /^-?\d+$/.test(element.value)) this.dispatch({ type: "ValueChanged", target: found.key, value: Number(element.value) });
-      }
-    });
-    on("change", (event) => {
-      const found = this.keyOf(event.target);
-      if (!found || !found.element) return;
-      const element = found.element;
-      if (element.type === "checkbox") this.dispatch({ type: "Toggled", target: found.key, on: element.checked });
-      else if (element.type === "radio") this.dispatch({ type: "Toggled", target: found.key, on: true });
-      else if (element.localName === "select") this.dispatch({ type: "SelectionChanged", target: found.key, index: element.value === "" ? null : Number(element.value) });
-      else if (element.type === "date") {
-        const match = /^(\d{4,})-(\d{2})-(\d{2})$/.exec(element.value);
-        if (match) this.dispatch({ type: "DateChanged", target: found.key, date: { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) } });
-      }
-    });
-    const key = (type) => (event) => {
-      const found = this.keyOf(event.target);
-      this.dispatch({ type, target: found ? found.key : null, key: keyCode(event), modifiers: { shift: event.shiftKey, ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey } });
-    };
-    on("keydown", key("KeyDown"));
-    // A node whose gestures win (`data-gestures="exclusive"`) keeps the
-    // host's long-press menu from taking its long press.
-    on("contextmenu", (event) => {
-      if (event.target.closest && event.target.closest("[data-gestures=exclusive]")) event.preventDefault();
-    });
-    on("keyup", key("KeyUp"));
-    on("focusin", (event) => { const found = this.keyOf(event.target); if (found) this.dispatch({ type: "FocusGained", target: found.key }); });
-    on("focusout", (event) => { const found = this.keyOf(event.target); if (found) this.dispatch({ type: "FocusLost", target: found.key }); });
+    super.listen();
+    const on = this.on.bind(this);
+    on("keyup", this.key("KeyUp"));
+    on("focusin", (/** @type {Event} */ event) => { const found = this.keyOf(event.target); if (found) this.dispatch({ type: "FocusGained", target: found.key }); });
+    on("focusout", (/** @type {Event} */ event) => { const found = this.keyOf(event.target); if (found) this.dispatch({ type: "FocusLost", target: found.key }); });
     // Pointers: a captured pointer's events keep coming to the node that
     // captured it, wherever the pointer goes.
     for (const [type, name] of [["pointerdown", "PointerDown"], ["pointermove", "PointerMove"], ["pointerup", "PointerUp"], ["pointercancel", "PointerCancel"]]) {
-      on(type, (event) => {
+      on(type, (/** @type {Event} */ event) => {
         const found = this.keyOf(event.target);
-        if (found && found.element) this.dispatch({ type: name, target: found.key, pointer: pointerOf(event, found.element) });
+        if (found && found.tab === undefined) this.dispatch({ type: name, target: found.key, pointer: pointerOf(event, found.element) });
       });
     }
-    const crossing = (name) => (event) => {
+    /** @param {string} name */
+    const crossing = (name) => (/** @type {any} */ event) => {
       const found = this.keyOf(event.target);
-      if (!found || !found.element || (event.relatedTarget && found.element.contains(event.relatedTarget))) return;
+      if (!found || found.tab !== undefined || (event.relatedTarget && found.element.contains(event.relatedTarget))) return;
       this.dispatch({ type: name, target: found.key });
     };
     on("pointerover", crossing("PointerEnter"));
     on("pointerout", crossing("PointerLeave"));
-    on("wheel", (event) => {
+    on("wheel", (/** @type {any} */ event) => {
       const found = this.keyOf(event.target);
-      if (!found || !found.element) return;
+      if (!found || found.tab !== undefined) return;
       // Lines are in 1/120ths of a notch; a page is three lines.
       const scale = event.deltaMode === 0 ? 1 : event.deltaMode === 1 ? 120 : 360;
+      /** @type {Record<string, any>} */
       const amount = { x: Math.round(event.deltaX * scale), y: Math.round(event.deltaY * scale) };
       this.dispatch({ type: "Wheel", target: found.key, delta: event.deltaMode === 0 ? { Pixels: amount } : { Lines: amount } });
     }, { passive: true });
     // No composition events: a browser composes only in its own text
     // controls, which own their input (`rustnative_core::Composition`), and
     // what became of it arrives as `TextChanged`.
-    const clipboard = (make) => (event) => {
+    /** @param {any} make */
+    const clipboard = (make) => (/** @type {Event} */ event) => {
       const found = this.keyOf(event.target);
       this.dispatch({ type: "Clipboard", target: found ? found.key : null, action: make(event) });
     };
     on("copy", clipboard(() => "Copy"));
     on("cut", clipboard(() => "Cut"));
-    on("paste", clipboard((event) => ({ Paste: { text: event.clipboardData ? event.clipboardData.getData("text/plain") : null } })));
-    // A virtual list asks for the items its viewport now shows. `scroll`
-    // does not bubble, so it is caught on the way down.
-    const ranges = new Map();
-    on("scroll", (event) => {
-      const list = event.target;
-      if (!list || list.nodeType !== 1 || !list.hasAttribute("data-vlist")) return;
-      const found = this.keyOf(list);
-      const range = found && visibleRange(list);
-      if (!range) return;
-      const last = ranges.get(found.key);
-      if (last && last.first === range.first && last.last_exclusive === range.last_exclusive) return;
-      ranges.set(found.key, range);
-      this.dispatch({ type: "VisibleRangeChanged", target: found.key, range });
-    }, { capture: true, passive: true });
+    on("paste", clipboard((/** @type {any} */ event) => ({ Paste: { text: event.clipboardData ? event.clipboardData.getData("text/plain") : null } })));
   }
 }
 
@@ -2255,8 +2653,15 @@ function idempotencyKey() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/// What the JSON `text` holds. The browser's own error quotes the text, which
+/// may be what a person typed.
+/** @param {string} text */
+function decoded(text) { try { return JSON.parse(text); } catch { throw new Error("it is not JSON"); } }
+
 /// Calls a server function: `Ok(output)` or `Err(ServerFnError)`.
+/** @param {string} path @param {unknown} input */
 export async function callServer(path, input) {
+  /** @type {Record<string, any>} */
   const headers = { "content-type": "application/json", accept: "application/json" };
   const token = csrfToken();
   if (token) headers["x-csrf-token"] = token;
@@ -2264,29 +2669,48 @@ export async function callServer(path, input) {
   // A call the service worker may queue carries a key fixed now, the same
   // on every attempt: the server runs it once (`rustnative_server::deferred`).
   if (config.sw) headers["idempotency-key"] = idempotencyKey();
+  /** @type {any} */
   let response;
   try {
     response = await fetch(`${config.base}/_fn/${path}`, { method: "POST", headers, body: JSON.stringify(input), credentials: "same-origin" });
   } catch (error) {
-    return { Err: { Transport: String(error && error.message || error) } };
+    return { Err: { Transport: String(error && /** @type {any} */ (error).message || error) } };
   }
   const text = await response.text();
   if (response.status === 409) {
     // A new build is deployed: reload rather than speak an old wire format.
+    /** @type {any} */
     let body = null;
-    try { body = JSON.parse(text); } catch (_) { /* not JSON */ }
-    if (body && body.error === "version" && typeof location !== "undefined") location.reload();
+    // May fail: not JSON.
+    try { body = decoded(text); } catch {}
+    // Once for each version: a page that still has it after a reload (a
+    // cached one) would reload for ever (L7-F16), and so would two that
+    // instances of the server answer with in turn.
+    if (body && body.error === "version" && typeof location !== "undefined") {
+      try {
+        const reloaded = decoded(sessionStorage.getItem("rn:reloads") || "[]");
+        if (!reloaded.includes(config.version)) {
+          sessionStorage.setItem("rn:reloads", JSON.stringify([...reloaded, config.version]));
+          location.reload();
+        }
+      // May fail: storage refused: the call's error says it.
+      } catch {}
+    }
   }
   if (!response.ok) {
     let message = "";
-    try { message = JSON.parse(text).error ?? ""; } catch (_) { /* not JSON */ }
+    // May fail: not JSON.
+    try { message = decoded(text).error ?? ""; } catch {}
     return { Err: { Server: { status: response.status, message } } };
   }
-  try { return { Ok: JSON.parse(text) }; } catch (error) { return { Err: { Decode: String(error.message) } }; }
+  try { return { Ok: decoded(text) }; } catch (error) { return { Err: { Decode: errorOf(error) } }; }
 }
 
 /// Carries out one effect for `island`; replies arrive as messages.
+/** @param {Island} island @param {string} kind @param {any[]} args */
 export function perform(island, kind, args) {
+  if (island.ended) return;
+  /** @param {unknown} message */
   const reply = (message) => island.deliver(message);
   switch (kind) {
     case "call": {
@@ -2295,29 +2719,16 @@ export function perform(island, kind, args) {
       callServer(path, input).then((result) => reply(answer(result)));
       break;
     }
-    case "after": setTimeout(() => reply(args[1]), args[0]); break;
+    case "after": island.later(() => reply(args[1]), args[0]); break;
     case "navigate": navigate(args[0]); break;
     case "back": history.back(); break;
     case "focus": { const target = document.getElementById(island.scope + args[0]); if (target) target.focus(); break; }
     case "copy": navigator.clipboard?.writeText(args[0]).catch(() => {}); break;
-    case "store": try { localStorage.setItem(args[0], JSON.stringify(args[1])); } catch (_) { /* storage refused */ } break;
-    case "load": {
-      let value = null;
-      try { const text = localStorage.getItem(args[0]); value = text === null ? null : JSON.parse(text); } catch (_) { value = null; }
-      queueMicrotask(() => reply(args[1](value)));
-      break;
-    }
+    case "store": settle(args[2], reply, () => localStorage.setItem(args[0], JSON.stringify(args[1]))); break;
+    case "load": settle(args[1], reply, () => decoded(/** @type {any} */ (localStorage.getItem(args[0])))); break;
     case "notify":
       if (typeof Notification !== "undefined" && Notification.permission === "granted") new Notification(args[0], { body: args[1] });
       break;
-    case "fetch": {
-      const [url, method, body, answer] = args;
-      fetch(url, { method, body: method === "GET" ? undefined : body }).then(async (response) => {
-        const text = await response.text();
-        reply(answer({ Ok: { status: response.status, headers: [...response.headers], body: text } }));
-      }, (error) => reply(answer({ Err: String(error && error.message || error) })));
-      break;
-    }
     case "publish": {
       topics.set(args[0], args[1]);
       for (const other of islands) for (const [topic, map] of other.subscriptions) if (topic === args[0]) other.deliver(map(clone(args[1])));
@@ -2331,14 +2742,9 @@ export function perform(island, kind, args) {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       break;
     }
-    case "js": {
-      const [module, fn, input, answer] = args;
-      import(module).then((loaded) => loaded[fn](input)).then((value) => reply(answer({ Ok: value })), (error) => reply(answer({ Err: String(error && error.message || error) })));
-      break;
-    }
+    case "js": settle(args[3], reply, async () => (await import(args[0]))[args[1]](args[2])); break;
     case "capturePointer": case "releasePointer": {
       const target = document.getElementById(island.scope + args[0]);
-      island.captures = island.captures ?? new Map();
       try {
         if (kind === "capturePointer") {
           target?.setPointerCapture(args[1]);
@@ -2347,7 +2753,8 @@ export function perform(island, kind, args) {
           island.captures.delete(args[1]);
           target?.releasePointerCapture(args[1]);
         }
-      } catch (_) { /* the pointer is no longer active */ }
+      // May fail: the pointer is no longer active.
+      } catch {}
       break;
     }
     default:
@@ -2359,10 +2766,25 @@ export function perform(island, kind, args) {
 
 // ------------------------------------------------- capabilities (E) ----
 
+/** @param {any} error */
 const errorOf = (error) => String((error && error.message) || error);
 const unsupported = "this browser does not have this capability";
+/** @param {unknown} value */
 const ok = (value) => ({ Ok: value === undefined ? null : value });
+/** @param {unknown} error */
 const err = (error) => ({ Err: errorOf(error) });
+/// Refuses what this browser cannot do.
+/** @param {unknown} have */
+const need = (have) => { if (!have) throw unsupported; };
+/// Does `work` now, and replies with what it gave or why it failed: every
+/// effect that can fail answers this way (L7-F9, L7-F17).
+/** @param {any} answer @param {(answer?: any) => any} reply @param {() => any} work */
+async function settle(answer, reply, work) {
+  /** @type {any} */
+  let result;
+  try { result = ok(await work()); } catch (error) { result = err(error); }
+  reply(answer(result));
+}
 
 function openDatabase() {
   return new Promise((resolve, reject) => {
@@ -2373,6 +2795,7 @@ function openDatabase() {
   });
 }
 
+/** @param {unknown} mode @param {any} act */
 async function database(mode, act) {
   const db = await openDatabase();
   try {
@@ -2380,24 +2803,28 @@ async function database(mode, act) {
       const transaction = db.transaction("kv", mode);
       const request = act(transaction.objectStore("kv"));
       transaction.oncomplete = () => resolve(request.result);
-      transaction.onerror = () => reject(transaction.error);
+      transaction.onerror = transaction.onabort = () => reject(transaction.error);
     });
   } finally {
     db.close();
   }
 }
 
+/** @param {any} state */
 function permissionName(state) {
-  return { granted: "Granted", denied: "Denied", prompt: "Prompt", default: "Prompt" }[state] ?? "Unsupported";
+  return (/** @type {any} */ ({ granted: "Granted", denied: "Denied", prompt: "Prompt", default: "Prompt" }))[state] ?? "Unsupported";
 }
 
+/** @param {any} name */
 async function queryPermission(name) {
   if (name === "notifications" && typeof Notification !== "undefined") return permissionName(Notification.permission);
-  try { return permissionName((await navigator.permissions.query({ name })).state); } catch (_) { return "Unsupported"; }
+  try { return permissionName((await navigator.permissions.query({ name })).state); } catch { return "Unsupported"; }
 }
 
+/** @type {Record<string, any>} */
 const SENSORS = { accelerometer: "Accelerometer", gyroscope: "Gyroscope", magnetometer: "Magnetometer", "ambient-light": "AmbientLightSensor", "linear-acceleration": "LinearAccelerationSensor", gravity: "GravitySensor" };
 
+/** @param {any} sensor */
 function sensorValues(sensor) {
   if ("illuminance" in sensor) return [sensor.illuminance];
   return [sensor.x, sensor.y, sensor.z];
@@ -2405,19 +2832,23 @@ function sensorValues(sensor) {
 
 /// Whether a sensor actually delivers here: a desktop browser may have the
 /// API and no sensor behind it.
+/** @param {string} name */
 function probeSensor(name) {
-  const Sensor = globalThis[SENSORS[name]];
+  const Sensor = /** @type {any} */ (globalThis)[SENSORS[name]];
   if (typeof Sensor !== "function") return Promise.resolve(false);
   return new Promise((resolve) => {
+    /** @type {any} */
     let sensor;
-    const done = (value) => { try { sensor?.stop(); } catch (_) { /* already stopped */ } resolve(value); };
+    /** @param {unknown} value */
+    // May fail: already stopped.
+    const done = (value) => { try { sensor?.stop(); } catch {} resolve(value); };
     try {
       sensor = new Sensor();
       sensor.onreading = () => done(true);
       sensor.onerror = () => done(false);
       sensor.start();
       setTimeout(() => done(false), 500);
-    } catch (_) {
+    } catch {
       done(false);
     }
   });
@@ -2427,15 +2858,19 @@ function probeSensor(name) {
 /// permissions policy: the effect names the application can use.
 export async function caps() {
   const secure = typeof isSecureContext !== "undefined" && isSecureContext;
+  /** @type {any} */
   const nav = typeof navigator !== "undefined" ? navigator : {};
-  const storage = (() => { try { localStorage.setItem("rn:probe", "1"); localStorage.removeItem("rn:probe"); return true; } catch (_) { return false; } })();
+  const storage = (() => { try { localStorage.setItem("rn:probe", "1"); localStorage.removeItem("rn:probe"); return true; } catch { return false; } })();
+  /** @type {any} */
   const policy = typeof document !== "undefined" ? document.permissionsPolicy ?? document.featurePolicy : null;
+  /** @param {string} feature */
   const allowed = (feature) => !policy || policy.allowsFeature(feature);
   let bluetooth = false;
   if (secure && nav.bluetooth && allowed("bluetooth")) {
-    try { bluetooth = await nav.bluetooth.getAvailability(); } catch (_) { bluetooth = false; }
+    try { bluetooth = await nav.bluetooth.getAvailability(); } catch { bluetooth = false; }
   }
   const sensor = secure && allowed("accelerometer") && (await probeSensor("accelerometer") || await probeSensor("ambient-light"));
+  /** @type {Record<string, any>} */
   const have = {
     fetch: typeof fetch === "function",
     store: storage,
@@ -2467,41 +2902,48 @@ export async function caps() {
   return Object.keys(have).filter((name) => have[name]).sort();
 }
 
-async function http(url, init, answer, reply) {
-  const headers = { ...(init.headers || {}) };
+/** @param {string} url @param {any} init @param {unknown} answer @param {(answer?: any) => any} reply */
+const http = (url, init, answer, reply) => settle(answer, reply, async () => {
+  /** @type {Record<string, any>} */
+  const headers = { ...init.headers };
   const target = new URL(url, location.href);
-  if (target.origin === location.origin) {
-    const token = csrfToken();
-    if (token) headers["x-csrf-token"] = token;
-  }
-  try {
-    const response = await fetch(target, { ...init, headers, credentials: "same-origin" });
-    const text = await response.text();
-    reply(answer(response.ok ? ok(text) : { Err: String(response.status) }));
-  } catch (error) {
-    reply(answer(err(error)));
-  }
-}
+  const token = target.origin === location.origin && csrfToken();
+  if (token) headers["x-csrf-token"] = token;
+  const response = await fetch(target, { ...init, headers, credentials: "same-origin" });
+  if (!response.ok) throw response.status;
+  return response.text();
+});
 
+/// Where `key` of object store `store` is kept: each part escaped, so
+/// ("a/b", "c") and ("a", "b/c") never share a name, as natively (L7-F9).
+/** @param {...any} parts */
+const dbName = (...parts) => parts.map((part) => part.replace(/[%/]/g, encodeURIComponent)).join("/");
+
+/** @type {Record<string, any>} */
 const capabilityEffects = {
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   httpGet(island, [url, answer], reply) { http(url, { method: "GET" }, answer, reply); },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   httpPost(island, [url, body, answer], reply) {
     let json = true;
-    try { JSON.parse(body); } catch (_) { json = false; }
+    try { decoded(body); } catch { json = false; }
     http(url, { method: "POST", body, headers: { "content-type": json ? "application/json" : "text/plain" } }, answer, reply);
   },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   share(island, [title, text, url, answer], reply) {
-    if (typeof navigator.share !== "function") { reply(answer(err(unsupported))); return; }
-    navigator.share({ title, text, url: url || undefined }).then(() => reply(answer(ok())), (error) => reply(answer(err(error))));
+    settle(answer, reply, () => { need(navigator.share); return navigator.share({ title, text, url: url || undefined }).then(() => null); });
   },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   locate(island, [answer], reply) {
-    if (!navigator.geolocation) { reply(answer(err(unsupported))); return; }
-    navigator.geolocation.getCurrentPosition(
-      (position) => reply(answer(ok({ latitude: position.coords.latitude, longitude: position.coords.longitude, accuracy: position.coords.accuracy }))),
-      (error) => reply(answer(err(error))),
-    );
+    settle(answer, reply, async () => {
+      need(navigator.geolocation);
+      const { coords } = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject));
+      return { latitude: coords.latitude, longitude: coords.longitude, accuracy: coords.accuracy };
+    });
   },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   permission(island, [name, answer], reply) { queryPermission(name).then((state) => reply(answer(state))); },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   async requestPermission(island, [name, answer], reply) {
     try {
       if (name === "notifications" && typeof Notification !== "undefined") await Notification.requestPermission();
@@ -2510,106 +2952,126 @@ const capabilityEffects = {
         const stream = await navigator.mediaDevices.getUserMedia(name === "camera" ? { video: true } : { audio: true });
         stream.getTracks().forEach((track) => track.stop());
       } else if (name === "clipboard-read") await navigator.clipboard.readText();
-    } catch (_) { /* the answer is the state */ }
+    // May fail: the answer is the state.
+    } catch {}
     reply(answer(await queryPermission(name)));
   },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   openFile(island, [accept, answer], reply) {
-    const input = document.createElement("input");
-    input.type = "file";
-    if (accept) input.accept = accept;
-    input.addEventListener("change", async () => {
-      const file = input.files && input.files[0];
-      reply(answer(file ? { name: file.name, text: await file.text() } : null));
-    }, { once: true });
-    input.addEventListener("cancel", () => reply(answer(null)), { once: true });
-    input.click();
+    settle(answer, reply, async () => {
+      const input = document.createElement("input");
+      input.type = "file";
+      if (accept) input.accept = accept;
+      const file = await new Promise((resolve) => {
+        input.onchange = () => resolve(/** @type {any} */ (input.files)[0]);
+        input.oncancel = () => resolve(null);
+        input.click();
+      });
+      return file ? { name: file.name, text: await file.text() } : null;
+    });
   },
-  async saveFile(island, [name, text, answer], reply) {
-    try {
-      if (typeof showSaveFilePicker === "function") {
-        const handle = await showSaveFilePicker({ suggestedName: name });
-        const writable = await handle.createWritable();
-        await writable.write(text);
-        await writable.close();
-      } else {
-        perform(island, "download", [name, text]);
-      }
-      reply(answer(ok()));
-    } catch (error) {
-      reply(answer(err(error)));
-    }
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
+  saveFile(island, [name, text, answer], reply) {
+    settle(answer, reply, async () => {
+      if (typeof showSaveFilePicker !== "function") { perform(island, "download", [name, text]); return; }
+      const writable = await (await showSaveFilePicker({ suggestedName: name })).createWritable();
+      await writable.write(text);
+      await writable.close();
+    });
   },
-  dbPut(island, [store, key, value]) { database("readwrite", (kv) => kv.put(clone(value), `${store}/${key}`)).catch((error) => console.error("rn: db_put", error)); },
-  dbGet(island, [store, key, answer], reply) {
-    database("readonly", (kv) => kv.get(`${store}/${key}`)).then((value) => reply(answer(value === undefined ? null : value)), () => reply(answer(null)));
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
+  dbPut(island, [store, key, value, answer], reply) {
+    settle(answer, reply, () => database("readwrite", (/** @type {any} */ kv) => kv.put(clone(value), dbName(store, key))).then(() => null));
   },
-  cachePut(island, [url]) { caches.open("rn-data").then((cache) => cache.add(url)).catch((error) => console.error("rn: cache_put", error)); },
-  cacheGet(island, [url, answer], reply) {
-    caches.match(url).then((response) => (response ? response.text() : null)).then((text) => reply(answer(text)), () => reply(answer(null)));
-  },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
+  dbGet(island, [store, key, answer], reply) { settle(answer, reply, () => database("readonly", (/** @type {any} */ kv) => kv.get(dbName(store, key)))); },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
+  cachePut(island, [url, answer], reply) { settle(answer, reply, async () => (await caches.open("rn-data")).add(url)); },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
+  cacheGet(island, [url, answer], reply) { settle(answer, reply, async () => (await caches.match(url))?.text()); },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   readClipboard(island, [answer], reply) {
-    if (!navigator.clipboard || !navigator.clipboard.readText) { reply(answer(err(unsupported))); return; }
-    navigator.clipboard.readText().then((text) => reply(answer(ok(text))), (error) => reply(answer(err(error))));
+    settle(answer, reply, () => { need(navigator.clipboard?.readText); return navigator.clipboard.readText(); });
   },
+  /** @param {any} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   socketOpen(island, [name, url, answer], reply) {
     island.sockets = island.sockets || {};
+    /** @type {any} */
     let socket;
     try { socket = new WebSocket(new URL(url, location.href)); } catch (error) { reply(answer({ Failed: errorOf(error) })); return; }
     island.sockets[name] = socket;
+    const drop = island.hold(() => socket.close());
     socket.onopen = () => reply(answer("Opened"));
-    socket.onmessage = (message) => reply(answer({ Message: String(message.data) }));
+    socket.onmessage = (/** @type {any} */ message) => reply(answer({ Message: String(message.data) }));
     socket.onerror = () => reply(answer({ Failed: "the connection failed" }));
-    socket.onclose = () => { if (island.sockets[name] === socket) delete island.sockets[name]; reply(answer("Closed")); };
+    socket.onclose = () => { drop(); if (island.sockets[name] === socket) delete island.sockets[name]; reply(answer("Closed")); };
   },
+  /** @param {any} island @param {unknown} arg1 */
   socketSend(island, [name, text]) { island.sockets?.[name]?.send(text); },
+  /** @param {any} island @param {unknown} arg1 */
   socketClose(island, [name]) { island.sockets?.[name]?.close(); },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   worker(island, [url, input, answer], reply) {
-    let worker;
-    try { worker = new Worker(new URL(url, location.href), { type: "module" }); } catch (error) { reply(answer(err(error))); return; }
-    worker.onmessage = (message) => { worker.terminate(); reply(answer(ok(message.data))); };
-    worker.onerror = (error) => { worker.terminate(); reply(answer(err(error.message || "the worker failed"))); };
-    worker.postMessage(input);
+    settle(answer, reply, () => new Promise((resolve, reject) => {
+      const worker = new Worker(new URL(url, location.href), { type: "module" });
+      /** @param {(value: any) => any} then */
+      const end = (then) => (/** @type {Event} */ event) => { stop(); then(event); };
+      const stop = island.hold(() => worker.terminate());
+      worker.onmessage = end((/** @type {any} */ message) => resolve(message.data));
+      worker.onerror = end((/** @type {any} */ error) => reject(error.message || "the worker failed"));
+      worker.postMessage(input);
+    }));
   },
+  /** @param {Island} island @param {unknown} arg1 */
   vibrate(island, [milliseconds]) { if (typeof navigator.vibrate === "function") navigator.vibrate(milliseconds); },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   online(island, [answer], reply) {
     const tell = () => reply(answer(navigator.onLine));
     tell();
     window.addEventListener("online", tell, { signal: island.listening.signal });
     window.addEventListener("offline", tell, { signal: island.listening.signal });
   },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   media(island, [audio, video, answer], reply) {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { reply(answer(err(unsupported))); return; }
-    navigator.mediaDevices.getUserMedia({ audio, video }).then((stream) => {
-      const kinds = stream.getTracks().map((track) => track.kind);
-      stream.getTracks().forEach((track) => track.stop());
-      reply(answer(ok(kinds)));
-    }, (error) => reply(answer(err(error))));
+    settle(answer, reply, async () => {
+      need(navigator.mediaDevices?.getUserMedia);
+      const tracks = (await navigator.mediaDevices.getUserMedia({ audio, video })).getTracks();
+      return tracks.map((track) => { track.stop(); return track.kind; });
+    });
   },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   bluetooth(island, [service, answer], reply) {
-    if (!navigator.bluetooth) { reply(answer(err(unsupported))); return; }
-    navigator.bluetooth.requestDevice({ filters: [{ services: [service] }] }).then((device) => reply(answer(ok(device.name || ""))), (error) => reply(answer(err(error))));
+    settle(answer, reply, async () => {
+      need(navigator.bluetooth);
+      return (await navigator.bluetooth.requestDevice({ filters: [{ services: [service] }] })).name || "";
+    });
   },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   sensor(island, [name, answer], reply) {
-    const Sensor = globalThis[SENSORS[name]];
+    const Sensor = /** @type {any} */ (globalThis)[SENSORS[name]];
     if (typeof Sensor !== "function") { reply(answer(err(unsupported))); return; }
     try {
       const sensor = new Sensor();
       sensor.onreading = () => reply(answer(ok(sensorValues(sensor))));
-      sensor.onerror = (event) => reply(answer(err(event.error || "the sensor failed")));
+      sensor.onerror = (/** @type {any} */ event) => reply(answer(err(event.error || "the sensor failed")));
       island.listening.signal.addEventListener("abort", () => sensor.stop());
       sensor.start();
     } catch (error) {
       reply(answer(err(error)));
     }
   },
+  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   capabilities(island, [answer], reply) { caps().then((names) => reply(answer(names))); },
 };
 
 /// Effects other runtime modules add (capabilities, Web milestone E).
+/** @type {Record<string, any>} */
 export const extraEffects = {};
 
 /// Navigation (Web milestone G adds the in-page swap; this is the fallback).
+/** @param {string} url */
 export let navigate = (url) => { if (safeUrl(url) !== null) location.assign(url); };
+/** @param {(event: any) => void} handler */
 export function setNavigate(handler) { navigate = handler; }
 
 // ------------------------------------------------------ live islands ----
@@ -2622,55 +3084,147 @@ export function setNavigate(handler) { navigate = handler; }
 /// state the server last sent, which only the server can open; in `Auto`
 /// mode, the client module takes over from the session's last state once
 /// loaded.
-export class LiveIsland {
+export class LiveIsland extends Host {
+  /** @param {any} spec @param {HTMLElement} root */
   constructor(spec, root) {
-    this.index = spec.i;
+    super(spec.i, "live", root, spec.flow);
     this.spec = spec;
-    this.root = root;
-    this.scope = `i${spec.i}-`;
-    this.flow = spec.flow ?? { t: "root" };
-    this.tree = null;
+    // What a client module that takes over starts from: the page's state
+    // until the session sends a tree, then what its server hands over.
     this.snapshot = spec.s ?? null;
+    /** @type {any} */
     this.session = null;
+    /** @type {any} */
     this.secret = null;
+    /** @type {any} */
     this.sealed = null;
     this.sequence = 0;
-    // As an `Island`'s, for the client module that takes over.
-    this.masked = false;
+    // Whether a control was let go: what it shows is the server's to say
+    // again.
+    this.owed = false;
+    /** @type {any[]} */
     this.unacknowledged = [];
+    /** @type {any} */
     this.socket = null;
-    this.closed = false;
+    // The last value of each control past `UNACKNOWLEDGED`, until there is
+    // room.
+    /** @type {Map<string, any>} */
+    this.waiting = new Map();
+    /** @type {any} */
+    this.composing = null;
+    // The last frame's root element, as the server sent it.
+    /** @type {any} */
+    this.shown = null;
+    // Lets the client module take over, once it has loaded.
+    /** @type {any} */
+    this.ready = null;
+    this.hold(() => this.socket?.close());
     this.retries = 0;
     this.frames = 0;
-    this.listening = new AbortController();
+    this.welcomed = false;
+    this.resized = () => this.reportHost();
+  }
+
+  /// Takes its place on the page.
+  begin() {
+    this.listen();
+    this.connect();
+    if (this.spec.m) this.handoff(2000);
   }
 
   connect() {
-    if (this.closed) return;
+    if (this.ended) return;
     const url = new URL(this.spec.url, location.href);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url);
     this.socket = socket;
+    this.welcomed = false;
     socket.onopen = () => {
       socket.send(JSON.stringify({ frame: "hello", session: this.session, secret: this.secret, sealed: this.sealed, dom: { scope: this.scope, flow: this.flow } }));
-      for (const [event, sequence] of this.unacknowledged) socket.send(JSON.stringify({ frame: "event", event, sequence }));
     };
-    socket.onmessage = (message) => this.receive(JSON.parse(message.data));
+    socket.onmessage = (message) => { if (this.socket === socket && !this.ended) this.receive(decoded(message.data)); };
     socket.onclose = () => {
-      if (this.socket !== socket || this.closed) return;
+      if (this.socket !== socket || this.ended) return;
       this.socket = null;
-      document.dispatchEvent(new CustomEvent("rn:live-disconnected", { detail: { island: this.index } }));
+      tell("rn:live-disconnected", { island: this.index });
       const delay = Math.min(5000, 100 * 2 ** Math.min(this.retries++, 6));
-      setTimeout(() => this.connect(), delay);
+      this.later(() => this.connect(), delay);
     };
   }
 
+  /// The server has done what the client did up to `sequence`: there is room
+  /// for what waited.
+  /** @param {number} sequence */
+  acknowledge(sequence) {
+    const before = this.unanswered();
+    this.unacknowledged = this.unacknowledged.filter(([, sent]) => sent > sequence);
+    for (const [control, event] of this.waiting) {
+      if (this.unacknowledged.length >= UNACKNOWLEDGED) break;
+      this.waiting.delete(control);
+      this.push(event);
+    }
+    const now = this.unanswered();
+    if ([...before].some((id) => !now.has(id))) this.owed = true;
+  }
+
+  /// The ids of the controls whose value the person knows and the server
+  /// does not yet: a frame leaves what they show alone, as `LiveClient`'s
+  /// echoes do.
+  unanswered() {
+    const events = [...this.unacknowledged.map(([event]) => event), ...this.waiting.values()];
+    const ids = new Set(events.filter((event) => VALUES.includes(event.event)).map((event) => this.scope + event.target));
+    // A tick in one radio unticks the others of its group.
+    for (const id of [...ids]) {
+      const control = /** @type {any} */ (document.getElementById(id));
+      if (control?.type === "radio") for (const radio of document.getElementsByName(control.name)) ids.add(radio.id);
+    }
+    const composed = this.composed();
+    if (composed) ids.add(composed.element.id);
+    const active = this.root.contains(document.activeElement) ? document.activeElement : null;
+    if (active && said(active) === null) ids.add(active.id);
+    return ids;
+  }
+
+  putBack() { if (this.shown) this.show(); }
+
+  /// Shows the last frame, but for the values the server has not answered.
+  show() {
+    if (this.tree === null && !mismatch(this.root, this.shown)) {
+      // The server's markup is the session's first tree unless the session
+      // started from somewhere else.
+      this.tree = this.shown;
+      // One that the person emptied stays empty.
+      fillSecrets(this.root, echo(this.shown, this.unanswered()));
+      if (!this.owed) return;
+    }
+    this.owed = false;
+    const element = echo(this.shown, this.unanswered());
+    this.replace(this.tree === null ? create(element) : patch(this.root, this.tree, element));
+    this.tree = element;
+    // A value the server refused is in no attribute that changed.
+    this.syncControlled(this.root, element);
+  }
+
+  /// The control an input method is composing in, if it is still there.
+  composed() { return this.composing?.element.isConnected ? this.composing : null; }
+
+  /** @param {any} frame */
   receive(frame) {
     switch (frame.frame) {
       case "welcome":
+        // Another session is a fresh start: what was done in the one before
+        // is not done to it (L7-F16).
+        if (this.session !== null && this.session !== frame.session) {
+          this.unacknowledged = [];
+          this.waiting.clear();
+          this.owed = true;
+        }
         this.session = frame.session;
+        this.welcomed = true;
+        for (const [event, sequence] of this.unacknowledged) this.socket.send(JSON.stringify({ frame: "event", event, sequence }));
         this.secret = frame.secret;
         this.retries = 0;
+        /** @type {any} */
         this.lastHost = null;
         this.reportHost();
         break;
@@ -2679,55 +3233,55 @@ export class LiveIsland {
         this.observe();
         break;
       case "dom": {
-        this.unacknowledged = this.unacknowledged.filter(([, sequence]) => sequence > frame.acknowledged);
-        if (frame.snapshot !== undefined && frame.snapshot !== null) this.snapshot = frame.snapshot;
+        this.acknowledge(frame.acknowledged);
+        this.snapshot = frame.snapshot ?? null;
         if (frame.sealed) this.sealed = frame.sealed;
         applySheet({ entries: () => frame.rules || [] });
-        const element = frame.element;
-        this.masked ||= hasSecret(element);
-        if (this.tree === null) {
-          // The server's markup is the session's first tree unless the
-          // session started from somewhere else.
-          if (mismatch(this.root, element)) this.replace(create(element));
-          else fillSecrets(this.root, element);
-        } else {
-          const root = patch(this.root, this.tree, element);
-          if (root !== this.root) this.replace(root, false);
-        }
-        this.tree = element;
+        this.shown = frame.element;
+        this.masked ||= hasSecret(this.shown);
+        this.show();
         this.frames++;
         // A patch may have replaced a watched element.
         this.observe();
-        document.dispatchEvent(new CustomEvent("rn:live", { detail: { island: this.index, frames: this.frames } }));
+        tell("rn:live", { island: this.index, frames: this.frames });
+        this.takeOver();
         break;
       }
+      // Events the session has taken that changed nothing it shows, or a
+      // frame of a later build that says so among other things.
+      default:
+        if (frame.acknowledged === undefined) break;
+        this.snapshot = frame.snapshot ?? null;
+        if (frame.sealed) this.sealed = frame.sealed;
+        // A value it refused was left on the screen until now.
+        this.acknowledge(frame.acknowledged);
+        if (this.owed) this.putBack();
+        this.takeOver();
+        break;
       case "shortcuts":
         this.shortcuts = frame.keys || [];
         break;
       case "drain":
         // The session and secret stay: the sealed state opens only with them.
         if (frame.sealed) this.sealed = frame.sealed;
-        this.unacknowledged = this.unacknowledged.filter(([, sequence]) => sequence > frame.acknowledged);
+        this.welcomed = false;
+        this.acknowledge(frame.acknowledged);
         if (frame.to) this.spec.url = frame.to;
         this.socket?.close();
         this.socket = null;
-        setTimeout(() => this.connect(), frame.after_ms || 0);
-        break;
-      default:
+        this.later(() => this.connect(), frame.after_ms || 0);
         break;
     }
-  }
-
-  replace(node, swap = true) {
-    node.setAttribute("data-rn-i", String(this.index));
-    if (swap) this.root.replaceWith(node);
-    this.root = node;
   }
 
   /// Watches the elements of the nodes the session reads the size of.
   observe() {
     if (typeof ResizeObserver === "undefined") return;
-    if (!this.resizer) this.resizer = new ResizeObserver(() => this.reportHost());
+    if (!this.resizer) {
+      const resizer = new ResizeObserver(() => this.reportHost());
+      this.resizer = resizer;
+      this.hold(() => resizer.disconnect());
+    }
     this.resizer.disconnect();
     for (const key of this.watched || []) {
       const element = document.getElementById(this.scope + key);
@@ -2745,24 +3299,27 @@ export class LiveIsland {
     this.hostScheduled = true;
     requestAnimationFrame(() => {
       this.hostScheduled = false;
-      if (!this.socket || this.socket.readyState !== 1) return;
+      if (this.ended || !this.socket || this.socket.readyState !== 1) return;
       if (!this.safeProbe) {
         const probe = document.createElement("div");
         probe.setAttribute("aria-hidden", "true");
         probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)";
         document.body.appendChild(probe);
         this.safeProbe = probe;
+        this.hold(() => probe.remove());
       }
       const inset = getComputedStyle(this.safeProbe);
+      /** @param {any} value */
       const px = (value) => Math.round(parseFloat(value) || 0);
       const [left, right] = [px(inset.paddingLeft), px(inset.paddingRight)];
       const rtl = getComputedStyle(this.root).direction === "rtl";
-      const sizes = (this.watched || []).flatMap((key) => {
+      const sizes = (this.watched || []).flatMap((/** @type {string} */ key) => {
         const element = document.getElementById(this.scope + key);
         if (!element) return [];
         const box = element.getBoundingClientRect();
         return [[key, Math.round(box.width), Math.round(box.height)]];
       });
+      /** @type {Record<string, any>} */
       const facts = {
         viewport: [Math.round(innerWidth), Math.round(innerHeight)],
         safe_area: [px(inset.paddingTop), rtl ? left : right, px(inset.paddingBottom), rtl ? right : left],
@@ -2776,144 +3333,187 @@ export class LiveIsland {
     });
   }
 
-  send(event) {
-    const sequence = ++this.sequence;
-    // A text change carries the whole text: one right after another for the
-    // same input replaces it in the resend queue, which so stays short.
-    const last = this.unacknowledged[this.unacknowledged.length - 1];
-    if (last && event.event === "text_changed" && last[0].event === "text_changed" && last[0].target === event.target) this.unacknowledged.pop();
-    this.unacknowledged.push([event, sequence]);
-    if (this.socket && this.socket.readyState === 1) this.socket.send(JSON.stringify({ frame: "event", event, sequence }));
+  /// Sends the server `event` (`WireEvent`'s names are the framework's).
+  /** @param {any} arg0 @param {any} from */
+  dispatch({ type, range, ...event }, from) {
+    if (type === "KeyDown") {
+      // Only a key the session's commands answer: kept from the browser's
+      // own default (Ctrl+S saving the page) and routed to the command on
+      // the server, from the focused node.
+      /** @param {unknown} a @param {unknown} b */
+      const same = (a, b) => JSON.stringify(a).toLowerCase() === JSON.stringify(b).toLowerCase();
+      /** @param {any} modifiers */
+      const held = (modifiers) => Object.keys(event.modifiers).every((name) => Boolean(modifiers[name]) === event.modifiers[name]);
+      if (!(this.shortcuts || []).some((/** @type {any} */ [key, modifiers]) => same(key, event.key) && held(modifiers))) return;
+      from.preventDefault();
+    }
+    const sent = { event: type.replace(/\B[A-Z]/g, "_$&").toLowerCase(), ...event, ...range };
+    asDone.set(sent, { type, ...event, ...(range && { range }) });
+    this.send(sent);
   }
 
-  keyOf(target) {
-    for (let node = target; node && node !== this.root.parentNode; node = node.parentNode) {
-      if (node.nodeType === 1 && node.id && node.id.startsWith(this.scope)) return { key: node.id.slice(this.scope.length), element: node };
+  /** @param {any} event */
+  send(event) {
+    if (this.ended) return;
+    // The whole new value of a control: one right after another for the
+    // same control replaces it in the resend queue, which so stays short.
+    const whole = event.event === "visible_range_changed" || VALUES.includes(event.event);
+    const [last] = this.unacknowledged[this.unacknowledged.length - 1] ?? [];
+    if (whole && last && last.event === event.event && last.target === event.target) this.unacknowledged.pop();
+    if (this.unacknowledged.length < UNACKNOWLEDGED) { this.push(event); return; }
+    // Past the bound a control's value waits, the last one only, and what
+    // else is done is not sent: the page has to say so.
+    if (whole) {
+      const control = `${event.event} ${event.target}`;
+      this.waiting.delete(control);
+      this.waiting.set(control, event);
+    } else {
+      tell("rn:live-refused", { island: this.index, event: event.event, target: event.target });
+      if (config.dev) console.warn(`rn: island ${this.index} refused ${event.event} on ${event.target}: the server has not answered ${UNACKNOWLEDGED} events`);
     }
-    return null;
+  }
+
+  /** @param {any} event */
+  push(event) {
+    const sequence = ++this.sequence;
+    this.unacknowledged.push([event, sequence]);
+    if (this.welcomed && this.socket && this.socket.readyState === 1) this.socket.send(JSON.stringify({ frame: "event", event, sequence }));
   }
 
   listen() {
-    const on = (type, handler) => document.addEventListener(type, (event) => {
-      if (this.root.contains(event.target)) handler(event);
-    }, { signal: this.listening.signal });
-    // A virtual element (a chart's bar) that declares actions: assistive
-    // technology activating it sends the action it asks for.
-    const act = (element, preferred) => {
-      const declared = (element.getAttribute("data-actions") || "").split(" ");
-      const action = preferred.find((name) => declared.includes(name));
-      const name = element.getAttribute("data-element") || "";
-      const at = name.lastIndexOf("~");
-      if (!action || at < 0) return false;
-      this.send({ event: "accessibility_action", target: name.slice(0, at), element: name.slice(at + 1), action });
-      return true;
-    };
-    const virtualOf = (target) => {
-      const element = target && target.closest ? target.closest("[data-element][data-actions]") : null;
-      return element && this.root.contains(element) ? element : null;
-    };
-    const activate = (element) => act(element, ["invoke", "toggle", "select", element.getAttribute("aria-expanded") === "true" ? "collapse" : "expand"]);
-    on("click", (event) => {
-      const virtual = virtualOf(event.target);
-      if (virtual) { activate(virtual); return; }
-      const found = this.keyOf(event.target);
-      if (!found) return;
-      const name = found.element.localName;
-      if (name === "input" || name === "select" || name === "textarea") return;
-      if (name === "a" && found.element.getAttribute("href") === "#") event.preventDefault();
-      this.send({ event: "click", target: found.key });
+    super.listen();
+    addEventListener("resize", this.resized, { signal: this.listening.signal });
+    this.on("compositionstart", (/** @type {Event} */ event) => { this.composing = this.keyOf(event.target); });
+    this.on("compositionend", () => {
+      this.composing = null;
+      // What a frame said meanwhile, once the text's own event is sent.
+      this.later(() => { this.putBack(); this.takeOver(); }, 0);
     });
-    // A key the session's commands answer: kept from the browser's own
-    // default (Ctrl+S saving the page) and routed to the command on the
-    // server, from the focused node.
-    on("keydown", (event) => {
-      const key = keyCode(event);
-      const modifiers = { shift: event.shiftKey, ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey };
-      const sameKey = (a, b) => JSON.stringify(a).toLowerCase() === JSON.stringify(b).toLowerCase();
-      const sameModifiers = (m) => ["shift", "ctrl", "alt", "meta"].every((name) => Boolean(m[name]) === modifiers[name]);
-      if ((this.shortcuts || []).some(([k, m]) => sameKey(k, key) && sameModifiers(m))) {
-        event.preventDefault();
-        const found = this.keyOf(event.target);
-        this.send({ event: "key_down", target: found ? found.key : null, key, modifiers });
-      }
-    });
-    on("keydown", (event) => {
-      const virtual = virtualOf(event.target);
-      if (!virtual) return;
-      const handled = event.key === "Enter" || event.key === " " ? activate(virtual)
-        : event.key === "ArrowUp" || event.key === "ArrowRight" ? act(virtual, ["increment"])
-        : event.key === "ArrowDown" || event.key === "ArrowLeft" ? act(virtual, ["decrement"])
-        : false;
-      if (handled) event.preventDefault();
-    });
-    on("input", (event) => {
-      const found = this.keyOf(event.target);
-      if (!found) return;
-      const element = found.element;
-      if (element.type === "range" || element.type === "number") {
-        if (/^-?\d+$/.test(element.value)) this.send({ event: "value_changed", target: found.key, value: Number(element.value) });
-      } else if (element.localName === "textarea" || element.localName === "input") {
-        this.send({ event: "text_changed", target: found.key, value: element.value });
-      }
-    });
-    on("change", (event) => {
-      const found = this.keyOf(event.target);
-      if (found && found.element.type === "checkbox") this.send({ event: "toggled", target: found.key, on: found.element.checked });
-    });
-    addEventListener("resize", () => this.reportHost(), { signal: this.listening.signal });
-    on("focusin", () => this.reportHost());
-    on("focusout", () => this.reportHost());
-    const ranges = new Map();
-    document.addEventListener("scroll", (event) => {
-      const list = event.target;
-      if (!list || list.nodeType !== 1 || !this.root.contains(list) || !list.hasAttribute("data-vlist")) return;
-      const found = this.keyOf(list);
-      const range = found && visibleRange(list);
-      if (!range) return;
-      const last = ranges.get(found.key);
-      if (last && last.first === range.first && last.last_exclusive === range.last_exclusive) return;
-      ranges.set(found.key, range);
-      this.send({ event: "visible_range_changed", target: found.key, first: range.first, last_exclusive: range.last_exclusive });
-    }, { capture: true, passive: true, signal: this.listening.signal });
+    // The session hears where the focus is.
+    this.on("focusin", this.resized);
+    this.on("focusout", this.resized);
   }
 
-  /// `Auto` mode: the client module takes over from the session's last
-  /// state, and the connection closes.
-  async handoff() {
-    if (!this.spec.m || this.closed) return;
+  /// `Auto` mode: loads the client module, which takes over from the
+  /// session's last state; a load that fails is tried again after `delay`.
+  /** @param {number} delay */
+  async handoff(delay) {
+    try {
+      await this.load();
+    } catch (error) {
+      if (this.ended) return;
+      console.error("rn: the client module did not load; the subtree stays on the server", error);
+      if (delay <= 60000) this.later(() => this.handoff(delay * 2), delay);
+    }
+  }
+
+  async load() {
     const runtime = await import(import.meta.url);
     // A browser remembers a module that failed to load under its URL: a
     // retry asks under another.
     const attempt = this.attempts = (this.attempts ?? 0) + 1;
     const loaded = await import(attempt === 1 ? this.spec.m : `${this.spec.m}?retry=${attempt}`);
     const module = loaded.default(runtime, this.spec.fns ?? {});
-    this.closed = true;
-    this.listening.abort();
-    this.socket?.close();
-    const island = new Island(this.index, module, this.snapshot, this.root, this.flow);
-    island.masked = this.masked;
-    islands[this.index] = island;
-    island.attach();
-    document.dispatchEvent(new CustomEvent("rn:handoff", { detail: { island: this.index } }));
+    this.ready = (/** @type {any[]} */ undone) => {
+      if (this.frames > 0 && this.snapshot === null) {
+        console.error(`rn: island ${this.index} stays on the server, which hands over no state (LiveApp::handoff)`);
+        return;
+      }
+      const island = new Island(this.index, module, this.snapshot, this.root, this.flow);
+      island.masked = this.masked;
+      if (!place(island, page)) return;
+      island.attach();
+      // With no session yet no server has what was done, and none will.
+      if (this.session === null) for (const event of undone) island.dispatch(asDone.get(event));
+      tell("rn:handoff", { island: this.index });
+    };
+    this.takeOver();
   }
+
+  /// Hands over to the client module, once it has loaded and the last state
+  /// has all that the person did: what is under way would be lost with the
+  /// connection.
+  takeOver() {
+    const undone = [...this.unacknowledged.map(([event]) => event), ...this.waiting.values()];
+    if (this.ended || !this.ready || this.composed() || (this.session !== null && undone.length > 0)) return;
+    const ready = this.ready;
+    this.ready = null;
+    ready(undone);
+  }
+}
+
+/// The framework's event of each event sent to the server.
+/** @type {WeakMap<object, any>} */
+const asDone = new WeakMap();
+
+/// `MAX_UNACKNOWLEDGED`: what the server takes at once after a reconnect.
+const UNACKNOWLEDGED = 128;
+
+/// The events that are the whole new value of a control: only the last one of
+/// a control counts, and it shows on the screen at once. `WireEvent::value_of`
+/// has the same ones.
+const VALUES = ["text_changed", "value_changed", "toggled", "selection_changed", "tab_selected", "date_changed"];
+
+/// What the event of a number, slider or date field says is in it; `null`
+/// where that is no whole number both sides count exactly, or no date (yet):
+/// no event is sent of it. `undefined` for another control.
+/** @param {any} control */
+function said({ type, value }) {
+  if (type === "date") {
+    const match = /^(\d{4,})-(\d{2})-(\d{2})$/.exec(value);
+    return match && { year: Number(match[1]), month: Number(match[2]), day: Number(match[3]) };
+  }
+  if (type !== "number" && type !== "range") return undefined;
+  return /^-?\d+$/.test(value) && Number.isSafeInteger(Number(value)) ? Number(value) : null;
+}
+
+/// `element` with what the controls of `ids` show now in place of their
+/// value.
+/** @param {any} element @param {Set<string>} ids @returns {any} */
+function echo(element, ids) {
+  if (typeof element === "string" || ids.size === 0) return element;
+  const id = getAttr(element, "id");
+  const control = ids.has(id) ? /** @type {any} */ (document.getElementById(id)) : null;
+  /** @param {any} of @param {string} name @param {string | null} value */
+  const having = (of, name, value) => ({ ...of, a: [...(of.a || []).filter((/** @type {any} */ [other]) => other !== name), ...(value === null ? [] : [[name, value]])] });
+  if (control && element.t === "textarea") return { ...element, c: [control.value] };
+  if (control && element.t === "input") {
+    const ticks = control.type === "checkbox" || control.type === "radio";
+    return ticks ? having(element, "checked", control.checked ? "" : null) : having(element, "value", control.value);
+  }
+  // The choice may be one the server's options no longer have.
+  if (control && element.t === "select" && element.c?.some((/** @type {any} */ option) => getAttr(option, "value") === control.value)) {
+    return { ...element, c: element.c.map((/** @type {any} */ option) => having(option, "selected", getAttr(option, "value") === control.value ? "" : null)) };
+  }
+  return element.c ? { ...element, c: element.c.map((/** @type {unknown} */ child) => echo(child, ids)) } : element;
 }
 
 // ------------------------------------------- WebAssembly subtrees (A, F) ----
 
+/** @type {Record<string, any>} */
 const utf8 = { encoder: new TextEncoder(), decoder: new TextDecoder() };
+/// Bytes as text and back, one character (U+0000 to U+00FF) to a byte: how
+/// a body or a stored value crosses to a module and is kept, unchanged
+/// whatever it holds (L7-F14).
+/** @param {Uint8Array} bytes */
+const bytesText = (bytes) => { let text = ""; for (const byte of bytes) text += String.fromCharCode(byte); return text; };
+/** @param {string} text */
+const textBytes = (text) => Uint8Array.from(text, (character) => character.charCodeAt(0));
 
 /// `response`'s body, refused past `limit` bytes without buffering the rest
 /// (L3-F36): a `Content-Length` over it fails at once, and otherwise the
 /// stream is read with a running total and cancelled once it passes.
+/** @param {Response} response @param {number | null | undefined} limit */
 export async function readLimited(response, limit) {
   const tooLarge = () => new Error(`the response is larger than the request's limit of ${limit} bytes`);
-  if (limit === undefined || limit === null) return new Uint8Array(await response.arrayBuffer());
+  if (limit == null) return new Uint8Array(await response.arrayBuffer());
   if (Number(response.headers.get("content-length")) > limit) {
     if (response.body) await response.body.cancel().catch(() => {});
     throw tooLarge();
   }
   if (!response.body) return new Uint8Array(0);
   const reader = response.body.getReader();
+  /** @type {any[]} */
   const chunks = [];
   let total = 0;
   for (;;) {
@@ -2934,7 +3534,9 @@ export async function readLimited(response, limit) {
 
 /// Carries out a WebAssembly subtree's service request (its HTTP, storage,
 /// and clipboard services); the answer goes back as JSON.
-async function serviceRequest(request) {
+/** @param {any} request */
+export async function serviceRequest(request) {
+  /** @param {unknown} error */
   const failed = (error) => ({ error: errorOf(error) });
   try {
     switch (request.kind) {
@@ -2946,18 +3548,23 @@ async function serviceRequest(request) {
           const token = typeof document !== "undefined" ? csrfToken() : null;
           if (token) headers["x-csrf-token"] = token;
         }
-        const body = request.method === "GET" || request.method === "HEAD" ? undefined : request.body;
+        const body = request.method === "GET" || request.method === "HEAD" ? undefined : textBytes(request.body);
         // The request's limits (L3-F36): one deadline, a body cap, and
         // whether redirects are followed (the browser's own limit is 20;
         // with "manual" the answer is the opaque redirect: status 0).
         const signal = request.timeout ? AbortSignal.timeout(Math.min(request.timeout, 2147483647)) : undefined;
         const response = await fetch(target, { method: request.method, headers, body, credentials: "same-origin", signal, redirect: request.redirect || "follow" });
         const bytes = await readLimited(response, request.limit);
-        return { status: response.status, headers: [...response.headers], body: utf8.decoder.decode(bytes) };
+        return { status: response.status, headers: [...response.headers], body: bytesText(bytes) };
       }
-      case "storage_get": return { value: localStorage.getItem(`rn:w:${request.key}`) };
-      case "storage_set": localStorage.setItem(`rn:w:${request.key}`, request.value); return {};
-      case "storage_remove": localStorage.removeItem(`rn:w:${request.key}`); return {};
+      // `rn:w:` held text, before values were kept byte for byte (migration,
+      // 2026-12): it is read until the key is written again.
+      case "storage_get": {
+        const old = localStorage.getItem(`rn:w:${request.key}`);
+        return { value: localStorage.getItem(`rn:b:${request.key}`) ?? (old === null ? null : bytesText(utf8.encoder.encode(old))) };
+      }
+      case "storage_set": localStorage.setItem(`rn:b:${request.key}`, request.value); localStorage.removeItem(`rn:w:${request.key}`); return {};
+      case "storage_remove": for (const kept of ["b", "w"]) localStorage.removeItem(`rn:${kept}:${request.key}`); return {};
       case "clipboard_read": return { text: await navigator.clipboard.readText() };
       case "clipboard_write": await navigator.clipboard.writeText(request.text); return {};
       default: return { error: `no such service: ${request.kind}` };
@@ -2968,44 +3575,55 @@ async function serviceRequest(request) {
 }
 
 /// Loads a subtree's module and wraps its exports; `wake(delay)` is called
-/// when the module asks to be pumped.
-export async function loadSubtree(url, wake) {
+/// when the module asks to be pumped, `failed(error)` when an answer to it
+/// ended it.
+/** @param {string} url @param {(delay: number) => void} wake @param {(error: unknown) => void} failed */
+export async function loadSubtree(url, wake, failed) {
+  /** @type {any} */
   let exports = null;
+  /** @param {any} pointer @param {number} length */
   const read = (pointer, length) => utf8.decoder.decode(new Uint8Array(exports.memory.buffer, pointer, length));
+  /** @param {unknown} value */
   const write = (value) => {
     const bytes = utf8.encoder.encode(JSON.stringify(value));
     const pointer = exports.rn_alloc(bytes.length);
     new Uint8Array(exports.memory.buffer, pointer, bytes.length).set(bytes);
     return bytes.length;
   };
+  /** @type {Record<string, any>} */
   const imports = {
     rn: {
       rn_now: () => performance.now(),
+      /** @param {number} delay */
       rn_wake: (delay) => wake(delay),
-      rn_log: (pointer, length) => console.error(`rn: ${read(pointer, length)}`),
+      rn_log: (/** @type {number} */ pointer, /** @type {number} */ length) => console.error(`rn: ${read(pointer, length)}`),
       // Answered later, never from inside the call: the module is not
       // re-entered while it waits.
+      /** @param {unknown} id @param {unknown} pointer @param {number} length */
       rn_request: (id, pointer, length) => {
-        const request = JSON.parse(read(pointer, length));
-        serviceRequest(request).then((answer) => { exports.rn_complete(id, write(answer)); wake(0); });
+        const request = decoded(read(pointer, length));
+        serviceRequest(request).then((answer) => { exports.rn_complete(id, write(answer)); wake(0); }).catch(failed);
       },
     },
   };
   const response = await fetch(url);
   if (!response.ok) throw new Error(`the module ${url} did not load (${response.status})`);
-  const { instance } = WebAssembly.instantiateStreaming && (response.headers.get("content-type") || "").includes("application/wasm")
+  const { instance } = /** @type {any} */ (WebAssembly.instantiateStreaming) && (response.headers.get("content-type") || "").includes("application/wasm")
     ? await WebAssembly.instantiateStreaming(response, imports)
     : await WebAssembly.instantiate(await response.arrayBuffer(), imports);
   exports = instance.exports;
   return {
+    /** @param {unknown} component @param {unknown} props @param {string} scope @param {unknown} flow */
     init: (component, props, scope, flow) => exports.rn_init(write({ component, props, scope, flow })) === 1,
+    /** @param {any} event */
     dispatch: (event) => exports.rn_dispatch(write(event)),
     // `resumed`: this pump is the one the module's resume asked for
     // (`rn_wake` with a negative delay), so it may ask for the next (R2).
+    /** @param {boolean} resumed */
     pump: (resumed) => exports.rn_pump(resumed ? 1 : 0) === 1,
     deadline: () => exports.rn_deadline(),
     // The view is written first; only then is the buffer's address known.
-    view: () => { const length = exports.rn_view(); return JSON.parse(read(exports.rn_out(), length)); },
+    view: () => { const length = exports.rn_view(); return decoded(read(exports.rn_out(), length)); },
   };
 }
 
@@ -3013,9 +3631,11 @@ export async function loadSubtree(url, wake) {
 /// queued, where a microtask would run before them, and without the clamp
 /// a chain of zero timeouts gets (L3-F22, M6).
 export const macrotask = (() => {
+  /** @type {any[]} */
   const queue = [];
+  /** @type {any} */
   let channel = null;
-  return (run) => {
+  return (/** @type {unknown} */ run) => {
     if (!channel) {
       channel = new MessageChannel();
       channel.port1.onmessage = () => queue.shift()?.();
@@ -3030,18 +3650,26 @@ export const macrotask = (() => {
 /// A WebAssembly subtree on the page's main thread. Its logic is the
 /// module's: events go in, and each render asks for its view.
 export class WasmIsland extends Island {
+  /** @param {any} spec @param {HTMLElement} root */
   constructor(spec, root) {
-    super(spec.i, { name: spec.component }, spec.s, root, spec.flow ?? { t: "root" });
+    super(spec.i, { name: spec.component }, spec.s, root, spec.flow);
     this.spec = spec;
+    /** @type {any} */
     this.subtree = null;
+    /** @type {any} */
     this.timer = null;
+    /** @type {any} */
     this.latest = null;
     // The module's resume has run and the next render's pump reports it.
     this.resumed = false;
   }
 
+  begin() { return this.load(); }
+
   async load() {
-    this.subtree = await loadSubtree(this.spec.m, (delay) => this.wake(delay));
+    this.subtree = await loadSubtree(this.spec.m, (/** @type {number} */ delay) => this.wake(delay), (/** @type {unknown} */ error) => this.fail(error));
+    // Its page was left meanwhile: nothing of the module runs.
+    if (this.ended) return;
     if (!this.subtree.init(this.spec.component, this.spec.s, this.scope, this.flow)) {
       throw new Error(`the module has no component ${this.spec.component}`);
     }
@@ -3054,8 +3682,9 @@ export class WasmIsland extends Island {
   /// the subtree goes on after a pass that left tasks ready (L3-F22). The
   /// module keeps one such resume outstanding until a pump reports it run
   /// (R2), so these never pile up behind each other.
+  /** @param {number} delay */
   wake(delay) {
-    if (delay > 0) setTimeout(() => this.schedule(), delay);
+    if (delay > 0) this.later(() => this.schedule(), delay);
     else if (delay < 0) macrotask(() => { this.resumed = true; this.schedule(); });
     else this.schedule();
   }
@@ -3067,11 +3696,8 @@ export class WasmIsland extends Island {
     return element;
   }
 
-  dispatch(event) {
-    if (this.failed) return;
-    try { this.subtree.dispatch(event); } catch (error) { this.failed = error; console.error("rn: WebAssembly subtree failed", error); return; }
-    this.schedule();
-  }
+  /** @param {any} event */
+  dispatch(event) { this.run(() => this.subtree.dispatch(event)); }
 
   render() {
     const resumed = this.resumed;
@@ -3079,8 +3705,8 @@ export class WasmIsland extends Island {
     this.subtree.pump(resumed);
     super.render();
     const delay = this.subtree.deadline();
-    clearTimeout(this.timer);
-    if (delay >= 0) this.timer = setTimeout(() => this.schedule(), Math.max(0, delay));
+    this.timer?.();
+    if (delay >= 0) this.timer = this.later(() => this.schedule(), Math.max(0, delay));
   }
 }
 
@@ -3089,24 +3715,30 @@ export class WasmIsland extends Island {
 export class WorkerIsland extends WasmIsland {
   load() {
     return new Promise((resolve, reject) => {
-      this.worker = new Worker(this.spec.worker, { type: "module" });
-      this.worker.onerror = (error) => reject(error);
+      const worker = this.worker = new Worker(this.spec.worker, { type: "module" });
+      this.hold(() => { worker.terminate(); /** @type {any} */ (resolve)(); });
+      // Before the island is there the start fails, and later the island.
+      /** @param {unknown} error */
+      const failed = (error) => { reject(error); if (this.tree) this.fail(error); };
+      this.worker.onerror = failed;
+      /** @type {any} */
       this.sent = 0;
       this.worker.onmessage = (message) => {
         const data = message.data;
-        if (data.type === "error") { reject(new Error(data.message)); return; }
+        if (data.type === "error") { failed(new Error(data.message)); return; }
         // A view from before the latest event would undo what the person
         // just did (a character typed): only the answer to the latest
         // counts.
         if (data.seen < this.sent) return;
         this.latest = data.view;
-        if (!this.tree) { this.attach(); resolve(); } else this.schedule();
+        if (!this.tree) { this.attach(); /** @type {any} */ (resolve)(); } else this.schedule();
       };
       this.worker.postMessage({ type: "init", url: new URL(this.spec.m, location.href).href, component: this.spec.component, props: this.spec.s, scope: this.scope, flow: this.flow });
     });
   }
 
-  dispatch(event) { this.worker.postMessage({ type: "event", event, sequence: ++this.sent }); }
+  /** @this {any} @param {any} event */
+  dispatch(event) { if (!this.ended) this.worker.postMessage({ type: "event", event, sequence: ++this.sent }); }
 
   render() {
     if (!this.latest) return;
@@ -3116,12 +3748,15 @@ export class WorkerIsland extends WasmIsland {
 
 /// A Web Worker's side of a `WorkerIsland` (the worker script calls it).
 export function wasmWorker() {
+  /** @type {any} */
   let subtree = null;
+  /** @type {any} */
   let timer = null;
   let seen = 0;
   let woken = false;
   // `resumed`: the pump the module's resume asked for, reported so it may
   // ask for the next (R2).
+  /** @param {boolean} resumed */
   const tick = (resumed) => {
     subtree.pump(resumed);
     self.postMessage({ type: "view", view: subtree.view(), seen });
@@ -3132,6 +3767,9 @@ export function wasmWorker() {
   // A resume (negative delay) is a task of its own and at most one is
   // outstanding; immediate wakes coalesce into the next tick. A delayed
   // wake has its own timer, so it never swallows an immediate one (S11).
+  /** @param {unknown} error */
+  const failed = (error) => self.postMessage({ type: "error", message: errorOf(error) });
+  /** @param {number} delay */
   const wake = (delay) => {
     if (delay < 0) { macrotask(() => tick(true)); return; }
     if (delay > 0) { setTimeout(() => tick(false), delay); return; }
@@ -3143,7 +3781,7 @@ export function wasmWorker() {
     const data = message.data;
     try {
       if (data.type === "init") {
-        subtree = await loadSubtree(data.url, wake);
+        subtree = await loadSubtree(data.url, wake, failed);
         if (!subtree.init(data.component, data.props, data.scope, data.flow)) throw new Error(`the module has no component ${data.component}`);
         tick(false);
       } else if (data.type === "event" && subtree) {
@@ -3152,17 +3790,37 @@ export function wasmWorker() {
         tick(false);
       }
     } catch (error) {
-      self.postMessage({ type: "error", message: errorOf(error) });
+      failed(error);
     }
   };
 }
+
+/// The state `saved` keeps (`Island.kept`), if it was a state of `module`
+/// as it is now: a new build's may have other fields (L7-F16). What was
+/// kept before a state said its shape (2026-12) is read if it has the
+/// fields `now` has.
+/** @param {any} module @param {any} saved @param {unknown} now */
+function stateOf(module, saved, now) {
+  if (!saved || typeof saved !== "object") return undefined;
+  if (saved.shape === module.shape && "state" in saved) return saved.state;
+  return String(Object.keys(saved).sort()) === String(Object.keys(now ?? {}).sort()) ? saved : undefined;
+}
+
 /// Attaches every island the page declares; `restored` holds island states
-/// to start from instead of the page's (a page returned to).
+/// to start from instead of the page's (a page returned to). Whether the
+/// page is still there once they have.
+/** @param {any} [restored] */
 export async function start(restored = null) {
+  const of = page;
   const data = document.getElementById("rn-data");
-  if (!data) return;
-  const page = JSON.parse(data.textContent);
-  Object.assign(config, page.config || {});
+  if (!data) return true;
+  /** @type {any} */
+  const declared = decoded(data.textContent ?? "");
+  // The page's own elements: by the time a module has loaded, those of
+  // another page may be there.
+  const roots = (declared.islands || []).map((/** @type {any} */ spec) => document.querySelector(`[data-rn-i="${spec.i}"]`));
+  Object.assign(config, declared.config || {});
+  for (const { m } of declared.islands || []) if (m) modules.set(moduleName(m), m);
   forgetOtherOwners();
   census.created += document.querySelectorAll("[data-rn-i] [id], [data-rn-i][id]").length;
   // Generated modules receive this runtime's own namespace.
@@ -3174,48 +3832,51 @@ export async function start(restored = null) {
     const saved = savedEntry(history.state.rn);
     if (saved) restored = saved.states;
   }
-  await Promise.all((page.islands || []).map(async (spec) => {
-    const root = document.querySelector(`[data-rn-i="${spec.i}"]`);
-    if (!root) return;
+  /// The host of `spec`, for `place` to put on the page.
+  /** @param {any} spec @param {HTMLElement} root @returns {Promise<any>} */
+  const make = async (spec, root) => {
     if (spec.kind === "client") {
       const loaded = await import(spec.m);
       const module = loaded.default(runtime, spec.fns ?? {});
       let state = spec.s;
       if (spec.persist) {
-        try { const kept = localStorage.getItem(persistKey(spec.name)); if (kept !== null) state = JSON.parse(kept); } catch (_) { /* storage refused */ }
+        // May fail: storage refused.
+        try { const kept = localStorage.getItem(persistKey(spec.name)); if (kept !== null) state = stateOf(module, decoded(kept), spec.s) ?? state; } catch {}
       }
-      if (restored && restored[spec.i] !== undefined) state = restored[spec.i];
-      const island = new Island(spec.i, module, state, root, spec.flow ?? { t: "root" });
+      if (restored) state = stateOf(module, restored[spec.i], spec.s) ?? state;
+      const island = new Island(spec.i, module, state, root, spec.flow);
       island.persist = spec.persist ? persistKey(spec.name) : null;
-      islands[spec.i] = island;
-      island.attach(Boolean(spec.fresh) || state !== spec.s);
-    } else if (spec.kind === "live") {
-      const island = new LiveIsland(spec, root);
-      islands[spec.i] = island;
-      island.listen();
-      island.connect();
-      if (spec.m) {
-        const handoff = (delay) => island.handoff().catch((error) => {
-          console.error("rn: the client module did not load; the subtree stays on the server", error);
-          if (delay <= 30000) setTimeout(() => handoff(delay * 2), delay);
-        });
-        handoff(2000);
-      }
-    } else if (spec.kind === "wasm") {
-      // Loaded only here: a page with no WebAssembly subtree never fetches
-      // a module.
-      const island = spec.worker ? new WorkerIsland(spec, root) : new WasmIsland(spec, root);
-      islands[spec.i] = island;
-      await island.load().catch((error) => console.error("rn: the WebAssembly subtree did not start", error));
-    } else if (extraIslands[spec.kind]) {
-      islands[spec.i] = await extraIslands[spec.kind](spec, root, runtime);
+      island.fresh = Boolean(spec.fresh) || state !== spec.s;
+      return island;
+    }
+    if (spec.kind === "live") return new LiveIsland(spec, root);
+    // Loaded only as it begins: a page with no WebAssembly subtree never
+    // fetches a module.
+    if (spec.kind === "wasm") return spec.worker ? new WorkerIsland(spec, root) : new WasmIsland(spec, root);
+    return extraIslands[spec.kind]?.(spec, root, runtime);
+  };
+  // One island that does not start leaves the others, and the page.
+  await Promise.all((declared.islands || []).map(async (/** @type {any} */ spec, /** @type {number} */ at) => {
+    const root = roots[at];
+    if (!root) return;
+    /** @type {any} */
+    let host = null;
+    try {
+      host = await make(spec, root);
+      if (host && place(host, of)) await host.begin?.();
+    } catch (error) {
+      host ??= new Host(spec.i, spec.name ?? spec.component, root);
+      if (place(host, of)) host.fail(error);
     }
   }));
+  if (of !== page) return false;
   document.documentElement.setAttribute("data-rn-ready", "");
-  document.dispatchEvent(new CustomEvent("rn:ready"));
+  tell("rn:ready");
+  return true;
 }
 
 /// Island kinds other runtime modules add (WebAssembly subtrees).
+/** @type {Record<string, any>} */
 export const extraIslands = {};
 
 // ------------------------------------------------ navigation (G) ----
@@ -3224,7 +3885,25 @@ let navigating = false;
 const adopted = new Set();
 // The history entry the page on screen belongs to (`history.state` has
 // already moved on when `popstate` fires).
+/** @type {any} */
 let current = null;
+// The address of that page, without its fragment, and how many navigations
+// began: one overtaken by a later one does nothing.
+/** @type {any} */
+let shown = null;
+let journeys = 0;
+
+const address = () => location.pathname + location.search;
+
+/// The element a fragment names, as it is written or percent-decoded.
+/** @param {string} hash */
+function anchor(hash) {
+  const name = hash.slice(1);
+  let decoded = name;
+  // May fail: a `%` of its own.
+  try { decoded = decodeURIComponent(name); } catch {}
+  return document.getElementById(name) ?? document.getElementById(decoded);
+}
 
 function arrivedByHistory() {
   const entries = typeof performance !== "undefined" && performance.getEntriesByType ? performance.getEntriesByType("navigation") : [];
@@ -3235,33 +3914,35 @@ function newEntry() {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
 }
 
+/** @param {unknown} id */
 function savedEntry(id) {
-  try { return JSON.parse(sessionStorage.getItem(`rn:entry:${id}`) || "null"); } catch (_) { return null; }
+  try { return decoded(sessionStorage.getItem(`rn:entry:${id}`) || "null"); } catch { return null; }
 }
 
 /// Keeps what the islands of the page being left hold, for a return to it.
 function saveEntry() {
   const id = current;
   if (!id) return;
+  /** @type {Record<string, any>} */
   const states = {};
   // A WebAssembly subtree's state is the module's own; it starts again, as
   // does an island whose state may hold a password.
-  islands.forEach((island, index) => { if (island instanceof Island && !(island instanceof WasmIsland) && !island.masked) states[index] = island.state; });
-  try { sessionStorage.setItem(`rn:entry:${id}`, JSON.stringify({ states, scroll: [scrollX, scrollY] })); } catch (_) { /* storage refused */ }
+  islands.forEach((island, index) => { if (island instanceof Island && !(island instanceof WasmIsland) && !island.masked) states[index] = island.kept(); });
+  // May fail: storage refused.
+  try { sessionStorage.setItem(`rn:entry:${id}`, JSON.stringify({ states, scroll: [scrollX, scrollY] })); } catch {}
 }
 
+/// The page is left: what it started is over.
 function teardown() {
-  for (const island of islands) {
-    if (!island) continue;
-    island.listening?.abort();
-    if (island instanceof LiveIsland) { island.closed = true; island.socket?.close(); }
-  }
+  page++;
+  for (const island of islands) island?.end?.();
   islands.length = 0;
 }
 
 /// Where a persistent island named `name` keeps its state: per owner (who
 /// is signed in, as the server names it), so the next person on a shared
 /// browser starts afresh (`L7-F9`).
+/** @param {string} name */
 function persistKey(name) {
   return config.owner ? `rn:persist:${config.owner}:${name}` : `rn:persist:${name}`;
 }
@@ -3273,17 +3954,20 @@ function forgetOtherOwners() {
   if (!config.owner) return;
   try {
     const mine = `rn:persist:${config.owner}:`;
+    /** @type {any[]} */
     const stale = [];
     for (let index = 0; index < localStorage.length; index++) {
       const key = localStorage.key(index);
       if (key && key.startsWith("rn:persist:") && !key.startsWith(mine)) stale.push(key);
     }
     for (const key of stale) localStorage.removeItem(key);
-  } catch (_) { /* storage refused */ }
+  // May fail: storage refused.
+  } catch {}
 }
 
 /// A stylesheet from another document, through the CSS object model: the
 /// page's policy allows it with no nonce.
+/** @param {string} text */
 function adoptCss(text) {
   if (adopted.has(text) || typeof CSSStyleSheet === "undefined") return;
   adopted.add(text);
@@ -3295,13 +3979,16 @@ function adoptCss(text) {
 /// The stylesheets of the page client navigation showed last, by text: the
 /// next navigation replaces them with its page's, so an earlier page's rules
 /// never apply to a later one (`L7-F9`).
+/** @type {Map<any, any>} */
 const pageSheets = new Map();
 
+/** @param {any[]} texts */
 function adoptPageCss(texts) {
   if (typeof CSSStyleSheet === "undefined") return;
   const keep = new Set(texts);
   const stale = new Set();
   for (const [text, sheet] of pageSheets) if (!keep.has(text)) { stale.add(sheet); pageSheets.delete(text); }
+  /** @type {any[]} */
   const added = [];
   for (const text of keep) {
     if (pageSheets.has(text)) continue;
@@ -3313,29 +4000,56 @@ function adoptPageCss(texts) {
   document.adoptedStyleSheets = [...document.adoptedStyleSheets.filter((sheet) => !stale.has(sheet)), ...added];
 }
 
+/** @type {any[]} */
 const HEAD_KEYED = ['meta[name="description"]', 'meta[property^="og:"]', 'meta[name^="twitter:"]', 'link[rel="canonical"]', 'link[rel="alternate"]', 'script[type="application/ld+json"]'];
+
+/// The client modules this document's pages have named, each by its address
+/// without its hash: a browser keeps one it has loaded.
+/** @type {Map<string, string>} */
+const modules = new Map();
+
+/** @param {string} url */
+function moduleName(url) { return url.replace(/\.[^.]*\.js$/, ""); }
 
 /// Client-side navigation: the next page's document replaces this one's
 /// body and head metadata, and its islands attach, while the runtime and
 /// its modules stay loaded. Anything else — another origin, a download, a
 /// failure — is an ordinary navigation.
+/** @param {string} url @param {unknown} [push] */
 export async function go(url, push = true) {
   // `fx.navigate` carries application data: a `javascript:` address must
   // not reach `location.assign` (L7-F1).
   if (safeUrl(url) === null) return;
   const target = new URL(url, location.href);
   if (target.origin !== location.origin) { location.assign(target.href); return; }
+  const journey = ++journeys;
+  /** @type {any} */
   let response;
+  let text = null;
   try {
+    // A page fetched ahead is for one navigation: its body is read once.
     const early = prefetched.get(target.href);
     prefetched.delete(target.href);
     response = (early && await early) || await fetch(target.href, { headers: { accept: "text/html" }, credentials: "same-origin" });
-  } catch (_) {
-    location.assign(target.href);
+    if ((response.headers.get("content-type") || "").includes("text/html")) text = await response.text();
+  // May fail: the browser goes there itself, and says what is wrong.
+  } catch {}
+  if (journey !== journeys) return;
+  if (text === null) { location.assign(target.href); return; }
+  const next = new DOMParser().parseFromString(text, "text/html");
+  // A page of another build is not for this one's runtime: the browser
+  // loads it, with its own. Every page says its build, one with no island
+  // too; and a module here under another hash is another build's, whatever
+  // the page says.
+  /** @type {any[]} */
+  const islands = decoded(next.getElementById("rn-data")?.textContent || "{}").islands ?? [];
+  if (next.documentElement.dataset.rnBuild !== document.documentElement.dataset.rnBuild
+    || islands.some(({ m }) => m && (modules.get(moduleName(m)) ?? m) !== m)) {
+    if (push) location.assign(target.href);
+    if (address() === target.pathname + target.search) location.reload();
     return;
   }
-  if (!(response.headers.get("content-type") || "").includes("text/html")) { location.assign(target.href); return; }
-  const next = new DOMParser().parseFromString(await response.text(), "text/html");
+  prefetched.clear();
   prefetches = 0;
   saveEntry();
   teardown();
@@ -3350,6 +4064,12 @@ export async function go(url, push = true) {
     const href = link.getAttribute("href");
     if (href && !document.head.querySelector(`link[rel="stylesheet"][href="${CSS.escape(href)}"]`)) document.head.appendChild(document.importNode(link, true));
   }
+  // A streamed page's boundaries came as templates for its own scripts to
+  // put in place, and an imported script does not run (`FILL`).
+  for (const filled of /** @type {NodeListOf<HTMLTemplateElement>} */ (next.querySelectorAll('template[id^="rn-f-"]'))) {
+    next.getElementById(filled.id.slice(5))?.replaceWith(filled.content);
+    filled.remove();
+  }
   document.title = next.title;
   for (const selector of HEAD_KEYED) {
     document.head.querySelectorAll(selector).forEach((node) => node.remove());
@@ -3359,26 +4079,31 @@ export async function go(url, push = true) {
     const value = next.documentElement.getAttribute(name);
     if (value === null) document.documentElement.removeAttribute(name); else document.documentElement.setAttribute(name, value);
   }
-  const address = response.redirected ? response.url : target.href;
-  if (push) history.pushState({ rn: newEntry() }, "", address);
-  current = history.state && history.state.rn;
+  const at = response.redirected ? response.url : target.href;
+  if (push) history.pushState({ rn: newEntry() }, "", at);
+  else if (!history.state?.rn) history.replaceState({ ...history.state, rn: newEntry() }, "");
+  current = history.state.rn;
+  shown = address();
   document.body.replaceWith(document.importNode(next.body, true));
-  const saved = push ? null : savedEntry(history.state && history.state.rn);
-  await start(saved ? saved.states : null);
+  const saved = push ? null : savedEntry(current);
+  if (!await start(saved ? saved.states : null)) return;
   if (saved) scrollTo(saved.scroll[0], saved.scroll[1]);
-  else if (target.hash) document.getElementById(decodeURIComponent(target.hash.slice(1)))?.scrollIntoView();
+  else if (target.hash) anchor(target.hash)?.scrollIntoView();
   else if (push) scrollTo(0, 0);
-  document.dispatchEvent(new CustomEvent("rn:navigated", { detail: { url: address } }));
+  tell("rn:navigated", { url: at });
 }
 
 // Prefetching (`C42-3`): a same-origin link is fetched ahead when the
 // pointer rests on it or it scrolls into view — at most a few per page, and
 // never when the person asked to save data.
+/** @type {Map<any, any>} */
 const prefetched = new Map();
 const PREFETCH_LIMIT = 6;
 let prefetches = 0;
+/** @type {any} */
 let observer = null;
 
+/** @param {any} link */
 function prefetch(link) {
   if (!link || !link.href || link.target || link.hasAttribute("download")) return;
   if (navigator.connection && navigator.connection.saveData) return;
@@ -3387,7 +4112,9 @@ function prefetch(link) {
   if (url.origin !== location.origin || url.href === new URL(location.href).href || prefetched.has(url.href) || prefetches >= PREFETCH_LIMIT) return;
   prefetches++;
   prefetched.set(url.href, fetch(url.href, { headers: { accept: "text/html" }, credentials: "same-origin" }).catch(() => null));
-  document.dispatchEvent(new CustomEvent("rn:prefetch", { detail: { url: url.href } }));
+  // Used soon or not at all: the page may have changed since (L7-F16).
+  setTimeout(() => prefetched.delete(url.href), 30000);
+  tell("rn:prefetch", { url: url.href });
 }
 
 function watchLinks() {
@@ -3396,7 +4123,7 @@ function watchLinks() {
   observer = new IntersectionObserver((entries) => {
     for (const entry of entries) if (entry.isIntersecting) { prefetch(entry.target); observer.unobserve(entry.target); }
   });
-  for (const link of document.querySelectorAll("a[href]")) if (!link.getAttribute("href").startsWith("#")) observer.observe(link);
+  for (const link of document.querySelectorAll("a[href]")) if (!/** @type {any} */ (link.getAttribute("href")).startsWith("#")) observer.observe(link);
 }
 
 /// Installs navigation once: links and `fx.navigate` stay in the page,
@@ -3405,12 +4132,13 @@ function watchLinks() {
 function navigation() {
   if (navigating) return;
   navigating = true;
-  if (!history.state || !history.state.rn) history.replaceState({ ...(history.state || {}), rn: newEntry() }, "");
+  if (!history.state?.rn) history.replaceState({ ...history.state, rn: newEntry() }, "");
   current = history.state.rn;
-  setNavigate((url) => { go(url, true); });
+  shown = address();
+  setNavigate((/** @type {string} */ url) => { go(url, true); });
   document.addEventListener("click", (event) => {
     if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const link = event.target.closest ? event.target.closest("a[href]") : null;
+    const link = /** @type {any} */ (event.target).closest?.("a[href]") ?? null;
     if (!link || link.target || link.hasAttribute("download")) return;
     const href = link.getAttribute("href");
     if (!href || href.startsWith("#")) return;
@@ -3419,8 +4147,14 @@ function navigation() {
     event.preventDefault();
     go(url.href, true);
   });
-  window.addEventListener("popstate", (event) => { if (event.state && event.state.rn) go(location.href, false); });
-  document.addEventListener("pointerover", (event) => { if (event.target.closest) prefetch(event.target.closest("a[href]")); });
+  window.addEventListener("popstate", (event) => {
+    // An entry this runtime did not make (a fragment's) is the page on
+    // screen if it has its address, and otherwise a page to go to (L7-F27).
+    if (!event.state?.rn && address() === shown) history.replaceState({ ...event.state, rn: current }, "");
+    if (history.state?.rn !== current || address() !== shown) go(location.href, false);
+    else journeys++;
+  });
+  document.addEventListener("pointerover", (event) => { prefetch(/** @type {any} */ (event.target).closest?.("a[href]")); });
   document.addEventListener("rn:ready", watchLinks);
   window.addEventListener("pagehide", saveEntry);
   document.addEventListener("visibilitychange", () => {
@@ -3433,21 +4167,24 @@ function navigation() {
 
 let elements = 0;
 
+/** @param {string} field */
 function attributeName(field) {
   return field.replace(/_/g, "-");
 }
 
+/** @param {any} value @param {unknown} like */
 function parseAttribute(value, like) {
   if (typeof like === "number") return value === null ? like : Number(value);
   if (typeof like === "boolean") return value !== null && value !== "false";
   if (typeof like === "string") return value ?? "";
-  try { return value === null ? like : JSON.parse(value); } catch (_) { return like; }
+  try { return value === null ? like : decoded(value); } catch { return like; }
 }
 
 /// Defines `<tag>` over a client component: its state's fields are the
 /// element's attributes (kebab-case) and properties, its published values
 /// (`fx.publish`) are DOM events on it, and it renders in light DOM, so
 /// labels and `aria-*` references keep working across it.
+/** @param {string} tag @param {any} make @param {any} initial @param {unknown} [fns] @param {string} [css] */
 export async function defineElement(tag, make, initial, fns = {}, css = "") {
   const runtime = await import(import.meta.url);
   if (css) adoptCss(css);
@@ -3456,10 +4193,13 @@ export async function defineElement(tag, make, initial, fns = {}, css = "") {
   class RustNativeElement extends HTMLElement {
     static get observedAttributes() { return fields.map(attributeName); }
 
+    /** @this {any} */
     connectedCallback() {
-      if (this.island) return;
-      const state = clone(initial);
-      for (const field of fields) {
+      if (this.island && !this.island.ended) return;
+      // Put back into a document: it goes on from the state it had.
+      const state = clone(this.island ? this.island.state : initial);
+      this.island?.root.remove();
+      for (const field of this.island ? [] : fields) {
         const value = this.getAttribute(attributeName(field));
         if (value !== null) state[field] = parseAttribute(value, initial[field]);
       }
@@ -3469,6 +4209,7 @@ export async function defineElement(tag, make, initial, fns = {}, css = "") {
       }
       const root = document.createElement("div");
       this.appendChild(root);
+      /** @type {any} */
       const island = new Island(-1, module, state, root, { t: "root" });
       island.scope = `${tag}-${elements++}-`;
       island.element = this;
@@ -3476,8 +4217,16 @@ export async function defineElement(tag, make, initial, fns = {}, css = "") {
       island.attach(true);
     }
 
+    /** @this {any} */
+    disconnectedCallback() {
+      // Not one that only moves within the document.
+      queueMicrotask(() => { if (!this.isConnected) this.island?.end(); });
+    }
+
+    /** @this {any} @param {string} name @param {unknown} old @param {unknown} value */
     attributeChangedCallback(name, old, value) {
       if (!this.island || old === value) return;
+      /** @type {any} */
       const field = fields.find((candidate) => attributeName(candidate) === name);
       this.island.state[field] = parseAttribute(value, initial[field]);
       this.island.schedule();
@@ -3486,6 +4235,7 @@ export async function defineElement(tag, make, initial, fns = {}, css = "") {
   for (const field of fields) {
     Object.defineProperty(RustNativeElement.prototype, field, {
       get() { return this.island ? this.island.state[field] : undefined; },
+      /** @param {unknown} value */
       set(value) { if (this.island) { this.island.state[field] = value; this.island.schedule(); } },
       configurable: true,
     });
@@ -3495,14 +4245,17 @@ export async function defineElement(tag, make, initial, fns = {}, css = "") {
 
 // ------------------------------------------------ user metrics (C42) ----
 
+/** @type {Record<string, any>} */
 const vitals = { lcp: null, cls: 0, inp: null, ready: null };
 if (typeof PerformanceObserver !== "undefined" && typeof document !== "undefined") {
+  /** @param {string} type @param {any} take @param {any} [options] */
   const observe = (type, take, options = {}) => {
-    try { new PerformanceObserver((list) => { for (const entry of list.getEntries()) take(entry); }).observe({ type, buffered: true, ...options }); } catch (_) { /* not measured here */ }
+    // May fail: not measured here.
+    try { new PerformanceObserver((list) => { for (const entry of list.getEntries()) take(entry); }).observe({ type, buffered: true, ...options }); } catch {}
   };
-  observe("largest-contentful-paint", (entry) => { vitals.lcp = entry.renderTime || entry.loadTime || entry.startTime; });
-  observe("layout-shift", (entry) => { if (!entry.hadRecentInput) vitals.cls += entry.value; });
-  observe("event", (entry) => { if (entry.interactionId) vitals.inp = Math.max(vitals.inp ?? 0, entry.duration); }, { durationThreshold: 16 });
+  observe("largest-contentful-paint", (/** @type {any} */ entry) => { vitals.lcp = entry.renderTime || entry.loadTime || entry.startTime; });
+  observe("layout-shift", (/** @type {any} */ entry) => { if (!entry.hadRecentInput) vitals.cls += entry.value; });
+  observe("event", (/** @type {any} */ entry) => { if (entry.interactionId) vitals.inp = Math.max(vitals.inp ?? 0, entry.duration); }, { durationThreshold: 16 });
   document.addEventListener("rn:ready", () => { vitals.ready ??= performance.now(); });
 }
 
@@ -3513,6 +4266,7 @@ if (typeof PerformanceObserver !== "undefined" && typeof document !== "undefined
 /// native backends: every element reading one restyles, none is re-rendered,
 /// and nothing reloads. `tokens` maps a token name (`color-blue-500`) to its
 /// new CSS value.
+/** @param {any[]} tokens */
 export function applyTokens(tokens) {
   const style = document.documentElement.style;
   for (const [name, value] of Object.entries(tokens)) style.setProperty(`--${name}`, String(value));
@@ -3525,6 +4279,7 @@ export function applyTokens(tokens) {
 /// this browser offers, against the Web's capability and style tables).
 /// Any DevTools-protocol client reaches it by evaluating
 /// `(await import(runtime)).inspect("realized")`.
+/** @param {any} request */
 export async function inspect(request) {
   const kind = typeof request === "string" ? request : request && request.request;
   const elements = () => islands.filter(Boolean).flatMap((island) =>
@@ -3550,14 +4305,14 @@ export async function inspect(request) {
       return { created: Math.max(census.created, live), destroyed: Math.max(0, census.created - live), live, recent: [] };
     }
     case "capabilities": {
-      const table = await (await fetch(`${config.assets}inspect.json`)).json();
+      const table = decoded(await (await fetch(`${config.assets}inspect.json`)).text());
       const effects = await caps();
       const advertised = new Set(table.document);
       for (const [effect, name] of table.effects) if (effects.includes(effect)) advertised.add(name);
       return {
         backend: "web",
         advertised: [...advertised].sort(),
-        refused: table.all.filter((name) => !advertised.has(name)).map((what) => ({ what, why: "this browser does not offer it, or the web backend does not realize it" })),
+        refused: table.all.filter((/** @type {string} */ name) => !advertised.has(name)).map((/** @type {unknown} */ what) => ({ what, why: "this browser does not offer it, or the web backend does not realize it" })),
         style: table.style,
         units: table.units,
         services: [],
@@ -3589,7 +4344,7 @@ function development() {
     connected = true;
   });
   events.addEventListener("reload", reloadKeepingState);
-  events.addEventListener("error", (event) => {
+  events.addEventListener("error", (/** @type {any} */ event) => {
     if (typeof event.data !== "string") return;
     let overlay = document.getElementById("rn-dev-overlay");
     if (!overlay) {
@@ -3607,22 +4362,25 @@ ${event.data}`;
 
 function reloadKeepingState() {
   saveEntry();
-  try { sessionStorage.setItem("rn:restore", current); } catch (_) { /* the state starts again */ }
+  // May fail: the state starts again.
+  try { sessionStorage.setItem("rn:restore", current); } catch {}
   location.reload();
 }
 
 // ----------------------------------------------------- offline (I) ----
 
+/** @type {any} */
 let registration = null;
 let updating = false;
 
 /// Whether this load is the reload of an applied update, for entry `id`.
+/** @param {unknown} id */
 function restoring(id) {
   try {
     if (sessionStorage.getItem("rn:restore") !== id) return false;
     sessionStorage.removeItem("rn:restore");
     return true;
-  } catch (_) {
+  } catch {
     return false;
   }
 }
@@ -3634,7 +4392,7 @@ function serviceWorker() {
   if (!config.sw || typeof navigator === "undefined" || !navigator.serviceWorker || registration) return;
   const announce = () => {
     document.documentElement.setAttribute("data-rn-update", "");
-    document.dispatchEvent(new CustomEvent("rn:update"));
+    tell("rn:update");
   };
   navigator.serviceWorker.register(config.sw, { scope: `${config.base}/` }).then((found) => {
     registration = found;
@@ -3652,7 +4410,7 @@ function serviceWorker() {
   // may not have taken effect (`rn:unknown-calls`).
   navigator.serviceWorker.addEventListener("message", (event) => {
     const { type, url, body } = event.data ?? {};
-    if (type === "rn:stale-calls" || type === "rn:unknown-calls") document.dispatchEvent(new CustomEvent(type, { detail: { url, body } }));
+    if (type === "rn:stale-calls" || type === "rn:unknown-calls") tell(type, { url, body });
   });
   const replay = () => { if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage("rn:replay"); };
   window.addEventListener("online", replay);
@@ -3676,7 +4434,8 @@ export function applyUpdate() {
   if (!registration || !registration.waiting) return false;
   updating = true;
   saveEntry();
-  try { sessionStorage.setItem("rn:restore", current); } catch (_) { /* storage refused: the state starts again */ }
+  // May fail: storage refused: the state starts again.
+  try { sessionStorage.setItem("rn:restore", current); } catch {}
   registration.waiting.postMessage("rn:apply-update");
   return true;
 }

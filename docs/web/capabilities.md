@@ -16,6 +16,7 @@ island's root:
 | `pointerdown/move/up/cancel` | `PointerDown/Move/Up/Cancel`, with a `PointerEvent` in the target's own coordinates |
 | `pointerover`, `pointerout` (crossing the node's boundary) | `PointerEnter`, `PointerLeave` |
 | `wheel` | `Wheel`: `Pixels`, or `Lines` in 1/120ths of a notch; positive `y` scrolls down |
+| an action on an element inside a canvas (assistive technology) | `AccessibilityAction` |
 | `copy`, `cut`, `paste` | `Clipboard`: `Copy`, `Cut`, `Paste { text }` |
 | `visibilitychange` | `Lifecycle(Suspending)`, `Lifecycle(Resuming)` |
 
@@ -58,6 +59,15 @@ microtask, however many events arrived in it; effects run after the patch.
   history entry in `sessionStorage`), and its scroll position; a page left
   for good (`pagehide`) keeps its entry's state for a return through the
   browser's own history.
+- A page of another build is loaded whole, so a new page never runs in an
+  old runtime. Every page says its build, islands or not (`data-rn-build` on
+  `<html>`): the server's `ServerApp::version`, or a hash of an export's
+  assets. A server without a version says its runtime's hash, and the
+  browser also compares the client modules both pages use; a build that
+  differs in anything else is not told apart.
+- Kept state is read back only by a component whose fields have the same
+  names and types; anything else is dropped and the component starts from
+  its default.
 - A `Persisted<S>` client component keeps its state in `localStorage`, so
   it comes back as the person left it.
 - Typed query parameters (`C13-2`): `request.query_as::<T>()` reads the
@@ -70,7 +80,9 @@ microtask, however many events arrived in it; effects run after the patch.
 Each capability is an effect. In the browser the runtime carries it out
 with the platform API; natively, where the core has a service contract,
 the component's services do, and otherwise the reply says the capability
-is unavailable.
+is unavailable. A reply that can fail is a `Result`: `Err` carries the
+reason (storage full or refused, a value of another type, a capability that
+is not there), and `Ok(None)` means only that nothing was stored or chosen.
 
 | Effect | Browser API | Natively |
 |---|---|---|

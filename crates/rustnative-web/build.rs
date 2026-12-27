@@ -1,8 +1,10 @@
 //! Ships the browser runtime without what only its readers need: lines that
-//! are wholly a comment, blank lines, and leading indentation. The route's
-//! script budget (`budgets/web.toml`) counts these bytes.
+//! are wholly a comment, blank lines, leading indentation, and the types
+//! `src/runtime/jsconfig.json`'s check reads (`/** @type {..} */ ` before a
+//! parameter or a parenthesis). The route's script budget
+//! (`budgets/web.toml`) counts these bytes.
 //!
-//! Only whole lines and leading whitespace go, so no two lines join and
+//! No line break of the code goes, so no two lines join and
 //! automatic semicolon insertion sees the same line breaks. A comment after
 //! code stays. A template literal that spans lines is kept as written: a
 //! line with an odd number of backticks opens one and the next such line
@@ -36,7 +38,7 @@ fn strip(text: &str) -> Result<String> {
             template = !odd;
             continue;
         }
-        let code = line.trim_start();
+        let mut code = line.trim_start().to_owned();
         if comment {
             if let Some((_, after)) = code.split_once("*/") {
                 if !after.trim().is_empty() {
@@ -59,8 +61,16 @@ fn strip(text: &str) -> Result<String> {
         } else if code.starts_with("/*") && !code.contains("*/") {
             comment = true;
             continue;
+        } else if code.starts_with("/** @") && code.find("*/") == Some(code.trim_end().len() - 2) {
+            continue;
         }
-        out.push_str(code);
+        while let Some(start) = code.find("/** @type {") {
+            let Some(length) = code.get(start..).and_then(|rest| rest.find("*/ ")) else {
+                return Err(Error::other(format!("a type with no code after it: {line}")));
+            };
+            code.replace_range(start..start + length + 3, "");
+        }
+        out.push_str(&code);
         out.push('\n');
         template = odd && !code.starts_with("//");
     }

@@ -30,6 +30,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::task::{Context, Poll, Waker};
 
 use rustnative_core::{Event, KeyCode, KeyModifiers, NodeId, Services};
@@ -73,7 +74,7 @@ pub mod todo {
     }
 
     pub enum Msg {
-        Stored,
+        Stored(Result<(), String>),
     }
 
     fn visible(item: &Item, filter: Filter) -> bool {
@@ -95,7 +96,7 @@ pub mod todo {
             self.next_id += 1;
             self.draft.clear();
             self.notice = None;
-            fx.store("todos", &self.items);
+            fx.store("todos", &self.items, Msg::Stored);
         }
 
         pub fn update(&mut self, event: Event, fx: &mut Effects<Msg>) {
@@ -128,7 +129,8 @@ pub mod todo {
 
         pub fn message(&mut self, message: Msg, _fx: &mut Effects<Msg>) {
             match message {
-                Msg::Stored => {}
+                Msg::Stored(Ok(())) => {}
+                Msg::Stored(Err(error)) => self.notice = Some(error),
             }
         }
 
@@ -174,7 +176,7 @@ pub mod todo {
 
 #[rustnative_web::client]
 pub mod numbers {
-    use rustnative_core::{Event, Node};
+    use rustnative_core::{AccessibleAction, Event, Node, NodeId};
     use rustnative_web::Effects;
     use serde::{Deserialize, Serialize};
 
@@ -203,6 +205,20 @@ pub mod numbers {
                 Event::Click { target } => target,
                 Event::TextChanged { value, .. } => {
                     self.text = value;
+                    return;
+                }
+                Event::AccessibilityAction { element, action, .. } => {
+                    let bar = match element {
+                        Some(element) if element == NodeId::from_key("bar-1") => "bar",
+                        Some(_) => "other",
+                        None => "chart",
+                    };
+                    let what = match action {
+                        AccessibleAction::Invoke => "invoke",
+                        AccessibleAction::ScrollIntoView => "scroll",
+                        _ => "else",
+                    };
+                    self.log.push(format!("{} {}", bar, what));
                     return;
                 }
                 _ => return,
@@ -242,6 +258,16 @@ pub mod numbers {
                     let words: Vec<String> =
                         self.text.split_whitespace().map(|word| word.to_string()).collect();
                     self.log.push(words.join("+"));
+                }
+                "whole" => {
+                    match self.text.parse::<i64>() {
+                        Ok(value) => self.b = value,
+                        Err(error) => self.log.push(error.to_string()),
+                    }
+                    match self.text.parse::<u64>() {
+                        Ok(value) => self.log.push(value.to_string()),
+                        Err(error) => self.log.push(error.to_string()),
+                    }
                 }
                 "collections" => {
                     self.scores.push(self.a);
@@ -373,7 +399,7 @@ pub mod effects {
     pub enum Reply {
         Tick,
         Answered(Result<String, ServerFnError>),
-        Loaded(Option<Vec<i32>>),
+        Loaded(Result<Option<Vec<i32>>, String>),
     }
 
     impl Effectful {
@@ -400,7 +426,8 @@ pub mod effects {
                 Reply::Tick => self.ticks += 1,
                 Reply::Answered(Ok(text)) => self.answer = text,
                 Reply::Answered(Err(error)) => self.answer = format!("failed: {}", error),
-                Reply::Loaded(numbers) => self.loaded = numbers,
+                Reply::Loaded(Ok(numbers)) => self.loaded = numbers,
+                Reply::Loaded(Err(error)) => self.answer = error,
             }
         }
 
@@ -447,6 +474,7 @@ pub mod gestures {
         Socket(SocketEvent),
         Capabilities(Vec<String>),
         Online(bool),
+        Put(Result<(), String>),
     }
 
     impl Gestures {
@@ -511,7 +539,7 @@ pub mod gestures {
                 Event::Click { target } if target == NodeId::from_key("caps") => {
                     fx.capabilities(Msg::Capabilities);
                     fx.online(Msg::Online);
-                    fx.db_put("notes", "a", &self.x);
+                    fx.db_put("notes", "a", &self.x, Msg::Put);
                     fx.vibrate(20);
                 }
                 _ => {}
@@ -534,6 +562,8 @@ pub mod gestures {
                 Msg::Socket(_) => {}
                 Msg::Capabilities(names) => self.log.push(format!("caps [{}]", names.join(","))),
                 Msg::Online(online) => self.log.push(format!("online {online}")),
+                Msg::Put(Ok(())) => self.log.push("put".to_owned()),
+                Msg::Put(Err(error)) => self.log.push(format!("not put: {error}")),
             }
         }
 
@@ -598,8 +628,8 @@ fn native<S: ClientLogic + std::panic::UnwindSafe>(
             "effects": kinds,
             "panic": result.err().map(panic_message),
         });
-        // Answer what a host with no services answers: a call fails, a load
-        // finds nothing, a timer fires.
+        // Answer what a host with no services answers: a call or a load
+        // fails, a timer fires.
         let services = Services::default();
         let mut replies = Vec::new();
         for effect in messages {
@@ -654,7 +684,6 @@ const step = (run) => {
     let message;
     if (kind === "call") message = args[2]({ Err: { Transport: "no HTTP service" } });
     else if (kind === "after") message = args[1];
-    else if (kind === "load") message = args[1](null);
     else if (NO_SERVICES[kind]) message = NO_SERVICES[kind](args);
     else continue;
     keep(module.message(state, message, new Proxy({}, { get: () => () => {} })));
@@ -672,10 +701,14 @@ const NO_SERVICES = {
   locate: (args) => args[0]({ Err: UNAVAILABLE }),
   permission: (args) => args[1]("Unsupported"),
   requestPermission: (args) => args[1]("Unsupported"),
-  openFile: (args) => args[1](null),
+  store: (args) => args[2]({ Err: UNAVAILABLE }),
+  load: (args) => args[1]({ Err: UNAVAILABLE }),
+  openFile: (args) => args[1]({ Err: UNAVAILABLE }),
   saveFile: (args) => args[2]({ Err: UNAVAILABLE }),
-  dbGet: (args) => args[2](null),
-  cacheGet: (args) => args[1](null),
+  dbPut: (args) => args[3]({ Err: UNAVAILABLE }),
+  dbGet: (args) => args[2]({ Err: UNAVAILABLE }),
+  cachePut: (args) => args[1]({ Err: UNAVAILABLE }),
+  cacheGet: (args) => args[1]({ Err: UNAVAILABLE }),
   readClipboard: (args) => args[0]({ Err: UNAVAILABLE }),
   socketOpen: (args) => args[2]({ Failed: UNAVAILABLE }),
   worker: (args) => args[2]({ Err: UNAVAILABLE }),
@@ -700,10 +733,16 @@ process.stdout.write(JSON.stringify(out));
 "#;
 
 fn javascript<S: ClientLogic>(initial: &S, events: &[Event], init: bool) -> Option<Vec<Value>> {
+    // One of its own for each call: tests of one module run side by side.
+    static CALLS: AtomicU32 = AtomicU32::new(0);
     let node = rustnative_web_testing::find_node()?;
     let module = S::MODULE;
-    let directory =
-        std::env::temp_dir().join(format!("rn-subset-{}-{}", std::process::id(), module.name));
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "rn-subset-{}-{}-{call}",
+        std::process::id(),
+        module.name
+    ));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("rn.mjs"), rustnative_web::runtime::RUNTIME_JS).unwrap();
     let module_path = directory.join(format!("{}.mjs", module.name));
@@ -748,6 +787,20 @@ fn sorted_rules(value: &mut Value) {
     }
 }
 
+/// JavaScript has one kind of number: `0.0` is written `0`.
+fn one_kind_of_number(value: &mut Value) {
+    match value {
+        Value::Number(number) => {
+            if let Some(whole) = number.as_f64().filter(|it| number.is_f64() && it.fract() == 0.0) {
+                *value = json!(whole as i64);
+            }
+        }
+        Value::Array(values) => values.iter_mut().for_each(one_kind_of_number),
+        Value::Object(fields) => fields.values_mut().for_each(one_kind_of_number),
+        _ => {}
+    }
+}
+
 fn agree<S: ClientLogic + std::panic::UnwindSafe>(initial: S, events: &[Event], init: bool) {
     let Some(js) = javascript(&initial, events, init) else {
         eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
@@ -758,6 +811,8 @@ fn agree<S: ClientLogic + std::panic::UnwindSafe>(initial: S, events: &[Event], 
     for (index, (mut rust, mut js)) in rust.into_iter().zip(js).enumerate() {
         sorted_rules(&mut rust);
         sorted_rules(&mut js);
+        one_kind_of_number(&mut rust);
+        one_kind_of_number(&mut js);
         for field in ["panic", "state", "effects", "view", "replies"] {
             assert!(
                 rust[field] == js[field],
@@ -821,6 +876,44 @@ fn numbers_text_and_control_flow_agree_including_their_failures() {
         click("index"),
     ];
     agree(initial, &events, false);
+}
+
+// U46's open point: what a person types past ±(2⁵³ − 1) is an `Err` the
+// application shows, in both languages, and no panic
+// (`client::parse_tests` holds the Rust side to that).
+#[test]
+fn a_number_too_large_for_the_browser_is_refused_alike() {
+    let mut events = Vec::new();
+    for typed in [
+        "9007199254740991",
+        "9007199254740992",
+        "-9007199254740991",
+        "-9007199254740992",
+        "9223372036854775807",
+        "18446744073709551615",
+        "18446744073709551616",
+        "+5",
+        "-",
+        "",
+    ] {
+        events.extend([text("t", typed), click("whole")]);
+    }
+    agree(numbers::Numbers::default(), &events, false);
+}
+
+#[test]
+fn an_element_inside_a_canvas_is_acted_on_alike() {
+    let act = |element: Option<&str>, action| Event::AccessibilityAction {
+        target: NodeId::from_key("chart"),
+        element: element.map(NodeId::from_key),
+        action,
+    };
+    let events = vec![
+        act(Some("bar-1"), rustnative_core::AccessibleAction::Invoke),
+        act(Some("bar-2"), rustnative_core::AccessibleAction::ScrollIntoView),
+        act(None, rustnative_core::AccessibleAction::Toggle),
+    ];
+    agree(numbers::Numbers::default(), &events, false);
 }
 
 #[test]

@@ -2,3 +2,4 @@ target/
 *.zip
 *.stackdump
 *.actual.bmp
+tools/tsc/node_modules/

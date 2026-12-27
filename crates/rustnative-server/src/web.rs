@@ -40,6 +40,7 @@ use bytes::Bytes;
 use http::{HeaderValue, StatusCode, header};
 use rustnative_core::Services;
 use rustnative_core::panic::catch;
+use rustnative_web::image::bytes_held;
 use rustnative_web::page::{self, PageContext, Shell, Strategy};
 use rustnative_web::{ClientModule, Page, RequestInfo};
 
@@ -66,7 +67,7 @@ impl IntoResponse for Page {
 pub(crate) struct WebAssets {
     modules: Mutex<HashMap<String, &'static ClientModule>>,
     wasm: Mutex<HashMap<String, Bytes>>,
-    pub(crate) images: Arc<rustnative_web::image::ImageStore>,
+    images: Mutex<Arc<rustnative_web::image::ImageStore>>,
     fonts: Mutex<Vec<Arc<rustnative_web::fonts::FontFace>>>,
     shells: Mutex<HashMap<String, Arc<Shell>>>,
     pub(crate) services: Mutex<Services>,
@@ -77,6 +78,10 @@ pub(crate) struct WebAssets {
 }
 
 impl WebAssets {
+    fn images(&self) -> Arc<rustnative_web::image::ImageStore> {
+        Arc::clone(&self.images.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
     fn remember(&self, modules: &[&'static ClientModule]) {
         let mut known = self.modules.lock().unwrap_or_else(PoisonError::into_inner);
         for module in modules {
@@ -86,9 +91,11 @@ impl WebAssets {
 
     /// The build's version: the application's, or the runtime's own.
     fn version(&self) -> String {
-        self.version.lock().unwrap_or_else(PoisonError::into_inner).clone().unwrap_or_else(|| {
-            rustnative_web::hash::class_name("", rustnative_web::runtime::RUNTIME_JS)
-        })
+        self.version
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(|| rustnative_web::runtime::hash().to_owned())
     }
 
     /// The offline application's own addresses: the manifest, the service
@@ -161,7 +168,7 @@ impl WebAssets {
             return Some(response);
         }
         if rest.starts_with("img/") {
-            let mut response = Response::new(Bytes::from(self.images.get(path)?));
+            let mut response = Response::new(Bytes::from(self.images().get(rest)?));
             let headers = response.headers_mut();
             headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/webp"));
             // Named by their contents' hash.
@@ -290,10 +297,30 @@ impl crate::ServerApp {
         self
     }
 
+    /// Keeps at most `bytes` of the image files its pages show (default
+    /// [`STORE_BYTES`](rustnative_web::image::STORE_BYTES)); past it the ones
+    /// used longest ago are dropped until a page shows them again. A browser
+    /// asks for a page's images after it has the page, so give it a multiple
+    /// of what the pages open at one time show. The shells of partially
+    /// prerendered pages are kept only while their images fit in it together;
+    /// one whose own images do not is rendered for every request.
+    #[must_use]
+    pub fn image_bytes(self, bytes: usize) -> Self {
+        *self.web.images.lock().unwrap_or_else(PoisonError::into_inner) =
+            Arc::new(rustnative_web::image::ImageStore::with_limit(bytes));
+        self
+    }
+
     /// The build's version, which the browser runtime sends with each
     /// server call (`x-rn-fn-version`): a call from a page of another build
     /// is answered `409` with this version, and the runtime reloads the
     /// page rather than speak an old wire format.
+    ///
+    /// It is also the build every page says it is of (`PageContext::build`):
+    /// following a link to a page of another build loads that page whole.
+    /// Without a version a page says its runtime's hash only, and the browser
+    /// finds another build by a client module both pages use that changed;
+    /// one that differs in anything else is not told apart. Give a version.
     #[must_use]
     pub fn version(self, version: impl Into<String>) -> Self {
         *self.web.version.lock().unwrap_or_else(PoisonError::into_inner) = Some(version.into());
@@ -381,8 +408,10 @@ pub(crate) async fn render_pending(
     cx.assets = format!("{prefix}/_rn/");
     cx.base = prefix.to_owned();
     cx.version.clone_from(&web.version.lock().unwrap_or_else(PoisonError::into_inner));
+    cx.build = web.version();
     cx.pwa.clone_from(&web.pwa.lock().unwrap_or_else(PoisonError::into_inner));
-    cx.images = Some(Arc::clone(&web.images));
+    let images = web.images();
+    cx.images = Some(Arc::clone(&images));
     cx.dev = web.development.load(std::sync::atomic::Ordering::Relaxed)
         && rustnative_core::dev::is_dev();
     cx.fonts.clone_from(&web.fonts.lock().unwrap_or_else(PoisonError::into_inner));
@@ -405,13 +434,7 @@ pub(crate) async fn render_pending(
                 };
                 let shell = Arc::new(shell);
                 if let Some(key) = shared {
-                    let mut shells = web.shells.lock().unwrap_or_else(PoisonError::into_inner);
-                    if shells.len() >= SHELLS {
-                        // ponytail: drop all at the bound; an eviction order
-                        // if hot shells ever matter.
-                        shells.clear();
-                    }
-                    shells.insert(key, Arc::clone(&shell));
+                    keep_shell(&web, key, &shell, images.limit());
                 }
                 Some(shell)
             }
@@ -458,6 +481,26 @@ pub(crate) async fn render_pending(
         response.extensions_mut().insert(crate::security::WasmPage);
     }
     response
+}
+
+/// Keeps `shell` for the requests after this one. A shell holds the images it
+/// names, so the store keeps them, and so all shells together hold at most
+/// `limit` bytes of them: a new one past that, or past [`SHELLS`], takes the
+/// place of all the others, and one that holds more by itself is not kept
+/// (`L7-F13`). What renders in progress hold is not the shells' doing and
+/// drops none.
+fn keep_shell(web: &WebAssets, key: String, shell: &Arc<Shell>, limit: usize) {
+    if bytes_held(shell.images()) > limit {
+        return;
+    }
+    let mut shells = web.shells.lock().unwrap_or_else(PoisonError::into_inner);
+    let held = bytes_held(shells.values().chain(std::iter::once(shell)).flat_map(|it| it.images()));
+    if shells.len() >= SHELLS || held > limit {
+        // ponytail: drop all at the bound; an eviction order if hot shells
+        // ever matter.
+        shells.clear();
+    }
+    shells.insert(key, Arc::clone(shell));
 }
 
 /// Whether rendering may leave the request's thread for the runtime's

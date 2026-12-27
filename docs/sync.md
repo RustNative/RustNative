@@ -124,8 +124,9 @@ Application::new(RemoteView::new(client), window)
 - **Events.** Events travel back numbered, and each tree says the last
   event it reflects. An event not yet reflected is sent again after a
   reconnect, and the server applies each number once. Nothing is lost or
-  doubled. A text input's typing is echoed locally at once (the optimistic
-  hook) until the server acknowledges it.
+  doubled. A control's new value (a text, a number, a tick, a choice, a tab,
+  a date) shows locally at once until the server acknowledges it; then the
+  server's shows, the old one if it refused the new.
 - **Ownership.** A session's id and secret are 128-bit random tokens sent
   only to the connection that started it (`welcome`). A resume must
   present both; an id alone, guessed or observed, gets a fresh session.
@@ -154,12 +155,15 @@ Application::new(RemoteView::new(client), window)
   - `ServerInteractive`.
   - `ClientInteractive`: the component from `ClientModules`.
   - `Auto`: server-interactive until the client registers the component,
-    then client-interactive, starting from the server session's state.
+    then client-interactive, starting from what `LiveApp::handoff` gives
+    of the server session's state. It is sent to the client readable, so
+    the default gives nothing, and such a session stays on the server.
 
   The state transfer is tested (`tests/live.rs`).
 - **Protocol.** WebSocket frames of JSON:
   - client to server: `hello` and `event`;
-  - server to client: `welcome`, `tree`, and `drain`.
+  - server to client: `welcome`, `tree`, `acknowledged` (events were
+    applied and the tree is as it was), and `drain`.
   - **Migration (layer-solidity U01).** `hello` lost `snapshot` and gained
     `secret` and `sealed`; `welcome` gained `secret`; `tree` and `dom`
     gained `sealed`; `drain`'s `snapshot` became `sealed`. A server never
@@ -170,6 +174,26 @@ Application::new(RemoteView::new(client), window)
     `rustnative_server::Upgrade` handlers now receive the client's address
     (resolved through trusted proxies) instead of the peer's socket
     address.
+  - **Migration (layer-solidity U41).** `tree` and `dom` carried the root's
+    `inspect` state to every client in `snapshot`. They carry only what
+    `LiveApp::handoff` returns now: an application that uses `Auto`
+    implements it (`Some(state.clone())` is the old behaviour).
+    `selection_changed`, `tab_selected` and `date_changed` are new events. A
+    client resends its unacknowledged events after `welcome`, only to the
+    session they were for, and keeps at most `MAX_UNACKNOWLEDGED` of them;
+    past that the last value of each control waits for room, and anything
+    else (a click) is refused: `LiveClient::refused` counts those, `changed`
+    answers when it grows, and a development run says so on standard error.
+    An application should show it. `LiveClient::view` has every value not yet
+    acknowledged, where it had only text. `sealed` is left out of a frame when
+    it is the one that connection was sent last. `ServerFrame::Acknowledged` is new: a client of
+    an earlier build passes over it and, as before, sends such events again
+    after a reconnect, which the server applies once.
+    Every client frame with a `sequence` is answered: one the server cannot
+    read (a number no `i64` holds, an event of another build) does nothing,
+    is acknowledged, and is named by its number on standard error in a
+    development run. A client takes `acknowledged` from any frame that has
+    it, one it cannot read otherwise too.
   - The browser client is built (Web milestone H): `LiveIsland` in the
     runtime, with reconnect and the automatic hand-over to the client
     module (`docs/web/wire-format.md`, `pages_in_a_browser`).

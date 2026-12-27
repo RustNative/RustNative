@@ -713,13 +713,7 @@ impl StyleSheet {
             .entry(class.clone())
             // Each family of classes is its own cascade layer, so a rule the
             // runtime inserts later keeps its place in the cascade.
-            .or_insert_with(|| {
-                format!(
-                    "@layer rn-{}{{{}}}",
-                    layer.prefix(),
-                    text.replace('&', &format!(".{class}"))
-                )
-            });
+            .or_insert_with(|| rustnative_style::web::rule_css(layer.prefix(), &class, text));
         class
     }
 
@@ -834,6 +828,23 @@ impl StyleSheet {
 mod tests {
     use super::*;
     use rustnative_core::{Constraints, GridPlacement, classes};
+
+    // L7-F17
+    #[test]
+    fn only_the_selectors_ampersand_becomes_the_class() {
+        let mut sheet = StyleSheet::new();
+        let class = sheet.add(
+            Layer::Declarations,
+            "&{font-family:\"Black & White\"}@media print{&:hover{x:y&z}}",
+        );
+        let entries = sheet.entries();
+        let (_, rule) = entries.iter().find(|(name, _)| *name == class).unwrap();
+        assert!(
+            rule.contains(&format!(".{class}{{font-family:\"Black & White\"}}"))
+                && rule.contains(&format!("{{.{class}:hover{{x:y&z}}}}")),
+            "{rule}"
+        );
+    }
 
     #[test]
     fn a_column_child_fills_by_growing_from_its_natural_size() {

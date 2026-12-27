@@ -50,7 +50,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
 use rustnative_core::server_fn::{ServerFn, ServerFnError};
@@ -241,8 +241,15 @@ pub trait Navigate: Send + Sync {
 #[derive(Default)]
 pub struct Topics {
     values: Mutex<BTreeMap<String, serde_json::Value>>,
-    #[allow(clippy::type_complexity, reason = "a list of subscriber callbacks")]
-    subscribers: Mutex<Vec<(String, Arc<dyn Fn(serde_json::Value) + Send + Sync>)>>,
+    subscribers: Mutex<Vec<Subscriber>>,
+}
+
+/// One component's subscription to one topic. The component owns what it
+/// receives into: once it is unmounted the subscription is over, with
+/// nothing to unsubscribe (`L7-F15`).
+struct Subscriber {
+    topic: String,
+    channel: Weak<Channel>,
 }
 
 impl std::fmt::Debug for Topics {
@@ -252,20 +259,30 @@ impl std::fmt::Debug for Topics {
 }
 
 impl Topics {
-    /// Sets `topic` to `value` and tells its subscribers.
+    /// Sets `topic` to `value` and tells its subscribers. Each turns it into
+    /// a message in its own component's task, so a subscriber may publish
+    /// and subscribe itself.
+    #[expect(clippy::needless_pass_by_value, reason = "a value is made to be published")]
     pub fn publish(&self, topic: &str, value: serde_json::Value) {
-        self.values.lock().unwrap_or_else(PoisonError::into_inner).insert(topic.to_owned(), value);
-        let subscribers: Vec<_> = self
-            .subscribers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        // Set, then queued, while the list is locked: every subscriber hears
+        // the values in the order they were set, and who has heard one finds
+        // it, or a later one, in `get`. Only the framework's own code
+        // runs under that lock: the tasks are woken after it.
+        let subscribers = self.subscribed();
+        let told: Vec<Arc<Channel>> = subscribers
             .iter()
-            .filter(|(name, _)| name == topic)
-            .map(|(_, callback)| Arc::clone(callback))
+            .filter(|subscriber| subscriber.topic == topic)
+            .filter_map(|subscriber| subscriber.channel.upgrade())
             .collect();
-        let Some(value) = self.get(topic) else { return };
-        for callback in subscribers {
-            callback(value.clone());
+        let mut values = self.values.lock().unwrap_or_else(PoisonError::into_inner);
+        values.insert(topic.to_owned(), value.clone());
+        drop(values);
+        for channel in &told {
+            channel.put(value.clone());
+        }
+        drop(subscribers);
+        for channel in told {
+            channel.wake();
         }
     }
 
@@ -275,11 +292,18 @@ impl Topics {
         self.values.lock().unwrap_or_else(PoisonError::into_inner).get(topic).cloned()
     }
 
-    fn subscribe(&self, topic: &str, callback: Arc<dyn Fn(serde_json::Value) + Send + Sync>) {
-        self.subscribers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((topic.to_owned(), callback));
+    /// How many live subscriptions `topic` has.
+    #[must_use]
+    pub fn subscriber_count(&self, topic: &str) -> usize {
+        self.subscribed().iter().filter(|subscriber| subscriber.topic == topic).count()
+    }
+
+    /// The subscriptions whose components are still mounted; the others are
+    /// forgotten here.
+    fn subscribed(&self) -> MutexGuard<'_, Vec<Subscriber>> {
+        let mut subscribers = self.subscribers.lock().unwrap_or_else(PoisonError::into_inner);
+        subscribers.retain(|subscriber| subscriber.channel.strong_count() > 0);
+        subscribers
     }
 }
 
@@ -344,9 +368,8 @@ impl<M: Send + 'static> Effects<M> {
         input: F::Input,
         reply: impl FnOnce(Result<F::Output, ServerFnError>) -> M + Send + 'static,
     ) {
-        let value = serde_json::to_value(&input).unwrap_or_default();
-        let body = serde_json::to_vec(&input);
-        let args = serde_json::json!([F::PATH, value]);
+        let body = serde_json::to_value(&input);
+        let args = serde_json::json!([F::PATH, body.as_ref().ok()]);
         self.push("call", args, move |services| {
             let http = services.http().cloned();
             let config = services
@@ -357,7 +380,8 @@ impl<M: Send + 'static> Effects<M> {
                 let result = match (http, body) {
                     (Some(http), Ok(body)) => {
                         let request = config.headers.iter().try_fold(
-                            HttpRequest::new(Method::Post, F::url(&config.server)).body(body),
+                            HttpRequest::new(Method::Post, F::url(&config.server))
+                                .body(body.to_string().into_bytes()),
                             |request, (name, value)| request.header(name.clone(), value.clone()),
                         );
                         let request = request
@@ -430,37 +454,38 @@ impl<M: Send + 'static> Effects<M> {
     }
 
     /// Keeps `value` under `key` on this device (Web Storage in the
-    /// browser, the storage service elsewhere).
-    pub fn store(&mut self, key: impl Into<String>, value: &impl Serialize) {
+    /// browser, the storage service elsewhere); the reply says whether it
+    /// was kept: a full or refused storage, or a value that does not
+    /// serialize, is an error, and nothing is written (`L7-F17`).
+    ///
+    /// Migration (2026-12): it takes a `reply`; before, a failure was lost.
+    pub fn store(
+        &mut self,
+        key: impl Into<String>,
+        value: &impl Serialize,
+        reply: impl FnOnce(Result<(), String>) -> M + Send + 'static,
+    ) {
         let key = key.into();
-        let value = serde_json::to_value(value).unwrap_or_default();
-        self.push("store", serde_json::json!([key.clone(), value.clone()]), move |services| {
-            let storage = services.storage().cloned()?;
-            Some(Box::pin(async move {
-                #[expect(clippy::let_underscore_must_use, reason = "a fire-and-forget command: the client has no channel to report its failure back")]
-                let _ = storage.set(key, value.to_string().into_bytes()).await;
-                None
-            }))
+        let value = state_json(value).map_err(|error| error.to_string());
+        let args = serde_json::json!([key.clone(), value.as_ref().ok()]);
+        self.push("store", args, move |services| {
+            Some(crate::capability::keep(services, key, value, reply))
         });
     }
 
-    /// Reads what [`Self::store`] kept under `key`.
+    /// Reads what [`Self::store`] kept under `key`: `Ok(None)` if nothing
+    /// is, and an error if it could not be read, so an application does not
+    /// take a failing storage for an empty one (`L7-F17`).
+    ///
+    /// Migration (2026-12): `reply` took `Option<T>`.
     pub fn load<T: DeserializeOwned + Send + 'static>(
         &mut self,
         key: impl Into<String>,
-        reply: impl FnOnce(Option<T>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<Option<T>, String>) -> M + Send + 'static,
     ) {
         let key = key.into();
         self.push("load", serde_json::json!([key.clone()]), move |services| {
-            let storage = services.storage().cloned();
-            Some(Box::pin(async move {
-                let bytes = match storage {
-                    Some(storage) => storage.get(key).await.ok().flatten(),
-                    None => None,
-                };
-                let value = bytes.and_then(|bytes| serde_json::from_slice(&bytes).ok());
-                Some(reply(value))
-            }))
+            Some(crate::capability::kept(services, key, reply))
         });
     }
 
@@ -477,7 +502,9 @@ impl<M: Send + 'static> Effects<M> {
         });
     }
 
-    /// Sends an HTTP request; `reply` turns the response into a message.
+    /// Sends an HTTP request through the `HttpService`; `reply` turns the
+    /// response into a message. Client logic compiled to JavaScript has
+    /// `http_get` and `http_post`: the translator refuses this one.
     pub fn fetch(
         &mut self,
         request: HttpRequest,
@@ -485,8 +512,9 @@ impl<M: Send + 'static> Effects<M> {
     ) {
         let args = serde_json::json!([
             request.url(),
-            method_name(request.method()),
-            String::from_utf8_lossy(request.body_bytes())
+            request.method().as_str(),
+            std::str::from_utf8(request.body_bytes())
+                .map_or_else(|_| serde_json::json!(request.body_bytes()), Into::into)
         ]);
         self.push("fetch", args, move |services| {
             let http = services.http().cloned();
@@ -501,9 +529,19 @@ impl<M: Send + 'static> Effects<M> {
     }
 
     /// Sets the page-shared value `topic` (see [`Topics`]).
+    ///
+    /// # Panics
+    ///
+    /// `value` cannot cross to the browser ([`state_json`]): as client
+    /// arithmetic that overflows, a mistake in the logic, stopped the same
+    /// way.
+    #[expect(clippy::panic, reason = "documented: a value no island could read is a mistake")]
     pub fn publish(&mut self, topic: impl Into<String>, value: &impl Serialize) {
         let topic = topic.into();
-        let value = serde_json::to_value(value).unwrap_or_default();
+        let value = match state_json(value) {
+            Ok(value) => value,
+            Err(error) => panic!("the value published to {topic:?}: {error}"),
+        };
         self.push("publish", serde_json::json!([topic.clone(), value.clone()]), move |services| {
             if let Some(topics) = services.extension::<Topics>() {
                 topics.publish(&topic, value);
@@ -554,55 +592,73 @@ impl<M: Send + 'static> Effects<M> {
         self.subscriptions.push(Box::new(move |services: &Services| {
             let topics = services.extension::<Topics>()?;
             let channel = Arc::new(Channel::default());
-            let sender = Arc::clone(&channel);
-            topics.subscribe(
-                &topic,
-                Arc::new(move |value| {
-                    if let Ok(value) = serde_json::from_value(value) {
-                        sender.send(reply(value));
-                    }
-                }),
-            );
-            Some(channel)
+            // The value it already has comes first, as in the browser. The
+            // list stays locked from reading it until the subscription is
+            // there: `publish` sets a value under the same lock, so one
+            // published meanwhile is either the value read here or queued
+            // after it, never missed (`L7-F15`). `reply` runs later, in the
+            // component's task, where it may use the topics itself.
+            let mut subscribed = topics.subscribed();
+            if let Some(value) = topics.get(&topic) {
+                channel.put(value);
+            }
+            subscribed.push(Subscriber { topic, channel: Arc::downgrade(&channel) });
+            drop(subscribed);
+            let reply: Reply<M> =
+                Arc::new(move |value| serde_json::from_value::<T>(value).ok().map(&reply));
+            Some((channel, reply))
         }));
         self.push("subscribe", serde_json::json!([topic_name]), |_| None);
     }
 }
 
-/// Messages from outside the tree, awaited one at a time.
-struct Channel<M> {
-    queue: Mutex<(std::collections::VecDeque<M>, Option<std::task::Waker>)>,
+/// A topic's values on their way to one component, awaited one at a time.
+#[derive(Default)]
+struct Channel {
+    queue: Mutex<(std::collections::VecDeque<serde_json::Value>, Option<std::task::Waker>)>,
 }
 
-impl<M> Default for Channel<M> {
-    fn default() -> Self {
-        Self { queue: Mutex::new((std::collections::VecDeque::new(), None)) }
+impl Channel {
+    /// Queues `value`; [`Self::wake`] then tells who waits for it.
+    fn put(&self, value: serde_json::Value) {
+        self.queue.lock().unwrap_or_else(PoisonError::into_inner).0.push_back(value);
     }
-}
 
-impl<M> Channel<M> {
-    fn send(&self, message: M) {
-        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-        queue.0.push_back(message);
-        if let Some(waker) = queue.1.take() {
+    fn wake(&self) {
+        let waker = self.queue.lock().unwrap_or_else(PoisonError::into_inner).1.take();
+        if let Some(waker) = waker {
             waker.wake();
         }
     }
 
-    fn next(self: Arc<Self>) -> impl Future<Output = M> {
-        std::future::poll_fn(move |context| {
+    async fn take(&self) -> serde_json::Value {
+        std::future::poll_fn(|context| {
             let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(message) = queue.0.pop_front() {
-                std::task::Poll::Ready(message)
+            if let Some(value) = queue.0.pop_front() {
+                std::task::Poll::Ready(value)
             } else {
                 queue.1 = Some(context.waker().clone());
                 std::task::Poll::Pending
             }
         })
+        .await
     }
 }
 
-type Subscribe<M> = Box<dyn FnOnce(&Services) -> Option<Arc<Channel<M>>> + Send>;
+/// What a subscription makes of a value: a message, or nothing of one that
+/// is not of its type.
+type Reply<M> = Arc<dyn Fn(serde_json::Value) -> Option<M> + Send + Sync>;
+
+/// The next message of a subscription.
+async fn next_message<M>(channel: Arc<Channel>, reply: Reply<M>) -> M {
+    loop {
+        if let Some(message) = reply(channel.take().await) {
+            return message;
+        }
+    }
+}
+
+type Subscribe<M> = Box<dyn FnOnce(&Services) -> Option<(Arc<Channel>, Reply<M>)> + Send>;
 
 /// A server function's answer: its output, or the error the server gave.
 fn decode<T: DeserializeOwned>(response: &HttpResponse) -> Result<T, ServerFnError> {
@@ -615,16 +671,6 @@ fn decode<T: DeserializeOwned>(response: &HttpResponse) -> Result<T, ServerFnErr
     }
     serde_json::from_slice(response.body_bytes())
         .map_err(|error| ServerFnError::Decode(rustnative_core::log::json_error(&error)))
-}
-
-fn method_name(method: &Method) -> &'static str {
-    match method {
-        Method::Post => "POST",
-        Method::Put => "PUT",
-        Method::Patch => "PATCH",
-        Method::Delete => "DELETE",
-        _ => "GET",
-    }
 }
 
 /// Where a render is happening: a server rendering a page's initial state
@@ -701,6 +747,8 @@ impl PartialEq for ClientModule {
     }
 }
 
+impl Eq for ClientModule {}
+
 impl ServerRender {
     /// A render collecting islands.
     #[must_use]
@@ -708,14 +756,18 @@ impl ServerRender {
         Self::default()
     }
 
-    /// Records (or replaces) `island`.
+    /// Records `island`, in the place of the one its owner registered
+    /// before: an island's position is what its element and its data carry
+    /// to find each other, so it never changes in a render (`L7-F19`).
     pub fn register(&self, island: Island) {
         let mut islands = self.islands.lock().unwrap_or_else(PoisonError::into_inner);
-        islands.retain(|existing| existing.owner != island.owner);
-        islands.push(island);
+        match islands.iter_mut().find(|existing| existing.owner == island.owner) {
+            Some(existing) => *existing = island,
+            None => islands.push(island),
+        }
     }
 
-    /// The islands registered, in registration order.
+    /// The islands registered, in the order they first were.
     #[must_use]
     pub fn islands(&self) -> Vec<Island> {
         self.islands.lock().unwrap_or_else(PoisonError::into_inner).clone()
@@ -903,6 +955,14 @@ pub fn event_json(event: &Event) -> Option<serde_json::Value> {
                 }
             };
             json!({ "type": "Clipboard", "target": target.map(key), "action": action })
+        }
+        Event::AccessibilityAction { target, element, action } => {
+            // The page asks with an action that carries no value.
+            action.kind().action()?;
+            json!({
+                "type": "AccessibilityAction", "target": key(*target),
+                "element": element.map(key), "action": action.kind().name(),
+            })
         }
         Event::DeepLink { url } => json!({ "type": "DeepLink", "url": url }),
         Event::Lifecycle(lifecycle) => {
@@ -1106,8 +1166,17 @@ pub fn event_from_json(json: &serde_json::Value) -> Option<Event> {
             "Suspending" => Lifecycle::Suspending,
             "Resuming" => Lifecycle::Resuming,
             "Terminating" => Lifecycle::Terminating,
-            _ => Lifecycle::LowMemory,
+            "LowMemory" => Lifecycle::LowMemory,
+            _ => return None,
         }),
+        "AccessibilityAction" => Event::AccessibilityAction {
+            target: target()?,
+            element: match json.get("element")? {
+                Value::Null => None,
+                element => Some(node(Some(element))?),
+            },
+            action: rustnative_core::AccessibleActionKind::from_name(&text("action")?)?.action()?,
+        },
         "DeepLink" => Event::DeepLink { url: text("url")? },
         _ => return None,
     })
@@ -1227,9 +1296,9 @@ impl std::fmt::Display for StateError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Serialize(error) => write!(f, "the client state did not serialize: {error}"),
-            Self::Unsafe(number) => write!(
-                f,
-                "the client state holds {number}, beyond ±(2^53 − 1), which JavaScript cannot represent exactly"
+            // Not which: a state's values are not for a log.
+            Self::Unsafe(_) => f.write_str(
+                "the client state holds an integer beyond ±(2^53 − 1), which JavaScript cannot represent exactly",
             ),
         }
     }
@@ -1258,8 +1327,8 @@ pub fn state_json(state: &impl Serialize) -> Result<serde_json::Value, StateErro
             _ => Ok(()),
         }
     }
-    let value =
-        serde_json::to_value(state).map_err(|error| StateError::Serialize(error.to_string()))?;
+    let value = serde_json::to_value(state)
+        .map_err(|error| StateError::Serialize(rustnative_core::log::json_error(&error)))?;
     check(&value)?;
     Ok(value)
 }
@@ -1273,7 +1342,7 @@ pub struct Client<S: ClientLogic, const PERSIST: bool = false> {
     fx: Effects<S::Message>,
     started: bool,
     /// Topic subscriptions, and whether a task is waiting on each.
-    channels: Vec<(Arc<Channel<S::Message>>, bool)>,
+    channels: Vec<(Arc<Channel>, Reply<S::Message>, bool)>,
 }
 
 /// What a [`Client`]'s own tasks deliver.
@@ -1346,7 +1415,7 @@ impl<S: ClientLogic, const PERSIST: bool> Component for Client<S, PERSIST> {
         match message {
             ClientMessage::Reply(message) => self.state.message(message, &mut self.fx),
             ClientMessage::Topic(index, message) => {
-                if let Some((_, waiting)) = self.channels.get_mut(index) {
+                if let Some((_, _, waiting)) = self.channels.get_mut(index) {
                     *waiting = false;
                 }
                 self.state.message(message, &mut self.fx);
@@ -1357,13 +1426,21 @@ impl<S: ClientLogic, const PERSIST: bool> Component for Client<S, PERSIST> {
 
     fn render(&mut self, context: &mut ComponentContext<'_, Self::Message>) -> Node {
         if let Some(render) = context.services().extension::<ServerRender>() {
-            if let Ok(state) = state_json(&self.state) {
-                render.register(Island {
+            match state_json(&self.state) {
+                Ok(state) => render.register(Island {
                     owner: context.id(),
                     kind: IslandKind::Client(S::MODULE),
                     state,
                     persist: PERSIST,
-                });
+                }),
+                // The page shows it all the same, and says nothing of it to
+                // a person; whoever runs the server is told.
+                Err(error) => {
+                    rustnative_core::log::error(&format!(
+                        "rustnative-web: {} is not interactive: {error}",
+                        S::MODULE.name
+                    ));
+                }
             }
             return self.view();
         }
@@ -1408,14 +1485,14 @@ impl<S: ClientLogic, const PERSIST: bool> Component for Client<S, PERSIST> {
             }
         }
         for subscribe in self.fx.take_subscriptions() {
-            if let Some(channel) = subscribe(&services) {
-                self.channels.push((channel, false));
+            if let Some((channel, reply)) = subscribe(&services) {
+                self.channels.push((channel, reply, false));
             }
         }
-        for (index, (channel, waiting)) in self.channels.iter_mut().enumerate() {
+        for (index, (channel, reply, waiting)) in self.channels.iter_mut().enumerate() {
             if !*waiting {
                 *waiting = true;
-                let next = Arc::clone(channel).next();
+                let next = next_message(Arc::clone(channel), Arc::clone(reply));
                 context.spawn(async move { ClientMessage::Topic(index, next.await) });
             }
         }
@@ -1510,8 +1587,13 @@ pub mod rt {
         clippy::panic,
         reason = "an overflow in client logic is the error Rust itself raises, in both languages"
     )]
+    fn refuse(attempt: &str) -> ! {
+        panic!("attempt to {attempt}")
+    }
+
+    #[track_caller]
     fn overflow(operation: &str) -> ! {
-        panic!("attempt to {operation} with overflow")
+        refuse(&format!("{operation} with overflow"))
     }
 
     #[track_caller]
@@ -1589,14 +1671,11 @@ pub mod rt {
     ///
     /// `b` is zero, or the quotient overflows.
     #[track_caller]
-    #[allow(clippy::panic, reason = "division by zero is the error Rust itself raises")]
     pub fn div<T: Int>(a: impl Operand<T>, b: impl Operand<T>) -> T {
         let (a, b) = (a.int(), b.int());
         match a.checked_div(b) {
             Some(value) if value.is_safe() => value,
-            None if a.checked_sub(a).is_some_and(|zero| b == zero) => {
-                panic!("attempt to divide by zero")
-            }
+            None if a.checked_sub(a).is_some_and(|zero| b == zero) => refuse("divide by zero"),
             _ => overflow("divide"),
         }
     }
@@ -1607,13 +1686,12 @@ pub mod rt {
     ///
     /// `b` is zero.
     #[track_caller]
-    #[allow(clippy::panic, reason = "a remainder by zero is the error Rust itself raises")]
     pub fn rem<T: Int>(a: impl Operand<T>, b: impl Operand<T>) -> T {
         let (a, b) = (a.int(), b.int());
         match a.checked_rem(b) {
             Some(value) => value,
             None if a.checked_sub(a).is_some_and(|zero| b == zero) => {
-                panic!("attempt to calculate the remainder with a divisor of zero")
+                refuse("calculate the remainder with a divisor of zero")
             }
             None => overflow("calculate the remainder"),
         }
@@ -1721,15 +1799,24 @@ pub mod rt {
     }
 
     impl<S: AsRef<str>> Checked<S> {
-        /// `text.parse::<T>()` of an integer: a value beyond ±(2⁵³ − 1) is
-        /// an overflow, as the browser cannot hold it exactly (L7-F12).
+        /// `text.parse::<T>()` of an integer.
         ///
         /// # Errors
         ///
-        /// What `str::parse` returns.
-        #[track_caller]
+        /// What `str::parse` returns, and "too large" or "too small" also
+        /// for a value beyond ±(2⁵³ − 1): the browser cannot hold it
+        /// exactly (L7-F12), and what a person typed is for the application
+        /// to answer, not a mistake in it.
         pub fn parse<T: std::str::FromStr + Int>(self) -> Result<T, T::Err> {
-            self.0.as_ref().parse::<T>().map(|value| safe(value, "parse"))
+            let text = self.0.as_ref();
+            match text.parse::<T>() {
+                // Past every integer type's range, so the type's own error.
+                Ok(value) if !value.is_safe() => {
+                    let sign = if text.starts_with('-') { "-" } else { "" };
+                    format!("{sign}{}", "9".repeat(60)).parse()
+                }
+                parsed => parsed,
+            }
         }
     }
 
@@ -1910,10 +1997,9 @@ mod tests {
             id: i64,
         }
         assert!(state_json(&State { id: MAX_SAFE_INTEGER }).is_ok());
-        assert!(matches!(
-            state_json(&State { id: MAX_SAFE_INTEGER + 1 }),
-            Err(StateError::Unsafe(_))
-        ));
+        let error = state_json(&State { id: MAX_SAFE_INTEGER + 1 }).unwrap_err();
+        assert!(matches!(error, StateError::Unsafe(_)));
+        assert!(!error.to_string().contains("9007199254740992"), "{error}");
     }
 
     // U46, after U36 N2: the error quoted the answer.
@@ -1922,6 +2008,140 @@ mod tests {
         let answer = HttpResponse::new(200, Vec::new(), br#""typed""#.to_vec());
         let error = decode::<u32>(&answer).unwrap_err().to_string();
         assert!(error.contains("Data error at line 1") && !error.contains("typed"), "{error}");
+    }
+}
+
+#[cfg(test)]
+mod parse_tests {
+    use super::rt::Checked;
+
+    #[test]
+    fn a_whole_number_the_browser_cannot_hold_is_an_error_not_a_panic() {
+        let parse = |text: &str| Checked(text).parse::<i64>().map_err(|error| error.to_string());
+        assert_eq!(parse("9007199254740991"), Ok(super::MAX_SAFE_INTEGER));
+        assert_eq!(parse("-9007199254740991"), Ok(-super::MAX_SAFE_INTEGER));
+        let refused = |text: &str, why: &str| {
+            assert_eq!(parse(text), Err(format!("number too {why} to fit in target type")));
+        };
+        refused("9007199254740992", "large");
+        refused("-9007199254740992", "small");
+        refused("9223372036854775807", "large");
+        refused("9223372036854775808", "large");
+        assert!(Checked("9007199254740991").parse::<u64>().is_ok());
+        assert!(Checked("9007199254740992").parse::<u64>().is_err());
+    }
+}
+
+#[cfg(test)]
+mod topic_tests {
+    use std::sync::{Arc, PoisonError, mpsc};
+    use std::task::{Context, Poll, Waker};
+    use std::time::Duration;
+
+    use rustnative_core::Services;
+
+    use super::{Channel, Effects, Reply, Topics, next_message};
+
+    fn subscribe<M: Send + 'static>(
+        topics: &Arc<Topics>,
+        reply: impl Fn(i32) -> M + Send + Sync + 'static,
+    ) -> (Arc<Channel>, Reply<M>) {
+        let services = Services::default().with_extension(Arc::clone(topics));
+        let mut fx = Effects::<M>::new();
+        fx.subscribe("total", reply);
+        let subscribe = fx.take_subscriptions().remove(0);
+        subscribe(&services).expect("there are topics")
+    }
+
+    /// The messages there are now, as the component's task takes them.
+    fn heard<M: 'static>((channel, reply): &(Arc<Channel>, Reply<M>)) -> Vec<M> {
+        std::iter::from_fn(|| {
+            let mut next = Box::pin(next_message(Arc::clone(channel), Arc::clone(reply)));
+            match next.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+                Poll::Ready(message) => Some(message),
+                Poll::Pending => None,
+            }
+        })
+        .collect()
+    }
+
+    // L7-F15: published from another thread while a component subscribes.
+    #[test]
+    fn a_value_published_during_a_subscription_is_not_missed() {
+        let topics = Arc::new(Topics::default());
+        topics.publish("total", 1.into());
+        // A publisher that has the list, and has yet to set its value.
+        let list = topics.subscribed();
+        let (subscribed, wait) = mpsc::channel();
+        let others = Arc::clone(&topics);
+        std::thread::spawn(move || subscribed.send(subscribe(&others, |value| value)).ok());
+        // Time for the other thread to come as far as it can.
+        assert!(wait.recv_timeout(Duration::from_millis(200)).is_err(), "the list is taken");
+        let mut values = topics.values.lock().unwrap_or_else(PoisonError::into_inner);
+        values.insert("total".into(), 2.into());
+        drop(values);
+        drop(list);
+        let subscription = wait.recv().expect("the thread subscribes");
+        assert_eq!(heard(&subscription), [2]);
+        topics.publish("total", 3.into());
+        topics.publish("total", "not a number".into());
+        topics.publish("total", 4.into());
+        assert_eq!(heard(&subscription), [3, 4]);
+    }
+
+    // L7-F15: what the application makes of a value runs under no lock.
+    #[test]
+    fn a_reply_that_uses_the_topics_does_not_wait_for_itself() {
+        let topics = Arc::new(Topics::default());
+        topics.publish("total", 1.into());
+        let (done, wait) = mpsc::channel();
+        // On a thread of its own: what waits for itself never ends.
+        std::thread::spawn(move || {
+            let own = Arc::clone(&topics);
+            let subscription = subscribe(&topics, move |value| {
+                own.publish("double", (value * 2).into());
+                own.subscriber_count("total")
+            });
+            topics.publish("total", 4.into());
+            done.send((heard(&subscription), topics.get("double"))).ok();
+        });
+        let answer =
+            wait.recv_timeout(Duration::from_secs(10)).expect("the reply waits for itself");
+        assert_eq!(answer, (vec![1, 1], Some(8.into())));
+    }
+
+    // L7-F15: who hears a value and asks for it is given no older one.
+    #[test]
+    fn a_value_is_set_before_a_subscriber_can_hear_it() {
+        let topics = Arc::new(Topics::default());
+        let subscription = subscribe(&topics, |value| value);
+        // The publisher comes as far as the queue, and no further.
+        let queue = subscription.0.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let others = Arc::clone(&topics);
+        let publisher = std::thread::spawn(move || others.publish("total", 5.into()));
+        let set = (0..1000).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            topics.get("total") == Some(5.into())
+        });
+        drop(queue);
+        publisher.join().expect("the value is published");
+        assert!(set, "the value is queued before it is set");
+        assert_eq!(heard(&subscription), [5]);
+    }
+
+    // L7-F15: a `reply` that panics is its own component's failure.
+    #[test]
+    fn a_reply_that_panics_stops_neither_the_publisher_nor_the_others() {
+        let topics = Arc::new(Topics::default());
+        topics.publish("total", 1.into());
+        let failing =
+            subscribe(&topics, |value| -> i32 { panic!("the reply to {value} has failed") });
+        let other = subscribe(&topics, |value| value);
+        let failed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| heard(&failing)));
+        assert!(failed.is_err(), "the panic is the component's");
+        topics.publish("total", 2.into());
+        assert_eq!(heard(&other), [1, 2]);
+        assert_eq!((topics.get("total"), topics.subscriber_count("total")), (Some(2.into()), 2));
     }
 }
 
@@ -1978,6 +2198,16 @@ mod event_tests {
             Event::Composition { target: Some(id()), composition: Composition::Cancelled },
             Event::Clipboard { target: None, action: ClipboardAction::Paste { text: None } },
             Event::Lifecycle(Lifecycle::Resuming),
+            Event::AccessibilityAction {
+                target: id(),
+                element: Some(NodeId::from_key("bar-1")),
+                action: rustnative_core::AccessibleAction::Increment,
+            },
+            Event::AccessibilityAction {
+                target: id(),
+                element: None,
+                action: rustnative_core::AccessibleAction::ScrollIntoView,
+            },
         ];
         for event in events {
             let json = super::event_json(&event).expect("a browser event");

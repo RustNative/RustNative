@@ -44,7 +44,10 @@ impl CustomElement {
     /// # Panics
     ///
     /// `tag` is not a valid custom element name (lower case, starting with
-    /// a letter, with a hyphen) — a mistake in the source.
+    /// a letter, with a hyphen), or `S::default()` is no state an element
+    /// can start from: it does not cross to the browser ([`state_json`]),
+    /// or has no named fields, which are the element's attributes — each a
+    /// mistake in the source.
     #[must_use]
     pub fn new<S: ClientLogic + Default>(tag: &str) -> Self {
         let valid = tag.contains('-')
@@ -58,8 +61,12 @@ impl CustomElement {
             valid,
             "{tag:?} is not a custom element name: lower case, starting with a letter, with a hyphen"
         );
-        let initial = state_json(&S::default()).unwrap_or(serde_json::Value::Null);
-        Self { tag: tag.to_owned(), module: S::MODULE, initial }
+        let initial = state_json(&S::default());
+        assert!(
+            initial.as_ref().is_ok_and(serde_json::Value::is_object),
+            "<{tag}> starts from a state with named fields that crosses to the browser, not {initial:?}"
+        );
+        Self { tag: tag.to_owned(), module: S::MODULE, initial: initial.unwrap_or_default() }
     }
 
     /// Its tag.

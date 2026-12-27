@@ -81,6 +81,52 @@ impl LiveApp for CounterApp {
     fn root(&self, snapshot: Option<Value>) -> Counter {
         Counter::new(snapshot)
     }
+    fn handoff(&self, state: &Value) -> Option<Value> {
+        Some(state.clone())
+    }
+}
+
+/// The counter, its state for the server alone.
+struct PrivateApp;
+
+impl LiveApp for PrivateApp {
+    type Root = Counter;
+    fn root(&self, snapshot: Option<Value>) -> Counter {
+        Counter::new(snapshot)
+    }
+}
+
+// L7-F8
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sessions_state_stays_on_the_server_unless_the_application_hands_it_over() {
+    let server = LiveServer::new(PrivateApp, Duration::from_secs(30));
+    server.seal_snapshots(sealer(), Duration::from_secs(120));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(std::sync::Arc::clone(&server).serve(listener));
+    let mut socket = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+    next_frame(&mut socket, "tree").await.unwrap();
+    send(&mut socket, 1, json!({ "event": "click", "target": "increment" })).await;
+    let tree = next_frame(&mut socket, "tree").await.unwrap();
+    assert_eq!(frame_text(&tree, "count").as_deref(), Some("Count 1"));
+    assert_eq!(tree["snapshot"], Value::Null, "{tree}");
+    assert!(tree["sealed"].is_string(), "what it carries for a resume is sealed");
+
+    // A client that has the component does not start it over from nothing.
+    let client = LiveClient::connect(&url);
+    until("the first tree", || label(&client, "count").is_some()).await;
+    client.send(&click());
+    until("a click", || label(&client, "count").as_deref() == Some("Count 1")).await;
+    let modules = ClientModules::new();
+    modules.register::<Counter>("counter", |snapshot| snapshot);
+    let mut tree = ComponentTree::new(Screen::new(SubtreeProps {
+        name: "counter".into(),
+        mode: RenderMode::Auto,
+        client: client.clone(),
+        modules,
+    }));
+    tree.render().unwrap();
+    assert_eq!(text_of(&tree, "count").as_deref(), Some("Count 1"));
 }
 
 fn label(client: &LiveClient, key: &str) -> Option<String> {
@@ -176,6 +222,43 @@ async fn typing_is_echoed_before_the_server_answers() {
     assert_eq!(label(&client, "name").as_deref(), Some("Ada"), "at once, locally");
     until("the server's copy", || client.snapshot().is_some_and(|state| state["name"] == "Ada"))
         .await;
+}
+
+// L7-F16: a server of a later build may show a control this client does not
+// know; what was done is answered all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frame_the_client_cannot_read_still_answers_its_events() {
+    use futures_util::{SinkExt, StreamExt};
+    use rustnative_core::wire::WireNode;
+    use tokio_tungstenite::tungstenite::Message;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap()));
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut server = tokio_tungstenite::accept_async(stream).await.unwrap();
+    let tree = WireNode::from_node(&Node::text_input("name", ""));
+    for frame in [
+        json!({ "frame": "welcome", "session": "one", "secret": "s" }),
+        json!({ "frame": "tree", "tree": tree, "acknowledged": 0, "snapshot": null }),
+    ] {
+        server.send(Message::Text(frame.to_string())).await.unwrap();
+    }
+    until("the first tree", || label(&client, "name").is_some()).await;
+    client.send(&Event::TextChanged { target: NodeId::from_key("name"), value: "Ada".into() });
+    assert_eq!(label(&client, "name").as_deref(), Some("Ada"));
+    let sequence = loop {
+        let Message::Text(text) = server.next().await.unwrap().unwrap() else { continue };
+        let frame: Value = serde_json::from_str(&text).unwrap();
+        if frame["frame"] == "event" {
+            break frame["sequence"].clone();
+        }
+    };
+    let later = json!({
+        "frame": "tree", "tree": { "key": "name", "kind": "hologram" },
+        "acknowledged": sequence, "snapshot": { "name": "" },
+    });
+    server.send(Message::Text(later.to_string())).await.unwrap();
+    until("the answer", || label(&client, "name").as_deref() == Some("")).await;
+    assert_eq!(client.snapshot(), Some(json!({ "name": "" })));
 }
 
 /// Hosts a subtree in a component tree, as a client screen would.
@@ -469,6 +552,55 @@ async fn next_frame(socket: &mut Socket, kind: &str) -> Option<Value> {
     }
 }
 
+/// Sends event number `sequence`.
+async fn send(socket: &mut Socket, sequence: u64, event: Value) {
+    use futures_util::SinkExt;
+    let frame = json!({ "frame": "event", "sequence": sequence, "event": event });
+    socket.send(tokio_tungstenite::tungstenite::Message::Text(frame.to_string())).await.unwrap();
+}
+
+// L7-F16: the clients keep, and show, what was not acknowledged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_event_that_changes_nothing_on_screen_is_acknowledged() {
+    let (_server, url) = server().await;
+    let mut socket = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let tree = next_frame(&mut socket, "tree").await.unwrap();
+    assert!(tree["sealed"].is_string());
+    // The counter does nothing with a click on its label.
+    send(&mut socket, 7, json!({ "event": "click", "target": "count" })).await;
+    let answer = next_frame(&mut socket, "acknowledged").await.expect("the event is answered");
+    assert_eq!(answer["acknowledged"], 7);
+    assert_eq!(answer["snapshot"], json!({ "count": 0, "name": "" }));
+    assert!(answer.get("sealed").is_none(), "the client has this state");
+    // Nor with a number out of range, or an event only a later build has.
+    let unreadable = [
+        json!({ "event": "value_changed", "target": "count", "value": 1e22 }),
+        json!({ "event": "folded", "target": "count", "by": [1e22] }),
+        json!("folded"),
+    ];
+    for (sequence, event) in (8..).zip(unreadable) {
+        send(&mut socket, sequence, event).await;
+        let answer = next_frame(&mut socket, "acknowledged").await;
+        let answer = answer.expect("an event that cannot be read is answered");
+        assert_eq!(answer["acknowledged"], sequence);
+    }
+    // Or of a frame it has not heard of.
+    let frame = json!({ "frame": "gesture", "sequence": 11, "path": [] }).to_string();
+    futures_util::SinkExt::send(&mut socket, tokio_tungstenite::tungstenite::Message::Text(frame))
+        .await
+        .unwrap();
+    let answer = next_frame(&mut socket, "acknowledged").await.expect("the frame is answered");
+    assert_eq!(answer["acknowledged"], 11);
+    // A new connection may be another client's: it is sent all.
+    drop(socket);
+    let hello =
+        json!({ "frame": "hello", "session": welcome["session"], "secret": welcome["secret"] });
+    let mut socket = raw_hello(&url, hello).await;
+    let again = next_frame(&mut socket, "tree").await.unwrap();
+    assert_eq!(again["sealed"], tree["sealed"]);
+}
+
 /// A tree frame's text at `key`.
 fn frame_text(frame: &Value, key: &str) -> Option<String> {
     let tree: rustnative_core::wire::WireNode =
@@ -723,13 +855,8 @@ async fn server_with_grace(grace: Duration) -> (std::sync::Arc<LiveServer<Counte
 /// Clicks `increment` on `socket` until its tree shows `count`, and
 /// returns that tree's sealed state.
 async fn click_to(socket: &mut Socket, count: i64, sequence: &mut u64) -> Value {
-    use futures_util::SinkExt;
     *sequence += 1;
-    let click = json!({
-        "frame": "event", "sequence": *sequence,
-        "event": { "event": "click", "target": "increment" },
-    });
-    socket.send(tokio_tungstenite::tungstenite::Message::Text(click.to_string())).await.unwrap();
+    send(socket, *sequence, json!({ "event": "click", "target": "increment" })).await;
     loop {
         let tree = next_frame(socket, "tree").await.unwrap();
         if frame_text(&tree, "count") == Some(format!("Count {count}")) {

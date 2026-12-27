@@ -56,6 +56,69 @@
 //! // error[E0425]: cannot find function `add_one` in this scope
 //! let _ = add_one(1);
 //! ```
+//!
+//! # Migration notes
+//!
+//! From the versions before layer-solidity U41:
+//!
+//! - **Effects answer with a `Result`.** `store`, `db_put` and `cache_put`
+//!   take a reply, `FnOnce(Result<(), String>) -> M`; `load`, `db_get`,
+//!   `cache_get` and `open_file` answer `Result<Option<_>, String>`, where
+//!   `Ok(None)` is "nothing there" and `Err` says why it could not be told
+//!   (a full or refused storage, a value of another type, a capability this
+//!   platform has not).
+//! - **A form's fields post under their component's path in the form**
+//!   ([`form`]): `fields.save` for the `save` of the child keyed `fields`,
+//!   which posted under a name such as `3~save`. Handlers that read such
+//!   names read the path now; a field of the form's own component is `save`
+//!   as before, and a submit button's value is its key, `save`, in both.
+//! - **[`page::Shell::html`] takes the response's nonce**, so a shell kept
+//!   between requests never repeats one.
+//! - **[`image::ImageStore`] is bounded** ([`image::STORE_BYTES`], or
+//!   [`image::ImageStore::with_limit`]): `add` takes the page's assets
+//!   prefix and answers `None` for an image that cannot be a file, which the
+//!   page then carries inline, or [`image::ImageFiles`], which keep the files
+//!   while anything (a prerendered shell) holds them.
+//! - **An image's address is the SHA-256 of its pixels and size**, the same
+//!   whatever was stored before it. Addresses an earlier build gave are
+//!   answered 404: a page kept from one shows its images again once it is
+//!   loaded again. Exports write the new files and remove the old ones.
+//! - **Every page says which build it is of**, `data-rn-build` on `<html>`:
+//!   [`PageContext::build`], a new field, which an application that builds a
+//!   `PageContext` itself without `..Default::default()` has to give.
+//! - **[`element::CustomElement::new`] panics** when the default state does
+//!   not serialize as named fields, instead of making an element that loses
+//!   its attributes.
+//! - **[`export`] refuses, before it writes anything,** a path outside its
+//!   folder, two files a disk that ignores case would make one, a device's
+//!   name (`con`), and a folder reached through a link; and it removes the
+//!   files the last export wrote that this one does not (never one it did not
+//!   write, and none through a link). `_rn/report.json` and `_rn/export.lock`
+//!   are its own names, and a second export into a folder while one is
+//!   writing there is refused (`ErrorKind::WouldBlock`; [`export::Site::export`]
+//!   says where nothing can tell). The empty `_rn/export.lock` that stays
+//!   on Windows, macOS and the BSDs need not be deployed.
+//! - **A topic's `reply` runs in the component's own task**
+//!   ([`client::Effects::subscribe`]), not inside `publish`, so it may use
+//!   the topics itself; what it answers arrives a moment later than before.
+//! - **The runtime no longer exports `charCount` and `sortBy`**, which nothing
+//!   translated used: `[...text].length` and `array.sort(compare)`.
+//! - **State kept in a browser is read only by a component whose fields
+//!   have the same names and types.** State an older build kept is dropped
+//!   once, and the component starts from its default.
+//! - **A page of another build is loaded whole** instead of being swapped
+//!   into the running runtime. A server without `ServerApp::version` is told
+//!   apart only by its runtime and the client modules two pages share. A version the server keeps refusing reloads a
+//!   page once, then the call fails.
+//! - **A live subtree hands over to its client module only when its
+//!   `LiveApp::handoff` gives a state** (`docs/sync.md`); before, `Auto`
+//!   mode handed over whatever the session held.
+//! - **In client logic, `str::parse` of a whole number a browser cannot
+//!   hold exactly** (past 2^53 - 1) is an `Err` rather than a panic.
+//! - **Reports quote no value.** [`client::StateError`]'s text no longer
+//!   names the number, a mismatch (`rn:mismatch`) says only where the page
+//!   differs, and the error of an answer or a kept value that is no JSON is
+//!   "it is not JSON".
 #![deny(missing_docs)]
 // Only the browser exports (`wasm`, unmangled names on `wasm32`) need
 // `unsafe_code`, with their own `#[allow]`.

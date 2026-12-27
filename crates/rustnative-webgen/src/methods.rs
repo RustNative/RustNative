@@ -40,6 +40,11 @@ pub fn event_fields(variant: &str) -> Option<Vec<(String, Ty)>> {
         "Wheel" => vec![target(), ("delta".into(), Ty::Wheel)],
         "Composition" => vec![optional_target(), ("composition".into(), Ty::Composition)],
         "Clipboard" => vec![optional_target(), ("action".into(), Ty::Clipboard)],
+        "AccessibilityAction" => vec![
+            target(),
+            ("element".into(), Ty::Opt(Box::new(Ty::NodeId))),
+            ("action".into(), Ty::Action),
+        ],
         "VisibleRangeChanged" => {
             vec![target(), ("range".into(), Ty::Opaque("VirtualRange".into()))]
         }
@@ -99,9 +104,9 @@ pub fn capability_signature(method: &str, message: &Ty) -> Option<(&'static str,
         "request_permission" => ("requestPermission", vec![Ty::Str, reply()]),
         "open_file" => ("openFile", vec![Ty::Str, reply()]),
         "save_file" => ("saveFile", vec![Ty::Str, Ty::Str, reply()]),
-        "db_put" => ("dbPut", vec![Ty::Str, Ty::Str, Ty::Opaque("_".into())]),
+        "db_put" => ("dbPut", vec![Ty::Str, Ty::Str, Ty::Opaque("_".into()), reply()]),
         "db_get" => ("dbGet", vec![Ty::Str, Ty::Str, reply()]),
-        "cache_put" => ("cachePut", vec![Ty::Str]),
+        "cache_put" => ("cachePut", vec![Ty::Str, reply()]),
         "cache_get" => ("cacheGet", vec![Ty::Str, reply()]),
         "read_clipboard" => ("readClipboard", vec![reply()]),
         "socket_open" => ("socketOpen", vec![Ty::Str, Ty::Str, reply()]),
@@ -141,7 +146,7 @@ pub fn framework_field(ty: &Ty, name: &str) -> Option<Ty> {
 }
 
 /// A framework enum's unit variant: its JavaScript and type.
-fn unit_variant(owner: &str, name: &str) -> Option<(String, Ty)> {
+pub(crate) fn unit_variant(owner: &str, name: &str) -> Option<(String, Ty)> {
     let quoted = || string(name);
     Some(match owner {
         "SizeMode" if matches!(name, "Auto" | "Fill") => (quoted(), Ty::SizeMode),
@@ -183,6 +188,23 @@ fn unit_variant(owner: &str, name: &str) -> Option<(String, Ty)> {
         "KeyCode" => (quoted(), Ty::KeyCode),
         "Lifecycle" => (quoted(), Ty::Lifecycle),
         "AccessibilityRole" => (quoted(), Ty::Role),
+        // As the page names it (`AccessibleActionKind::name`); `SetValue`
+        // and `SetRangeValue` carry a value, which a page never sends.
+        "AccessibleAction" => (
+            string(match name {
+                "Invoke" => "invoke",
+                "Increment" => "increment",
+                "Decrement" => "decrement",
+                "Expand" => "expand",
+                "Collapse" => "collapse",
+                "Toggle" => "toggle",
+                "Select" => "select",
+                "ScrollIntoView" => "scroll_into_view",
+                "Focus" => "focus",
+                _ => return None,
+            }),
+            Ty::Action,
+        ),
         "Control" if name == "Separator" => (quoted(), Ty::Control),
         "PointerKind" => (quoted(), Ty::PointerKind),
         "PointerButton" => (quoted(), Ty::PointerButton),
@@ -1554,7 +1576,6 @@ impl Cx<'_> {
         span: Span,
     ) -> R<V> {
         let message = self.module.message.clone();
-        let reply = |ty: Ty| vec![Ty::Fn(Vec::new(), Box::new(message.clone())), ty];
         let (expected, js_args): (Vec<Ty>, fn(&[String], &str) -> String) = match method {
             "call" => {
                 let Some(function) = turbofish.first() else {
@@ -1589,13 +1610,17 @@ impl Cx<'_> {
             "back" => (vec![], |_, fx| format!("{fx}.back()")),
             "focus" => (vec![Ty::Str], |a, fx| format!("{fx}.focus(String({}))", a[0])),
             "copy" => (vec![Ty::Str], |a, fx| format!("{fx}.copy(String({}))", a[0])),
-            "store" => (vec![Ty::Str, Ty::Opaque("_".into())], |a, fx| {
-                format!("{fx}.store(String({}), rn.clone({}))", a[0], a[1])
-            }),
-            "load" => (
-                reply(Ty::Opt(Box::new(Ty::Opaque("_".into())))).into_iter().rev().collect(),
-                |a, fx| format!("{fx}.load(String({}), {})", a[0], a[1]),
+            "store" => (
+                vec![
+                    Ty::Str,
+                    Ty::Opaque("_".into()),
+                    Ty::Fn(Vec::new(), Box::new(message.clone())),
+                ],
+                |a, fx| format!("{fx}.store(String({}), rn.clone({}), {})", a[0], a[1], a[2]),
             ),
+            "load" => (vec![Ty::Str, Ty::Fn(Vec::new(), Box::new(message.clone()))], |a, fx| {
+                format!("{fx}.load(String({}), {})", a[0], a[1])
+            }),
             "notify" => (vec![Ty::Str, Ty::Str], |a, fx| {
                 format!("{fx}.notify(String({}), String({}))", a[0], a[1])
             }),
@@ -1638,11 +1663,6 @@ impl Cx<'_> {
                 }
                 return self.fail(span, &format!("`fx.{other}`"), "no such effect");
             }
-        };
-        let expected: Vec<Ty> = if method == "load" {
-            vec![Ty::Str, Ty::Fn(Vec::new(), Box::new(message))]
-        } else {
-            expected
         };
         let mut all = Seq::new();
         all.add(self, fx);
@@ -1791,7 +1811,10 @@ impl Cx<'_> {
                     let js = match &target {
                         Some(Ty::Int(kind)) => {
                             // A 64-bit value beyond 2^53 is an overflow in
-                            // both languages (L7-F12).
+                            // both languages (L7-F12). Borrowed, as
+                            // `str::parse` does: the text may be a field.
+                            let text = &call.receiver;
+                            *call.receiver = syn::parse_quote_spanned!(call.method.span()=> &#text);
                             checked_receiver(call);
                             format!("rn.parseInt_({r}, {})", self.kind_js(*kind))
                         }

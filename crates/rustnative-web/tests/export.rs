@@ -15,9 +15,57 @@
 use std::path::Path;
 
 use rustnative_core::{Component, ComponentContext, Event, Node};
-use rustnative_web::export::Site;
+use rustnative_web::export::{Report, Site};
 use rustnative_web::{Client, Head, Page};
 use rustnative_web_testing::{Response, StaticServer, browser_or_skip};
+
+/// The client module another build has in the tally's place.
+#[rustnative_web::client]
+pub mod recount {
+    use rustnative_core::{Event, Node};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Recount {
+        pub count: i32,
+    }
+
+    impl Recount {
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) {}
+
+        pub fn view(&self) -> Node {
+            Node::label("recount", format!("Recount: {}", self.count))
+        }
+    }
+}
+
+/// A page with one island of [`recount`].
+struct Recounted;
+
+impl Component for Recounted {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("home", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let island = context.child_with_props::<Client<recount::Recount>, _>(
+            "recount",
+            recount::Recount { count: 2 },
+            Client::new,
+        );
+        Node::column("home", [island])
+    }
+}
 
 #[rustnative_web::client]
 pub mod tally {
@@ -102,6 +150,253 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
+/// A folder of this test's own, not there yet.
+fn fresh(name: &str) -> std::path::PathBuf {
+    let folder = std::env::temp_dir().join(format!("rn-export-{name}-{}", std::process::id()));
+    if folder.exists() {
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+    folder
+}
+
+fn about(path: &str) -> Site {
+    Site::new().page(path, || {
+        Page::new::<Home>(Head::new("About", "A page of the exported site in the tests."), false)
+    })
+}
+
+// L7-F9
+#[test]
+fn an_export_writes_nothing_outside_its_folder() {
+    let outer = fresh("contained");
+    let folder = outer.join("site");
+    std::fs::create_dir_all(&folder).unwrap();
+    let refused = [
+        about("../escaped"),
+        about("/a/../../escaped"),
+        about("/ok").wasm_module("../../../escaped", vec![0]),
+        about("/a").page("/a/", || Page::new::<Home>(Head::new("A", "Another."), false)),
+        // One file on a disk that does not tell cases apart, and the file
+        // an earlier page would be replaced by silently.
+        about("/a").page("/A", || Page::new::<Home>(Head::new("A", "Another."), false)),
+        about("/_headers"),
+        // What the export writes besides the site.
+        about("/_rn/report.json"),
+        about("/_rn/Export.lock"),
+        // Devices, wherever the site is built.
+        about("/con"),
+        about("/docs/Aux.d"),
+        about("/ok").wasm_module("nul", vec![0]),
+    ];
+    for site in refused {
+        let error = site.export(&folder).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "nothing was written");
+        assert_eq!(std::fs::read_dir(&outer).unwrap().count(), 1);
+    }
+    std::fs::remove_dir_all(outer).unwrap();
+}
+
+// L7-F9
+#[test]
+fn an_export_removes_what_the_last_one_wrote_and_nothing_else() {
+    let folder = fresh("stale");
+    about("/old/page").export(&folder).unwrap();
+    std::fs::write(folder.join("CNAME"), "example.com").unwrap();
+    std::fs::write(folder.join("old").join("kept.txt"), "mine").unwrap();
+    assert!(folder.join("old/page/index.html").exists());
+    let report = about("/new").export(&folder).unwrap();
+    assert!(!folder.join("old/page").exists());
+    assert!(folder.join("new/index.html").exists());
+    assert!(folder.join("CNAME").exists() && folder.join("old/kept.txt").exists());
+    // The report names what is there.
+    let listed: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(folder.join("_rn/report.json")).unwrap()).unwrap();
+    assert_eq!(listed["files"], serde_json::json!(report.files));
+    // A report someone changed removes nothing outside the folder.
+    let outside = folder.with_extension("txt");
+    std::fs::write(&outside, "mine").unwrap();
+    let name = outside.file_name().unwrap().to_str().unwrap();
+    std::fs::write(
+        folder.join("_rn/report.json"),
+        serde_json::json!({ "files": [format!("/../{name}")] }).to_string(),
+    )
+    .unwrap();
+    about("/new").export(&folder).unwrap();
+    assert!(outside.exists());
+    std::fs::remove_file(outside).unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+// L7-F9: a page renamed in case only is the same file on some disks.
+#[test]
+fn an_export_does_not_remove_a_page_it_wrote_under_another_case() {
+    let folder = fresh("case");
+    about("/About").export(&folder).unwrap();
+    about("/about").export(&folder).unwrap();
+    assert!(folder.join("about/index.html").exists());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+// L7-F9
+#[test]
+fn an_interrupted_export_is_cleaned_up_by_the_next() {
+    let folder = fresh("interrupted");
+    about("/old").export(&folder).unwrap();
+    // The second page cannot be written: there is a folder in its place.
+    std::fs::create_dir_all(folder.join("two/index.html")).unwrap();
+    let page = || Page::new::<Home>(Head::new("Two", "The second page."), false);
+    about("/one").page("/two", page).export(&folder).unwrap_err();
+    assert!(folder.join("one/index.html").exists() && folder.join("old/index.html").exists());
+    std::fs::remove_dir_all(folder.join("two")).unwrap();
+    about("/new").export(&folder).unwrap();
+    assert!(!folder.join("one").exists(), "what the interrupted export wrote");
+    assert!(!folder.join("old").exists(), "and what the one before it did");
+    assert!(folder.join("new/index.html").exists());
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+/// Makes `at` a link to the folder `target`; on Windows a junction, which
+/// needs no privilege.
+fn link(target: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, at).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([at, target])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+// L7-F9
+#[test]
+fn an_export_follows_no_link_in_its_folder() {
+    let outer = fresh("links");
+    let (folder, elsewhere) = (outer.join("site"), outer.join("elsewhere"));
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("index.html"), "mine").unwrap();
+    let kept = || std::fs::read_to_string(elsewhere.join("index.html")).unwrap();
+    about("/blog").export(&folder).unwrap();
+    std::fs::remove_dir_all(folder.join("blog")).unwrap();
+    link(&elsewhere, &folder.join("blog"));
+
+    let error = about("/blog").export(&folder).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{error}");
+    assert_eq!(kept(), "mine", "not written through");
+    about("/new").export(&folder).unwrap();
+    assert_eq!(kept(), "mine", "nor removed through");
+    std::fs::remove_dir_all(outer).unwrap();
+}
+
+// L7-F9: nor to take the folder, whose lock is one of the export's own names.
+#[test]
+fn an_export_takes_its_folder_through_no_link() {
+    let outer = fresh("lock-links");
+    let (folder, elsewhere) = (outer.join("site"), outer.join("elsewhere"));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let theirs = elsewhere.join("export.lock");
+    std::fs::write(&theirs, "mine").unwrap();
+    let refused = |what: &str| {
+        let exported = about("/new").export(&folder).map(drop);
+        let kept = std::fs::read_to_string(&theirs);
+        assert_eq!(kept.ok().as_deref(), Some("mine"), "{what}: the file behind the link is gone");
+        let error = exported.expect_err(what);
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput, "{what}: {error}");
+        assert!(!folder.join("new").exists(), "{what}: nothing is written");
+    };
+    let own = folder.join("_rn");
+    link(&elsewhere, &own);
+    refused("the lock's folder is a link");
+    // What takes a link to a folder away, and not the folder.
+    #[cfg(windows)]
+    std::fs::remove_dir(&own).unwrap();
+    #[cfg(unix)]
+    std::fs::remove_file(&own).unwrap();
+
+    std::fs::create_dir_all(&own).unwrap();
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(&theirs, own.join("export.lock"));
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_file(&theirs, own.join("export.lock"));
+    match made {
+        Ok(()) => refused("the lock is a link"),
+        // `ERROR_PRIVILEGE_NOT_HELD`: any other failure is one of the test.
+        Err(error) if cfg!(windows) && error.raw_os_error() == Some(1314) => {
+            eprintln!("SKIPPED in part: this account may not make a symbolic link to a file");
+        }
+        Err(error) => panic!("the link is not made: {error}"),
+    }
+    std::fs::remove_dir_all(outer).unwrap();
+}
+
+/// Serves the export `report` lists, from `folder`, under `policy`.
+fn serve(server: &StaticServer, folder: &Path, report: &Report, policy: &str) {
+    for file in &report.files {
+        let body = std::fs::read(folder.join(file.trim_start_matches('/'))).unwrap();
+        let address = file.strip_suffix("index.html").unwrap_or(file);
+        server.set(
+            address,
+            Response::ok(content_type(file), body).header("content-security-policy", policy),
+        );
+    }
+}
+
+// L7-F9, plan item L7.12: an export has no version, and a page of it with no
+// island no script to say one; every page says its build all the same.
+#[test]
+fn a_page_of_another_export_is_loaded_whole() {
+    let (first, second) = (fresh("build-one"), fresh("build-two"));
+    let head = || Head::new("Recount", "A page of the second export.");
+    let one = site().export(&first).unwrap();
+    let two = site()
+        .page("/recount", move || Page::new::<Recounted>(head(), ()).lang("en"))
+        .export(&second)
+        .unwrap();
+    let build = |folder: &Path, page: &str| {
+        let html = std::fs::read_to_string(folder.join(page)).unwrap();
+        let (_, rest) = html.split_once("data-rn-build=\"").unwrap();
+        rest.split_once('"').unwrap().0.to_owned()
+    };
+    let (home, about) = ("index.html", "about/index.html");
+    assert_eq!(build(&first, home), build(&first, about));
+    assert_eq!(build(&second, home), build(&second, about));
+    assert_ne!(build(&first, home), build(&second, home));
+    assert_eq!(build(&first, home).len(), 16);
+
+    let Some(browser) = browser_or_skip("a_page_of_another_export_is_loaded_whole") else {
+        return;
+    };
+    let server = StaticServer::start().unwrap();
+    serve(&server, &first, &one, "default-src 'self'");
+    let page = browser.page().unwrap();
+    page.goto(&server.url("/")).unwrap();
+    let wait = std::time::Duration::from_secs(10);
+    let shows = |title: &str| {
+        let shown = format!("document.querySelector('[id$=\"title\"]')?.textContent === '{title}'");
+        page.wait_until(&shown, wait).unwrap();
+    };
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", wait).unwrap();
+    // The runtime of the page this document began with.
+    page.eval("globalThis.rn = import(document.querySelector('script[src]').src); null").unwrap();
+    page.eval("rn.then((rn) => rn.go('/about/'))").unwrap();
+    shows("About");
+    assert_eq!(page.eval("typeof globalThis.rn").unwrap(), "object", "one build: swapped in");
+    page.eval("rn.then((rn) => rn.go('/'))").unwrap();
+    shows("Counter");
+    serve(&server, &second, &two, "default-src 'self'");
+    page.eval("rn.then((rn) => { rn.go('/about/'); }); null").unwrap();
+    page.wait_until("typeof globalThis.rn === 'undefined'", wait).unwrap();
+    shows("About");
+    for folder in [first, second] {
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}
+
 #[test]
 fn an_exported_site_works_from_a_static_host() {
     let folder = std::env::temp_dir().join(format!("rn-export-{}", std::process::id()));
@@ -159,15 +454,7 @@ fn an_exported_site_works_from_a_static_host() {
         return;
     };
     let server = StaticServer::start().unwrap();
-    for file in &report.files {
-        let path = folder.join(file.trim_start_matches('/'));
-        let body = std::fs::read(&path).unwrap();
-        let address = file.strip_suffix("index.html").unwrap_or(file);
-        server.set(
-            address,
-            Response::ok(content_type(file), body).header("content-security-policy", &policy),
-        );
-    }
+    serve(&server, &folder, &report, &policy);
     let page = browser.page().unwrap();
     page.goto(&server.url("/")).unwrap();
     page.wait_until(

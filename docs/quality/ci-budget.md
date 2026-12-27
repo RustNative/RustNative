@@ -44,6 +44,7 @@ figure. A job's `timeout-minutes` caps it whatever the estimate says.
 | cargo publish --dry-run (2 legs, master only, U50) | ~25 | estimate: the 29 packages built one after another |
 | Windows cross + Wine | ~20 | estimate |
 | terminal tests (macOS) | ~5 | estimate |
+| browser runtime in Firefox, in Safari (2 jobs, U41) | ~10 each | estimate |
 | coverage | ~20 | estimate: an instrumented workspace test run |
 | mutants on changed lines | 0–90 | depends on the diff; capped at 90 |
 | deployment exports (U47) | ~20 | estimate: a release build of the notes server, an image build, and a ZAP baseline |

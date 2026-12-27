@@ -100,6 +100,18 @@ fn a_custom_element_on_a_plain_page() {
     page.eval("document.querySelector('rn-stepper').count = 20").unwrap();
     page.wait_until(&format!("{value} === '20'"), wait).unwrap();
     assert_eq!(page.eval("document.querySelector('rn-stepper').label").unwrap(), "Apples");
+
+    // Taken out of the page it is over, and put back it goes on (L7-F16).
+    let ended = "(async () => { globalThis.stepper = document.querySelector('rn-stepper'); \
+                   globalThis.before = stepper.island; stepper.remove(); await null; \
+                   return before.ended; })()";
+    assert_eq!(page.eval(ended).unwrap(), true);
+    page.eval("document.body.append(stepper)").unwrap();
+    page.wait_until(&format!("{value} === '20'"), wait).unwrap();
+    page.click("rn-stepper button").unwrap();
+    page.wait_until(&format!("{value} === '21'"), wait).unwrap();
+    assert_eq!(page.eval("before.state.count").unwrap(), 20, "the one that is over heard nothing");
+
     // Its rules applied, through the object model the policy allows.
     assert_eq!(
         page.eval(

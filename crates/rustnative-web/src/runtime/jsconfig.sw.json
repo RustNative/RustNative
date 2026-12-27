@@ -1,0 +1,7 @@
+{
+  "extends": "./jsconfig.json",
+  "compilerOptions": {
+    "lib": ["esnext", "webworker", "webworker.iterable"]
+  },
+  "files": ["sw.js", "globals.sw.d.ts"]
+}
