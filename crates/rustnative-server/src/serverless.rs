@@ -101,9 +101,9 @@ pub fn answer(
     request.extensions_mut().insert(limits);
     let client = request.extensions().get::<Peer>().map(|peer| peer.0);
     let request = request.map(|body| {
-        clear
-            .then_some(body)
-            .ok_or_else(|| crate::ServerError::bad_request("The request's length is not clear"))
+        clear.then_some(body).ok_or_else(|| {
+            crate::ServerError::bad_request("The request's length is not clear").into()
+        })
     });
     let allowed = deadline.map(working_time);
     let too_large = || {

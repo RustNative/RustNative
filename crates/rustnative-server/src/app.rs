@@ -119,6 +119,16 @@ impl Exit {
     }
 }
 
+/// Why a request reaches no route: the error it is answered with, and how
+/// after-middleware is told that came about.
+pub(crate) struct Unhandled(ServerError, Outcome);
+
+impl From<ServerError> for Unhandled {
+    fn from(error: ServerError) -> Self {
+        Self(error, Outcome::Refused)
+    }
+}
+
 /// The request as it was before its handler began, kept outside the task
 /// that answers it. Whoever takes it sends the answer through
 /// [`AppService::leave`], so an answer leaves once.
@@ -131,13 +141,17 @@ fn take(kept: &Kept) -> Option<RequestContext> {
 /// Runs a middleware; one that panics is a `500`, and one whose offloaded
 /// work was dropped is a `503`.
 fn caught(work: impl FnOnce() -> Result<(), ServerError>) -> Result<(), ServerError> {
-    catch(false, work).unwrap_or_else(|payload| {
-        Err(if is_cancellation(&*payload) {
-            ServerError::new(StatusCode::SERVICE_UNAVAILABLE, panic_message(&*payload))
-        } else {
-            ServerError::internal("a middleware panicked")
-        })
-    })
+    catch(false, work).unwrap_or_else(|payload| Err(panicked(&*payload, "a middleware panicked")))
+}
+
+/// The answer in place of what unwound with `payload`: a `500` that says
+/// `what`, or a `503` where its offloaded work was dropped.
+fn panicked(payload: &(dyn std::any::Any + Send), what: &str) -> ServerError {
+    if is_cancellation(payload) {
+        ServerError::new(StatusCode::SERVICE_UNAVAILABLE, panic_message(payload))
+    } else {
+        ServerError::internal(what)
+    }
 }
 
 /// Makes `response` the answer to a `HEAD` request, which has no body
@@ -251,7 +265,7 @@ impl ServerApp {
     /// Answers protocol upgrades (a WebSocket) at `path` with `handler`,
     /// on the application's own listener. The handler must check what it
     /// needs (the `Origin`, a session); the application's middleware does
-    /// not run for an upgrade.
+    /// not run for an upgrade. One that panics is answered with a `500`.
     #[must_use]
     pub fn upgrade(mut self, path: &str, handler: Upgrade) -> Self {
         self.upgrades.push((format!("{}{path}", self.prefix), handler));
@@ -581,12 +595,13 @@ impl AppService {
         self.handle_within(request.map(Ok), client, None).await
     }
 
-    /// [`Self::handle`] with the handler's `deadline`, and the refusal for a
-    /// body that could not be read: every path that answers a request comes
-    /// through here, so the metrics count it.
+    /// [`Self::handle`] with the handler's `deadline`, and the answer in place
+    /// of a body, for one that could not be read or an upgrade that panicked:
+    /// every path that answers a request comes through here, so the metrics
+    /// count it.
     pub(crate) async fn handle_within(
         &self,
-        request: http::Request<Result<Bytes, ServerError>>,
+        request: http::Request<Result<Bytes, Unhandled>>,
         client: Option<SocketAddr>,
         deadline: Option<std::time::Duration>,
     ) -> Response {
@@ -617,7 +632,7 @@ impl AppService {
     /// it, and is counted.
     async fn contained(
         &self,
-        request: http::Request<Result<Bytes, ServerError>>,
+        request: http::Request<Result<Bytes, Unhandled>>,
         client: Option<SocketAddr>,
         deadline: Option<std::time::Duration>,
         started: Instant,
@@ -630,7 +645,8 @@ impl AppService {
             Some(below) if below.starts_with('/') => Some(below),
             _ => None,
         };
-        let body = body.and_then(|body| below.map(|_| body).ok_or_else(ServerError::not_found));
+        let body = body
+            .and_then(|body| below.map(|_| body).ok_or_else(|| ServerError::not_found().into()));
         let address = app.security.client_address(client.map(|peer| peer.ip()), &parts.headers);
         let mut context = RequestContext {
             path: below.unwrap_or(path).to_owned(),
@@ -679,7 +695,7 @@ impl AppService {
     async fn supervised(
         &self,
         context: RequestContext,
-        body: Result<Bytes, ServerError>,
+        body: Result<Bytes, Unhandled>,
         deadline: Option<std::time::Duration>,
     ) -> Response {
         let kept = Arc::new(Kept::new(Some(context.copy())));
@@ -720,7 +736,7 @@ impl AppService {
     async fn answer(
         &self,
         mut context: RequestContext,
-        body: Result<Bytes, ServerError>,
+        body: Result<Bytes, Unhandled>,
         kept: &Kept,
     ) -> Response {
         let mut exit = Exit::plain(Outcome::Refused);
@@ -800,7 +816,7 @@ impl AppService {
     async fn pipeline(
         &self,
         context: &mut RequestContext,
-        body: Result<Bytes, ServerError>,
+        body: Result<Bytes, Unhandled>,
         kept: &Kept,
         exit: &mut Exit,
     ) -> Response {
@@ -812,7 +828,10 @@ impl AppService {
         let fail = |error: ServerError| error.render(wants_json);
         let body = match body {
             Ok(body) => body,
-            Err(error) => return fail(error),
+            Err(Unhandled(error, outcome)) => {
+                exit.outcome = outcome;
+                return fail(error);
+            }
         };
         if let Some(limit) = app.security.rate_limit {
             let key = crate::security::bucket_name(context.address);
@@ -1211,7 +1230,8 @@ impl AppService {
                                         Err(ServerError::new(
                                             StatusCode::TOO_MANY_REQUESTS,
                                             "Too many requests",
-                                        ))
+                                        )
+                                        .into())
                                     });
                                     let response =
                                         service.handle_within(refused, Some(peer), None).await;
@@ -1224,7 +1244,7 @@ impl AppService {
                                 .web
                                 .live_images(&app.prefix, move |name| limiter.invite(&key, name));
                             request.extensions_mut().insert(images);
-                            return Ok(handler(request, client));
+                            return Ok(service.upgraded(&handler, request, client, peer).await);
                         }
                         Ok(service.collect_and_handle(request, Some(peer), Some(deadline)).await)
                     }
@@ -1270,6 +1290,28 @@ impl AppService {
         result
     }
 
+    /// What `handler` answers to `request`, which asks to switch protocols;
+    /// one that panics is a `500` like any other, and not a connection that
+    /// ends without a word (`L9-F8`).
+    async fn upgraded(
+        &self,
+        handler: &Upgrade,
+        request: http::Request<hyper::body::Incoming>,
+        client: Option<std::net::IpAddr>,
+        peer: SocketAddr,
+    ) -> http::Response<Body> {
+        let mut refused = http::Request::new(());
+        *refused.method_mut() = request.method().clone();
+        *refused.uri_mut() = request.uri().clone();
+        *refused.headers_mut() = request.headers().clone();
+        let error = match catch(false, || handler(request, client)) {
+            Ok(response) => return response,
+            Err(payload) => panicked(&*payload, "the upgrade handler panicked"),
+        };
+        let refused = refused.map(|()| Err(Unhandled(error, Outcome::Interrupted)));
+        into_body(self.handle_within(refused, Some(peer), None).await)
+    }
+
     async fn collect_and_handle<B>(
         &self,
         request: http::Request<B>,
@@ -1285,7 +1327,7 @@ impl AppService {
         // application is mounted in keeps its own timers.
         let body = collect(body, self.body_limit(), deadline)
             .await
-            .map_err(|(status, message)| ServerError::new(status, message));
+            .map_err(|(status, message)| ServerError::new(status, message).into());
         // On the application's own listener the handler has its deadline too.
         let deadline = deadline.map(|_| self.0.app.security.handler_timeout);
         let request = http::Request::from_parts(parts, body);

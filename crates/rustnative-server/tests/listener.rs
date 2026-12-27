@@ -9,8 +9,10 @@
 )]
 
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use rustnative_server::app::{After, Outcome};
 use rustnative_server::{Security, ServerApp, get};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
@@ -37,6 +39,13 @@ fn app(security: Security) -> ServerApp {
                 "never"
             })
             .public(),
+        )
+        .upgrade(
+            "/upgrade",
+            Arc::new(|_, _| {
+                assert!(!std::hint::black_box(true), "a bug in an upgrade handler");
+                http::Response::new(rustnative_server::Body::from(bytes::Bytes::new()))
+            }),
         )
         .route(
             "/stuck",
@@ -368,6 +377,26 @@ async fn a_panicking_or_stuck_handler_is_answered() {
     let response = fetch(address, "/stuck").await;
     assert!(response.starts_with("HTTP/1.1 503"), "{response}");
     assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(fetch(address, "/ping").await.contains("pong"));
+}
+
+// L9-F8: and so is a handler of a protocol upgrade, which had no guard.
+#[tokio::test]
+async fn a_panicking_upgrade_handler_is_answered() {
+    let told = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let after: After = Arc::new({
+        let told = Arc::clone(&told);
+        move |request, _| told.lock().unwrap().push(request.outcome())
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = app(Security::default()).after(after).into_service();
+    tokio::spawn(service.serve(listener, std::future::pending()));
+    let response = fetch(address, "/upgrade").await;
+    assert!(response.starts_with("HTTP/1.1 500"), "{response:?}");
+    assert!(response.contains("x-content-type-options: nosniff"), "{response}");
+    assert!(!response.contains("a bug"), "it says nothing of the inside: {response}");
+    assert_eq!(*told.lock().unwrap(), [Some(Outcome::Interrupted)], "not a refusal");
     assert!(fetch(address, "/ping").await.contains("pong"));
 }
 
