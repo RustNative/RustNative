@@ -1040,11 +1040,14 @@ struct Backend {
     service: AppService,
     runtime: tokio::runtime::Runtime,
     silent: AtomicBool,
-    /// Sent with every request, as a browser would.
-    cookie: String,
     /// Each request's idempotency key and answer.
     seen: Mutex<Vec<(String, u16)>>,
+    /// The session every client of it shares, as a cookie.
+    session: Mutex<Option<String>>,
 }
+
+/// Who each write ran as.
+type RanAs = Arc<Mutex<Vec<Option<String>>>>;
 
 impl Backend {
     /// `/add` counts the writes it runs; `/rename` answers 409 unless the
@@ -1120,13 +1123,13 @@ impl Backend {
                 .public(),
             )
             .into_service();
-        (Arc::new(Self::of(service)), effects)
+        (Self::serving(service), effects)
     }
 
-    fn of(service: AppService) -> Self {
+    fn serving(service: AppService) -> Arc<Self> {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         let (silent, seen) = (AtomicBool::new(false), Mutex::default());
-        Self { service, runtime, silent, cookie: String::new(), seen }
+        Arc::new(Self { service, runtime, silent, seen, session: Mutex::default() })
     }
 
     /// A server with sessions, and someone signed in to it. `/out` signs
@@ -1167,14 +1170,50 @@ impl Backend {
                 .public(),
             )
             .into_service();
-        let mut backend = Self::of(service);
+        let backend = Self::serving(service);
         let call = http::Request::post("/in").body(bytes::Bytes::new()).unwrap();
         let answer = backend.runtime.block_on(backend.service.handle(call, None));
         let mut cookies = answer.headers().get_all("set-cookie").iter();
         let session = cookies.rfind(|cookie| cookie.as_bytes().starts_with(b"__Host-session="));
         let session = session.expect("signed in").to_str().unwrap();
-        session.split(';').next().unwrap().clone_into(&mut backend.cookie);
-        (Arc::new(backend), ran, ended)
+        *backend.session.lock() = session.split(';').next().map(str::to_owned);
+        (backend, ran, ended)
+    }
+
+    /// With the framework's sessions; `/add` says who it ran as.
+    fn with_sessions() -> (Arc<Self>, RanAs) {
+        use rustnative_server::auth::PRINCIPAL_KEY;
+        use rustnative_server::auth::session::{Session, Sessions};
+        use rustnative_server::{ServerApp, config::Secret, post};
+        let ran_as = RanAs::default();
+        let log = Arc::clone(&ran_as);
+        let sessions = Sessions::new(&Secret::new([7; 32]), Duration::from_secs(3600));
+        let (before, after) = sessions.middleware();
+        let add = move |session: Session| {
+            log.lock().push(session.get::<String>(PRINCIPAL_KEY));
+            async { "added" }
+        };
+        let sign_in = |session: Session| async move {
+            session.set(PRINCIPAL_KEY, &"Ada");
+            "signed in"
+        };
+        let service = ServerApp::new()
+            .before(before)
+            .after(after)
+            .route("/add", post(add).csrf_exempt().public())
+            .route("/sign-in", post(sign_in).csrf_exempt().public())
+            .into_service();
+        (Self::serving(service), ran_as)
+    }
+
+    /// Ada signs in to the session, and no client is told.
+    fn sign_in(&self) {
+        let request = http::Request::post("/sign-in").body(bytes::Bytes::new()).unwrap();
+        let answer = self.runtime.block_on(self.service.handle(request, None));
+        let cookies = answer.headers().get_all("set-cookie").iter();
+        let mut cookies = cookies.map(|cookie| cookie.to_str().unwrap());
+        let session = cookies.find(|cookie| cookie.starts_with("__Host-session=")).unwrap();
+        *self.session.lock() = session.split(';').next().map(str::to_owned);
     }
 
     fn keys(&self) -> Vec<String> {
@@ -1217,8 +1256,8 @@ impl HttpService for Backend {
             }
             call = call.header(name, value);
         }
-        if !self.cookie.is_empty() {
-            call = call.header("cookie", &self.cookie);
+        if let Some(session) = &*self.session.lock() {
+            call = call.header("cookie", session);
         }
         let call = call.body(bytes::Bytes::from(request.body_bytes().to_vec())).unwrap();
         let answer = self.runtime.block_on(self.service.handle(call, None));
@@ -1324,6 +1363,34 @@ fn a_write_the_server_ran_before_a_crash_is_not_run_again_by_the_next_run() {
     assert!(!keys[0].is_empty() && keys[0] == keys[1], "under one key: {keys:?}");
     assert_eq!(effects.load(Ordering::SeqCst), 1, "one effect");
     assert_eq!(run.1.queued_mutations(), []);
+}
+
+#[test]
+fn a_mutation_made_signed_out_never_runs_as_who_has_signed_in_meanwhile() {
+    // The review of dafe2165, against a RustNative server: another process
+    // signed in to the session this one shares, and this one is not told.
+    let (backend, ran_as) = Backend::with_sessions();
+    let store = Arc::new(MemoryStateStore::new());
+    let (mut app, client) = run_with(&store, &backend, ConflictPolicy::ServerWins);
+    client.mutate(Mutation::new("add", "nobody is signed in"));
+    app.settle();
+    assert_eq!(*ran_as.lock(), [None]);
+
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "made signed out"));
+    backend.sign_in();
+    client.set_online(true);
+    app.settle();
+    assert_eq!(*ran_as.lock(), [None], "it ran as Ada");
+    assert_eq!((status(&client).rejected, client.queued_mutations().len()), (1, 0), "and is told");
+
+    // As when this process is told of the sign-in before it sends.
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "made signed out"));
+    client.set_owner(Owner::Principal("ada".into()));
+    client.set_online(true);
+    app.settle();
+    assert_eq!((client.queued_mutations().len(), backend.keys().len()), (0, 2));
 }
 
 #[test]

@@ -67,7 +67,10 @@
 //!   the owner a `RustNative` server names in the `x-rn-owner` header of
 //!   its answers; it is sent back as `x-rn-owner`, as the key is
 //!   ([`MutationRequest::owner`]), and the server refuses, unrun, a write
-//!   whose owner is not the request's. On the client:
+//!   whose owner is not the request's. One made signed out says so
+//!   (`x-rn-signed-out`), and is refused once someone is signed in to the
+//!   session, as when another process that shares it signed them in: it is
+//!   rejected and rolled back. On the client:
 //!   - [`Owner::Unknown`] is the default: until the application names the
 //!     owner (it has restored its session, say), nothing is sent and
 //!     nothing is dropped; mutations made meanwhile belong to the first
@@ -550,7 +553,8 @@ pub struct MutationRequest {
     pub key: String,
     /// The owner it was made under, as the server named it (`None`: it was
     /// made signed out). An [`Endpoint`](crate::Endpoint) sends it; another
-    /// way, send it as the `x-rn-owner` header.
+    /// way, send it as the `x-rn-owner` header, and `x-rn-signed-out: 1` for
+    /// `None`.
     ///
     /// Map the answer to the result as
     /// [`Endpoint::write`](crate::Endpoint::write) does: a success is `Ok`;

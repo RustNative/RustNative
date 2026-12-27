@@ -75,7 +75,10 @@
 //!   and a queued write carries the owner it was queued under. The server
 //!   refuses, with `403` and before anything runs, a write whose owner is
 //!   not the request's own: a write queued under one person never runs in
-//!   the next person's session on a shared device. The owner is an
+//!   the next person's session on a shared device. A write marked
+//!   [`SIGNED_OUT`] is refused so when someone is signed in. One that names
+//!   neither, as a client of your own may send it, is not checked: it runs as
+//!   whoever is signed in when it arrives. The owner is an
 //!   HMAC-SHA256 digest of who is signed in — the bearer token's principal,
 //!   else the session's, else "signed out" — or, without the framework's
 //!   sessions, of the request's cookies (all but the CSRF cookie). The key
@@ -138,6 +141,12 @@ pub const IDEMPOTENCY_KEY: &str = "idempotency-key";
 /// The header naming the owner: on responses, the request's; on a queued
 /// write, the owner it was queued under.
 pub const OWNER: &str = "x-rn-owner";
+
+/// The header (`1`) on a queued write that was made while no one was signed
+/// in, by a client that has no [`OWNER`] to name for that.
+/// Without a session or a bearer token no one is known to be signed in, and
+/// it runs.
+pub const SIGNED_OUT: &str = "x-rn-signed-out";
 
 /// The header marking an answer repeated from a write that already ran.
 pub const REPLAYED: &str = "x-rn-replayed";
@@ -602,6 +611,23 @@ pub(crate) fn owner(request: &RequestContext, fallback: &Secret<[u8; 32]>) -> St
     crate::security::hex(&mac.finalize().into_bytes()[..16])
 }
 
+/// Whether `request` was queued by someone else than `owner`, whose it is
+/// now: it is refused.
+pub(crate) fn is_anothers(request: &RequestContext, owner: &str) -> bool {
+    let named = request.headers.get(OWNER);
+    named.is_some_and(|theirs| theirs.as_bytes() != owner.as_bytes())
+        || (request.headers.contains_key(SIGNED_OUT) && signed_in(request))
+}
+
+/// Whether the bearer token or the session names a person. Without either
+/// there is no telling.
+fn signed_in(request: &RequestContext) -> bool {
+    request.value::<TokenPrincipal>().is_some()
+        || request.value::<crate::auth::session::Session>().is_some_and(|session| {
+            session.get::<serde_json::Value>(crate::auth::PRINCIPAL_KEY).is_some()
+        })
+}
+
 /// The bucket a write's key counts against in the store
 /// ([`DeferredStore::claim`]): the owner, for a signed-in person; for
 /// everyone not signed in — who share one owner, or mint one per request
@@ -610,12 +636,8 @@ pub(crate) fn owner(request: &RequestContext, fallback: &Secret<[u8; 32]>) -> St
 /// the address is the proxy's unless it is in `Security::trusted_proxies`:
 /// then every client not signed in shares one bucket.
 pub(crate) fn bucket(request: &RequestContext, owner: &str) -> String {
-    let signed_in = request.value::<TokenPrincipal>().is_some()
-        || request.value::<crate::auth::session::Session>().is_some_and(|session| {
-            session.get::<serde_json::Value>(crate::auth::PRINCIPAL_KEY).is_some()
-        });
     match request.client_address() {
-        Some(address) if !signed_in => {
+        Some(address) if !signed_in(request) => {
             format!("address:{}", crate::security::client_bucket(address))
         }
         _ => format!("owner:{owner}"),

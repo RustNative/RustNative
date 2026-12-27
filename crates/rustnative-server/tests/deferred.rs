@@ -18,8 +18,9 @@ use bytes::Bytes;
 use http::{HeaderValue, Request, StatusCode, header};
 use rustnative_core::{Component, Event, Node};
 use rustnative_server::app::{After, Outcome};
+use rustnative_server::auth::session::{Session, Sessions};
 use rustnative_server::auth::token::TokenSigner;
-use rustnative_server::auth::{Authentication, Principal};
+use rustnative_server::auth::{Authentication, PRINCIPAL_KEY, Principal};
 use rustnative_server::config::Secret;
 use rustnative_server::deferred::{Limits, MemoryStore};
 use rustnative_server::{
@@ -509,6 +510,55 @@ async fn a_token_clients_key_is_its_own() {
     assert_eq!(bobs.body(), "bob's answer", "not Ada's answer");
     assert!(bobs.headers().get("x-rn-replayed").is_none());
     assert_ne!(adas.headers()["x-rn-owner"], bobs.headers()["x-rn-owner"]);
+}
+
+#[tokio::test]
+async fn a_write_made_signed_out_never_runs_for_who_is_signed_in() {
+    // The review of dafe2165: two processes share a session, and one signs in.
+    let signer = TokenSigner::new(Secret::new([4; 32]));
+    let token = format!("Bearer {}", signer.issue("\"ada\"", Duration::from_secs(60)));
+    let sessions = Sessions::new(&Secret::new([5; 32]), Duration::from_secs(60));
+    let (before, after) = sessions.middleware();
+    let counter = Counter(Arc::default());
+    let sign_in = |session: Session| async move {
+        session.set(PRINCIPAL_KEY, &"ada");
+        "signed in"
+    };
+    let service = routes(&counter)
+        .before(before)
+        .after(after)
+        .before(Authentication::<String>::sessions().tokens(signer).middleware())
+        .route("/sign-in", post(sign_in).csrf_exempt().public())
+        .into_service();
+    let signed_in = service.handle(to("/sign-in", "k-0", "", ""), None).await;
+    let cookie = signed_in.headers()["set-cookie"].to_str().unwrap();
+    let cookie = cookie.split(';').next().unwrap().to_owned();
+    let send = |key: &str, cookie: &str, token: Option<&str>, says_so: bool| {
+        let mut write = write(key, cookie);
+        if let Some(token) = token {
+            write.headers_mut().insert("authorization", token.parse().unwrap());
+        }
+        if says_so {
+            write.headers_mut().insert("x-rn-signed-out", HeaderValue::from_static("1"));
+        }
+        service.handle(write, None)
+    };
+    for (cookie, token) in [(cookie.as_str(), None), ("", Some(token.as_str()))] {
+        let refused = send("k-1", cookie, token, true).await;
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN, "{token:?}");
+        assert!(refused.headers().contains_key("x-rn-owner"), "it names the owner now");
+    }
+    assert_eq!(counter.0.load(Ordering::SeqCst), 0, "nothing ran");
+
+    assert_eq!(send("k-1", "", None, true).await.status(), StatusCode::CREATED, "no one is");
+    // A client of your own that says nothing is taken at its session.
+    assert_eq!(send("k-1", &cookie, None, false).await.status(), StatusCode::CREATED);
+    assert_eq!(counter.0.load(Ordering::SeqCst), 2);
+
+    // Without sessions or tokens the server cannot tell who is signed in.
+    let mut unknown = write("k-3", "user=ada");
+    unknown.headers_mut().insert("x-rn-signed-out", HeaderValue::from_static("1"));
+    assert_eq!(app(&counter).handle(unknown, None).await.status(), StatusCode::CREATED);
 }
 
 #[tokio::test]

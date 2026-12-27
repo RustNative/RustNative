@@ -65,6 +65,21 @@ application's own listener it runs to its deadline
 is free as soon as the client leaves, so `Security::max_connections` does not
 bound the handlers at work: the rate limit and the deadline together do.
 
+### Writes that were queued
+
+A write that a client queued says whose it is: `x-rn-owner` with the owner an
+answer of this server named, or `x-rn-signed-out: 1` if it was made while no one
+was signed in. If someone else is signed in when it arrives, or, for the second,
+anyone, it gets `403` and nothing runs. The framework's own clients send these
+headers.
+
+- A write with neither header is not checked. It runs as whoever is signed in
+  when it arrives, so a client of your own that queues writes must send them.
+- Signed in means: under `auth::PRINCIPAL_KEY` in the framework's session, or
+  by a bearer token that `Authentication` checked. An application that keeps
+  its person elsewhere (a session key or a middleware of its own) is not
+  seen to have one, and nothing is refused for `x-rn-signed-out`.
+
 ### Writes that are sent again
 
 A write with an `Idempotency-Key` runs once. The key is settled by the answer

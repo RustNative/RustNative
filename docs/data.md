@@ -226,6 +226,16 @@ client.mutate(
     once it accepts. What the same person makes after signing in again stays.
     If the store could not be read, so does what the client had not seen
     (another process's).
+  - What was made signed out goes the same way: it is dropped when someone
+    signs in. Another process that shares the session may not know yet that
+    they did. What it still sends says that it was made signed out, and a Rust
+    Native server refuses it: it is rejected and rolled back, and never runs as
+    the person. A handler that does not send through an `Endpoint` sends
+    `MutationRequest::owner` as `x-rn-owner`, or `x-rn-signed-out: 1` when
+    there is none.
+  - For a client in a browser and an API on another origin, that API's
+    `Access-Control-Allow-Headers` has to name `idempotency-key`, `x-rn-owner`
+    and `x-rn-signed-out`, or the browser does not send the write.
 - **Nothing of another person's shows.** What an earlier run left of someone
   else's stays stored until it expires. It is neither listed nor counted.
 - **Several clients on one store** (one for each window, say) keep each

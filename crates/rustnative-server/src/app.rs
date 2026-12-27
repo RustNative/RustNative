@@ -951,11 +951,7 @@ impl AppService {
         // refused before anything runs (`L7-F6`, `L8-F8`).
         let owner_key = &self.0.owner_key;
         let owner = crate::deferred::owner(context, owner_key);
-        if context
-            .headers
-            .get(crate::deferred::OWNER)
-            .is_some_and(|theirs| theirs.as_bytes() != owner.as_bytes())
-        {
+        if crate::deferred::is_anothers(context, &owner) {
             exit.owner = true;
             return fail(ServerError::new(
                 StatusCode::FORBIDDEN,

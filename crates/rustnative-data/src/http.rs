@@ -312,7 +312,9 @@ fn carrying(request: HttpRequest) -> Result<HttpRequest, ServiceError> {
     let request = request.header("idempotency-key", key)?;
     match owner {
         Some(owner) => request.header("x-rn-owner", owner),
-        None => Ok(request),
+        // Not a value of `x-rn-owner`: an older server would compare it with
+        // the owner it names those signed out, and refuse all they made.
+        None => request.header("x-rn-signed-out", "1"),
     }
 }
 
