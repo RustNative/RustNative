@@ -150,6 +150,14 @@ jobs:
         run: |
           echo "RUSTNATIVE_SUBSET_SEED=$RUSTNATIVE_SUBSET_SEED"
           cargo test -p rustnative-web --release --test client_subset_generated
+      # Hostile text as a browser's own parser reads it (gap E.3, L7.1). New
+      # texts every night; a failure shows its page.
+      - name: hostile text in a browser's parser, 10 000 texts
+        env:
+          RUSTNATIVE_HOSTILE_TEXTS: 10000
+          RUSTNATIVE_BROWSER_REQUIRED: 1
+        run: |
+          python3 -I tools/gate/ran.py a_browser_reads_the_structure_the_tokenizer_does -- cargo test -p rustnative-web --release --test contexts -- a_browser_reads_the_structure_the_tokenizer_does
       # Checks that need a build and fit beside the property tests
       # rather than in a slot of their own (docs/quality/ci-budget.md).
       # Gap E8: the committed Unicode width table is what the generator

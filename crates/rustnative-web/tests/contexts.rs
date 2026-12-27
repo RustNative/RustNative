@@ -650,60 +650,174 @@ fn hostile_tree(text: &str) -> Element {
         .child(Element::new(&named).text("inside"))
 }
 
+/// Text made of what a page's markup is made of.
+const HOSTILE_TEXT: &str =
+    "(\\PC|[<>\"'`&=/ \u{0}\u{2028}\t\n]|</script>|]]>|javascript:|on[a-z]+=|-->){0,24}";
+
+/// `found`, with what `hostile_tree(text)` calls by `named` called as in
+/// `hostile_tree("p")`.
+fn as_placeholder(
+    mut found: Vec<(String, Vec<String>)>,
+    named: &str,
+) -> Vec<(String, Vec<String>)> {
+    for (tag, names) in &mut found {
+        if tag == named {
+            "zzp".clone_into(tag);
+        } else if *tag == format!("/{named}") {
+            "/zzp".clone_into(tag);
+        }
+        for name in names.iter_mut().filter(|name| *name == named) {
+            "zzp".clone_into(name);
+        }
+    }
+    found
+}
+
+/// The structure of `hostile_tree(text)`, from that of `hostile_tree("p")`:
+/// the same, apart from the parts named by the text (an attribute name, a
+/// tag), which are written only when they are plain names, and an image
+/// address that is not a `SafeUrl`.
+fn expected(mut placeholder: Vec<(String, Vec<String>)>, text: &str) -> Vec<(String, Vec<String>)> {
+    let named = format!("zz{text}");
+    let plain =
+        named.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'));
+    let image = rustnative_web::SafeUrl::parse(text).is_some() || text.starts_with("data:image/");
+    // A tag that is not a plain name, or has a prefix, is written as a
+    // `span`; an attribute name that is not a plain name is left out.
+    for (tag, names) in &mut placeholder {
+        if tag == "img" && !image {
+            names.retain(|name| name != "src");
+        }
+        if !plain || named.contains(':') {
+            if tag == "zzp" {
+                "span".clone_into(tag);
+            } else if tag == "/zzp" {
+                "/span".clone_into(tag);
+            }
+        }
+        if !plain {
+            names.retain(|name| name != "zzp");
+        }
+    }
+    placeholder
+}
+
+/// Names a page gives a meaning to: tags and attributes that run, load or
+/// embed something, and tags whose content a browser reads by other rules.
+const NAMES: [&str; 34] = [
+    "script",
+    "SCRIPT",
+    "style",
+    "iframe",
+    "object",
+    "embed",
+    "base",
+    "meta",
+    "link",
+    "template",
+    "noscript",
+    "portal",
+    "animate",
+    "set",
+    "svg",
+    "math",
+    "mtext",
+    "annotation-xml",
+    "foreignObject",
+    "plaintext",
+    "xmp",
+    "noembed",
+    "title",
+    "table",
+    "select",
+    "form",
+    "onclick",
+    "ONLOAD",
+    "srcdoc",
+    "href",
+    "xlink:href",
+    "src",
+    "formaction",
+    "style:x",
+];
+
+/// `name` as a tag, and as the name of an attribute with a safe value and
+/// with a hostile one.
+fn named_tree(name: &str, text: &str) -> Element {
+    Element::new("div")
+        .child(Element::new(name).attr(name, "https://example.com/").text("inside"))
+        .child(Element::new("span").attr(name, text))
+        .child(Element::new("img").attr(name, text))
+}
+
+/// Reads documents as the browser does: the elements of each, with their
+/// attributes' names, and what in it could run (`bad`). Each is read a second
+/// time from what the browser itself writes for the first, since a page can
+/// change its meaning on that way (mutation XSS).
+const READ: &str = r#"(documents) => {
+    const refused = new Set(["script", "style", "base", "meta", "link", "iframe", "frame",
+        "frameset", "object", "embed", "applet", "portal", "noscript", "template", "animate",
+        "set", "animatemotion", "animatetransform", "discard"]);
+    const addresses = new Set(["href", "src", "action", "formaction", "xlink:href", "poster",
+        "cite", "background", "ping", "manifest", "data", "codebase"]);
+    const read = (html) => {
+        const page = new DOMParser().parseFromString("<!doctype html><body>" + html, "text/html");
+        const tags = [], bad = [];
+        for (const node of [...page.head.childNodes]) bad.push("in the head: " + node.nodeName);
+        const walk = page.createTreeWalker(page.body);
+        while (walk.nextNode()) {
+            const node = walk.currentNode;
+            if (node.nodeType === Node.TEXT_NODE) continue;
+            if (node.nodeType !== Node.ELEMENT_NODE) { bad.push(node.nodeName); continue; }
+            const tag = node.localName;
+            if (refused.has(tag.toLowerCase())) bad.push("<" + tag + ">");
+            for (const { name, value } of node.attributes) {
+                const lower = name.toLowerCase();
+                if (lower.startsWith("on") || lower === "srcdoc") bad.push(tag + " " + name);
+                if (!addresses.has(lower)) continue;
+                let scheme = "";
+                try { scheme = new URL(value, "https://example.com/").protocol; } catch { continue; }
+                const image = (tag === "img" || tag === "image") && value.startsWith("data:image/");
+                if (["javascript:", "vbscript:", "data:"].includes(scheme) && !image) {
+                    bad.push(tag + " " + name + "=" + value);
+                }
+            }
+            tags.push([tag, node.getAttributeNames()]);
+        }
+        return { tags, bad, html: page.body.innerHTML };
+    };
+    return documents.map((html) => {
+        const first = read(html), second = read(first.html);
+        return [first.tags, second.tags, [...first.bad, ...second.bad]];
+    });
+}"#;
+
+/// What [`READ`] says of one document: its structure, that of its second
+/// reading, and what could run.
+type Read = (Vec<(String, Vec<String>)>, Vec<(String, Vec<String>)>, Vec<String>);
+
+fn read_in(page: &rustnative_web_testing::Page, documents: &[String]) -> Vec<Read> {
+    let documents = serde_json::to_string(documents).unwrap();
+    serde_json::from_value(page.eval(&format!("({READ})({documents})")).unwrap()).unwrap()
+}
+
 mod property {
+    use proptest::prelude::*;
+    use proptest::strategy::ValueTree as _;
+    use proptest::test_runner::TestRunner;
+
     use super::*;
 
-    proptest::proptest! {
-        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
 
         #[test]
-        fn application_text_never_adds_an_element_or_attribute(
-            text in "(\\PC|[<>\"'`&=/ \u{0}\u{2028}\t\n]|</script>|]]>|javascript:|on[a-z]+=|-->){0,24}"
-        ) {
-            // L7-F1, L7-F3, task 5.1: the rendered structure is the one a
-            // placeholder renders, apart from the parts named by the text (an
-            // attribute name, a tag), which are written only when they are
-            // plain names, and an image address that is not a `SafeUrl`.
+        fn application_text_never_adds_an_element_or_attribute(text in HOSTILE_TEXT) {
+            // L7-F1, L7-F3, task 5.1.
             let html = rustnative_web::html::render(&hostile_tree(&text));
             let placeholder = rustnative_web::html::render(&hostile_tree("p"));
-            let (mut found, mut expected) = (structure(&html), structure(&placeholder));
-            let named = format!("zz{text}");
-            let plain =
-                named.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | ':' | '.'));
-            for (tag, names) in &mut found {
-                if *tag == named {
-                    "zzp".clone_into(tag);
-                } else if *tag == format!("/{named}") {
-                    "/zzp".clone_into(tag);
-                }
-                for name in names.iter_mut() {
-                    if *name == named {
-                        "zzp".clone_into(name);
-                    }
-                }
-            }
-            if rustnative_web::SafeUrl::parse(&text).is_none() && !text.starts_with("data:image/") {
-                for (tag, names) in &mut expected {
-                    if tag == "img" {
-                        names.retain(|name| name != "src");
-                    }
-                }
-            }
-            // A tag that is not a plain name, or has a prefix, is written as a
-            // `span`; an attribute name that is not a plain name is left out.
-            for (tag, names) in &mut expected {
-                if !plain || named.contains(':') {
-                    if tag == "zzp" {
-                        "span".clone_into(tag);
-                    } else if tag == "/zzp" {
-                        "/span".clone_into(tag);
-                    }
-                }
-                if !plain {
-                    names.retain(|name| name != "zzp");
-                }
-            }
-            proptest::prop_assert_eq!(found, expected, "{}", html);
+            let found = as_placeholder(structure(&html), &format!("zz{text}"));
+            prop_assert_eq!(found, expected(structure(&placeholder), &text), "{}", html);
         }
 
         // Task 5.1, step 4: every node kind that shows text, and what
@@ -715,7 +829,69 @@ mod property {
             let theme = rustnative_core::Theme::default();
             let html = |text: &str| rustnative_web::render(&hostile::view(text), &theme).html;
             let (found, expected) = (html(&text), html("p"));
-            proptest::prop_assert_eq!(structure(&found), structure(&expected), "{}", found);
+            prop_assert_eq!(structure(&found), structure(&expected), "{}", found);
+        }
+    }
+
+    /// The oracle above and the `web_render` fuzz target's, with a browser's
+    /// own parser in place of a tokenizer (gap E.3, L7.1). It draws its texts
+    /// itself, fifty for each call to the browser: 100, or as many as
+    /// `RUSTNATIVE_HOSTILE_TEXTS` says (10 000 at night).
+    #[test]
+    fn a_browser_reads_the_structure_the_tokenizer_does() {
+        let Some(browser) = rustnative_web_testing::browser_or_skip("hostile text") else {
+            return;
+        };
+        let page = browser.page().unwrap();
+
+        // The reader itself: each of these must be found.
+        let planted = [
+            "<!-- a comment -->",
+            "<b onclick=x>",
+            "<iframe>",
+            "<svg><set></set></svg>",
+            "<a href=' java&#9;script:x'>",
+            "<img src='data:text/html,x'>",
+        ];
+        for (found, html) in read_in(&page, &planted.map(str::to_owned)).iter().zip(planted) {
+            assert!(!found.2.is_empty(), "the reader takes {html} for harmless");
+        }
+
+        let theme = rustnative_core::Theme::default();
+        let documents = |text: &str, name: &str| {
+            [
+                rustnative_web::html::render(&hostile_tree(text)),
+                rustnative_web::render(&hostile::view(text), &theme).html,
+                rustnative_web::html::render(&named_tree(name, text)),
+                rustnative_web::html::render(&named_tree(text, text)),
+            ]
+        };
+        let placeholder = read_in(&page, &documents("p", "p"));
+        let texts = std::env::var("RUSTNATIVE_HOSTILE_TEXTS")
+            .map_or(100, |texts| texts.parse::<usize>().unwrap());
+        let fifty =
+            proptest::collection::vec((HOSTILE_TEXT, proptest::sample::select(NAMES.to_vec())), 50);
+        let mut runner = TestRunner::default();
+        for _ in 0..texts.div_ceil(50) {
+            let sample = fifty.new_tree(&mut runner).unwrap().current();
+            let written: Vec<String> =
+                sample.iter().flat_map(|(text, name)| documents(text, name)).collect();
+            let read = read_in(&page, &written);
+            assert_eq!(read.len(), written.len());
+            for (index, ((first, second, bad), html)) in read.into_iter().zip(&written).enumerate()
+            {
+                let text = &sample[index / 4].0;
+                assert!(bad.is_empty(), "{text:?}: {bad:?} in {html}");
+                let wanted = match index % 4 {
+                    0 => expected(placeholder[0].0.clone(), text),
+                    1 => placeholder[1].0.clone(),
+                    _ => continue,
+                };
+                let named = format!("zz{text}").to_ascii_lowercase();
+                for found in [first, second] {
+                    assert_eq!(as_placeholder(found, &named), wanted, "{text:?}: {html}");
+                }
+            }
         }
     }
 }
