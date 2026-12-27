@@ -848,17 +848,26 @@ mod layout_laws {
 
     /// Cost (Task 3.3, L3-F27): measuring is linear in the tree however
     /// deep it is. From about 10^3 nodes 9 levels deep to about 10^4 nodes
-    /// 13 levels deep, measure calls grow no faster than nodes (within 20%,
-    /// the 12-for-10 budget) — counted rather than timed, so the bound
+    /// 13 levels deep, measure calls grow no faster than nodes, within
+    /// `layout_ratio_1e4_1e3` — counted rather than timed, so the bound
     /// holds on any machine.
     #[test]
     fn ten_times_the_nodes_costs_at_most_twelve_times_the_measuring() {
+        let budget = include_str!("../../../budgets/core.toml");
+        let max: usize = budget
+            .lines()
+            .find(|line| line.starts_with("layout_ratio_1e4_1e3"))
+            .and_then(|line| line.split("max = ").nth(1))
+            .and_then(|rest| rest.split([',', ' ', '}']).next())
+            .and_then(|max| max.parse().ok())
+            .expect("budgets/core.toml has layout_ratio_1e4_1e3 = { max = N, ... }");
         let (small_calls, small_nodes) = measure_calls(&wide_and_deep(9));
         let (large_calls, large_nodes) = measure_calls(&wide_and_deep(13));
         assert!((1_000..2_000).contains(&small_nodes) && large_nodes > 10_000);
+        assert!(small_calls > 0, "nothing was measured");
         assert!(
-            large_calls * small_nodes * 10 <= small_calls * large_nodes * 12,
-            "{small_calls} calls for {small_nodes} nodes, {large_calls} for {large_nodes}"
+            large_calls * small_nodes * 10 <= small_calls * large_nodes * max,
+            "{small_calls} calls for {small_nodes} nodes, {large_calls} for {large_nodes} (budget ×{max} for ten times the nodes)"
         );
     }
     /// Depth: a tree as deep as `Node::MAX_DEPTH` lays out on a 2 MiB

@@ -28,6 +28,13 @@ layout_ratio_1e4_1e3 = { max = 12, tolerance = 0.0 }
 # event end to end (component runtime, pipeline, realization) in allocations:
 # that one is L3.0.4.
 update_ratio_1e4_1e3 = { max = 1.5, tolerance = 0.0 }
+# Laying out about 10^4 nodes 13 levels deep, over about 10^3 nodes 9 levels
+# deep, counted in calls of the measurer (plan Task 3.3) by `rustnative-core`'s
+# `ten_times_the_nodes_costs_at_most_twelve_times_the_measuring`, for ten times
+# the nodes. Linear work is 10. A layout that measures a subtree again at each
+# level above it would be 14 (13 levels over 9), so 12 is the last whole number
+# that tells the two apart with room for rounding.
+layout_ratio_1e4_1e3 = { max = 12, tolerance = 0.0 }
 # Expanding a column of 2 000 labels over expanding one of 200, counted in
 # allocations (plan Task 2.3, E10) by `rustnative-markup`'s
 # `expanding_ten_times_the_elements_is_at_most_the_budgeted_ratio_more_work`;
