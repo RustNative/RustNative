@@ -9,11 +9,12 @@
 //!   its error.
 //! - Deduplication: an event id is processed once, however often it is
 //!   published within the retention window (seven days by default).
-//! - Poison: an attempt is counted when an event is claimed, before its
-//!   handler runs, so a panicking handler or a runner that dies still uses
-//!   up attempts. An event that failed before runs in a batch of its own,
-//!   and a row that no longer decodes is dead-lettered at once, so the
-//!   events behind them still run.
+//! - Poison: an attempt is counted when an event is handed to its handler,
+//!   before that runs, so a panicking handler or a runner that dies still
+//!   uses up attempts, but only those of the events it was given: the ones
+//!   claimed behind them keep theirs. An event that was given out before runs
+//!   in a batch of its own, and a row that no longer decodes is dead-lettered
+//!   at once, so the events behind them still run.
 //! - Each invocation runs in a task scope bounded by the invocation, like a
 //!   request's. Work it spawns is cancelled when the invocation ends.
 
@@ -102,7 +103,7 @@ pub const CLAIM: &str = "SELECT id, envelope, attempts FROM _events
     WHERE status = 'ready' AND next_at <= ?1 ORDER BY next_at LIMIT ?2";
 
 /// A claimed row: its id, its envelope (decoded, or the text that did not
-/// decode), and this attempt's number.
+/// decode), and the number its next attempt has.
 type Claimed = (String, Result<EventEnvelope, String>, u32);
 
 impl EventRunner {
@@ -202,8 +203,7 @@ impl EventRunner {
         Ok(added == 1)
     }
 
-    /// Claims up to a batch of due events under `lease`, counting each
-    /// attempt before anything runs.
+    /// Claims up to a batch of due events under `lease`.
     fn claim(&self, lease: &str) -> Result<Vec<Claimed>, DbError> {
         let connection = self.db.get()?;
         let now = self.clock.now_i64();
@@ -228,7 +228,7 @@ impl EventRunner {
         let now = self.clock.now_i64();
         for (id, envelope, attempts) in due {
             let taken = transaction.execute(
-                "UPDATE _events SET attempts = attempts + 1, next_at = ?3, lease = ?4
+                "UPDATE _events SET next_at = ?3, lease = ?4
                  WHERE id = ?1 AND status = 'ready' AND next_at <= ?2",
                 rusqlite::params![id, now, now.saturating_add(ms(self.lease)), lease],
             )?;
@@ -290,12 +290,51 @@ impl EventRunner {
         // handled after another runner may have reclaimed the events.
         let mut held_until = tokio::time::Instant::now() + self.lease;
         for batch in batches {
+            if !self.count_attempt(&batch, &lease, held_until)? {
+                rustnative_core::log::error(
+                    "rustnative-durable: events: the run's lease ran out, or another runner holds its events; stopped",
+                );
+                break;
+            }
             match self.handle(&batch, &held, &lease, held_until).await? {
                 Some(until) => held_until = until,
                 None => break,
             }
         }
         Ok(taken)
+    }
+
+    /// Counts an attempt for each event of `batch`, which is about to be
+    /// handled: here and not at the claim, since a handler that takes the
+    /// process along would cost every event claimed behind it an attempt
+    /// (`L9-F31`). `false`, counting none, when `lease` no longer holds one,
+    /// or has run out as `heartbeat_until` sees it, which then begins no
+    /// handler.
+    fn count_attempt(
+        &self,
+        batch: &[EventEnvelope],
+        lease: &str,
+        held_until: tokio::time::Instant,
+    ) -> Result<bool, DbError> {
+        let mut connection = self.db.writer()?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Asked once it may write: the wait for that comes off the lease.
+        if tokio::time::Instant::now() >= held_until - self.lease / 8 {
+            return Ok(false);
+        }
+        for event in batch {
+            let counted = transaction.execute(
+                "UPDATE _events SET attempts = attempts + 1
+                 WHERE id = ?1 AND lease = ?2 AND status = 'ready'",
+                rusqlite::params![event.id, lease],
+            )?;
+            if counted == 0 {
+                return Ok(false);
+            }
+        }
+        transaction.commit()?;
+        Ok(true)
     }
 
     async fn handle(
@@ -503,4 +542,39 @@ pub fn sqs_batch(
             .collect();
         serde_json::json!({ "batchItemFailures": failures })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Idle;
+
+    #[async_trait::async_trait]
+    impl EventHandler for Idle {
+        async fn handle(&self, _: &[EventEnvelope], _: &RequestScope) -> BatchResult {
+            BatchResult::default()
+        }
+    }
+
+    // L9-F31: a run whose lease ran out while it waited to write counted an
+    // attempt, and then handled nothing.
+    #[tokio::test(start_paused = true)]
+    async fn an_attempt_is_counted_only_while_the_lease_holds() {
+        let db = Db::memory("events-late-count", 2).unwrap();
+        let runner = EventRunner::new(db.clone(), Arc::new(Idle), 10, 3).unwrap();
+        let event = EventEnvelope::new("e", "test", "tick", Value::Null);
+        assert!(runner.publish(&event).unwrap());
+        assert_eq!(runner.claim("held").unwrap().len(), 1);
+        let (now, lease) = (tokio::time::Instant::now(), runner.lease);
+        for (held_until, counts, attempts) in
+            [(now, false, 0), (now + lease / 8, false, 0), (now + lease, true, 1)]
+        {
+            let batch = std::slice::from_ref(&event);
+            assert_eq!(runner.count_attempt(batch, "held", held_until).unwrap(), counts);
+            let sql = "SELECT attempts FROM _events";
+            let counted: u32 = db.get().unwrap().query_row(sql, [], |row| row.get(0)).unwrap();
+            assert_eq!(counted, attempts);
+        }
+    }
 }

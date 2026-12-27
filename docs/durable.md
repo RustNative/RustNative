@@ -183,11 +183,12 @@ runner.run_until_idle().await?;
 - **Retries.** Retries back off exponentially. After its last attempt, an
   event goes to the dead-letter table with its error.
 - **Poison and leases.** A runner claims an event with a lease (a minute,
-  renewed while the handler runs) and counts the attempt before the
-  handler runs. A handler that panics fails its batch's events; a runner
-  that dies leaves leases that expire. Either way the attempt is used, so
-  a poison event reaches the dead letters instead of blocking the queue.
-  An event that failed before runs in a batch of its own, and a row that
+  renewed while the handler runs) and counts the attempt when it hands the
+  event to the handler, before that runs. A handler that panics fails its
+  batch's events; a runner that dies leaves leases that expire. Either way
+  the attempt is used, so a poison event reaches the dead letters instead
+  of blocking the queue, and the events claimed behind it keep theirs. An
+  event that was handed out before runs in a batch of its own, and a row that
   no longer decodes is dead-lettered at once as an `undecodable` event.
 - **Deduplication.** An id published twice within the retention window
   (`EventRunner::retain`, seven days) is processed once. Finished rows are

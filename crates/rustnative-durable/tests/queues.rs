@@ -587,3 +587,55 @@ fn the_wait_for_the_writer_does_not_come_off_an_events_lease() {
     assert_eq!(running.join().unwrap(), 1);
     assert_eq!(handler.1.load(Ordering::SeqCst), 1_110_000, "a minute from the claim");
 }
+
+/// Handles every event but `killer`, at which the test stops its runner.
+#[derive(Default)]
+struct Killed {
+    handled: Mutex<Vec<String>>,
+    dying: tokio::sync::Notify,
+}
+
+#[async_trait::async_trait]
+impl EventHandler for Killed {
+    async fn handle(&self, batch: &[EventEnvelope], _: &RequestScope) -> BatchResult {
+        if batch.iter().any(|event| event.id == "killer") {
+            self.dying.notify_one();
+            std::future::pending::<()>().await;
+        }
+        let ids = batch.iter().map(|event| format!("{}#{}", event.id, event.attempt));
+        self.handled.lock().unwrap().extend(ids);
+        BatchResult::default()
+    }
+}
+
+// L9-F31: a handler that takes the process along cost the events claimed
+// behind it an attempt each time, until they were dead letters, "its handler
+// stopped", and none had been handled.
+#[tokio::test]
+async fn events_behind_one_that_kills_its_runner_keep_their_attempts() {
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let handler = Arc::new(Killed::default());
+    let runner =
+        EventRunner::new(Db::memory("q-events-killer", 2).unwrap(), handler.clone(), 10, 3)
+            .unwrap()
+            .with_clock(Arc::clone(&clock));
+    let mut deaths = 0;
+    for id in ["killer", "a", "b"] {
+        runner.publish(&EventEnvelope::new(id, "test", "item", json!({}))).unwrap();
+    }
+    loop {
+        tokio::select! {
+            ran = runner.run_until_idle() => break ran.unwrap(),
+            // The process is gone, with everything it held.
+            () = handler.dying.notified() => deaths += 1,
+        }
+        assert!(deaths < 10, "its attempts are counted");
+        clock.fetch_add(3_600_000, Ordering::SeqCst);
+    }
+    assert_eq!(deaths, 3, "the killer's own attempts");
+    let dead = runner.dead_letters().unwrap();
+    let dead: Vec<_> = dead.iter().map(|(event, why)| (event.id.as_str(), why.as_str())).collect();
+    assert_eq!(dead, [("killer", "its handler stopped without an outcome")]);
+    // Their first was in the killer's batch.
+    assert_eq!(*handler.handled.lock().unwrap(), ["a#2", "b#2"]);
+}
