@@ -1030,8 +1030,12 @@ impl AppService {
             if explain {
                 crate::web::explain(&app.web, &app.prefix, response, request)
             } else {
-                let shared = (!personal.read())
-                    .then(|| crate::cache::key(&context.path, &context.query, &context.headers));
+                let shared = (!personal.read()).then(|| {
+                    // `GET` answers `HEAD`.
+                    let head = context.method == Method::HEAD;
+                    let method = if head { Method::GET } else { context.method.clone() };
+                    (method, crate::cache::key(&context.path, &context.query, &context.headers))
+                });
                 crate::web::render_pending(&app.web, &app.prefix, response, request, shared).await
             }
         };

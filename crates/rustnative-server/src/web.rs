@@ -37,7 +37,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bytes::Bytes;
-use http::{HeaderValue, StatusCode, header};
+use http::{HeaderValue, Method, StatusCode, header};
 use rustnative_core::Services;
 use rustnative_core::panic::catch;
 use rustnative_web::image::bytes_held;
@@ -60,6 +60,11 @@ impl IntoResponse for Page {
     }
 }
 
+/// What a kept shell is found by: the build it names the assets of, the
+/// method (a route's `GET` and `POST` answer different pages), and the
+/// response cache's key for the request.
+type ShellKey = (String, Method, String);
+
 /// The application's web assets: the client modules its pages have used,
 /// the shells of partially prerendered routes, and the services pages
 /// render with.
@@ -69,12 +74,17 @@ pub(crate) struct WebAssets {
     wasm: Mutex<HashMap<String, Bytes>>,
     images: Mutex<Arc<rustnative_web::image::ImageStore>>,
     fonts: Mutex<Vec<Arc<rustnative_web::fonts::FontFace>>>,
-    shells: Mutex<HashMap<String, Arc<Shell>>>,
+    shells: Mutex<HashMap<ShellKey, Arc<Shell>>>,
     pub(crate) services: Mutex<Services>,
     pub(crate) version: Mutex<Option<String>>,
     pub(crate) pwa: Mutex<Option<Arc<rustnative_web::pwa::Pwa>>>,
     pub(crate) explain: std::sync::atomic::AtomicBool,
     pub(crate) development: std::sync::atomic::AtomicBool,
+}
+
+/// The build an application with `version` is: that, or the runtime's own.
+fn build(version: Option<String>) -> String {
+    version.unwrap_or_else(|| rustnative_web::runtime::hash().to_owned())
 }
 
 impl WebAssets {
@@ -115,11 +125,7 @@ impl WebAssets {
 
     /// The build's version: the application's, or the runtime's own.
     fn version(&self) -> String {
-        self.version
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-            .unwrap_or_else(|| rustnative_web::runtime::hash().to_owned())
+        build(self.version.lock().unwrap_or_else(PoisonError::into_inner).clone())
     }
 
     /// The offline application's own addresses: the manifest, the service
@@ -420,8 +426,8 @@ pub(crate) fn request_info(
 const SHELLS: usize = 256;
 
 /// Renders the page `response` carries, if it carries one. `shared` is the
-/// response cache's key for the request when the handler read nothing
-/// personal: a partially prerendered page's shell is kept under it and
+/// method and the response cache's key for the request when the handler read
+/// nothing personal: a partially prerendered page's shell is kept under it and
 /// served to everyone asking the same; otherwise the shell is rendered for
 /// this request alone (`L9-F38`).
 pub(crate) async fn render_pending(
@@ -429,7 +435,7 @@ pub(crate) async fn render_pending(
     prefix: &str,
     response: Response,
     request: RequestInfo,
-    shared: Option<String>,
+    shared: Option<(Method, String)>,
 ) -> Response {
     let Some(pending) = response.extensions().get::<PendingPage>().cloned() else {
         return response;
@@ -441,8 +447,9 @@ pub(crate) async fn render_pending(
     let mut cx = PageContext::new(Some(request.clone())).services(services);
     cx.assets = format!("{prefix}/_rn/");
     cx.base = prefix.to_owned();
+    // Read once: a new version may come between two reads.
     cx.version.clone_from(&web.version.lock().unwrap_or_else(PoisonError::into_inner));
-    cx.build = web.version();
+    cx.build = build(cx.version.clone());
     cx.pwa.clone_from(&web.pwa.lock().unwrap_or_else(PoisonError::into_inner));
     let images = web.images();
     cx.images = Some(Arc::clone(&images));
@@ -454,7 +461,10 @@ pub(crate) async fn render_pending(
     let web = Arc::clone(web);
     if page.render_strategy() == Strategy::Streamed {
         let shell = if page.is_partial() {
-            let cached = shared.as_ref().and_then(|key| {
+            // With the build this page is of: a new version may come between
+            // any two steps here, and neither takes the other's (`L9-F38`).
+            let key = shared.map(|(method, request)| (cx.build.clone(), method, request));
+            let cached = key.as_ref().and_then(|key| {
                 web.shells.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned()
             });
             if let Some(shell) = cached {
@@ -467,7 +477,7 @@ pub(crate) async fn render_pending(
                     return crate::ServerError::unanswered("the page's shell did not render");
                 };
                 let shell = Arc::new(shell);
-                if let Some(key) = shared {
+                if let Some(key) = key {
                     keep_shell(&web, key, &shell, images.limit());
                 }
                 Some(shell)
@@ -523,7 +533,7 @@ pub(crate) async fn render_pending(
 /// place of all the others, and one that holds more by itself is not kept
 /// (`L7-F13`). What renders in progress hold is not the shells' doing and
 /// drops none.
-fn keep_shell(web: &WebAssets, key: String, shell: &Arc<Shell>, limit: usize) {
+fn keep_shell(web: &WebAssets, key: ShellKey, shell: &Arc<Shell>, limit: usize) {
     if bytes_held(shell.images()) > limit {
         return;
     }
@@ -625,16 +635,19 @@ impl crate::AppService {
     /// in place: pages of the old build are told to reload on their next
     /// server call, and offline applications get the new service worker.
     pub fn set_version(&self, version: impl Into<String>) {
-        *self.0.app.web.version.lock().unwrap_or_else(PoisonError::into_inner) =
-            Some(version.into());
-        // A shell names the build's assets: the new build renders its own.
-        self.0.app.web.shells.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        let web = &self.0.app.web;
+        *web.version.lock().unwrap_or_else(PoisonError::into_inner) = Some(version.into());
+        // The new build renders its own: this only makes room.
+        web.shells.lock().unwrap_or_else(PoisonError::into_inner).clear();
     }
 }
 
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, reason = "tests")]
+    use rustnative_core::{Component, Event, Node};
+    use rustnative_web::Head;
+
     use super::*;
     use crate::ServerApp;
 
@@ -666,5 +679,71 @@ mod tests {
         assert_eq!(get(&first).await, StatusCode::TOO_MANY_REQUESTS);
         add(3);
         assert!(web.image(&second).is_some() && web.image(&first).is_none());
+    }
+
+    struct Plain;
+
+    impl Component for Plain {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("plain", "Plain")
+        }
+        fn update(&mut self, _: Event) {}
+    }
+
+    async fn plain() -> Page {
+        Page::new::<Plain>(Head::new("Plain", "A plain page."), ()).partial()
+    }
+
+    /// The whole streamed page at `/`.
+    fn page(mut service: crate::AppService) -> String {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            let request = http::Request::get("/").body(http_body_util::Full::new(Bytes::new()));
+            let answer = tower_service::Service::call(&mut service, request.unwrap());
+            let body = http_body_util::BodyExt::collect(answer.await.unwrap().into_body());
+            String::from_utf8(body.await.unwrap().to_bytes().to_vec()).unwrap()
+        })
+    }
+
+    // L9-F38, the other way round: a page that had read the old version took
+    // the shell a page of the new one had stored since.
+    #[test]
+    fn a_page_takes_no_shell_of_the_version_after_its_own() {
+        // The rate limit looks among the images too, before a page is made.
+        let security = crate::Security { rate_limit: None, ..Default::default() };
+        let app = ServerApp::new().security(security).version("new");
+        let app = app.route("/", crate::get(plain).public());
+        let service = app.into_service();
+        assert!(page(service.clone()).contains("data-rn-build=\"new\""));
+        let web = &service.0.app.web;
+        let newer = std::mem::take(&mut *web.shells.lock().unwrap());
+        assert_eq!(newer.len(), 1);
+        service.set_version("old");
+        // A page takes the images after its version, and then waits here.
+        let fonts = web.fonts.lock().unwrap();
+        let images = web.images();
+        let held = Arc::strong_count(&images);
+        let older = std::thread::spawn({
+            let service = service.clone();
+            move || page(service)
+        });
+        while Arc::strong_count(&images) == held {
+            std::thread::yield_now();
+        }
+        service.set_version("new");
+        web.shells.lock().unwrap().extend(newer);
+        drop(fonts);
+        let older = older.join().unwrap();
+        assert!(older.contains("data-rn-build=\"old\""), "{older}");
+        assert!(!older.contains("data-rn-build=\"new\""), "{older}");
     }
 }

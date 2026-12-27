@@ -420,6 +420,69 @@ async fn numbered() -> Page {
     Page::new::<Numbered>(head(), ()).partial()
 }
 
+/// Where the first render of [`Held`] says that it began, and what it waits
+/// for then.
+type Gate = (std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>);
+static GATE: std::sync::Mutex<Option<Gate>> = std::sync::Mutex::new(None);
+
+struct Held;
+
+impl Component for Held {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let gate = GATE.lock().unwrap().take();
+        if let Some((began, goes_on)) = gate {
+            began.send(()).unwrap();
+            goes_on.recv().unwrap();
+        }
+        Node::label("held", "Held")
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+async fn held() -> Page {
+    Page::new::<Held>(head(), ()).partial()
+}
+
+/// The whole streamed page `method path` answers, read through the service as
+/// a listener does.
+async fn read_page(
+    mut service: rustnative_server::AppService,
+    method: http::Method,
+    path: &'static str,
+) -> String {
+    let request = http::Request::builder().method(method).uri(path);
+    let request = request.body(http_body_util::Full::new(Bytes::new())).unwrap();
+    let response = tower_service::Service::call(&mut service, request).await.unwrap();
+    let body = http_body_util::BodyExt::collect(response.into_body()).await.unwrap();
+    String::from_utf8(body.to_bytes().to_vec()).unwrap()
+}
+
+// L9-F38: it was stored after the new version had dropped the old one's, and
+// answered everybody from then on.
+#[tokio::test]
+async fn a_shell_that_a_new_version_overtook_is_not_kept() {
+    let service = ServerApp::new().version("old").route("/held", get(held).public()).into_service();
+    let (began, begins) = std::sync::mpsc::channel();
+    let (go_on, goes_on) = std::sync::mpsc::channel();
+    *GATE.lock().unwrap() = Some((began, goes_on));
+    let first = tokio::spawn(read_page(service.clone(), http::Method::GET, "/held"));
+    tokio::task::spawn_blocking(move || begins.recv()).await.unwrap().unwrap();
+    service.set_version("new");
+    go_on.send(()).unwrap();
+    assert!(first.await.unwrap().contains("data-rn-build=\"old\""), "it began in the old one");
+    let second = read_page(service.clone(), http::Method::GET, "/held").await;
+    assert!(second.contains("data-rn-build=\"new\""), "{second}");
+}
+
 /// More photographs than the server keeps.
 struct Album;
 
@@ -506,6 +569,25 @@ fn fetch(address: std::net::SocketAddr, path: &str, cookie: &str) -> String {
     let mut received = Vec::new();
     stream.read_to_end(&mut received).unwrap();
     String::from_utf8_lossy(&received).into_owned()
+}
+
+async fn written() -> Page {
+    Page::new::<Greeting>(head(), "writer".to_owned()).partial()
+}
+
+// L9-F38: the two pages of one path shared a shell: whoever came second got
+// the other's.
+#[tokio::test]
+async fn a_shell_answers_only_the_method_it_was_rendered_for() {
+    let service = ServerApp::new()
+        .route("/note", get(note).post(written).csrf_exempt().public())
+        .into_service();
+    for _ in 0..2 {
+        for (method, name) in [(http::Method::GET, "reader"), (http::Method::POST, "writer")] {
+            let page = read_page(service.clone(), method.clone(), "/note").await;
+            assert!(page.contains(&format!("Hello {name}")), "{method}: {page}");
+        }
+    }
 }
 
 // L9-F38: a partially prerendered page whose props came from the visitor
