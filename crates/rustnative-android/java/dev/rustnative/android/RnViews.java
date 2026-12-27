@@ -96,7 +96,7 @@ final class RnViews {
         View view;
         switch (kind) {
             case Rn.LABEL:
-                view = new TextView(activity);
+                view = fromTheStart(new TextView(activity));
                 break;
             case Rn.BUTTON:
                 view = clicks(new Button(activity), tag);
@@ -224,7 +224,7 @@ final class RnViews {
                 link.setTextColor(link.getLinkTextColors());
                 link.setClickable(true);
                 link.setFocusable(true);
-                view = clicks(link, tag);
+                view = clicks(fromTheStart(link), tag);
                 break;
             case Rn.IMAGE:
                 ImageView image = new ImageView(activity);
@@ -815,10 +815,24 @@ final class RnViews {
         layOutFrom(view, direction);
     }
 
+    /**
+     * Tells {@code view} its direction, also when it reads that way already:
+     * it may only inherit it, and would turn with the view it is in.
+     */
     private static void layOutFrom(View view, int direction) {
-        if (view.getLayoutDirection() != direction) {
-            view.setLayoutDirection(direction);
-        }
+        view.setLayoutDirection(direction);
+    }
+
+    /**
+     * Has {@code text} begin where its view does, each line of it: at the
+     * right in one that lays out from right to left, whatever the letters,
+     * as in a browser. Android goes by the first letter otherwise. Not for a
+     * field, whose caret goes where its first letter is typed, as in every
+     * field of the system.
+     */
+    private static TextView fromTheStart(TextView text) {
+        text.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
+        return text;
     }
 
     /** The view's rectangle in its parent, in pixels: left, top, width, height. */

@@ -399,9 +399,10 @@ impl Renderer {
         if let Some(old) = old {
             detach(&old.view);
         }
-        // Told its direction and placed again, with what went into it, from
-        // where its own content starts.
-        self.directions.replaced(&self.snapshot, node.id);
+        // Placed again, with what went into it, from where its own content
+        // starts. The rest comes by itself: whatever has a view made anew has
+        // layout visit the node (`TreeNode::kind`, how it scrolls, which
+        // control it is), and the new view was told nothing yet (`Told`).
         self.contents.remove(&node.id);
         self.placed.remove(&node.id);
         replaced

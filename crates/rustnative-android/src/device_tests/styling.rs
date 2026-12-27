@@ -5,12 +5,15 @@
 //! the environment and restyle the same views; right to left mirrors with
 //! the same views; the safe area is the window's insets.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::time::Duration;
 
+use rustnative_conformance::walk::{Walk, turns};
 use rustnative_core::{
-    Alignment, Application, Color, ColorScheme, ColumnStyle, Component, EdgeInsets, Event,
-    LayoutDirection, LayoutStyle, Locale, Node, Overflow, Scalar, Size, SizeMode, Typography,
-    VisualStyle, Window, WindowId, keys,
+    Alignment, Application, Color, ColorScheme, ColumnStyle, Component, Control, EdgeInsets, Event,
+    LayoutDirection, LayoutStyle, Locale, Node, Overflow, RowStyle, Scalar, Size, SizeMode,
+    Typography, VisualStyle, Window, WindowId, keys,
 };
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
@@ -417,6 +420,141 @@ pub(super) fn what_inherits_a_direction_turns_with_the_container_or_the_window_t
     });
 }
 
+const WRITTEN: [(&str, &str); 4] = [
+    ("latin", "Ab"),
+    ("hebrew", "אב"),
+    ("latin-lines", "One two three four five six seven eight nine"),
+    ("hebrew-lines", "אחת שתיים שלוש ארבע חמש שש שבע שמונה תשע"),
+];
+
+/// A label and a link of each of [`WRITTEN`], in a box that reads as it says.
+struct Written(LayoutDirection);
+
+impl Component for Written {
+    type Props = LayoutDirection;
+    type Message = ();
+    fn new(direction: LayoutDirection) -> Self {
+        Self(direction)
+    }
+    fn props(&self) -> &LayoutDirection {
+        &self.0
+    }
+    fn set_props(&mut self, direction: LayoutDirection) {
+        self.0 = direction;
+    }
+    fn view(&self) -> Node {
+        let layout = || LayoutStyle::new().width(SizeMode::Fixed(120)).height(SizeMode::Fixed(70));
+        let texts = WRITTEN.iter().flat_map(|(key, text)| {
+            let link = Control::Link { text: (*text).to_owned() };
+            [
+                Node::label_with_layout(format!("label-{key}"), *text, layout()),
+                Node::control_with_layout(format!("link-{key}"), link, layout()),
+            ]
+        });
+        let own = LayoutStyle::new().direction(self.0);
+        Node::column_with_layout("root", texts, own, ColumnStyle::new().gap(0))
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+/// Android has a text begin where its first letter does: Latin ones lay on
+/// the left from right to left, Hebrew ones on the right from left to right.
+pub(super) fn the_text_of_labels_and_links_begins_where_their_view_does(_: &Instrumentation) {
+    on_main(|| {
+        for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+            let harness = Harness::launch(Application::new(
+                Written::new(direction),
+                Window::new("Written", Size::new(360, 700)),
+            ));
+            for (key, _) in WRITTEN {
+                for key in [format!("label-{key}"), format!("link-{key}")] {
+                    let view = harness.expect(&key);
+                    let text = call(&view, "getLayout", "()Landroid/text/Layout;", &[]);
+                    let text = text.ok().and_then(Ret::obj).expect("it is laid out");
+                    let whole = |name| call(&text, name, "()I", &[]).expect("a number").int();
+                    let (lines, width) = (whole("getLineCount"), f64::from(whole("getWidth")));
+                    assert_eq!(lines > 1, key.ends_with("-lines"), "{key}: {lines} lines");
+                    for line in 0..lines {
+                        let side = |name| {
+                            let at = call(&text, name, "(I)F", &[Arg::Int(line)]);
+                            f64::from(at.expect("a line").float())
+                        };
+                        let (left, right) = (side("getLineLeft"), width - side("getLineRight"));
+                        let (from, rest) =
+                            if direction.is_rtl() { (right, left) } else { (left, right) };
+                        assert!(
+                            from.abs() <= 1.0 && rest > 1.0,
+                            "{key}, line {line}: {left} from the left and {right} from the right, \
+                             in {direction:?}"
+                        );
+                    }
+                }
+            }
+        }
+    });
+}
+
+// Review of U20c: Android counts how far a row is scrolled from the left
+// whichever way it reads, so one that turned round would be as far from its
+// other end.
+pub(super) fn a_scrolled_row_that_turns_round_stays_as_far_from_its_start(_: &Instrumentation) {
+    on_main(|| {
+        for (by, walk) in ["itself", "its container", "the window"].iter().zip(turns()) {
+            for first in [0, 1] {
+                // From the left, from the right and back, or the other way round.
+                let steps = [&walk[first], &walk[1 - first], &walk[first]];
+                let shown = Rc::new(RefCell::new(steps[0].view.clone()));
+                let harness = Harness::launch(Application::new(
+                    Walk::new(Rc::clone(&shown)),
+                    Window::new("Turns", Size::new(400, 700)),
+                ));
+                let row = || harness.expect("c1");
+                let position = || {
+                    let args = [Arg::Obj(&row())];
+                    java(Class::Views, "scrollOffset", "(Landroid/view/View;)[I", &args).ints()[0]
+                };
+                let px = |dp: i32| crate::units::to_px(dp, harness.density());
+                let mut at = 0;
+                // Another place each time: where it was before is not it.
+                for (turn, (step, next)) in steps.iter().zip([110, 40, 200]).enumerate() {
+                    shown.borrow_mut().clone_from(&step.view);
+                    harness.with_registry(|registry| {
+                        registry.with_application(|application| {
+                            application.set_locale(Locale::new(step.locale));
+                        });
+                    });
+                    harness.click("next");
+                    let from_right = (turn + first) % 2 == 1;
+                    // Where each label begins from the row's start, as it is seen.
+                    let check = |at: i32, when: &str| {
+                        assert_eq!(harness.class_of("c1"), "android.widget.HorizontalScrollView");
+                        // The scroll view itself always reads from the left.
+                        assert_eq!(style_of(&harness, "l0")[7] > 0.5, from_right, "{by}, {turn}");
+                        let wide = harness.frame("c1")[2];
+                        for (index, key) in (0..).zip(["l0", "l1", "l2", "l3", "l4"]) {
+                            let [left, _, width, _] = harness.frame(key);
+                            let left = left - position();
+                            let seen = if from_right { wide - (left + width) } else { left };
+                            let wanted = px(90 * index - at);
+                            assert!(
+                                (seen - wanted).abs() <= 2,
+                                "{key} is {seen} from the start, not {wanted}: {when} {turn} of {by}"
+                            );
+                        }
+                    };
+                    check(at, "after turn");
+                    let further = if from_right { at - next } else { next - at };
+                    let args = [Arg::Obj(&row()), Arg::Int(position() + px(further)), Arg::Int(0)];
+                    java(Class::Views, "scrollTo", "(Landroid/view/View;II)V", &args);
+                    harness.pump();
+                    at = next;
+                    check(at, "scrolled after turn");
+                }
+            }
+        }
+    });
+}
+
 /// A `control` that is a label and then a button, and a `box` that scrolls
 /// and then does not, with what lies in it: each click makes their views
 /// anew.
@@ -443,12 +581,12 @@ impl Component for Remade {
         let make = if second { Node::button_with_layout } else { Node::label_with_layout };
         let control = make("control", "Ab", side(100, 40).direction(LayoutDirection::Rtl));
         let overflow = if second { Overflow::Clip } else { Overflow::Scroll };
-        let plain = ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0).overflow(overflow);
+        // A row: what scrolls sideways starts beside its content's left.
+        let plain = RowStyle::new().padding(EdgeInsets::all(0)).gap(0).overflow(overflow);
         // Wider than what it is in, so that its content starts beside it.
         let wide = Node::label_with_layout("wide", "Ab", side(300, 20));
         let own = side(200, 60).direction(LayoutDirection::Rtl);
-        let within =
-            Node::column_with_layout("box", [Node::label("inside", "Ab"), wide], own, plain);
+        let within = Node::row_with_layout("box", [Node::label("inside", "Ab"), wide], own, plain);
         Node::column("root", [Node::button("next", "Next"), control, within])
     }
     fn update(&mut self, event: Event) {
@@ -473,7 +611,9 @@ pub(super) fn a_view_made_anew_lies_and_reads_as_in_a_fresh_window(_: &Instrumen
                 .map(|key| (key, harness.frame(key), style_of(harness, key)[7] > 0.5))
         };
         let fresh = [0, 1].map(|step| seen(&launch(step)));
-        assert!(fresh.iter().flatten().all(|(_, _, from_right)| *from_right), "{fresh:?}");
+        // But for the scroll view itself, which always reads from the left.
+        let told = |(key, _, from_right): &(&str, _, bool)| *from_right || *key == "box";
+        assert!(fresh.iter().flatten().all(told), "{fresh:?}");
         let harness = launch(0);
         for step in [1, 0, 1] {
             harness.click("next");

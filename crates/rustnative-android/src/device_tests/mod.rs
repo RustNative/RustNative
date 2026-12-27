@@ -145,6 +145,14 @@ const TESTS: &[(&str, Test)] = &[
         styling::what_inherits_a_direction_turns_with_the_container_or_the_window_that_does,
     ),
     (
+        "styling::the_text_of_labels_and_links_begins_where_their_view_does",
+        styling::the_text_of_labels_and_links_begins_where_their_view_does,
+    ),
+    (
+        "styling::a_scrolled_row_that_turns_round_stays_as_far_from_its_start",
+        styling::a_scrolled_row_that_turns_round_stays_as_far_from_its_start,
+    ),
+    (
         "styling::a_view_made_anew_lies_and_reads_as_in_a_fresh_window",
         styling::a_view_made_anew_lies_and_reads_as_in_a_fresh_window,
     ),

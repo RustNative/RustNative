@@ -116,6 +116,13 @@
 //! - **A secret** is typed into `Node::text_input(..).masked(true)`, not into
 //!   a column or canvas of your own: a keyboard takes what is typed there
 //!   for ordinary text, and may learn it.
+//! - **A label's and a link's text** begins where its view does, at the right
+//!   in one that reads from right to left, as in a browser; it went by its
+//!   first letter, so Latin text stayed on the left there, and Hebrew or
+//!   Arabic on the right of a view that reads from left to right. A mapper
+//!   that aligns such a view with `setGravity` alone calls
+//!   `setTextAlignment(View.TEXT_ALIGNMENT_GRAVITY)` too. A text field still
+//!   goes by what is typed into it.
 #![deny(missing_docs)]
 // The portable half (mapping tables, unit and style computation) is what
 // the Android build calls; on another host only its tests do.
