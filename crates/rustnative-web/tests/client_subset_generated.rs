@@ -705,8 +705,12 @@ struct Translated {
 }
 
 fn translate(body: &str) -> Result<Translated, String> {
+    translate_module(&module(body))
+}
+
+fn translate_module(module: &str) -> Result<Translated, String> {
     let mut module: syn::ItemMod =
-        syn::parse_str(&module(body)).map_err(|error| format!("parse: {error}"))?;
+        syn::parse_str(module).map_err(|error| format!("parse: {error}"))?;
     let translation = rustnative_webgen::translate(&mut module)
         .map_err(|errors| errors.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n"))?;
     let mut rust = String::new();
@@ -815,7 +819,7 @@ fn native(directory: &Path, programs: &[&Translated], checks: bool) -> Vec<Value
         "-o".as_ref(),
         core.as_os_str(),
     ]);
-    let mut source = String::from(NATIVE_MAIN);
+    let mut source = format!("{NATIVE_MAIN}{OUTSIDE}");
     for (index, program) in programs.iter().enumerate() {
         #[expect(
             clippy::let_underscore_must_use,
@@ -823,7 +827,7 @@ fn native(directory: &Path, programs: &[&Translated], checks: bool) -> Vec<Value
         )]
         let _ = writeln!(
             source,
-            "mod p{index} {{ use rustnative_core::{{EdgeInsets, Point}}; {} }}",
+            "mod p{index} {{ use rustnative_core::{{EdgeInsets, Point}}; use super::outside::*; {} }}",
             program.rust
         );
     }
@@ -872,7 +876,7 @@ for (const path of input.modules) {
   let record;
   try {
     const module = (await import(pathToFileURL(path).href)).default(rn, {});
-    const state = module.update({ out: "" }, input.event, new Proxy({}, { get: () => () => {} }));
+    const state = module.update({ out: "", held: structuredClone(input.held) }, input.event, new Proxy({}, { get: () => () => {} }));
     record = { ok: state.out };
   } catch (error) {
     record = error instanceof rn.Panic ? { panic: error.message } : { error: String((error && error.stack) || error) };
@@ -897,7 +901,11 @@ fn javascript(node: &Path, directory: &Path, programs: &[&Translated]) -> Vec<Va
     })
     .unwrap();
     let input = directory.join("input.json");
-    std::fs::write(&input, json!({ "modules": modules, "event": event }).to_string()).unwrap();
+    std::fs::write(
+        &input,
+        json!({ "modules": modules, "event": event, "held": held() }).to_string(),
+    )
+    .unwrap();
     let mut command = Command::new(node);
     command.arg(directory.join("harness.mjs")).arg(&input);
     let output = run_with_deadline(command);
@@ -1072,6 +1080,273 @@ fn every_integer_method_answers_alike_in_every_build() {
         }
     }
     assert!(differ.is_empty(), "{} of {}:\n{}", differ.len(), bodies.len(), differ.join("\n"));
+}
+
+/// Types from outside a client module, which the translator knows by name.
+const OUTSIDE: &str = "
+pub mod outside {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub struct Spot { pub x: i32, pub y: i32 }
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct Item { pub name: String, pub n: i32 }
+}
+";
+
+/// What a program that writes through a `&mut` changes, all of it ones.
+fn held() -> Value {
+    let item = json!({ "name": "a", "n": 1 });
+    let two = json!({ "x": 1, "y": 1 });
+    json!({
+        "item": item, "items": [item, item], "one": item, "boxed": item, "inner": item, "maybe": [item, null],
+        "at": two, "point": two, "own": two, "none": null, "owns": [two, two],
+        "number": 1, "numbers": [1, null], "pairs": [[1, 1]], "light": "Red", "lights": ["Red"],
+        "shape": { "Line": 1 },
+    })
+}
+
+/// [`held`], in Rust.
+const HELD: &str = r#"
+    fn held() -> Held {
+        let item = || Item { name: "a".to_owned(), n: 1 };
+        let (spot, p) = (Spot { x: 1, y: 1 }, P { x: 1, y: 1 });
+        Held {
+            item: Some(item()), items: vec![item(), item()], one: item(), boxed: Box::new(item()), inner: Some(Box::new(item())),
+            maybe: vec![Some(item()), None], at: Some(spot), point: Some(Point { x: 1, y: 1 }),
+            own: Some(p), none: None, owns: vec![p, p], number: Some(1), numbers: vec![Some(1), None],
+            pairs: vec![(1, 1)], light: Some(Light::Red), lights: vec![Light::Red], shape: Some(Shape::Line(1)),
+        }
+    }
+    pub fn run() -> String { let mut s = held(); change(&mut s); told(&s) }
+"#;
+
+/// A client module whose `change` is `body`, and which tells what is held
+/// after it.
+fn holding(body: &str) -> String {
+    format!(
+        "mod program {{
+            use rustnative_core::{{Event, Node, Point}};
+            use rustnative_web::Effects;
+            use crate::outside::{{Item, Spot}};
+            {ITEMS}
+            #[derive(Debug, Clone, Copy, PartialEq)]
+            pub enum Shape {{ Line(i32), Box {{ w: i32, h: i32 }} }}
+            #[derive(Debug, Clone, PartialEq)]
+            pub struct Held {{
+                pub item: Option<Item>, pub items: Vec<Item>, pub one: Item, pub boxed: Box<Item>, pub inner: Option<Box<Item>>,
+                pub maybe: Vec<Option<Item>>, pub at: Option<Spot>, pub point: Option<Point>,
+                pub own: Option<P>, pub none: Option<P>, pub owns: Vec<P>, pub number: Option<i32>,
+                pub numbers: Vec<Option<i32>>, pub pairs: Vec<(i32, i32)>, pub light: Option<Light>,
+                pub lights: Vec<Light>, pub shape: Option<Shape>,
+            }}
+            pub fn n(item: &Item) -> i32 {{ let n: i32 = item.n; n }}
+            pub fn x(at: &Spot) -> i32 {{ let x: i32 = at.x; x }}
+            pub fn change(s: &mut Held) {{ {body} }}
+            pub fn told(s: &Held) -> String {{
+                let mut all: Vec<i32> = vec![n(&s.one), n(&s.boxed)];
+                if let Some(item) = &s.item {{ all.push(n(item)); }}
+                if let Some(item) = &s.inner {{ all.push(n(item)); }}
+                for item in &s.items {{ all.push(n(item)); }}
+                for item in &s.maybe {{ if let Some(item) = item {{ all.push(n(item)); }} }}
+                if let Some(at) = &s.at {{ all.push(x(at)); }}
+                if let Some(point) = &s.point {{ all.push(point.x); }}
+                if let Some(p) = &s.own {{ all.push(p.x); }}
+                if let Some(p) = &s.none {{ all.push(p.x); }}
+                for p in &s.owns {{ all.push(p.x); }}
+                if let Some(number) = s.number {{ all.push(number); }}
+                for number in &s.numbers {{ if let Some(number) = number {{ all.push(*number); }} }}
+                for (a, b) in &s.pairs {{ all.push(*a); all.push(*b); }}
+                if let Some(light) = s.light {{ all.push(light.code()); }}
+                for light in &s.lights {{ all.push(light.code()); }}
+                match s.shape {{
+                    Some(Shape::Line(w)) => all.push(w),
+                    Some(Shape::Box {{ w, h }}) => all.push(w + h),
+                    None => {{}}
+                }}
+                all.iter().map(|n| n.to_string()).collect::<Vec<String>>().join(\" \")
+            }}
+            #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+            pub struct State {{ pub out: String, pub held: Held }}
+            impl State {{
+                pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) {{
+                    change(&mut self.held);
+                    self.out = told(&self.held);
+                }}
+                pub fn view(&self) -> Node {{ Node::label(\"out\", self.out.clone()) }}
+            }}
+        }}",
+    )
+}
+
+/// Every way to a `&mut` into what a value holds, each writing through it.
+const WRITES: &[&str] = &[
+    // `as_mut`, of a type from outside the module.
+    "if let Some(item) = s.item.as_mut() { item.n = 5; }",
+    "let item = s.item.as_mut().unwrap(); item.n = 5;",
+    "s.item.as_mut().unwrap().n = 5;",
+    "s.item.as_mut().expect(\"one\").n = 5;",
+    "let Some(item) = s.item.as_mut() else { return; }; item.n = 5;",
+    "match s.item.as_mut() { Some(item) => item.n = 5, None => {} }",
+    "let mut turns = 0; while let Some(item) = s.item.as_mut() { item.n = 5; turns += 1; if turns > 2 { break; } }",
+    "let n = s.item.as_mut().map(|item| { item.n = 5; 7 }); s.number = n;",
+    "if let Some(item) = s.item.as_mut().filter(|item| n(item) == 1) { item.n = 5; }",
+    "let held = s.item.as_mut(); if let Some(item) = held { item.n = 5; }",
+    "if let Some(item) = s.item.as_mut() { *item = s.one.clone(); item.n = 5; }",
+    "if let Some(item) = s.item.as_mut() { let again = item; again.n = 5; }",
+    "if let Some(item) = s.inner.as_deref_mut() { item.n = 5; }",
+    "if let Some(item) = s.maybe[0].as_mut() { item.n = 5; }",
+    "let mut i = 0; let item = s.maybe[i].as_mut(); i = 1; if let Some(item) = item { item.n = 5; } if i == 1 { s.number = None; }",
+    "if let Some(item) = s.maybe.get_mut(0).unwrap().as_mut() { *item = s.one.clone(); item.n = 5; }",
+    "let item = s.boxed.as_mut(); item.n = 5;",
+    // Of a type of the framework, of the module, and of a number.
+    "if let Some(at) = s.at.as_mut() { at.x = 5; }",
+    "if let Some(point) = s.point.as_mut() { point.x = 5; }",
+    "if let Some(Point { x, .. }) = s.point.as_mut() { *x = 5; }",
+    "if let Some(p) = s.own.as_mut() { p.x = 5; }",
+    "if let Some(p) = s.own.as_mut() { p.bump(4); }",
+    "if let Some(p) = s.own.as_mut() { swap_p(p); p.x = 5; }",
+    "if let Some(P { x, .. }) = s.own.as_mut() { *x = 5; }",
+    "if let Some(number) = s.number.as_mut() { *number = 5; }",
+    "*s.number.as_mut().unwrap() += 4;",
+    "if let Some(light) = s.light.as_mut() { light.next(); }",
+    "if let Some(Light::Red) = s.light.as_mut() { s.number = Some(5); }",
+    "if let Some(Shape::Line(w)) = s.shape.as_mut() { *w = 5; }",
+    "match s.shape.as_mut() { Some(shape) => *shape = Shape::Box { w: 2, h: 3 }, None => {} } if let Some(Shape::Box { h, .. }) = s.shape.as_mut() { *h = 9; }",
+    // `get_or_insert_with`, of what is there and what is not.
+    "let p = s.own.get_or_insert_with(|| P { x: 3, y: 3 }); p.x = 5;",
+    "let p = s.none.get_or_insert_with(|| P { x: 3, y: 3 }); p.x = 5;",
+    "s.none.get_or_insert_with(|| P { x: 3, y: 3 }).x = 5;",
+    "s.none.get_or_insert_with(|| P { x: 3, y: 3 }).bump(2);",
+    "let number = s.numbers[1].get_or_insert_with(|| 3); *number += 2;",
+    "*s.numbers.get_mut(1).unwrap().get_or_insert_with(|| 3) += 2;",
+    "let one = s.one.clone(); let item = s.item.get_or_insert_with(|| one.clone()); item.n = 5;",
+    // `&mut` and `ref mut` in a pattern's value.
+    "if let Some(item) = &mut s.item { item.n = 5; }",
+    "if let Some(ref mut item) = s.item { item.n = 5; }",
+    "match s.item { Some(ref mut item) => item.n = 5, None => {} }",
+    "match &mut s.item { Some(item) => item.n = 5, None => {} }",
+    "match &mut s.at { Some(at) => at.x = 5, None => {} }",
+    "let mut turns = 0; while let Some(item) = &mut s.item { item.n = 5; turns += 1; if turns > 2 { break; } }",
+    "let Some(ref mut item) = s.item else { return; }; item.n = 5;",
+    "if let Some(P { x, .. }) = &mut s.own { *x = 5; }",
+    // What a `Vec` lends.
+    "if let Some(item) = s.items.get_mut(0) { item.n = 5; }",
+    "let item = s.items.get_mut(0).unwrap(); item.n = 5;",
+    "match s.items.get_mut(0) { Some(item) => item.n = 5, None => {} }",
+    "if let Some(item) = s.items.first_mut() { item.n = 5; }",
+    "if let Some(item) = s.items.last_mut() { item.n = 5; }",
+    "let item = &mut s.items[0]; item.n = 5;",
+    "s.items[0].n = 5;",
+    "if let Some(P { x, .. }) = s.owns.get_mut(0) { *x = 5; }",
+    "if let Some((a, _)) = s.pairs.get_mut(0) { *a = 5; }",
+    "if let Some(&mut P { x, .. }) = s.owns.get_mut(0) { s.number = Some(x + 4); }",
+    "for item in s.items.iter_mut() { item.n = 5; }",
+    "for item in &mut s.items { item.n = 5; }",
+    "for (a, b) in s.pairs.iter_mut() { *a = 5; *b += *a; }",
+    "for (a, b) in &mut s.pairs { *a = 5; *b += *a; }",
+    "for P { x, .. } in s.owns.iter_mut() { *x = 5; }",
+    "s.items.iter_mut().for_each(|item| item.n = 5);",
+    "s.owns.iter_mut().for_each(|P { x, .. }| *x = 5);",
+    "for (i, item) in s.items.iter_mut().enumerate() { item.n = 5 + i as i32; }",
+    "for item in s.items.iter_mut().filter(|item| n(item) == 1) { item.n = 5; }",
+    "if let Some(item) = s.items.iter_mut().find(|item| n(item) == 1) { item.n = 5; }",
+    "for item in s.items.iter_mut().rev() { item.n = 5; }",
+    "for item in s.items.iter_mut().skip(1) { item.n = 5; }",
+    "for item in s.items.iter_mut().take(1) { item.n = 5; }",
+    "for (item, p) in s.items.iter_mut().zip(s.owns.iter()) { item.n = p.x + 4; }",
+    "if let Some(item) = s.items.iter_mut().nth(1) { item.n = 5; }",
+    "if let Some(item) = s.items.iter_mut().last() { item.n = 5; }",
+    "if let Some(item) = s.items.iter_mut().max_by_key(|item| n(item)) { item.n = 5; }",
+    "if s.items.iter_mut().any(|item| { item.n = 5; false }) { s.number = None; }",
+    "let total: i32 = s.owns.iter_mut().map(|p| { p.x = 5; p.y }).sum(); s.number = Some(total);",
+    // One of two, and what the standard library changes through one.
+    "if let Some(p) = s.none.as_mut().or(s.own.as_mut()) { p.x = 5; }",
+    "s.none.as_mut().unwrap_or(&mut s.owns[1]).x = 5;",
+    "let p = s.none.as_mut().unwrap_or(&mut s.owns[1]); p.x = 5;",
+    "std::mem::swap(s.own.as_mut().unwrap(), &mut s.owns[0]); s.owns[0].x = 5;",
+    "if let Some(item) = s.item.as_mut() { let was = std::mem::replace(item, s.one.clone()); s.items.push(was); }",
+    "if let Some(item) = s.item.as_mut() { std::mem::swap(item, &mut s.one); item.n = 5; }",
+    "let was = std::mem::take(s.number.as_mut().unwrap()); s.numbers[1] = Some(was);",
+    // The state itself, taken apart.
+    "let Held { one, own, .. } = s; one.n = 5; if let Some(p) = own { p.x = 6; }",
+    "let Held { ref mut one, .. } = *s; one.n = 5;",
+    // A place, and one lent again.
+    "let item = &mut s.one; let again = item; again.n = 5;",
+    "let set = |item: &mut Item| item.n = 5; set(&mut s.one);",
+];
+
+/// A `&mut` that would be kept, and so be only the value it borrows, or that
+/// the subset does not lend.
+const KEPT: &[&str] = &[
+    "if let (Some(item), true) = (s.item.as_mut(), true) { item.n = 5; }",
+    "let pair = (&mut s.one, 1); pair.0.n = 5;",
+    "let _ = { let pair = (&mut s.one, 1); pair.0.n = 5; 1 };",
+    "let all = [&mut s.one]; all[0].n = 5;",
+    "let all = vec![&mut s.one]; all[0].n = 5;",
+    "let mut all = Vec::new(); all.push(&mut s.one); all[0].n = 5;",
+    "if let Some(item) = Some(&mut s.one) { item.n = 5; }",
+    "let item = if s.number.is_some() { &mut s.one } else { &mut s.items[0] }; item.n = 5;",
+    "let item = match s.number { Some(_) => &mut s.one, None => &mut s.items[0] }; item.n = 5;",
+    "let item = { let item = &mut s.one; item }; item.n = 5;",
+    "let item = loop { break &mut s.one; }; item.n = 5;",
+    "if let Some(x) = s.own.as_mut().map(|p| &mut p.x) { *x = 5; }",
+    "let pick = |held: &mut Held| &mut held.one; pick(s).n = 5;",
+    "if let Some(item) = s.items.iter_mut().next() { item.n = 5; }",
+    "let mut all = s.items.iter_mut(); while let Some(item) = all.next() { item.n = 5; }",
+];
+
+// L7-F12: in the browser `if let Some(item) = self.item.as_mut()` gave a copy
+// of a value whose type is from outside the module, and the write was lost.
+#[test]
+fn a_write_through_a_mut_reference_arrives_or_is_refused() {
+    let Some(node) = rustnative_web_testing::find_node() else {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE; CI sets RUSTNATIVE_NODE_REQUIRED)");
+        return;
+    };
+    let mut wrong = Vec::new();
+    for body in KEPT {
+        match translate_module(&holding(body)) {
+            Ok(_) => wrong.push(format!("accepted: {body}")),
+            Err(refusal) if !refusal.contains("&mut") => {
+                wrong.push(format!("{body}\n  refused for another reason: {refusal}"));
+            }
+            Err(_) => {}
+        }
+    }
+    // The first changes nothing: each of the others differs from it.
+    let (mut bodies, mut programs) = (Vec::new(), Vec::new());
+    for body in std::iter::once(&"").chain(WRITES) {
+        match translate_module(&holding(body)) {
+            Ok(mut program) => {
+                program.rust.push_str(HELD);
+                bodies.push(*body);
+                programs.push(program);
+            }
+            Err(refusal) => wrong.push(format!("{body}\n  refused: {refusal}")),
+        }
+    }
+    let directory = scratch("borrowed");
+    let [debug, release, js] = everywhere(&node, &directory, &programs.iter().collect::<Vec<_>>());
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup of a scratch directory"
+    )]
+    let _ = std::fs::remove_dir_all(&directory);
+    let untouched = &debug[0];
+    for (index, body) in bodies.iter().enumerate() {
+        let (debug, release, js) = (&debug[index], &release[index], &js[index]);
+        if debug != js || release != js {
+            wrong.push(format!("{body}\n  debug {debug}, release {release}\n  browser      {js}"));
+        } else if index > 0 && debug == untouched {
+            wrong.push(format!("{body}\n  changes nothing"));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {}:\n{}",
+        wrong.len(),
+        KEPT.len() + WRITES.len(),
+        wrong.join("\n")
+    );
 }
 
 #[test]

@@ -406,6 +406,14 @@ fn a_mut_reference_is_refused_where_it_is_not_a_place() {
 }
 
 #[test]
+fn a_mut_reference_may_be_discarded() {
+    // The way to say that an argument is not used; the tuple keeps nothing.
+    let errors = refusals(quote! { let _ = (event, fx); });
+    assert!(errors.is_empty(), "{errors:?}");
+    refused(quote! { let _ = &event; let _kept = (1, fx); }, "a `&mut Effects<()>`");
+}
+
+#[test]
 fn iterators_are_lazy_so_a_short_circuiting_consumer_after_an_adapter_is_in_the_subset() {
     // L7-F12 (6): iterators were eager arrays; they are pulled lazily now.
     let errors = refusals(

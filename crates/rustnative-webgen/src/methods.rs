@@ -435,7 +435,19 @@ fn arguments_with(
         {
             cx.closure(closure, expect)?
         } else {
-            cx.expr(arg, expect)?
+            let value = cx.expr(arg, expect)?;
+            // Where a `&T` is expected a `&mut` is one; where nothing is
+            // known it would be kept (`Some(r)`, `v.push(r)`).
+            let unknown = match expect {
+                Some(Ty::Opaque(name)) => name == "_",
+                Some(_) => false,
+                None => true,
+            };
+            if unknown && value.mutref.is_some() {
+                cx.not_kept(arg.span(), value.ty)?
+            } else {
+                value
+            }
         };
         if let (Some(expect), false) = (expect, matches!(value.ty, Ty::Fn(..))) {
             if !cx.fits(expect, &value.ty) {
@@ -1434,7 +1446,10 @@ impl Cx<'_> {
                 }
             }
         }
-        if method == "take" || method == "replace" || method == "get_or_insert_with" {
+        if let Some(borrow) = self.borrow_inside(call, &method) {
+            return borrow;
+        }
+        if method == "take" || method == "replace" {
             let place = self.place_quiet(&mut call.receiver);
             if let Ok(place @ V { ty: Ty::Opt(_), .. }) = place {
                 let Ty::Opt(inner) = place.ty.clone() else { return Err(()) };
@@ -1444,19 +1459,13 @@ impl Cx<'_> {
                 if method == "take" {
                     all.statement(format!("const {taken} = {place};"));
                     all.statement(format!("{place} = null;"));
-                } else if method == "replace" {
+                } else {
                     // The receiver, then the argument, then the swap.
                     let (args, _) =
                         arguments_into(self, &mut all, &mut call.args, &[(*inner).clone()])?;
                     let value = args[0].clone();
                     all.statement(format!("const {taken} = {place};"));
                     all.statement(format!("{place} = {value};"));
-                } else {
-                    let Some(argument) = call.args.first_mut() else { return Err(()) };
-                    let make = closure_arg(self, argument, &[])?;
-                    let make = all.operand(self, make);
-                    all.statement(format!("if ({place} === null) {place} = {}();", make.js));
-                    return Ok(all.finish(place, (*inner).clone()));
                 }
                 return Ok(all.finish(taken, Ty::Opt(inner)));
             }
@@ -1559,6 +1568,50 @@ impl Cx<'_> {
             Ty::Effects(_) => self.effect(receiver, &method, &turbofish, call, span),
             _ => self.builtin_method(receiver, &method, &turbofish, call, expect, &written, span),
         }
+    }
+
+    /// The methods that borrow the inside of their receiver as a `&mut`:
+    /// `as_mut` and `as_deref_mut`, an `Option` of a cell over its place,
+    /// and `get_or_insert_with`, the place itself. As a value read from the
+    /// place it would be a copy, and a write to it lost (L7-F12). `None`
+    /// where `method` is none of them for this receiver.
+    fn borrow_inside(&mut self, call: &mut syn::ExprMethodCall, method: &str) -> Option<R<V>> {
+        if !matches!(method, "as_mut" | "as_deref_mut" | "get_or_insert_with") {
+            return None;
+        }
+        // On a copy, as in `place_quiet`.
+        let errors = self.errors.len();
+        let mut attempt = (*call.receiver).clone();
+        let place = self.stable_place(&mut attempt);
+        self.errors.truncate(errors);
+        let place = place.ok()?;
+        let inner = match &place.ty {
+            Ty::Opt(inner) if !matches!(**inner, Ty::Mut(_)) => (**inner).clone(),
+            Ty::Opt(_) | Ty::Res(..) | Ty::Iter(..) => return None,
+            Ty::Adt(name) if self.module.methods.contains_key(&(name.clone(), method.into())) => {
+                return None;
+            }
+            // A `Box` is what it holds.
+            _ if method == "as_mut" => {
+                *call.receiver = attempt;
+                return Some(Ok(place));
+            }
+            _ => return None,
+        };
+        *call.receiver = attempt;
+        let mut all = Seq::new();
+        let place = all.place(self, place);
+        if method == "get_or_insert_with" {
+            let make = closure_arg(self, call.args.first_mut()?, &[]);
+            return Some(make.map(|make| {
+                let make = all.operand(self, make);
+                all.statement(format!("if ({place} === null) {place} = {}();", make.js));
+                all.finish(place.clone(), inner).borrowing(place)
+            }));
+        }
+        let held = Cx::cell(&V::borrow(place.clone(), inner.clone()));
+        let held = format!("({place} === null ? null : {held})");
+        Some(Ok(all.finish(held, Ty::Opt(Box::new(Ty::Mut(Box::new(inner)))))))
     }
 
     /// A place, without reporting when it is not one.
@@ -1725,7 +1778,7 @@ impl Cx<'_> {
                 }
                 done!(format!("rn.clone({r})"), ty);
             }
-            "as_str" | "as_ref" | "as_mut" | "borrow" | "as_deref" | "into"
+            "as_str" | "as_ref" | "borrow" | "as_deref" | "into"
                 if !matches!(ty, Ty::Opt(_) | Ty::Res(..)) =>
             {
                 let target = if method == "into" {
@@ -2052,6 +2105,9 @@ impl Cx<'_> {
                     }
                     "map" | "and_then" | "filter" | "is_some_and" | "is_none_or" | "map_or" | "map_or_else" | "ok_or" | "ok_or_else" | "or" | "or_else" | "xor" | "zip" => {
                         self.option_combinator(all, &r, inner, method, call, span)
+                    }
+                    "as_mut" | "as_deref_mut" if !matches!(inner, Ty::Mut(_)) => {
+                        unknown(self, &Ty::Opt(Box::new(inner)))
                     }
                     "as_ref" | "as_mut" | "as_deref" | "as_deref_mut" | "copied" | "cloned" => {
                         let js = if method == "cloned" && !inner.is_primitive() { format!("rn.clone({r})") } else { r };

@@ -114,7 +114,7 @@ impl Cx<'_> {
             match statement {
                 syn::Stmt::Expr(expr, None) if last => match target {
                     Some(target) => {
-                        if let Ok(value) = self.expr(expr, expect) {
+                        if let Ok(value) = self.kept(expr, expect) {
                             ty = value.ty.clone();
                             let span = expr.span();
                             let js = self.flush(value);
@@ -213,7 +213,12 @@ impl Cx<'_> {
             // `ref mut` borrows the matched place itself (L7-F12).
             self.stable_place(&mut init.expr)?
         } else {
-            self.expr(&mut init.expr, declared.as_ref())?
+            match (&pat, &mut *init.expr) {
+                (syn::Pat::Wild(_), syn::Expr::Tuple(tuple)) => {
+                    self.tuple(tuple, declared.as_ref(), false)?
+                }
+                (_, init) => self.expr(init, declared.as_ref())?,
+            }
         };
         let ty = match &declared {
             Some(declared) => self.unify(declared, &value.ty),
@@ -300,7 +305,7 @@ impl Cx<'_> {
                     .unwrap_or_default();
                 if let Some(value) = &mut brk.expr {
                     match self.break_target.clone().flatten() {
-                        Some(target) => self.expr(value, None).map(|value| {
+                        Some(target) => self.kept(value, None).map(|value| {
                             let ty = value.ty.clone();
                             let js = self.flush(value);
                             self.break_ty = Some(ty);
@@ -356,6 +361,27 @@ impl Cx<'_> {
             return Ok(value.map(|js| format!("rn.clone({js})")));
         }
         Ok(value)
+    }
+
+    /// A by-value read of what is kept: an element, a branch's value, a
+    /// closure's result. A `&mut` there would be kept as the value it
+    /// borrows, and a write through it lost (L7-F12).
+    pub fn kept(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
+        let span = expr.span();
+        let value = self.expr(expr, expect)?;
+        if value.mutref.is_some() {
+            return self.not_kept(span, value.ty);
+        }
+        Ok(value)
+    }
+
+    /// The refusal of a `&mut` to a `ty` that would be kept.
+    pub fn not_kept(&mut self, span: Span, ty: Ty) -> R<V> {
+        self.fail(
+            span,
+            &described(&Ty::Mut(Box::new(ty))),
+            "a `&mut` is passed to a function, bound to a variable, or yielded by `iter_mut`; it is not stored",
+        )
     }
 
     /// `expr` without the copy a by-value read makes: for what is read
@@ -463,8 +489,12 @@ impl Cx<'_> {
                 Ok(seq.finish(place.clone(), *element).borrowing(place))
             }
             other => {
-                // A temporary: borrowed where it is made.
+                // What a `&mut` borrows (`v.get_mut(0)`, unwrapped), or a
+                // temporary: borrowed where it is made.
                 let value = self.expr(other, None)?;
+                if value.mutref.is_some() {
+                    return Ok(value);
+                }
                 self.spill_place(value)
             }
         }
@@ -489,7 +519,7 @@ impl Cx<'_> {
                 return cell.to_owned();
             }
         }
-        format!("{{ get $v() {{ return {place}; }}, set $v($n) {{ {place} = $n; }} }}")
+        crate::pat::cell_over(&place)
     }
 
     /// Binds a pattern's binding: a `&mut` one (an `iter_mut` item, a
@@ -571,7 +601,10 @@ impl Cx<'_> {
             syn::Expr::Reference(reference) if reference.mutability.is_some() => {
                 self.stable_place(&mut reference.expr)
             }
-            syn::Expr::Reference(reference) => self.expr_ref(&mut reference.expr, expect),
+            // Of a `&mut` variable too: it is no `&mut` itself.
+            syn::Expr::Reference(reference) => {
+                Ok(self.expr_ref(&mut reference.expr, expect)?.map(str::to_owned))
+            }
             syn::Expr::Path(path) => self.path_value(path, expect),
             syn::Expr::Unary(_) => self.unary(expr, expect),
             syn::Expr::Binary(_) => self.binary(expr, expect),
@@ -657,24 +690,7 @@ impl Cx<'_> {
                 let text = self.capture(|cx| cx.statement_expr(expr));
                 Ok(seq(vec![text], "undefined", Ty::Unit))
             }
-            syn::Expr::Tuple(tuple) => {
-                if tuple.elems.is_empty() {
-                    return Ok(V::new("null", Ty::Unit));
-                }
-                let expected: Vec<Option<Ty>> = match expect {
-                    Some(Ty::Tuple(items)) => items.iter().cloned().map(Some).collect(),
-                    _ => vec![None; tuple.elems.len()],
-                };
-                let mut seq = Seq::new();
-                let mut types = Vec::new();
-                for (element, expected) in tuple.elems.iter_mut().zip(expected.into_iter().chain(std::iter::repeat(None))) {
-                    let value = self.expr(element, expected.as_ref())?;
-                    types.push(value.ty.clone());
-                    seq.add(self, value);
-                }
-                let js = format!("[{}]", seq.operands().join(", "));
-                Ok(seq.finish(js, Ty::Tuple(types)))
-            }
+            syn::Expr::Tuple(tuple) => self.tuple(tuple, expect, true),
             syn::Expr::Array(array) => {
                 let element = match expect {
                     Some(Ty::Vec(inner) | Ty::Array(inner)) => Some((**inner).clone()),
@@ -683,7 +699,7 @@ impl Cx<'_> {
                 let mut seq = Seq::new();
                 let mut ty = element.clone();
                 for item in &mut array.elems {
-                    let value = self.expr(item, ty.as_ref())?;
+                    let value = self.kept(item, ty.as_ref())?;
                     ty = Some(match ty {
                         Some(existing) => self.unify(&existing, &value.ty),
                         None => value.ty.clone(),
@@ -694,7 +710,7 @@ impl Cx<'_> {
                 Ok(seq.finish(js, Ty::Array(Box::new(ty.unwrap_or(Ty::Opaque("_".into()))))))
             }
             syn::Expr::Repeat(repeat) => {
-                let value = self.expr(&mut repeat.expr, None)?;
+                let value = self.kept(&mut repeat.expr, None)?;
                 let count = self.expr(&mut repeat.len, Some(&Ty::Int(IntK::Usize)))?;
                 let element = value.ty.clone();
                 let mut seq = Seq::new();
@@ -743,6 +759,32 @@ impl Cx<'_> {
             syn::Expr::Unsafe(_) => self.fail(span, "`unsafe`", "there is no memory to reach in the browser"),
             _ => self.fail(span, "this expression", "the subset does not translate it"),
         }
+    }
+
+    /// A tuple, whose elements are `kept` unless it is discarded as it is
+    /// made (`let _ = (event, fx);`).
+    fn tuple(&mut self, tuple: &mut syn::ExprTuple, expect: Option<&Ty>, kept: bool) -> R<V> {
+        if tuple.elems.is_empty() {
+            return Ok(V::new("null", Ty::Unit));
+        }
+        let expected: Vec<Option<Ty>> = match expect {
+            Some(Ty::Tuple(items)) => items.iter().cloned().map(Some).collect(),
+            _ => vec![None; tuple.elems.len()],
+        };
+        let mut seq = Seq::new();
+        let mut types = Vec::new();
+        let expected = expected.into_iter().chain(std::iter::repeat(None));
+        for (element, expected) in tuple.elems.iter_mut().zip(expected) {
+            let value = if kept {
+                self.kept(element, expected.as_ref())?
+            } else {
+                self.expr(element, expected.as_ref())?
+            };
+            types.push(value.ty.clone());
+            seq.add(self, value);
+        }
+        let js = format!("[{}]", seq.operands().join(", "));
+        Ok(seq.finish(js, Ty::Tuple(types)))
     }
 
     /// Like [`Self::capture`], for a step that returns a type.
@@ -1262,7 +1304,7 @@ impl Cx<'_> {
             syn::Expr::Block(block) => Ok(self.block_into(&mut block.block, target, expect)),
             syn::Expr::If(_) => self.if_expr(otherwise, target, expect),
             other => {
-                let value = self.expr(other, expect)?;
+                let value = self.kept(other, expect)?;
                 let ty = value.ty.clone();
                 let js = self.flush(value);
                 if let Some(target) = target {
@@ -1358,7 +1400,7 @@ impl Cx<'_> {
                     let expected =
                         expect.cloned().or_else(|| (result != Ty::Unit).then(|| result.clone()));
                     match target {
-                        Some(target) => match self.expr(body, expected.as_ref()) {
+                        Some(target) => match self.kept(body, expected.as_ref()) {
                             Ok(value) => {
                                 let ty = value.ty.clone();
                                 let js = self.flush(value);
@@ -1621,7 +1663,7 @@ impl Cx<'_> {
                     }
                 }
             }
-            if let Ok(value) = cx.expr(&mut closure.body, None) {
+            if let Ok(value) = cx.kept(&mut closure.body, None) {
                 result_ty = value.ty.clone();
                 let js = cx.flush(value);
                 cx.w.line(&format!("return {js};"), Some(span));

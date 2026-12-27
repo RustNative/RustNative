@@ -19,6 +19,11 @@ fn and(tests: Vec<String>) -> Option<String> {
     if tests.is_empty() { None } else { Some(tests.join(" && ")) }
 }
 
+/// A cell (`{ $v }`) over `place`.
+pub fn cell_over(place: &str) -> String {
+    format!("{{ get $v() {{ return {place}; }}, set $v($n) {{ {place} = $n; }} }}")
+}
+
 impl Cx<'_> {
     /// Tests `value` (a JavaScript expression of type `ty`) against `pat`.
     pub fn pattern(
@@ -28,6 +33,11 @@ impl Cx<'_> {
         ty: &Ty,
     ) -> R<(Option<String>, Bindings)> {
         let span = pat.span();
+        if let Ty::Mut(inner) = ty {
+            if let Some(through) = self.through_cell(pat, value, inner) {
+                return through;
+            }
+        }
         match pat {
             syn::Pat::Wild(_) | syn::Pat::Rest(_) => Ok((None, Vec::new())),
             syn::Pat::Paren(inner) => self.pattern(&inner.pat, value, ty),
@@ -59,10 +69,7 @@ impl Cx<'_> {
                 }
                 // `ref mut x` is a cell over the matched place (L7-F12).
                 let mut bindings = if binding.by_ref.is_some() && binding.mutability.is_some() {
-                    let cell = format!(
-                        "{{ get $v() {{ return {value}; }}, set $v($n) {{ {value} = $n; }} }}"
-                    );
-                    vec![(name, cell, Ty::Mut(Box::new(ty.clone())))]
+                    vec![(name, cell_over(value), Ty::Mut(Box::new(ty.clone())))]
                 } else {
                     vec![(name, value.to_owned(), ty.clone())]
                 };
@@ -147,6 +154,45 @@ impl Cx<'_> {
                 self.fail(span, "a slice pattern", "match on the length and index")
             }
             _ => self.fail(span, "this pattern", "the subset does not translate it"),
+        }
+    }
+
+    /// `pat` matched against the cell `value` over an `inner` (an
+    /// `iter_mut` item, the `Some` of `get_mut`), where it looks into the
+    /// value: what it binds are cells over the parts, as Rust binds them by
+    /// `&mut` (L7-F12). `None` where it takes the cell as it is.
+    fn through_cell(
+        &mut self,
+        pat: &syn::Pat,
+        value: &str,
+        inner: &Ty,
+    ) -> Option<R<(Option<String>, Bindings)>> {
+        let place = format!("{value}.$v");
+        match pat {
+            syn::Pat::Wild(_)
+            | syn::Pat::Rest(_)
+            | syn::Pat::Paren(_)
+            | syn::Pat::Type(_)
+            | syn::Pat::Or(_) => None,
+            // `&mut x` reads the value.
+            syn::Pat::Reference(reference) => Some(self.pattern(&reference.pat, &place, inner)),
+            _ => match self.pattern(pat, &place, inner) {
+                // The name of the whole: the cell.
+                Ok((_, bindings))
+                    if matches!(pat, syn::Pat::Ident(_))
+                        && bindings.iter().any(|(_, bound, _)| *bound == place) =>
+                {
+                    None
+                }
+                Ok((test, bindings)) => {
+                    let cells = bindings.into_iter().map(|(name, part, ty)| match ty {
+                        Ty::Mut(_) => (name, part, ty),
+                        ty => (name, cell_over(&part), Ty::Mut(Box::new(ty))),
+                    });
+                    Some(Ok((test, cells.collect())))
+                }
+                Err(()) => Some(Err(())),
+            },
         }
     }
 

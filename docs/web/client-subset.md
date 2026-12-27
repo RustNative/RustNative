@@ -166,17 +166,20 @@ borrows. The translation keeps Rust's meaning:
   it lives.
 - A `&mut` is a borrow of a place. `&mut place` passed to a function or
   method taking `&mut T`, a `&mut self` method, `let r = &mut place;`, the
-  `Some` of `get_mut`, `first_mut` and `last_mut`, an `iter_mut` item, and
-  `for x in &mut v` read and write that place, as do `iter_mut().enumerate()`
-  and `iter_mut().zip(..)` items bound by a pattern, and a `&mut` passed to
-  a closure or `fn` value whose parameter is typed `&mut T` (`|x: &mut i32|
-  *x += 1`, `let f: fn(&mut i32) = inc;`, an `impl Fn(&mut i32)` parameter),
-  so `*r = ..`, `*self = ..`
+  `Some` of `get_mut`, `first_mut`, `last_mut`, `as_mut` and
+  `as_deref_mut`, what `get_or_insert_with` gives, an `iter_mut` item, and
+  `for x in &mut v` read and write that place, and so does what a pattern
+  binds in one (`Some(Point { x, .. })` of `get_mut`). So do
+  `iter_mut().enumerate()` and `iter_mut().zip(..)` items bound by a
+  pattern, and a `&mut` passed to a closure or `fn` value whose parameter is
+  typed `&mut T` (`|x: &mut i32| *x += 1`, `let f: fn(&mut i32) = inc;`, an
+  `impl Fn(&mut i32)` parameter), so `*r = ..`, `*self = ..`
   (an enum's state machine) and `r.field = ..` change the caller's value.
   Its index is read, and checked, when it is borrowed.
 - A `&mut` is not stored: a `&mut` in a struct field, a return type, a
-  `Vec`, or captured by a `move` closure is refused, as is assigning a new
-  borrow to a `&mut` variable.
+  `Vec`, a tuple or a `Some(..)`, given by an `if`, a `match`, a block or a
+  closure, or captured by a `move` closure is refused, as is assigning a new
+  borrow to a `&mut` variable. Bind it with `let` in each branch instead.
 - `match`ing through a `&mut` (`match self { State::A { n } => *n += 1 }`)
   binds places in it.
 
