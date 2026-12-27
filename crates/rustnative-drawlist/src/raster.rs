@@ -438,7 +438,10 @@ impl<T: RasterTarget> State<'_, T> {
                 return (0, 0);
             }
             let half = rx * reach.sqrt();
-            (ceil_unit(cx - half - 0.5), floor_unit(cx + half - 0.5) + 1)
+            // Cut to `bounds` as in `row_runs`: a centre on the very edge is
+            // in or out by rounding.
+            let first = ceil_unit(cx - half - 0.5).max(bounds.x);
+            (first, (floor_unit(cx + half - 0.5) + 1).min(bounds.right()))
         };
         let clip = self.clip();
         let color = self.color(color);
@@ -562,7 +565,7 @@ impl<T: RasterTarget> State<'_, T> {
         // clip, so the work is the edges times the rows drawn (L5-F12).
         let rows = bounds.intersect(&clip);
         for y in rows.y..rows.bottom() {
-            row_runs(polygons, center(y), &mut runs);
+            row_runs(polygons, bounds, y, &mut runs);
             for &(first, end) in &runs {
                 any = true;
                 self.fill_run(y, first, end, clip, color);
@@ -577,7 +580,7 @@ impl<T: RasterTarget> State<'_, T> {
         let top = bounds.y.max(y.saturating_sub(FALLBACK_ROWS));
         let bottom = bounds.bottom().min(y.saturating_add(FALLBACK_ROWS));
         for row in top..bottom {
-            row_runs(polygons, center(row), &mut runs);
+            row_runs(polygons, bounds, row, &mut runs);
             if !runs.is_empty() {
                 return;
             }
@@ -693,11 +696,19 @@ struct Polygon {
     closed: bool,
 }
 
-/// The runs of units, as `(first, end)`, whose centres at height `y` have
-/// a non-zero winding number with respect to every polygon, each closed
+/// The runs of units, as `(first, end)`, of row `row` whose centres have a
+/// non-zero winding number with respect to every polygon, each closed
 /// implicitly (a fill closes an open figure). Replaces `runs`.
-fn row_runs(polygons: &[Polygon], y: f32, runs: &mut Vec<(i32, i32)>) {
+///
+/// A centre on an edge is in the shape left of it and above it, as in
+/// [`State::covered`]: a path covers what a rectangle of its shape does.
+///
+/// Cut to `bounds`, what the polygons cover: where an edge that ends far away
+/// crosses the row is rounded, and a unit beside the shape would be drawn or
+/// not by whether a clip leaves any of `bounds` to scan.
+fn row_runs(polygons: &[Polygon], bounds: GridRect, row: i32, runs: &mut Vec<(i32, i32)>) {
     runs.clear();
+    let y = center(row);
     // Where each edge crosses the row, and which way it goes.
     let mut crossings: Vec<(f32, i32)> = Vec::new();
     for polygon in polygons {
@@ -707,9 +718,9 @@ fn row_runs(polygons: &[Polygon], y: f32, runs: &mut Vec<(i32, i32)>) {
         }
         for index in 0..points.len() {
             let (a, b) = (points[index], points[(index + 1) % points.len()]);
-            let direction = if a.1 <= y && b.1 > y {
+            let direction = if a.1 < y && y <= b.1 {
                 1
-            } else if b.1 <= y && a.1 > y {
+            } else if b.1 < y && y <= a.1 {
                 -1
             } else {
                 continue;
@@ -723,10 +734,10 @@ fn row_runs(polygons: &[Polygon], y: f32, runs: &mut Vec<(i32, i32)>) {
     let mut winding = 0;
     for pair in crossings.windows(2) {
         winding += pair[0].1;
-        // Centres in [left, right) see exactly the crossings walked so far.
+        // Centres in (left, right] see exactly the crossings walked so far.
         let (right, left) = (pair[0].0, pair[1].0);
         if winding != 0 {
-            let (first, end) = (ceil_unit(left - 0.5), ceil_unit(right - 0.5));
+            let (first, end) = (floor_unit(left - 0.5) + 1, floor_unit(right - 0.5) + 1);
             match runs.last_mut() {
                 Some(last) if last.0 <= end => last.0 = first.min(last.0),
                 _ if end > first => runs.push((first, end)),
@@ -734,6 +745,10 @@ fn row_runs(polygons: &[Polygon], y: f32, runs: &mut Vec<(i32, i32)>) {
             }
         }
     }
+    runs.retain_mut(|(first, end)| {
+        (*first, *end) = ((*first).max(bounds.x), (*end).min(bounds.right()));
+        end > first
+    });
 }
 
 /// The edges a one-unit step from one unit to the next leaves by and

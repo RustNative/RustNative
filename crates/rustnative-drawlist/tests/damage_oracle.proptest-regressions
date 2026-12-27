@@ -1,0 +1,10 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc a047d154c06e7bd10f95a23231b6fc773fbf09b1d08e94445a729e335085233b # shrinks to frames = [[Translate(19.583181, -5.5064588), Triangle(Vec2 { x: Scalar(-7.580033), y: Scalar(93.42178) }, Vec2 { x: Scalar(0.0), y: Scalar(235.19443) }, Vec2 { x: Scalar(7897538.5), y: Scalar(5983226.5) }, 0)]], order = 0
+cc 613f5dc75171f1b313a19391066d9856dcf465a3e48bbf584c6c3b8081495123 # shrinks to frames = [[FillRect(RectF { x: Scalar(-14.667944), y: Scalar(60.79409), width: Scalar(35.055336), height: Scalar(85.21561) }, 0)], [Text(Vec2 { x: Scalar(115.75), y: Scalar(48.980183) }, "a", 46.508358, 0)]], order = 0
+cc 2b929d4274b3b78f0df91452c929ef3fc56e91d2d1a6ce8d3923c11b6958b9fc # shrinks to frames = [[Text(Vec2 { x: Scalar(0.0), y: Scalar(0.0) }, " ", 0.0, 0)], [Ellipse(RectF { x: Scalar(0.0), y: Scalar(56.02809), width: Scalar(72.35145), height: Scalar(126.546455) }, 0), Image(ImageData { width: 2, height: 2, pixels: [0, 0, 0, 0, 0, 0, 0, 64, 149, 0, 132, 154, 214, 120, 148, 184], premultiplied: false }, RectF { x: Scalar(-37.40864), y: Scalar(141.28674), width: Scalar(194.90462), height: Scalar(117.13922) })]], order = 12426490019713227621
+cc 4c694898e61e1e12888328bb7bdab54fe1efba64d7a55d0b37f1e8d1c6da7bcc # shrinks to frames = [[Opacity(0.0), Ellipse(RectF { x: Scalar(152.53731), y: Scalar(0.0), width: Scalar(29.534517), height: Scalar(67.72867) }, 0)]], order = 0
