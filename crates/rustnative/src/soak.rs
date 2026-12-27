@@ -3,11 +3,12 @@
 //! It builds `examples/soak-app` (or runs the one `--app` names), waits for
 //! the scenario's first finished round, runs it for `--hours` from there,
 //! and samples the process every 10 seconds (more often in a run too short
-//! for that): its resident set and peak, its handles (file descriptors on
-//! Linux), its threads — read by [`crate::bench::usage`], the sampler
-//! `rustnative bench` uses — and the live heap bytes and finished rounds
-//! the scenario prints from its counting allocator. Every sample is a row
-//! of a CSV (`target/soak-<scenario>.csv` unless `--csv` says otherwise).
+//! for that): its resident set and peak (none on macOS), its handles (file
+//! descriptors on Linux and macOS), its threads — read by
+//! [`crate::bench::usage`], the sampler `rustnative bench` uses — and the
+//! live heap bytes and finished rounds the scenario prints from its
+//! counting allocator. Every sample is a row of a CSV
+//! (`target/soak-<scenario>.csv` unless `--csv` says otherwise).
 //!
 //! The verdict is a slope per measure: the least-squares fit over the last
 //! 80 % of the samples (the first 20 % are warm-up), as a percentage of the
@@ -279,8 +280,12 @@ fn measure(
         let (heap, ops) = read();
         let sample = Sample { seconds, usage, heap_mb: heap / (1024.0 * 1024.0), ops };
         write(format!(
-            "{seconds:.1},{:.3},{:.3},{:.3},{},{},{ops}\n",
-            usage.resident_mb, usage.peak_resident_mb, sample.heap_mb, usage.handles, usage.threads
+            "{seconds:.1},{:.3},{},{:.3},{},{},{ops}\n",
+            usage.resident_mb,
+            usage.peak_resident_mb.map_or_else(String::new, |peak| format!("{peak:.3}")),
+            sample.heap_mb,
+            usage.handles,
+            usage.threads
         ))?;
         samples.push(sample);
     }
@@ -397,7 +402,7 @@ mod tests {
 
     fn sample(seconds: f64, resident_mb: f64) -> Sample {
         let usage =
-            Usage { resident_mb, peak_resident_mb: resident_mb, handles: 50.0, threads: 4.0 };
+            Usage { resident_mb, peak_resident_mb: Some(resident_mb), handles: 50.0, threads: 4.0 };
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss, reason = "test data")]
         let ops = seconds as u64;
         Sample { seconds, usage, heap_mb: resident_mb / 2.0, ops }
@@ -581,7 +586,8 @@ mod tests {
     fn a_sample_that_cannot_be_read_is_skipped_and_too_many_in_a_row_fail() {
         let csv = std::env::temp_dir()
             .join(format!("rustnative-soak-test-misses-{}.csv", std::process::id()));
-        let usage = Usage { resident_mb: 10.0, peak_resident_mb: 10.0, handles: 5.0, threads: 1.0 };
+        let usage =
+            Usage { resident_mb: 10.0, peak_resident_mb: Some(10.0), handles: 5.0, threads: 1.0 };
         // Every other read fails: those samples are skipped, the run goes on.
         let mut calls = 0;
         let mut flaky = |_pid: u32| {
@@ -609,7 +615,8 @@ mod tests {
     fn a_run_with_slow_reads_is_extended_to_three_samples() {
         let csv = std::env::temp_dir()
             .join(format!("rustnative-soak-test-slow-{}.csv", std::process::id()));
-        let usage = Usage { resident_mb: 10.0, peak_resident_mb: 10.0, handles: 5.0, threads: 1.0 };
+        let usage =
+            Usage { resident_mb: 10.0, peak_resident_mb: Some(10.0), handles: 5.0, threads: 1.0 };
         // Each read takes longer than the whole one-second run.
         let mut slow = |_pid: u32| {
             std::thread::sleep(Duration::from_millis(1200));

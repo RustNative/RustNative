@@ -38,7 +38,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         # `headless-churn` and `tui-churn` are U32's variants: new node ids
         # and colours every frame, so a data-keyed cache with no bound grows.
         scenario: [server, live, sync, durable, tui, headless, headless-churn, tui-churn]
@@ -46,6 +46,8 @@ jobs:
           - os: ubuntu-latest
             hours: 5
           - os: windows-latest
+            hours: 1
+          - os: macos-latest
             hours: 1
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

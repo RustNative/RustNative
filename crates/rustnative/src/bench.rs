@@ -705,20 +705,24 @@ fn kilobytes(path: &Path) -> Result<f64> {
 pub(crate) struct Usage {
     /// Its resident set (working set on Windows), in megabytes.
     pub resident_mb: f64,
-    /// The largest its resident set has been, in megabytes.
-    pub peak_resident_mb: f64,
-    /// Its open handles (Windows) or file descriptors (Linux).
+    /// The largest its resident set has been, in megabytes. No tool of macOS
+    /// tells it of another process.
+    pub peak_resident_mb: Option<f64>,
+    /// Its open handles (Windows) or file descriptors (Linux, macOS).
     pub handles: f64,
     /// Its threads.
     pub threads: f64,
 }
 
-/// What process `pid` holds now: `/proc/<pid>` on Linux, `Get-Process` on
-/// Windows. `None` once it has exited, when it cannot be read, or
-/// elsewhere.
+/// What process `pid` holds now: `/proc/<pid>` on Linux, `ps` and `lsof` on
+/// macOS, `Get-Process` on Windows. `None` once it has exited, when it cannot
+/// be read, or elsewhere.
 pub(crate) fn usage(pid: u32) -> Option<Usage> {
     if cfg!(target_os = "linux") {
         return usage_linux(&Path::new("/proc").join(pid.to_string()));
+    }
+    if cfg!(target_os = "macos") {
+        return usage_macos(pid);
     }
     if !cfg!(windows) {
         return None;
@@ -736,7 +740,7 @@ pub(crate) fn usage(pid: u32) -> Option<Usage> {
     let megabytes = 1024.0 * 1024.0;
     Some(Usage {
         resident_mb: resident / megabytes,
-        peak_resident_mb: peak / megabytes,
+        peak_resident_mb: Some(peak / megabytes),
         handles,
         threads,
     })
@@ -807,9 +811,33 @@ fn usage_linux(process: &Path) -> Option<Usage> {
     let handles = f64::from(u32::try_from(descriptors).unwrap_or(u32::MAX));
     Some(Usage {
         resident_mb: status_field(&status, "VmRSS:")? / 1024.0,
-        peak_resident_mb: status_field(&status, "VmHWM:")? / 1024.0,
+        peak_resident_mb: Some(status_field(&status, "VmHWM:")? / 1024.0),
         handles,
         threads: status_field(&status, "Threads:")?,
+    })
+}
+
+/// `pid` as macOS' own tools tell it.
+fn usage_macos(pid: u32) -> Option<Usage> {
+    let pid = pid.to_string();
+    let told = |program: &str, arguments: &[&str]| {
+        let output = Command::new(program).args(arguments).args(["-p", &pid]).output().ok()?;
+        // Each fails for a process that is gone, `lsof` also for one that
+        // has ended and is not yet waited for.
+        output.status.success().then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+    };
+    let kilobytes: f64 = told("/bin/ps", &["-o", "rss="])?.trim().parse().ok()?;
+    // A line for each thread, under a line of titles. `-c`: the program's
+    // arguments, which may have lines of their own, are left out.
+    let threads = told("/bin/ps", &["-M", "-c"])?.lines().skip(1).count();
+    // A line `f<number>` for each descriptor, and one for the process.
+    let descriptors = told("/usr/sbin/lsof", &["-nP", "-a", "-d", "0-1048575", "-Ff"])?;
+    let descriptors = descriptors.lines().filter(|line| line.starts_with('f')).count();
+    Some(Usage {
+        resident_mb: kilobytes / 1024.0,
+        peak_resident_mb: None,
+        handles: f64::from(u32::try_from(descriptors).ok()?),
+        threads: f64::from(u32::try_from(threads).ok()?),
     })
 }
 
@@ -1000,15 +1028,54 @@ mod tests {
     // resident set, peak, descriptors, and threads, read by pid.
     #[test]
     fn a_process_s_usage_is_read_by_its_id() {
-        if !cfg!(any(windows, target_os = "linux")) {
+        if !cfg!(any(windows, target_os = "linux", target_os = "macos")) {
             return;
         }
         let usage = usage(std::process::id()).unwrap();
         assert!(usage.resident_mb > 0.0, "{usage:?}");
-        assert!(usage.peak_resident_mb >= usage.resident_mb, "{usage:?}");
+        let peak = usage.peak_resident_mb;
+        assert_eq!(peak.is_none(), cfg!(target_os = "macos"), "{usage:?}");
+        assert!(peak.is_none_or(|peak| peak >= usage.resident_mb), "{usage:?}");
         assert!(usage.handles >= 3.0, "standard input, output, and error at least: {usage:?}");
         assert!(usage.threads >= 1.0, "{usage:?}");
         assert_eq!(super::usage(u32::MAX), None, "no such process");
+    }
+
+    // What the soak judges: memory, descriptors and threads that a process
+    // took are seen.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn what_a_process_takes_is_seen_in_its_usage_on_macos() {
+        let of_this = || usage(std::process::id()).unwrap();
+        let before = of_this();
+        let memory = std::hint::black_box(vec![1u8; 64 << 20]);
+        let files: Vec<_> = (0..100).map(|_| std::fs::File::open("/dev/null").unwrap()).collect();
+        let all = std::sync::Arc::new(std::sync::Barrier::new(21));
+        let threads = [(); 20].map(|()| {
+            let all = all.clone();
+            std::thread::spawn(move || all.wait())
+        });
+        let after = of_this();
+        all.wait();
+        drop((files, memory));
+        for thread in threads {
+            thread.join().unwrap();
+        }
+        assert!(after.resident_mb > before.resident_mb + 32.0, "{before:?} {after:?}");
+        assert!(after.handles > before.handles + 80.0, "{before:?} {after:?}");
+        assert!(after.threads > before.threads + 10.0, "{before:?} {after:?}");
+
+        // One that has ended uses nothing, which is not a low reading.
+        let mut ended = Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        let running = usage(ended.id());
+        ended.kill().unwrap();
+        let gone = (0..100).any(|_| {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            usage(ended.id()).is_none()
+        });
+        ended.wait().unwrap();
+        assert!(running.is_some());
+        assert!(gone, "an ended process still has a usage");
     }
 
     #[test]
