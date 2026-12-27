@@ -32,8 +32,8 @@ impl TypeMap {
 
 /// Whether a handler read something that differs from one visitor to the
 /// next and that the response cache's key does not hold — a cookie, the
-/// session or another middleware value, the client's address, a header
-/// other than `Accept` and `Accept-Language`. A response built after such
+/// session or another middleware value, the client's address, the body, a
+/// header other than `Accept` and `Accept-Language`. A response built after such
 /// a read is never shared (`L9-F9`, `L9-F38`): the request records it as
 /// the handler reads, so no handler has to remember to say so.
 #[derive(Clone, Default)]
@@ -129,9 +129,13 @@ impl RequestContext {
         &self.headers
     }
 
-    /// The body.
+    /// The body. The response cache's key does not hold it, so reading it
+    /// makes the response personal. What builds a handler's parameter from the
+    /// body asks here (migration, 2026-12, `L9-F9`: a cached `GET` that read a
+    /// body answered everyone with one caller's).
     #[must_use]
     pub fn body(&self) -> &Bytes {
+        self.personal.note();
         &self.body
     }
 
@@ -335,7 +339,7 @@ pub struct Form<T>(pub T);
 
 impl<T: DeserializeOwned> FromRequest for Form<T> {
     fn from_request(request: &RequestContext) -> Result<Self, ServerError> {
-        let text = std::str::from_utf8(&request.body)
+        let text = std::str::from_utf8(request.body())
             .map_err(|_| ServerError::bad_request("The form is not UTF-8"))?;
         let pairs = form_pairs(text)?.into_iter().filter(|(key, _)| key != "_csrf").collect();
         pairs_to(pairs).map(Form)
@@ -355,6 +359,9 @@ fn is_json(value: &str) -> bool {
 /// refused with a `415` before it is read.
 impl<T: DeserializeOwned> FromRequest for Json<T> {
     fn from_request(request: &RequestContext) -> Result<Self, ServerError> {
+        // Before its type is looked at: an `Option` of this answers a body of
+        // another type, too.
+        let body = request.body();
         let content_type = request.headers.get(http::header::CONTENT_TYPE);
         if !content_type.and_then(|value| value.to_str().ok()).is_some_and(is_json) {
             return Err(ServerError::new(
@@ -362,7 +369,7 @@ impl<T: DeserializeOwned> FromRequest for Json<T> {
                 "The body must be sent as application/json",
             ));
         }
-        serde_json::from_slice(&request.body)
+        serde_json::from_slice(body)
             .map(Json)
             .map_err(|error| ServerError::bad_request(format!("Invalid JSON: {error}")))
     }
@@ -398,7 +405,7 @@ impl FromRequest for HeaderMap {
 /// The raw body.
 impl FromRequest for Bytes {
     fn from_request(request: &RequestContext) -> Result<Self, ServerError> {
-        Ok(request.body.clone())
+        Ok(request.body().clone())
     }
 }
 

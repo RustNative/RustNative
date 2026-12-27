@@ -478,6 +478,24 @@ async fn hello_headers(headers: http::HeaderMap) -> String {
     format!("hello {cookie}")
 }
 
+async fn hello_body(name: Bytes) -> String {
+    String::from_utf8_lossy(&name).into_owned()
+}
+
+#[derive(Deserialize)]
+struct Named {
+    name: String,
+}
+
+async fn hello_form(Form(named): Form<Named>) -> String {
+    named.name
+}
+
+/// Greets who says it in JSON, and anyone else as a stranger.
+async fn hello_json(named: Option<Json<Named>>) -> String {
+    named.map_or_else(|| "stranger".to_owned(), |Json(named)| named.name)
+}
+
 async fn notes() -> &'static str {
     "the notes"
 }
@@ -491,6 +509,10 @@ async fn a_cached_route_never_replays_a_personalised_answer() {
     let service = ServerApp::new()
         .route("/hello", get(hello).public().cached(&["hello"], ttl))
         .route("/headers", get(hello_headers).public().cached(&["hello"], ttl))
+        .route("/body", get(hello_body).public().cached(&["hello"], ttl))
+        .route("/form", get(hello_form).public().cached(&["hello"], ttl))
+        .route("/json", get(hello_json).public().cached(&["hello"], ttl))
+        .route("/type", get(hello_json).public().cached(&["hello"], ttl))
         .route("/notes", get(notes).public().cached(&["notes"], ttl))
         .into_service();
     for path in ["/hello", "/headers"] {
@@ -506,6 +528,25 @@ async fn a_cached_route_never_replays_a_personalised_answer() {
             assert!(text(&response).contains(name), "{path} for {name}: {}", text(&response));
         }
     }
+    // The key does not hold a body either, nor what type it has.
+    for name in ["alice", "bob"] {
+        for (path, kind, body) in [
+            ("/body", "text/plain", name.to_owned()),
+            ("/form", "application/x-www-form-urlencoded", format!("name={name}")),
+            ("/json", "application/json", format!("{{\"name\":\"{name}\"}}")),
+        ] {
+            let request = request("GET", path).header("content-type", kind);
+            let response = send(&service, request.body(Bytes::from(body)).unwrap()).await;
+            assert_eq!(text(&response), name, "{path}");
+        }
+    }
+    for (kind, name) in [("text/plain", "stranger"), ("application/json", "carol")] {
+        let request = request("GET", "/type").header("content-type", kind);
+        let body = Bytes::from_static(b"{\"name\":\"carol\"}");
+        let response = send(&service, request.body(body).unwrap()).await;
+        assert_eq!(text(&response), name, "{kind}");
+    }
+
     send(&service, request("GET", "/notes").body(Bytes::new()).unwrap()).await;
     let again = send(&service, request("GET", "/notes").body(Bytes::new()).unwrap()).await;
     assert_eq!(again.headers()["x-cache"], "hit");
