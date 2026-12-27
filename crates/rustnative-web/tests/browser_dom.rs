@@ -9,8 +9,9 @@
 )]
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, CalendarDate, EdgeInsets, LayoutDirection, LayoutStyle,
-    Node, RowStyle, SizeMode, Theme, classes,
+    AccessibilityInfo, AccessibilityRole, Alignment, CalendarDate, ColumnStyle, EdgeInsets,
+    GridPlacement, GridStyle, LayoutDirection, LayoutEngine, LayoutStyle, Node, NodeId, RowStyle,
+    Size, SizeMode, Theme, Track, TreeSnapshot, classes,
 };
 use rustnative_web_testing::{Response, StaticServer, browser_or_skip, browser_with_or_skip};
 
@@ -196,4 +197,119 @@ fn every_node_kind_is_its_semantic_element_under_a_strict_policy() {
     assert_eq!(padding(&page), "32px");
     let color = page.eval("getComputedStyle(document.getElementById('styled')).color").unwrap();
     assert_eq!(color, "rgb(255, 0, 0)");
+}
+
+/// How many grids the browser is asked about.
+const GRIDS: usize = 300;
+
+/// Grids of random tracks around children of random fixed sizes, each as
+/// large as it asks to be or, one in four, so large that all fit in their
+/// fractions; always the same ones.
+/// The answer has the key of every grid and child.
+fn random_grids() -> (Node, Vec<String>) {
+    let mut state = 20_261_227_u64;
+    let mut below = |end: u32| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        u32::try_from(state % u64::from(end)).unwrap()
+    };
+    let mut keys = Vec::new();
+    let nothing = ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0);
+    let rows = (0..GRIDS).map(|index| {
+        let mut tracks = |most: u32| {
+            let kinds = (0..=below(most)).map(|_| below(7)).collect::<Vec<_>>();
+            let track = |kind| match kind {
+                0 => Track::Fixed(below(80)),
+                1..=3 => Track::Auto,
+                _ => Track::Fraction(1 + u16::try_from(below(4)).unwrap()),
+            };
+            kinds.into_iter().map(track).collect::<Vec<_>>()
+        };
+        let (columns, rows) = (tracks(4), tracks(3));
+        let style =
+            GridStyle::new(columns.clone()).rows(rows.clone()).gap([0, 0, 7][below(3) as usize]);
+        let children = (0..=below(5))
+            .map(|child| {
+                let mut place = |tracks: usize| {
+                    let start = below(u32::try_from(tracks).unwrap());
+                    (start as usize, 1)
+                };
+                let ((column, column_span), (row, row_span)) =
+                    (place(columns.len()), place(rows.len()));
+                let key = format!("g{index}-{child}");
+                keys.push(key.clone());
+                // Where fixed tracks cut a child, the page cuts it without
+                // its margin and the engine with it (OWED.md): there it has
+                // none.
+                let cut = |tracks: &[Track]| tracks.iter().all(|at| matches!(at, Track::Fixed(_)));
+                let cut =
+                    cut(&columns[column..column + column_span]) || cut(&rows[row..row + row_span]);
+                let margin = if cut { 0 } else { i32::try_from(below(2) * 3).unwrap() };
+                let layout = LayoutStyle::new()
+                    .width(SizeMode::Fixed(below(300)))
+                    .height(SizeMode::Fixed(below(120)))
+                    .margin(EdgeInsets::all(margin))
+                    .grid(GridPlacement::at(row, column).span(row_span, column_span));
+                Node::column_with_layout(key, [], layout, nothing)
+            })
+            .collect::<Vec<_>>();
+        let width = if below(4) == 0 { SizeMode::Fixed(10_000) } else { SizeMode::Auto };
+        let key = format!("g{index}");
+        keys.push(key.clone());
+        let grid = Node::grid(key, style, LayoutStyle::new().width(width), children);
+        let start = RowStyle::new().align_items(Alignment::Start);
+        let wide = LayoutStyle::new().width(SizeMode::Fixed(20_000));
+        Node::row_with_layout(format!("row{index}"), [grid], wide, start)
+    });
+    let rows = rows.collect::<Vec<_>>();
+    (Node::column("root", rows), keys)
+}
+
+// The tracks of a grid are the engine's on every other host and the
+// browser's own here: both make them the same, but for the whole pixels the
+// engine keeps to, of which a few may meet in one place.
+#[test]
+fn random_grids_are_laid_out_as_the_browser_lays_them_out() {
+    let Some(browser) = browser_or_skip("random_grids_are_laid_out_as_the_browser_lays_them_out")
+    else {
+        return;
+    };
+    let (view, keys) = random_grids();
+    let server = StaticServer::start().unwrap();
+    server.set("/", Response::ok("text/html; charset=utf-8", document(&view)));
+    let page = browser.page().unwrap();
+    page.goto(&server.url("/")).unwrap();
+    let found = page
+        .eval(&format!(
+            "{}.map((key) => {{ const of = (id) => document.getElementById(id).getBoundingClientRect(); \
+             const [box, grid] = [of(key), of(key.split('-')[0])]; \
+             return [box.x - grid.x, box.y - grid.y, box.width, box.height]; }})",
+            serde_json::to_string(&keys).unwrap()
+        ))
+        .unwrap();
+    let snapshot = TreeSnapshot::from_node(&view).unwrap();
+    let rects = LayoutEngine::new().layout(&snapshot, Size::new(20_000, 1000));
+    let rect = |key: &str| rects[&NodeId::from_key(key)];
+    let mut wrong = Vec::new();
+    for (key, found) in keys.iter().zip(found.as_array().unwrap()) {
+        // A child's place is in its grid already, and a grid's is in its row.
+        let own = rect(key);
+        let at = if key.contains('-') { [own.x, own.y] } else { [0, 0] };
+        let expected = [at[0], at[1], own.width, own.height];
+        let found = found.as_array().unwrap().iter().map(|at| at.as_f64().unwrap());
+        if found.clone().zip(expected).any(|(found, own)| (found - f64::from(own)).abs() > 2.5) {
+            wrong.push(format!(
+                "{key}: {:?} in the browser, {expected:?} here",
+                found.collect::<Vec<_>>()
+            ));
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {}: {:#?}",
+        wrong.len(),
+        keys.len(),
+        &wrong[..wrong.len().min(8)]
+    );
 }

@@ -172,10 +172,10 @@ pub(crate) fn place(columns: usize, placements: &[Option<GridPlacement>]) -> Vec
     placed.into_iter().map(|slot| slot.unwrap_or(GridPlacement::at(0, 0))).collect()
 }
 
-/// Sizes `tracks` (with `extra` implicit `Auto` tracks) to fill `available`
+/// Sizes `count` tracks (those past `tracks` are `Auto`) to fill `available`
 /// minus the gaps: fixed first, then auto at `natural`, then fractions share
-/// what is left. With no `available` (measuring), fractions take their
-/// natural size.
+/// what is left, all of it. With no `available` (measuring), fractions are as
+/// long as makes each fit what is in it, as CSS makes them.
 #[must_use]
 pub(crate) fn size_tracks(
     tracks: &[Track],
@@ -185,37 +185,75 @@ pub(crate) fn size_tracks(
     available: Option<i32>,
 ) -> Vec<i32> {
     let track = |index: usize| tracks.get(index).copied().unwrap_or(Track::Auto);
+    let natural = |index: usize| natural.get(index).copied().unwrap_or(0);
     let mut sizes = (0..count)
         .map(|index| match track(index) {
             Track::Fixed(size) => i32::try_from(size).unwrap_or(i32::MAX),
-            Track::Auto => natural.get(index).copied().unwrap_or(0),
+            Track::Auto => natural(index),
             Track::Fraction(_) => 0,
         })
         .collect::<Vec<_>>();
-    let shares: i64 = (0..count)
-        .map(|index| match track(index) {
-            Track::Fraction(share) => i64::from(share),
-            _ => 0,
-        })
-        .sum();
-    if shares > 0 {
-        let gaps =
-            gap.max(0).saturating_mul(i32::try_from(count.saturating_sub(1)).unwrap_or(i32::MAX));
-        let used: i32 = sizes.iter().copied().fold(0, i32::saturating_add);
-        for (index, size) in sizes.iter_mut().enumerate() {
-            if let Track::Fraction(share) = track(index) {
-                *size = match available {
-                    Some(available) => {
-                        let left =
-                            i64::from(available.saturating_sub(used).saturating_sub(gaps).max(0));
-                        i32::try_from(left * i64::from(share) / shares).unwrap_or(0)
-                    }
-                    None => natural.get(index).copied().unwrap_or(0),
-                };
-            }
-        }
+    let share = |index: usize| match track(index) {
+        Track::Fraction(share) => u32::from(share),
+        Track::Fixed(_) | Track::Auto => 0,
+    };
+    let all = (0..count).map(|index| u64::from(share(index))).sum::<u64>();
+    let left = available.map_or_else(
+        || {
+            // As long together as gives each what is in it.
+            let together = |index: usize| {
+                let wanted = u128::try_from(natural(index)).unwrap_or(0);
+                let own = u128::from(share(index));
+                (own > 0).then(|| (wanted * u128::from(all)).div_ceil(own))
+            };
+            i64::try_from((0..count).filter_map(together).max().unwrap_or(0)).unwrap_or(i64::MAX)
+        },
+        |available| i64::from(available).saturating_sub(length(&sizes, gap)),
+    );
+    let mut shares = Shares::new(left, all);
+    for (index, size) in sizes.iter_mut().enumerate() {
+        *size = size.saturating_add(shares.next(share(index)));
     }
     sizes
+}
+
+/// `sizes` and the gaps between them.
+fn length(sizes: &[i32], gap: i32) -> i64 {
+    let gaps = i64::try_from(sizes.len().saturating_sub(1)).unwrap_or(i64::MAX);
+    sizes
+        .iter()
+        .map(|size| i64::from(*size))
+        .fold(i64::from(gap.max(0)).saturating_mul(gaps), i64::saturating_add)
+}
+
+/// Divides a length in whole pixels, nothing left over. Neighbours are
+/// together at least their part of it rounded down, so a length of which
+/// their part is as long as a child holds that child.
+struct Shares {
+    length: u128,
+    all: u128,
+    counted: u128,
+    given: u128,
+}
+
+impl Shares {
+    /// `length` (nothing if below none) among `all` shares.
+    fn new(length: i64, all: u64) -> Self {
+        let length = u128::try_from(length).unwrap_or(0);
+        Self { length, all: all.into(), counted: 0, given: 0 }
+    }
+
+    /// The part of the next `shares`.
+    fn next(&mut self, shares: u32) -> i32 {
+        if shares == 0 {
+            return 0;
+        }
+        self.counted += u128::from(shares);
+        let until = (self.length * self.counted).div_ceil(self.all.max(1));
+        let part = until - self.given;
+        self.given = until;
+        i32::try_from(part).unwrap_or(i32::MAX)
+    }
 }
 
 #[cfg(test)]
@@ -284,5 +322,27 @@ mod tests {
         );
         // 400 - 100 - 50 - 3 gaps of 10 = 220, shared 1:3.
         assert_eq!(sizes, vec![100, 50, 55, 165]);
+        // Nothing of what is left is lost to rounding.
+        assert_eq!(size_tracks(&[Track::Fraction(1); 3], 3, &[], 0, Some(100)), [34, 33, 33]);
+    }
+
+    // While a grid measures itself, its fractions are long enough for each to
+    // hold what is in it once they share just that length.
+    #[test]
+    fn measured_fractions_hold_what_is_in_them() {
+        let one = Track::Fraction(1);
+        assert_eq!(size_tracks(&[one, one], 2, &[100, 0], 0, None), [100, 100]);
+        assert_eq!(size_tracks(&[one, Track::Fraction(3)], 2, &[100, 50], 0, None), [100, 300]);
+        assert_eq!(size_tracks(&[Track::Auto, one], 2, &[40, 30], 8, None), [40, 30]);
+        for shares in [[2, 3, 5], [7, 1, 65_535], [1, 1, 1]] {
+            let tracks = shares.map(Track::Fraction);
+            for natural in [[1, 0, 0], [0, 99, 0], [0, 7, 101], [33, 34, 35]] {
+                let measured = size_tracks(&tracks, 3, &natural, 0, None);
+                let whole = measured.iter().sum();
+                assert_eq!(size_tracks(&tracks, 3, &[], 0, Some(whole)), measured);
+                let fits = measured.iter().zip(natural).all(|(size, wanted)| *size >= wanted);
+                assert!(fits, "{shares:?}: {measured:?} around {natural:?}");
+            }
+        }
     }
 }

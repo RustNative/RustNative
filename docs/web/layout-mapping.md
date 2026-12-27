@@ -99,6 +99,15 @@ Named here rather than discovered:
 - **Pixel distribution.** When space left over is shared by several filling
   children, the engine gives whole pixels and the remainder to the first;
   the browser shares fractional pixels and snaps to device pixels.
+- **Fractions of a grid.** `Fraction` tracks share what is left in whole
+  pixels too, the first ones taking the pixels left over (100 in three is
+  34, 33, 33), where a browser keeps a third of a pixel. In a grid nothing
+  gives a size they are as long as `fr` makes them. In one with less room
+  than its content asks for, a browser keeps an `fr` track as long as a child
+  of a fixed size in it, and the engine cuts the child at the track's share.
+- **Margins in a cell that cuts.** Where fixed tracks are smaller than a child
+  of a fixed size, a browser cuts the child at its cell and its margin lies
+  past that; the engine cuts it at what the margin leaves of the cell.
 - **Text metrics.** Wrapping and natural sizes come from the browser's fonts,
   so a label's measured size differs from a native backend's by what the
   fonts differ by.

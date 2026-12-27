@@ -525,6 +525,18 @@
 //!   it, or give it mode `0700`. [`crash::install`] and `install_in` return a
 //!   `Result` that says why capture is off; `install` returned a `bool`.
 //!
+//! # Migration notes (2026-12, `L3-RP7`)
+//!
+//! - **A grid with [`Track::Fraction`] tracks that nothing gives a size** is
+//!   as large as makes every child in such a track fit, as `fr` is in CSS:
+//!   two of one share with a child 100 wide in the first are 100 each. It was
+//!   as large as its children together, 100, and then gave each track its
+//!   share of that, 50, and cut the child.
+//! - **What `Fraction` tracks share is shared to the last pixel**, the first
+//!   tracks taking those left over: 100 in three is 34, 33, 33. Each was
+//!   rounded down, so up to a pixel a track stayed empty at the grid's end.
+//!   A picture of such a grid may move by a pixel or two.
+//!
 //! # Migration note (2026-12, `U46`)
 //!
 //! [`StateStore::update`] is a new required method: see [`persistence`].
