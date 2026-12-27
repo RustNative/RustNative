@@ -14,6 +14,13 @@
 //! - [`DeviceModel`] maps typed state to a standard device data model's
 //!   resource paths (LwM2M/IPSO object/instance/resource); commissioning is
 //!   the existing stacks' job (`docs/sync.md`).
+//!
+//! A stamp far ahead of the clock that reads it is not believed, on either
+//! side: a device whose clock was wrong once would otherwise be deaf, or
+//! unheard, until that time comes.
+//!
+//! Migrating: [`Twin::report`] takes the cloud's [`HlcClock`], and refuses a
+//! report whose stamp is past its drift bound ([`DeviceError::Drift`]).
 
 use std::collections::BTreeMap;
 
@@ -21,7 +28,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::clock::Hlc;
+use crate::clock::{ClockDrift, DEFAULT_MAX_DRIFT, Hlc, HlcClock};
 
 /// Why a device payload or report was not taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +45,9 @@ pub enum DeviceError {
         /// The newest version the cloud declared.
         desired: u64,
     },
+    /// A report is stamped too far ahead of the cloud's clock: the device's
+    /// clock is wrong. Taken, it would outrank every later report.
+    Drift(ClockDrift),
 }
 
 impl std::fmt::Display for DeviceError {
@@ -49,6 +59,7 @@ impl std::fmt::Display for DeviceError {
                 formatter,
                 "a report for desired version {reported}, but only {desired} was declared"
             ),
+            Self::Drift(drift) => write!(formatter, "a report is not taken: {drift}"),
         }
     }
 }
@@ -87,21 +98,28 @@ impl<T: Clone + PartialEq> Twin<T> {
         self.desired = Versioned { value, version: self.desired.version + 1, stamp };
     }
 
-    /// Records a report, unless it is stamped no later than the one held
-    /// (a late duplicate, which is ignored).
+    /// Records a report that arrived now, by the cloud's `clock`, unless it
+    /// is stamped no later than the one held (a late duplicate, which is
+    /// ignored). A held report that is itself stamped too far ahead, taken
+    /// by an earlier version, gives way to the next one.
     ///
     /// # Errors
     ///
-    /// The report claims a desired version newer than this twin's; it is
-    /// not recorded.
-    pub fn report(&mut self, reported: Versioned<T>) -> Result<(), DeviceError> {
+    /// The report claims a desired version newer than this twin's, or its
+    /// stamp is further ahead of `clock` than its drift bound; it is not
+    /// recorded. Tell the device's owner to set its clock.
+    pub fn report(&mut self, reported: Versioned<T>, clock: &HlcClock) -> Result<(), DeviceError> {
         if reported.version > self.desired.version {
             return Err(DeviceError::AheadOfDesired {
                 reported: reported.version,
                 desired: self.desired.version,
             });
         }
-        if self.reported.as_ref().is_none_or(|current| reported.stamp > current.stamp) {
+        // The next desire is stamped after this report, too.
+        clock.observe(reported.stamp).map_err(DeviceError::Drift)?;
+        if self.reported.as_ref().is_none_or(|current| {
+            reported.stamp > current.stamp || clock.check(current.stamp).is_err()
+        }) {
             self.reported = Some(reported);
         }
         Ok(())
@@ -122,7 +140,9 @@ pub enum DevicePolicy {
     /// The cloud's desire wins; a local change is undone at the next
     /// desired state.
     DesiredWins,
-    /// The later of the two (by clock) wins.
+    /// The later of the two (by clock) wins. A local change stamped more
+    /// than [`DEFAULT_MAX_DRIFT`] ahead of the device's present clock, as
+    /// after a time when that clock was wrong, is not the later one.
     LastWriterWins,
 }
 
@@ -182,7 +202,10 @@ impl<T: Clone + PartialEq> DeviceAgent<T> {
         if desired.version <= self.current.version {
             return Ok(());
         }
-        if policy == DevicePolicy::LastWriterWins && self.current.stamp > desired.stamp {
+        let drift = u64::try_from(DEFAULT_MAX_DRIFT.as_millis()).unwrap_or(u64::MAX);
+        let believed = self.current.stamp.wall <= now.wall.saturating_add(drift);
+        if policy == DevicePolicy::LastWriterWins && believed && self.current.stamp > desired.stamp
+        {
             // The local change is newer: report it as the answer to this
             // desire, and let the cloud see what the device chose.
             self.current.version = desired.version;

@@ -1,5 +1,5 @@
-//! A twin refuses a report ahead of its desire, device payloads fail with
-//! a typed error, and the payload format is pinned by a frozen fixture
+//! A twin refuses a report ahead of its desire or far ahead of its clock,
+//! device payloads fail with a typed error, and the payload format is pinned by a frozen fixture
 //! (L9-F34, Task 2.4, Task L9b.5).
 
 #![allow(
@@ -8,8 +8,14 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
-use rustnative_sync::Hlc;
-use rustnative_sync::device::{DeviceError, Twin, Versioned, decode, encode};
+use std::sync::Arc;
+use std::time::Duration;
+
+use rustnative_core::ManualClock;
+use rustnative_sync::device::{
+    Actuate, DeviceAgent, DeviceError, DevicePolicy, Twin, Versioned, decode, encode,
+};
+use rustnative_sync::{ClockDrift, Hlc, HlcClock};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -21,16 +27,83 @@ fn stamp(wall: u64) -> Hlc {
     Hlc { wall, counter: 0, replica: 2 }
 }
 
+/// The cloud's clock, at 1 000 000 ms.
+fn cloud() -> HlcClock {
+    HlcClock::with_clock(1, Arc::new(ManualClock::new()), Duration::from_secs(1_000))
+}
+
+fn report(target: i32, stamp: Hlc) -> Versioned<Thermostat> {
+    Versioned { value: Thermostat { target }, version: 1, stamp }
+}
+
 // L9-F34
 #[test]
 fn a_report_ahead_of_the_desire_is_refused() {
     let mut twin = Twin::new(Thermostat { target: 21 }, stamp(1));
     let forged = Versioned { value: Thermostat { target: 21 }, version: 9, stamp: stamp(5) };
-    assert_eq!(twin.report(forged), Err(DeviceError::AheadOfDesired { reported: 9, desired: 1 }));
+    assert_eq!(
+        twin.report(forged, &cloud()),
+        Err(DeviceError::AheadOfDesired { reported: 9, desired: 1 })
+    );
     assert!(!twin.converged());
     let honest = Versioned { value: Thermostat { target: 21 }, version: 1, stamp: stamp(6) };
-    assert_eq!(twin.report(honest), Ok(()));
+    assert_eq!(twin.report(honest, &cloud()), Ok(()));
     assert!(twin.converged());
+}
+
+// L9-F12
+#[test]
+fn a_report_from_a_clock_far_ahead_is_refused_and_the_next_one_counts() {
+    let cloud = cloud();
+    let mut twin = Twin::new(Thermostat { target: 21 }, cloud.now());
+    let far = stamp(u64::MAX);
+    let drift = ClockDrift { remote: far, physical: 1_000_000 };
+    assert_eq!(twin.report(report(18, far), &cloud), Err(DeviceError::Drift(drift)));
+    assert_eq!(twin.reported, None, "nothing is recorded");
+    // Its clock is set, and it reports again.
+    assert_eq!(twin.report(report(21, stamp(1_000_001)), &cloud), Ok(()));
+    assert!(twin.converged());
+    // The bound itself is believed, and the next desire comes after it.
+    let edge = stamp(1_060_000);
+    assert_eq!(twin.report(report(20, edge), &cloud), Ok(()));
+    assert_eq!(twin.reported.as_ref().unwrap().stamp, edge);
+    assert!(cloud.now() > edge);
+}
+
+// L9-F12
+#[test]
+fn a_twin_that_holds_a_report_from_the_future_takes_the_next_one() {
+    let mut twin = Twin::new(Thermostat { target: 21 }, stamp(1));
+    twin.reported = Some(report(18, stamp(u64::MAX)));
+    assert_eq!(twin.report(report(21, stamp(1_000_001)), &cloud()), Ok(()));
+    assert_eq!(twin.reported, Some(report(21, stamp(1_000_001))));
+    // An honest one still outranks an earlier one that comes late.
+    assert_eq!(twin.report(report(18, stamp(1_000_000)), &cloud()), Ok(()));
+    assert_eq!(twin.reported, Some(report(21, stamp(1_000_001))));
+}
+
+struct Obeys;
+
+impl Actuate<Thermostat> for Obeys {
+    fn apply(&mut self, desired: &Thermostat) -> Result<Thermostat, String> {
+        Ok(desired.clone())
+    }
+}
+
+// L9-F12, on the device: what it wrote while its clock was wrong would
+// outrank every desire.
+#[test]
+fn a_local_change_from_the_future_does_not_outrank_a_desire() {
+    // (the local change's stamp, what the device is after the desire)
+    for (local, target) in [(u64::MAX, 21), (1_070_001, 21), (1_070_000, 18), (1_009_000, 18)] {
+        let mut agent = DeviceAgent::new(Thermostat { target: 16 }, stamp(1));
+        agent.local_change(Thermostat { target: 18 }, stamp(local));
+        let desired = report(21, stamp(1_005_000));
+        let now = stamp(1_010_000);
+        agent.reconcile(&desired, DevicePolicy::LastWriterWins, &mut Obeys, now).unwrap();
+        assert_eq!(agent.current().value.target, target, "a change at {local}");
+        assert_eq!(agent.current().version, 1);
+    }
 }
 
 // Task 2.4

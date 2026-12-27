@@ -1,6 +1,7 @@
 # Owed items
 
 Work that could not be completed or verified on the implementation machine, with what must be run where.
+- L9-F12 (a limit) — an `Rga` element inserted by a clock that is far ahead stays before what others insert at the same place later, until that time comes: its id is its name, so the server cannot correct it without giving one element two names. No text is lost. It would need inserts ordered by a counter that goes past every id seen (a Lamport clock) in place of the wall time — none planned
 
 - U44's re-review R1 to R3 (U44) — on a device, with a signed update and a person: ask, press Home, come back through the launcher icon, and see the question again once; accept a large update and see no second question while Android 8 reads the package again (`RnUpdateReceiver.ANSWER_MILLIS`, 3 s, is a guess for a slow phone); decline one; confirm one as the 10 minutes end; `am kill` while the question waits, then confirm; two windows side by side, one paused — the suite tells the receiver itself what the installer would
 - U44's re-review B (U44) — on API 26 and the newest: a native surface moved out of a container that goes still draws (its new ancestors were not asked for a transparent region); a real keyboard goes on with its word when its field moves in the same update (the suite composes through the field's own connection); TalkBack finds a moved subtree in its new place — needs eyes on a device

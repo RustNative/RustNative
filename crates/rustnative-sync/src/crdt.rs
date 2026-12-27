@@ -5,9 +5,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::clock::{Hlc, ReplicaId};
+use crate::clock::{Hlc, ReplicaId, by_name};
 
 /// Whether a write of `value` at `stamp` replaces one of `current` at
 /// `current_stamp`: the later stamp wins, and equal stamps (one replica
@@ -99,10 +99,34 @@ impl Crdt for PnCounter {
 }
 
 /// A single value; the latest write wins.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// A stamp far in the future would win until that time comes. The sync
+/// server moves one that is in a pushed value back to its own time plus its
+/// drift bound (`SyncServer::push`), in this type and in [`LwwMap`]. It knows
+/// them by their JSON, so not inside a value the application encodes itself
+/// (as text or bytes), and it does not know stamps the application compares
+/// on its own. Whoever merges values that came another way checks their
+/// stamps first ([`HlcClock::check`](crate::HlcClock::check)).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LwwRegister<T> {
     value: T,
     stamp: Hlc,
+}
+
+/// Only what the server knows for a register is one: both fields, by name.
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for LwwRegister<T> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(bound(deserialize = "T: Deserialize<'de>"))]
+        struct Fields<T> {
+            // Without this, a missing value is `None` in a map's entry.
+            #[serde(deserialize_with = "T::deserialize")]
+            value: T,
+            stamp: Hlc,
+        }
+        let Fields { value, stamp } = by_name(deserializer)?;
+        Ok(Self { value, stamp })
+    }
 }
 
 impl<T> LwwRegister<T> {
@@ -307,6 +331,10 @@ pub struct Element<T> {
 /// until that one arrives. Deleted elements stay as tombstones: a
 /// concurrent insert may still name one as its place, and this type does
 /// not know when every replica has seen a deletion.
+///
+/// An id is a name, so nobody corrects one that is stamped far in the
+/// future: what is inserted later at the same place comes after that element
+/// and what follows it, until that time comes. No text is lost by it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(from = "Vec<Element<T>>", into = "Vec<Element<T>>")]
 #[serde(bound(serialize = "T: Serialize + Clone", deserialize = "T: Deserialize<'de>"))]

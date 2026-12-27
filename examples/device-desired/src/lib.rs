@@ -180,14 +180,13 @@ impl Cloud {
     pub async fn collect(&mut self, wait: Duration) {
         while let Ok(Some(message)) = tokio::time::timeout(wait, self.client.incoming.recv()).await
         {
-            // A payload that is not a report, or a report ahead of what
-            // the cloud desired, is not recorded.
-            if let Ok(report) = decode::<Config>(&message.payload) {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a report that cannot be sent now is sent with the next change"
-                )]
-                let _ = self.twin.report(report);
+            // A payload that is not a report, a report ahead of what the
+            // cloud desired, or one from a device whose clock is far ahead
+            // is not recorded.
+            let recorded = decode::<Config>(&message.payload)
+                .and_then(|report| self.twin.report(report, &self.clock));
+            if let Err(error) = recorded {
+                eprintln!("{}: {error}", self.device);
             }
         }
     }

@@ -18,19 +18,19 @@
 //! device's clock to run ahead gives it [`HlcClock::with_clock`] and a
 //! `ManualClock`.
 
+use std::marker::PhantomData;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
+use serde::de::{MapAccess, Visitor, value::MapAccessDeserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// A replica's identity.
 pub type ReplicaId = u64;
 
 /// A hybrid logical timestamp: wall milliseconds, a counter for events in
 /// the same millisecond, and the replica (so two stamps are never equal).
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
-)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Default)]
 pub struct Hlc {
     /// Milliseconds since the Unix epoch.
     pub wall: u64,
@@ -38,6 +38,50 @@ pub struct Hlc {
     pub counter: u32,
     /// The replica that made it.
     pub replica: ReplicaId,
+}
+
+impl<'de> Deserialize<'de> for Hlc {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Fields {
+            wall: u64,
+            counter: u32,
+            replica: ReplicaId,
+        }
+        let Fields { wall, counter, replica } = by_name(deserializer)?;
+        Ok(Self { wall, counter, replica })
+    }
+}
+
+/// A struct from the names of its fields. serde takes a list of its fields
+/// in order as well: the sync server does not know a stamp by that, and
+/// would let one from the future through (L9-F12).
+pub(crate) fn by_name<'de, T, D>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Deserialize<'de>,
+    D: Deserializer<'de>,
+{
+    struct ByName<T>(PhantomData<T>);
+
+    impl<'de, T: Deserialize<'de>> Visitor<'de> for ByName<T> {
+        type Value = T;
+
+        fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            formatter.write_str("fields by their names")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(MapAccessDeserializer::new(map))
+        }
+    }
+
+    // A binary format may have no names. (One inside a type that serde buffers,
+    // an untagged enum say, is taken for readable: write such a type as JSON.)
+    if deserializer.is_human_readable() {
+        deserializer.deserialize_map(ByName(PhantomData))
+    } else {
+        T::deserialize(deserializer)
+    }
 }
 
 /// How far ahead of this replica's wall time a remote stamp may be, by
@@ -158,18 +202,29 @@ impl HlcClock {
         *last
     }
 
+    /// Whether a stamp received from another replica may be believed. The
+    /// clock does not move.
+    ///
+    /// # Errors
+    ///
+    /// The stamp is more than [`Self::max_drift`] ahead of this replica's
+    /// wall time.
+    pub fn check(&self, remote: Hlc) -> Result<(), ClockDrift> {
+        let physical = self.physical();
+        if remote.wall > physical.saturating_add(self.max_drift) {
+            return Err(ClockDrift { remote, physical });
+        }
+        Ok(())
+    }
+
     /// Advances past a stamp received from another replica, so the next
     /// local stamp orders after it.
     ///
     /// # Errors
     ///
-    /// The stamp is more than [`Self::max_drift`] ahead of this replica's
-    /// wall time; the clock is left as it was.
+    /// As [`Self::check`]; the clock is left as it was.
     pub fn observe(&self, remote: Hlc) -> Result<(), ClockDrift> {
-        let physical = self.physical();
-        if remote.wall > physical.saturating_add(self.max_drift) {
-            return Err(ClockDrift { remote, physical });
-        }
+        self.check(remote)?;
         let mut last = self.last.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if remote.wall > last.wall || (remote.wall == last.wall && remote.counter > last.counter) {
             *last = Hlc { wall: remote.wall, counter: remote.counter, replica: self.replica };

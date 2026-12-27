@@ -49,6 +49,13 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
     merge the CRDTs inside them, as `examples/collab-notes` does. A writer
     that may not read a record may not merge into it (the merge is sent
     back).
+  - **Stamps in a value.** An `LwwRegister` and each entry of an `LwwMap`
+    keep a stamp of their own. The server clamps those as it does the
+    write's, under every policy, so a device whose clock is far ahead wins
+    an entry for 60 s and not for good. It knows them by their JSON: a
+    register inside a string or bytes that the application encoded itself
+    is not seen, and neither is a stamp that a merge function of the
+    application compares by itself. Bound those in that function.
 - **Every write is settled.** A write to an unknown collection, one the
   writer may not make, or one with no schema upgrade is refused, never
   left pending to be resent forever.
@@ -131,7 +138,9 @@ the replicated types and for synced collections.
 - `Rga` keeps its document order as elements arrive (a local edit scans
   the sequence once; it does not re-order it). An element that arrives
   before its predecessor is held until that one arrives. Deleted elements
-  stay as tombstones: a concurrent insert may name one as its place.
+  stay as tombstones: a concurrent insert may name one as its place. An
+  element inserted by a clock that is far ahead stays before what others
+  insert at the same place later, until that time comes; no text is lost.
 
 ## Server-interactive mode
 
@@ -500,14 +509,20 @@ process. A member whose heartbeats stop is dropped after the timeout.
 ## Device desired state
 
 - **Twin.** A `Twin<T>` holds the versioned desired state and the last
-  reported state.
+  reported state. `Twin::report(report, clock)` refuses a report stamped more
+  than the clock's drift bound (60 s) ahead with `DeviceError::Drift`: the
+  device's clock is wrong, and its later reports would never count. A twin
+  that holds such a report takes the next good one. (Migration, 2026-12: the
+  clock is new; pass the one that stamps the desires.)
 - **Agent.** The device's `DeviceAgent` reconciles through the
   application's `Actuate`. The hardware may clamp a value, and the report
   says what the device actually is.
   - Offline, the agent keeps the newest desire. Catching up applies only
     that one, not every desire it missed.
   - A change made on the device itself is settled by `DevicePolicy`
-    (`DesiredWins` or `LastWriterWins`).
+    (`DesiredWins` or `LastWriterWins`). A change stamped more than 60 s ahead
+    of the device's own clock, from a time when that was wrong, does not
+    count as the later one.
 - **Messaging** (`bus`). Each message has a delivery guarantee
   (`AtMostOnce`, `AtLeastOnce`, or `ExactlyOnce`). The bus also supports
   retained values, a last will, and persistent sessions that queue while

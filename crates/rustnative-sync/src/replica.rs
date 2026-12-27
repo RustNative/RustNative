@@ -20,7 +20,10 @@
 //!   wins follows the order edits were written in, whichever reaches the
 //!   server first; but the server clamps the stamp to at most its own wall
 //!   time plus its clock's drift bound, so a forged far-future stamp wins
-//!   for that long at most.
+//!   for that long at most. The stamps of the
+//!   [`LwwRegister`](crate::LwwRegister)s and [`LwwMap`](crate::LwwMap)s in
+//!   the value are clamped too, under every policy; a stamp of the
+//!   application's own in a value is not known to be one.
 //! - A write's `base` must be the sequence the server gave the record the
 //!   writer last saw; any other value is outdated.
 //! - The server's records have an epoch. A replica that finds a new epoch
@@ -109,6 +112,10 @@ pub enum ConflictPolicy {
     /// whichever edit reaches the server first.
     LastWriterWins,
     /// Both are combined by a function of the two values (server's first).
+    /// A stamp in them that the function compares, other than in an
+    /// [`LwwRegister`](crate::LwwRegister) or [`LwwMap`](crate::LwwMap), is
+    /// as the writer gave it, however far in the future: the function has to
+    /// bound it, or one writer wins for good.
     Merge(MergeFn),
 }
 
@@ -388,6 +395,40 @@ const fn successor(stamp: Hlc) -> Hlc {
     }
 }
 
+/// Moves the stamp of every last-writer-wins register in `value` (alone, or
+/// an entry of a map) back to wall time `limit` if it is past it, as the
+/// stamp of a write is. A register is known by its JSON, `value` beside a
+/// `stamp` that is an [`Hlc`], whatever else is there: serde passes over
+/// fields it does not know, and a register is read in no other form. The ids
+/// of a sequence are left as they are: they name elements, and two would
+/// become one.
+fn clamp_registers(value: &mut Value, limit: u64) {
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                clamp_registers(item, limit);
+            }
+        }
+        Value::Object(fields) => {
+            if fields.contains_key("value") {
+                if let Some(Value::Object(stamp)) = fields.get_mut("stamp") {
+                    let is = |part: &str| stamp.get(part).is_some_and(Value::is_u64);
+                    let is_stamp = is("counter") && is("replica");
+                    let wall = stamp.get("wall").and_then(Value::as_u64);
+                    if is_stamp && wall.is_some_and(|wall| wall > limit) {
+                        stamp.insert("wall".to_owned(), limit.into());
+                        stamp.insert("counter".to_owned(), 0.into());
+                    }
+                }
+            }
+            for field in fields.values_mut() {
+                clamp_registers(field, limit);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Where the records are.
 enum Store {
     Memory(Memory),
@@ -581,7 +622,8 @@ impl SyncServer {
     /// A write keeps the stamp its writer gave it, so last writer wins
     /// follows the order edits were written in, but the stamp is clamped to
     /// at most this server's wall time plus its clock's drift bound: a
-    /// forged far-future stamp wins for that long at most.
+    /// forged far-future stamp wins for that long at most. So are the stamps
+    /// of the last-writer-wins registers and maps inside its value.
     ///
     /// # Errors
     ///
@@ -740,10 +782,14 @@ impl Settling<'_> {
             };
             let on = state.shelf(principal, &change.collection);
             let earlier = settled.get(&on).and_then(|on_it| on_it.records.get(&change.id));
-            let existing = match earlier {
+            let mut existing = match earlier {
                 Some(earlier) => Some(earlier.clone()),
                 None => records.get(&on, &change.id)?,
             };
+            // One stored before the server looked into values recovers here.
+            if let Some(value) = existing.as_mut().and_then(|stored| stored.change.value.as_mut()) {
+                clamp_registers(value, self.limit);
+            }
             let owner =
                 existing.as_ref().map_or(principal, |stored| stored.owner.as_str()).to_owned();
             let readable =
@@ -766,6 +812,9 @@ impl Settling<'_> {
                     change.value = Some(upgraded);
                 }
                 change.version = state.version;
+            }
+            if let Some(value) = &mut change.value {
+                clamp_registers(value, self.limit);
             }
             let stamp = if change.stamp.wall > self.limit {
                 Hlc { wall: self.limit, counter: 0, replica: change.stamp.replica }
