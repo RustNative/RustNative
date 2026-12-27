@@ -35,6 +35,9 @@
 //! ```
 
 #[cfg(test)]
+#[allow(clippy::unreadable_literal, reason = "code points, in the UCD's own notation")]
+mod differential;
+#[cfg(test)]
 mod generate;
 #[allow(clippy::unreadable_literal, reason = "generated code points, in the UCD's own notation")]
 mod table;

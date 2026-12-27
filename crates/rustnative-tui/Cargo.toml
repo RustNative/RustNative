@@ -35,6 +35,8 @@ windows-sys = { workspace = true, features = ["Win32_System_Console", "Win32_Sys
 [dev-dependencies]
 rustnative-conformance.workspace = true
 rustnative-headless.workspace = true
+# A second reading of Unicode's widths, which `Width` is compared with.
+unicode-width = "0.2.3"
 
 [target.'cfg(unix)'.dev-dependencies]
 libc = "0.2"
