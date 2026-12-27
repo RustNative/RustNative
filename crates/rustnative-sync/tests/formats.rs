@@ -11,9 +11,12 @@
 
 use std::sync::Arc;
 
+use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError};
+use rustnative_sync::http::HttpSync;
+use rustnative_sync::replica::SyncTransport as _;
 use rustnative_sync::{
     Access, ConflictPolicy, Hlc, HlcClock, Pull, PullReply, Push, PushReply, Record, SyncServer,
-    SyncedCollection, Wait, Waited,
+    SyncedCollection, Waited,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -48,50 +51,67 @@ fn snapshot_v1_still_restores() {
     assert_eq!(notes.snapshot().unwrap(), frozen, "it writes back what it read");
 }
 
-#[test]
-fn protocol_v1_bodies_still_read_and_write_the_same() {
-    let frozen: Value = serde_json::from_str(include_str!("fixtures/protocol/v1.json")).unwrap();
-    let push: Push = serde_json::from_value(frozen["push"].clone()).unwrap();
-    assert_eq!(push.epoch, 3);
-    assert_eq!(push.changes[0].stamp, Hlc { wall: 1_700_000_000_500, counter: 1, replica: 1 });
-    let reply: PushReply = serde_json::from_value(frozen["push_reply"].clone()).unwrap();
-    assert_eq!(reply.accepted[0].sequence, 6);
-    assert_eq!(reply.refused[0].value, None, "a refusal it may not see reads as a deletion");
-    let pull: Pull = serde_json::from_value(frozen["pull"].clone()).unwrap();
-    assert_eq!((pull.since, pull.epoch), (5, 3));
-    assert_eq!(pull.filter.as_ref().unwrap().value, json!("ada"));
-    let changes: PullReply = serde_json::from_value(frozen["pull_reply"].clone()).unwrap();
-    assert!(matches!(changes, PullReply::Changes { cursor: 7, more: true, reset: false, .. }));
-    let upgrade: PullReply = serde_json::from_value(frozen["pull_reply_upgrade"].clone()).unwrap();
-    assert_eq!(upgrade, PullReply::NeedsUpgrade { minimum: 2 });
-    for (key, value) in [
-        ("push", serde_json::to_value(&push).unwrap()),
-        ("push_reply", serde_json::to_value(&reply).unwrap()),
-        ("pull", serde_json::to_value(&pull).unwrap()),
-        ("pull_reply", serde_json::to_value(&changes).unwrap()),
-        ("pull_reply_upgrade", serde_json::to_value(&upgrade).unwrap()),
-    ] {
-        assert_eq!(value, frozen[key], "{key} writes back what it read");
+/// Sends the frozen request to a server, and answers a replica with the
+/// frozen answer: the bodies as they are on the wire, at both ends.
+struct Wire {
+    asked: std::sync::Mutex<Value>,
+    answer: Value,
+}
+
+#[async_trait::async_trait]
+impl HttpService for Wire {
+    async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        *self.asked.lock().unwrap() = serde_json::from_slice(request.body_bytes()).unwrap();
+        Ok(HttpResponse::new(200, vec![], self.answer.to_string().into_bytes()))
     }
 }
 
-// Version 1's was a number, answered to a `GET` (L9-F27).
-#[test]
-fn wait_v2_bodies_still_read_and_write_the_same() {
-    let frozen: Value =
-        serde_json::from_str(include_str!("fixtures/protocol/wait-v2.json")).unwrap();
-    let wait: Wait = serde_json::from_value(frozen["wait"].clone()).unwrap();
-    assert_eq!((wait.collection.as_str(), wait.since, wait.epoch), ("notes", 7, 3));
-    let waited: Waited = serde_json::from_value(frozen["waited"].clone()).unwrap();
-    assert_eq!(waited, Waited { epoch: 3, sequence: 9 });
-    assert_eq!(serde_json::to_value(&wait).unwrap(), frozen["wait"]);
-    assert_eq!(serde_json::to_value(waited).unwrap(), frozen["waited"]);
+#[tokio::test]
+async fn protocol_v1_bodies_are_still_what_a_replica_sends_and_reads() {
+    let frozen: Value = serde_json::from_str(include_str!("fixtures/protocol/v1.json")).unwrap();
+    let wire = |answer: &str| {
+        let wire =
+            Arc::new(Wire { asked: std::sync::Mutex::default(), answer: frozen[answer].clone() });
+        (HttpSync::new(Arc::clone(&wire) as _, "https://api.example", vec![]), wire)
+    };
+    let asked = |wire: &Wire| wire.asked.lock().unwrap().clone();
+
+    let push: Push = serde_json::from_value(frozen["push"]["body"].clone()).unwrap();
+    assert_eq!(push.epoch, 3);
+    assert_eq!(push.changes[0].stamp, Hlc { wall: 1_700_000_000_500, counter: 1, replica: 1 });
+    let (sync, sent) = wire("push_reply");
+    let reply: PushReply = sync.push(push).await.unwrap();
+    assert_eq!(asked(&sent), frozen["push"]);
+    assert_eq!(reply.accepted[0].sequence, 6);
+    assert_eq!(reply.refused[0].value, None, "a refusal it may not see reads as a deletion");
+
+    let pull: Pull = serde_json::from_value(frozen["pull"]["body"].clone()).unwrap();
+    assert_eq!((pull.since, pull.epoch), (5, 3));
+    assert_eq!(pull.filter.as_ref().unwrap().value, json!("ada"));
+    let (sync, sent) = wire("pull_reply");
+    let changes = sync.pull(pull.clone()).await.unwrap();
+    assert_eq!(asked(&sent), frozen["pull"]);
+    assert!(matches!(changes, PullReply::Changes { cursor: 7, more: true, reset: false, .. }));
+    let (sync, _) = wire("pull_reply_upgrade");
+    assert_eq!(sync.pull(pull).await.unwrap(), PullReply::NeedsUpgrade { minimum: 2 });
+
+    let (sync, sent) = wire("waited");
+    assert_eq!(sync.wait("notes", 7, 3).await.unwrap(), Waited { epoch: 3, sequence: 9 });
+    assert_eq!(asked(&sent), frozen["wait"]);
+
+    // What a server answers is what it read back above.
+    for (key, value) in [
+        ("push_reply", serde_json::to_value(&reply).unwrap()),
+        ("pull_reply", serde_json::to_value(&changes).unwrap()),
+    ] {
+        assert_eq!(value, frozen[key]["body"], "{key} writes back what it read");
+    }
 }
 
 #[test]
-fn server_records_v1_are_still_served() {
-    let db = rustnative_server::db::Db::memory("sync-server-v1", 2).unwrap();
-    db.writer().unwrap().execute_batch(include_str!("fixtures/replica/server-v1.sql")).unwrap();
+fn server_records_v2_are_still_served() {
+    let db = rustnative_server::db::Db::memory("sync-server-v2", 2).unwrap();
+    db.writer().unwrap().execute_batch(include_str!("fixtures/replica/server-v2.sql")).unwrap();
     let everyone = |server: SyncServer| {
         server.collection::<Note>(ConflictPolicy::LastWriterWins, 1, Access::Everyone)
     };
@@ -106,7 +126,14 @@ fn server_records_v1_are_still_served() {
     assert_eq!((changes.len(), cursor, reset), (1, 3, false));
     assert_eq!(changes[0].value.as_ref().unwrap()["text"], "Buy milk");
 
-    db.writer().unwrap().execute("UPDATE _sync_server SET format = 2", []).unwrap();
-    let later = everyone(SyncServer::new()).with_database(db).err().unwrap().to_string();
-    assert!(later.contains("format 2"), "{later}");
+    // What a person does after putting a backup back: another epoch, and the
+    // records are still known to be in format 2.
+    let sql = |sql: &str| db.writer().unwrap().execute(sql, []).unwrap();
+    sql("DELETE FROM _sync_server");
+    let again = everyone(SyncServer::new()).with_database(db.clone()).unwrap();
+    assert_ne!(again.epoch(), u64::MAX);
+    sql("DELETE FROM _sync_server");
+    sql("UPDATE _formats SET format = 3 WHERE name = 'sync'");
+    let later = everyone(SyncServer::new()).with_database(db.clone()).err().unwrap().to_string();
+    assert!(later.contains("format 3") && later.contains("reads 2"), "{later}");
 }

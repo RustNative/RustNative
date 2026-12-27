@@ -1,0 +1,4 @@
+{
+  "manifest": "{\"format\":3,\"app\":\"app\",\"version\":\"1.1.0\",\"url\":\"https://example.com/app.zip\",\"sha256\":\"bc4a71180870f7945155fbb02f4b0a2e3faa2a62d6d31b7039013055ed19869a\",\"size\":7,\"rollout\":100,\"payload\":{\"kind\":\"application\"},\"expires\":1700003600}",
+  "signature": "3856460dee64a1edb0b4eb8b98e21a6a27655e299e97c9cb6f8a2c5f48518eb34335027949f9d3311435559a6789a5f405a039a3c25fd8777c7cd0a02de10d0a"
+}

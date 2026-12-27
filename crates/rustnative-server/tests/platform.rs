@@ -1177,6 +1177,14 @@ async fn admin_audit_v1_is_still_appended_to() {
         desk.audit(),
         [record("update", "notes", "7", "title, stars"), record("create", "notes", "1", "title")]
     );
+
+    // A change that cannot be recorded is not made.
+    desk.db.writer().unwrap().execute("UPDATE _formats SET format = 2", []).unwrap();
+    let (status, ..) = desk.ask("POST", "notes/new", "title=unrecorded").await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(desk.audit().len(), 2);
+    let (_, _, list) = desk.ask("GET", "notes", "").await;
+    assert!(list.contains("new") && !list.contains("unrecorded"), "{list}");
 }
 
 #[tokio::test]

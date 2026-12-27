@@ -73,6 +73,9 @@ Each build is sent to the agent, which starts it. State is read and restored
 in the same way as on one machine: the agent passes the inspection protocol
 on, over the same port.
 
+Both machines need the same version of `rustnative`: each end refuses a
+message in another format, and says so.
+
 The agent's protocol is not encrypted. Whoever reads the token can run a
 program of their own on the agent's machine, so both commands refuse an
 address other machines can reach, and SSH protects the way between the two.

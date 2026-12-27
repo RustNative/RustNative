@@ -139,7 +139,17 @@ pub(crate) fn config<T: serde::de::DeserializeOwned + Default>(
         return Ok(T::default());
     }
     let text = read_to_string(&path).map_err(|error| error.to_string())?;
-    toml::from_str(&text).map_err(|error| format!("{}: {error}", path.display()))
+    parsed(&text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// `text`, a `rustnative.toml`, as `T`: its `schema` is looked at first.
+pub(crate) fn parsed<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
+    // What is no TOML at all is said by the second reading, with its place.
+    if let Ok(table) = text.parse::<toml::Table>() {
+        rustnative_style::schema::check("rustnative.toml", table.get("schema"))
+            .map_err(|error| error.to_string())?;
+    }
+    toml::from_str(text).map_err(|error| error.to_string())
 }
 
 /// Every file under `directory`, sorted, skipping names that start with a

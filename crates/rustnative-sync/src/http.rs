@@ -4,10 +4,36 @@
 //! `POST /_sync/push`, `POST /_sync/pull`, and `POST /_sync/wait`, a long
 //! poll of one collection that answers as soon as the principal has
 //! something new to read there (server push without a socket).
+//!
+//! Every body, asked and answered, is `{"format": 1, "body": …}`
+//! ([`FORMAT`]): an application and a server from different releases talk to
+//! each other. Either end refuses another number before it reads the rest;
+//! the server does with a `415`, having stored nothing.
 
+use rustnative_core::format::{OtherFormat, check};
 use rustnative_core::{HttpRequest, HttpService, Method};
 
 use crate::replica::{Pull, PullReply, Push, PushReply, SyncError, SyncTransport, Wait, Waited};
+
+/// The format of the `/_sync/*` bodies, asked and answered
+/// (`docs/formats.md`). A collection's own schema is
+/// [`Pull::version`](crate::replica::Pull::version).
+pub const FORMAT: u64 = 1;
+
+/// What the other end is said to have sent.
+const BODY: &str = "the sync body";
+
+/// Says that the other end sent format `found`.
+const fn other(found: u64) -> OtherFormat {
+    OtherFormat { what: BODY, found: Some(found), reads: FORMAT }
+}
+
+/// A body as it is sent.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Enveloped<T> {
+    format: u64,
+    body: T,
+}
 
 /// The client adapter.
 pub struct HttpSync {
@@ -33,8 +59,8 @@ impl HttpSync {
         path: &str,
         body: &T,
     ) -> Result<R, SyncError> {
-        let body =
-            serde_json::to_vec(body).map_err(|error| SyncError::Decode(error.to_string()))?;
+        let body = serde_json::to_vec(&Enveloped { format: FORMAT, body })
+            .map_err(|error| SyncError::Decode(error.to_string()))?;
         let mut request = HttpRequest::new(Method::Post, format!("{}{path}", self.base))
             .header("content-type", "application/json")
             .map_err(|error| SyncError::Unreachable(error.to_string()))?
@@ -49,14 +75,28 @@ impl HttpSync {
             .execute(request)
             .await
             .map_err(|error| SyncError::Unreachable(error.to_string()))?;
+        // What was asked is JSON, so it is the format that was refused.
+        if response.status() == 415 {
+            return Err(SyncError::Unreachable(format!(
+                "it does not read sync bodies in format {FORMAT}, which this program writes: \
+                 update the older of the two"
+            )));
+        }
         if !(200..300).contains(&response.status()) {
             return Err(SyncError::Unreachable(format!(
                 "the server answered {}",
                 response.status()
             )));
         }
-        serde_json::from_slice(response.body_bytes())
-            .map_err(|error| SyncError::Decode(rustnative_core::log::json_error(&error)))
+        let answered = response.body_bytes();
+        match serde_json::from_slice::<Enveloped<R>>(answered) {
+            Ok(Enveloped { format: FORMAT, body }) => Ok(body),
+            Ok(Enveloped { format, .. }) => Err(SyncError::Decode(other(format).to_string())),
+            Err(error) => Err(SyncError::Decode(match check(BODY, answered, FORMAT) {
+                Err(other) => other.to_string(),
+                Ok(()) => rustnative_core::log::json_error(&error),
+            })),
+        }
     }
 
     /// Waits (up to the server's poll window) until `collection` has
@@ -98,9 +138,36 @@ pub mod server {
     use rustnative_core::panic::{catch, panic_message};
     use rustnative_server::auth::Principal;
     use rustnative_server::handler::{Guarded, MethodRouter};
-    use rustnative_server::{Json, RequestScope, ServerApp, ServerError, post};
+    use rustnative_server::{
+        FromRequest, Json, RequestContext, RequestScope, ServerApp, ServerError, post,
+    };
 
+    use super::{BODY, Enveloped, FORMAT, OtherFormat, check, other};
     use crate::replica::{Pull, Push, SyncError, SyncServer, Wait};
+
+    /// What a request's envelope holds.
+    struct Asked<T>(T);
+
+    impl<T: serde::de::DeserializeOwned> FromRequest for Asked<T> {
+        fn from_request(request: &RequestContext) -> Result<Self, ServerError> {
+            let refused = |other: OtherFormat| {
+                ServerError::new(http::StatusCode::UNSUPPORTED_MEDIA_TYPE, other.to_string())
+            };
+            match Json::<Enveloped<T>>::from_request(request) {
+                Ok(Json(Enveloped { format: FORMAT, body })) => Ok(Self(body)),
+                Ok(Json(Enveloped { format, .. })) => Err(refused(other(format))),
+                Err(error) => {
+                    check(BODY, request.body(), FORMAT).map_err(refused)?;
+                    Err(error)
+                }
+            }
+        }
+    }
+
+    /// An answer in its envelope.
+    fn answered<T>(body: T) -> Json<Enveloped<T>> {
+        Json(Enveloped { format: FORMAT, body })
+    }
 
     /// How long a wait that nothing answers lasts.
     const WINDOW: Duration = Duration::from_secs(25);
@@ -155,10 +222,12 @@ pub mod server {
             guard(post(
                 move |Principal(principal): Principal<P>,
                       scope: RequestScope,
-                      Json(push): Json<Push>| {
+                      Asked(push): Asked<Push>| {
                     let (sync, who) = (Arc::clone(&pushing), pusher(&principal));
                     async move {
-                        with(&sync, scope, move |server| server.push(&who, push)).await.map(Json)
+                        with(&sync, scope, move |server| server.push(&who, push))
+                            .await
+                            .map(answered)
                     }
                 },
             )),
@@ -168,10 +237,12 @@ pub mod server {
             guard(post(
                 move |Principal(principal): Principal<P>,
                       scope: RequestScope,
-                      Json(pull): Json<Pull>| {
+                      Asked(pull): Asked<Pull>| {
                     let (sync, who) = (Arc::clone(&pulling), puller(&principal));
                     async move {
-                        with(&sync, scope, move |server| server.pull(&who, &pull)).await.map(Json)
+                        with(&sync, scope, move |server| server.pull(&who, &pull))
+                            .await
+                            .map(answered)
                     }
                 },
             )),
@@ -181,7 +252,7 @@ pub mod server {
             guard(post(
                 move |Principal(principal): Principal<P>,
                       scope: RequestScope,
-                      Json(wait): Json<Wait>| {
+                      Asked(wait): Asked<Wait>| {
                     let (sync, who) = (Arc::clone(&waiting), waiter(&principal));
                     async move {
                         let until = tokio::time::Instant::now() + WINDOW;
@@ -198,7 +269,7 @@ pub mod server {
                             })
                             .await?;
                             if newest.epoch != wait.epoch || newest.sequence != wait.since {
-                                return Ok(Json(newest));
+                                return Ok(answered(newest));
                             }
                             let heard = match &mut written {
                                 Some(written) => {
@@ -212,7 +283,7 @@ pub mod server {
                             // The window closed, or the server was replaced:
                             // the replica finds the new epoch by its next one.
                             if !matches!(heard, Ok(Ok(()))) {
-                                return Ok::<_, ServerError>(Json(newest));
+                                return Ok::<_, ServerError>(answered(newest));
                             }
                         }
                     }

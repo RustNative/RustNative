@@ -79,9 +79,10 @@ The package is bounded by the signed `size`: every host stages through
 reading one byte past it and checks the length and then the SHA-256. It
 also refuses a `VerifiedManifest` checked by another installation (other
 records, or another running version), so the floor and the application id
-checked are the ones staged against. Manifest format version 2 added `size`; a version 1
-manifest (no `size`) is refused (`crates/rustnative-update/tests/fixtures/manifest/v1.json`),
-and a version 1 reader ignores the field.
+checked are the ones staged against. The signed manifest begins with its
+format, `"format":3`; one of another format, or of none (versions 1 and 2),
+is refused before the rest of it is read
+(`crates/rustnative-update/tests/fixtures/manifest/`).
 
 **Records written before version 2.** The format version 1 updater and CLI
 took any string as a version, so an installation may hold a model `current`

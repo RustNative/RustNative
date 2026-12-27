@@ -113,6 +113,7 @@ pub mod design_tokens;
 pub mod family;
 pub mod model;
 mod scan;
+pub mod schema;
 pub mod sheet;
 mod token_table;
 #[cfg(feature = "tokens")]

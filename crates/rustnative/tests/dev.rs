@@ -22,7 +22,8 @@ fn rustnative() -> Command {
 /// Sends `bytes` as the executable `name` to the agent at `addr`.
 fn deploy(addr: &str, token: &str, name: &str, bytes: &[u8], args: &[&str]) -> Value {
     let mut stream = TcpStream::connect(addr).unwrap();
-    let header = json!({ "token": token, "name": name, "size": bytes.len(), "args": args });
+    let header =
+        json!({ "format": 1, "token": token, "name": name, "size": bytes.len(), "args": args });
     writeln!(stream, "{header}").unwrap();
     let mut reader = BufReader::new(stream.try_clone().unwrap());
     let mut line = String::new();
@@ -57,7 +58,7 @@ fn the_agent_runs_what_a_token_holder_sends_and_nothing_else() {
     // no other port of the machine; nobody else reaches either.
     let relay = |token: &str| {
         let mut stream = TcpStream::connect(addr).unwrap();
-        writeln!(stream, "{}", json!({ "token": token, "relay": 22 })).unwrap();
+        writeln!(stream, "{}", json!({ "format": 1, "token": token, "relay": 22 })).unwrap();
         let mut line = String::new();
         BufReader::new(stream).read_line(&mut line).unwrap();
         serde_json::from_str::<Value>(&line).unwrap()["error"].clone()

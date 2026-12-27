@@ -102,10 +102,20 @@ fn recording_v1_still_reads_and_becomes_a_test() {
 /// `rustnative inspect` reads.
 #[test]
 fn endpoint_file_v1_still_reads() {
-    let value: Value =
-        serde_json::from_str(include_str!("fixtures/inspect/endpoint-v1.json")).unwrap();
-    let endpoint: Endpoint = reads_back(&value);
+    let frozen = include_str!("fixtures/inspect/endpoint-v1.json").trim();
+    let endpoint = Endpoint::from_file(frozen.as_bytes()).unwrap().unwrap();
     assert_eq!((endpoint.pid, endpoint.addr.port()), (4242, 52811));
+    assert_eq!(endpoint.to_file().unwrap(), frozen.as_bytes());
+    // Not all of it is written yet.
+    assert_eq!(Endpoint::from_file(&frozen.as_bytes()[..40]).unwrap(), None);
+    for (other, said) in [
+        (frozen.replace("\"format\":1", "\"format\":2"), "in format 2"),
+        (frozen.replace("\"format\":1,", ""), "names no format"),
+    ] {
+        let refused = Endpoint::from_file(other.as_bytes()).unwrap_err().to_string();
+        assert!(refused.contains(said) && refused.contains("reads format 1"), "{refused}");
+        assert!(!refused.contains("0123456789abcdef"), "the token is a secret: {refused}");
+    }
 }
 
 /// The fixture above is the current version's: a protocol change must add

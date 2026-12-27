@@ -300,6 +300,7 @@ mod tests {
 
     fn config(schemes: &[&str]) -> Config {
         Config {
+            schema: None,
             app: App {
                 name: "demo".to_owned(),
                 id: "com.example.demo".to_owned(),

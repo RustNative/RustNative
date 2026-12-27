@@ -205,6 +205,46 @@ fn an_upgraded_file_compiles_unless_something_was_left_by_hand() {
     let _ = std::fs::remove_dir_all(root);
 }
 
+// OWED Task 1.9
+#[test]
+fn an_index_and_a_package_of_a_later_schema_are_refused_for_that() {
+    let root = project("later-schema", CARGO);
+    let index = root.join("index.json");
+    let index_path = index.to_str().unwrap().to_owned();
+    let package = root.join("later-package");
+    std::fs::create_dir_all(&package).unwrap();
+    let write = |schema: &str| {
+        // Neither holds a field this version knows.
+        std::fs::write(&index, format!(r#"{{ "schema": {schema}, "crates": [] }}"#)).unwrap();
+        let cargo = format!(
+            "[package]\nname = \"later-package\"\n[package.metadata.rustnative]\nschema = {schema}\n"
+        );
+        std::fs::write(package.join("Cargo.toml"), cargo).unwrap();
+    };
+    let asked = || {
+        let search = run(&root, &["search", "battery", "--index", &index_path]);
+        [search, run(&root, &["add", package.to_str().unwrap()])]
+    };
+    write("2");
+    for refused in asked() {
+        let said = text(&refused);
+        assert!(!refused.status.success(), "{said}");
+        assert!(said.contains("schema 2") && said.contains("reads schema 1"), "{said}");
+    }
+    // Of this one, it is the field that is missing.
+    write("1");
+    for refused in asked() {
+        let said = text(&refused);
+        assert!(!refused.status.success() && said.contains("missing field"), "{said}");
+    }
+    assert_eq!(std::fs::read_to_string(root.join("Cargo.toml")).unwrap(), CARGO);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
+    let _ = std::fs::remove_dir_all(root);
+}
+
 /// The version 1 package formats (`docs/formats.md`), frozen in
 /// `tests/fixtures/packages/v1/`: a crate's `[package.metadata.rustnative]`
 /// and the package index still read.

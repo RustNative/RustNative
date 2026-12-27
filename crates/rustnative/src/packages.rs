@@ -45,14 +45,33 @@ struct Metadata {
     grants: Vec<String>,
 }
 
+/// An index: the packages, and the version of the file (`schema`, 1 where it
+/// is left out), which is looked at before they are read.
+#[derive(Deserialize)]
+struct Index {
+    packages: Vec<IndexEntry>,
+}
+
+/// Refuses what is written in a later `schema` than this tool reads.
+fn check_schema(
+    what: &'static str,
+    schema: Option<impl std::fmt::Display>,
+) -> std::result::Result<(), String> {
+    rustnative_style::schema::check(what, schema).map_err(|error| error.to_string())
+}
+
 fn index(path: Option<&Path>) -> Result<Vec<IndexEntry>> {
     let text = match path {
         Some(path) => std::fs::read_to_string(path)
             .map_err(|cause| Error::Io { what: format!("read {}", path.display()), cause })?,
         None => BUILT_IN_INDEX.to_owned(),
     };
-    serde_json::from_str(&text)
-        .map_err(|error| Error::Usage(format!("the package index is malformed: {error}")))
+    let malformed =
+        |error: serde_json::Error| Error::Usage(format!("the package index is malformed: {error}"));
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(malformed)?;
+    check_schema("the package index", value.get("schema")).map_err(Error::Usage)?;
+    let index: Index = serde_json::from_value(value).map_err(malformed)?;
+    Ok(index.packages)
 }
 
 /// The backends the project around `here` is realized on: the ones its
@@ -211,7 +230,7 @@ pub fn add(
                 .and_then(toml::Value::as_str)
                 .ok_or_else(|| Error::Usage(format!("{package}: its Cargo.toml names no package")))?
                 .to_owned();
-            let metadata: Metadata = cargo
+            let metadata = cargo
             .get("package")
             .and_then(|table| table.get("metadata"))
             .and_then(|table| table.get("rustnative"))
@@ -220,9 +239,10 @@ pub fn add(
                 Error::Usage(format!(
                     "{name} has no [package.metadata.rustnative]: it is not a capability package"
                 ))
-            })?
-            .try_into()
-            .map_err(|error: toml::de::Error| {
+            })?;
+            check_schema("[package.metadata.rustnative]", metadata.get("schema"))
+                .map_err(|error| Error::Usage(format!("{name}: {error}")))?;
+            let metadata: Metadata = metadata.try_into().map_err(|error: toml::de::Error| {
                 Error::Usage(format!("{name}'s [package.metadata.rustnative]: {error}"))
             })?;
             let dependency = format!("{{ path = {:?} }}", crate::project::normalized(&path));

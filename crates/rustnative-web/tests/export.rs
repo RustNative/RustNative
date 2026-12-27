@@ -400,12 +400,48 @@ fn an_export_removes_what_the_last_one_wrote_and_nothing_else() {
     let name = outside.file_name().unwrap().to_str().unwrap();
     std::fs::write(
         folder.join("_rn/report.json"),
-        serde_json::json!({ "files": [format!("/../{name}")] }).to_string(),
+        serde_json::json!({ "format": 1, "files": [format!("/../{name}")] }).to_string(),
     )
     .unwrap();
     about("/new").export(&folder).unwrap();
     assert!(outside.exists());
     std::fs::remove_file(outside).unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+// `docs/formats.md`: the next export removes by the report of the last one.
+#[test]
+fn report_v1_still_says_what_to_remove_and_another_one_stops_the_export() {
+    let folder = fresh("report-v1");
+    let frozen = include_str!("fixtures/export/report-v1.json");
+    std::fs::create_dir_all(folder.join("_rn")).unwrap();
+    std::fs::create_dir_all(folder.join("old")).unwrap();
+    std::fs::write(folder.join("old/index.html"), "old").unwrap();
+    std::fs::write(folder.join("_rn/report.json"), frozen).unwrap();
+    about("/new").export(&folder).unwrap();
+    assert!(!folder.join("old").exists() && folder.join("new/index.html").exists());
+    let written = std::fs::read(folder.join("_rn/report.json")).unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    let frozen: serde_json::Value = serde_json::from_str(frozen).unwrap();
+    let keys = |of: &serde_json::Value| -> Vec<String> {
+        of.as_object().unwrap().keys().cloned().collect()
+    };
+    assert_eq!(keys(&written), keys(&frozen));
+    assert_eq!(keys(&written["routes"][0]), keys(&frozen["routes"][0]));
+
+    for (other, said) in [
+        (r#"{ "format": 2, "pages": ["/new/index.html"] }"#, "in format 2"),
+        (r#"{ "files": ["/new/index.html"] }"#, "names no format"),
+    ] {
+        std::fs::write(folder.join("_rn/report.json"), other).unwrap();
+        let refused = about("/newer").export(&folder).unwrap_err().to_string();
+        assert!(refused.contains(said) && refused.contains("empty folder"), "{refused}");
+        assert!(folder.join("new/index.html").exists() && !folder.join("newer").exists());
+        assert_eq!(std::fs::read_to_string(folder.join("_rn/report.json")).unwrap(), other);
+    }
+    // What is no report at all is none.
+    std::fs::write(folder.join("_rn/report.json"), "").unwrap();
+    about("/newer").export(&folder).unwrap();
     std::fs::remove_dir_all(folder).unwrap();
 }
 

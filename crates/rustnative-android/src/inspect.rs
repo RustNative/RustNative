@@ -232,10 +232,7 @@ pub(crate) fn enable_from_intent(
                 .and_then(|directory| {
                     std::fs::create_dir_all(&directory)
                         .and_then(|()| {
-                            std::fs::write(
-                                directory.join("inspect.json"),
-                                serde_json::to_vec(&endpoint).unwrap_or_default(),
-                            )
+                            std::fs::write(directory.join("inspect.json"), endpoint.to_file()?)
                         })
                         .map_err(|error| rustnative_core::ServiceError::new(error.to_string()))
                 });

@@ -26,6 +26,8 @@ const TABLE: &[(&str, Result<Option<&str>, ()>)] = &[
     ("[style]\nfile = \"missing.css\"\n", Err(())),
     ("style = \"theme.css\"\n", Err(())),
     ("[package]\nname = \"x\"\n", Ok(Some("app.css"))),
+    ("schema = 1\n[style]\nfile = \"theme.css\"\n", Ok(Some("theme.css"))),
+    ("schema = 2\n[style]\nfile = \"theme.css\"\n", Err(())),
 ];
 
 fn project(index: usize, config: &str) -> PathBuf {

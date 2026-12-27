@@ -32,10 +32,10 @@
 //!
 //! # Format versions
 //!
-//! Version 2 (this one) added the signed `size`; a manifest without it, as
-//! version 1 publishers wrote (`tests/fixtures/manifest/v1.json`), is
-//! refused, so a download is always bounded. A version 1 reader ignores the
-//! field and keeps working.
+//! Version 3 (this one) begins with `"format": 3`, which is signed too.
+//! Another number, or none, is refused before the rest is read: version 1
+//! had no `size`, so a download had no bound, and version 2 did not say what
+//! it was.
 //!
 //! The records an installation keeps (a model's `current`, and on Windows
 //! the `current` and `previous` pointers and the `versions/<version>`
@@ -264,6 +264,17 @@ struct Envelope {
     signature: String,
 }
 
+/// The format of the signed manifest: 1 had no `size` and 2 no `format`.
+const MANIFEST_FORMAT: u64 = 3;
+
+/// The text that is signed: a manifest and its format.
+#[derive(Serialize)]
+struct Signed<'a> {
+    format: u64,
+    #[serde(flatten)]
+    manifest: &'a UpdateManifest,
+}
+
 impl UpdateManifest {
     /// The published envelope for this manifest, signed with the
     /// publisher's 32-byte secret key (what `rustnative update manifest`
@@ -275,7 +286,8 @@ impl UpdateManifest {
         reason = "a struct of strings and integers always serializes to JSON"
     )]
     pub fn sign(&self, secret: &[u8; 32]) -> Vec<u8> {
-        let manifest = serde_json::to_string(self).expect("a manifest serializes");
+        let signed = Signed { format: MANIFEST_FORMAT, manifest: self };
+        let manifest = serde_json::to_string(&signed).expect("a manifest serializes");
         let signature = hex(&SigningKey::from_bytes(secret).sign(manifest.as_bytes()).to_bytes());
         serde_json::to_vec_pretty(&Envelope { manifest, signature })
             .expect("an envelope serializes")
@@ -839,6 +851,9 @@ impl Installation {
         if !signed {
             return Err(UpdateError::BadSignature);
         }
+        let signed = envelope.manifest.as_bytes();
+        rustnative_core::format::check("the update manifest", signed, MANIFEST_FORMAT)
+            .map_err(|error| UpdateError::BadManifest(error.to_string()))?;
         let manifest: UpdateManifest = serde_json::from_str(&envelope.manifest)
             .map_err(|error| UpdateError::BadManifest(error.to_string()))?;
         manifest.validate()?;

@@ -14,7 +14,9 @@ rung has a worked example under test.
 
 One `.ril` file describes the library's surface — services, their
 constructors, methods, and events, with ownership and threading annotated —
-and every binding is generated from it, never written by hand per language:
+and every binding is generated from it, never written by hand per language.
+It may begin with the version of the grammar, `format 1;`, which it also has
+without the line:
 
 ```sh
 rustnative bindgen counter.ril --lang c        # the C header

@@ -65,7 +65,7 @@ use crate::auth::{Policy, Principal};
 use crate::config::Secret;
 use crate::db::ident::{column, quoted};
 use crate::db::schema::{Column, Schema, Table};
-use crate::db::{Db, DbError};
+use crate::db::{Db, DbError, OwnTables};
 use crate::deferred::{AppKey, OwnerKey};
 use crate::request::{FromRequest, MountPrefix, Path, Query, RequestContext};
 use crate::response::{Html, IntoResponse, Redirect, Response, ServerError, percent_encode};
@@ -354,6 +354,15 @@ fn failed(error: rusqlite::Error) -> ServerError {
     DbError::from(error).into()
 }
 
+const AUDIT: OwnTables = OwnTables {
+    name: "admin-audit",
+    format: 1,
+    create: "CREATE TABLE IF NOT EXISTS _admin_audit (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, \
+             principal TEXT NOT NULL, action TEXT NOT NULL, table_name TEXT NOT NULL, \
+             row_id TEXT NOT NULL, columns TEXT NOT NULL)",
+    deleted: Some("nothing says who changed what until then"),
+};
+
 /// Carries out `change` and records it, or does neither.
 fn write(
     transaction: Transaction<'_>,
@@ -371,13 +380,7 @@ fn write(
         })
         .map_err(|error| refused(&error))?;
     let Some(after) = written.first() else { return Err(ServerError::not_found()) };
-    transaction
-        .execute_batch(
-            "CREATE TABLE IF NOT EXISTS _admin_audit (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, \
-             principal TEXT NOT NULL, action TEXT NOT NULL, table_name TEXT NOT NULL, \
-             row_id TEXT NOT NULL, columns TEXT NOT NULL)",
-        )
-        .map_err(failed)?;
+    AUDIT.open(&transaction)?;
     let columns = change.columns.join(", ");
     for row in change.before.iter().filter(|before| *before != after).chain([after]) {
         transaction

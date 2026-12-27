@@ -19,6 +19,7 @@ workspace = true
 # `rustnative add` reads this table before adding the package, and an
 # index lists it (`docs/packages.md`).
 [package.metadata.rustnative]
+schema = 1
 contract = "BatteryService"
 backends = ["windows", "headless"]
 framework = ">=0.1, <0.2"

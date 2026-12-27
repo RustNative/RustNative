@@ -46,6 +46,7 @@ fn model(version: &str, name: &str, compatible: &str) -> UpdateManifest {
 /// manifest cannot hold.
 fn signed_with(manifest: &UpdateManifest, edit: impl FnOnce(&mut serde_json::Value)) -> Vec<u8> {
     let mut json = serde_json::to_value(manifest).unwrap();
+    json["format"] = 3.into();
     edit(&mut json);
     let text = json.to_string();
     let signature = SigningKey::from_bytes(&SECRET).sign(text.as_bytes()).to_bytes();
@@ -419,17 +420,42 @@ fn two_writers_of_one_record_do_not_collide() {
 }
 
 #[test]
-fn the_version_1_fixture_is_refused_and_version_2_loads() {
-    // Format version 2 added the signed `size`: a size-less manifest would
-    // make a download unbounded, so version 1 is refused by design.
+fn the_version_3_fixture_loads_and_the_ones_before_it_are_refused() {
     let here = installation("fixtures", "1.0.0");
-    let v1 = include_bytes!("fixtures/manifest/v1.json");
-    let v2 = include_bytes!("fixtures/manifest/v2.json");
-    match here.check_at(v1, at(NOW)) {
-        Err(UpdateError::BadManifest(why)) => assert!(why.contains("size"), "{why}"),
-        other => panic!("{other:?}"),
-    }
-    let taken = taken(&here, v2);
+    let v3 = include_bytes!("fixtures/manifest/v3.json");
+    let taken = taken(&here, v3);
     assert_eq!(taken.version.as_str(), "1.1.0");
     assert_eq!(taken.verify_package(b"package"), Ok(()));
+    let envelope: serde_json::Value = serde_json::from_slice(v3).unwrap();
+    let written: serde_json::Value = serde_json::from_slice(&taken.sign(&SECRET)).unwrap();
+    assert_eq!(written, envelope, "it writes back what it read");
+
+    // Version 1 had no `size`, so a download had no bound; neither it nor
+    // version 2 says what it is.
+    for before in [
+        include_bytes!("fixtures/manifest/v1.json").as_slice(),
+        include_bytes!("fixtures/manifest/v2.json"),
+    ] {
+        match here.check_at(before, at(NOW)) {
+            Err(UpdateError::BadManifest(why)) => {
+                assert!(why.contains("names no format") && why.contains("reads format 3"), "{why}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+// OWED Task 1.9
+#[test]
+fn a_signed_manifest_of_a_later_format_is_refused_for_that() {
+    let here = installation("later-format", "1.0.0");
+    let later = signed_with(&manifest("1.1.0"), |json| {
+        *json = serde_json::json!({ "format": 4, "parts": [] });
+    });
+    match here.check_at(&later, at(NOW)) {
+        Err(UpdateError::BadManifest(why)) => {
+            assert!(why.contains("in format 4") && why.contains("reads format 3"), "{why}");
+        }
+        other => panic!("{other:?}"),
+    }
 }

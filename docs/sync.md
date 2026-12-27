@@ -85,6 +85,11 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
   what was asked. The sequence is lower when the records are an older copy
   than the replica has read. In process, `SyncServer::subscribe(principal, collection)`
   and `newest`.
+- **Formats.** Every body is `{"format": 1, "body": …}`, asked and
+  answered. An application and a server from different releases may talk to
+  each other, so either refuses another number before it reads the rest. The
+  server does it with a `415` and stores nothing; the replica keeps its edits
+  and says which of the two is older (`docs/formats.md`).
 - **A clock that is behind.** Under `LastWriterWins` an edit loses to any
   with a later stamp. A device moves its clock past every stamp it is sent,
   within its drift bound (60 s); one further behind adopts none, and its

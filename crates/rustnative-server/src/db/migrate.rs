@@ -8,15 +8,27 @@
 //! The record holds the SHA-256 of the `up` that ran (with `\n` line ends,
 //! so a checkout's line endings do not matter). An applied migration that
 //! was edited since is refused rather than ignored: the database is not
-//! what the files say it is. A record from before 2026-12 has no checksum;
-//! the next [`Migrations::apply`] records the file's.
+//! what the files say it is. The record's own format is in `_formats`
+//! ([`OwnTables`]); another one is refused, and nothing is applied.
+//!
+//! A program from before 2026-12 that applies a migration beside this one
+//! records it without a checksum. Such a migration is not compared: an edit
+//! of it is not noticed.
 
 use std::path::Path;
 
 use rusqlite::{Connection, TransactionBehavior};
 use sha2::{Digest, Sha256};
 
-use super::DbError;
+use super::{DbError, OwnTables};
+
+const TABLES: OwnTables = OwnTables {
+    name: "migrations",
+    format: 2,
+    create: "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY NOT NULL, applied_at INTEGER NOT NULL, checksum TEXT)",
+    // Every migration would be applied again, to a database that has them.
+    deleted: None,
+};
 
 /// One migration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -70,18 +82,10 @@ impl Migrations {
         Ok(Self(migrations))
     }
 
-    fn ensure_table(connection: &Connection) -> Result<(), DbError> {
-        connection.execute_batch(
-            "CREATE TABLE IF NOT EXISTS _migrations (name TEXT PRIMARY KEY NOT NULL, applied_at INTEGER NOT NULL, checksum TEXT)",
-        )?;
-        super::add_missing_columns(connection, "_migrations", &[("checksum", "TEXT")])?;
-        Ok(())
-    }
-
     /// Refuses a database that applied something else under one of these
     /// names (`L9-F24`).
     fn verify(&self, connection: &Connection) -> Result<(), DbError> {
-        if !Self::has(connection, |column| column == "checksum")? {
+        if !Self::recorded(connection)? {
             return Ok(());
         }
         let mut statement =
@@ -105,11 +109,10 @@ impl Migrations {
         Ok(())
     }
 
-    /// Whether the record of migrations has such a column. It has none while
-    /// it does not exist, and no checksum from before 2026-12.
-    fn has(connection: &Connection, column: impl Fn(&str) -> bool) -> Result<bool, DbError> {
-        let columns = super::schema::columns(connection, "_migrations")?;
-        Ok(columns.iter().any(|present| column(&present.name)))
+    /// Whether there is a record of migrations, which this program can read.
+    fn recorded(connection: &Connection) -> Result<bool, DbError> {
+        TABLES.check(connection)?;
+        Ok(!super::schema::columns(connection, "_migrations")?.is_empty())
     }
 
     /// The applied migrations' names, in order. It writes nothing, so a
@@ -118,9 +121,9 @@ impl Migrations {
     ///
     /// # Errors
     ///
-    /// SQLite refused.
+    /// SQLite refused, or the record is in another format.
     pub fn applied(connection: &Connection) -> Result<Vec<String>, DbError> {
-        if !Self::has(connection, |_| true)? {
+        if !Self::recorded(connection)? {
             return Ok(Vec::new());
         }
         let mut statement = connection.prepare("SELECT name FROM _migrations ORDER BY name")?;
@@ -134,7 +137,8 @@ impl Migrations {
     ///
     /// # Errors
     ///
-    /// SQLite refused, or an applied migration was edited since.
+    /// SQLite refused, the record is in another format, or an applied
+    /// migration was edited since.
     pub fn pending(&self, connection: &Connection) -> Result<Vec<&Migration>, DbError> {
         let applied = Self::applied(connection)?;
         self.verify(connection)?;
@@ -146,16 +150,13 @@ impl Migrations {
     /// # Errors
     ///
     /// A migration failed (it and the ones after it are not applied), or
-    /// an applied one was edited since (nothing is applied).
+    /// an applied one was edited since or the record is in another format
+    /// (nothing is applied).
     pub fn apply(&self, connection: &mut Connection) -> Result<Vec<String>, DbError> {
-        Self::ensure_table(connection)?;
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        TABLES.open(&transaction)?;
+        transaction.commit()?;
         let pending = self.pending(connection)?.into_iter().cloned().collect::<Vec<_>>();
-        for migration in &self.0 {
-            connection.execute(
-                "UPDATE _migrations SET checksum = ?2 WHERE name = ?1 AND checksum IS NULL",
-                [&migration.name, &checksum(&migration.up)],
-            )?;
-        }
         let mut done = Vec::new();
         for migration in pending {
             // Immediate, then asked again: another process may have applied
@@ -181,7 +182,8 @@ impl Migrations {
     ///
     /// # Errors
     ///
-    /// `target` is not applied, or one to reverse is not in this set.
+    /// SQLite refused, the record is in another format, `target` is not
+    /// applied, or one to reverse is not in this set.
     pub fn reversing(
         &self,
         connection: &Connection,
@@ -215,18 +217,19 @@ impl Migrations {
     ///
     /// # Errors
     ///
-    /// `target` is not applied, one to reverse is not in this set, or a
-    /// down migration failed. The rollback is one transaction, so in every
-    /// case nothing is reversed.
+    /// SQLite refused, the record is in another format, `target` is not
+    /// applied, one to reverse is not in this set, or a down migration
+    /// failed. The rollback is one transaction, so in every case nothing is
+    /// reversed.
     pub fn rollback(
         &self,
         connection: &mut Connection,
         target: Option<&str>,
     ) -> Result<Vec<String>, DbError> {
-        Self::ensure_table(connection)?;
         // Immediate: the plan is read under the same write lock that
         // carries it out, so a concurrent `apply` cannot change it between.
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        TABLES.open(&transaction)?;
         // L10-F9: the whole plan is checked before any of it runs, so a
         // mistyped target reverses nothing rather than everything.
         let reverse = self.reversing(&transaction, target)?;

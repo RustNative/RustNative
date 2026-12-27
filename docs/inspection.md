@@ -65,7 +65,8 @@ line is a `Reply`.
   more takes the place of the oldest that has not presented the token, and is
   refused when all of them have.
 - **Versioned.** A request for another protocol version is refused, not
-  answered wrongly.
+  answered wrongly. The endpoint file names its format too: use the
+  `rustnative` of the application's own version for one it cannot read.
 - **Answered on the UI thread.** Connections are served on their own threads.
   Requests wait for the UI thread, which the server wakes through the primary
   window's scheduler waker. On Windows that is the same `WM_FRAMEWORK_SCHEDULE`
@@ -192,7 +193,9 @@ responses, replayed against the same program, reach the same state.
 For a target with no second screen and no room for formatting code, each
 diagnostic is a frame:
 
-- a message id (LEB128) from a format table both sides share;
+- the version of the format table (LEB128): a frame made with another
+  version of it than the host's is refused, not shown with the wrong words;
+- a message id (LEB128) from that table, which both sides share;
 - the argument count;
 - each argument, tagged as integer or UTF-8 text.
 

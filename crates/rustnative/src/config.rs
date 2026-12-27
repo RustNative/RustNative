@@ -58,6 +58,10 @@ impl std::error::Error for ConfigError {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// The version of this file: 1, which it also is without one.
+    /// [`Config::load`] refuses another before it reads the rest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema: Option<u32>,
     /// What the application is.
     pub app: App,
     /// Development resources (`[resources.<name>]`), provisioned by
@@ -330,8 +334,14 @@ impl Config {
     ///
     /// [`ConfigError`] naming the file or the field that is wrong.
     pub fn parse(text: &str, path: PathBuf) -> Result<Self, ConfigError> {
-        let config: Self =
-            toml::from_str(text).map_err(|cause| ConfigError::Malformed { path, cause })?;
+        let malformed = |cause| ConfigError::Malformed { path, cause };
+        // Before the fields: a later version's are not this one's.
+        if let Ok(table) = text.parse::<toml::Table>() {
+            rustnative_style::schema::check(FILE_NAME, table.get("schema")).map_err(|error| {
+                ConfigError::Invalid { field: "schema", problem: error.to_string() }
+            })?;
+        }
+        let config: Self = toml::from_str(text).map_err(malformed)?;
         config.validate()?;
         Ok(config)
     }
@@ -452,6 +462,7 @@ impl Config {
     #[must_use]
     pub fn template(name: &str) -> Self {
         Self {
+            schema: Some(rustnative_style::schema::SCHEMA),
             app: App {
                 name: name.to_owned(),
                 id: format!("com.example.{}", name.replace(['-', '_'], "")),
@@ -559,11 +570,26 @@ url-schemes = ["demo"]
         assert!(matches!(config(&extra), Err(ConfigError::Malformed { .. })));
     }
 
+    // OWED Task 1.9: a file of a later version is refused for being one, not
+    // for the first key this version does not know.
+    #[test]
+    fn a_file_of_another_schema_is_refused_before_its_fields() {
+        assert_eq!(config(GOOD).unwrap().schema, None);
+        assert_eq!(config(&format!("schema = 1\n{GOOD}")).unwrap().schema, Some(1));
+        for (schema, said) in [("2", "schema 2"), ("0", "schema 0"), ("\"1\"", "schema \"1\"")] {
+            let error = config(&format!("schema = {schema}\nlater = true\n")).unwrap_err();
+            assert!(matches!(error, ConfigError::Invalid { field: "schema", .. }), "{error}");
+            let error = error.to_string();
+            assert!(error.contains(said) && error.contains("reads schema 1"), "{error}");
+        }
+    }
+
     #[test]
     fn a_template_validates_and_round_trips() {
         let template = Config::template("my-app");
         template.validate().expect("the template must be valid");
         let text = toml::to_string_pretty(&template).expect("serializable");
+        assert!(text.starts_with("schema = 1\n"), "{text}");
         assert_eq!(config(&text).expect("re-parses"), template);
     }
 

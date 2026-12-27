@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use clap::{Subcommand, ValueEnum};
 use rustnative_core::inspect::{
     Endpoint, OverlayMode, PROTOCOL_VERSION, Recording, Reply, Request, endpoint_directory,
-    published_endpoints, send_request,
+    published_endpoint, published_endpoints, send_request,
 };
 use serde_json::Value;
 
@@ -184,12 +184,14 @@ fn endpoint(target: &Target) -> Result<Endpoint> {
         return android_endpoint();
     }
     let directory = endpoint_directory();
-    let mut found = published_endpoints().map_err(io("read the published inspection endpoints"))?;
-    if let Some(pid) = target.pid {
-        found.retain(|(_, endpoint)| endpoint.pid == pid);
-    }
-    found.sort_by_key(|(modified, _)| *modified);
-    found.pop().map(|(_, endpoint)| endpoint).ok_or_else(|| {
+    let failed = || io("read the published inspection endpoints");
+    let found = if let Some(pid) = target.pid {
+        published_endpoint(pid).map_err(failed())?
+    } else {
+        let found = published_endpoints().map_err(failed())?;
+        found.into_iter().max_by_key(|(modified, _)| *modified).map(|(_, endpoint)| endpoint)
+    };
+    found.ok_or_else(|| {
         Error::Usage(format!(
             "no inspectable application found in {} — start it with RUSTNATIVE_INSPECT=1, or pass \
              --addr, with the token in RUSTNATIVE_INSPECT_TOKEN",
@@ -211,7 +213,9 @@ pub(crate) fn android_endpoint() -> Result<Endpoint> {
     let port = format!("tcp:{PORT}");
     adb(&["forward", &port, &port])?;
     let json = adb(&["shell", "run-as", &package, "cat", "files/rustnative/inspect.json"])?;
-    let mut endpoint: Endpoint = serde_json::from_str(json.trim()).map_err(|_| {
+    let endpoint = Endpoint::from_file(json.trim().as_bytes())
+        .map_err(io(format!("read what {package} published")))?;
+    let mut endpoint = endpoint.ok_or_else(|| {
         Error::Usage(format!(
             "{package} is not inspectable: start it with `rustnative run android --inspect` (a debug build)"
         ))

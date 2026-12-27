@@ -5,6 +5,7 @@
 //!
 //! ```text
 //! /// A counter a host application drives.
+//! format 1;
 //! library counter;
 //!
 //! service Counter [thread = owner] {
@@ -17,6 +18,8 @@
 //! }
 //! ```
 //!
+//! - **format**: the version of this grammar, 1; a description without the
+//!   line is in format 1, and one of another is refused by its number;
 //! - **types**: `bool`, `i32`, `u32`, `i64`, `u64`, `f64`, `string` (UTF-8);
 //! - **ownership**: a service instance is owned by the host through an
 //!   opaque handle it frees; a `string` argument is borrowed for the call;
@@ -198,11 +201,14 @@ pub struct Idl {
     pub services: Vec<Service>,
 }
 
+/// The version of the grammar [`parse_idl`] reads (`format 1;`).
+const FORMAT: u32 = 1;
+
 /// Parses a description.
 ///
 /// # Errors
 ///
-/// The first thing that is not the grammar, at its position.
+/// It is in another format; or the first thing that is not the grammar, at its position.
 pub fn parse_idl(source: &str) -> Result<Idl, IdlError> {
     Parser::new(source).idl()
 }
@@ -544,8 +550,14 @@ impl Parser {
 
     fn idl(mut self) -> Result<Idl, IdlError> {
         self.docs()?;
+        if self.keyword("format") {
+            self.format()?;
+            self.docs()?;
+        }
         if !self.keyword("library") {
-            return self.error("a description starts with `library <name>;`");
+            return self.error(
+                "a description starts with `library <name>;`, with `format 1;` before it or not",
+            );
         }
         let library = self.name("the library name", Declared::Library)?;
         self.punct(';')?;
@@ -565,6 +577,22 @@ impl Parser {
             }
         }
         Ok(idl)
+    }
+
+    /// The number after `format`: the first thing read, so that a
+    /// description of a later grammar is refused for being one.
+    fn format(&mut self) -> Result<(), IdlError> {
+        match self.peek() {
+            Some(Token::Ident(number)) if *number == FORMAT.to_string() => self.position += 1,
+            Some(Token::Ident(number)) => {
+                return self.error(format!(
+                    "the description is in format {number}, and this version of Rust Native \
+                     reads format {FORMAT}"
+                ));
+            }
+            _ => return self.error(format!("expected the format's number, `format {FORMAT};`")),
+        }
+        self.punct(';')
     }
 
     fn threading(&mut self) -> Result<Option<Threading>, IdlError> {
@@ -721,6 +749,23 @@ mod tests {
         assert!(error.message.contains("not a type"), "{error}");
         let error = parse_idl("library x;\nservice S {\n    fn f(&self);\n}\n").unwrap_err();
         assert!(error.message.contains("no `new(…)`"), "{error}");
+    }
+
+    // OWED Task 1.9
+    #[test]
+    fn a_description_may_name_its_format_and_another_one_is_refused_first() {
+        let plain = parse_idl(COUNTER).unwrap();
+        assert_eq!(parse_idl(&format!("format 1;\n{COUNTER}")).unwrap(), plain);
+        assert_eq!(parse_idl(&format!("/// Text.\nformat 1;\n{COUNTER}")).unwrap(), plain);
+        // Whatever follows it: that is the later grammar's.
+        let error = parse_idl("format 2;\nmodule x { }").unwrap_err();
+        assert_eq!((error.line, error.column), (1, 8));
+        assert!(error.message.contains("in format 2"), "{error}");
+        assert!(error.message.contains("reads format 1"), "{error}");
+        for source in ["format;", "format 1 library x;", "format = 1;"] {
+            assert!(parse_idl(source).is_err(), "{source}");
+        }
+        assert_eq!(parse_idl("library format;").unwrap().library, "format");
     }
 
     fn refusal(source: &str) -> String {

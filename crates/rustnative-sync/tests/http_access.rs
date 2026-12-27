@@ -69,6 +69,18 @@ async fn post(service: &AppService, path: &str, user: Option<&str>, body: Vec<u8
     (response.status().as_u16(), response.into_body())
 }
 
+/// `body` as it is sent.
+fn enveloped(body: &impl Serialize) -> Vec<u8> {
+    json!({ "format": 1, "body": body }).to_string().into_bytes()
+}
+
+/// What an answer's envelope holds.
+fn body<T: serde::de::DeserializeOwned>(answer: &[u8]) -> T {
+    let mut answer: serde_json::Value = serde_json::from_slice(answer).unwrap();
+    assert_eq!(answer["format"], 1, "{answer}");
+    serde_json::from_value(answer["body"].take()).unwrap()
+}
+
 fn push() -> Vec<u8> {
     let change = Change {
         collection: "notes".into(),
@@ -79,27 +91,19 @@ fn push() -> Vec<u8> {
         base: 0,
         sequence: 0,
     };
-    serde_json::to_vec(&Push { changes: vec![change], versions: BTreeMap::new(), epoch: 0 })
-        .unwrap()
+    enveloped(&Push { changes: vec![change], versions: BTreeMap::new(), epoch: 0 })
 }
 
 fn pull() -> Vec<u8> {
-    serde_json::to_vec(&Pull {
-        collection: "notes".into(),
-        since: 0,
-        filter: None,
-        version: 1,
-        epoch: 0,
-    })
-    .unwrap()
+    enveloped(&Pull { collection: "notes".into(), since: 0, filter: None, version: 1, epoch: 0 })
 }
 
 fn wait(collection: &str, epoch: u64) -> Vec<u8> {
-    serde_json::to_vec(&Wait { collection: collection.into(), since: 0, epoch }).unwrap()
+    enveloped(&Wait { collection: collection.into(), since: 0, epoch })
 }
 
-fn changes(body: &[u8]) -> usize {
-    match serde_json::from_slice::<PullReply>(body).unwrap() {
+fn changes(answer: &[u8]) -> usize {
+    match body::<PullReply>(answer) {
         PullReply::Changes { changes, .. } => changes.len(),
         PullReply::NeedsUpgrade { .. } => unreachable!(),
     }
@@ -109,19 +113,19 @@ fn changes(body: &[u8]) -> usize {
 #[tokio::test]
 async fn each_request_reads_and_writes_as_its_principal() {
     let service = service();
-    let (status, body) = post(&service, "/_sync/push", Some("alice"), push()).await;
+    let (status, answer) = post(&service, "/_sync/push", Some("alice"), push()).await;
     assert_eq!(status, 200);
-    assert_eq!(serde_json::from_slice::<PushReply>(&body).unwrap().accepted.len(), 1);
+    assert_eq!(body::<PushReply>(&answer).accepted.len(), 1);
 
-    let (_, body) = post(&service, "/_sync/pull", Some("alice"), pull()).await;
-    assert_eq!(changes(&body), 1, "alice reads her note");
-    let (_, body) = post(&service, "/_sync/pull", Some("mallory"), pull()).await;
-    assert_eq!(changes(&body), 0, "mallory does not");
-    let (_, body) = post(&service, "/_sync/push", Some("mallory"), push()).await;
-    let reply = serde_json::from_slice::<PushReply>(&body).unwrap();
+    let (_, answer) = post(&service, "/_sync/pull", Some("alice"), pull()).await;
+    assert_eq!(changes(&answer), 1, "alice reads her note");
+    let (_, answer) = post(&service, "/_sync/pull", Some("mallory"), pull()).await;
+    assert_eq!(changes(&answer), 0, "mallory does not");
+    let (_, answer) = post(&service, "/_sync/push", Some("mallory"), push()).await;
+    let reply = body::<PushReply>(&answer);
     assert_eq!(reply.accepted.len(), 1, "mallory's n1 is her own record");
-    let (_, body) = post(&service, "/_sync/pull", Some("alice"), pull()).await;
-    assert_eq!(changes(&body), 1, "alice still reads only hers");
+    let (_, answer) = post(&service, "/_sync/pull", Some("alice"), pull()).await;
+    assert_eq!(changes(&answer), 1, "alice still reads only hers");
 
     let (status, _) = post(&service, "/_sync/wait", None, wait("notes", 0)).await;
     assert_eq!(status, 401, "wait is signed in too");
@@ -178,10 +182,10 @@ async fn a_wait_ends_when_its_principal_has_something_to_read() {
     let ask = |user: &'static str, collection: &'static str, epoch| {
         let service = Arc::clone(&service);
         async move {
-            let body = wait(collection, epoch);
-            let (status, body) = post(&service, "/_sync/wait", Some(user), body).await;
+            let asked = wait(collection, epoch);
+            let (status, answer) = post(&service, "/_sync/wait", Some(user), asked).await;
             assert_eq!(status, 200);
-            serde_json::from_slice::<Waited>(&body).unwrap()
+            body::<Waited>(&answer)
         }
     };
     let second = std::time::Duration::from_secs(1);
@@ -204,6 +208,56 @@ async fn a_wait_ends_when_its_principal_has_something_to_read() {
     let nothing = Waited { epoch, sequence: 0 };
     assert_eq!(mallory.await.unwrap(), nothing, "mallory learns nothing");
     assert_eq!(unserved.await.unwrap(), nothing);
+}
+
+/// A server of a later release, which answers every request with this status
+/// and this body.
+struct Later(u16, &'static str);
+#[async_trait::async_trait]
+impl HttpService for Later {
+    async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        let body = format!(r#"{{"format":2,"body":{}}}"#, self.1);
+        Ok(HttpResponse::new(self.0, vec![], body.into_bytes()))
+    }
+}
+
+// OWED Task 1.9: an application and a server of different releases.
+#[tokio::test]
+async fn a_body_of_another_format_is_refused_by_both_ends() {
+    let service = service();
+    let later = |body: Vec<u8>| {
+        let text = String::from_utf8(body).unwrap();
+        text.replace("\"format\":1", "\"format\":2").into_bytes()
+    };
+    for (path, asked) in
+        [("/_sync/push", push()), ("/_sync/pull", pull()), ("/_sync/wait", wait("notes", 0))]
+    {
+        let (status, answer) = post(&service, path, Some("alice"), later(asked.clone())).await;
+        let said = String::from_utf8(answer.to_vec()).unwrap();
+        assert_eq!(status, 415, "{path}: {said}");
+        assert!(said.contains("format 2") && said.contains("reads format 1"), "{path}: {said}");
+        // The one no release wrote: the body alone.
+        let mut asked: serde_json::Value = serde_json::from_slice(&asked).unwrap();
+        let bare = asked["body"].take().to_string().into_bytes();
+        let (status, answer) = post(&service, path, Some("alice"), bare).await;
+        let said = String::from_utf8(answer.to_vec()).unwrap();
+        assert!(status == 415 && said.contains("names no format"), "{path}: {status} {said}");
+    }
+    let (_, answer) = post(&service, "/_sync/pull", Some("alice"), pull()).await;
+    assert_eq!(changes(&answer), 0, "nothing of it was stored");
+
+    let typed = r#"{"text":"typed"}"#;
+    // One that reads as this format's may mean something else.
+    let fits = r#"{"epoch":0,"sequence":7}"#;
+    for (status, body, said) in [
+        (200, typed, "in format 2"),
+        (200, fits, "in format 2"),
+        (415, typed, "sync bodies in format 1"),
+    ] {
+        let sync = HttpSync::new(Arc::new(Later(status, body)), "https://api.example", vec![]);
+        let error = sync.wait("notes", 0, 0).await.unwrap_err().to_string();
+        assert!(error.contains(said) && !error.contains("typed"), "{error}");
+    }
 }
 
 /// A server that answers every request with a value of the wrong type.

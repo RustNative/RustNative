@@ -106,6 +106,7 @@
 //! | [`mod@log`] | Where the framework writes what went wrong, and what a line leaves out |
 //! | `lock` | The core's one lock, counted so that no callback runs under it |
 //! | [`fs`] | The files the framework keeps: written whole, and private where they must be |
+//! | [`mod@format`] | Which format a file says it is in, and the refusal of another |
 //! | [`identity`] | [`NodeId`]/[`ComponentId`]/[`WindowId`] allocation and the collision-free key interner |
 //! | [`perf`] | The startup phases and costs the budgets measure |
 //! | [`capability`] | What a host advertises it supports |
@@ -855,6 +856,8 @@ mod env;
 pub mod environment;
 pub mod event;
 mod extents;
+#[doc(hidden)]
+pub mod format;
 pub mod fs;
 mod geometry;
 pub mod grant;

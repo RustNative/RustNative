@@ -281,8 +281,7 @@ fn read_manifest(project: &Path) -> Result<rc::Resources, BuildError> {
     let path = project.join("rustnative.toml");
     let text =
         script::read_to_string(&path).map_err(|error| BuildError::Manifest(error.to_string()))?;
-    let manifest: Manifest =
-        toml::from_str(&text).map_err(|error| BuildError::Manifest(error.to_string()))?;
+    let manifest: Manifest = script::parsed(&text).map_err(BuildError::Manifest)?;
     let app = manifest.app;
     let version = manifest::Version::parse(&app.version).map_err(BuildError::Manifest)?;
     Ok(rc::Resources {

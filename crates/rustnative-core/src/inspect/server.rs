@@ -63,6 +63,42 @@ pub struct Endpoint {
     pub pid: u32,
 }
 
+/// The format of an endpoint file ([`Endpoint::to_file`]).
+const FILE_FORMAT: u64 = 1;
+
+impl Endpoint {
+    /// This endpoint as the file another program finds it by.
+    ///
+    /// # Errors
+    ///
+    /// It cannot be written as JSON.
+    pub fn to_file(&self) -> io::Result<Vec<u8>> {
+        #[derive(Serialize)]
+        struct File<'a> {
+            format: u64,
+            #[serde(flatten)]
+            endpoint: &'a Endpoint,
+        }
+        serde_json::to_vec(&File { format: FILE_FORMAT, endpoint: self }).map_err(io::Error::other)
+    }
+
+    /// The endpoint in a file that [`Self::to_file`] made; `None` for one
+    /// that holds none, or not all of it yet.
+    ///
+    /// # Errors
+    ///
+    /// The file is in another format, so another version of Rust Native
+    /// wrote it.
+    pub fn from_file(contents: &[u8]) -> io::Result<Option<Self>> {
+        let Ok(value) = serde_json::from_slice::<serde_json::Value>(contents) else {
+            return Ok(None);
+        };
+        crate::format::check("the application's inspection endpoint", contents, FILE_FORMAT)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        Ok(serde_json::from_value(value).ok())
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Envelope {
     token: String,
@@ -236,7 +272,7 @@ impl InspectServer {
         let directory = endpoint_directory();
         secret::private_directory(&directory)?;
         let path = directory.join(format!("{}.json", self.endpoint.pid));
-        let contents = serde_json::to_vec(&self.endpoint).map_err(io::Error::other)?;
+        let contents = self.endpoint.to_file()?;
         let mut file = match secret::create_private_file(&path) {
             // Left by an earlier process with this id. The directory is
             // this user's alone, so so is the file; removing it unlinks
@@ -293,26 +329,40 @@ pub fn endpoint_directory() -> PathBuf {
 ///
 /// # Errors
 ///
-/// The directory exists but is not private, or cannot be listed.
+/// The directory exists but is not private, or cannot be listed; or every
+/// endpoint in it is in another format, so that none can be read.
 pub fn published_endpoints() -> io::Result<Vec<(SystemTime, Endpoint)>> {
     let directory = endpoint_directory();
     match secret::check_private_directory(&directory) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         checked => checked?,
     }
-    let read = |path: &Path| -> Option<(SystemTime, Endpoint)> {
+    let read = |path: &Path| -> Option<io::Result<(SystemTime, Endpoint)>> {
         let modified = std::fs::metadata(path).and_then(|meta| meta.modified()).ok()?;
-        let endpoint = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-        Some((modified, endpoint))
+        let endpoint = endpoint_in(path).transpose()?;
+        Some(endpoint.map(|endpoint| (modified, endpoint)))
     };
-    Ok(std::fs::read_dir(&directory)?.flatten().filter_map(|entry| read(&entry.path())).collect())
+    let mut found = Vec::new();
+    let mut other = None;
+    for entry in std::fs::read_dir(&directory)?.flatten() {
+        match read(&entry.path()) {
+            Some(Ok(endpoint)) => found.push(endpoint),
+            Some(Err(error)) => other = Some(error),
+            None => {}
+        }
+    }
+    match other {
+        Some(error) if found.is_empty() => Err(error),
+        _ => Ok(found),
+    }
 }
 
 /// The endpoint process `pid` published, if it has (completely) yet.
 ///
 /// # Errors
 ///
-/// The directory exists but is not private.
+/// The directory exists but is not private, or the process published it in
+/// another format.
 pub fn published_endpoint(pid: u32) -> io::Result<Option<Endpoint>> {
     let directory = endpoint_directory();
     match secret::check_private_directory(&directory) {
@@ -320,7 +370,18 @@ pub fn published_endpoint(pid: u32) -> io::Result<Option<Endpoint>> {
         checked => checked?,
     }
     let file = directory.join(format!("{pid}.json"));
-    Ok(std::fs::read(file).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()))
+    endpoint_in(&file)
+}
+
+/// The endpoint in the file at `path`; `None` if there is no such file, or
+/// not all of it yet. The error names the file: one that a program left when
+/// it was killed stays until somebody deletes it.
+fn endpoint_in(path: &Path) -> io::Result<Option<Endpoint>> {
+    let Ok(contents) = std::fs::read(path) else { return Ok(None) };
+    Endpoint::from_file(&contents).map_err(|error| {
+        let delete = "if the application no longer runs, delete the file";
+        io::Error::new(error.kind(), format!("{}: {error}: {delete}", path.display()))
+    })
 }
 
 /// The next connection; `None` once the listener itself is unusable. An
@@ -601,6 +662,19 @@ mod tests {
         }
         drop(server);
         assert!(!path.exists(), "removed when the server stops");
+    }
+
+    #[test]
+    fn an_endpoint_of_another_format_is_refused_with_its_file() {
+        let path = std::env::temp_dir().join(format!("rn-endpoint-{}.json", std::process::id()));
+        std::fs::write(&path, r#"{"format":2,"addr":"127.0.0.1:1","token":"t0ken"}"#).unwrap();
+        let refused = endpoint_in(&path).unwrap_err();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(refused.kind(), io::ErrorKind::InvalidData);
+        let refused = refused.to_string();
+        assert!(refused.contains(&path.display().to_string()), "{refused}");
+        assert!(refused.contains("format 2") && !refused.contains("t0ken"), "{refused}");
+        assert_eq!(endpoint_in(&path).unwrap(), None, "it is gone");
     }
 
     /// Writes `bytes` to every stream over and over, as a client that is

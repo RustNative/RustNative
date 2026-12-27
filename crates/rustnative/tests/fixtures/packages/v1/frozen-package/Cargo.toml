@@ -6,6 +6,7 @@ version = "1.2.3"
 edition = "2024"
 
 [package.metadata.rustnative]
+schema = 1
 contract = "FrozenService"
 backends = ["windows", "headless"]
 framework = ">=0.1"

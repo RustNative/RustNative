@@ -56,7 +56,11 @@ use sha2::{Digest, Sha256};
 use super::session::Session;
 
 /// A registered credential, to store with its user.
+///
+/// As JSON it begins with `"format": 1` (`docs/formats.md`), and only that
+/// format is read.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(into = "Stored", from = "Stored")]
 pub struct Credential {
     /// The credential's id, as the authenticator reports it.
     pub id: Vec<u8>,
@@ -64,6 +68,45 @@ pub struct Credential {
     pub public_key: Vec<u8>,
     /// The last signature counter seen.
     pub sign_count: u32,
+}
+
+/// A [`Credential`] as it is stored.
+#[derive(Serialize, Deserialize)]
+struct Stored {
+    /// First, so that another one is refused before the fields it may name
+    /// otherwise.
+    #[serde(deserialize_with = "stored_format")]
+    format: u64,
+    id: Vec<u8>,
+    public_key: Vec<u8>,
+    sign_count: u32,
+}
+
+/// The format of a [`Stored`] credential.
+const STORED: u64 = 1;
+
+fn stored_format<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
+    let found = u64::deserialize(deserializer)?;
+    if found == STORED {
+        return Ok(found);
+    }
+    let what = "the stored passkey credential";
+    let other = rustnative_core::format::OtherFormat { what, found: Some(found), reads: STORED };
+    Err(serde::de::Error::custom(other))
+}
+
+impl From<Credential> for Stored {
+    fn from(credential: Credential) -> Self {
+        let Credential { id, public_key, sign_count } = credential;
+        Self { format: STORED, id, public_key, sign_count }
+    }
+}
+
+impl From<Stored> for Credential {
+    fn from(stored: Stored) -> Self {
+        let Stored { id, public_key, sign_count, .. } = stored;
+        Self { id, public_key, sign_count }
+    }
 }
 
 /// Why a ceremony was refused.

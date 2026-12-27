@@ -327,7 +327,7 @@ impl Site {
         // The report is what the next export removes by: it names the old
         // files too until they are gone, and the new ones before they are
         // there, so one interrupted anywhere is finished by the next.
-        let stale: Vec<String> = previous_files(folder)
+        let stale: Vec<String> = previous_files(folder)?
             .into_iter()
             .filter(|file| !files.folded.contains(&file.to_lowercase()))
             .collect();
@@ -629,8 +629,18 @@ fn held(folder: &Path) -> std::io::Result<Held> {
 /// The folder of what the pages load.
 const ASSETS: &str = "/_rn/";
 
+/// The format of the report an export leaves for the next one.
+const REPORT_FORMAT: u64 = 1;
+
 fn write_report(folder: &Path, report: &Report) -> std::io::Result<()> {
-    let bytes = serde_json::to_vec_pretty(report).map_err(std::io::Error::other)?;
+    #[derive(Serialize)]
+    struct Written<'a> {
+        format: u64,
+        #[serde(flatten)]
+        report: &'a Report,
+    }
+    let written = Written { format: REPORT_FORMAT, report };
+    let bytes = serde_json::to_vec_pretty(&written).map_err(std::io::Error::other)?;
     let path = folder.join(REPORT);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -639,17 +649,24 @@ fn write_report(folder: &Path, report: &Report) -> std::io::Result<()> {
 }
 
 /// The files the export already in `folder` wrote, as its report lists them;
-/// none if there is no report, or not one of an export.
-fn previous_files(folder: &Path) -> Vec<String> {
+/// none if there is no report, or not one of an export. One in another
+/// format is an error: its files would stay among the new ones, unsaid.
+fn previous_files(folder: &Path) -> std::io::Result<Vec<String>> {
     #[derive(serde::Deserialize)]
     struct Previous {
         files: Vec<String>,
     }
-    std::fs::read(folder.join(REPORT))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Previous>(&bytes).ok())
+    let Ok(bytes) = std::fs::read(folder.join(REPORT)) else { return Ok(Vec::new()) };
+    if let Err(error) = rustnative_core::format::check("its report", &bytes, REPORT_FORMAT) {
+        let why = format!(
+            "{error}, so what the last export left here is not known: export into an empty \
+             folder, or delete this one"
+        );
+        return Err(refused(REPORT, &why));
+    }
+    Ok(serde_json::from_slice::<Previous>(&bytes)
         .map(|previous| previous.files)
-        .unwrap_or_default()
+        .unwrap_or_default())
 }
 
 /// Removes `file` of an earlier export, and the folders it leaves empty. A

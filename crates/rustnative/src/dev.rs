@@ -293,21 +293,27 @@ fn resource_env(resources: &[(String, PathBuf)]) -> Vec<(String, String)> {
 
 /// Waits for process `pid` to publish its inspection endpoint.
 fn wait_for_endpoint(pid: u32, mut exited: impl FnMut() -> Option<String>) -> Result<Endpoint> {
+    let unread =
+        |cause| Error::Io { what: "read the application's inspection endpoint".into(), cause };
     let started = Instant::now();
     loop {
-        let published = published_endpoint(pid).map_err(|cause| Error::Io {
-            what: "read the application's inspection endpoint".into(),
-            cause,
-        })?;
-        if let Some(endpoint) = published {
-            return Ok(endpoint);
-        }
+        let other = match published_endpoint(pid) {
+            Ok(Some(endpoint)) => return Ok(endpoint),
+            Ok(None) => None,
+            // Left by an earlier process of this number, which this one is
+            // about to replace; or its own, and stays.
+            Err(cause) if cause.kind() == std::io::ErrorKind::InvalidData => Some(cause),
+            Err(cause) => return Err(unread(cause)),
+        };
         if let Some(status) = exited() {
             return Err(Error::Usage(format!(
                 "the application exited before it started ({status})"
             )));
         }
         if started.elapsed() > START_TIMEOUT {
+            if let Some(cause) = other {
+                return Err(unread(cause));
+            }
             return Err(Error::Usage(format!(
                 "the application did not start within {}s",
                 START_TIMEOUT.as_secs()
@@ -913,6 +919,28 @@ pub fn watch_tests(project: &Project, command: &[String], env: &[(&str, &str)]) 
 // The agent
 // ----------------------------------------------------------------------
 
+/// The format of what the two ends say to each other, but for the
+/// [`READY`] between them: each message names it, for the agent's machine
+/// may have another version of this tool.
+const AGENT_FORMAT: u64 = 1;
+
+/// `body` as one end sends it to the other.
+fn message(body: &impl Serialize) -> String {
+    #[derive(Serialize)]
+    struct Message<'a, T> {
+        format: u64,
+        #[serde(flatten)]
+        body: &'a T,
+    }
+    serde_json::to_string(&Message { format: AGENT_FORMAT, body }).unwrap_or_default()
+}
+
+/// Refuses a `message` of another format, from `whom`.
+fn check_message(whom: &'static str, message: &[u8]) -> std::result::Result<(), String> {
+    rustnative_core::format::check(whom, message, AGENT_FORMAT)
+        .map_err(|error| format!("{error}: run the same version of rustnative on both machines"))
+}
+
 #[derive(Serialize, Deserialize)]
 struct Deploy {
     token: String,
@@ -966,7 +994,7 @@ const EXECUTABLE_WITHIN: Duration = Duration::from_secs(600);
 fn ask_agent(remote: &Remote, header: &impl Serialize) -> Result<TcpStream> {
     let io = |cause| Error::Io { what: format!("reach the agent at {}", remote.addr), cause };
     let stream = TcpStream::connect(remote.addr).map_err(io)?;
-    net::write_line(&stream, &serde_json::to_string(header).unwrap_or_default()).map_err(io)?;
+    net::write_line(&stream, &message(header)).map_err(io)?;
     // The agent answers the header first — ready, or why not — so a refused
     // deployment is not sent at all.
     let line = agent_line(&stream)?;
@@ -985,6 +1013,7 @@ fn agent_line(stream: &TcpStream) -> Result<String> {
 }
 
 fn read_deployed(line: &str) -> Result<Deployed> {
+    check_message("the agent's answer", line.as_bytes()).map_err(Error::Usage)?;
     serde_json::from_str(line).map_err(|error| {
         // It holds the endpoint's token, which serde may quote.
         let why = rustnative_core::log::json_error(&error);
@@ -1149,19 +1178,23 @@ impl Agent {
         let Some(line) = net::read_until(stream, b"\n", LINE_LIMIT, net::HEAD_WITHIN) else {
             return Answered::Other;
         };
-        let (kind, outcome) = match serde_json::from_slice::<Asked>(&line) {
+        let asked = check_message("what was sent to it", &line).and_then(|()| {
+            serde_json::from_slice::<Asked>(&line)
+                .map_err(|_| "the header is not a deployment".to_owned())
+        });
+        let (kind, outcome) = match asked {
             Ok(Asked::Relay(asked)) => (Answered::Other, self.relay(stream, &asked)),
             Ok(Asked::Deploy(header)) => {
                 (Answered::Deployment, self.deploy(stream, &header).map(Some))
             }
-            Err(_) => (Answered::Other, Err("the header is not a deployment".to_owned())),
+            Err(error) => (Answered::Other, Err(error)),
         };
         let reply = match outcome {
             Ok(None) => return kind,
             Ok(Some(deployed)) => deployed,
             Err(error) => Deployed { pid: 0, endpoint: None, exited: None, error: Some(error) },
         };
-        if net::write_line(stream, &serde_json::to_string(&reply).unwrap_or_default()).is_err() {
+        if net::write_line(stream, &message(&reply)).is_err() {
             rustnative_core::log::error("warning: the connection closed before it was answered");
         }
         kind
@@ -1262,10 +1295,59 @@ mod tests {
     // U46's rule: what did not decode is not quoted.
     #[test]
     fn an_unreadable_answer_of_the_agent_is_not_quoted() {
-        let error = read_deployed(r#"{"pid":"throwaway token","endpoint":null}"#).unwrap_err();
+        let answer = r#"{"format":1,"pid":"throwaway token","endpoint":null}"#;
+        let error = read_deployed(answer).unwrap_err();
         let error = error.to_string();
         assert!(!error.contains("throwaway"), "{error}");
         assert!(error.contains("Data error at line 1"), "{error}");
+    }
+
+    // A program that was killed leaves its file, and its number is given to
+    // another one.
+    #[test]
+    fn an_endpoint_of_another_format_is_waited_out() {
+        // No process has this number.
+        let pid = u32::MAX - 1;
+        let directory = rustnative_core::inspect::endpoint_directory();
+        rustnative_core::secret::private_directory(&directory).unwrap();
+        let path = directory.join(format!("{pid}.json"));
+        let addr = ([127, 0, 0, 1], 1).into();
+        let new = Endpoint { addr, token: "new".to_owned(), pid };
+        std::fs::write(&path, r#"{"addr":"127.0.0.1:1","token":"old","pid":1}"#).unwrap();
+        let found = wait_for_endpoint(pid, || {
+            std::fs::write(&path, new.to_file().unwrap()).unwrap();
+            None
+        });
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(found.unwrap(), new);
+    }
+
+    // OWED Task 1.9: the agent's machine may have another version of the tool.
+    #[test]
+    fn the_two_ends_name_their_format_and_refuse_another() {
+        let refused = Deployed { pid: 0, endpoint: None, exited: None, error: Some("no".into()) };
+        let line = message(&refused);
+        assert!(line.starts_with(r#"{"format":1,"#), "{line}");
+        assert_eq!(read_deployed(&line).unwrap().error.as_deref(), Some("no"));
+        for (other, said) in [
+            (line.replace("\"format\":1", "\"format\":2"), "in format 2"),
+            (line.replace("\"format\":1,", ""), "names no format"),
+        ] {
+            let error = read_deployed(&other).unwrap_err().to_string();
+            assert!(error.contains(said) && error.contains("the same version"), "{error}");
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut asking = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (asked, _) = listener.accept().unwrap();
+        // The token is right, and is not looked at.
+        asking.write_all(b"{\"format\":2,\"token\":\"secret\",\"build\":[]}\n").unwrap();
+        let folder = std::env::temp_dir().join("rustnative-agent-of-another-format");
+        let agent = Agent { token: "secret".into(), folder, running: Mutex::new(None) };
+        assert_eq!(agent.answer(&asked), Answered::Other);
+        let answer = read_deployed(&agent_line(&asking).unwrap()).unwrap();
+        let error = answer.error.unwrap();
+        assert!(error.contains("in format 2") && error.contains("reads format 1"), "{error}");
     }
 
     const CSS: &str = "@theme {\n  --color-accent: oklch(0.55 0.19 255);\n}\n\n@utility headline {\n  @apply text-lg font-semibold text-accent;\n}\n";

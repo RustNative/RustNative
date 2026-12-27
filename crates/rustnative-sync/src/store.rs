@@ -116,26 +116,19 @@ pub mod database {
     use rustnative_server::db::rusqlite::{
         Connection, OptionalExtension as _, TransactionBehavior, params,
     };
-    use rustnative_server::db::{Db, DbError};
+    use rustnative_server::db::{Db, DbError, OwnTables};
 
     use super::{Records, Shelf, Stored};
     use crate::replica::SyncError;
 
-    /// The form of the tables, kept in `_sync_server`. Another one is
-    /// refused.
-    const FORMAT: i64 = 1;
-
-    /// Makes the tables if they are missing, and answers the epoch of the
-    /// records in them: `fresh`, for none yet. `collections` are those
-    /// served, and whether their principals share one shelf.
-    pub fn open(db: &Db, fresh: u64, collections: &[(&str, bool)]) -> Result<u64, DbError> {
-        let mut connection = db.writer()?;
-        // The write lock before the first read, as in a push: another server
-        // may start on the file at the same moment.
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute_batch(
-            "CREATE TABLE IF NOT EXISTS _sync_server (
-                one INTEGER PRIMARY KEY CHECK (one = 1), format INTEGER NOT NULL, epoch TEXT NOT NULL
+    /// The format is in `_formats`, not in `_sync_server`: whoever puts a
+    /// backup back deletes that row, and the records keep their format.
+    /// Format 1 had it there, and is refused.
+    const TABLES: OwnTables = OwnTables {
+        name: "sync",
+        format: 2,
+        create: "CREATE TABLE IF NOT EXISTS _sync_server (
+                one INTEGER PRIMARY KEY CHECK (one = 1), epoch TEXT NOT NULL
             );
             CREATE TABLE IF NOT EXISTS _sync_collections (
                 name TEXT PRIMARY KEY, shared INTEGER NOT NULL
@@ -146,20 +139,24 @@ pub mod database {
                 PRIMARY KEY (collection, shelf, id)
             );
             CREATE UNIQUE INDEX IF NOT EXISTS _sync_records_by ON _sync_records (collection, shelf, sequence);",
-        )?;
+        deleted: Some("the server has no records, and every replica starts over"),
+    };
+
+    /// Makes the tables if they are missing, and answers the epoch of the
+    /// records in them: `fresh`, for none yet. `collections` are those
+    /// served, and whether their principals share one shelf.
+    pub fn open(db: &Db, fresh: u64, collections: &[(&str, bool)]) -> Result<u64, DbError> {
+        let mut connection = db.writer()?;
+        // The write lock before the first read, as in a push: another server
+        // may start on the file at the same moment.
+        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        TABLES.open(&transaction)?;
         transaction.execute(
-            "INSERT OR IGNORE INTO _sync_server (one, format, epoch) VALUES (1, ?1, ?2)",
-            params![FORMAT, fresh.to_string()],
+            "INSERT OR IGNORE INTO _sync_server (one, epoch) VALUES (1, ?1)",
+            [fresh.to_string()],
         )?;
-        let (format, epoch) =
-            transaction.query_row("SELECT format, epoch FROM _sync_server", [], |row| {
-                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
-            })?;
-        if format != FORMAT {
-            return Err(DbError::Refused(format!(
-                "the sync records are in format {format}, and this program reads {FORMAT}"
-            )));
-        }
+        let epoch: String =
+            transaction.query_row("SELECT epoch FROM _sync_server", [], |row| row.get(0))?;
         let epoch = epoch
             .parse()
             .map_err(|_| DbError::Refused("the sync records' epoch is not a number".to_owned()))?;

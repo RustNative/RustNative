@@ -30,6 +30,8 @@ pub fn style_file_in(root: &Path) -> Result<Option<PathBuf>, String> {
             let mut table = text
                 .parse::<toml::Table>()
                 .map_err(|error| format!("{} does not parse: {error}", manifest.display()))?;
+            rustnative_style::schema::check("rustnative.toml", table.get("schema"))
+                .map_err(|error| error.to_string())?;
             match table.remove("style") {
                 None => toml::Table::new(),
                 Some(toml::Value::Table(style)) => style,

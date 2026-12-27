@@ -232,8 +232,9 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   word. It now fails and writes nothing.
 - `db migrate` used to skip an applied migration whose text had changed. It
   now fails: put the applied text back, and make the change in a new
-  migration. A database from before records the checksums of what is in
-  `migrations/` on its next `migrate`.
+  migration. The format of the record is in `_formats` (`docs/formats.md`):
+  a record without checksums, or in another format, is refused, and nothing
+  is applied.
 
 **Migration notes** for code written before 2026-12:
 

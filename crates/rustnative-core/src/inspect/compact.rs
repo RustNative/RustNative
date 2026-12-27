@@ -6,15 +6,17 @@
 //! a serial line); the host holds the table and formats. The device pays
 //! for a few bytes per message and no format strings.
 //!
-//! A frame is `id` (LEB128), the argument count (one byte), then each
-//! argument: tag `0` and a LEB128 integer, or tag `1`, a LEB128 length, and
-//! UTF-8 bytes.
+//! A frame is the table's version (LEB128), `id` (LEB128), the argument count
+//! (one byte), then each argument: tag `0` and a LEB128 integer, or tag `1`,
+//! a LEB128 length, and UTF-8 bytes. Every frame names the version, because
+//! a probe may be attached at any of them: a device whose table is not the
+//! host's is said to be one, rather than shown with the wrong messages.
 //!
 //! ```
 //! use rustnative_core::inspect::compact::{Arg, TRACE, decode, encode};
 //!
 //! let mut frames = Vec::new();
-//! encode(&mut frames, 1, &[Arg::Text("Root/counter".into()), Arg::Text("event".into())]);
+//! encode(&mut frames, &TRACE, 1, &[Arg::Text("Root/counter".into()), Arg::Text("event".into())]);
 //! assert_eq!(decode(&frames, &TRACE)?, ["render Root/counter cause=event"]);
 //! # Ok::<(), rustnative_core::inspect::compact::CompactError>(())
 //! ```
@@ -25,13 +27,17 @@ use super::trace::{PassInfo, TraceEntry, TraceKind};
 
 /// Message templates, by id; `{}` is replaced by each argument in turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FormatTable(&'static [&'static str]);
+pub struct FormatTable {
+    version: u32,
+    formats: &'static [&'static str],
+}
 
 impl FormatTable {
-    /// A table of `formats`.
+    /// Version `version` of a table: `formats`. Whatever a device in use
+    /// was built with, a change to any of them is the next version.
     #[must_use]
-    pub const fn new(formats: &'static [&'static str]) -> Self {
-        Self(formats)
+    pub const fn new(version: u32, formats: &'static [&'static str]) -> Self {
+        Self { version, formats }
     }
 }
 
@@ -39,7 +45,7 @@ impl FormatTable {
 /// produces directly. Entry `n` is `TraceFrame` `n`'s format, so the two
 /// cannot drift apart (`L3-F32`: a failure was framed with an id the table
 /// did not have, and vanished).
-pub const TRACE: FormatTable = FormatTable::new(&TraceFrame::FORMATS);
+pub const TRACE: FormatTable = FormatTable::new(1, &TraceFrame::FORMATS);
 
 /// The frames a trace entry is made of; each one's discriminant is its
 /// message id in [`TRACE`].
@@ -116,6 +122,14 @@ impl fmt::Display for Arg {
 /// A stream that does not decode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CompactError {
+    /// A frame of another version of the table: the two were built from
+    /// different ones.
+    OtherTable {
+        /// The version the frame names.
+        found: u64,
+        /// The version of the table given.
+        reads: u32,
+    },
     /// The stream ends inside a frame.
     Truncated,
     /// A message id the table does not have.
@@ -129,6 +143,11 @@ pub enum CompactError {
 impl fmt::Display for CompactError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::OtherTable { found, reads } => write!(
+                f,
+                "the frame is of version {found} of the format table, and this program has \
+                 version {reads}"
+            ),
             Self::Truncated => f.write_str("the stream ends inside a frame"),
             Self::UnknownMessage(id) => write!(f, "message {id} is not in the format table"),
             Self::BadTag(tag) => write!(f, "argument tag {tag} is neither integer nor text"),
@@ -164,8 +183,9 @@ fn take(bytes: &[u8], at: &mut usize) -> Result<u64, CompactError> {
     Err(CompactError::Truncated)
 }
 
-/// Appends one frame: message `id` with `args`.
-pub fn encode(out: &mut Vec<u8>, id: u16, args: &[Arg]) {
+/// Appends one frame: message `id` of `table` with `args`.
+pub fn encode(out: &mut Vec<u8>, table: &FormatTable, id: u16, args: &[Arg]) {
+    put(out, u64::from(table.version));
     put(out, u64::from(id));
     out.push(u8::try_from(args.len()).unwrap_or(u8::MAX));
     for arg in args.iter().take(usize::from(u8::MAX)) {
@@ -192,10 +212,14 @@ pub fn decode(bytes: &[u8], table: &FormatTable) -> Result<Vec<String>, CompactE
     let mut at = 0;
     let mut lines = Vec::new();
     while at < bytes.len() {
+        let found = take(bytes, &mut at)?;
+        if found != u64::from(table.version) {
+            return Err(CompactError::OtherTable { found, reads: table.version });
+        }
         let id = take(bytes, &mut at)?;
         let format = usize::try_from(id)
             .ok()
-            .and_then(|index| table.0.get(index))
+            .and_then(|index| table.formats.get(index))
             .ok_or(CompactError::UnknownMessage(id))?;
         let count = *bytes.get(at).ok_or(CompactError::Truncated)?;
         at += 1;
@@ -275,7 +299,7 @@ fn frames(entry: &TraceEntry) -> Vec<(TraceFrame, Vec<Arg>)> {
 pub fn encode_trace(entry: &TraceEntry) -> Vec<u8> {
     let mut out = Vec::new();
     for (frame, args) in frames(entry) {
-        encode(&mut out, frame.id(), &args);
+        encode(&mut out, &TRACE, frame.id(), &args);
     }
     out
 }
@@ -324,8 +348,43 @@ mod tests {
             )]
             let _ = decode(&bytes[..end], &TRACE);
         }
-        assert_eq!(decode(&[9, 0], &TRACE), Err(CompactError::UnknownMessage(9)));
-        assert_eq!(decode(&[0, 1, 7], &TRACE), Err(CompactError::BadTag(7)));
+        assert_eq!(decode(&[1, 9, 0], &TRACE), Err(CompactError::UnknownMessage(9)));
+        assert_eq!(decode(&[1, 0, 1, 7], &TRACE), Err(CompactError::BadTag(7)));
+    }
+
+    // OWED Task 1.9: a device built with another table was read with this
+    // one's messages.
+    #[test]
+    fn a_frame_of_another_table_is_refused_by_its_version() {
+        const LATER: FormatTable = FormatTable::new(2, &["event {}", "layout {}"]);
+        let mut frames = Vec::new();
+        encode(&mut frames, &TRACE, 2, &[Arg::Text("Root".into())]);
+        encode(&mut frames, &LATER, 1, &[Arg::Text("Root".into())]);
+        let refused = decode(&frames, &TRACE).unwrap_err();
+        assert_eq!(refused, CompactError::OtherTable { found: 2, reads: 1 });
+        let said = refused.to_string();
+        assert!(said.contains("version 2") && said.contains("version 1"), "{said}");
+    }
+
+    // The table on the wire: a change to it is version 2, here and in
+    // `docs/formats.md`.
+    #[test]
+    fn version_1_of_the_trace_table_is_frozen() {
+        assert_eq!(TRACE.version, 1);
+        assert_eq!(
+            TRACE.formats,
+            [
+                "event {} handled={} cost={}us",
+                "render {} cause={}",
+                "skip {}",
+                "tasks delivered cost={}us",
+                "edit {} field={} cost={}us",
+                "failure {} attempt={} message={}",
+                "render error: {}",
+            ]
+        );
+        let frames = [1, 2, 1, 1, 4, b'R', b'o', b'o', b't', 1, 3, 1, 0, 0xac, 0x02];
+        assert_eq!(decode(&frames, &TRACE).unwrap(), ["skip Root", "tasks delivered cost=300us"]);
     }
 
     // L3-F32
@@ -354,7 +413,7 @@ mod tests {
         }
         for (id, frame) in TraceFrame::ALL.iter().enumerate() {
             assert_eq!(usize::from(frame.id()), id);
-            assert_eq!(TRACE.0[id], frame.format());
+            assert_eq!(TRACE.formats[id], frame.format());
         }
     }
 }

@@ -115,6 +115,8 @@ fn project_in(root: &Path) -> Result<Project, String> {
             let mut table = text
                 .parse::<toml::Table>()
                 .map_err(|error| format!("{} does not parse: {error}", manifest.display()))?;
+            rustnative_style::schema::check("rustnative.toml", table.get("schema"))
+                .map_err(|error| error.to_string())?;
             match table.remove("style") {
                 None => toml::Table::new(),
                 Some(toml::Value::Table(style)) => style,
@@ -429,6 +431,7 @@ mod tests {
             ("empty-name", "[style]\ntargets = [\"\"]", "target names"),
             ("missing-file", "[style]\nfile = \"missing.css\"", "`missing.css`"),
             ("file-not-a-string", "[style]\nfile = 1", "must be a string"),
+            ("later-schema", "schema = 2\nstyle = 3", "schema 2"),
         ] {
             let root = crate_with(case, &[("rustnative.toml", manifest)]);
             let error = project_in(&root).expect_err(case);

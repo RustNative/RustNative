@@ -66,14 +66,22 @@ fn what_is_pending_is_asked_on_a_connection_that_only_reads() {
     let all = migrations();
     assert_eq!(Migrations::applied(&db.get().unwrap()).unwrap(), [] as [&str; 0]);
     assert_eq!(all.pending(&db.get().unwrap()).unwrap().len(), 2, "a database with none yet");
-    // One from before 2026-12 records no checksum.
+    // One without a checksum is from before `_formats`: it is refused, and
+    // not applied again (OWED Task 1.9).
     let old =
         "CREATE TABLE _migrations (name TEXT PRIMARY KEY NOT NULL, applied_at INTEGER NOT NULL);
                INSERT INTO _migrations VALUES ('0001_users', 1);";
-    db.writer().unwrap().execute_batch(old).unwrap();
+    let mut writer = db.writer().unwrap();
+    writer.execute_batch(old).unwrap();
+    let refused = all.apply(&mut writer).unwrap_err().to_string();
+    // Without them every migration would be applied again.
+    assert!(refused.contains("Do not delete _migrations"), "{refused}");
+    assert!(!refused.contains("or delete"), "{refused}");
+    assert!(writer.prepare("SELECT * FROM users").is_err(), "nothing was applied");
+    drop(writer);
     let connection = db.get().unwrap();
-    assert_eq!(Migrations::applied(&connection).unwrap(), ["0001_users"]);
-    assert_eq!(all.pending(&connection).unwrap().len(), 1);
+    assert_eq!(Migrations::applied(&connection).unwrap_err().to_string(), refused);
+    assert_eq!(all.pending(&connection).unwrap_err().to_string(), refused);
 }
 
 // L10-F9: a target that is not applied (a typo) reverses nothing, and a
@@ -596,7 +604,7 @@ fn described(connection: &rusqlite::Connection) -> Vec<(String, String, Option<S
     let mut statement = connection
         .prepare(
             "SELECT type, name, sql FROM sqlite_schema \
-             WHERE tbl_name NOT IN ('_migrations', 'sqlite_sequence') ORDER BY type, name",
+             WHERE tbl_name NOT IN ('_migrations', '_formats', 'sqlite_sequence') ORDER BY type, name",
         )
         .unwrap();
     let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))).unwrap();

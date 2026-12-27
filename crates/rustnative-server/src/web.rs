@@ -682,7 +682,8 @@ pub fn address(default: &str) -> String {
 ///
 /// # Errors
 ///
-/// The document is not valid TOML, or the table is not a valid [`Pwa`].
+/// The document is not valid TOML or of another `schema`, or the table is
+/// not a valid [`Pwa`].
 ///
 /// [`Pwa`]: rustnative_web::pwa::Pwa
 pub fn pwa_config(
@@ -690,6 +691,8 @@ pub fn pwa_config(
 ) -> Result<Option<rustnative_web::pwa::Pwa>, crate::config::ConfigError> {
     let document: toml::Value =
         toml::from_str(text).map_err(|error| crate::config::ConfigError(error.to_string()))?;
+    rustnative_core::format::schema::check("rustnative.toml", document.get("schema"))
+        .map_err(|error| crate::config::ConfigError(error.to_string()))?;
     let Some(table) = document.get("web").and_then(|web| web.get("pwa")) else { return Ok(None) };
     table
         .clone()

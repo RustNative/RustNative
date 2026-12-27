@@ -1221,15 +1221,27 @@ fn is_locked(error: &rustnative_server::db::DbError) -> bool {
     ))
 }
 
+/// The seals that were used up, until some minutes after they expire.
 #[cfg(feature = "server")]
-impl Used {
-    fn new(db: rustnative_server::db::Db) -> Result<Self, rustnative_server::db::DbError> {
-        db.writer()?.execute_batch(
-            "CREATE TABLE IF NOT EXISTS _live_seals (
+const SEALS: rustnative_server::db::OwnTables = rustnative_server::db::OwnTables {
+    name: "live-seals",
+    format: 1,
+    create: "CREATE TABLE IF NOT EXISTS _live_seals (
                 session TEXT PRIMARY KEY, floor INTEGER NOT NULL, expires INTEGER NOT NULL
             ) WITHOUT ROWID;
             CREATE INDEX IF NOT EXISTS _live_seals_expires ON _live_seals (expires);",
-        )?;
+    deleted: Some("a live session can be resumed from a state that was used up"),
+};
+
+#[cfg(feature = "server")]
+impl Used {
+    fn new(db: rustnative_server::db::Db) -> Result<Self, rustnative_server::db::DbError> {
+        use rustnative_server::db::rusqlite::TransactionBehavior::Immediate;
+        let mut connection = db.writer()?;
+        let transaction = connection.transaction_with_behavior(Immediate)?;
+        SEALS.open(&transaction)?;
+        transaction.commit()?;
+        drop(connection);
         Ok(Self(db))
     }
 
@@ -3961,6 +3973,22 @@ mod tests {
             hello.join().unwrap()
         });
         assert!(told.contains("ws://new"), "it is only closed: {told:?}");
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn used_seals_v1_are_still_used_up_and_another_format_is_refused() {
+        let db = rustnative_server::db::Db::memory("live-seals-v1", 2).unwrap();
+        let stored = include_str!("../tests/fixtures/live/used-seals-v1.sql");
+        db.writer().unwrap().execute_batch(stored).unwrap();
+        let used = super::Used::new(db.clone()).unwrap();
+        assert_eq!(used.opens("one", 7).await, Ok(false), "it was used up");
+        assert_eq!(used.opens("one", 8).await, Ok(true));
+
+        let later = "UPDATE _formats SET format = 2 WHERE name = 'live-seals'";
+        db.writer().unwrap().execute(later, []).unwrap();
+        let refused = super::Used::new(db).err().unwrap().to_string();
+        assert!(refused.contains("format 2") && refused.contains("_live_seals"), "{refused}");
     }
 
     // U51 T1: a database in memory answers at once that it is locked.

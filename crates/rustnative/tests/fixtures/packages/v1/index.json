@@ -1,19 +1,22 @@
-[
-  {
-    "name": "frozen-package",
-    "version": "1.2.3",
-    "description": "A package as the version 1 index lists it",
-    "contract": "FrozenService",
-    "backends": ["windows", "headless"],
-    "framework": ">=0.1",
-    "grants": ["network"]
-  },
-  {
-    "name": "frozen-without-grants",
-    "version": "0.1.0",
-    "description": "An entry that leaves out its grants",
-    "contract": "FrozenService",
-    "backends": ["windows"],
-    "framework": ">=0.1"
-  }
-]
+{
+  "schema": 1,
+  "packages": [
+    {
+      "name": "frozen-package",
+      "version": "1.2.3",
+      "description": "A package as the version 1 index lists it",
+      "contract": "FrozenService",
+      "backends": ["windows", "headless"],
+      "framework": ">=0.1",
+      "grants": ["network"]
+    },
+    {
+      "name": "frozen-without-grants",
+      "version": "0.1.0",
+      "description": "An entry that leaves out its grants",
+      "contract": "FrozenService",
+      "backends": ["windows"],
+      "framework": ">=0.1"
+    }
+  ]
+}

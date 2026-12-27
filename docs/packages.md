@@ -43,6 +43,7 @@ and the index read them:
 
 ```toml
 [package.metadata.rustnative]
+schema = 1
 contract = "BatteryService"
 backends = ["windows", "headless"]
 framework = ">=0.1, <0.2"
@@ -86,21 +87,27 @@ the grants the package asks for.
 
 ## The index
 
-An index is a JSON array. The tool ships one,
+An index is a JSON object. The tool ships one,
 `crates/rustnative/src/packages.json`, and `--index <file>` names
 another, such as an organization's own:
 
 ```json
-[{
-  "name": "package-battery",
-  "version": "0.1.0",
-  "description": "The machine's battery and power source",
-  "contract": "BatteryService",
-  "backends": ["windows", "headless"],
-  "framework": ">=0.1, <0.2",
-  "grants": []
-}]
+{
+  "schema": 1,
+  "packages": [{
+    "name": "package-battery",
+    "version": "0.1.0",
+    "description": "The machine's battery and power source",
+    "contract": "BatteryService",
+    "backends": ["windows", "headless"],
+    "framework": ">=0.1, <0.2",
+    "grants": []
+  }]
+}
 ```
+
+`schema` is the version of the index, and of the table in `Cargo.toml`. It
+may be left out, which means 1; the tool refuses any other by its number.
 
 ## Feature kits
 

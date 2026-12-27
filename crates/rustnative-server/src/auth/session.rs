@@ -346,17 +346,28 @@ impl EndedSessions for MemoryEnded {
 pub struct DatabaseEnded(crate::db::Db);
 
 #[cfg(feature = "db")]
+const ENDED: crate::db::OwnTables = crate::db::OwnTables {
+    name: "ended-sessions",
+    format: 1,
+    create: "CREATE TABLE IF NOT EXISTS _ended_sessions (key TEXT PRIMARY KEY, until INTEGER NOT NULL) WITHOUT ROWID;
+             CREATE INDEX IF NOT EXISTS _ended_sessions_until ON _ended_sessions (until);",
+    deleted: Some("a session that was ended before it expired is good again, for whoever kept its cookie"),
+};
+
+#[cfg(feature = "db")]
 impl DatabaseEnded {
     /// Remembers them in `db`.
     ///
     /// # Errors
     ///
-    /// The table cannot be made.
+    /// The table cannot be made, or is in another format.
     pub fn new(db: crate::db::Db) -> Result<Self, crate::db::DbError> {
-        db.writer()?.execute_batch(
-            "CREATE TABLE IF NOT EXISTS _ended_sessions (key TEXT PRIMARY KEY, until INTEGER NOT NULL) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS _ended_sessions_until ON _ended_sessions (until);",
-        )?;
+        use crate::db::rusqlite::TransactionBehavior::Immediate;
+        let mut connection = db.writer()?;
+        let transaction = connection.transaction_with_behavior(Immediate)?;
+        ENDED.open(&transaction)?;
+        transaction.commit()?;
+        drop(connection);
         Ok(Self(db))
     }
 }

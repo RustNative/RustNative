@@ -1,6 +1,6 @@
 //! The server's frozen formats (`docs/formats.md`), each a fixture written
 //! once that today's reader must still accept: the job queue and migrations
-//! tables, a server function's bodies, a signed bearer token, and a stored
+//! tables, the ended sessions, a server function's bodies, a signed bearer token, and a stored
 //! passkey credential. A change to any of them is a new version and a new
 //! fixture, never an edit to these.
 
@@ -18,6 +18,7 @@ use rustnative_core::api_schema::{ApiSchema, object};
 use rustnative_core::server_fn::{ServerFn, ServerFnError, call};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError};
 use rustnative_server::auth::passkey::Credential;
+use rustnative_server::auth::session::{DatabaseEnded, EndedSessions as _};
 use rustnative_server::auth::token::{Claims, TokenSigner};
 use rustnative_server::config::Secret;
 use rustnative_server::db::Db;
@@ -46,7 +47,7 @@ impl Job for Mail {
 }
 
 #[tokio::test]
-async fn jobs_v2_still_run_and_migrations_still_apply_once() {
+async fn jobs_v2_still_run() {
     let db = Db::memory("formats-jobs-v2", 2).unwrap();
     db.writer().unwrap().execute_batch(include_str!("fixtures/formats/jobs-v2.sql")).unwrap();
     let clock = Arc::new(AtomicU64::new(2_000));
@@ -58,25 +59,12 @@ async fn jobs_v2_still_run_and_migrations_still_apply_once() {
     assert!(records.iter().all(|record| record.status == "done"), "{records:?}");
     let dead_workers = records.iter().find(|record| record.id == 3).unwrap();
     assert_eq!(dead_workers.attempts, 2, "its first attempt is counted");
-
-    let note = |name: &str, table: &str| Migration {
-        name: name.into(),
-        up: format!("CREATE TABLE {table} (id INTEGER PRIMARY KEY)"),
-        down: format!("DROP TABLE {table}"),
-    };
-    let migrations = Migrations(vec![
-        note("0001_create_notes", "notes_again"),
-        note("0002_create_tags", "tags"),
-    ]);
-    let mut connection = db.writer().unwrap();
-    assert_eq!(Migrations::applied(&connection).unwrap(), ["0001_create_notes"]);
-    assert_eq!(migrations.apply(&mut connection).unwrap(), ["0002_create_tags"]);
 }
 
 // L9-F24: a database that recorded checksums is still current with the
 // migration it ran, and refuses another text under that name.
 #[test]
-fn migrations_v2_still_verify_what_ran() {
+fn migrations_v2_still_apply_once_and_verify_what_ran() {
     let db = Db::memory("formats-migrations-v2", 1).unwrap();
     let mut connection = db.writer().unwrap();
     connection.execute_batch(include_str!("fixtures/formats/migrations-v2.sql")).unwrap();
@@ -90,6 +78,11 @@ fn migrations_v2_still_verify_what_ran() {
     let ran = with("CREATE TABLE notes (id INTEGER PRIMARY KEY)");
     assert_eq!(ran.apply(&mut connection).unwrap(), [] as [&str; 0]);
     assert!(with("CREATE TABLE notes (id TEXT)").apply(&mut connection).is_err());
+
+    connection.execute("UPDATE _formats SET format = 3", []).unwrap();
+    let refused = ran.apply(&mut connection).unwrap_err().to_string();
+    assert!(refused.contains("in format 3") && refused.contains("reads 2"), "{refused}");
+    assert_eq!(ran.pending(&connection).unwrap_err().to_string(), refused, "the dry run too");
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -193,6 +186,21 @@ async fn server_fn_v1_bodies_are_what_the_client_sends_and_reads() {
 }
 
 #[test]
+fn ended_sessions_v1_stay_ended_and_another_format_is_refused() {
+    let db = Db::memory("formats-ended-v1", 2).unwrap();
+    let stored = include_str!("fixtures/formats/ended-sessions-v1.sql");
+    db.writer().unwrap().execute_batch(stored).unwrap();
+    let ended = DatabaseEnded::new(db.clone()).unwrap();
+    assert!(ended.has_ended("ada").unwrap());
+    assert!(!ended.has_ended("grace").unwrap());
+
+    let later = "UPDATE _formats SET format = 2 WHERE name = 'ended-sessions'";
+    db.writer().unwrap().execute(later, []).unwrap();
+    let refused = DatabaseEnded::new(db).unwrap_err().to_string();
+    assert!(refused.contains("format 2") && refused.contains("_ended_sessions"), "{refused}");
+}
+
+#[test]
 fn bearer_token_v1_still_verifies() {
     let token = include_str!("fixtures/formats/bearer-token-v1.txt").trim();
     let signer = TokenSigner::new(Secret::new([7; 32]));
@@ -211,4 +219,12 @@ fn passkey_credential_v1_still_reads_and_writes_the_same() {
     assert_eq!((credential.public_key.len(), credential.public_key[0]), (65, 4));
     assert_eq!(credential.sign_count, 42);
     assert_eq!(serde_json::to_string(&credential).unwrap(), frozen);
+    let refused = |other: &str| {
+        let other = frozen.replacen("\"format\":1,", other, 1);
+        serde_json::from_str::<Credential>(&other).unwrap_err().to_string()
+    };
+    // Named otherwise there, so only the number says why.
+    let later = refused("\"format\":2,\"key\":[4],");
+    assert!(later.contains("format 2") && later.contains("reads format 1"), "{later}");
+    assert!(refused("").contains("missing field `format`"));
 }
