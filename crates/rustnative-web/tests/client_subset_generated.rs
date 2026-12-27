@@ -1179,6 +1179,10 @@ fn holding(body: &str) -> String {
             }}
             pub fn n(item: &Item) -> i32 {{ let n: i32 = item.n; n }}
             pub fn x(at: &Spot) -> i32 {{ let x: i32 = at.x; x }}
+            pub fn five(mut at: Spot) -> i32 {{ at.x = 5; x(&at) }}
+            pub fn some_five(mut at: Spot) -> Option<i32> {{ at.x = 5; Some(x(&at)) }}
+            pub fn is_five(mut at: Spot) -> bool {{ at.x = 5; x(&at) == 5 }}
+            impl P {{ pub fn five(mut self) -> i32 {{ self.x = 5; self.x }} }}
             pub fn change(s: &mut Held) {{ {body} }}
             #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
             pub struct State {{ pub out: String, pub held: Held }}
@@ -1320,6 +1324,17 @@ const COPIES: &[&str] = &[
     "s.number = s.own.as_mut().map(|&mut p| p.x + 4);",
     "s.number = s.own.as_mut().map(|&mut mut p| { p.x = 5; p.x });",
     "s.none = s.own.as_mut().map(|&mut p| p); s.own.as_mut().unwrap().x = 5;",
+    // By a function, called by its name.
+    "s.number = s.at.map(five);",
+    "s.number = s.at.as_mut().copied().map(five);",
+    "s.number = Some(s.at.map_or(0, five));",
+    "s.number = s.at.and_then(some_five);",
+    "if s.at.is_some_and(is_five) { s.number = None; }",
+    "s.number = Some(s.at.ok_or(1).map(five).unwrap());",
+    "s.number = s.own.map(P::five);",
+    "s.number = Some(s.own.unwrap().five());",
+    "let call = five; s.number = Some(call(s.at.unwrap()));",
+    "s.number = Some(five(s.at.unwrap()));",
     // Given to a loop.
     "for mut p in s.own { p.x = 5; s.number = Some(p.x); }",
     "for p in s.none { s.number = Some(p.x); } for p in &s.own { s.number = Some(p.x + 4); }",

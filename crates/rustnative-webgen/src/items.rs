@@ -962,9 +962,13 @@ fn function(
         ));
     }
     let mut params = Vec::new();
+    // The `mut` parameters of a `Copy` type: each is a copy of its own, as
+    // whoever calls the function by its name (`map(bump)`) may hand over a
+    // place (L7-F12).
+    let mut own = Vec::new();
     for input in &function.sig.inputs {
         match input {
-            syn::FnArg::Receiver(_) => {
+            syn::FnArg::Receiver(written) => {
                 let ty = Ty::Adt(self_ty.unwrap_or_default().to_owned());
                 cx.names.insert("self".into());
                 let receiver = signature(&function.sig, &|_| false).receiver;
@@ -972,6 +976,9 @@ fn function(
                     // A cell: `*self = ..` writes the caller's place.
                     cx.alias_mut("self", "self.$v".into(), ty);
                 } else {
+                    if written.mutability.is_some() && module.copies(&ty) {
+                        own.push("self".to_owned());
+                    }
                     cx.alias("self", "self".into(), ty);
                 }
                 params.push("self".to_owned());
@@ -982,7 +989,14 @@ fn function(
                     (syn::Pat::Ident(pat), Ty::Mut(inner)) => {
                         params.push(cx.bind_cell(&pat.ident.to_string(), *inner));
                     }
-                    (syn::Pat::Ident(pat), ty) => params.push(cx.bind(&pat.ident.to_string(), ty)),
+                    (syn::Pat::Ident(pat), ty) => {
+                        let copied = pat.mutability.is_some() && module.copies(&ty);
+                        let param = cx.bind(&pat.ident.to_string(), ty);
+                        if copied {
+                            own.push(param.clone());
+                        }
+                        params.push(param);
+                    }
                     (syn::Pat::Wild(_), _) => params.push(cx.temp()),
                     (other, _) => {
                         cx.error(refuse(
@@ -1004,6 +1018,9 @@ fn function(
         &format!("function {js_name}({}) {{", params.join(", ")),
         Some(function.sig.ident.span()),
     );
+    for param in own {
+        cx.w.line(&format!("{param} = rn.clone({param});"), None);
+    }
     let ret = cx.ret.clone();
     cx.body(&mut function.block, &ret);
     cx.w.close("}");
