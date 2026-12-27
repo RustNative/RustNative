@@ -226,13 +226,15 @@ mod tests {
         let target = root.join("outside").join("planted");
         #[cfg(unix)]
         std::os::unix::fs::symlink(&target, &link).unwrap();
+        // A junction: a link of any other kind needs developer mode or
+        // elevation, and the test did nothing without them.
         #[cfg(windows)]
-        if std::os::windows::fs::symlink_file(&target, &link).is_err() {
-            // Making a link needs developer mode or elevation here.
-            #[expect(clippy::let_underscore_must_use, reason = "best-effort cleanup")]
-            let _ = std::fs::remove_dir_all(&root);
-            return;
+        {
+            let mut mklink = std::process::Command::new("cmd");
+            let made = mklink.args(["/c", "mklink", "/J"]).args([&link, &target]).output().unwrap();
+            assert!(made.status.success(), "{made:?}");
         }
+        assert!(link.symlink_metadata().is_ok() && !link.exists(), "it leads nowhere");
         let grants = GrantSet::none().with(Grant::Paths(vec![root.join("app")]));
         assert!(!grants.allows_path(&link), "a dangling link to {target:?}");
         assert!(!grants.allows_path(&link.join("below")), "a path through it");

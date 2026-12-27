@@ -35,25 +35,17 @@ impl FileStateStore {
     /// The store for application `app_id`, in
     /// `%LOCALAPPDATA%\<app-id>\state\`.
     ///
-    /// `app_id` is a stable name for the application, conventionally a
-    /// reverse domain name (`com.example.notes`): it must be a valid folder
-    /// name — no path separators, no characters Windows reserves.
+    /// `app_id` is a reverse domain name (`com.example.notes`), held to the
+    /// same rule as `rustnative.toml`'s `app.id` and `AppIdentity`
+    /// ([`rustnative_core::app_id::check`]), so it is one plain folder name.
     ///
     /// # Errors
     ///
-    /// `app_id` is not a usable folder name, `LOCALAPPDATA` is not set, or
-    /// the folder could not be created.
+    /// `app_id` is no such name, `LOCALAPPDATA` is not set, or the folder
+    /// could not be created.
     pub fn for_app(app_id: &str) -> Result<Self, ServiceError> {
-        let valid = !app_id.is_empty()
-            && app_id != "."
-            && app_id != ".."
-            && !app_id.chars().any(|character| {
-                character.is_control()
-                    || matches!(character, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-            });
-        if !valid {
-            return Err(ServiceError::new(format!("`{app_id}` is not a usable application id")));
-        }
+        rustnative_core::app_id::check(app_id)
+            .map_err(|why| ServiceError::new(format!("the application id `{app_id}` {why}")))?;
         let base = std::env::var_os("LOCALAPPDATA")
             .ok_or_else(|| ServiceError::new("LOCALAPPDATA is not set"))?;
         Self::in_directory(Path::new(&base).join(app_id).join("state"))
@@ -140,7 +132,8 @@ mod tests {
 
     #[test]
     fn unusable_application_ids_are_refused() {
-        for id in ["", "..", "a/b", "a\\b", "c:", "what?"] {
+        // L5-F1: what the host refuses, a direct call refuses too.
+        for id in ["", "..", "a/b", "a\\b", "c:", "what?", "notes", "con.example", "com.example."] {
             assert!(FileStateStore::for_app(id).is_err(), "{id:?} must be refused");
         }
     }

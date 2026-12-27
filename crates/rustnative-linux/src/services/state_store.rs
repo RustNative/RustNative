@@ -25,18 +25,18 @@ impl FileStateStore {
     /// The store for application `app_id`, in `$XDG_STATE_HOME/<app-id>/state`
     /// (`~/.local/state/<app-id>/state` when the variable is unset).
     ///
+    /// `app_id` is a reverse domain name (`com.example.Notes`), held to the
+    /// same rule as `rustnative.toml`'s `app.id` and `AppIdentity`
+    /// ([`rustnative_core::app_id::check`]), so it is one plain directory
+    /// name.
+    ///
     /// # Errors
     ///
-    /// `app_id` is not a usable directory name, no home directory is known,
-    /// or the directory could not be created.
+    /// `app_id` is no such name, no home directory is known, or the
+    /// directory could not be created.
     pub fn for_app(app_id: &str) -> Result<Self, ServiceError> {
-        let valid = !app_id.is_empty()
-            && app_id != "."
-            && app_id != ".."
-            && !app_id.chars().any(|character| character.is_control() || character == '/');
-        if !valid {
-            return Err(ServiceError::new(format!("`{app_id}` is not a usable application id")));
-        }
+        rustnative_core::app_id::check(app_id)
+            .map_err(|why| ServiceError::new(format!("the application id `{app_id}` {why}")))?;
         let base = state_home(|name| std::env::var_os(name))
             .ok_or_else(|| ServiceError::new("neither XDG_STATE_HOME nor HOME is set"))?;
         Self::in_directory(base.join(app_id).join("state"))
@@ -130,7 +130,9 @@ mod tests {
             Some(PathBuf::from("/h/.local/state"))
         );
         assert_eq!(state_home(env(&[])), None);
-        assert!(FileStateStore::for_app("a/b").is_err());
-        assert!(FileStateStore::for_app("..").is_err());
+        // L5-F1: what the host refuses, a direct call refuses too.
+        for id in ["", "..", "a/b", "notes", "con.example", "com.example."] {
+            assert!(FileStateStore::for_app(id).is_err(), "{id:?} must be refused");
+        }
     }
 }

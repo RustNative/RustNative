@@ -179,29 +179,56 @@ pub struct Services {
 
 impl fmt::Debug for Services {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Without `..`: a field added to `Services` does not compile until it
+        // is here, and the hosts' tests decide each kind they read here
+        // (L5-F4).
+        let Self {
+            http,
+            storage,
+            clipboard,
+            file_dialogs,
+            system,
+            state,
+            clock,
+            permissions,
+            catalogues,
+            locale,
+            printing,
+            serial,
+            secure_storage,
+            push,
+            commerce,
+            share,
+            work,
+            documents,
+            surfaces,
+            flags,
+            packages,
+            extensions,
+        } = self;
         f.debug_struct("Services")
-            .field("http", &self.http.is_some())
-            .field("storage", &self.storage.is_some())
-            .field("clipboard", &self.clipboard.is_some())
-            .field("file_dialogs", &self.file_dialogs.is_some())
-            .field("system", &self.system.is_some())
-            .field("state", &self.state.is_some())
-            .field("clock", &self.clock.is_some())
-            .field("permissions", &self.permissions.is_some())
-            .field("catalogues", &self.catalogues.is_some())
-            .field("locale", &self.locale.is_some())
-            .field("printing", &self.printing.is_some())
-            .field("serial", &self.serial.is_some())
-            .field("secure_storage", &self.secure_storage.is_some())
-            .field("push", &self.push.is_some())
-            .field("commerce", &self.commerce.is_some())
-            .field("share", &self.share.is_some())
-            .field("work", &self.work.is_some())
-            .field("documents", &self.documents.is_some())
-            .field("surfaces", &self.surfaces)
-            .field("flags", &self.flags)
-            .field("packages", &self.packages.keys().collect::<Vec<_>>())
-            .field("extensions", &self.extensions.len())
+            .field("http", &http.is_some())
+            .field("storage", &storage.is_some())
+            .field("clipboard", &clipboard.is_some())
+            .field("file_dialogs", &file_dialogs.is_some())
+            .field("system", &system.is_some())
+            .field("state", &state.is_some())
+            .field("clock", &clock.is_some())
+            .field("permissions", &permissions.is_some())
+            .field("catalogues", &catalogues.is_some())
+            .field("locale", &locale.is_some())
+            .field("printing", &printing.is_some())
+            .field("serial", &serial.is_some())
+            .field("secure_storage", &secure_storage.is_some())
+            .field("push", &push.is_some())
+            .field("commerce", &commerce.is_some())
+            .field("share", &share.is_some())
+            .field("work", &work.is_some())
+            .field("documents", &documents.is_some())
+            .field("surfaces", surfaces)
+            .field("flags", flags)
+            .field("packages", &packages.keys().collect::<Vec<_>>())
+            .field("extensions", &extensions.len())
             .finish()
     }
 }

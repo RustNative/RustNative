@@ -973,13 +973,24 @@ mod tests {
 
     /// Shapes `size` pixels large, and how many units of the terminal each
     /// draws: the same for every size from 10⁴ on.
-    fn large_shapes(size: f32) -> [(&'static str, DrawList, usize); 6] {
+    fn large_shapes(size: f32) -> [(&'static str, DrawList, usize); 11] {
         let red = Paint::color(RED);
         let off_screen = RectF::new(-size / 2.0, 1000.0, size, size);
         let covering = RectF::new(-size / 2.0, -size / 2.0, size, size);
         let triangle =
             Path::new().move_to(-size, -size).line_to(size, -size).line_to(0.0, size).close();
+        let image = ImageData::rgba(1, 1, vec![255, 0, 0, 255], false).unwrap();
+        let clipped = |clip| DrawList::new().push_clip(clip).fill_rect(covering, red).pop();
         [
+            ("an off-screen image", DrawList::new().image(image.clone(), off_screen), 0),
+            ("a covering image", DrawList::new().image(image, covering), 80 * 24),
+            (
+                "a covering rounded rectangle",
+                DrawList::new().fill_rounded_rect(covering, 8.0, red),
+                80 * 24,
+            ),
+            ("a fill in an off-screen clip", clipped(off_screen), 0),
+            ("a fill in a covering clip", clipped(covering), 80 * 24),
             ("an off-screen ellipse", DrawList::new().fill_ellipse(off_screen, red), 0),
             ("a covering ellipse", DrawList::new().fill_ellipse(covering, red), 80 * 24),
             ("a covering path", DrawList::new().fill_path(triangle.clone(), red), 80 * 24),
@@ -1033,6 +1044,12 @@ mod tests {
             let (cells, _) =
                 run(&DrawList::new().fill_rect(RectF::new(0.0, 0.0, width, 16.0), red));
             assert_eq!(cells.fills.len(), 20, "fill_rect width {width}");
+            let across = RectF::new(0.0, 0.0, width, 16.0);
+            let (cells, out) =
+                run(&DrawList::new().fill_rounded_rect(across, 4.0, red).hit_region(7, across));
+            assert_eq!(cells.fills.len(), 20, "fill_rounded_rect width {width}");
+            let all = GridRect::new(0, 0, 20, 1);
+            assert_eq!(out.hit_regions, [(7, all)], "hit_region width {width}");
             let list = DrawList::new()
                 .push_clip(RectF::new(0.0, 0.0, width, width))
                 .fill_rect(RectF::new(0.0, 0.0, 16.0, 16.0), red)

@@ -106,7 +106,9 @@ Each backend is verified on its own host:
   (`RUSTNATIVE_PACKAGING_REQUIRED`, the space-separated tools that must be
   there, such as `rpm gzip`) and for the GTK backend's session tests
   (`RUSTNATIVE_SESSION_REQUIRED`: the session bus, keyring, test locales and
-  private X server). CI's Linux jobs set both for what they install.
+  private X server). CI's Linux jobs set both for what they install. On
+  Windows `RUSTNATIVE_COMPILERS_REQUIRED` does it for MSVC and the .NET
+  Framework's C# compiler, which compile the interop bindings.
 
 `cargo test --workspace` on a Linux machine without a display excludes the
 GTK backend's own tests (`--exclude rustnative-linux`); run them through

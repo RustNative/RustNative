@@ -72,12 +72,26 @@ pub fn scratch(name: &str, stem: &str, prelude: &str) -> PathBuf {
     directory
 }
 
+/// Says that a compiler is missing, so what it would check is skipped.
+///
+/// # Panics
+///
+/// `RUSTNATIVE_COMPILERS_REQUIRED` is set, as CI sets it where they are
+/// installed: a runner image that lost one fails instead (L5-F19).
+#[cfg(windows)]
+fn skip(compiler: &str) {
+    assert!(
+        std::env::var_os("RUSTNATIVE_COMPILERS_REQUIRED").is_none(),
+        "{compiler} is required (RUSTNATIVE_COMPILERS_REQUIRED) but is not installed"
+    );
+    eprintln!("skipped: {compiler} is not installed");
+}
+
 /// L5d.2: the header compiles warning-free as C11 and as C++ with MSVC.
 #[cfg(windows)]
 pub fn compile_header_with_msvc(directory: &Path) {
     let Some(compiler) = cc::windows_registry::find_tool("x86_64-pc-windows-msvc", "cl.exe") else {
-        eprintln!("skipped: MSVC (cl.exe) is not installed");
-        return;
+        return skip("MSVC (cl.exe)");
     };
     for language in [["/std:c11", "/TC"], ["/std:c++17", "/TP"]] {
         let output = compiler
@@ -123,8 +137,7 @@ pub fn compile_header_with_cc(directory: &Path) {
 pub fn compile_csharp(directory: &Path, stem: &str) {
     let csc = Path::new(r"C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe");
     if !csc.is_file() {
-        eprintln!("skipped: the .NET Framework compiler is not installed");
-        return;
+        return skip("the .NET Framework compiler (csc.exe)");
     }
     let output = std::process::Command::new(csc)
         .current_dir(directory)
