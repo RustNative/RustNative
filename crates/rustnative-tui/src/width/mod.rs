@@ -10,8 +10,9 @@
 //!
 //! | Scalar | Cells |
 //! |---|---|
-//! | East Asian Wide or Fullwidth, emoji presentation | 2 |
-//! | an emoji with text presentation, followed by VS16 (U+FE0F) | 2 |
+//! | East Asian Wide or Fullwidth | 2 |
+//! | an emoji with emoji presentation | 2, or 1 followed by VS15 (U+FE0E) |
+//! | an emoji with text presentation (`☺`, `®`, `♥`, `1`) | 1, or 2 followed by VS16 (U+FE0F) or a skin tone |
 //! | East Asian Ambiguous | 1, or 2 when [`Width::ambiguous_wide`] (CJK locales) |
 //! | a nonspacing or enclosing mark, a format or control character, a Hangul medial vowel or final consonant | 0 |
 //! | a tab | 1: it is drawn as one blank, wherever it stands, so every measure of a line agrees |
@@ -51,15 +52,23 @@ pub(crate) enum Class {
     Wide,
     /// East Asian Ambiguous: one cell, two in a CJK context.
     Ambiguous,
-    /// A pictograph with text presentation by default: one cell, two with
-    /// VS16.
+    /// An emoji with emoji presentation by default: two cells, one with VS15.
+    Emoji,
+    /// An emoji with text presentation by default: one cell, two with VS16
+    /// or a skin tone.
     TextEmoji,
+    /// Both `Ambiguous` and `TextEmoji`: two with VS16, wherever it is.
+    AmbiguousEmoji,
 }
 
 fn class(scalar: char) -> Class {
     let code = u32::from(scalar);
     if code < 0x7F {
-        return if code < 0x20 { Class::Zero } else { Class::Narrow };
+        return match scalar {
+            '\0'..='\x1F' => Class::Zero,
+            '#' | '*' | '0'..='9' => Class::TextEmoji,
+            _ => Class::Narrow,
+        };
     }
     table::RANGES
         .binary_search_by(|&(first, last, _)| {
@@ -117,8 +126,7 @@ impl Width {
     /// The cells one grapheme cluster takes: 0, 1, or 2.
     #[must_use]
     pub fn of_grapheme(&self, grapheme: &str) -> usize {
-        let mut scalars = grapheme.chars();
-        let Some(first) = scalars.next() else { return 0 };
+        let Some(first) = grapheme.chars().next() else { return 0 };
         if first == '\t' {
             return 1;
         }
@@ -129,22 +137,30 @@ impl Width {
                 1
             };
         }
-        let presentation = grapheme.chars().find_map(|scalar| match scalar {
-            '\u{FE0F}' => Some(2),
+        // The first scalar that takes space sets the cluster's width.
+        let mut scalars = grapheme.chars().skip_while(|scalar| class(*scalar) == Class::Zero);
+        let Some(base) = scalars.next() else { return 0 };
+        let presentation = scalars.find_map(|scalar| match scalar {
+            // A skin tone makes an emoji of what it follows, as VS16 does.
+            '\u{FE0F}' | '\u{1F3FB}'..='\u{1F3FF}' => Some(2),
             '\u{FE0E}' => Some(1),
             _ => None,
         });
-        // The first scalar that takes space sets the cluster's width.
-        for scalar in std::iter::once(first).chain(scalars) {
-            match class(scalar) {
-                Class::Zero => {}
-                Class::Narrow => return 1,
-                Class::Wide => return if presentation == Some(1) { 1 } else { 2 },
-                Class::Ambiguous => return if self.ambiguous_wide { 2 } else { 1 },
-                Class::TextEmoji => return presentation.unwrap_or(1),
+        match class(base) {
+            Class::Zero => 0,
+            Class::Narrow => 1,
+            Class::Wide => 2,
+            Class::Emoji => presentation.unwrap_or(2),
+            Class::TextEmoji => presentation.unwrap_or(1),
+            Class::AmbiguousEmoji if presentation == Some(2) => 2,
+            Class::Ambiguous | Class::AmbiguousEmoji => {
+                if self.ambiguous_wide {
+                    2
+                } else {
+                    1
+                }
             }
         }
-        0
     }
 
     /// The cells `text` takes on one line.
@@ -308,11 +324,19 @@ mod tests {
             ("\u{1100}\u{1161}", 2), // a syllable from jamo
             ("🙂", 2),
             ("👍🏽", 2), // a skin-tone modifier joins its base
+            ("☝🏽", 2), // and makes an emoji of one drawn as text
             ("❤", 1),
             ("❤\u{fe0f}", 2),
-            ("\u{200b}", 0), // zero-width space
-            ("\u{00ad}", 1), // soft hyphen, as wcwidth counts it
-            ("🇫", 1),        // a lone regional indicator
+            ("1", 1),
+            ("1\u{fe0f}\u{20e3}", 2), // a keycap
+            ("®", 1),
+            ("®\u{fe0f}", 2),  // ambiguous, and an emoji
+            ("±\u{fe0f}", 1),  // ambiguous, and no emoji
+            ("⌚\u{fe0e}", 1), // text presentation selected
+            ("中\u{fe0e}", 2), // which an ideograph has none of
+            ("\u{200b}", 0),   // zero-width space
+            ("\u{00ad}", 1),   // soft hyphen, as wcwidth counts it
+            ("🇫", 1),          // a lone regional indicator
         ] {
             assert_eq!(width.of(text), cells, "{text:?}");
         }

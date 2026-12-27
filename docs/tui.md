@@ -89,7 +89,8 @@ Unicode 17.0.0's data (`width::generate::regenerate` builds the table from
 | A cluster whose first visible scalar is | Takes |
 |---|---|
 | East Asian Wide or Fullwidth, or has emoji presentation | 2 cells |
-| an emoji with text presentation followed by VS16 | 2 cells |
+| an emoji with text presentation (`☎`, `©`, a digit) followed by VS16 or a skin tone | 2 cells |
+| an emoji with emoji presentation followed by VS15 | 1 cell |
 | East Asian Ambiguous | 1 cell; 2 under a Chinese, Japanese, or Korean locale (`LC_ALL`, `LC_MESSAGES`, `LANG`) |
 | a nonspacing or enclosing mark, a format or control character, a Hangul medial vowel or final consonant | 0 cells |
 | anything else | 1 cell |
