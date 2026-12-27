@@ -58,6 +58,11 @@
 //! to it, and only so many deliveries wait for acknowledgement per
 //! connection.
 //!
+//! The client has a largest packet too ([`MqttClientOptions`]). It cannot
+//! pass over a larger one: the connection ends, [`MqttClient::closed`] says
+//! that and why, and a persistent session sends the message again to the next
+//! connection, until one takes it.
+//!
 //! # Migration (layer solidity, U10)
 //!
 //! `serve` and `serve_with` are replaced by
@@ -75,7 +80,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use rustnative_core::panic::catch_async;
@@ -83,6 +88,7 @@ use rustnative_core::secret::Secret;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
+use tokio::task::JoinSet;
 
 use crate::bus::{Broker, BusMessage, Connect, LocalBus, Principal, QoS, Refused, topic_matches};
 
@@ -901,10 +907,12 @@ impl MqttServer {
         W: AsyncWrite + Unpin,
     {
         // Packets are read on their own task: a read dropped half-way by
-        // `select!` would lose the bytes it had consumed.
+        // `select!` would lose the bytes it had consumed. The task ends with
+        // this call, also when the authority panics.
         let (packets_in, mut packets) = mpsc::channel(1);
         let max_packet_size = self.limits.max_packet_size;
-        let reading = tokio::spawn(catch_async(async move {
+        let mut reading = JoinSet::new();
+        reading.spawn(catch_async(async move {
             while let Ok(Ok(packet)) =
                 tokio::time::timeout(idle, Packet::read_limited(&mut reader, max_packet_size)).await
             {
@@ -950,9 +958,15 @@ impl MqttServer {
                         Some(id)
                     };
                     let packet = Packet::Publish { message, id, duplicate: false };
-                    // A message MQTT cannot carry (a topic past 65 535
-                    // bytes, published by the server) is not delivered.
-                    let Ok(bytes) = packet.encode() else { continue };
+                    let bytes = match packet.encode() {
+                        Ok(bytes) => bytes,
+                        // MQTT cannot carry it (a topic past 65 535 bytes,
+                        // published by the server).
+                        Err(error) => {
+                            bus.undeliverable(&error);
+                            continue;
+                        }
+                    };
                     if let (Some(id), Packet::Publish { message, .. }) = (id, packet) {
                         if let Err(message) = bus.sending(id, message) {
                             unsent = Some(message);
@@ -1021,7 +1035,7 @@ impl MqttServer {
                 }
             }
         }
-        reading.abort();
+        reading.abort_all();
         // What was never sent goes back to a persistent session; it holds
         // what was sent and not acknowledged already.
         bus.hand_back(unsent);
@@ -1113,6 +1127,25 @@ const CLIENT_INCOMING: usize = 1024;
 /// How long [`MqttClient::subscribe`] waits for its SUBACK.
 const SUBACK_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// What an [`MqttClient`] is made with, beside its [`Connect`]
+/// ([`MqttClient::connect_with`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MqttClientOptions {
+    /// The user name and password, if the broker asks for them.
+    pub login: Option<Login>,
+    /// The largest packet the client takes, its remaining length in bytes
+    /// (default [`DEFAULT_MAX_PACKET_SIZE`]): at least the largest message
+    /// anyone publishes to its topics, with the topic and four bytes more. A
+    /// larger one ends the connection ([`MqttClient::closed`]).
+    pub max_packet_size: usize,
+}
+
+impl Default for MqttClientOptions {
+    fn default() -> Self {
+        Self { login: None, max_packet_size: DEFAULT_MAX_PACKET_SIZE }
+    }
+}
+
 /// An MQTT client.
 ///
 /// Each one begins without a memory of the packet ids before it. So **exactly
@@ -1123,8 +1156,10 @@ const SUBACK_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct MqttClient {
     writer: Writer,
     /// What arrives (acknowledged once it is in this buffer of
-    /// 1 024 messages; when full, the client stops reading).
+    /// 1 024 messages; when full, the client stops reading). It ends with
+    /// the connection; [`MqttClient::closed`] says why.
     pub incoming: mpsc::Receiver<BusMessage>,
+    closed: Arc<OnceLock<MqttError>>,
     ids: Arc<PacketIds>,
     reader: tokio::task::JoinHandle<Result<(), rustnative_core::panic::Caught>>,
     pinger: tokio::task::JoinHandle<Result<(), rustnative_core::panic::Caught>>,
@@ -1141,8 +1176,22 @@ impl MqttClient {
         connect: Connect,
         login: Option<Login>,
     ) -> Result<Self, MqttError> {
+        let options = MqttClientOptions { login, ..MqttClientOptions::default() };
+        Self::connect_with(address, connect, options).await
+    }
+
+    /// As [`MqttClient::connect`], with `options`.
+    ///
+    /// # Errors
+    ///
+    /// The connection or handshake failed, or the broker refused.
+    pub async fn connect_with(
+        address: &str,
+        connect: Connect,
+        options: MqttClientOptions,
+    ) -> Result<Self, MqttError> {
         let stream = TcpStream::connect(address).await?;
-        Self::over(stream, connect, login).await
+        Self::over_with(stream, connect, options).await
     }
 
     /// Connects over a stream the application opened, for example a TLS
@@ -1159,6 +1208,24 @@ impl MqttClient {
     where
         S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
     {
+        let options = MqttClientOptions { login, ..MqttClientOptions::default() };
+        Self::over_with(stream, connect, options).await
+    }
+
+    /// As [`MqttClient::over`], with `options`.
+    ///
+    /// # Errors
+    ///
+    /// The handshake failed, or the broker refused.
+    pub async fn over_with<S>(
+        stream: S,
+        connect: Connect,
+        options: MqttClientOptions,
+    ) -> Result<Self, MqttError>
+    where
+        S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+    {
+        let MqttClientOptions { login, max_packet_size } = options;
         let (mut reader, mut writer) = tokio::io::split(stream);
         let packet = Packet::Connect {
             client_id: connect.client_id,
@@ -1178,9 +1245,15 @@ impl MqttClient {
         let (deliver, incoming) = mpsc::channel(CLIENT_INCOMING);
         let responder = Arc::clone(&writer);
         let acknowledged = Arc::clone(&ids);
+        let closed = Arc::new(OnceLock::new());
+        let closing = Arc::clone(&closed);
         let reader = tokio::spawn(catch_async(async move {
             let mut seen_exactly_once = BTreeSet::new();
-            while let Ok(packet) = Packet::read(&mut reader).await {
+            let why = loop {
+                let packet = match Packet::read_limited(&mut reader, max_packet_size).await {
+                    Ok(packet) => packet,
+                    Err(error) => break error,
+                };
                 let reply = match packet {
                     Packet::Publish { message, id, .. } => match (message.qos, id) {
                         (QoS::AtLeastOnce, Some(id)) => {
@@ -1233,12 +1306,24 @@ impl MqttClient {
                     _ => None,
                 };
                 if let Some(reply) = reply {
-                    let Ok(bytes) = reply.encode() else { break };
-                    if responder.lock().await.write_all(&bytes).await.is_err() {
-                        break;
+                    let bytes = match reply.encode() {
+                        Ok(bytes) => bytes,
+                        Err(error) => break error,
+                    };
+                    if let Err(error) = responder.lock().await.write_all(&bytes).await {
+                        break error.into();
                     }
                 }
-            }
+            };
+            // It is known why before `incoming` ends. Then the broker is told:
+            // a connection that is not read would keep the session attached.
+            closing.get_or_init(|| why);
+            drop(deliver);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the connection is over, whether the broker hears of it or not"
+            )]
+            let _ = responder.lock().await.shutdown().await;
         }));
         let pinging = Arc::clone(&writer);
         let pinger = tokio::spawn(catch_async(async move {
@@ -1251,13 +1336,32 @@ impl MqttClient {
                 }
             }
         }));
-        Ok(Self { writer, incoming, ids, reader, pinger })
+        Ok(Self { writer, incoming, closed, ids, reader, pinger })
+    }
+
+    /// Why the connection ended, once it has (`incoming` ends then too), and
+    /// `None` while it is open. [`MqttError::TooLarge`]: a message is larger
+    /// than [`MqttClientOptions::max_packet_size`]; a persistent session has
+    /// it still, so connect again with a larger limit.
+    #[must_use]
+    pub fn closed(&self) -> Option<&MqttError> {
+        self.closed.get()
     }
 
     async fn write(&self, packet: &Packet) -> Result<(), MqttError> {
         let bytes = packet.encode()?;
         self.writer.lock().await.write_all(&bytes).await?;
         Ok(())
+    }
+
+    /// Writes `packet`, which has the packet id `id`. An id that was not sent
+    /// is free again: nobody will acknowledge it.
+    async fn write_with(&self, id: u16, packet: &Packet) -> Result<(), MqttError> {
+        let written = self.write(packet).await;
+        if written.is_err() {
+            self.ids.release(id);
+        }
+        written
     }
 
     /// Subscribes, and waits for the broker's SUBACK, so a message
@@ -1270,7 +1374,8 @@ impl MqttClient {
     /// ([`MqttError::SubscriptionRefused`]).
     pub async fn subscribe(&mut self, filter: &str, qos: QoS) -> Result<(), MqttError> {
         let id = self.ids.take().await;
-        self.write(&Packet::Subscribe { id, filters: vec![(filter.to_owned(), qos)] }).await?;
+        let filters = vec![(filter.to_owned(), qos)];
+        self.write_with(id, &Packet::Subscribe { id, filters }).await?;
         match tokio::time::timeout(SUBACK_TIMEOUT, self.ids.acknowledged(id)).await {
             Ok(true) => Ok(()),
             Ok(false) => Err(MqttError::SubscriptionRefused),
@@ -1287,8 +1392,11 @@ impl MqttClient {
     ///
     /// The connection failed, or the message is longer than MQTT can carry.
     pub async fn publish(&mut self, message: BusMessage) -> Result<(), MqttError> {
-        let id = if message.qos == QoS::AtMostOnce { None } else { Some(self.ids.take().await) };
-        self.write(&Packet::Publish { message, id, duplicate: false }).await
+        if message.qos == QoS::AtMostOnce {
+            return self.write(&Packet::Publish { message, id: None, duplicate: false }).await;
+        }
+        let id = self.ids.take().await;
+        self.write_with(id, &Packet::Publish { message, id: Some(id), duplicate: false }).await
     }
 
     /// Says goodbye (no will), and shuts the stream down (for TLS, its

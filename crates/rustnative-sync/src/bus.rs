@@ -21,8 +21,15 @@
 //! persistent session keeps the message in its queue for its return. The
 //! queue itself is bounded; past it a message is dropped for that session
 //! and counted ([`Broker::dropped`]), as is a message for a clean session
-//! that was disconnected for falling behind and an at-most-once message
-//! that finds the buffer full.
+//! that was disconnected for falling behind, an at-most-once message
+//! that finds the buffer full, and one that MQTT cannot carry (a topic past
+//! 65 535 bytes, published by the server itself).
+//!
+//! Migration, 2026-12: a [`LocalBus`] that is dropped is detached, as by
+//! [`LocalBus::vanish`]; before, its session stayed attached for ever. End
+//! one with [`LocalBus::disconnect`] when its will must not be published, and
+//! keep it for as long as its `incoming` is read: the receiver can no longer
+//! be moved out of it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -586,6 +593,9 @@ impl Drop for Owed<'_> {
 /// ([`LocalBus::connect`]), or the broker's side of an MQTT connection.
 /// What it does to its session (subscribing, its teardown and will) takes
 /// effect only while it is the session's newest attachment.
+///
+/// Dropped, it is detached as by [`LocalBus::vanish`]: whatever ends its
+/// owner, a panic too, the session is not left attached.
 pub struct LocalBus {
     broker: Broker,
     client_id: String,
@@ -805,17 +815,30 @@ impl LocalBus {
         }
     }
 
+    /// `why` says what makes a message for this session one that cannot be
+    /// sent: it is counted ([`Broker::dropped`]) and logged.
+    pub(crate) fn undeliverable(&self, why: &dyn std::error::Error) {
+        self.session(|session| session.dropped += 1);
+        rustnative_core::log::error(&format!(
+            "a message for the MQTT client {:?} was dropped: {why}",
+            self.client_id
+        ));
+    }
+
     /// Disconnects cleanly: no will.
-    pub fn disconnect(self) {
+    pub fn disconnect(mut self) {
         self.detach(false);
     }
 
     /// Vanishes (the network went away): the will is published.
     pub fn vanish(self) {
-        self.detach(true);
+        drop(self);
     }
 
-    fn detach(self, publish_will: bool) {
+    /// Leaves the session, which gets back what was still buffered. A second
+    /// time it changes nothing.
+    fn detach(&mut self, publish_will: bool) {
+        self.hand_back(None);
         let mut state = self.broker.state();
         let Some(session) = state.owned(&self.client_id, self.generation) else { return };
         session.online = None;
@@ -829,5 +852,11 @@ impl LocalBus {
                 state.give_up(blocked);
             }
         }
+    }
+}
+
+impl Drop for LocalBus {
+    fn drop(&mut self) {
+        self.detach(true);
     }
 }

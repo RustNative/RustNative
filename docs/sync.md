@@ -536,7 +536,10 @@ process. A member whose heartbeats stop is dropped after the timeout.
     run twice an id of its own, and have the device pass over an id it has
     seen.
   - `Broker` holds these semantics.
-  - `LocalBus` is an in-process client.
+  - `LocalBus` is an in-process client. Dropped, it is detached and its will
+    is published; `disconnect` ends it without the will. (Migration, 2026-12:
+    a dropped one used to stay attached, and its `incoming` could be moved
+    out of it.)
   - `mqtt` carries the same broker over MQTT 3.1.1: a packet codec, a
     broker (`MqttServer`), and a client with acknowledgement and
     redelivery.
@@ -553,6 +556,13 @@ process. A member whose heartbeats stop is dropped after the timeout.
     `insecure_plaintext_beyond_loopback` is set; for TLS, the application
     wraps each accepted connection and hands it to `serve_stream`
     (`MqttClient::over` on the device side).
+  - **Large messages.** `MqttClient` takes packets of up to 256 KiB, or
+    `MqttClientOptions::max_packet_size` (`connect_with`, `over_with`). A
+    larger one ends the connection: `incoming` ends and
+    `MqttClient::closed()` is `MqttError::TooLarge` with the length. A
+    persistent session keeps such a message, so connect again with a larger
+    limit. A message that MQTT cannot carry at all (a topic past 65 535
+    bytes) is logged and counted in `Broker::dropped`.
   - **Bounds.** `mqtt::MqttLimits`: a largest packet (refused before its
     body is allocated), a connection cap, a deadline for CONNECT, a capped
     keep-alive (0 means the cap, not forever), a write deadline, and a
