@@ -484,6 +484,30 @@ fn bool_(depth: u32) -> BoxedStrategy<String> {
     .boxed()
 }
 
+/// A `Copy` value put in an enum's variant, a tuple or an `Option`, and the
+/// place it came from changed: what was put there stays as it was (L7-F12).
+const HOLDERS: &[&str] = &[
+    "{ let h = Holder::One(p); p.x = p.x % 100 + 1; a = a % 100 + match h { Holder::One(k) => k.x % 100, _ => 0 }; }",
+    "{ let h = Holder::Both { at: p, n: 1 }; p.y = p.y % 100 + 3; if let Holder::Both { at, n: m } = h { a = a % 100 + at.y % 100 + m; } }",
+    "{ let h = Holder::Two(q, p); q.x = q.x % 100 + 9; p.x = p.x % 100 + 4; if let Holder::Two(j, k) = h { a = a % 100 + j.x % 100 * 100 + k.x % 100; } }",
+    "{ let h = Holder::Row(arr); arr[0] = 66; if let Holder::Row(k) = h { a = a % 100 + k[0] % 100; } }",
+    "{ let t = (q, 1); q.x = q.x % 100 + 5; a = a % 100 + t.0.x % 100 + t.1; }",
+    "{ let t = (arr, 2); arr[0] = 77; a = a % 100 + t.0[0] % 100 + t.1; }",
+    "{ let o = Some(p); p.x = p.x % 100 + 7; if let Some(k) = o { a = a % 100 + k.x % 100; } }",
+];
+
+/// Assertions that fail in many programs: their messages, with and without
+/// one of the program's own (L7-F12).
+const ASSERTIONS: &[&str] = &[
+    "if c > 100 { assert!(a > 1000); }",
+    "if c > 100 { assert!(a > 1000, \"a is {}\", a); }",
+    "if c > 100 { assert_eq!(a, 7); }",
+    "if c > 100 { assert_eq!(a, 7, \"a is {}\", a); }",
+    "if c > 100 { assert_eq!(s.trim(), \"no\\\"ne\"); }",
+    "if c > 100 { assert_ne!(n, n); }",
+    "if c > 100 { assert_ne!(n, n, \"n is {}\", n); }",
+];
+
 /// A statement.
 fn statement(depth: u32) -> BoxedStrategy<String> {
     let d = depth.saturating_sub(1);
@@ -582,7 +606,11 @@ fn statement(depth: u32) -> BoxedStrategy<String> {
         (float(1), float(1)).prop_map(|(l, r)| format!("if ({l}, 1) == ({r}, 1) {{ s.push('='); }}")),
     ]
     .boxed();
-    let simple = prop_oneof![12 => simple, 2 => more, 2 => indirect, 1 => values].boxed();
+    let held = proptest::sample::select(HOLDERS).prop_map(str::to_owned);
+    let assertion = proptest::sample::select(ASSERTIONS).prop_map(str::to_owned);
+    let simple =
+        prop_oneof![12 => simple, 2 => more, 2 => indirect, 1 => values, 2 => held, 1 => assertion]
+            .boxed();
     if depth == 0 {
         return simple;
     }
@@ -613,42 +641,51 @@ fn program() -> BoxedStrategy<String> {
         .prop_map(|(a, b, c, n, x, s, v, f, statements)| {
             let v = v.iter().map(|value| format!("{value}i32")).collect::<Vec<_>>().join(", ");
             let f = f.join(", ");
-            let mut body = format!(
+            let lets = format!(
                 "let mut a: i32 = {a};\nlet mut b: i64 = {b};\nlet mut c: u8 = {c};\nlet mut n: usize = {n};\n\
                  let mut x: f64 = {x};\nlet mut s: String = String::from({s});\nlet mut v: Vec<i32> = vec![{v}];\n\
-                 let mut f: Vec<f64> = vec![{f}];\nlet mut w = W {{ n: 1, m: 2, v: vec![3, 4] }};\n\
-                 let mut p = P {{ x: 1, y: 2 }};\nlet mut q = P::default();\nlet mut arr: [i32; 3] = [1, 2, 3];\n\
-                 let mut l = Light::Red;\nlet mut y: f32 = 1.5;\n\
-                 let mut e = EdgeInsets {{ top: 1, end: 2, bottom: 3, start: 4 }};\nlet mut g = EdgeInsets::all(2);\n\
-                 let mut o: Point = Point {{ x: 5, y: 6 }};\n"
+                 let mut f: Vec<f64> = vec![{f}];\n"
             );
-            for statement in statements {
-                body.push_str(&statement);
-                body.push('\n');
-            }
-            // `{:?}` is for numbers, strings, characters and booleans in the
-            // subset; collections are joined.
-            let join = |name: &str| format!("{name}.iter().map(|t| t.to_string()).collect::<Vec<String>>().join(\",\")");
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "formatting into a `String` cannot fail"
-            )]
-            let _ = write!(
-                body,
-                "format!(\"{{}} {{}} {{}} {{}} {{}} {{:?}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}}\", a, b, c, n, x, s, {}, w.n, w.m, {}, {}, p.x, p.y, q.x, q.y, {}, l.code(), y, e.top, e.end, e.bottom, e.start, g.top, g.end, g.bottom, g.start, o.x, o.y)",
-                join("v"),
-                join("w.v"),
-                join("f"),
-                join("arr")
-            );
-            body
+            body(&lets, &statements)
         })
         .boxed()
 }
 
+/// The body of `fn run() -> String`: `lets`, the variables every program
+/// starts with alike, `statements`, and the text of what they left.
+fn body(lets: &str, statements: &[String]) -> String {
+    let mut body = format!(
+        "{lets}let mut w = W {{ n: 1, m: 2, v: vec![3, 4] }};\n\
+         let mut p = P {{ x: 1, y: 2 }};\nlet mut q = P::default();\nlet mut arr: [i32; 3] = [1, 2, 3];\n\
+         let mut l = Light::Red;\nlet mut y: f32 = 1.5;\n\
+         let mut e = EdgeInsets {{ top: 1, end: 2, bottom: 3, start: 4 }};\nlet mut g = EdgeInsets::all(2);\n\
+         let mut o: Point = Point {{ x: 5, y: 6 }};\n"
+    );
+    for statement in statements {
+        body.push_str(statement);
+        body.push('\n');
+    }
+    // `{:?}` is for numbers, strings, characters and booleans in the
+    // subset; collections are joined.
+    let join = |name: &str| {
+        format!("{name}.iter().map(|t| t.to_string()).collect::<Vec<String>>().join(\",\")")
+    };
+    #[expect(clippy::let_underscore_must_use, reason = "formatting into a `String` cannot fail")]
+    let _ = write!(
+        body,
+        "format!(\"{{}} {{}} {{}} {{}} {{}} {{:?}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}}\", a, b, c, n, x, s, {}, w.n, w.m, {}, {}, p.x, p.y, q.x, q.y, {}, l.code(), y, e.top, e.end, e.bottom, e.start, g.top, g.end, g.bottom, g.start, o.x, o.y)",
+        join("v"),
+        join("w.v"),
+        join("f"),
+        join("arr")
+    );
+    body
+}
+
 /// What every program may use besides `W`: a `Copy` struct with `&mut
 /// self`, by-value `self` and `&self` methods, an enum state machine that
-/// replaces `*self`, and functions taking `&mut` (L7-F12).
+/// replaces `*self`, an enum that holds `Copy` values, and functions taking
+/// `&mut` (L7-F12).
 const ITEMS: &str = "
     #[derive(Debug, Clone, Copy, Default, PartialEq)]
     pub struct P { pub x: i32, pub y: i32 }
@@ -665,6 +702,8 @@ const ITEMS: &str = "
         }
         pub fn code(self) -> i32 { match self { Light::Red => 0, Light::Green => 1, Light::Yellow => 2 } }
     }
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub enum Holder { One(P), Two(P, P), Row([i32; 3]), Both { at: P, n: i32 } }
     pub fn inc(r: &mut i32, d: i32) { *r += d; }
     pub fn append(t: &mut String, u: &str) { t.push_str(u); }
     pub fn push_twice(list: &mut Vec<i32>, e: i32) { list.push(e); list.push(e); }
@@ -1459,6 +1498,68 @@ fn an_option_is_a_list_of_none_or_one_wherever_rust_takes_it_for_one() {
     assert!(wrong.is_empty(), "{} of {}:\n{}", wrong.len(), LISTS.len(), wrong.join("\n"));
 }
 
+/// Runs `bodies` in both languages; what was refused, and what they
+/// disagree on.
+fn disagreements(node: &Path, directory: &Path, bodies: &[String]) -> Vec<String> {
+    let mut failures = Vec::new();
+    for (batch_index, batch) in bodies.chunks(BATCH).enumerate() {
+        let mut translated = Vec::new();
+        let mut sources = Vec::new();
+        for body in batch {
+            match translate(body) {
+                Ok(program) => {
+                    translated.push(program);
+                    sources.push(body);
+                }
+                Err(refusal) => {
+                    failures.push(format!("refused:\n{body}\n--- refusal ---\n{refusal}"));
+                }
+            }
+        }
+        let batch_directory = directory.join(format!("b{batch_index}"));
+        std::fs::create_dir_all(&batch_directory).unwrap();
+        let programs: Vec<&Translated> = translated.iter().collect();
+        let [debug, release, js] = everywhere(node, &batch_directory, &programs);
+        for (index, body) in sources.iter().enumerate() {
+            let (debug, release, js) = (&debug[index], &release[index], &js[index]);
+            if debug != js || release != js {
+                failures.push(format!(
+                    "disagree:\n{body}\n--- rust ---\n{debug}\n--- rust, release ---\n{release}\n--- javascript ---\n{js}\n--- module ---\n{}",
+                    translated[index].js
+                ));
+            }
+        }
+    }
+    failures
+}
+
+// L7-F12
+#[test]
+fn a_held_copy_and_a_failed_assertion_are_the_same_in_rust_and_in_javascript() {
+    let Some(node) = rustnative_web_testing::find_node() else {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE; CI sets RUSTNATIVE_NODE_REQUIRED)");
+        return;
+    };
+    // Each statement in a program of its own: the generated ones may end
+    // before they come to it.
+    let lets = "let mut a: i32 = 1;\nlet mut b: i64 = 2;\nlet mut c: u8 = 255;\nlet mut n: usize = 3;\n\
+                let mut x: f64 = 0.5;\nlet mut s: String = String::from(\"e\");\n\
+                let mut v: Vec<i32> = vec![];\nlet mut f: Vec<f64> = vec![];\n";
+    let bodies: Vec<String> = HOLDERS
+        .iter()
+        .chain(ASSERTIONS)
+        .map(|statement| body(lets, &[(*statement).to_owned()]))
+        .collect();
+    let directory = scratch("each");
+    let failures = disagreements(&node, &directory, &bodies);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup of a scratch directory"
+    )]
+    let _ = std::fs::remove_dir_all(&directory);
+    assert!(failures.is_empty(), "{}", failures.join("\n\n=====\n\n"));
+}
+
 #[test]
 fn generated_programs_mean_the_same_in_rust_and_in_javascript() {
     let Some(node) = rustnative_web_testing::find_node() else {
@@ -1479,35 +1580,7 @@ fn generated_programs_mean_the_same_in_rust_and_in_javascript() {
         .chain((0..cases()).map(|_| strategy.new_tree(&mut runner).unwrap().current()))
         .collect();
     let directory = scratch("generated");
-    let mut failures = Vec::new();
-    for (batch_index, batch) in bodies.chunks(BATCH).enumerate() {
-        let mut translated = Vec::new();
-        let mut sources = Vec::new();
-        for body in batch {
-            match translate(body) {
-                Ok(program) => {
-                    translated.push(program);
-                    sources.push(body);
-                }
-                Err(refusal) => {
-                    failures.push(format!("refused:\n{body}\n--- refusal ---\n{refusal}"));
-                }
-            }
-        }
-        let batch_directory = directory.join(format!("b{batch_index}"));
-        std::fs::create_dir_all(&batch_directory).unwrap();
-        let programs: Vec<&Translated> = translated.iter().collect();
-        let [debug, release, js] = everywhere(&node, &batch_directory, &programs);
-        for (index, body) in sources.iter().enumerate() {
-            let (debug, release, js) = (&debug[index], &release[index], &js[index]);
-            if debug != js || release != js {
-                failures.push(format!(
-                    "disagree:\n{body}\n--- rust ---\n{debug}\n--- rust, release ---\n{release}\n--- javascript ---\n{js}\n--- module ---\n{}",
-                    translated[index].js
-                ));
-            }
-        }
-    }
+    let failures = disagreements(&node, &directory, &bodies);
     #[expect(
         clippy::let_underscore_must_use,
         reason = "best-effort cleanup of a scratch directory"
