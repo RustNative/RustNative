@@ -234,6 +234,11 @@ fn write_entry(file: &Path, url: &str, bytes: &[u8], budget: u64) {
         ));
         return;
     }
+    // What a killed process left half-written is outside the budget: nothing
+    // below counts it (L8-F2). An unlisted directory ends this just below.
+    if rustnative_core::fs::sweep_abandoned(directory).is_err() {
+        return;
+    }
     // ponytail: lists the directory on every write; keep a running index if
     // caches of many thousands of entries make that slow.
     let Ok(listing) = std::fs::read_dir(directory) else { return };

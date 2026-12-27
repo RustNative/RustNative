@@ -60,10 +60,13 @@ use std::fs::File;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 /// The extension of a temporary file [`write_atomic`] has not committed yet.
 pub(crate) const TEMPORARY_EXTENSION: &str = "tmp";
+
+/// How old a temporary file must be before [`sweep_abandoned`] removes it.
+pub(crate) const ABANDONED: Duration = Duration::from_secs(60 * 60);
 
 /// Replaces the file at `path` with `bytes`, atomically (see the
 /// [module documentation](self)).
@@ -72,7 +75,8 @@ pub(crate) const TEMPORARY_EXTENSION: &str = "tmp";
 /// gets what `std::fs::write` would give it (`0666` less the umask). A
 /// symbolic link at `path` is followed, so the file it names is replaced
 /// and the link stays. A crash can leave a temporary file
-/// (`.<name>.<process>-<n>.tmp`) beside the destination; nothing reads it.
+/// (`.<name>.<process>-<n>.tmp`) beside the destination; nothing reads it, and
+/// [`sweep_abandoned`] removes it.
 ///
 /// # Errors
 ///
@@ -120,6 +124,41 @@ pub fn write_atomic_timed(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<Op
 /// As [`write_atomic`].
 pub fn write_atomic_private(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<()> {
     write(path.as_ref(), bytes, true).map(drop)
+}
+
+/// Removes from `directory` the temporary files that writes stopped half-way
+/// left there, by a crash or a killed process. A live write takes
+/// milliseconds, so a file is taken for a leftover when it is an hour old. For
+/// whoever owns a folder of files written with [`write_atomic`]: it removes
+/// every file there with the extension `tmp`.
+///
+/// One that cannot be removed stays, and the next sweep tries again.
+///
+/// # Errors
+///
+/// The directory could not be listed.
+pub fn sweep_abandoned(directory: impl AsRef<Path>) -> io::Result<()> {
+    for entry in std::fs::read_dir(directory)?.flatten() {
+        let path = entry.path();
+        // The name first: the time costs a call for each file.
+        if path.extension().is_none_or(|extension| extension != TEMPORARY_EXTENSION) {
+            continue;
+        }
+        let abandoned = entry
+            .metadata()
+            .and_then(|metadata| metadata.modified())
+            .ok()
+            .and_then(|modified| modified.elapsed().ok())
+            .is_some_and(|age| age >= ABANDONED);
+        if abandoned {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "every read ignores a leftover temporary, and the next sweep tries again"
+            )]
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    Ok(())
 }
 
 /// Opens and locks the file at `path`, until it is closed; `None` while

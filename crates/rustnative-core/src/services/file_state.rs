@@ -62,7 +62,6 @@ use crate::{ServiceError, StateChange, StateStore};
 
 const EXTENSION: &str = "state";
 const PREVIOUS: &str = "prev";
-const TEMPORARY: &str = crate::fs::TEMPORARY_EXTENSION;
 const QUARANTINE: &str = "quarantine";
 /// The file whoever writes holds locked.
 // ponytail: one for the directory; one a key if writers ever wait on it.
@@ -73,10 +72,6 @@ const ASK_AGAIN: Duration = Duration::from_millis(2);
 /// there, the first four bytes are the key's length, and a key is never
 /// 827 MB long.
 const MAGIC: &[u8; 4] = b"RNS1";
-/// How old a temporary file must be before opening a store deletes it: a
-/// live write takes milliseconds, so anything this old is a crash's
-/// leftover, not another instance's write in progress.
-const ABANDONED: Duration = Duration::from_secs(60 * 60);
 
 /// A [`StateStore`] that keeps each key in its own crash-safe file.
 #[derive(Debug, Clone)]
@@ -98,25 +93,8 @@ impl FileStateStore {
         let directory = directory.into();
         fs::create_dir_all(&directory)
             .map_err(|error| io_error("create the state directory", &error))?;
-        let entries = fs::read_dir(&directory)
+        crate::fs::sweep_abandoned(&directory)
             .map_err(|error| io_error("list the state directory", &error))?;
-        for entry in entries.flatten() {
-            let path = entry.path();
-            let abandoned = entry
-                .metadata()
-                .and_then(|metadata| metadata.modified())
-                .ok()
-                .and_then(|modified| modified.elapsed().ok())
-                .is_some_and(|age| age >= ABANDONED);
-            if abandoned && path.extension().is_some_and(|extension| extension == TEMPORARY) {
-                // Best effort: a leftover is ignored by every read anyway.
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "every read ignores a leftover temporary, and the next sweep tries again"
-                )]
-                let _ = fs::remove_file(path);
-            }
-        }
         Ok(Self { directory, writer: Arc::default() })
     }
 
@@ -431,9 +409,9 @@ mod tests {
         let kept = fs::read_dir(directory.join(QUARANTINE)).unwrap().count();
         assert_eq!(kept, whole.len(), "every damaged file was kept");
         fs::write(&path, &whole).unwrap();
-        let debris = store.path_for("key", TEMPORARY);
+        let debris = store.path_for("key", crate::fs::TEMPORARY_EXTENSION);
         fs::write(&debris, b"half").unwrap();
-        let crashed_long_ago = std::time::SystemTime::now() - 2 * ABANDONED;
+        let crashed_long_ago = std::time::SystemTime::now() - 2 * crate::fs::ABANDONED;
         fs::File::options()
             .write(true)
             .open(&debris)

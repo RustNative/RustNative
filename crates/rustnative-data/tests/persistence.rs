@@ -446,6 +446,24 @@ fn a_truncated_disk_cache_entry_is_fetched_again_not_failed_for_ever() {
     assert_eq!(third_run.fetches(), 0, "and the cache is whole again");
 }
 
+// L8-F2: what a killed process was writing stayed for ever, outside the
+// budget.
+#[test]
+fn a_disk_cache_sweeps_what_a_killed_write_left() {
+    let disk = scratch("abandoned");
+    let (abandoned, being_written) =
+        (disk.join(".0123456789abcdef.77-0.tmp"), disk.join(".fedcba9876543210.78-0.tmp"));
+    std::fs::write(&abandoned, vec![0; 4096]).unwrap();
+    let file = std::fs::File::options().write(true).open(&abandoned).unwrap();
+    file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+    std::fs::write(&being_written, b"another process").unwrap();
+    let mut screen = Screen::new(|loader| loader.with_disk_cache(&disk));
+    assert_eq!(screen.show(&[("https://img/7", None)]), ["2x2 7"]);
+    assert!(!abandoned.exists(), "swept");
+    assert!(being_written.exists(), "a fresh one belongs to a write");
+    assert_eq!(cache_files(&disk).len(), 2, "and the image is cached");
+}
+
 #[test]
 fn a_disk_cache_entry_is_only_ever_served_for_its_own_url() {
     // L8-F3: a colliding name holds another URL's bytes.
