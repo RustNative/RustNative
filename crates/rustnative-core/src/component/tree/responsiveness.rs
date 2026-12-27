@@ -133,7 +133,9 @@ impl ComponentTree {
         };
         let tops = set.iter().copied().filter(|id| top(*id)).collect::<Vec<_>>();
         for id in tops {
-            let Some(own) = self.components.get(&id).and_then(|entry| entry.view.clone()) else {
+            let Some(own) =
+                self.components.get(&id).and_then(|entry| entry.view.as_deref().cloned())
+            else {
                 continue;
             };
             // Walked as it sits in the assembled view: its own output holds
@@ -143,7 +145,7 @@ impl ComponentTree {
                 .above
                 .get(&id)
                 .and_then(|above| {
-                    let root = self.components.get(&ComponentId::ROOT)?.view.as_ref()?;
+                    let root = self.components.get(&ComponentId::ROOT)?.view.as_deref()?;
                     node_at(root, &above.path)
                 })
                 .filter(|placed| placed.id() == own.id())
@@ -226,7 +228,7 @@ impl ComponentTree {
                 }
                 // A component's root as its parent placed it: what sits
                 // above it, and whether the placement hides it.
-                let own_root = self.components.get(owner).and_then(|entry| entry.view.as_ref());
+                let own_root = self.components.get(owner).and_then(|entry| entry.view.as_deref());
                 if own_root.is_some_and(|root| root.id() == node.id()) {
                     let own_hidden = own_root.is_some_and(Node::is_hidden);
                     let imposed_here = imposed || (node.is_hidden() && !own_hidden);
@@ -253,7 +255,7 @@ impl ComponentTree {
                     while let Some(parent) = self.parents.get(&current).copied().filter(|parent| {
                         self.components
                             .get(parent)
-                            .and_then(|entry| entry.view.as_ref())
+                            .and_then(|entry| entry.view.as_deref())
                             .is_some_and(|root| root.id() == node.id())
                     }) {
                         placed.push((parent, place.clone()));

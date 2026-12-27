@@ -29,3 +29,13 @@ markup_expand_ratio_2000_200 = { max = 12, tolerance = 0.0 }
 # `tracing_that_is_off_costs_a_request_nothing_measurable`. The same ratio in
 # instructions is owed to a CI job with `callgrind`, as `diff_1e4_instructions` is.
 tracing_off_request_ratio = { max = 1.01, tolerance = 0.0 }
+# The bytes a mounted tree of 10^4 rows holds, each a component of four nodes,
+# over the bytes of the nodes it shows, without and with style classes, by
+# `rustnative-core`'s
+# `a_mounted_tree_costs_at_most_the_budgeted_ratio_of_its_nodes`. With classes
+# the runtime also keeps the tree before its styles are resolved: a change of
+# theme or width resolves it again without a render.
+# A count of bytes, the same in every run, measured on a Mac: on another system
+# or Rust version, look at what became larger before raising a limit.
+runtime_bytes_ratio_plain_1e4 = { max = 1.75, tolerance = 0.0 }
+runtime_bytes_ratio_styled_1e4 = { max = 3.05, tolerance = 0.0 }

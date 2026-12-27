@@ -124,7 +124,9 @@ struct ComponentEntry {
     component: Kept<Box<dyn ManagedComponent>>,
     component_type: std::any::TypeId,
     children: HashMap<String, ComponentId>,
-    view: Option<Node>,
+    /// The last output. This and `resolved` are boxed: a [`Node`] is large,
+    /// and the free places of `components` have room for whole entries.
+    view: Option<Box<Node>>,
     // Global native-tree ID -> component-local ID. This keeps component
     // event handlers independent of the composition path that realizes
     // their view.
@@ -137,7 +139,7 @@ struct ComponentEntry {
     /// reused while the component neither renders nor sees a theme or
     /// environment change, so a render resolves only what rendered
     /// (L3-F30).
-    resolved: Option<(u64, Node, bool)>,
+    resolved: Option<Box<(u64, Node, bool)>>,
 }
 
 /// Framework-owned keyed component tree.
@@ -696,7 +698,9 @@ impl ComponentTree {
             RenderCause::Forced
         } else if let Some(cause) = has_view.then(|| self.dirty.remove(&id)).flatten() {
             cause
-        } else if let Some(view) = self.components.get(&id).and_then(|entry| entry.view.clone()) {
+        } else if let Some(view) =
+            self.components.get(&id).and_then(|entry| entry.view.as_deref().cloned())
+        {
             if self.on_path.contains(&id) {
                 return self.splice_or_contain(id, view, generation);
             }
@@ -747,7 +751,7 @@ impl ComponentTree {
             let previous_resolved = self
                 .components
                 .get(&child)
-                .and_then(|entry| entry.resolved.as_ref())
+                .and_then(|entry| entry.resolved.as_deref())
                 .map(|(_, own, _)| (own.is_hidden(), own.item_index()));
             let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.render_or_reuse(child, generation)
@@ -793,14 +797,14 @@ impl ComponentTree {
             self.drop_resolved(id);
         }
         if let Some(entry) = self.components.get_mut(&id) {
-            entry.view = Some(view.clone());
+            entry.view = Some(Box::new(view.clone()));
         }
         view
     }
 
     /// Component `id`'s own output's root, with what it set on it itself.
     fn root_of(&self, id: ComponentId) -> Option<(NodeId, bool, Option<usize>)> {
-        let own = self.components.get(&id)?.view.as_ref()?;
+        let own = self.components.get(&id)?.view.as_deref()?;
         Some((own.id(), own.is_hidden(), own.item_index()))
     }
 
@@ -821,7 +825,7 @@ impl ComponentTree {
         let current = self
             .components
             .get(&parent)
-            .and_then(|entry| entry.resolved.as_ref())
+            .and_then(|entry| entry.resolved.as_deref())
             .is_some_and(|(at, _, _)| *at == rev);
         let (Some(own), true) = (own, current) else {
             self.drop_resolved(parent);
@@ -834,10 +838,10 @@ impl ComponentTree {
         let child_styled = self
             .components
             .get(&child)
-            .and_then(|entry| entry.resolved.as_ref())
+            .and_then(|entry| entry.resolved.as_deref())
             .is_some_and(|(_, _, styled)| *styled);
         let Some(entry) = self.components.get_mut(&parent) else { return };
-        let Some((_, resolved, styled)) = entry.resolved.as_mut() else { return };
+        let Some((_, resolved, styled)) = entry.resolved.as_deref_mut() else { return };
         match node_at_mut(resolved, path) {
             Some(at) if at.id() == previous_root => {
                 *at = keep_placement(at, fresh, own);
@@ -902,7 +906,9 @@ impl ComponentTree {
                 Some(None) => continue,
                 None => None,
             };
-            let Some(own) = self.components.get(&other).and_then(|entry| entry.view.clone()) else {
+            let Some(own) =
+                self.components.get(&other).and_then(|entry| entry.view.as_deref().cloned())
+            else {
                 continue;
             };
             let Some(at) = node_at_mut(view, path) else { continue };
@@ -1101,8 +1107,10 @@ impl ComponentTree {
             return;
         }
         self.style_rev += 1;
-        self.root_view =
-            self.components.get(&ComponentId::ROOT).and_then(|entry| entry.view.clone());
+        self.root_view = self
+            .components
+            .get(&ComponentId::ROOT)
+            .and_then(|entry| entry.view.as_deref().cloned());
         self.resolve_styles();
     }
 
@@ -1115,12 +1123,12 @@ impl ComponentTree {
         let rev = self.style_rev;
         let entry = self.components.get(&id)?;
         crate::perf::visit(1);
-        if let Some((at, node, _)) = &entry.resolved {
+        if let Some((at, node, _)) = entry.resolved.as_deref() {
             if *at == rev {
                 return Some(node.clone());
             }
         }
-        let view = entry.view.clone()?;
+        let view = entry.view.as_deref().cloned()?;
         let children = entry.children.values().copied().collect::<Vec<_>>();
         let mut below = HashMap::new();
         let mut known = HashMap::new();
@@ -1130,14 +1138,16 @@ impl ComponentTree {
             .into_iter()
             .flatten()
             .filter_map(|(child, was, own)| {
-                Some((self.components.get(child)?.view.as_ref()?.id(), (*was, *own)))
+                Some((self.components.get(child)?.view.as_deref()?.id(), (*was, *own)))
             })
             .collect();
         let mut styled = self.declaring.contains(&id);
         for child in children {
             let Some(resolved) = self.resolved_output(child) else { continue };
             let Some(entry) = self.components.get(&child) else { continue };
-            let (Some(own), Some((_, _, child_styled))) = (&entry.view, &entry.resolved) else {
+            let (Some(own), Some((_, _, child_styled))) =
+                (entry.view.as_deref(), entry.resolved.as_deref())
+            else {
                 continue;
             };
             styled |= *child_styled;
@@ -1173,7 +1183,7 @@ impl ComponentTree {
             view
         };
         if let Some(entry) = self.components.get_mut(&id) {
-            entry.resolved = Some((rev, resolved.clone(), styled));
+            entry.resolved = Some(Box::new((rev, resolved.clone(), styled)));
         }
         Some(resolved)
     }
@@ -1721,7 +1731,7 @@ impl ComponentTree {
         let mut node = self
             .node_owners
             .get(&global)
-            .and_then(|(owner, _)| self.components.get(owner)?.view.as_ref())
+            .and_then(|(owner, _)| self.components.get(owner)?.view.as_deref())
             .or(self.root_view.as_ref())?;
         for index in path_to(node, global)? {
             node = &node.child_nodes()[index];
@@ -1770,7 +1780,7 @@ impl ComponentTree {
             })
         };
         let start = self.node_owners.get(&global).and_then(|(owner, _)| {
-            let view = self.components.get(owner)?.view.as_ref()?;
+            let view = self.components.get(owner)?.view.as_deref()?;
             let above = self.above.get(owner).is_some_and(|above| {
                 above.inert
                     || above.imposed
@@ -2303,7 +2313,7 @@ impl ComponentTree {
             .get(&id)
             .into_iter()
             .flat_map(|children| children.values())
-            .filter_map(|child| self.components.get(child)?.view.as_ref().map(Node::id))
+            .filter_map(|child| self.components.get(child)?.view.as_deref().map(Node::id))
             .collect::<HashSet<_>>();
         let (declares, reached, widths) = walk_own(&node, &child_roots);
         self.set_breakpoints(id, widths);
@@ -2320,7 +2330,7 @@ impl ComponentTree {
             .into_iter()
             .flat_map(|children| children.values())
             .filter_map(|child| {
-                let root = self.components.get(child)?.view.as_ref()?;
+                let root = self.components.get(child)?.view.as_deref()?;
                 let placement = (root.is_hidden(), root.item_index());
                 (!reached.contains(&root.id())).then_some((*child, root.id(), placement))
             })
@@ -2330,7 +2340,7 @@ impl ComponentTree {
         } else {
             self.handed.insert(id, handed);
         }
-        entry.view = Some(node.clone());
+        entry.view = Some(Box::new(node.clone()));
         entry.resolved = None;
         entry.node_ids = node_ids;
         entry.children = self.pending_children.remove(&id).unwrap_or_default();
