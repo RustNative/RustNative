@@ -214,12 +214,11 @@ fn push_bounded(events: &mut VecDeque<Value>, dropped: &mut u64, event: Value, m
 /// `DevTools` knows no session of the number a command named.
 const SESSION_GONE: i64 = -32001;
 
-/// What a service worker the browser just attached to (`params`) is told: to
-/// find no network if it belongs to an origin in `offline`, and to go on.
-fn to_attached(params: &Value, offline: &BTreeMap<String, String>) -> VecDeque<Order> {
-    let url = params["targetInfo"]["url"].as_str().unwrap_or_default();
+/// What a service worker the browser just attached to is told: to find no
+/// network if it is to be `offline`, and to go on.
+fn to_attached(offline: bool) -> VecDeque<Order> {
     let mut commands = VecDeque::new();
-    if offline.values().any(|origin| url.starts_with(origin)) {
+    if offline {
         commands.push_back(("Network.enable", json!({})));
         commands.push_back(("Network.emulateNetworkConditions", network(true)));
     }
@@ -235,7 +234,21 @@ type Order = (&'static str, Value);
 /// is starting, Edge 159 answers each and forgets that there is no network.
 struct Told {
     session: String,
+    /// Which worker it is, for a message.
+    whom: String,
+    /// Whether it is taken offline, which is waited for. The browser has
+    /// workers of its own, and nothing depends on what those answer, or when.
+    offline: bool,
+    /// What it was told last.
+    method: &'static str,
     then: VecDeque<Order>,
+}
+
+/// `kind` with the address it is at, as a message has it: the start of a long
+/// one, for a page can be a `data:` address.
+fn named(kind: &str, url: &str) -> String {
+    let start: String = url.chars().take(200).collect();
+    format!("{kind} {start}{}", if start.len() < url.len() { "…" } else { "" })
 }
 
 /// A network without limits, or none.
@@ -264,9 +277,25 @@ struct Connection {
     /// The service workers that are being told [`to_attached`], by the number
     /// of the command that is not answered yet.
     told: BTreeMap<u64, Told>,
+    /// The address each page is at, by session, for a message.
+    pages: BTreeMap<String, String>,
 }
 
 impl Connection {
+    const fn new(transport: Transport, expired: Arc<AtomicBool>) -> Self {
+        Self {
+            transport,
+            next: 0,
+            events: VecDeque::new(),
+            dropped: 0,
+            call_timeout: CALL_TIMEOUT,
+            expired,
+            offline: BTreeMap::new(),
+            told: BTreeMap::new(),
+            pages: BTreeMap::new(),
+        }
+    }
+
     fn push_event(&mut self, event: Value) {
         push_bounded(&mut self.events, &mut self.dropped, event, MAX_EVENTS);
     }
@@ -280,11 +309,43 @@ impl Connection {
         Ok(())
     }
 
+    /// Who is spoken to over `session`, for a message.
+    fn whom(&self, session: Option<&str>) -> String {
+        let Some(session) = session else { return "the browser".to_owned() };
+        self.pages.get(session).map_or_else(|| "a page".to_owned(), |url| named("the page", url))
+    }
+
+    /// `what` did not come in time.
+    fn late(&self, what: &str) -> Error {
+        self.expired(what).err().unwrap_or_else(|| Error::Timeout(what.to_owned()))
+    }
+
+    /// The next message, for a wait for `what`.
+    fn next_message(&mut self, deadline: Instant, what: &str) -> Result<Value> {
+        match self.read(deadline) {
+            Ok(Some(message)) => Ok(message),
+            Ok(None) => Err(self.late(what)),
+            Err(error) => {
+                self.expired(what)?;
+                Err(error)
+            }
+        }
+    }
+
+    /// Keeps an event that came in a wait for `what`, which ends at `deadline`
+    /// also where one event follows the other: [`Self::read`] looks at the
+    /// time only when nothing comes.
+    fn keep(&mut self, event: Value, deadline: Instant, what: &str) -> Result<()> {
+        self.push_event(event);
+        if Instant::now() >= deadline { Err(self.late(what)) } else { Ok(()) }
+    }
+
     /// Sends a service worker the next of what it is told.
     fn tell(&mut self, mut told: Told) -> Result<()> {
         let Some((method, params)) = told.then.pop_front() else { return Ok(()) };
         let Transport::DevTools(socket) = &mut self.transport else { return Ok(()) };
         self.next += 1;
+        told.method = method;
         let command = json!({
             "id": self.next, "sessionId": told.session, "method": method, "params": params,
         });
@@ -307,10 +368,14 @@ impl Connection {
                     {
                         match message.get("error") {
                             None => self.tell(told)?,
-                            // The worker is gone, and its session with it.
-                            Some(error) if error["code"] == SESSION_GONE => {}
+                            // The worker is gone, and its session with it; or it
+                            // is one that nothing here depends on.
+                            Some(error) if error["code"] == SESSION_GONE || !told.offline => {}
                             Some(error) => {
-                                return Err(Error::Protocol(format!("a service worker: {error}")));
+                                let Told { method, whom, .. } = told;
+                                return Err(Error::Protocol(format!(
+                                    "{method} to {whom}: {error}"
+                                )));
                             }
                         }
                         continue;
@@ -319,9 +384,28 @@ impl Connection {
                         && message["params"]["targetInfo"]["type"] == "service_worker"
                     {
                         let session = message["params"]["sessionId"].as_str().unwrap_or_default();
-                        let then = to_attached(&message["params"], &self.offline);
-                        self.tell(Told { session: session.to_owned(), then })?;
+                        let url = message["params"]["targetInfo"]["url"].as_str();
+                        let url = url.unwrap_or_default();
+                        let offline = self.offline.values().any(|origin| url.starts_with(origin));
+                        let whom = named("the service worker", url);
+                        self.tell(Told {
+                            session: session.to_owned(),
+                            whom,
+                            offline,
+                            method: "",
+                            then: to_attached(offline),
+                        })?;
                         continue;
+                    }
+                    if message["method"] == "Page.frameNavigated"
+                        && message["params"]["frame"]["parentId"].is_null()
+                    {
+                        if let (Some(session), Some(url)) = (
+                            message["sessionId"].as_str(),
+                            message["params"]["frame"]["url"].as_str(),
+                        ) {
+                            self.pages.insert(session.to_owned(), url.to_owned());
+                        }
                     }
                     if message["method"] == "Target.detachedFromTarget" {
                         // What it was told last is not answered any more.
@@ -348,10 +432,16 @@ impl Connection {
 
     fn call(&mut self, session: Option<&str>, method: &str, params: &Value) -> Result<Value> {
         self.expired(method)?;
+        let whom = self.whom(session);
         let socket = match &mut self.transport {
             Transport::DevTools(socket) => socket,
             Transport::WebDriver(driver) => {
                 let answer = driver.call(session, method, params, self.call_timeout)?;
+                if let ("Page.navigate", Some(session), Some(url)) =
+                    (method, session, params["url"].as_str())
+                {
+                    self.pages.insert(session.to_owned(), url.to_owned());
+                }
                 if method == "Page.navigate" || method == "Page.reload" {
                     // It answered because the page has loaded.
                     let loaded = json!({ "method": "Page.loadEventFired", "sessionId": session });
@@ -369,50 +459,38 @@ impl Connection {
         socket
             .send(Message::Text(command.to_string()))
             .map_err(|error| Error::Socket(error.to_string()))?;
+        let what = format!("an answer to {method} from {whom}");
         let deadline = Instant::now() + self.call_timeout;
         loop {
-            let message = match self.read(deadline) {
-                Ok(Some(message)) => message,
-                Ok(None) => {
-                    self.expired(method)?;
-                    return Err(Error::Timeout(format!("an answer to {method}")));
-                }
-                Err(error) => {
-                    self.expired(method)?;
-                    return Err(error);
-                }
-            };
+            let message = self.next_message(deadline, &what)?;
             if message.get("id").and_then(Value::as_u64) == Some(id) {
                 if let Some(error) = message.get("error") {
-                    return Err(Error::Protocol(format!("{method}: {error}")));
+                    return Err(Error::Protocol(format!("{method} to {whom}: {error}")));
                 }
                 return Ok(message.get("result").cloned().unwrap_or(Value::Null));
             }
-            self.push_event(message);
+            self.keep(message, deadline, &what)?;
         }
     }
 
     fn wait_event(&mut self, session: &str, method: &str, timeout: Duration) -> Result<Value> {
         self.expired(method)?;
+        let awaited = |event: &Value| {
+            event.get("method").and_then(Value::as_str) == Some(method)
+                && event.get("sessionId").and_then(Value::as_str) == Some(session)
+        };
+        if let Some(index) = self.events.iter().position(awaited) {
+            return Ok(self.events.remove(index).unwrap_or(Value::Null));
+        }
         let deadline = Instant::now() + timeout;
         loop {
-            if let Some(index) = self.events.iter().position(|event| {
-                event.get("method").and_then(Value::as_str) == Some(method)
-                    && event.get("sessionId").and_then(Value::as_str) == Some(session)
-            }) {
-                return Ok(self.events.remove(index).unwrap_or(Value::Null));
+            // Named anew each time: the page may be at another address by now.
+            let what = format!("{method} from {}", self.whom(Some(session)));
+            let message = self.next_message(deadline, &what)?;
+            if awaited(&message) {
+                return Ok(message);
             }
-            match self.read(deadline) {
-                Ok(Some(message)) => self.push_event(message),
-                Ok(None) => {
-                    self.expired(method)?;
-                    return Err(Error::Timeout(method.to_owned()));
-                }
-                Err(error) => {
-                    self.expired(method)?;
-                    return Err(error);
-                }
-            }
+            self.keep(message, deadline, &what)?;
         }
     }
 
@@ -436,19 +514,18 @@ impl Connection {
             self.call(None, method, &on)?;
         }
         let deadline = Instant::now() + self.call_timeout;
-        while !self.told.is_empty() {
-            let what = "a service worker's answer";
-            // Only what is there: after the last answer nothing more may
-            // come, and `read` would wait for it until the deadline.
+        while let Some(told) = self.told.values().find(|told| told.offline) {
+            let what = format!("an answer to {} from {}", told.method, told.whom);
+            if Instant::now() >= deadline {
+                return Err(self.late(&what));
+            }
+            // Only what is there: nothing more may come after the last answer,
+            // and a read until the deadline would wait for it.
             match self.read(Instant::now()) {
                 Ok(Some(message)) => self.push_event(message),
-                Ok(None) if Instant::now() < deadline => {}
-                Ok(None) => {
-                    self.expired(what)?;
-                    return Err(Error::Timeout(what.to_owned()));
-                }
+                Ok(None) => {}
                 Err(error) => {
-                    self.expired(what)?;
+                    self.expired(&what)?;
                     return Err(error);
                 }
             }
@@ -456,10 +533,15 @@ impl Connection {
         Ok(())
     }
 
+    /// Takes in what has come; for as long as one call waits at most, where
+    /// one event follows the other.
     fn drain(&mut self) {
-        let deadline = Instant::now();
-        while let Ok(Some(message)) = self.read(deadline) {
+        let end = Instant::now() + self.call_timeout;
+        while let Ok(Some(message)) = self.read(Instant::now()) {
             self.push_event(message);
+            if Instant::now() >= end {
+                return;
+            }
         }
     }
 }
@@ -544,6 +626,16 @@ fn watch(
             Ok(()) | Err(RecvTimeoutError::Disconnected) => return,
         }
     }
+}
+
+/// Opens the `DevTools` endpoint `path` of the browser at `port`.
+fn devtools(port: u16, path: &str) -> Result<WebSocket<Link>> {
+    let stream = TcpStream::connect(("127.0.0.1", port))?;
+    let url = format!("ws://127.0.0.1:{port}{path}");
+    let (mut socket, _) = tungstenite::client(url.as_str(), Link::new(stream)?)
+        .map_err(|error| Error::Socket(error.to_string()))?;
+    socket.get_mut().patience = Some(Duration::from_millis(50));
+    Ok(socket)
 }
 
 static PROFILES: AtomicU64 = AtomicU64::new(0);
@@ -666,16 +758,7 @@ impl Browser {
         let mut browser = Self {
             child,
             profile,
-            connection: Arc::new(Mutex::new(Connection {
-                transport,
-                next: 0,
-                events: VecDeque::new(),
-                dropped: 0,
-                call_timeout: CALL_TIMEOUT,
-                expired,
-                offline: BTreeMap::new(),
-                told: BTreeMap::new(),
-            })),
+            connection: Arc::new(Mutex::new(Connection::new(transport, expired))),
             version: String::new(),
             deadline,
             stop: Some(stop),
@@ -710,12 +793,7 @@ impl Browser {
             }
             std::thread::sleep(Duration::from_millis(50));
         };
-        let stream = TcpStream::connect(("127.0.0.1", port))?;
-        let url = format!("ws://127.0.0.1:{port}{path}");
-        let (mut socket, _) = tungstenite::client(url.as_str(), Link::new(stream)?)
-            .map_err(|error| Error::Socket(error.to_string()))?;
-        socket.get_mut().patience = Some(Duration::from_millis(50));
-        Ok(socket)
+        devtools(port, &path)
     }
 
     fn call_browser(&self, method: &str) -> Result<Value> {
@@ -770,6 +848,7 @@ impl Browser {
         for domain in ["Page.enable", "Runtime.enable", "Network.enable", "Log.enable"] {
             connection.call(Some(&session), domain, &json!({}))?;
         }
+        connection.pages.insert(session.clone(), "about:blank".to_owned());
         drop(connection);
         Ok(Page { connection: Arc::clone(&self.connection), session, target: target_id })
     }
@@ -1613,12 +1692,166 @@ mod tests {
     use std::collections::VecDeque;
     use std::io::{Read as _, Write as _};
     use std::path::Path;
-    use std::time::Duration;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
+
+    use serde_json::{Value, json};
+    use tungstenite::Message;
 
     use super::{
-        Browser, Reaper, StaticServer, best_effort, browser_in, deadline_after, hard_limit, lacks,
-        node_in, push_bounded,
+        Browser, Connection, Error, Reaper, StaticServer, Transport, best_effort, browser_in,
+        deadline_after, devtools, hard_limit, lacks, named, node_in, push_bounded,
     };
+
+    const WORKER: &str = "the service worker http://host/sw.js";
+
+    /// A connection to a pretended browser that says `answers` to each command
+    /// and, where it `chats`, an event every 5 ms from the first command on,
+    /// for a minute at most. Its one page is at `http://host/page`.
+    fn pretended(chats: bool, answers: fn(&Value) -> Vec<Value>) -> Connection {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else { return };
+            let Ok(mut socket) = tungstenite::accept(stream) else { return };
+            while let Ok(Message::Text(command)) = socket.read() {
+                for answer in answers(&serde_json::from_str(&command).unwrap()) {
+                    socket.send(Message::Text(answer.to_string())).unwrap();
+                }
+                let end = Instant::now() + Duration::from_secs(60);
+                while chats && Instant::now() < end {
+                    let event = json!({ "method": "Page.chat", "sessionId": "page" });
+                    if socket.send(Message::Text(event.to_string())).is_err() {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+            }
+        });
+        let socket = devtools(port, "/").unwrap();
+        let mut connection = Connection::new(
+            Transport::DevTools(Box::new(socket)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        connection.pages.insert("page".to_owned(), "http://host/page".to_owned());
+        connection
+    }
+
+    /// Answers as Edge does where a service worker of the page's runs, and two
+    /// of its own: it tells of them, then answers. The page's does not answer
+    /// `Network.emulateNetworkConditions`; of Edge's, one refuses everything
+    /// and one answers nothing.
+    fn with_a_worker(command: &Value) -> Vec<Value> {
+        let answer = json!({ "id": command["id"], "result": {} });
+        if command["params"]["autoAttach"] == true {
+            let attached = |session: &str, url: &str| {
+                let info = json!({ "type": "service_worker", "url": url });
+                json!({
+                    "method": "Target.attachedToTarget",
+                    "params": { "sessionId": session, "targetInfo": info },
+                })
+            };
+            let own = attached("own", "chrome-extension://own/sw.js");
+            let refusing = attached("refusing", "chrome-extension://refusing/sw.js");
+            return vec![attached("worker", "http://host/sw.js"), refusing, own, answer];
+        }
+        if command["sessionId"] == "refusing" {
+            return vec![json!({ "id": command["id"], "error": { "code": -32000 } })];
+        }
+        let silent = command["method"] == "Network.emulateNetworkConditions";
+        if silent || command["sessionId"] == "own" { vec![] } else { vec![answer] }
+    }
+
+    // The limit was looked at only when nothing came for 50 ms, so beside a
+    // page that talks on a wait lasted until the browser was killed.
+    #[test]
+    fn a_wait_ends_at_its_limit_while_events_keep_coming() {
+        let mut connection = pretended(true, |_| vec![]);
+        connection.call_timeout = Duration::from_secs(2);
+        let page = "from the page http://host/page";
+        match connection.call(Some("page"), "Runtime.evaluate", &json!({})) {
+            Err(Error::Timeout(what)) => {
+                assert_eq!(what, format!("an answer to Runtime.evaluate {page}"));
+            }
+            other => panic!("{other:?}"),
+        }
+        match connection.wait_event("page", "Page.loadEventFired", Duration::from_millis(300)) {
+            Err(Error::Timeout(what)) => assert_eq!(what, format!("Page.loadEventFired {page}")),
+            other => panic!("{other:?}"),
+        }
+        connection.drain();
+        // It ended while the page still talked.
+        assert!(connection.next_message(Instant::now() + super::CALL_TIMEOUT, "more").is_ok());
+        assert!(connection.wait_event("page", "Page.chat", Duration::ZERO).is_ok());
+    }
+
+    // After a worker's last answer the wait went on until something else came,
+    // and it was also for workers that no page took offline.
+    #[test]
+    fn the_last_answer_of_a_pages_service_worker_ends_the_wait() {
+        let mut connection = pretended(false, |command| {
+            if command["sessionId"] == "worker" {
+                return vec![json!({ "id": command["id"], "result": {} })];
+            }
+            with_a_worker(command)
+        });
+        connection.offline.insert("page".to_owned(), "http://host/".to_owned());
+        let begun = Instant::now();
+        connection.attach_to_workers().unwrap();
+        assert!(begun.elapsed() < super::CALL_TIMEOUT / 2, "it waited on");
+        let left: Vec<_> = connection.told.values().map(|told| told.whom.as_str()).collect();
+        assert_eq!(left, ["the service worker chrome-extension://own/sw.js"]);
+    }
+
+    #[test]
+    fn a_failed_step_names_its_command_and_who_it_was_for() {
+        let mut connection = pretended(false, with_a_worker);
+        connection.call_timeout = Duration::from_secs(2);
+        connection.offline.insert("page".to_owned(), "http://host/".to_owned());
+        match connection.attach_to_workers() {
+            Err(Error::Timeout(what)) => assert_eq!(
+                what,
+                format!("an answer to Network.emulateNetworkConditions from {WORKER}")
+            ),
+            other => panic!("{other:?}"),
+        }
+
+        let denying = |command: &Value| {
+            if command["sessionId"].is_null() {
+                return with_a_worker(command);
+            }
+            vec![json!({ "id": command["id"], "error": { "code": -32000 } })]
+        };
+        let mut connection = pretended(false, denying);
+        connection.offline.insert("page".to_owned(), "http://host/".to_owned());
+        let refused = connection.attach_to_workers().unwrap_err().to_string();
+        let error = "{\"code\":-32000}";
+        assert_eq!(refused, format!("DevTools answered: Network.enable to {WORKER}: {error}"));
+        let mut connection = pretended(false, denying);
+        let refused = connection.call(Some("page"), "Page.enable", &json!({})).unwrap_err();
+        let page = "Page.enable to the page http://host/page";
+        assert_eq!(refused.to_string(), format!("DevTools answered: {page}: {error}"));
+
+        // The page is at another address once the browser says so.
+        let mut connection = pretended(false, |command| {
+            let to = |frame: Value| {
+                json!({
+                    "method": "Page.frameNavigated", "sessionId": "page",
+                    "params": { "frame": frame },
+                })
+            };
+            vec![
+                to(json!({ "url": "http://host/next" })),
+                to(json!({ "url": "http://other/", "parentId": "outer" })),
+                json!({ "id": command["id"], "result": {} }),
+            ]
+        });
+        connection.call(Some("page"), "Page.navigate", &json!({})).unwrap();
+        assert_eq!(connection.whom(Some("page")), "the page http://host/next");
+        assert_eq!(connection.whom(None), "the browser");
+        assert_eq!(named("the page", &"é".repeat(201)), format!("the page {}…", "é".repeat(200)));
+    }
 
     #[test]
     fn a_test_is_skipped_only_for_what_a_webdriver_server_lacks() {
