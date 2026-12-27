@@ -193,6 +193,7 @@ impl Site {
         let mut files = Files::default();
         let mut routes = Vec::new();
         let mut wasm_pages = Vec::new();
+        let mut scrolls = false;
         let mut cx = self.context();
         if !self.fonts.is_empty() {
             // The site's text: every character its pages set.
@@ -235,6 +236,7 @@ impl Site {
             if rendered.wasm {
                 wasm_pages.push(path.clone());
             }
+            scrolls |= rendered.html.contains(page::NOTE_SCROLLING);
             let css_bytes = rendered.stylesheet.as_ref().map_or(0, |(_, css)| css.len());
             if let Some((url, css)) = rendered.stylesheet {
                 files.add(&url, css.into_bytes())?;
@@ -293,7 +295,7 @@ impl Site {
                 });
             files.add("/sitemap.xml", sitemap.xml().into_bytes())?;
         }
-        files.add("/_headers", self.headers(&wasm_pages).into_bytes())?;
+        files.add("/_headers", self.headers(&wasm_pages, scrolls).into_bytes())?;
         let report = Report { routes, files: files.by_name.keys().cloned().collect() };
         let mut targets = Vec::new();
         for (file, bytes) in &files.by_name {
@@ -341,16 +343,20 @@ impl Site {
     /// `_headers` (the format Netlify and Cloudflare Pages read): the
     /// security headers for every file, immutable caching for hashed
     /// assets, and what the service worker and WebAssembly pages need.
-    fn headers(&self, wasm_pages: &[String]) -> String {
+    /// `scrolls`: a page has the one script that is written in a page
+    /// ([`page::NOTE_SCROLLING`]).
+    fn headers(&self, wasm_pages: &[String], scrolls: bool) -> String {
         let policy = self.policy.clone().unwrap_or_else(|| {
             "accelerometer=(), ambient-light-sensor=(), bluetooth=(), camera=(), clipboard-read=(), display-capture=(), \
              geolocation=(), gyroscope=(), hid=(), magnetometer=(), microphone=(), midi=(), payment=(), serial=(), usb=(), \
              web-share=()"
                 .to_owned()
         });
+        let hash = format!(" 'sha256-{}'", page::NOTE_SCROLLING_HASH);
+        let hash = if scrolls { hash.as_str() } else { "" };
         let csp = |wasm: bool| {
             format!(
-                "default-src 'self'; script-src 'self'{}; style-src 'self'; img-src 'self' data:; object-src 'none'; \
+                "default-src 'self'; script-src 'self'{hash}{}; style-src 'self'; img-src 'self' data:; object-src 'none'; \
                  base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
                 if wasm { " 'wasm-unsafe-eval'" } else { "" }
             )

@@ -312,6 +312,9 @@ fn a_streamed_page_sends_the_fallback_first_and_fills_it_in_place() {
     let shell = &chunks[0];
     assert!(shell.contains(">Loading…</span>") && shell.contains("aria-busy=\"true\""), "{shell}");
     assert!(shell.contains("function rnFill"), "the fill script comes with the shell");
+    // What is still to come may be a list, and the head is sent now.
+    let note = format!("<script nonce=\"n0nce\">{}</script>", page::NOTE_SCROLLING);
+    assert!(shell.contains(&note), "{shell}");
     assert!(!shell.contains(">second<"));
     let fill = &chunks[1];
     assert!(

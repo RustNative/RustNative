@@ -1831,9 +1831,10 @@ function owe(id) {
 }
 
 /// What was seen to scroll, and whether it does so by itself: a focus moves
-/// what only clips as well.
+/// what only clips as well. From the page's head on, if the page has a list
+/// (`NOTE_SCROLLING` in `page.rs`).
 /** @type {Map<HTMLElement, boolean>} */
-const scrolled = new Map();
+const scrolled = /** @type {any} */ (globalThis).rnScrolled ?? new Map();
 
 /** @param {HTMLElement} box */
 const scrolls = (box) => getComputedStyle(box).overflowY === "auto";
@@ -4634,10 +4635,15 @@ function navigation() {
   document.addEventListener("pointerover", (event) => { prefetch(/** @type {any} */ (event.target).closest?.("a[href]")); });
   document.addEventListener("rn:ready", watchLinks);
   document.addEventListener("scroll", ({ target }) => saw(target), { capture: true, passive: true });
+  // The head's listener has noted what scrolled up to now. It stays, and is
+  // to put nothing in the map first: `saw` forgets what is gone as it adds.
+  /** @type {any} */ (globalThis).rnScrolled = { set() {} };
   // The style sheet may stop a box as well: of all it goes by, a page hears
-  // of the window's size alone.
+  // of the window's size alone. Now of what it stopped before this.
+  const stopped = () => { for (const [box, did] of scrolled) follow(box, did); };
+  stopped();
   window.addEventListener("resize", () => {
-    for (const [box, did] of scrolled) follow(box, did);
+    stopped();
     // The editor in focus has its hidden field where it was before that: the
     // next letter would scroll back what is at its start now.
     /** @type {any} */

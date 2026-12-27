@@ -67,6 +67,55 @@ impl Component for Recounted {
     }
 }
 
+/// A client module that shows a long list.
+#[rustnative_web::client]
+pub mod shelf {
+    use rustnative_core::{Event, ItemExtent, Node, VirtualListStyle};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Shelf {
+        pub first: u32,
+    }
+
+    impl Shelf {
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<()>) {}
+
+        pub fn view(&self) -> Node {
+            let book = Node::label("book", format!("Book {}", self.first)).with_item_index(0);
+            Node::virtual_list("books", VirtualListStyle::new(100, ItemExtent::Fixed(20)), [book])
+        }
+    }
+}
+
+/// A page with one island of [`shelf`].
+struct Shelved;
+
+impl Component for Shelved {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("home", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let island = context.child_with_props::<Client<shelf::Shelf>, _>(
+            "shelf",
+            shelf::Shelf { first: 1 },
+            Client::new,
+        );
+        Node::column("home", [island])
+    }
+}
+
 #[rustnative_web::client]
 pub mod tally {
     use rustnative_core::{Event, Node, NodeId};
@@ -585,6 +634,57 @@ fn an_exported_site_has_and_counts_the_runtimes_part_for_webassembly_subtrees() 
     assert_eq!(part, RUNTIME_WASM_JS);
     assert_eq!(report.routes[0].script_bytes, RUNTIME_JS.len() + RUNTIME_WASM_JS.len());
     assert!(worker.contains(&url), "it is there without a connection: {worker}");
+}
+
+// Review of U20c: a list that was scrolled and brought back to its start before
+// the runtime had loaded. The page's head notes it, by the one script that is
+// written in a page: a static host's policy allows it, and no other.
+#[test]
+fn an_exported_page_with_a_list_notes_its_scrolls_under_the_policy() {
+    let folder = fresh("shelf");
+    let head = |title: &str| Head::new(title, "A page of the exported site in the export tests.");
+    let site = Site::new()
+        .page("/", move || Page::new::<Shelved>(head("Shelf"), ()))
+        .page("/tally", move || Page::new::<Home>(head("Tally"), true));
+    let report = site.export(&folder).unwrap();
+    let read = |file: &str| std::fs::read_to_string(folder.join(file)).unwrap();
+    let note = format!("<script nonce=\"\">{}</script>", rustnative_web::page::NOTE_SCROLLING);
+    let (shelf, tally) = (read("index.html"), read("tally/index.html"));
+    let before = |what: &str| shelf.find(&note).unwrap() < shelf.find(what).unwrap();
+    assert!(before("<link rel=\"stylesheet\"") && before("data-vlist"), "{shelf}");
+    assert!(!tally.contains(&note), "a page with no list: {tally}");
+    let headers = read("_headers");
+    let policy = headers
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("Content-Security-Policy: "))
+        .unwrap()
+        .to_owned();
+    assert!(
+        policy.contains("script-src 'self' 'sha256-") && !policy.contains("unsafe"),
+        "{policy}"
+    );
+
+    let test = "an_exported_page_with_a_list_notes_its_scrolls_under_the_policy";
+    if let Some(browser) = browser_or_skip(test) {
+        let server = StaticServer::start().unwrap();
+        serve(&server, &folder, &report, &policy);
+        // With no runtime, which puts something of its own there.
+        for script in report.files.iter().filter(|file| content_type(file) == "text/javascript") {
+            server.set(script, Response::ok("text/javascript", ""));
+        }
+        let page = browser.page().unwrap();
+        page.goto(&server.url("/")).unwrap();
+        // It ran, so the hash is its own.
+        assert_eq!(page.eval("globalThis.rnScrolled instanceof Map").unwrap(), true);
+        // And nothing else that is written in a page does.
+        page.eval(
+            "(() => { const script = document.createElement('script'); \
+               script.textContent = 'globalThis.ran = true'; document.head.append(script); })()",
+        )
+        .unwrap();
+        assert_eq!(page.eval("globalThis.ran === undefined").unwrap(), true);
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 // The worker lies in a folder and is the whole site's: without this a browser

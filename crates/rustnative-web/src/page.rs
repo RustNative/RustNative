@@ -628,8 +628,41 @@ struct Document {
     rtl: bool,
 }
 
-/// The document up to and including `<body>`.
-fn document_start(document: &Document, cx: &PageContext, css: &str, preload: &[String]) -> String {
+/// Notes which elements were scrolled before the runtime loaded. A browser
+/// tells of a scroll only as it happens, and an element somebody scrolled and
+/// brought back to its start afterwards looks like one that nobody touched.
+/// The runtime goes on with the same map, says what it holds (`scrolled` and
+/// `saw` in `rn.js`), and once it listens itself puts one that keeps nothing
+/// in its place here.
+#[doc(hidden)]
+pub const NOTE_SCROLLING: &str = "rnScrolled=new Map;addEventListener(\"scroll\",({target:t})=>t!=document&&rnScrolled.set(t,getComputedStyle(t).overflowY==\"auto\"),{capture:!0,passive:!0})";
+
+/// The SHA-256 of [`NOTE_SCROLLING`], for the policy of a page that has no
+/// nonce (a static export's).
+pub(crate) const NOTE_SCROLLING_HASH: &str = "ZlhaBjG/QBSWqEZonodXFT6xXgOhC/9VCM2kyC8Y66o=";
+
+/// Whether a page that has sent `sent`, and shows `element`, has a virtual
+/// list of an island. `open`: something is still to come, which may be one.
+fn may_scroll(element: &Element, sent: &Sent, open: bool) -> bool {
+    fn holds_list(element: &Element) -> bool {
+        element.get("data-vlist").is_some()
+            || element.children.iter().any(|child| match child {
+                Child::Element(child) => holds_list(child),
+                Child::Text(_) => false,
+            })
+    }
+    open || (!sent.islands.is_empty() && holds_list(element))
+}
+
+/// The document up to and including `<body>`. `scrolls` as [`may_scroll`]
+/// says.
+fn document_start(
+    document: &Document,
+    cx: &PageContext,
+    css: &str,
+    preload: &[String],
+    scrolls: bool,
+) -> String {
     let nonce = cx.nonce();
     let mut out = String::from("<!doctype html><html lang=\"");
     escape_into(&mut out, &document.lang);
@@ -653,6 +686,10 @@ fn document_start(document: &Document, cx: &PageContext, css: &str, preload: &[S
         out.push_str("<link rel=\"modulepreload\" href=\"");
         escape_into(&mut out, crate::html::address(url));
         out.push_str("\">");
+    }
+    // Before the style sheet, for which a browser would keep it waiting.
+    if scrolls {
+        script(&mut out, nonce, NOTE_SCROLLING);
     }
     if cx.external_css {
         out.push_str("<link rel=\"stylesheet\" href=\"");
@@ -743,7 +780,8 @@ pub fn render(page: Page, cx: &PageContext) -> RenderedPage {
     if sent.wasm {
         preload.push(crate::runtime::runtime_wasm_url(&cx.assets));
     }
-    let mut html = document_start(&document, cx, &css, &preload);
+    let scrolls = may_scroll(&realized.element, &sent, false);
+    let mut html = document_start(&document, cx, &css, &preload, scrolls);
     render_into(&mut html, &realized.element);
     document_end(&mut html, cx, &sent.specs());
     let stylesheet = cx.external_css.then(|| (stylesheet_url(cx, &css), css));
@@ -791,11 +829,11 @@ impl Shell {
 /// `<template>`.
 const FILL: &str = "function rnFill(i){var t=document.getElementById(\"rn-f-\"+i),e=document.getElementById(i);if(t&&e)e.replaceWith(t.content);if(t)t.remove()}";
 
-fn fill_script(out: &mut String, nonce: &str) {
+fn script(out: &mut String, nonce: &str, text: &str) {
     out.push_str("<script nonce=\"");
     escape_into(out, nonce);
     out.push_str("\">");
-    out.push_str(FILL);
+    out.push_str(text);
     out.push_str("</script>");
 }
 
@@ -831,20 +869,21 @@ pub fn prerender_shell(page: &Page, cx: &PageContext) -> Shell {
     let css = session.sheet.css(&session.theme);
     let mut body = String::new();
     render_into(&mut body, &realized.element);
+    let holes: Vec<String> = boundary_ids(&session.render)
+        .into_iter()
+        .filter(|(id, _)| session.render.unresolved().contains(id))
+        .map(|(_, key)| key)
+        .collect();
+    let scrolls = may_scroll(&realized.element, &sent, !holes.is_empty());
     // Cut at a marker the page itself does not contain.
-    let without = document_start(&document, &cx, &css, &[]);
+    let without = document_start(&document, &cx, &css, &[], scrolls);
     #[expect(clippy::maybe_infinite_iter, reason = "a page has room for only so many of them")]
     let marker = (0_u64..)
         .map(|n| format!("rn-nonce-{n}"))
         .find(|marker| !without.contains(marker) && !body.contains(marker));
     cx.shell.clone_from(&marker);
-    let html = document_start(&document, &cx, &css, &[]) + &body;
+    let html = document_start(&document, &cx, &css, &[], scrolls) + &body;
     let parts = html.split(cx.nonce()).map(str::to_owned).collect();
-    let holes = boundary_ids(&session.render)
-        .into_iter()
-        .filter(|(id, _)| session.render.unresolved().contains(id))
-        .map(|(_, key)| key)
-        .collect();
     let classes = session.sheet.classes().map(str::to_owned).collect();
     Shell { parts, holes, classes, sent, images: realized.images }
 }
@@ -888,18 +927,19 @@ pub fn render_streamed(
         let realized = session.realize(cx);
         islands.note(&realized.element, &realized);
         let css = session.sheet.css(&session.theme);
-        first = document_start(&session.document(head, lang, rtl), cx, &css, &[]);
-        render_into(&mut first, &realized.element);
-        sent = session.sheet.classes().map(str::to_owned).collect();
         let unresolved = session.render.unresolved();
         open = boundary_ids(&session.render)
             .into_iter()
             .filter(|(id, _)| unresolved.contains(id))
             .map(|(_, key)| key)
             .collect();
+        let scrolls = may_scroll(&realized.element, &islands, !open.is_empty());
+        first = document_start(&session.document(head, lang, rtl), cx, &css, &[], scrolls);
+        render_into(&mut first, &realized.element);
+        sent = session.sheet.classes().map(str::to_owned).collect();
     }
     if !open.is_empty() {
-        fill_script(&mut first, &nonce);
+        script(&mut first, &nonce, FILL);
     }
     let gone = |status| RenderedPage {
         html: String::new(),

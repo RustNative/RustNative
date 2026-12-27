@@ -554,6 +554,14 @@ fn a_list_scrolled_before_its_own_island_begins_stays_where_it_is() {
         rules.as_str().unwrap(),
         markup.as_str().unwrap()
     );
+    // The same, whose runtime loads late.
+    let head = format!("<script>{}</script></head>", rustnative_web::page::NOTE_SCROLLING);
+    let early = html.replacen("</head>", &head, 1).replace(
+        "<script type=\"module\" src=\"/rn.js\"></script>",
+        "<script type=\"module\">await new Promise((done) => { globalThis.load = done; }); import('/rn.js');</script>",
+    );
+    assert!(early.contains("globalThis.load"), "{early}");
+    site.server.set("/early", Response::ok("text/html; charset=utf-8", early));
     site.server.set("/served", Response::ok("text/html; charset=utf-8", html));
 
     let page = site.browser.page().unwrap();
@@ -595,6 +603,90 @@ fn a_list_scrolled_before_its_own_island_begins_stays_where_it_is() {
     ready(&page);
     page.eval("settled()").unwrap();
     assert_eq!(page.eval("shown()").unwrap(), json!([0, 0]));
+
+    // The runtime itself comes after the scrolls: it is told of them.
+    let page = site.browser.page().unwrap();
+    page.goto(&site.server.url("/early")).unwrap();
+    for (scrolls, shown) in [
+        ("[9000]", json!([450, 0])),
+        // Nobody scrolls: where the page was left.
+        ("[]", json!([450, 0])),
+        // Somebody does, and goes back to its start.
+        ("[300, 0]", json!([0, 0])),
+    ] {
+        page.wait_until("globalThis.load", WAIT).unwrap();
+        page.eval(&format!(
+            r"(async () => {{
+  for (const to of {scrolls}) {{
+    document.getElementById('i0-list').scrollTop = to;
+    for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+  }}
+  load();
+}})()"
+        ))
+        .unwrap();
+        page.wait_until("globalThis.go", WAIT).unwrap();
+        page.eval("go()").unwrap();
+        ready(&page);
+        page.eval("settled()").unwrap();
+        assert_eq!(page.eval("shown()").unwrap(), shown, "{scrolls}");
+        reload(&page);
+    }
+
+    // One that the style sheet stops from scrolling after that is put at its
+    // start, be it before the runtime loads or later, and is there when it
+    // scrolls again.
+    for before in [true, false] {
+        let page = site.browser.page().unwrap();
+        page.goto(&site.server.url("/early")).unwrap();
+        page.wait_until("globalThis.load", WAIT).unwrap();
+        // The runtime goes on with this map.
+        page.eval("globalThis.noted = rnScrolled; null").unwrap();
+        let stop = "globalThis.stop = document.createElement('style'); \
+                    stop.textContent = '#i0-list { overflow: hidden }'; document.head.append(stop); \
+                    dispatchEvent(new Event('resize'));";
+        let (early, late) = if before { (stop, "") } else { ("", stop) };
+        page.eval(&format!(
+            r"(async () => {{
+  document.getElementById('i0-list').scrollTop = 6000;
+  for (let frame = 0; frame < 3; frame++) await new Promise(requestAnimationFrame);
+  {early}
+  load();
+}})()"
+        ))
+        .unwrap();
+        page.wait_until("globalThis.go", WAIT).unwrap();
+        page.eval("go()").unwrap();
+        ready(&page);
+        page.eval("settled()").unwrap();
+        page.eval(&format!("(async () => {{ {late} await settled(); }})()")).unwrap();
+        let at = || page.eval("[shown()[0], Math.round(list().scrollTop)]").unwrap();
+        assert_eq!(at(), json!([0, 0]), "stopped before the runtime loads: {before}");
+        page.eval(
+            "(async () => { stop.remove(); dispatchEvent(new Event('resize')); await settled(); })()",
+        )
+        .unwrap();
+        assert_eq!(at(), json!([0, 0]), "scrolls again, stopped before: {before}");
+        // What scrolled and is gone is not kept: the last one goes with the
+        // next that scrolls.
+        let kept = page
+            .eval(
+                r"(async () => {
+  for (let left = 20; left > 0; left--) {
+    const box = document.createElement('div');
+    box.style.cssText = 'height: 50px; overflow-y: auto';
+    box.innerHTML = '<div style=\'height: 500px\'></div>';
+    document.body.append(box);
+    box.scrollTop = 100;
+    await settled();
+    box.remove();
+  }
+  return [...noted.keys()].filter((box) => !box.isConnected).length;
+})()",
+            )
+            .unwrap();
+        assert_eq!(kept, 1);
+    }
 }
 
 // Review of U20c: the place was given back by an observer, which comes after
