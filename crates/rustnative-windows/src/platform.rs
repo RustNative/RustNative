@@ -36,7 +36,11 @@ impl WindowsPlatform {
     /// protocol it handles) to the running instance as
     /// [`rustnative_core::Event::DeepLink`], brings that instance to the
     /// front, and exits. The first launch's own URL, if any, is delivered
-    /// the same way once its windows exist.
+    /// the same way once its windows exist. If the running instance does not
+    /// answer, the launch says so in a message box, which closes by itself
+    /// after a minute, and `run` fails with [`Error::InstanceNotAnswering`].
+    /// So it does, with [`Error::InstanceElevated`], when that instance was
+    /// started as administrator and this launch was not.
     ///
     /// Use the same id as `FileStateStore::for_app` (Windows): a reverse
     /// domain name (`com.example.notes`).

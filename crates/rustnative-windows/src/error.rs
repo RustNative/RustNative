@@ -256,6 +256,22 @@ pub enum Error {
         /// Which window's callback the panic escaped from.
         context: NativeContext,
     },
+    /// The application is single-instance (`WindowsPlatform::with_app_id`)
+    /// and its running instance does not answer, so this launch started
+    /// nothing. The person has been told, in a message box, where there is a
+    /// desktop to show one on.
+    InstanceNotAnswering {
+        /// The application's id.
+        app_id: String,
+    },
+    /// The application is single-instance (`WindowsPlatform::with_app_id`)
+    /// and its running instance was started as administrator: Windows lets a
+    /// launch with fewer rights hand it nothing, so this one started nothing.
+    /// The person has been told, as for [`Self::InstanceNotAnswering`].
+    InstanceElevated {
+        /// The application's id.
+        app_id: String,
+    },
     /// A foreign node's object could not be had: no factory is registered
     /// for its kind, or the factory made nothing (`Node::foreign`,
     /// `register_foreign`).
@@ -305,6 +321,8 @@ impl Error {
             | Self::ForeignUnavailable { context, .. } => context,
             Self::DuplicateNodeId { .. }
             | Self::TreeTooDeep { .. }
+            | Self::InstanceNotAnswering { .. }
+            | Self::InstanceElevated { .. }
             | Self::UnsupportedHost
             | Self::Reentered => {
                 return self;
@@ -348,6 +366,8 @@ impl Error {
             | Self::ForeignUnavailable { context, .. } => *context,
             Self::DuplicateNodeId { .. }
             | Self::TreeTooDeep { .. }
+            | Self::InstanceNotAnswering { .. }
+            | Self::InstanceElevated { .. }
             | Self::UnsupportedHost
             | Self::Reentered => NativeContext::none(),
         }
@@ -382,6 +402,16 @@ impl fmt::Display for Error {
                 write!(f, "a component panicked inside the native message loop: {message}")?;
                 write_context(f, context)
             }
+            Self::InstanceNotAnswering { app_id } => write!(
+                f,
+                "`{app_id}` is already running and does not answer; close it, or end its \
+                 process, and start it again"
+            ),
+            Self::InstanceElevated { app_id } => write!(
+                f,
+                "`{app_id}` is already running as administrator, which this launch is not, so \
+                 nothing could be handed over to it"
+            ),
             Self::ForeignUnavailable { kind, reason, context } => {
                 write!(f, "foreign object `{kind}`: {reason}")?;
                 write_context(f, context)

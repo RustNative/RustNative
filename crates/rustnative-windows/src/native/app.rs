@@ -80,9 +80,15 @@ pub(crate) fn run_application(
     let _instance = match app_id {
         Some(app_id) => {
             let url = launch_url.as_deref().unwrap_or_default();
-            match super::single_instance::launch(app_id, url)? {
-                super::single_instance::Launch::Instance(instance) => Some(instance),
-                super::single_instance::Launch::HandedOver => return Ok(()),
+            match super::single_instance::launch(app_id, url) {
+                Ok(super::single_instance::Launch::Instance(instance)) => Some(instance),
+                Ok(super::single_instance::Launch::HandedOver) => return Ok(()),
+                Err(error) => {
+                    let limit = super::single_instance::UNATTENDED;
+                    let name = super::single_instance::known_as(application, app_id);
+                    super::single_instance::tell_the_person(name, &error, limit);
+                    return Err(error);
+                }
             }
         }
         None => None,

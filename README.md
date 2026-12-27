@@ -1235,7 +1235,8 @@ Windows: crash-safe, atomic writes under `%LOCALAPPDATA%`). Writes are
 flushed after a moment of quiet, before `Lifecycle::Suspending` and
 `Lifecycle::Terminating` are delivered, and when the last window closes.
 `WindowsPlatform::new().with_app_id(id)?` makes the application
-single-instance: a second launch hands its URL to the running one.
+single-instance: a second launch hands its URL to the running one, or says in
+a message box that it does not answer and fails.
 
 ## The `rustnative` command
 

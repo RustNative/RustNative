@@ -31,7 +31,10 @@ serde_json = "1"
 rustnative-style.workspace = true
 
 [target.'cfg(windows)'.dependencies]
-windows-sys.workspace = true
+# Whether anybody can see a message box (`native::single_instance`), and the
+# clipboard of a window station of the tests' own
+# (`native::guarantees_integration`).
+windows-sys = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }
 # Milestone 29's escape hatch: a `native_surface` node's window handle is
 # handed to the application through the ecosystem's standard handle traits,
 # so wgpu, ash, glutin, and friends accept it without an adapter.

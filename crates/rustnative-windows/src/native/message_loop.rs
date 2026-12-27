@@ -785,12 +785,8 @@ fn quit_message_loop() {
 /// The development error overlay: the panic and its source position, in a
 /// window owned by the application's.
 fn show_dev_error(owner: HWND, text: &str) {
-    use windows_sys::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
-    let text = super::util::wide(format!("A component panicked.\n\n{text}"));
-    let title = super::util::wide("RustNative — development error");
-    // SAFETY: both strings are NUL-terminated wide buffers alive for the
-    // call; a stale or null owner is accepted.
-    unsafe { MessageBoxW(owner, text.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR) };
+    let text = format!("A component panicked.\n\n{text}");
+    informational(super::util::error_box(owner, &text, "RustNative — development error"));
 }
 
 unsafe extern "system" fn window_proc(

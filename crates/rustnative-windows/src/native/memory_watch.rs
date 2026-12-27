@@ -20,8 +20,9 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::Win32::System::Threading::{
     CreateEventW, INFINITE, SetEvent, WaitForMultipleObjects,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
+use super::util::post;
 use super::win32::{best_effort, ignored_by_contract};
 
 /// Posted to the primary window when available memory becomes low.
@@ -76,10 +77,7 @@ fn watch(low: SendHandle, high: SendHandle, stop: SendHandle) {
             break;
         }
         if let Some(primary) = super::window_handles::get(WindowId::PRIMARY) {
-            // SAFETY: posting to a window from another thread is what
-            // `PostMessageW` is for; the handle is only passed through.
-            let posted =
-                unsafe { PostMessageW(primary as HWND, WM_FRAMEWORK_LOW_MEMORY, 0, 0) } != 0;
+            let posted = post(primary as HWND, WM_FRAMEWORK_LOW_MEMORY);
             best_effort(posted, "PostMessageW(low memory)", "this episode goes unreported");
         }
         // One report per episode: wait until memory is plentiful again.

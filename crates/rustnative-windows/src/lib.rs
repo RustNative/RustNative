@@ -115,6 +115,10 @@
 //!   3 to 4.5 s and then after ever longer pauses, up to 49.5 s: a
 //!   `StateStore` of your own may be called with the same value more than
 //!   once.
+//! - A launch whose running instance does not answer shows a message box and
+//!   returns `Error::InstanceNotAnswering`, and one whose running instance
+//!   was started as administrator `Error::InstanceElevated`; both returned
+//!   `Error::WindowsApi` and showed nothing.
 //!
 //! # Migration (2026-12, U42)
 //!

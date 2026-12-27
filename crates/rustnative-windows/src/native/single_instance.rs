@@ -10,6 +10,10 @@
 //! the mutex to the user's session, so two people signed in to one machine
 //! each get their own instance.
 //!
+//! When the running instance does not answer, or was started as administrator
+//! and may not be sent anything, the launch fails and the person is told
+//! ([`launch`], [`tell_the_person`]).
+//!
 //! # What the names do not prove
 //!
 //! Any process of the person can create the mutex or a window of that
@@ -47,23 +51,30 @@ use std::collections::VecDeque;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use rustnative_core::WindowId;
 use windows_sys::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, ERROR_TIMEOUT, GetLastError, HWND,
+    LPARAM, LRESULT, SetLastError, WPARAM,
 };
 use windows_sys::Win32::Storage::FileSystem::GetLongPathNameW;
 use windows_sys::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows_sys::Win32::System::StationsAndDesktops::{
+    GetProcessWindowStation, GetUserObjectInformationW, UOI_FLAGS, USEROBJECTFLAGS,
+};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GetWindowThreadProcessId,
-    HWND_MESSAGE, PostMessageW, RegisterClassW, SMTO_ABORTIFHUNG, SW_RESTORE, SendMessageTimeoutW,
-    SetForegroundWindow, ShowWindow, WM_APP, WM_COPYDATA, WNDCLASSW,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GWLP_USERDATA,
+    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, RegisterClassW, SMTO_ABORTIFHUNG,
+    SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WM_APP,
+    WM_CLOSE, WM_COPYDATA, WNDCLASSW, WSF_VISIBLE,
 };
 
-use super::util::{module_instance, wide};
+use super::util::{error_box, module_instance, post, wide};
 use super::win32::{best_effort, ignored_by_contract, must_succeed};
 
 /// Posted to the primary window when deep links are waiting.
@@ -72,6 +83,9 @@ pub(crate) const WM_FRAMEWORK_DEEP_LINK: u32 = WM_APP + 6;
 /// Identifies a deep-link `WM_COPYDATA` among any others the window might
 /// receive: "RNDL".
 const COPY_DATA_TAG: usize = 0x524E_444C;
+
+/// What a listener's window data says once its instance ends.
+const ENDING: isize = 1;
 
 thread_local! {
     /// Links received and not yet delivered.
@@ -82,10 +96,7 @@ thread_local! {
 pub(crate) fn deliver_later(url: String) {
     PENDING.with(|pending| pending.borrow_mut().push_back(url));
     if let Some(primary) = super::window_handles::get(WindowId::PRIMARY) {
-        let primary = primary as HWND;
-        // SAFETY: `primary` is a live window on this thread (the table
-        // only holds live ones); the message carries no pointers.
-        let posted = unsafe { PostMessageW(primary, WM_FRAMEWORK_DEEP_LINK, 0, 0) } != 0;
+        let posted = post(primary as HWND, WM_FRAMEWORK_DEEP_LINK);
         best_effort(posted, "PostMessageW(deep link)", "the link is delivered with the next one");
     }
 }
@@ -108,8 +119,13 @@ pub(crate) struct Instance {
 
 impl Drop for Instance {
     fn drop(&mut self) {
-        // SAFETY: the window `listen` created on this thread.
-        ignored_by_contract(unsafe { DestroyWindow(self.listener) });
+        // SAFETY: the window `listen` created on this thread, whose data is
+        // this module's own.
+        unsafe {
+            // First: a launch that waits for an answer gets it from in there.
+            SetWindowLongPtrW(self.listener, GWLP_USERDATA, ENDING);
+            ignored_by_contract(DestroyWindow(self.listener));
+        }
     }
 }
 
@@ -131,8 +147,9 @@ fn listener_class(app_id: &str) -> Vec<u16> {
 ///
 /// # Errors
 ///
-/// The running instance does not answer. Starting beside it would give two
-/// processes one state store, so the launch fails, visibly.
+/// The running instance does not answer, or takes nothing from this launch.
+/// Starting beside it would give two processes one state store, so the launch
+/// fails, visibly.
 pub(crate) fn launch(app_id: &str, url: &str) -> Result<Launch, crate::Error> {
     // An instance that is starting holds the mutex a moment before it
     // listens, and one that is ending a moment after.
@@ -143,8 +160,14 @@ pub(crate) fn launch(app_id: &str, url: &str) -> Result<Launch, crate::Error> {
         }
         // Before the mutex: an instance the name was kept from listens too.
         if let Some(listener) = genuine_listener(app_id) {
-            hand_over(listener, url)?;
-            return Ok(Launch::HandedOver);
+            match hand_over(listener, url) {
+                Ok(true) => return Ok(Launch::HandedOver),
+                // It is ending, and the name is free in a moment.
+                Ok(false) => {}
+                // It ended without an answer.
+                Err(_) if !runs_this_application(listener) => {}
+                Err(error) => return Err(not_taken(app_id, error)),
+            }
         }
         if let Some(mutex) = claim(app_id) {
             return Ok(Launch::Instance(Instance {
@@ -155,6 +178,119 @@ pub(crate) fn launch(app_id: &str, url: &str) -> Result<Launch, crate::Error> {
     }
     // Held by something that is not this application.
     Ok(Launch::Instance(Instance { _mutex: None, listener: listen(app_id) }))
+}
+
+/// What it means that the running instance did not take the link, from the
+/// `error` [`hand_over`] ended with.
+fn not_taken(app_id: &str, error: crate::Error) -> crate::Error {
+    let app_id = app_id.to_owned();
+    match error {
+        // Hung, or busy for longer than anyone waits.
+        crate::Error::WindowsApi { code: ERROR_SUCCESS | ERROR_TIMEOUT, .. } => {
+            crate::Error::InstanceNotAnswering { app_id }
+        }
+        // Windows lets nobody send to a process with more rights than its own.
+        crate::Error::WindowsApi { code: ERROR_ACCESS_DENIED, .. } => {
+            crate::Error::InstanceElevated { app_id }
+        }
+        error => error,
+    }
+}
+
+/// How long [`tell_the_person`] waits for one, when a launch fails.
+pub(crate) const UNATTENDED: Duration = Duration::from_secs(60);
+
+/// What the person knows the application as: its window's title, or its id
+/// when that has none.
+pub(crate) fn known_as<'a>(
+    application: &'a rustnative_core::Application,
+    app_id: &'a str,
+) -> &'a str {
+    let title = application.window().title().trim();
+    if title.is_empty() { app_id } else { title }
+}
+
+/// Says on the screen why the running instance of the application `name` did
+/// not take this launch, and returns once that is closed. An application
+/// started from the desktop has no console to read an error in, so without
+/// this nothing at all would be seen to happen. Any other `error` is the
+/// application's to show.
+///
+/// Nobody may be there to close it: the box closes by itself after `limit`,
+/// and none is shown where no window can be seen, as in a service.
+pub(crate) fn tell_the_person(name: &str, error: &crate::Error, limit: Duration) {
+    let text = match error {
+        crate::Error::InstanceNotAnswering { .. } => format!(
+            "{name} is already running, but it does not answer.\n\n\
+             Close it, or end its process, and then start it again."
+        ),
+        crate::Error::InstanceElevated { .. } => format!(
+            "{name} is already running as administrator, so this window could not be handed \
+             over.\n\nGo on in the one that is open, or close it and start it again."
+        ),
+        _ => return,
+    };
+    if !windows_can_be_seen() {
+        return;
+    }
+    let title = wide(name);
+    let (gone, open) = mpsc::channel::<()>();
+    let closer =
+        std::thread::Builder::new().name("rustnative-unattended".into()).spawn(move || {
+            let mut patience = limit;
+            // Again until the box is gone: it may not have been there yet.
+            while open.recv_timeout(patience) == Err(mpsc::RecvTimeoutError::Timeout) {
+                patience = Duration::from_millis(100);
+                for window in message_boxes(&title) {
+                    if process_of(window) == std::process::id() {
+                        ignored_by_contract(post(window, WM_CLOSE));
+                    }
+                }
+            }
+        });
+    // Without it the box could stay for ever, so there is none.
+    let Ok(closer) = closer else { return };
+    let shown = error_box(std::ptr::null_mut(), &text, name);
+    best_effort(shown, "MessageBoxW(running instance)", "`run` still returns the error");
+    drop(gone);
+    best_effort(closer.join().is_ok(), "closing the box", "it is closed already");
+}
+
+/// The message boxes on this desktop with this title, any process's.
+fn message_boxes(title: &[u16]) -> impl Iterator<Item = HWND> {
+    // The class of every dialog.
+    windows_of(std::ptr::null_mut(), wide("#32770"), Some(title))
+}
+
+/// The windows of `class`, with `title` if one is given, in `parent`.
+fn windows_of(parent: HWND, class: Vec<u16>, title: Option<&[u16]>) -> impl Iterator<Item = HWND> {
+    let next = move |previous: HWND| {
+        let title = title.map_or(std::ptr::null(), <[u16]>::as_ptr);
+        // SAFETY: `class` and `title` are NUL-terminated and live for the
+        // call; `previous` is null or a window this search just found (one
+        // that went ends the search).
+        let found = unsafe { FindWindowExW(parent, previous, class.as_ptr(), title) };
+        (!found.is_null()).then_some(found)
+    };
+    std::iter::successors(next(std::ptr::null_mut()), move |previous| next(*previous))
+}
+
+/// Whether this process's windows are on a window station that has a screen,
+/// a mouse and a keyboard. A service's has none.
+fn windows_can_be_seen() -> bool {
+    let mut flags = USEROBJECTFLAGS::default();
+    // SAFETY: the process's own station, which is not closed; `flags` is
+    // writable and has the size given.
+    let read = unsafe {
+        GetUserObjectInformationW(
+            GetProcessWindowStation(),
+            UOI_FLAGS,
+            (&raw mut flags).cast(),
+            u32::try_from(size_of_val(&flags)).unwrap_or(0),
+            std::ptr::null_mut(),
+        )
+    } != 0;
+    read && flags.dwFlags & WSF_VISIBLE.unsigned_abs() != 0
 }
 
 /// The application's mutex, if this call created it.
@@ -214,29 +350,21 @@ fn listen(app_id: &str) -> HWND {
 /// The listener of a running instance: a window of the application's class
 /// whose process runs this application.
 fn genuine_listener(app_id: &str) -> Option<HWND> {
-    let class = listener_class(app_id);
-    let mut previous = std::ptr::null_mut();
-    loop {
-        // SAFETY: `class` lives for the call; `previous` is null or a window
-        // this search just found (one that went ends the search).
-        let found =
-            unsafe { FindWindowExW(HWND_MESSAGE, previous, class.as_ptr(), std::ptr::null()) };
-        if found.is_null() {
-            return None;
-        }
-        if runs_this_application(found) {
-            return Some(found);
-        }
-        previous = found;
-    }
+    windows_of(HWND_MESSAGE, listener_class(app_id), None)
+        .find(|found| runs_this_application(*found))
+}
+
+/// The process that owns `window`; 0 for one that is gone.
+fn process_of(window: HWND) -> u32 {
+    let mut process = 0;
+    // SAFETY: any window handle, and a writable out-value.
+    unsafe { GetWindowThreadProcessId(window, &raw mut process) };
+    process
 }
 
 /// Whether the process that owns `window` runs this application.
 fn runs_this_application(window: HWND) -> bool {
-    let mut process = 0;
-    // SAFETY: any window handle, and a writable out-value.
-    unsafe { GetWindowThreadProcessId(window, &raw mut process) };
-    executable_of(process)
+    executable_of(process_of(window))
         .zip(executable_of(std::process::id()))
         .is_some_and(|(theirs, ours)| same_application(&theirs, &ours))
 }
@@ -279,8 +407,9 @@ fn executable_of(id: u32) -> Option<PathBuf> {
     (read != 0).then(|| name.into())
 }
 
-/// Sends `url` to a running instance's `listener`.
-fn hand_over(listener: HWND, url: &str) -> Result<(), crate::Error> {
+/// Sends `url` to a running instance's `listener`. Whether it was taken: an
+/// instance that ends takes nothing.
+fn hand_over(listener: HWND, url: &str) -> Result<bool, crate::Error> {
     /// How long an instance that is busy, not hung, is waited for.
     const PATIENCE_MS: u32 = 10_000;
     let payload = url.encode_utf16().collect::<Vec<_>>();
@@ -289,9 +418,13 @@ fn hand_over(listener: HWND, url: &str) -> Result<(), crate::Error> {
         cbData: u32::try_from(size_of_val(payload.as_slice())).unwrap_or(u32::MAX),
         lpData: payload.as_ptr().cast_mut().cast(),
     };
-    // SAFETY: `data` and the payload it points to live for this synchronous
-    // call; Windows marshals them into the receiving process.
+    let mut taken = 0;
+    // SAFETY: `data`, the payload it points to and `taken` live for this
+    // synchronous call; Windows marshals them into the receiving process. It
+    // does not always say why it failed, so what an earlier call said is
+    // cleared.
     let sent = unsafe {
+        SetLastError(ERROR_SUCCESS);
         SendMessageTimeoutW(
             listener,
             WM_COPYDATA,
@@ -299,10 +432,11 @@ fn hand_over(listener: HWND, url: &str) -> Result<(), crate::Error> {
             (&raw const data) as LPARAM,
             SMTO_ABORTIFHUNG,
             PATIENCE_MS,
-            std::ptr::null_mut(),
+            &raw mut taken,
         )
     } != 0;
-    must_succeed(sent, "SendMessageTimeoutW(the running instance)")
+    must_succeed(sent, "SendMessageTimeoutW(the running instance)")?;
+    Ok(taken != 0)
 }
 
 unsafe extern "system" fn listener_proc(
@@ -325,10 +459,14 @@ fn listener_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
         // SAFETY: exactly what Win32 delivered.
         return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
     }
-    // SAFETY: for `WM_COPYDATA`, `lParam` points to a `COPYDATASTRUCT`
-    // valid for the duration of this call.
-    let data = unsafe { &*(lparam as *const COPYDATASTRUCT) };
-    if data.dwData != COPY_DATA_TAG {
+    // SAFETY: the data of this window, which only `Instance` sets; and for
+    // `WM_COPYDATA`, `lParam` points to a `COPYDATASTRUCT` valid for the
+    // duration of this call.
+    let (ending, data) = unsafe {
+        (GetWindowLongPtrW(hwnd, GWLP_USERDATA) == ENDING, &*(lparam as *const COPYDATASTRUCT))
+    };
+    // Nobody would deliver a link any more.
+    if ending || data.dwData != COPY_DATA_TAG {
         return 0;
     }
     let units = usize::try_from(data.cbData / 2).unwrap_or(0);
@@ -553,5 +691,402 @@ mod tests {
             assert!(!runs_this_application(other), "a window of another process");
         }
         assert!(!runs_this_application(std::ptr::null_mut()), "a window that is gone");
+    }
+
+    /// The application id a child test below launches.
+    const LAUNCH: &str = "RUSTNATIVE_TEST_LAUNCH";
+
+    #[derive(Debug)]
+    struct Blank;
+
+    impl rustnative_core::Component for Blank {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> rustnative_core::Node {
+            rustnative_core::Node::label("blank", "")
+        }
+        fn update(&mut self, _: rustnative_core::Event) {}
+    }
+
+    fn application(title: &str) -> rustnative_core::Application {
+        let window = rustnative_core::Window::new(title, rustnative_core::Size::new(200, 100));
+        rustnative_core::Application::new(<Blank as rustnative_core::Component>::new(()), window)
+    }
+
+    /// The window title of the launch of `app_id` below, no other process's.
+    fn title_of(app_id: &str) -> String {
+        format!("Notes {}", app_id.trim_start_matches(|c: char| !c.is_ascii_digit()))
+    }
+
+    #[test]
+    fn an_application_is_named_by_its_window_and_without_a_title_by_its_id() {
+        for (title, name) in [("Notes", "Notes"), (" ", "com.example.notes")] {
+            assert_eq!(known_as(&application(title), "com.example.notes"), name);
+        }
+    }
+
+    /// A launch of `app_id` that must fail because the running one does not
+    /// answer.
+    fn launch_that_fails(app_id: &str) {
+        let mut application = application(&title_of(app_id));
+        let ended = crate::native::run_application(&mut application, Some(app_id), None);
+        assert!(
+            matches!(&ended, Err(crate::Error::InstanceNotAnswering { app_id: of }) if of == app_id),
+            "{ended:?}"
+        );
+    }
+
+    /// The test `name` in a process of its own, ended when this is dropped.
+    struct Child(std::process::Child);
+
+    impl Child {
+        fn start(name: &str, app_id: &str) -> Self {
+            let started = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([&format!("native::single_instance::tests::{name}"), "--exact"])
+                .args(["--test-threads=1", "--nocapture"])
+                .env(LAUNCH, app_id)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn();
+            Self(started.unwrap())
+        }
+
+        fn ended_by(&mut self, until: std::time::Instant) -> bool {
+            while self.0.try_wait().unwrap().is_none() {
+                if std::time::Instant::now() > until {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            true
+        }
+
+        /// Fails unless the child ended well before `until`.
+        fn passed_by(mut self, until: std::time::Instant) {
+            use std::io::Read as _;
+            let ended = self.ended_by(until);
+            drop(self.0.kill());
+            let status = self.0.wait().unwrap();
+            // Short enough for the pipes, which nobody read until now.
+            let mut said = String::new();
+            self.0.stdout.take().unwrap().read_to_string(&mut said).unwrap();
+            self.0.stderr.take().unwrap().read_to_string(&mut said).unwrap();
+            assert!(ended, "it was still running:\n{said}");
+            assert!(status.success() && said.contains("1 passed"), "{status}\n{said}");
+        }
+    }
+
+    impl Drop for Child {
+        fn drop(&mut self) {
+            drop(self.0.kill());
+            drop(self.0.wait());
+        }
+    }
+
+    /// What the message box with this title says, once it is on the screen.
+    /// Nothing is sent to it, so an instance that asks still does not answer.
+    fn box_says(title: &[u16]) -> Option<(HWND, String)> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::IsWindowVisible;
+        // SAFETY: a window handle, stale at worst.
+        let shown = message_boxes(title).find(|found| unsafe { IsWindowVisible(*found) } != 0)?;
+        let text = windows_of(shown, wide("Static"), None)
+            .map(super::super::util::window_text)
+            .collect::<String>();
+        (!text.is_empty()).then_some((shown, text))
+    }
+
+    /// Only does something as the child of the test below.
+    #[test]
+    fn child_launches_beside_an_instance_that_hangs() {
+        if let Ok(app_id) = std::env::var(LAUNCH) {
+            launch_that_fails(&app_id);
+        }
+    }
+
+    // L6-F56: a launch without a console did nothing that could be seen.
+    #[test]
+    fn a_launch_beside_an_instance_that_hangs_says_so_and_fails() {
+        // Its listener is a window (`harness::exclusive`).
+        let _exclusive = crate::native::harness::exclusive();
+        let app_id = format!("dev.rustnative.Hung{}", std::process::id());
+        // It listens, and its message loop does not turn.
+        let hung = launch(&app_id, "").unwrap();
+        assert!(matches!(hung, Launch::Instance(_)), "{hung:?}");
+        let mut child = Child::start("child_launches_beside_an_instance_that_hangs", &app_id);
+        let name = title_of(&app_id);
+        let title = wide(&name);
+        let until = std::time::Instant::now() + Duration::from_secs(40);
+        let said = loop {
+            let said = box_says(&title);
+            if said.is_some() || child.ended_by(std::time::Instant::now()) {
+                break said;
+            }
+            assert!(std::time::Instant::now() < until, "neither a box nor an end");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if let Some((shown, _)) = &said {
+            assert!(post(*shown, WM_CLOSE), "closing the box");
+        }
+        // Well before it would close by itself.
+        child.passed_by(std::time::Instant::now() + UNATTENDED / 2);
+        let (_, said) = said.expect("a message box");
+        assert!(said.starts_with(&name) && said.contains("does not answer"), "{said:?}");
+        drop(hung);
+    }
+
+    /// Whether a box said `words` for `error`, and closed by itself.
+    fn told_unattended(app_id: &str, error: &crate::Error, words: &'static str) -> (bool, bool) {
+        let _exclusive = crate::native::harness::exclusive();
+        let title = wide(app_id);
+        let (gone, open) = mpsc::channel::<()>();
+        // Looks, and closes it only when it has been there for far too long.
+        let watching = std::thread::spawn(move || {
+            let late = std::time::Instant::now() + Duration::from_secs(20);
+            let mut seen = false;
+            while open.recv_timeout(Duration::from_millis(20))
+                == Err(mpsc::RecvTimeoutError::Timeout)
+            {
+                if let Some((shown, said)) = box_says(&title) {
+                    seen |= said.contains(words);
+                    if std::time::Instant::now() > late {
+                        post(shown, WM_CLOSE);
+                    }
+                }
+            }
+            (seen, std::time::Instant::now() < late)
+        });
+        tell_the_person(app_id, error, Duration::from_secs(1));
+        drop(gone);
+        watching.join().unwrap()
+    }
+
+    #[test]
+    fn a_message_box_nobody_closes_closes_by_itself() {
+        let app_id = format!("dev.rustnative.Unattended{}", std::process::id());
+        let error = crate::Error::InstanceNotAnswering { app_id: app_id.clone() };
+        assert_eq!(told_unattended(&app_id, &error, "does not answer"), (true, true));
+    }
+
+    #[test]
+    fn a_launch_beside_an_administrators_instance_says_so() {
+        let app_id = format!("dev.rustnative.Elevated{}", std::process::id());
+        let error = crate::Error::InstanceElevated { app_id: app_id.clone() };
+        assert_eq!(told_unattended(&app_id, &error, "running as administrator"), (true, true));
+    }
+
+    /// How the child below ends when it was refused as expected.
+    const REFUSED: i32 = 77;
+
+    /// Only does something as the child of the test below, which has fewer
+    /// rights than the instance. It asks for the window by its name alone:
+    /// at low integrity, unlike beside an administrator's process, it is not
+    /// told whose the window is.
+    #[test]
+    fn child_hands_over_to_an_instance_with_more_rights() {
+        let Ok(app_id) = std::env::var(LAUNCH) else { return };
+        let listener = windows_of(HWND_MESSAGE, listener_class(&app_id), None).next().unwrap();
+        let error = not_taken(&app_id, hand_over(listener, "").unwrap_err());
+        assert!(
+            matches!(&error, crate::Error::InstanceElevated { app_id: of } if *of == app_id),
+            "{error:?}"
+        );
+        std::process::exit(REFUSED);
+    }
+
+    /// The test `name` as a process of low integrity, which any process may
+    /// start; one with an administrator's rights asks the person first. How
+    /// it ended.
+    fn at_low_integrity(name: &str, app_id: &str) -> u32 {
+        use windows_sys::Win32::Security::{
+            CreateWellKnownSid, DuplicateTokenEx, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
+            SecurityAnonymous, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
+            TOKEN_DUPLICATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenIntegrityLevel, TokenPrimary,
+            WinLowLabelSid,
+        };
+        use windows_sys::Win32::System::SystemServices::SE_GROUP_INTEGRITY;
+        use windows_sys::Win32::System::Threading::{
+            CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcess,
+            GetExitCodeProcess, OpenProcessToken, PROCESS_INFORMATION, STARTUPINFOW,
+            TerminateProcess, WaitForSingleObject,
+        };
+        let failed = || std::io::Error::last_os_error();
+        let exe = std::env::current_exe().unwrap();
+        let mut line = wide(format!(
+            "\"{}\" native::single_instance::tests::{name} --exact --test-threads=1",
+            exe.display()
+        ));
+        let mut variables = Vec::new();
+        for (name, value) in std::env::vars_os().chain([(LAUNCH.into(), app_id.into())]) {
+            variables.extend(wide([name, value].join(std::ffi::OsStr::new("="))));
+        }
+        variables.push(0);
+        let rights = TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY | TOKEN_ADJUST_DEFAULT;
+        // 8-byte units: a SID holds nothing with a larger alignment.
+        let mut sid = [0_u64; SECURITY_MAX_SID_SIZE.div_ceil(8) as usize];
+        let mut size = SECURITY_MAX_SID_SIZE;
+        let (mut own, mut low) = (std::ptr::null_mut(), std::ptr::null_mut());
+        // SAFETY: every pointer is to a value that lives for its call, with
+        // the size given; the handles are this function's own and closed once.
+        unsafe {
+            assert_ne!(OpenProcessToken(GetCurrentProcess(), rights, &raw mut own), 0);
+            let own = OwnedHandle::from_raw_handle(own);
+            let copied = DuplicateTokenEx(
+                own.as_raw_handle(),
+                0,
+                std::ptr::null(),
+                SecurityAnonymous,
+                TokenPrimary,
+                &raw mut low,
+            );
+            assert_ne!(copied, 0, "{}", failed());
+            let low = OwnedHandle::from_raw_handle(low);
+            let sid = sid.as_mut_ptr().cast();
+            assert_ne!(
+                CreateWellKnownSid(WinLowLabelSid, std::ptr::null_mut(), sid, &raw mut size),
+                0
+            );
+            let label = TOKEN_MANDATORY_LABEL {
+                Label: SID_AND_ATTRIBUTES {
+                    Sid: sid,
+                    Attributes: SE_GROUP_INTEGRITY.unsigned_abs(),
+                },
+            };
+            let lowered = SetTokenInformation(
+                low.as_raw_handle(),
+                TokenIntegrityLevel,
+                (&raw const label).cast(),
+                u32::try_from(size_of_val(&label)).unwrap() + size,
+            );
+            assert_ne!(lowered, 0, "{}", failed());
+            let startup = STARTUPINFOW {
+                cb: u32::try_from(size_of::<STARTUPINFOW>()).unwrap(),
+                ..STARTUPINFOW::default()
+            };
+            let mut child = PROCESS_INFORMATION::default();
+            let started = CreateProcessAsUserW(
+                low.as_raw_handle(),
+                std::ptr::null(),
+                line.as_mut_ptr(),
+                std::ptr::null(),
+                std::ptr::null(),
+                0,
+                CREATE_UNICODE_ENVIRONMENT,
+                variables.as_ptr().cast(),
+                std::ptr::null(),
+                &raw const startup,
+                &raw mut child,
+            );
+            assert_ne!(started, 0, "{}", failed());
+            let _thread = OwnedHandle::from_raw_handle(child.hThread);
+            let process = OwnedHandle::from_raw_handle(child.hProcess);
+            let mut code = 0;
+            if WaitForSingleObject(process.as_raw_handle(), 40_000) != 0 {
+                TerminateProcess(process.as_raw_handle(), 1);
+            }
+            assert_ne!(GetExitCodeProcess(process.as_raw_handle(), &raw mut code), 0);
+            code
+        }
+    }
+
+    // What Windows answers a process that sends to one with more rights: an
+    // administrator's instance needs a person to start it (`OWED.md`).
+    #[test]
+    fn an_instance_with_more_rights_is_told_from_one_that_hangs() {
+        let _exclusive = crate::native::harness::exclusive();
+        let app_id = format!("dev.rustnative.Rights{}", std::process::id());
+        let instance = launch(&app_id, "").unwrap();
+        assert!(matches!(instance, Launch::Instance(_)), "{instance:?}");
+        let ended = at_low_integrity("child_hands_over_to_an_instance_with_more_rights", &app_id);
+        assert_eq!(ended, REFUSED.unsigned_abs(), "how the child ended");
+        drop(instance);
+    }
+
+    /// Only does something as the child of the test below: moves itself to a
+    /// window station without a screen, as a service has, where an instance
+    /// hangs too.
+    #[test]
+    fn child_launches_where_no_window_is_seen() {
+        use windows_sys::Win32::System::StationsAndDesktops::{
+            CreateDesktopW, CreateWindowStationW, SetProcessWindowStation, SetThreadDesktop,
+        };
+        const EVERY_STATION_RIGHT: u32 = 0x37F;
+        const EVERY_DESKTOP_RIGHT: u32 = 0x1FF;
+        let Ok(app_id) = std::env::var(LAUNCH) else { return };
+        let name = wide(&app_id);
+        let null = std::ptr::null();
+        // SAFETY: null asks for the logon's station that is not the person's;
+        // `name` is NUL-terminated; all of it is the process's until its end.
+        let desktop = unsafe {
+            let station = CreateWindowStationW(null, 0, EVERY_STATION_RIGHT, std::ptr::null());
+            assert_ne!(SetProcessWindowStation(station), 0, "{}", std::io::Error::last_os_error());
+            CreateDesktopW(
+                name.as_ptr(),
+                null,
+                std::ptr::null(),
+                0,
+                EVERY_DESKTOP_RIGHT,
+                null.cast(),
+            )
+        };
+        assert!(!desktop.is_null(), "{}", std::io::Error::last_os_error());
+        let desktop = desktop as isize;
+        // SAFETY: a live desktop, and a thread without a window.
+        let enter = move || assert_ne!(unsafe { SetThreadDesktop(desktop as _) }, 0, "no desktop");
+        enter();
+        let (listens, ready) = mpsc::channel();
+        let (over, until) = mpsc::channel::<()>();
+        let id = app_id.clone();
+        let hung = std::thread::spawn(move || {
+            enter();
+            let hung = launch(&id, "").unwrap();
+            listens.send(matches!(hung, Launch::Instance(_))).unwrap();
+            assert!(until.recv().is_err(), "until the end");
+        });
+        assert!(ready.recv().unwrap());
+        let started = std::time::Instant::now();
+        launch_that_fails(&app_id);
+        assert!(started.elapsed() < UNATTENDED, "it waited for a person: {:?}", started.elapsed());
+        drop(over);
+        hung.join().unwrap();
+    }
+
+    #[test]
+    fn a_launch_where_no_window_is_seen_fails_without_a_box() {
+        let _exclusive = crate::native::harness::exclusive();
+        let app_id = format!("dev.rustnative.Unseen{}", std::process::id());
+        let child = Child::start("child_launches_where_no_window_is_seen", &app_id);
+        child.passed_by(std::time::Instant::now() + UNATTENDED * 2);
+    }
+
+    // Either way neither of the two ran: the launch failed, or the instance
+    // took it while its window went.
+    #[test]
+    fn an_instance_that_ends_while_it_is_called_is_replaced() {
+        let _exclusive = crate::native::harness::exclusive();
+        for killed in [false, true] {
+            let app_id = format!("dev.rustnative.Ending{killed}{}", std::process::id());
+            let id = app_id.clone();
+            let (listens, ready) = mpsc::channel();
+            let ending = std::thread::spawn(move || {
+                let (mutex, listener) = (claim(&id), listen(&id));
+                assert!(mutex.is_some(), "nothing else runs");
+                listens.send(()).unwrap();
+                // The launch below waits for its answer by then.
+                std::thread::sleep(Duration::from_millis(500));
+                // From one that is killed, Windows takes the name and the window.
+                drop((!killed).then(|| Instance { _mutex: mutex, listener }));
+            });
+            ready.recv().unwrap();
+            let launched = launch(&app_id, "myapp://open/7");
+            ending.join().unwrap();
+            assert!(matches!(launched, Ok(Launch::Instance(_))), "killed {killed}: {launched:?}");
+        }
     }
 }

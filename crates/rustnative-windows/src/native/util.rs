@@ -12,7 +12,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild,
-    IsWindow, PostMessageW,
+    IsWindow, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW,
 };
 
 use super::EnableWindow;
@@ -160,6 +160,19 @@ pub(crate) fn invalidate(hwnd: HWND, erase: bool) -> bool {
 
 pub(crate) fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
     value.as_ref().encode_wide().chain(once(0)).collect()
+}
+
+/// Shows an error in a message box and returns once it is closed: whether it
+/// could be shown. Nothing closes it but a person ([`super::single_instance`]
+/// has one that nobody needs to be there for).
+pub(crate) fn error_box(owner: HWND, text: &str, title: &str) -> bool {
+    let (text, title) = (wide(text), wide(title));
+    // One that belongs to no window would otherwise open behind the others.
+    let front = if owner.is_null() { MB_SETFOREGROUND } else { 0 };
+    let style = MB_OK | MB_ICONERROR | front;
+    // SAFETY: both strings are NUL-terminated wide buffers alive for the
+    // call; a stale or null owner is accepted.
+    unsafe { MessageBoxW(owner, text.as_ptr(), title.as_ptr(), style) != 0 }
 }
 
 /// Extracts the low 16 bits of a packed Win32 message parameter — the
