@@ -22,7 +22,7 @@ use rustnative_core::{
     PointerPrecision, SizeMode, StyleOverride, Theme,
 };
 use rustnative_style::{Condition, Direction, Pointer, Scheme, State, Vocabulary};
-use rustnative_web_testing::{Page, StaticServer, browser_or_skip};
+use rustnative_web_testing::{Page, StaticServer, browser_with_or_skip};
 use serde_json::json;
 
 /// A project style file adding a custom width variant and `light-mode:`.
@@ -292,8 +292,14 @@ fn every_backend_applies_variants_in_the_documented_order() {
     }
 
     // The browser, where one is installed.
-    let Some(browser) = browser_or_skip("every_backend_applies_variants_in_the_documented_order")
-    else {
+    let Some(browser) = browser_with_or_skip(
+        "every_backend_applies_variants_in_the_documented_order",
+        &[
+            "Emulation.setEmulatedMedia",
+            "Emulation.setTouchEmulationEnabled",
+            "Emulation.setDeviceMetricsOverride",
+        ],
+    ) else {
         return;
     };
     let view = Node::column(
@@ -508,7 +514,16 @@ fn a_later_set_wins_on_every_backend() {
         );
     }
 
-    let Some(browser) = browser_or_skip("a_later_set_wins_on_every_backend") else { return };
+    let Some(browser) = browser_with_or_skip(
+        "a_later_set_wins_on_every_backend",
+        &[
+            "Emulation.setEmulatedMedia",
+            "Emulation.setTouchEmulationEnabled",
+            "Emulation.setDeviceMetricsOverride",
+        ],
+    ) else {
+        return;
+    };
     let view = Node::column(
         "root",
         cases

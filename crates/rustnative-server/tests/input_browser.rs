@@ -25,7 +25,7 @@ use rustnative_core::{Component, ComponentContext, Event, Node};
 use rustnative_server::{ServerApp, get};
 use rustnative_web::form::link;
 use rustnative_web::{Client, Head, Page, request};
-use rustnative_web_testing::browser_or_skip;
+use rustnative_web_testing::{browser_or_skip, browser_with_or_skip};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -374,9 +374,10 @@ fn a_client_components_caret_is_the_trees_own_request() {
 // `EditContext` and with the hidden field that stands in for it.
 #[test]
 fn an_editor_that_draws_its_own_text_is_composed_in_by_a_browser() {
-    let Some(browser) =
-        browser_or_skip("an_editor_that_draws_its_own_text_is_composed_in_by_a_browser")
-    else {
+    let Some(browser) = browser_with_or_skip(
+        "an_editor_that_draws_its_own_text_is_composed_in_by_a_browser",
+        &["Page.addScriptToEvaluateOnNewDocument", "Input.imeSetComposition"],
+    ) else {
         return;
     };
     let origin = serve();
@@ -892,7 +893,14 @@ fn a_press_in_a_long_editor_leaves_the_page_where_it_is() {
 
 #[test]
 fn input_navigation_and_services_in_a_browser() {
-    let Some(browser) = browser_or_skip("input_navigation_and_services_in_a_browser") else {
+    let Some(browser) = browser_with_or_skip(
+        "input_navigation_and_services_in_a_browser",
+        &[
+            "Input.imeSetComposition",
+            "Browser.grantPermissions",
+            "Emulation.setScriptExecutionDisabled",
+        ],
+    ) else {
         return;
     };
     let origin = serve();

@@ -26,7 +26,7 @@ use std::time::Duration;
 use rustnative_core::{Component, ComponentContext, Cursor, Event, Node, classes};
 use rustnative_server::{ServerApp, get};
 use rustnative_web::{Client, Head, Page};
-use rustnative_web_testing::browser_or_skip;
+use rustnative_web_testing::browser_with_or_skip;
 use serde_json::{Value, json};
 
 #[rustnative_web::client]
@@ -173,7 +173,10 @@ fn computed(page: &rustnative_web_testing::Page, key: &str, property: &str) -> S
 
 #[test]
 fn the_web_column_of_the_checklist_in_a_browser() {
-    let Some(browser) = browser_or_skip("the_web_column_of_the_checklist_in_a_browser") else {
+    let Some(browser) = browser_with_or_skip(
+        "the_web_column_of_the_checklist_in_a_browser",
+        &["Emulation.setEmulatedMedia"],
+    ) else {
         return;
     };
     let origin = serve();

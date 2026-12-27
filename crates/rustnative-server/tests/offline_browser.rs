@@ -30,7 +30,7 @@ use rustnative_server::functions::{server_fn, server_fn_with};
 use rustnative_server::{AppService, Path, RequestContext, ServerApp, ServerError, get};
 use rustnative_web::pwa::Pwa;
 use rustnative_web::{Client, Head, Page};
-use rustnative_web_testing::browser_or_skip;
+use rustnative_web_testing::{browser_or_skip, browser_with_or_skip};
 
 #[rustnative_web::client]
 pub mod sender {
@@ -249,7 +249,12 @@ fn wait_within(what: &str, within: Duration, condition: impl Fn() -> bool) {
 #[test]
 fn an_offline_application_in_a_browser() {
     let _alone = one_at_a_time();
-    let Some(browser) = browser_or_skip("an_offline_application_in_a_browser") else { return };
+    let Some(browser) = browser_with_or_skip(
+        "an_offline_application_in_a_browser",
+        &["Page.getAppManifest", "Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
+        return;
+    };
     let delivered = Arc::new(AtomicUsize::new(0));
     let (origin, service) = serve(Arc::clone(&delivered));
     let rt = rt();
@@ -479,8 +484,10 @@ fn a_call_queued_by_one_person_never_runs_for_the_next() {
     // U33: Alice queues a call offline; Bob signs in on the same browser
     // before the network is back (the reproduction of verify12
     // `sw_replay`, where it ran as Bob).
-    let Some(browser) = browser_or_skip("a_call_queued_by_one_person_never_runs_for_the_next")
-    else {
+    let Some(browser) = browser_with_or_skip(
+        "a_call_queued_by_one_person_never_runs_for_the_next",
+        &["Network.setCookie", "Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
         return;
     };
     let seen = Arc::new(Seen::default());
@@ -558,9 +565,10 @@ fn a_call_made_for_an_earlier_build_does_not_hold_up_the_calls_after_it() {
     // Re-review R2: the first queued call carries an earlier build's
     // version, which the server never runs; it is dropped and reported
     // once, and the call queued after it is delivered.
-    let Some(browser) =
-        browser_or_skip("a_call_made_for_an_earlier_build_does_not_hold_up_the_calls_after_it")
-    else {
+    let Some(browser) = browser_with_or_skip(
+        "a_call_made_for_an_earlier_build_does_not_hold_up_the_calls_after_it",
+        &["Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
         return;
     };
     let seen = Arc::new(Seen::default());
@@ -608,9 +616,14 @@ fn a_call_refused_with_no_page_open_is_told_to_the_next_page() {
     // Re-review 2, N2: the worker delivers the queue while no page is open;
     // a call of an earlier build is refused then. It is kept, marked
     // stale, until the next page starts and hears of it.
-    let Some(browser) =
-        browser_or_skip("a_call_refused_with_no_page_open_is_told_to_the_next_page")
-    else {
+    let Some(browser) = browser_with_or_skip(
+        "a_call_refused_with_no_page_open_is_told_to_the_next_page",
+        &[
+            "Page.addScriptToEvaluateOnNewDocument",
+            "Target.getTargets",
+            "Network.emulateNetworkConditions",
+        ],
+    ) else {
         return;
     };
     let seen = Arc::new(Seen::default());
@@ -706,9 +719,14 @@ fn a_call_still_running_when_sent_again_runs_once_its_first_run_fails() {
 #[test]
 fn a_call_that_may_not_have_taken_effect_is_told_to_the_page() {
     let _alone = one_at_a_time();
-    let Some(browser) =
-        browser_or_skip("a_call_that_may_not_have_taken_effect_is_told_to_the_page")
-    else {
+    let Some(browser) = browser_with_or_skip(
+        "a_call_that_may_not_have_taken_effect_is_told_to_the_page",
+        &[
+            "Page.addScriptToEvaluateOnNewDocument",
+            "Target.getTargets",
+            "Network.emulateNetworkConditions",
+        ],
+    ) else {
         return;
     };
     let seen = Arc::new(Seen::default());
@@ -758,9 +776,10 @@ fn an_application_below_a_prefix_has_a_worker_for_its_own_addresses() {
     let _alone = one_at_a_time();
     // L7-F9: the worker's scope, its server calls, and the manifest are the
     // application's, not the whole origin's.
-    let Some(browser) =
-        browser_or_skip("an_application_below_a_prefix_has_a_worker_for_its_own_addresses")
-    else {
+    let Some(browser) = browser_with_or_skip(
+        "an_application_below_a_prefix_has_a_worker_for_its_own_addresses",
+        &["Page.getAppManifest"],
+    ) else {
         return;
     };
     let runtime =

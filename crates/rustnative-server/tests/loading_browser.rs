@@ -17,7 +17,7 @@ use rustnative_core::{Component, ComponentContext, Event, ImageData, Node};
 use rustnative_server::{ServerApp, get};
 use rustnative_web::form::link;
 use rustnative_web::{Client, Head, Page};
-use rustnative_web_testing::browser_or_skip;
+use rustnative_web_testing::browser_with_or_skip;
 
 #[rustnative_web::client]
 pub mod nothing {
@@ -141,7 +141,12 @@ const WAIT: Duration = Duration::from_secs(10);
 
 #[test]
 fn the_loading_path_in_a_browser() {
-    let Some(browser) = browser_or_skip("the_loading_path_in_a_browser") else { return };
+    let Some(browser) = browser_with_or_skip(
+        "the_loading_path_in_a_browser",
+        &["Page.addScriptToEvaluateOnNewDocument"],
+    ) else {
+        return;
+    };
     let origin = serve();
     let page = browser.page().unwrap();
     page.eval("0").unwrap();

@@ -21,7 +21,11 @@
 //! When `RUSTNATIVE_BROWSER` names `geckodriver` or `safaridriver`, the
 //! browser is Firefox or Safari, driven over WebDriver: its pages, their
 //! navigation, scripts, mouse and keyboard. A step that needs the
-//! `DevTools` protocol (events, emulation, the accessibility tree) fails.
+//! `DevTools` protocol (events, emulation, the accessibility tree) fails;
+//! a test that needs one names it ([`browser_with_or_skip`]) and is skipped
+//! there, so that a failure in such a browser is one of the page's. The
+//! console is the exception: [`Page::console`] is empty there, and does not
+//! say so.
 //!
 //! [`StaticServer`] serves fixed responses on a loopback port, for pages a
 //! test builds itself.
@@ -261,7 +265,7 @@ impl Connection {
             Transport::DevTools(socket) => socket,
             Transport::WebDriver(driver) => {
                 let answer = driver.call(session, method, params, self.call_timeout)?;
-                if method == "Page.navigate" {
+                if method == "Page.navigate" || method == "Page.reload" {
                     // It answered because the page has loaded.
                     let loaded = json!({ "method": "Page.loadEventFired", "sessionId": session });
                     self.push_event(loaded);
@@ -448,7 +452,8 @@ impl Browser {
     ///
     /// # Errors
     ///
-    /// It did not start or did not open its `DevTools` endpoint.
+    /// It did not start or did not open its `DevTools` endpoint, or it is a
+    /// WebDriver server, which takes no `extra`.
     pub fn launch_with(executable: &Path, extra: &[&str]) -> Result<Self> {
         Self::launch_with_limit(executable, extra, std::env::var_os("RUSTNATIVE_BROWSER_TIMEOUT"))
     }
@@ -459,6 +464,10 @@ impl Browser {
         extra: &[&str],
         limit: Option<std::ffi::OsString>,
     ) -> Result<Self> {
+        let driven = webdriver::browser_of(executable);
+        if let (Some(browser), [_, ..]) = (driven, extra) {
+            return Err(Error::Protocol(format!("{browser} takes none of {extra:?}")));
+        }
         // Read and checked before anything starts, so a bad setting leaves
         // nothing running (L4-F14, U38 fix round 1).
         let deadline = deadline_after(hard_limit(limit)?)?;
@@ -473,7 +482,6 @@ impl Browser {
         )]
         let _ = std::fs::remove_dir_all(&profile);
         std::fs::create_dir_all(&profile)?;
-        let driven = webdriver::browser_of(executable);
         let (mut command, port) = match driven {
             Some(_) => webdriver::command(executable)?,
             None => (Command::new(executable), 0),
@@ -1046,6 +1054,9 @@ impl Page {
     /// style under the page's Content Security Policy, a failed load), since
     /// the last call — and, if any unread event was dropped to keep the
     /// queue bounded, a line saying how many.
+    ///
+    /// Always empty where the browser is driven over WebDriver, which tells
+    /// of no event: that a line is missing there proves nothing.
     #[must_use]
     pub fn console(&self) -> Vec<String> {
         let mut messages: Vec<String> = self
@@ -1457,11 +1468,42 @@ pub fn browser_or_skip(test: &str) -> Option<Browser> {
         Ok(Some(browser)) => Some(browser),
         Ok(None) => {
             // `launch` already failed if the browser tests are required.
-            eprintln!("skipped {test}: no Chromium-family browser (set RUSTNATIVE_BROWSER)");
+            skipped(test, "no Chromium-family browser (set RUSTNATIVE_BROWSER)");
             None
         }
         Err(error) => panic!("{test}: the browser did not start: {error}"),
     }
+}
+
+/// [`browser_or_skip`] for a test that also needs `needs`: `DevTools`
+/// commands and events, or switches (`--…`) it starts Chromium with. Where
+/// Firefox or Safari is driven over WebDriver and lacks one, the test is
+/// skipped by name; what fails there for any other reason still fails.
+///
+/// # Panics
+///
+/// As [`browser_or_skip`].
+#[must_use]
+pub fn browser_with_or_skip(test: &str, needs: &[&str]) -> Option<Browser> {
+    let driven = find_browser().and_then(|executable| webdriver::browser_of(&executable));
+    if let Some((browser, lacking)) = lacks(driven, needs) {
+        skipped(test, &format!("{browser}'s driver has no {lacking}"));
+        return None;
+    }
+    browser_or_skip(test)
+}
+
+/// What of `needs` the WebDriver server of `driven` does not give.
+fn lacks<'a>(driven: Option<&'a str>, needs: &[&str]) -> Option<(&'a str, String)> {
+    let browser = driven?;
+    let lacking: Vec<_> = needs.iter().copied().filter(|need| !webdriver::serves(need)).collect();
+    (!lacking.is_empty()).then(|| (browser, lacking.join(", ")))
+}
+
+/// Says that `test` was skipped, also in a run that shows no output of the
+/// tests that pass, as `cargo test` does.
+pub fn skipped(test: &str, reason: &str) {
+    best_effort(writeln!(std::io::stderr(), "\nskipped {test}: {reason}"));
 }
 
 #[cfg(test)]
@@ -1472,9 +1514,26 @@ mod tests {
     use std::time::Duration;
 
     use super::{
-        Browser, Reaper, StaticServer, best_effort, browser_in, deadline_after, hard_limit,
+        Browser, Reaper, StaticServer, best_effort, browser_in, deadline_after, hard_limit, lacks,
         node_in, push_bounded,
     };
+
+    #[test]
+    fn a_test_is_skipped_only_for_what_a_webdriver_server_lacks() {
+        let media = "Emulation.setEmulatedMedia";
+        assert_eq!(lacks(None, &[media, "--switch"]), None, "Chromium has them all");
+        assert_eq!(lacks(Some("safari"), &["Page.reload", "Runtime.evaluate"]), None);
+        assert_eq!(
+            lacks(Some("safari"), &["Page.reload", media, "--switch"]),
+            Some(("safari", "Emulation.setEmulatedMedia, --switch".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_webdriver_server_is_started_with_no_switch() {
+        let started = Browser::launch_with(Path::new("/nowhere/safaridriver"), &["--switch"]);
+        assert!(started.err().unwrap().to_string().contains("--switch"));
+    }
 
     /// Dropping the guard that owns a spawned browser kills the process and
     /// reaps it, on whatever path the launch left by (U38 re-review 1).

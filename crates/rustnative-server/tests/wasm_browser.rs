@@ -22,7 +22,7 @@ use rustnative_core::{Component, ComponentContext, Event, Node};
 use rustnative_server::{ServerApp, get};
 use rustnative_web::wasm::{WasmProps, WasmSubtree};
 use rustnative_web::{Client, Head, Page, Strategy};
-use rustnative_web_testing::browser_or_skip;
+use rustnative_web_testing::{browser_or_skip, skipped};
 use web_subtree::busy::{Busy, BusyProps};
 use web_subtree::counter::Counter;
 use web_subtree::loaded::Loaded;
@@ -50,8 +50,9 @@ fn module() -> Option<Vec<u8>> {
             .status()
             .ok()?;
     if !status.success() {
-        eprintln!(
-            "skipped: the example did not build for wasm32-unknown-unknown (is the target installed?)"
+        skipped(
+            "a test of WebAssembly subtrees",
+            "the example did not build for wasm32-unknown-unknown (is the target installed?)",
         );
         return None;
     }

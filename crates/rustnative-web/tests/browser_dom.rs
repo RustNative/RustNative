@@ -12,7 +12,7 @@ use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, CalendarDate, EdgeInsets, LayoutDirection, LayoutStyle,
     Node, RowStyle, SizeMode, Theme, classes,
 };
-use rustnative_web_testing::{Response, StaticServer, browser_or_skip};
+use rustnative_web_testing::{Response, StaticServer, browser_with_or_skip};
 
 const CSP: &str = "default-src 'self'; script-src 'self' 'nonce-t3st'; style-src 'self' 'nonce-t3st'; \
                    img-src 'self' data:; object-src 'none'; base-uri 'none'";
@@ -80,9 +80,10 @@ fn gallery() -> Node {
 
 #[test]
 fn every_node_kind_is_its_semantic_element_under_a_strict_policy() {
-    let Some(browser) =
-        browser_or_skip("every_node_kind_is_its_semantic_element_under_a_strict_policy")
-    else {
+    let Some(browser) = browser_with_or_skip(
+        "every_node_kind_is_its_semantic_element_under_a_strict_policy",
+        &["Accessibility.enable", "Emulation.setDeviceMetricsOverride"],
+    ) else {
         return;
     };
     let server = StaticServer::start().unwrap();

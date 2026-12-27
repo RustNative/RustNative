@@ -770,7 +770,7 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: cargo test -p rustnative-web --test browser_runtime
-        run: RUSTNATIVE_BROWSER="$(command -v geckodriver)" cargo test -p rustnative-web --test browser_runtime -- --skip a_new_build_never_shows_its_page_in_the_old_builds_runtime
+        run: RUSTNATIVE_BROWSER="$(command -v geckodriver)" cargo test -p rustnative-web --test browser_runtime
 
   browser-safari:
     # The same in Safari, which allows one automated session at a time.
@@ -790,7 +790,7 @@ jobs:
       - name: let Safari be driven
         run: sudo safaridriver --enable
       - name: cargo test -p rustnative-web --test browser_runtime
-        run: RUSTNATIVE_BROWSER=/usr/bin/safaridriver cargo test -p rustnative-web --test browser_runtime -- --test-threads 1 --skip a_new_build_never_shows_its_page_in_the_old_builds_runtime
+        run: RUSTNATIVE_BROWSER=/usr/bin/safaridriver cargo test -p rustnative-web --test browser_runtime -- --test-threads 1
 
   features:
     # Plan task 1.1: every feature combination, to depth 2, builds — on

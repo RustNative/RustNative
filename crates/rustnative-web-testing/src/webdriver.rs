@@ -15,6 +15,31 @@ use serde_json::{Value, json};
 
 use crate::{Error, Result};
 
+/// The `DevTools` commands [`Driver::call`] answers; it refuses any other.
+const SERVED: &[&str] = &[
+    "Browser.getVersion",
+    "Browser.close",
+    "Target.createTarget",
+    "Target.attachToTarget",
+    "Page.enable",
+    "Runtime.enable",
+    "Network.enable",
+    "Log.enable",
+    "Emulation.setFocusEmulationEnabled",
+    "Page.navigate",
+    "Page.reload",
+    "Runtime.evaluate",
+    "Input.dispatchMouseEvent",
+    "Input.insertText",
+    "Input.dispatchKeyEvent",
+];
+
+/// Whether a WebDriver server gives a test `need`: a `DevTools` command, or
+/// a switch (`--…`) of Chromium's, of which it gives none.
+pub(crate) fn serves(need: &str) -> bool {
+    SERVED.contains(&need)
+}
+
 /// The browser `executable` drives, if it is a WebDriver server.
 pub(crate) fn browser_of(executable: &Path) -> Option<&'static str> {
     match executable.file_stem()?.to_str()? {
@@ -104,6 +129,9 @@ impl Driver {
         params: &Value,
         timeout: Duration,
     ) -> Result<Value> {
+        if !serves(method) {
+            return Err(Error::Protocol(format!("{method} needs the DevTools protocol")));
+        }
         if let Some(page) = page {
             self.enter(page, timeout)?;
         }
@@ -140,6 +168,10 @@ impl Driver {
             // Answers once the page has loaded.
             "Page.navigate" => {
                 self.post("url", &json!({ "url": params["url"] }), timeout)?;
+                Ok(json!({}))
+            }
+            "Page.reload" => {
+                self.post("refresh", &json!({}), timeout)?;
                 Ok(json!({}))
             }
             "Runtime.evaluate" => {
@@ -209,7 +241,7 @@ impl Driver {
                 let up = keys.iter().rev().map(|key| step("keyUp", key));
                 self.keys(&down.chain(up).collect::<Vec<_>>(), timeout)
             }
-            _ => Err(Error::Protocol(format!("{method} needs the DevTools protocol"))),
+            _ => Err(Error::Protocol(format!("{method} is served, and nothing answers it"))),
         }
     }
 }
@@ -304,7 +336,7 @@ mod tests {
 
     use serde_json::{Value, json};
 
-    use super::{Driver, browser_of, parts};
+    use super::{Driver, SERVED, browser_of, parts, serves};
 
     #[test]
     fn an_answer_in_chunks_is_put_together() {
@@ -421,6 +453,24 @@ mod tests {
         assert!(bad.to_string().contains("no such address"), "{bad}");
         let refused = driver.call(None, "Network.emulateNetworkConditions", &json!({}), wait);
         assert!(refused.unwrap_err().to_string().contains("DevTools protocol"));
+    }
+
+    // What a test is skipped for is what the driver refuses, and no more.
+    #[test]
+    fn every_command_that_is_served_is_answered() {
+        let asked = Arc::default();
+        let port = server(Arc::clone(&asked));
+        let wait = Duration::from_secs(5);
+        let mut driver = Driver::connect(port, "firefox", &AtomicBool::new(false)).unwrap();
+        for method in SERVED {
+            assert!(serves(method));
+            driver.call(None, method, &json!({}), wait).unwrap();
+        }
+        let refreshed = ("POST /session/s/refresh".to_owned(), json!({}));
+        assert!(asked.lock().unwrap().contains(&refreshed), "a reload");
+        for need in ["Accessibility.enable", "Emulation.setEmulatedMedia", "--window-size=1,1"] {
+            assert!(!serves(need), "{need}");
+        }
     }
 
     #[test]

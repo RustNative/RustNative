@@ -10,7 +10,9 @@
 
 use std::time::Duration;
 
-use rustnative_web_testing::{Error, Page, Response, StaticServer, browser_or_skip};
+use rustnative_web_testing::{
+    Error, Page, Response, StaticServer, browser_or_skip, browser_with_or_skip,
+};
 
 /// The one wall-clock read: the browser runs on the wall clock, which a test
 /// can only wait on, not advance.
@@ -37,8 +39,10 @@ fn console_until(page: &Page, wanted: &str, within: Duration) -> Vec<String> {
 // fail. Injected here: a policy that blocks the page's own script.
 #[test]
 fn a_content_security_policy_violation_reaches_the_console() {
-    let Some(browser) = browser_or_skip("a_content_security_policy_violation_reaches_the_console")
-    else {
+    let Some(browser) = browser_with_or_skip(
+        "a_content_security_policy_violation_reaches_the_console",
+        &["Runtime.consoleAPICalled", "Log.entryAdded"],
+    ) else {
         return;
     };
     let server = StaticServer::start().unwrap();
@@ -62,6 +66,21 @@ fn a_content_security_policy_violation_reaches_the_console() {
         "the violation reached the console: {blocked:?}"
     );
     assert!(!blocked.iter().any(|line| line.contains("script ran")), "{blocked:?}");
+}
+
+// Over WebDriver a reload told of no load, for which a test then waited in
+// vain.
+#[test]
+fn a_reload_is_told_as_a_load() {
+    let Some(browser) = browser_or_skip("a_reload_is_told_as_a_load") else { return };
+    let server = StaticServer::start().unwrap();
+    server.set("/", Response::ok("text/html", "<!doctype html><title>t</title>"));
+    let page = browser.page().unwrap();
+    page.goto(&server.url("/")).unwrap();
+    page.eval("globalThis.before = true").unwrap();
+    page.call("Page.reload", serde_json::json!({})).unwrap();
+    page.wait_event("Page.loadEventFired", Duration::from_secs(10)).unwrap();
+    assert_eq!(page.eval("globalThis.before === undefined").unwrap(), true);
 }
 
 #[test]

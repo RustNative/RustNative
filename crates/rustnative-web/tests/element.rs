@@ -16,7 +16,7 @@
 use std::time::Duration;
 
 use rustnative_web::element::CustomElement;
-use rustnative_web_testing::{Response, StaticServer, browser_or_skip};
+use rustnative_web_testing::{Response, StaticServer, browser_with_or_skip};
 
 #[rustnative_web::client]
 pub mod stepper {
@@ -59,7 +59,11 @@ const POLICY: &str =
 fn a_custom_element_on_a_plain_page() {
     let element = CustomElement::new::<stepper::Stepper>("rn-stepper");
     assert_eq!(element.fields(), ["count", "label"]);
-    let Some(browser) = browser_or_skip("a_custom_element_on_a_plain_page") else { return };
+    let Some(browser) =
+        browser_with_or_skip("a_custom_element_on_a_plain_page", &["Accessibility.enable"])
+    else {
+        return;
+    };
     let server = StaticServer::start().unwrap();
     for (path, body) in element.files() {
         server.set(

@@ -30,7 +30,7 @@ use rustnative_sync::live::{LiveApp, LiveServer};
 use rustnative_web::form::form;
 use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::{Client, Head, Page, Strategy, pending, request};
-use rustnative_web_testing::browser_or_skip;
+use rustnative_web_testing::{browser_or_skip, browser_with_or_skip};
 use serde::Deserialize;
 
 #[rustnative_web::client]
@@ -400,6 +400,18 @@ fn pages_in_a_browser() {
         .eval("fetch('/_fn/double', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '3' }).then((r) => r.status)")
         .unwrap();
     assert_eq!(refused, 403);
+}
+
+#[test]
+fn pages_without_their_scripts_in_a_browser() {
+    let Some(browser) = browser_with_or_skip(
+        "pages_without_their_scripts_in_a_browser",
+        &["Network.setBlockedURLs", "Emulation.setScriptExecutionDisabled"],
+    ) else {
+        return;
+    };
+    let (origin, _live) = serve();
+    let rt = runtime_import();
 
     // A form, with scripts off.
     let form = browser.page().unwrap();

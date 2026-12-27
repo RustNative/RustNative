@@ -16,7 +16,7 @@ use rustnative_server::{ServerApp, get};
 use rustnative_sync::live::{LiveApp, LiveServer};
 use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::{Head, Page};
-use rustnative_web_testing::browser_or_skip;
+use rustnative_web_testing::browser_with_or_skip;
 use serde_json::{Value, json};
 
 fn picture(shade: u8) -> ImageData {
@@ -131,7 +131,12 @@ const WAIT: Duration = Duration::from_secs(20);
 #[test]
 fn an_image_that_stays_away_is_asked_for_less_and_less_and_then_no_more() {
     let name = "an_image_that_stays_away_is_asked_for_less_and_less_and_then_no_more";
-    let Some(browser) = browser_or_skip(name) else { return };
+    let Some(browser) = browser_with_or_skip(
+        name,
+        &["Page.addScriptToEvaluateOnNewDocument", "Network.setBlockedURLs"],
+    ) else {
+        return;
+    };
     let origin = serve();
     let runtime = rustnative_web::runtime::runtime_url("/app/_rn/");
     let page = browser.page().unwrap();
@@ -167,7 +172,12 @@ fn an_image_that_stays_away_is_asked_for_less_and_less_and_then_no_more() {
 // L7-F17
 #[test]
 fn a_live_subtrees_images_in_a_browser() {
-    let Some(browser) = browser_or_skip("a_live_subtrees_images_in_a_browser") else { return };
+    let Some(browser) = browser_with_or_skip(
+        "a_live_subtrees_images_in_a_browser",
+        &["Page.addScriptToEvaluateOnNewDocument", "Network.setBlockedURLs"],
+    ) else {
+        return;
+    };
     let origin = serve();
     let runtime = rustnative_web::runtime::runtime_url("/app/_rn/");
     let framed = format!("(async () => (await import('{runtime}')).islands[0]?.frames > 0)()");

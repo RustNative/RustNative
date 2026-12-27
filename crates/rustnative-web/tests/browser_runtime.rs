@@ -11,7 +11,7 @@ use rustnative_conformance::services::{Outcome, ServiceHost, http};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError, Services};
 use rustnative_web::css::{BASE_CSS, LAYER_ORDER};
 use rustnative_web_testing::{
-    Browser, Page, Response, StaticServer, browser_or_skip, find_browser,
+    Browser, Page, Response, StaticServer, browser_with_or_skip, find_browser,
 };
 use serde_json::{Value, json};
 
@@ -48,7 +48,12 @@ struct Site {
 
 impl Site {
     fn start(test: &str) -> Option<Self> {
-        let browser = browser_or_skip(test)?;
+        Self::start_with(test, &[])
+    }
+
+    /// [`Self::start`] for a test that needs `needs` of the browser.
+    fn start_with(test: &str, needs: &[&str]) -> Option<Self> {
+        let browser = browser_with_or_skip(test, needs)?;
         let server = StaticServer::start().unwrap();
         for (path, script) in
             [("/rn.js", rustnative_web::runtime::RUNTIME_JS), ("/log.js", LOG_MODULE)]
@@ -261,9 +266,10 @@ fn long_list(site: &Site, count: u64, first: u64, row: bool) -> Page {
 // items past that could not be scrolled to.
 #[test]
 fn every_item_of_a_list_longer_than_an_element_is_reached_by_scrolling() {
-    let Some(mut site) =
-        Site::start("every_item_of_a_list_longer_than_an_element_is_reached_by_scrolling")
-    else {
+    let Some(mut site) = Site::start_with(
+        "every_item_of_a_list_longer_than_an_element_is_reached_by_scrolling",
+        &["--force-device-scale-factor"],
+    ) else {
         return;
     };
     for scale in [1, 3, 4, 8] {
@@ -406,9 +412,10 @@ fn a_long_list_rendered_while_it_is_not_displayed_is_where_it_was() {
 // showed nothing, until it was scrolled.
 #[test]
 fn a_list_the_style_sheet_hides_is_where_it_was_once_it_is_displayed() {
-    let Some(site) =
-        Site::start("a_list_the_style_sheet_hides_is_where_it_was_once_it_is_displayed")
-    else {
+    let Some(site) = Site::start_with(
+        "a_list_the_style_sheet_hides_is_where_it_was_once_it_is_displayed",
+        &["Emulation.setDeviceMetricsOverride"],
+    ) else {
         return;
     };
     let wide = |page: &Page, width: u32| {
@@ -600,7 +607,12 @@ fn a_list_scrolled_before_its_own_island_begins_stays_where_it_is() {
 // start twice, and a step of the wheel made there was thrown away.
 #[test]
 fn a_list_is_nowhere_else_before_it_is_put_back() {
-    let Some(site) = Site::start("a_list_is_nowhere_else_before_it_is_put_back") else { return };
+    let Some(site) = Site::start_with(
+        "a_list_is_nowhere_else_before_it_is_put_back",
+        &["Emulation.setDeviceMetricsOverride", "Page.addScriptToEvaluateOnNewDocument"],
+    ) else {
+        return;
+    };
     // A frame's callback sees what the one before showed. `null`: no item of
     // those that are there.
     let watch = r"globalThis.frames = [];
@@ -666,9 +678,10 @@ requestAnimationFrame(look);";
 // again before the island it belongs to had begun.
 #[test]
 fn a_page_left_before_its_island_began_keeps_what_it_was_left_with() {
-    let Some(mut site) =
-        Site::start("a_page_left_before_its_island_began_keeps_what_it_was_left_with")
-    else {
+    let Some(mut site) = Site::start_with(
+        "a_page_left_before_its_island_began_keeps_what_it_was_left_with",
+        &["--disable-features"],
+    ) else {
         return;
     };
     // A page gone back to is loaded again, not kept as it was.
@@ -783,7 +796,12 @@ await defineElement('x-list', make, { count: 100000, range: { first: 0, last_exc
 // others observe, too late for this frame, which the browser tells `window`.
 #[test]
 fn a_long_list_put_back_raises_no_error() {
-    let Some(site) = Site::start("a_long_list_put_back_raises_no_error") else { return };
+    let Some(site) = Site::start_with(
+        "a_long_list_put_back_raises_no_error",
+        &["Emulation.setDeviceMetricsOverride", "Page.addScriptToEvaluateOnNewDocument"],
+    ) else {
+        return;
+    };
     let page = long_list(&site, 200_000_000, 0, false);
     page.eval(
         r"(async () => {
@@ -1028,15 +1046,9 @@ fn a_streamed_page_followed_to_shows_what_arrived_late() {
     assert_eq!(page.eval("document.querySelectorAll('template').length").unwrap(), 0);
 }
 
-// Found by U51c's author: `overflow: hidden` keeps how far an element was
-// scrolled, where nobody can scroll it back, and an element that is made
-// `visible` is put back there when it scrolls again.
-#[test]
-fn what_stops_scrolling_goes_back_to_its_start() {
-    let Some(site) = Site::start("what_stops_scrolling_goes_back_to_its_start") else {
-        return;
-    };
-    let module = r#"export default (rn) => ({
+/// A box whose content is wider and higher than it, or a list, that buttons
+/// make scroll, clip or show all, and hide and show.
+const BOX_MODULE: &str = r#"export default (rn) => ({
   name: "box", shape: "b", message: null, init: null,
   update(state, event) {
     if (event.type === "VisibleRangeChanged") state.range = event.range;
@@ -1076,8 +1088,12 @@ globalThis.at = () => {
 globalThis.become = async (overflow) => { document.getElementById("i0-" + overflow).click(); await settled(); };
 globalThis.scroll = async (by) => { box().scrollTo(box().dir === "rtl" ? -by : by, by); await settled(); };
 "#;
-    site.server.set("/box.js", Response::ok("text/javascript", module));
-    let open = |path: &str, dir: &str, count: u64| {
+
+/// Opens [`BOX_MODULE`]'s pages on `site`: at a path, in a direction, and with
+/// so many items or, of none, the box.
+fn boxes(site: &Site) -> impl Fn(&str, &str, u64) -> Page {
+    site.server.set("/box.js", Response::ok("text/javascript", BOX_MODULE));
+    |path, dir, count| {
         let range = json!({ "first": 0, "last_exclusive": if count == 0 { 0 } else { 14 } });
         let island = json!({
             "i": 0, "kind": "client", "name": "box", "m": "/box.js", "fresh": true,
@@ -1093,7 +1109,18 @@ globalThis.scroll = async (by) => { box().scrollTo(box().dir === "rtl" ? -by : b
         let style = format!("<style>{LAYER_ORDER}@layer rn-base{{{BASE_CSS}}}{media}</style>");
         site.page(path, &style, &[island]);
         site.open(path)
+    }
+}
+
+// Found by U51c's author: `overflow: hidden` keeps how far an element was
+// scrolled, where nobody can scroll it back, and an element that is made
+// `visible` is put back there when it scrolls again.
+#[test]
+fn what_stops_scrolling_goes_back_to_its_start() {
+    let Some(site) = Site::start("what_stops_scrolling_goes_back_to_its_start") else {
+        return;
     };
+    let open = boxes(&site);
     for dir in ["Ltr", "Rtl"] {
         let page = open(&format!("/{dir}"), dir, 0);
         for overflow in ["Clip", "Visible"] {
@@ -1158,7 +1185,18 @@ globalThis.scroll = async (by) => { box().scrollTo(box().dir === "rtl" ? -by : b
             assert_eq!(seen, json!([true, 0, 0, 0, 0]), "{count} {overflow}");
         }
     }
-    // The style sheet alone stops it, in a window of another width.
+}
+
+// The style sheet alone stops it, in a window of another width.
+#[test]
+fn what_the_windows_size_stops_from_scrolling_goes_back_to_its_start() {
+    let Some(site) = Site::start_with(
+        "what_the_windows_size_stops_from_scrolling_goes_back_to_its_start",
+        &["Emulation.setDeviceMetricsOverride"],
+    ) else {
+        return;
+    };
+    let open = boxes(&site);
     let wide = |page: &Page, width: u32| {
         let metrics =
             json!({ "width": width, "height": 700, "deviceScaleFactor": 1, "mobile": false });
@@ -1403,14 +1441,19 @@ fn an_island_that_breaks_says_so_and_leaves_the_others() {
     page.wait_until("document.getElementById('i3-count').textContent === '1'", WAIT).unwrap();
 }
 
-// Plan item L7.12: a deployment while a page is open. Each build's runtime
-// says which build it is, and so does each page.
-#[test]
-fn a_new_build_never_shows_its_page_in_the_old_builds_runtime() {
-    let Some(site) = Site::start("a_new_build_never_shows_its_page_in_the_old_builds_runtime")
-    else {
-        return;
-    };
+/// Waits until `page` shows `path` of `build`, in that build's runtime.
+fn shows(page: &Page, path: &str, build: &str) {
+    let shown = format!(
+        "location.pathname === '{path}' && globalThis.build === '{build}' \
+         && document.querySelector('h1')?.textContent === '{build}' \
+         && document.documentElement.hasAttribute('data-rn-ready')"
+    );
+    page.wait_until(&shown, WAIT).unwrap();
+}
+
+/// A page of the second build, on `site`, where the first one's worker is
+/// still in charge.
+fn second_build(site: &Site) -> Page {
     let app = rustnative_web::pwa::Pwa::new("Builds");
     let offline = Response::ok("text/html", app.offline_page());
     site.server.set(rustnative_web::pwa::OFFLINE, offline);
@@ -1427,14 +1470,6 @@ fn a_new_build_never_shows_its_page_in_the_old_builds_runtime() {
         let worker = Response::ok("text/javascript", app.service_worker(build, &[runtime]))
             .header("service-worker-allowed", "/");
         site.server.set(rustnative_web::pwa::SERVICE_WORKER, worker);
-    };
-    let shows = |page: &Page, path: &str, build: &str| {
-        let shown = format!(
-            "location.pathname === '{path}' && globalThis.build === '{build}' \
-             && document.querySelector('h1')?.textContent === '{build}' \
-             && document.documentElement.hasAttribute('data-rn-ready')"
-        );
-        page.wait_until(&shown, WAIT).unwrap();
     };
     deploy("one");
     let page = site.browser.page().unwrap();
@@ -1463,14 +1498,11 @@ fn a_new_build_never_shows_its_page_in_the_old_builds_runtime() {
     .unwrap();
     page.goto(&site.server.url("/next")).unwrap();
     shows(&page, "/next", "two");
+    page
+}
 
-    // With no network, what the first worker kept is one build's too.
-    page.set_offline_everywhere(true).unwrap();
-    page.goto(&site.server.url("/next")).unwrap();
-    shows(&page, "/next", "two");
-    page.set_offline_everywhere(false).unwrap();
-
-    // The second build's worker takes over when the page applies it.
+/// The second build's worker takes over when `page` applies it.
+fn applies(page: &Page) {
     page.eval("import('/_rn/rn.two.js').then((rn) => rn.checkUpdate())").unwrap();
     page.wait_until("document.documentElement.hasAttribute('data-rn-update')", WAIT).unwrap();
     page.eval("import('/_rn/rn.two.js').then((rn) => rn.applyUpdate())").unwrap();
@@ -1479,7 +1511,33 @@ fn a_new_build_never_shows_its_page_in_the_old_builds_runtime() {
         WAIT,
     )
     .unwrap();
+    shows(page, "/next", "two");
+}
+
+// Plan item L7.12: a deployment while a page is open. Each build's runtime
+// says which build it is, and so does each page.
+#[test]
+fn a_new_build_never_shows_its_page_in_the_old_builds_runtime() {
+    let name = "a_new_build_never_shows_its_page_in_the_old_builds_runtime";
+    let Some(site) = Site::start(name) else { return };
+    applies(&second_build(&site));
+}
+
+// With no network, what the first worker kept is one build's too.
+#[test]
+fn without_a_network_no_page_is_shown_in_another_builds_runtime() {
+    let Some(site) = Site::start_with(
+        "without_a_network_no_page_is_shown_in_another_builds_runtime",
+        &["Target.getTargets", "Network.emulateNetworkConditions"],
+    ) else {
+        return;
+    };
+    let page = second_build(&site);
+    page.set_offline_everywhere(true).unwrap();
+    page.goto(&site.server.url("/next")).unwrap();
     shows(&page, "/next", "two");
+    page.set_offline_everywhere(false).unwrap();
+    applies(&page);
 }
 
 // A24, the rest of L10-F23: a rebuild that ended after the page came and
@@ -1590,7 +1648,10 @@ fn live_showing(site: &Site, view: &rustnative_core::Node) -> Page {
 // live page read the safe area from was such, on every page.
 #[test]
 fn a_live_page_tells_the_safe_area_and_has_no_fixed_element() {
-    let Some(site) = Site::start("a_live_page_tells_the_safe_area_and_has_no_fixed_element") else {
+    let Some(site) = Site::start_with(
+        "a_live_page_tells_the_safe_area_and_has_no_fixed_element",
+        &["Emulation.setSafeAreaInsetsOverride"],
+    ) else {
         return;
     };
     let page = live(&site);
