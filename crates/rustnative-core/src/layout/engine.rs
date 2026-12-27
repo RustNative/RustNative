@@ -45,7 +45,7 @@ use super::measure::{DefaultIntrinsicMeasurer, IntrinsicMeasurer};
 use crate::extents::{Axis, ExtentCache, ItemExtent, VirtualListStyle};
 use crate::geometry::{
     Alignment, ContentSize, EdgeInsets, HOST_LENGTH, Overflow, Rect, ResolvedContainerStyle,
-    ScrollOffset, Size, SizeMode, origin_near, place_from,
+    ScrollOffset, Size, SizeMode, Spanning, follow_content, origin_near, place_from, size_tracks,
 };
 use crate::identity::NodeId;
 use crate::node::NodeKind;
@@ -960,19 +960,24 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         height: Option<i32>,
     ) -> (Vec<i32>, Vec<i32>) {
         let columns = grid.columns.len().max(1);
-        let mut natural_widths = vec![0; columns];
+        // What lies across tracks that do not follow it needs no measuring.
+        let follow = |tracks: &[super::Track], start, span, given: Option<i32>| {
+            span == 1 || follow_content(tracks, start, span, given.is_none())
+        };
+        let mut across = Vec::new();
         for (child, placement) in children.iter().zip(placements) {
-            if placement.column_span == 1 {
+            let (start, span) = (placement.column, placement.column_span);
+            if follow(&grid.columns, start, span, width) {
                 let wanted =
                     self.natural_width(child).saturating_add(child.layout.margin.horizontal());
-                natural_widths[placement.column] = natural_widths[placement.column].max(wanted);
+                across.push(Spanning { start, span, wanted });
             }
         }
-        let widths =
-            crate::geometry::size_tracks(&grid.columns, columns, &natural_widths, grid.gap, width);
-        let mut natural_heights = vec![0; rows];
+        let widths = size_tracks(&grid.columns, columns, across, grid.gap, width);
+        let mut down = Vec::new();
         for (child, placement) in children.iter().zip(placements) {
-            if placement.row_span == 1 {
+            let (start, span) = (placement.row, placement.row_span);
+            if follow(&grid.rows, start, span, height) {
                 let available =
                     track_span(&widths, grid.gap, placement.column, placement.column_span)
                         .saturating_sub(child.layout.margin.horizontal())
@@ -982,11 +987,10 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 let wanted = self
                     .natural_height(child, Some(width))
                     .saturating_add(child.layout.margin.vertical());
-                natural_heights[placement.row] = natural_heights[placement.row].max(wanted);
+                down.push(Spanning { start, span, wanted });
             }
         }
-        let heights =
-            crate::geometry::size_tracks(&grid.rows, rows, &natural_heights, grid.gap, height);
+        let heights = size_tracks(&grid.rows, rows, down, grid.gap, height);
         (widths, heights)
     }
 

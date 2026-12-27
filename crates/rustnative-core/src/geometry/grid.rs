@@ -9,9 +9,10 @@
 //! placement takes the next free cell, row by row.
 //!
 //! Tracks are [`Track::Fixed`] (pixels), [`Track::Auto`] (the largest
-//! natural size of what sits in that track alone), or [`Track::Fraction`]
-//! (a share of the space left over, like CSS's `fr`). Rows beyond the
-//! declared ones are `Auto`.
+//! natural size of what sits in that track alone, and a share of what a
+//! child across several tracks still lacks), or [`Track::Fraction`] (a share
+//! of the space left over, like CSS's `fr`). Rows beyond the declared ones
+//! are `Auto`.
 
 /// The size of one row or column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -20,7 +21,8 @@ pub enum Track {
     /// track is not representable (2026-12, `U37`: was `i32`, clamped at
     /// layout).
     Fixed(u32),
-    /// As large as its content wants.
+    /// As large as its content wants: what is in it alone, and a share of
+    /// what a child across several tracks still lacks.
     Auto,
     /// This many shares of the space the other tracks leave.
     Fraction(u16),
@@ -172,27 +174,69 @@ pub(crate) fn place(columns: usize, placements: &[Option<GridPlacement>]) -> Vec
     placed.into_iter().map(|slot| slot.unwrap_or(GridPlacement::at(0, 0))).collect()
 }
 
-/// Sizes `count` tracks (those past `tracks` are `Auto`) to fill `available`
-/// minus the gaps: fixed first, then auto at `natural`, then fractions share
-/// what is left, all of it. With no `available` (measuring), fractions are as
-/// long as makes each fit what is in it, as CSS makes them.
+/// A child along one axis of its grid.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Spanning {
+    /// Its first track.
+    pub start: usize,
+    /// How many tracks it covers.
+    pub span: usize,
+    /// How long it is with its margins.
+    pub wanted: i32,
+}
+
+/// Sizes `count` tracks (those past `tracks` are `Auto`) around `children`
+/// and `gap` as CSS does, in whole pixels:
+///
+/// - A `Fixed` track has its size, whatever is in it.
+/// - An `Auto` track is as long as the longest child in it alone. Then the
+///   children across two tracks share what they still lack among the `Auto`
+///   ones they cover, equally: among those no child has sized yet if there
+///   are any. Then the children across three, and so on. Children across
+///   equally many are one step, so their order does not matter.
+/// - `Fraction` tracks share what is left of `available`. With none
+///   (measuring) they are as long as makes every child that covers one fit.
+///   Such a child asks nothing of the `Auto` tracks it covers.
 #[must_use]
 pub(crate) fn size_tracks(
     tracks: &[Track],
     count: usize,
-    natural: &[i32],
+    mut children: Vec<Spanning>,
     gap: i32,
     available: Option<i32>,
 ) -> Vec<i32> {
     let track = |index: usize| tracks.get(index).copied().unwrap_or(Track::Auto);
-    let natural = |index: usize| natural.get(index).copied().unwrap_or(0);
+    let covered = |child: &Spanning| {
+        child.start.min(count)..child.start.saturating_add(child.span).min(count)
+    };
+    // What a child is longer than all it covers.
+    let lack = |child: &Spanning, sizes: &[i32]| {
+        let covered = &sizes[covered(child)];
+        i64::from(child.wanted).saturating_sub(length(covered, gap))
+    };
     let mut sizes = (0..count)
         .map(|index| match track(index) {
             Track::Fixed(size) => i32::try_from(size).unwrap_or(i32::MAX),
-            Track::Auto => natural(index),
-            Track::Fraction(_) => 0,
+            Track::Auto | Track::Fraction(_) => 0,
         })
         .collect::<Vec<_>>();
+    children.sort_by_key(|child| child.span);
+    let mut grown = vec![false; count];
+    for alike in children.chunk_by(|one, next| one.span == next.span) {
+        let (before, grown_before) = (sizes.clone(), grown.clone());
+        for child in alike.iter().filter(|child| !takes_fraction(tracks, child.start, child.span)) {
+            let auto = || covered(child).filter(|index| track(*index) == Track::Auto);
+            let new = auto().any(|index| !grown_before[index]);
+            let takes = |index: usize| u32::from(!(new && grown_before[index]));
+            let all = auto().map(|index| u64::from(takes(index))).sum();
+            let mut shares = Shares::new(lack(child, &before), all);
+            for index in auto() {
+                let more = shares.next(takes(index));
+                sizes[index] = sizes[index].max(before[index].saturating_add(more));
+                grown[index] = true;
+            }
+        }
+    }
     let share = |index: usize| match track(index) {
         Track::Fraction(share) => u32::from(share),
         Track::Fixed(_) | Track::Auto => 0,
@@ -200,13 +244,14 @@ pub(crate) fn size_tracks(
     let all = (0..count).map(|index| u64::from(share(index))).sum::<u64>();
     let left = available.map_or_else(
         || {
-            // As long together as gives each what is in it.
-            let together = |index: usize| {
-                let wanted = u128::try_from(natural(index)).unwrap_or(0);
-                let own = u128::from(share(index));
-                (own > 0).then(|| (wanted * u128::from(all)).div_ceil(own))
+            // As long together as gives each child what it lacks.
+            let together = |child: &Spanning| {
+                let own = covered(child).map(|index| u128::from(share(index))).sum::<u128>();
+                let lack = u128::try_from(lack(child, &sizes)).unwrap_or(0);
+                (own > 0).then(|| (lack * u128::from(all)).div_ceil(own))
             };
-            i64::try_from((0..count).filter_map(together).max().unwrap_or(0)).unwrap_or(i64::MAX)
+            i64::try_from(children.iter().filter_map(together).max().unwrap_or(0))
+                .unwrap_or(i64::MAX)
         },
         |available| i64::from(available).saturating_sub(length(&sizes, gap)),
     );
@@ -254,6 +299,24 @@ impl Shares {
         self.given = until;
         i32::try_from(part).unwrap_or(i32::MAX)
     }
+}
+
+/// Whether the size of what covers `span` tracks from `start` can say
+/// anything of theirs: of an `Auto` one, or of a `Fraction` while the grid is
+/// `measuring` itself.
+#[must_use]
+pub(crate) fn follow_content(tracks: &[Track], start: usize, span: usize, measuring: bool) -> bool {
+    if takes_fraction(tracks, start, span) {
+        return measuring;
+    }
+    let end = start.saturating_add(span);
+    end > tracks.len() || tracks[start..end].contains(&Track::Auto)
+}
+
+/// Whether one of `span` tracks from `start` takes a share of what is left.
+fn takes_fraction(tracks: &[Track], start: usize, span: usize) -> bool {
+    let covered = tracks.iter().skip(start).take(span);
+    covered.into_iter().any(|track| matches!(track, Track::Fraction(share) if *share > 0))
 }
 
 #[cfg(test)]
@@ -313,36 +376,104 @@ mod tests {
 
     #[test]
     fn fractions_share_what_fixed_and_auto_tracks_leave() {
-        let sizes = size_tracks(
-            &[Track::Fixed(100), Track::Auto, Track::Fraction(1), Track::Fraction(3)],
-            4,
-            &[0, 50, 0, 0],
-            10,
-            Some(400),
-        );
+        let tracks = [Track::Fixed(100), Track::Auto, Track::Fraction(1), Track::Fraction(3)];
         // 400 - 100 - 50 - 3 gaps of 10 = 220, shared 1:3.
-        assert_eq!(sizes, vec![100, 50, 55, 165]);
+        assert_eq!(sized(&tracks, 10, Some(400), &[(1, 1, 50)]), [100, 50, 55, 165]);
         // Nothing of what is left is lost to rounding.
-        assert_eq!(size_tracks(&[Track::Fraction(1); 3], 3, &[], 0, Some(100)), [34, 33, 33]);
+        assert_eq!(sized(&[Track::Fraction(1); 3], 0, Some(100), &[]), [34, 33, 33]);
     }
 
-    // While a grid measures itself, its fractions are long enough for each to
-    // hold what is in it once they share just that length.
+    /// `tracks` around `children`: `(start, span, wanted)`.
+    fn sized(
+        tracks: &[Track],
+        gap: i32,
+        available: Option<i32>,
+        children: &[(usize, usize, i32)],
+    ) -> Vec<i32> {
+        let children =
+            children.iter().map(|&(start, span, wanted)| Spanning { start, span, wanted });
+        size_tracks(tracks, tracks.len(), children.collect(), gap, available)
+    }
+
+    // L3-RP7: what lies across several tracks was left out of their size.
+    // Each row is what Edge 159 answers for the same grid, in whole pixels.
     #[test]
-    fn measured_fractions_hold_what_is_in_them() {
-        let one = Track::Fraction(1);
-        assert_eq!(size_tracks(&[one, one], 2, &[100, 0], 0, None), [100, 100]);
-        assert_eq!(size_tracks(&[one, Track::Fraction(3)], 2, &[100, 50], 0, None), [100, 300]);
-        assert_eq!(size_tracks(&[Track::Auto, one], 2, &[40, 30], 8, None), [40, 30]);
-        for shares in [[2, 3, 5], [7, 1, 65_535], [1, 1, 1]] {
-            let tracks = shares.map(Track::Fraction);
-            for natural in [[1, 0, 0], [0, 99, 0], [0, 7, 101], [33, 34, 35]] {
-                let measured = size_tracks(&tracks, 3, &natural, 0, None);
-                let whole = measured.iter().sum();
-                assert_eq!(size_tracks(&tracks, 3, &[], 0, Some(whole)), measured);
-                let fits = measured.iter().zip(natural).all(|(size, wanted)| *size >= wanted);
-                assert!(fits, "{shares:?}: {measured:?} around {natural:?}");
+    fn what_lies_across_auto_tracks_grows_them_by_exactly_what_it_lacks() {
+        use Track::{Auto, Fixed};
+        let auto = |gap, children: &[_]| sized(&[Auto; 3], gap, None, children);
+        assert_eq!(auto(0, &[(0, 2, 200)]), [100, 100, 0]);
+        assert_eq!(auto(8, &[(0, 2, 200)]), [96, 96, 0], "the gap counts");
+        assert_eq!(auto(0, &[(0, 3, 101)]), [34, 34, 33], "33.7 each in a browser");
+        assert_eq!(auto(0, &[(0, 1, 150), (0, 2, 100)]), [150, 0, 0], "it lacks nothing");
+        // A track that nothing has sized yet comes first, also around one
+        // that something of no size is in.
+        assert_eq!(auto(0, &[(0, 1, 50), (0, 2, 200)]), [50, 150, 0]);
+        assert_eq!(auto(0, &[(0, 1, 50), (0, 3, 200)]), [50, 75, 75]);
+        assert_eq!(auto(0, &[(0, 1, 0), (0, 2, 200)]), [0, 200, 0]);
+        assert_eq!(auto(0, &[(0, 1, 100), (0, 2, 50), (0, 3, 200)]), [100, 0, 100]);
+        // Where all are sized, all take the same.
+        assert_eq!(auto(0, &[(0, 1, 50), (1, 1, 10), (0, 2, 200)]), [120, 80, 0]);
+        // A fixed track takes nothing.
+        assert_eq!(sized(&[Fixed(50), Auto], 8, None, &[(0, 2, 200)]), [50, 142]);
+        assert_eq!(sized(&[Fixed(50); 2], 0, None, &[(0, 2, 200)]), [50, 50]);
+        // At the end of every coordinate.
+        let far = [(0, 1, i32::MAX), (0, 2, i32::MAX)];
+        assert_eq!(auto(i32::MAX, &far), [i32::MAX, 0, 0]);
+        assert_eq!(sized(&[Fixed(u32::MAX), Auto], 1, None, &far), [i32::MAX, 0]);
+    }
+
+    #[test]
+    fn what_covers_fewer_tracks_grows_them_first_in_whatever_order() {
+        for (children, expected) in [
+            ([(0, 2, 100), (0, 3, 130), (0, 1, 0)], [0, 100, 30]),
+            ([(0, 2, 100), (1, 2, 60), (0, 3, 190)], [70, 70, 50]),
+            ([(1, 1, 20), (0, 2, 100), (1, 2, 60)], [80, 20, 40]),
+        ] {
+            for turn in 0..3 {
+                let mut children = children;
+                children.rotate_left(turn);
+                assert_eq!(sized(&[Track::Auto; 3], 0, None, &children), expected);
+                children.swap(0, 1);
+                assert_eq!(sized(&[Track::Auto; 3], 0, None, &children), expected);
             }
         }
+    }
+
+    // While a grid measures itself, its fractions are long enough for every
+    // child to fit once they share just that length.
+    #[test]
+    fn measured_fractions_hold_what_covers_them() {
+        use Track::{Auto, Fraction};
+        let [one, three] = [Fraction(1), Fraction(3)];
+        assert_eq!(sized(&[one, one], 0, None, &[(0, 2, 200)]), [100, 100]);
+        assert_eq!(sized(&[one, three], 0, None, &[(0, 2, 200)]), [50, 150]);
+        assert_eq!(sized(&[Auto, one], 0, None, &[(0, 2, 200)]), [0, 200]);
+        assert_eq!(sized(&[Auto, one, three], 0, None, &[(0, 2, 100)]), [0, 100, 300]);
+        assert_eq!(sized(&[one, one], 0, None, &[(0, 1, 100)]), [100, 100]);
+        assert_eq!(sized(&[one, one], 0, None, &[(0, 1, 150), (0, 2, 200)]), [150, 150]);
+        assert_eq!(sized(&[Auto, one], 0, Some(300), &[(0, 1, 40), (0, 2, 200)]), [40, 260]);
+        assert_eq!(sized(&[Fraction(0), one], 0, None, &[(0, 1, 9), (0, 2, 7)]), [0, 7]);
+        for shares in [[2, 3, 5], [7, 1, 65_535], [1, 1, 1]] {
+            let tracks = shares.map(Fraction);
+            for wanted in [1, 2, 99, 100, 101] {
+                for (start, span) in [(0, 1), (1, 1), (2, 1), (0, 2), (1, 2), (0, 3)] {
+                    let measured = sized(&tracks, 0, None, &[(start, span, wanted)]);
+                    let placed = sized(&tracks, 0, Some(measured.iter().sum()), &[]);
+                    assert_eq!(placed, measured);
+                    let given = placed[start..start + span].iter().sum::<i32>();
+                    assert!(given >= wanted, "{shares:?}: {given} of {wanted}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_what_tracks_follow_is_measured() {
+        use Track::{Auto, Fixed, Fraction};
+        assert!(follow_content(&[Auto, Fixed(1)], 0, 2, false));
+        assert!(follow_content(&[Fixed(1)], 0, 2, false), "a row past the declared is `Auto`");
+        assert!(!follow_content(&[Fixed(1); 2], 0, 2, true));
+        assert!(!follow_content(&[Auto, Fraction(1)], 0, 2, false));
+        assert!(follow_content(&[Auto, Fraction(1)], 0, 2, true));
     }
 }

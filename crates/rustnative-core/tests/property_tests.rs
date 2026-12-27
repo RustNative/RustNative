@@ -394,8 +394,9 @@ mod layout_laws {
 
     use rustnative_core::{
         Alignment, ColumnStyle, Constraints, DefaultIntrinsicMeasurer, EdgeInsets, ExtentCache,
-        IntrinsicMeasurer, ItemExtent, LayoutDirection, LayoutEngine, LayoutResult, LayoutStyle,
-        Node, NodeId, NodeKind, RowStyle, Size, SizeMode, TreeSnapshot, VirtualListStyle,
+        GridPlacement, GridStyle, IntrinsicMeasurer, ItemExtent, LayoutDirection, LayoutEngine,
+        LayoutResult, LayoutStyle, Node, NodeId, NodeKind, RowStyle, Size, SizeMode, Track,
+        TreeSnapshot, VirtualListStyle,
     };
 
     /// A tree's shape; keys are assigned when it is built, so every
@@ -487,6 +488,24 @@ mod layout_laws {
         }
     }
 
+    fn tracks() -> impl Strategy<Value = Vec<Track>> {
+        let track = prop_oneof![
+            1 => (0u32..90).prop_map(Track::Fixed),
+            3 => Just(Track::Auto),
+            1 => (1u16..5).prop_map(Track::Fraction),
+        ];
+        proptest::collection::vec(track, 1..5)
+    }
+
+    /// Whether `covered` tracks are as long as what lies across them: with
+    /// a `Fraction` only in a grid that has the `whole` size it asked for.
+    fn holds(covered: &[Track], whole: bool) -> bool {
+        if covered.iter().any(|track| matches!(track, Track::Fraction(_))) {
+            return whole;
+        }
+        covered.contains(&Track::Auto)
+    }
+
     /// The root is always a filling column, as a window's root is.
     fn tree(children: &[Shape]) -> TreeSnapshot {
         let mut next = 0;
@@ -571,6 +590,61 @@ mod layout_laws {
             let rect = output.rects[&filling.id];
             let padding = ColumnStyle::new().padding;
             prop_assert_eq!(rect.y + rect.height + margin + padding.bottom, 5000);
+        }
+
+        /// L3-RP7, in a grid: a child as long as it says, across however
+        /// many tracks, is not cut by them if one of them follows its
+        /// content. A `Fraction` does while the grid has the size it asked
+        /// for, an `Auto` track in any window.
+        #[test]
+        fn a_grid_holds_what_lies_across_its_tracks(
+            columns in tracks(),
+            rows in tracks(),
+            gap in 0i32..9,
+            children in proptest::collection::vec(
+                ((0usize..6, 0usize..6), (1usize..6, 1usize..6), (0u32..300, 0u32..300), 0i32..9),
+                1..7,
+            ),
+            window in 1u32..900,
+        ) {
+            let items = children.iter().enumerate().map(|(index, (at, span, size, margin))| {
+                Node::label_with_layout(
+                    format!("item-{index}"),
+                    "x",
+                    LayoutStyle::new()
+                        .width(SizeMode::Fixed(size.0))
+                        .height(SizeMode::Fixed(size.1))
+                        .margin(EdgeInsets::all(*margin))
+                        .grid(GridPlacement::at(at.0, at.1).span(span.0, span.1)),
+                )
+            });
+            let grid = Node::grid(
+                "grid",
+                GridStyle::new(columns.clone()).rows(rows.clone()).gap(gap),
+                LayoutStyle::new().width(SizeMode::Auto),
+                items,
+            );
+            let row = RowStyle::new().align_items(Alignment::Start);
+            let root = Node::column("root", [Node::row_with_layout("row", [grid], LayoutStyle::new(), row)]);
+            let snapshot = TreeSnapshot::from_node(&root).expect("unique keys");
+            for (window, whole) in [(200_000, true), (window, false)] {
+                let output = layout(&snapshot, window, window);
+                for (index, ((row, column), span, size, _)) in children.iter().enumerate() {
+                    let rect = output.rects[&NodeId::from_key(&format!("item-{index}"))];
+                    // As `place` moves it into the grid.
+                    let column = (*column).min(columns.len() - 1);
+                    let across = &columns[column..(column + span.1).min(columns.len())];
+                    let down = (*row..row + span.0)
+                        .map(|row| rows.get(row).copied().unwrap_or(Track::Auto))
+                        .collect::<Vec<_>>();
+                    if holds(across, whole) {
+                        prop_assert_eq!(rect.width, i32::try_from(size.0).expect("small"));
+                    }
+                    if holds(&down, whole) {
+                        prop_assert_eq!(rect.height, i32::try_from(size.1).expect("small"));
+                    }
+                }
+            }
         }
 
         /// Monotonicity: a wider window never makes wrapped text taller.
@@ -818,9 +892,9 @@ mod incremental_reconcile {
 
     use rustnative_core::{
         AccessibilityInfo, AccessibilityRole, AccessibilityTree, Alignment, ColumnStyle,
-        DefaultIntrinsicMeasurer, EdgeInsets, GridStyle, ItemExtent, LayoutCache, LayoutDirection,
-        LayoutEngine, LayoutStyle, Node, RowStyle, Size, SizeMode, Theme, Track, TreeDiff,
-        TreeSnapshot, VirtualListStyle, VirtualLists,
+        DefaultIntrinsicMeasurer, EdgeInsets, GridPlacement, GridStyle, ItemExtent, LayoutCache,
+        LayoutDirection, LayoutEngine, LayoutStyle, Node, RowStyle, Size, SizeMode, Theme, Track,
+        TreeDiff, TreeSnapshot, VirtualListStyle, VirtualLists,
     };
 
     /// What a container lays its children out as.
@@ -844,7 +918,7 @@ mod incremental_reconcile {
     /// One of a handful of layout styles, by number.
     fn layout(style: u8) -> LayoutStyle {
         let plain = LayoutStyle::new();
-        match style % 9 {
+        match style % 11 {
             1 => plain.width(SizeMode::Fixed(50)),
             2 => plain.width(SizeMode::Auto).margin(EdgeInsets::all(3)),
             3 => plain.height(SizeMode::Fixed(40)),
@@ -853,6 +927,9 @@ mod incremental_reconcile {
             6 => plain.height(SizeMode::Fill),
             7 => plain.margin(EdgeInsets { top: 1, end: 4, bottom: 2, start: 0 }),
             8 => plain.width(SizeMode::Auto).align_self(Alignment::Center),
+            // In a grid; anywhere else it says nothing.
+            9 => plain.grid(GridPlacement::at(0, 0).span(2, 1)),
+            10 => plain.grid(GridPlacement::at(1, 0).span(2, 3)),
             _ => plain,
         }
     }
@@ -956,11 +1033,8 @@ mod incremental_reconcile {
     }
 
     fn shape() -> impl Strategy<Value = Shape> {
-        let leaf = (0u8..12, any::<bool>(), 0u8..9).prop_map(|(text, hidden, style)| Shape::Leaf {
-            key: 0,
-            text,
-            hidden: hidden && text % 4 == 0,
-            style,
+        let leaf = (0u8..12, any::<bool>(), 0u8..11).prop_map(|(text, hidden, style)| {
+            Shape::Leaf { key: 0, text, hidden: hidden && text % 4 == 0, style }
         });
         leaf.prop_recursive(4, 40, 5, |inner| {
             (
@@ -971,7 +1045,7 @@ mod incremental_reconcile {
                     1 => Just(Kind::List),
                 ],
                 any::<bool>(),
-                0u8..9,
+                0u8..11,
                 proptest::collection::vec(inner, 0..5),
             )
                 .prop_map(|(kind, hidden, style, children)| Shape::Container {
@@ -1070,7 +1144,8 @@ mod incremental_reconcile {
                 },
                 8 if len > 0 => match &mut children[pick] {
                     Shape::Leaf { style, .. } | Shape::Container { style, .. } => {
-                        *style = style.wrapping_add(1 + u8::try_from(other % 8).expect("below 8"));
+                        *style =
+                            style.wrapping_add(1 + u8::try_from(other % 10).expect("below 10"));
                     }
                 },
                 _ => {}

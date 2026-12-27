@@ -108,6 +108,10 @@ Named here rather than discovered:
 - **Margins in a cell that cuts.** Where fixed tracks are smaller than a child
   of a fixed size, a browser cuts the child at its cell and its margin lies
   past that; the engine cuts it at what the margin leaves of the cell.
+- **Auto tracks of a grid** grow for a child across several of them by CSS's
+  own rule, in whole pixels. In a grid with less room than their content asks
+  for, a browser narrows `auto` columns of text, and the engine keeps each as
+  wide as its text is on one line.
 - **Text metrics.** Wrapping and natural sizes come from the browser's fonts,
   so a label's measured size differs from a native backend's by what the
   fonts differ by.

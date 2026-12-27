@@ -14,7 +14,7 @@ mod viewport;
 pub(crate) use constraints::ResolvedContainerStyle;
 pub use constraints::{ColumnStyle, Constraints, LayoutStyle, RowStyle};
 pub use grid::{GridPlacement, GridStyle, Track};
-pub(crate) use grid::{place, size_tracks};
+pub(crate) use grid::{Spanning, follow_content, place, size_tracks};
 pub use rustnative_types::geometry::{
     Alignment, EdgeInsets, LayoutDirection, Overflow, Point, Rect, Size, SizeMode,
 };

@@ -75,12 +75,53 @@ fn natural(style: GridStyle, children: &[(GridPlacement, u32, u32, i32)]) -> Vec
     found
 }
 
+// L3-RP7: a child across several tracks was left out of the grid's natural
+// size and then cut at its cell, so two `Auto` columns around one across both
+// were none wide, and it with them. Each answer is Edge 159's for the same
+// grid.
+#[test]
+fn a_child_across_auto_tracks_grows_them() {
+    use Track::{Auto, Fixed, Fraction};
+    let at = GridPlacement::at;
+    let across = (at(0, 0).span(1, 2), 200, 20, 0);
+    let one = [[0, 0, 200, 20], [0, 0, 200, 20]];
+    assert_eq!(natural(GridStyle::new([Auto, Auto]), &[across]), one);
+    assert_eq!(natural(GridStyle::new([Auto, Auto]).gap(8), &[across]), one);
+    assert_eq!(natural(GridStyle::new([Fixed(50), Auto]).gap(8), &[across]), one);
+    assert_eq!(natural(GridStyle::new([Fraction(1), Fraction(3)]), &[across]), one);
+    assert_eq!(natural(GridStyle::new([Auto, Fraction(1)]), &[across]), one);
+    // Fixed tracks are as wide as they say, and cut it.
+    let cut = [[0, 0, 100, 20], [0, 0, 100, 20]];
+    assert_eq!(natural(GridStyle::new([Fixed(50), Fixed(50)]), &[across]), cut);
+
+    // Its margin is of the grid's too.
+    let margin = (at(0, 0).span(1, 2), 200, 20, 5);
+    let around = [[5, 5, 200, 20], [0, 0, 210, 30]];
+    assert_eq!(natural(GridStyle::new([Auto, Auto]), &[margin]), around);
+
+    // Down the rows, those declared and those that are not.
+    let beside = (at(0, 1), 30, 20, 0);
+    let below = (at(1, 1), 30, 20, 0);
+    let two = (at(0, 0).span(2, 1), 30, 90, 0);
+    assert_eq!(
+        natural(GridStyle::new([Auto, Auto]).rows([Auto, Auto]).gap(10), &[two, beside, below]),
+        [[0, 0, 30, 90], [40, 0, 30, 20], [40, 50, 30, 20], [0, 0, 70, 90]]
+    );
+    let three = (at(0, 0).span(3, 1), 30, 90, 0);
+    assert_eq!(
+        natural(GridStyle::new([Auto, Auto]), &[three, beside, (at(1, 1), 30, 5, 0)]),
+        // Edge: rows of 20, 5, and 65; nothing is alone in the third.
+        [[0, 0, 30, 90], [30, 0, 30, 20], [30, 20, 30, 5], [0, 0, 60, 90]]
+    );
+}
+
 // A grid that measures itself was as wide as the sum of what is in its
 // fractions, and then shared that sum by their shares, which cut a child in
-// one of them. The answers are Edge 159's for the same grids.
+// one of them, and one across some of them. The answers are Edge 159's for
+// the same grids.
 #[test]
 fn a_grid_as_wide_as_it_asks_to_be_holds_what_is_in_its_fractions() {
-    use Track::Fraction;
+    use Track::{Auto, Fraction};
     let at = GridPlacement::at;
     let child = (at(0, 0), 100, 20, 0);
     assert_eq!(
@@ -90,5 +131,10 @@ fn a_grid_as_wide_as_it_asks_to_be_holds_what_is_in_its_fractions() {
     assert_eq!(
         natural(GridStyle::new([Fraction(1), Fraction(3)]).gap(8), &[child, (at(0, 1), 50, 20, 5)]),
         [[0, 0, 100, 20], [113, 5, 50, 20], [0, 0, 408, 30]]
+    );
+    let part = (at(0, 0).span(1, 2), 100, 20, 0);
+    assert_eq!(
+        natural(GridStyle::new([Auto, Fraction(1), Fraction(3)]), &[part]),
+        [[0, 0, 100, 20], [0, 0, 400, 20]]
     );
 }

@@ -202,7 +202,8 @@ fn every_node_kind_is_its_semantic_element_under_a_strict_policy() {
 /// How many grids the browser is asked about.
 const GRIDS: usize = 300;
 
-/// Grids of random tracks around children of random fixed sizes, each as
+/// Grids of random tracks around children of random fixed sizes, each in or
+/// across some of them, and each grid as
 /// large as it asks to be or, one in four, so large that all fit in their
 /// fractions; always the same ones.
 /// The answer has the key of every grid and child.
@@ -232,8 +233,9 @@ fn random_grids() -> (Node, Vec<String>) {
         let children = (0..=below(5))
             .map(|child| {
                 let mut place = |tracks: usize| {
-                    let start = below(u32::try_from(tracks).unwrap());
-                    (start as usize, 1)
+                    let start = below(u32::try_from(tracks).unwrap()) as usize;
+                    let rest = u32::try_from(tracks - start).unwrap();
+                    (start, 1 + below(rest) as usize)
                 };
                 let ((column, column_span), (row, row_span)) =
                     (place(columns.len()), place(rows.len()));

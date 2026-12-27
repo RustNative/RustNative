@@ -536,6 +536,11 @@
 //!   tracks taking those left over: 100 in three is 34, 33, 33. Each was
 //!   rounded down, so up to a pixel a track stayed empty at the grid's end.
 //!   A picture of such a grid may move by a pixel or two.
+//! - **[`Track::Auto`] tracks grow for a child across several of them**, the
+//!   rows a grid adds by itself too, as CSS's do: two such columns whose only
+//!   child is 200 wide and lies across both are 100 each. They were empty,
+//!   and the child was cut. A grid with such a child may be larger now; a
+//!   [`Track::Fixed`] track is not.
 //!
 //! # Migration note (2026-12, `U46`)
 //!
