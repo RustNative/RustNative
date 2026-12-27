@@ -7,7 +7,9 @@
 //! (row 10); and an island re-renders by patching the elements it owns,
 //! none replaced and none leaked (row 8); and the page answers the
 //! inspection protocol (row 26); and a node whose gestures win keeps the
-//! browser's scrolling, selection, and long-press menu off it (row 6).
+//! browser's scrolling, selection, and long-press menu off it (row 6); and
+//! the browser's own safe area reaches a server-interactive session (row 4),
+//! and its text size every `rem` length (rows 11 and 21).
 
 #![allow(
     clippy::unwrap_used,
@@ -23,10 +25,13 @@
 
 use std::time::Duration;
 
+use rustnative_core::environment::keys;
 use rustnative_core::{Component, ComponentContext, Cursor, Event, Node, classes};
 use rustnative_server::{ServerApp, get};
+use rustnative_sync::live::{LiveApp, LiveServer};
+use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::{Client, Head, Page};
-use rustnative_web_testing::browser_with_or_skip;
+use rustnative_web_testing::{browser_or_skip, browser_with_or_skip};
 use serde_json::{Value, json};
 
 #[rustnative_web::client]
@@ -138,6 +143,76 @@ impl Component for Rows {
     }
 }
 
+/// Shows the safe area its session's tree holds, the leading edge last.
+struct Insets;
+
+impl Component for Insets {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("insets", "")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let area = context.env(&keys::SAFE_AREA);
+        Node::label("insets", format!("{} {} {} {}", area.top, area.end, area.bottom, area.start))
+    }
+}
+
+struct InsetsApp;
+
+impl LiveApp for InsetsApp {
+    type Root = Insets;
+    fn root(&self, _: Option<Value>) -> Insets {
+        Insets
+    }
+}
+
+/// The live subtree above, and lengths written in `rem` and in pixels.
+struct Sized;
+
+impl Component for Sized {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("sized", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let live = context.child_with_props::<Live<Insets>, _>(
+            "live",
+            LiveProps::server("/_rn/live/insets", ()),
+            Live::new,
+        );
+        Node::column(
+            "sized",
+            [
+                live,
+                Node::label("rems", "Rems").with_class(classes!("text-[1.5rem] pt-4 w-[10rem]")),
+                Node::label("pixels", "Pixels").with_class(classes!("text-[24px] w-[160px]")),
+            ],
+        )
+    }
+}
+
+async fn sized() -> Page {
+    Page::new::<Sized>(Head::new("Sized", "What the browser says of itself."), ())
+}
+
 async fn rows() -> Page {
     Page::new::<Rows>(Head::new("Checklist", "The Web column of the checklist, held."), ())
 }
@@ -145,7 +220,10 @@ async fn rows() -> Page {
 fn serve() -> String {
     let runtime =
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-    let app = ServerApp::new().route("/", get(rows).public());
+    let live = LiveServer::new(InsetsApp, Duration::from_secs(30));
+    live.set_browser_encoding(std::sync::Arc::new(rustnative_web::live::encode));
+    let app = ServerApp::new().route("/", get(rows).public()).route("/sized", get(sized).public());
+    let app = live.mount(app, "/_rn/live/insets");
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -304,4 +382,64 @@ fn the_web_column_of_the_checklist_in_a_browser() {
         Value::Bool(true),
         "the same elements, patched in place, none leaked"
     );
+}
+
+/// Row 4: what the browser answers for `env(safe-area-inset-*)` is the safe
+/// area of the session's tree, its start and end the page's own.
+#[test]
+fn the_browsers_safe_area_is_the_sessions() {
+    let Some(browser) = browser_or_skip("the_browsers_safe_area_is_the_sessions") else {
+        return;
+    };
+    let origin = serve();
+    let page = browser.page().unwrap();
+    // Four lengths that differ, so that none can stand for another.
+    page.call(
+        "Emulation.setSafeAreaInsetsOverride",
+        json!({ "insets": { "top": 47, "right": 21, "bottom": 34, "left": 13 } }),
+    )
+    .unwrap();
+    page.goto(&format!("{origin}/sized")).unwrap();
+    let shows = |insets: &str| {
+        let shown = "document.querySelector('[id$=\"insets\"]')?.textContent";
+        page.wait_until(&format!("{shown} === '{insets}'"), WAIT)
+            .unwrap_or_else(|error| panic!("{insets}: {error}; shown {:?}", page.eval(shown)));
+    };
+    shows("47 21 34 13");
+
+    // Read right to left, the page starts at its right edge.
+    page.eval("(document.documentElement.dir = 'rtl', dispatchEvent(new Event('resize')))")
+        .unwrap();
+    shows("47 13 34 21");
+
+    // The device is turned: the browser answers anew, and says so by a resize.
+    page.call(
+        "Emulation.setSafeAreaInsetsOverride",
+        json!({ "insets": { "top": 0, "right": 47, "bottom": 21, "left": 59 } }),
+    )
+    .unwrap();
+    page.emulate(None, Some(844)).unwrap();
+    shows("0 59 21 47");
+}
+
+/// Rows 11 and 21: a length in `rem` is that of the text size the person set
+/// in the browser, and one in pixels is not.
+#[test]
+fn a_rem_is_the_browsers_text_size() {
+    let Some(browser) = browser_or_skip("a_rem_is_the_browsers_text_size") else {
+        return;
+    };
+    let origin = serve();
+    for (text_size, font, spacing, width) in
+        [(16, "24px", "16px", "160px"), (24, "36px", "24px", "240px")]
+    {
+        let page = browser.page().unwrap();
+        page.call("Page.setFontSizes", json!({ "fontSizes": { "standard": text_size } })).unwrap();
+        page.goto(&format!("{origin}/sized")).unwrap();
+        let read = |key: &str| {
+            ["font-size", "padding-top", "width"].map(|property| computed(&page, key, property))
+        };
+        assert_eq!(read("rems"), [font, spacing, width], "a text size of {text_size}");
+        assert_eq!(read("pixels"), ["24px", "0px", "160px"], "a text size of {text_size}");
+    }
 }
