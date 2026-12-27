@@ -519,6 +519,8 @@ pub(crate) fn fnv64(bytes: &[u8]) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use rustnative_core::ComponentStyle;
+
     use super::*;
 
     #[test]
@@ -599,6 +601,29 @@ mod tests {
             assert!(one.is_some());
             assert_ne!(one, sheet.class_for(NodeKind::Label, &shadow(2)));
             assert_eq!(one, sheet.class_for(NodeKind::Label, &shadow(1)));
+        });
+    }
+
+    // L6-F37: the theme is no part of a key, so what a key stood for goes
+    // with the theme it was resolved against.
+    #[test]
+    fn one_style_under_two_themes_has_two_classes() {
+        crate::gtk::testing::on_gtk(|| {
+            let mut sheet = StyleSheet::install();
+            let style = StyleOverride::new(VisualStyle::new().border_radius(3));
+            let mut under = |theme: &Theme| {
+                sheet.set_theme(theme);
+                sheet.class_for(NodeKind::Button, &style).expect("a class")
+            };
+            let plain = Theme::default();
+            let red = VisualStyle::new().background(Color::rgb(200, 0, 0));
+            let red = plain
+                .clone()
+                .with_button(ComponentStyle { normal: red, ..ComponentStyle::default() });
+            let (first, second) = (under(&plain), under(&red));
+            assert_ne!(first, second, "a button of the second theme is red");
+            assert_eq!(under(&plain), first, "and back");
+            assert_eq!(sheet.cache.len(), 1, "one key, whatever the theme");
         });
     }
 
