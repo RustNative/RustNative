@@ -13,7 +13,7 @@
 //! | 15: one rate-limit bucket behind a proxy | `src/security.rs` `a_trusted_proxy_s_forwarded_client_keys_the_request`, `an_untrusted_peer_cannot_choose_its_bucket`; `app.rs` `an_ipv6_client_is_limited_by_its_64` |
 //! | 16: passkey challenges could be replayed | `auth.rs` `a_synced_passkey_s_assertion_cannot_be_replayed` |
 //! | P2: passkeys did not check user verification | `auth.rs` `a_passkey_registers_then_signs_in_once_per_counter` |
-//! | P2: a bearer header skipped the forgery check | `app.rs` `unsafe_requests_need_the_forgery_token` |
+//! | P2: a bearer header skipped the forgery check | `app.rs` `a_bearer_header_beside_any_cookie_is_checked_for_forgery` |
 //! | P2: no key rotation or revocation of sessions | `auth.rs` `a_rotated_key_keeps_sessions_and_reseals_them`, `a_revoked_session_opens_as_none` |
 
 #![allow(

@@ -186,6 +186,47 @@ async fn unsafe_requests_need_the_forgery_token() {
     assert_eq!(send(&service, simple).await.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
 }
 
+/// How a write to `/notes` with these headers is answered.
+async fn noted(headers: &[(&str, &[u8])]) -> StatusCode {
+    let request = request("POST", "/notes").header("content-type", "application/json");
+    let request = headers.iter().fold(request, |request, (name, value)| {
+        request.header(*name, http::HeaderValue::from_bytes(value).unwrap())
+    });
+    let request = request.body(Bytes::from_static(br#"{"title":"hi"}"#)).unwrap();
+    send(&app(&counter()), request).await.status()
+}
+
+// P2 of the 2026-10-12 review: a bearer header alone skipped the check. A
+// page elsewhere can add one to a request that carries the cookies.
+#[tokio::test]
+async fn a_bearer_header_beside_any_cookie_is_checked_for_forgery() {
+    let bearer: (&str, &[u8]) = ("authorization", b"Bearer abc");
+    for cookie in
+        ["__Host-session=s", "__Host-csrf=t", "__Host-csrf=t; __Host-session=s", "a=b", ""]
+    {
+        for name in ["cookie", "Cookie", "COOKIE"] {
+            let status = noted(&[bearer, (name, cookie.as_bytes())]).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{name}: {cookie:?}");
+        }
+    }
+    let both: (&str, &[u8]) = ("cookie", b"__Host-csrf=t; __Host-session=s");
+    let answers: [(&[u8], StatusCode); 2] =
+        [(b"other", StatusCode::FORBIDDEN), (b"t", StatusCode::CREATED)];
+    for (token, answer) in answers {
+        assert_eq!(noted(&[bearer, both, ("x-csrf-token", token)]).await, answer, "{token:?}");
+    }
+
+    // Only a bearer token is no ambient credential: a browser adds the
+    // others by itself. One spelled otherwise signs nobody in either.
+    assert_eq!(noted(&[("AUTHORIZATION", b"Bearer abc")]).await, StatusCode::CREATED);
+    for other in
+        ["Basic YWRhOnA=", "Digest a", "Negotiate a", "bearer abc", "Bearer", "Bearerabc", ""]
+    {
+        let status = noted(&[("authorization", other.as_bytes())]).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{other:?}");
+    }
+}
+
 #[tokio::test]
 async fn every_response_carries_the_security_headers() {
     let service = app(&counter());
