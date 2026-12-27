@@ -139,6 +139,8 @@ pub mod encode;
 pub mod grid;
 pub mod guard;
 pub mod harness;
+#[cfg(test)]
+mod injected;
 pub mod inspect;
 pub mod measure;
 pub mod model;
