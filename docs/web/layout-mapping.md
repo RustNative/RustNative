@@ -62,9 +62,9 @@ root grows in it) and grows with its content, which the document scrolls.
 The typed style and the declaration vocabulary reach the browser as classes in
 one stylesheet, in cascade order: the fixed base rules; the theme's defaults
 per node kind (`.rn-label`, `.rn-button`, …); the node's typed layout (`l…`);
-its typed visual override, state styles, opacity, and cursor (`v…`); each
-declaration set (`d…`); and the parts of its sets that depend on its parent
-(`n…`). A class is named by the hash of its rule, so the runtime names a
+its typed visual override, opacity, and cursor (`v…`); its typed state styles
+and then its declaration sets, in one class (`d…`); and the parts of its sets
+that depend on its parent (`n…`). A class is named by the hash of its rule, so the runtime names a
 class exactly as the server did.
 
 Declarations reach the browser *unresolved*: a token stays `var(--name)` with

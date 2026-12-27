@@ -28,8 +28,8 @@
 //! | base | `rn-*` | fixed resets and each kind's display |
 //! | theme | `rn-label` … | the theme's per-kind defaults |
 //! | layout | `l…` | the node's typed layout, in its parent's context |
-//! | visual | `v…` | the node's typed visual override and state styles |
-//! | declarations | `d…` | a `classes!`/`styles!` set, conditions as media queries and pseudo-classes |
+//! | visual | `v…` | the node's typed visual override |
+//! | declarations | `d…` | the node's typed state styles, then its `classes!`/`styles!` sets, conditions as media queries and pseudo-classes |
 //! | node | `n…` | a set's width, height, self-alignment, and display, which depend on the parent |
 
 #![expect(
@@ -396,16 +396,10 @@ const STATE_SELECTORS: [(rustnative_core::ControlState, &str); 4] = [
     (rustnative_core::ControlState::Disabled, ":is(:disabled,[aria-disabled=true])"),
 ];
 
-/// A node's typed visual override — its style, state styles, opacity, and
-/// cursor — as rule text with `&` standing for the class, or `None` when it
-/// sets nothing.
+/// A node's typed visual override — its style, opacity, and cursor — as rule
+/// text with `&` standing for the class, or `None` when it sets nothing.
 #[must_use]
-pub fn visual_rules(
-    style: &VisualStyle,
-    states: &StateStyles,
-    opacity: f32,
-    cursor: Option<Cursor>,
-) -> Option<String> {
+pub fn visual_rules(style: &VisualStyle, opacity: f32, cursor: Option<Cursor>) -> Option<String> {
     let mut normal = visual_declarations(style);
     if (opacity - 1.0).abs() > f32::EPSILON {
         let _ = write!(normal, "opacity:{};", fixed3(opacity));
@@ -413,10 +407,16 @@ pub fn visual_rules(
     if let Some(cursor) = cursor {
         let _ = write!(normal, "cursor:{};", cursor_css(cursor));
     }
+    (!normal.is_empty()).then(|| format!("&{{{normal}}}"))
+}
+
+/// A node's typed state styles as rule text, empty when it has none. They go
+/// in front of the rules of the node's sets, in the same class: a state
+/// outweighs a set's stateless declarations by its selector, and a set's own
+/// declaration for the same state comes after it (`L1-F1`), as natively.
+#[must_use]
+pub fn state_rules(states: &StateStyles) -> String {
     let mut rules = String::new();
-    if !normal.is_empty() {
-        let _ = write!(rules, "&{{{normal}}}");
-    }
     for (state, selector) in STATE_SELECTORS {
         if let Some(style) = states.get(state) {
             let declarations = visual_declarations(style);
@@ -425,7 +425,7 @@ pub fn visual_rules(
             }
         }
     }
-    (!rules.is_empty()).then_some(rules)
+    rules
 }
 
 /// A number with at most three decimals and no trailing zeros — how every

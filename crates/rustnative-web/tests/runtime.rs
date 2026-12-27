@@ -16,10 +16,10 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, CalendarDate, Color, ColumnStyle, Constraints, Cursor,
-    DrawList, EdgeInsets, GridPlacement, GridStyle, HttpRequest, ItemExtent, LayoutDirection,
-    LayoutStyle, Method, Node, Paint, RectF, RowStyle, SizeMode, Track, Typography,
-    VirtualListStyle, VisualStyle, classes,
+    AccessibilityInfo, AccessibilityRole, CalendarDate, Color, ColumnStyle, Constraints,
+    ControlState, Cursor, DrawList, EdgeInsets, GridPlacement, GridStyle, HttpRequest, ItemExtent,
+    LayoutDirection, LayoutStyle, Method, Node, Paint, RectF, RowStyle, SizeMode, Track,
+    Typography, VirtualListStyle, VisualStyle, classes,
 };
 use rustnative_web::css::StyleSheet;
 use rustnative_web::dom::Realizer;
@@ -38,6 +38,20 @@ fn far_grid<const N: usize>(columns: [Track; N]) -> Node {
     });
     let style = GridStyle::new(columns);
     Node::grid("far-grid", style, LayoutStyle::new(), children.collect::<Vec<_>>())
+}
+
+/// L1-F1: typed state styles before the rules of one set and of two.
+fn stated() -> Node {
+    let one = Node::label("stated", "s")
+        .with_state_style(ControlState::Hovered, VisualStyle::new().border_radius(1))
+        .with_state_style(ControlState::Disabled, VisualStyle::new().border_radius(2))
+        .with_class(classes!("rounded-sm hover:rounded-lg"));
+    let two = Node::label("stated-twice", "s")
+        .with_style(VisualStyle::new().border_radius(3))
+        .with_state_style(ControlState::Pressed, VisualStyle::new().border_radius(1))
+        .with_class(classes!("rounded-sm"))
+        .with_class(classes!("md:rounded-lg w-20"));
+    Node::column("states", [one, two])
 }
 
 fn corpus() -> Vec<Node> {
@@ -209,6 +223,7 @@ fn corpus() -> Vec<Node> {
         Node::label("sets", "s")
             .with_class(classes!("rounded-sm md:w-10"))
             .with_class(classes!("rounded-lg w-20 ltr:md:w-24")),
+        stated(),
         Node::column(
             "related",
             [

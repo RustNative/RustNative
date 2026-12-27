@@ -48,7 +48,9 @@ this order, gives a direction no specificity (`:where(:dir(rtl))`), and puts
 all of a node's sets in one class. A state weighs most, as upstream's state
 selectors outweigh its media queries (`hover:bg-blue md:bg-red` is blue when
 hovered at `md`) and a native state style is painted over the node's own, so
-a state declaration also wins over a later set's stateless one.
+a state declaration also wins over a later set's stateless one. A typed state
+style (`with_state_style`) is a state like that: it wins over every stateless
+class, and a class for the same state (`hover:`) wins over it.
 `crates/rustnative-web/tests/precedence.rs` checks every pair of variants
 that can hold together — every variant `Vocabulary::variant_names` lists
 (states, breakpoints, scheme, direction, motion, pointer, custom variants),
@@ -66,6 +68,9 @@ and focused in the terminal, by GTK and on Android. On the Web the order above
 decides it
 (`precedence.rs`,
 `of_two_states_that_hold_together_the_later_in_the_documented_order_wins`).
+A typed state style against a class for another state is the backend's choice
+too: the Web lets the class win, also where a button that is pressed or
+disabled is hovered. Write both states the same way where that matters.
 
 ## Three ranges
 

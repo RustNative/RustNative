@@ -1258,20 +1258,18 @@ impl<'a> Realizer<'a> {
         if let Some(class) = self.sheet.layout(&css::layout_css(&layout, flow, container)) {
             classes.push(class);
         }
-        if let Some(rules) = css::visual_rules(
-            node.visual_style(),
-            node.state_styles(),
-            node.opacity(),
-            node.cursor(),
-        ) {
+        if let Some(rules) = css::visual_rules(node.visual_style(), node.opacity(), node.cursor()) {
             classes.push(self.sheet.add(Layer::Visual, &rules));
         }
         for set in node.declarations() {
             self.sheet.note_tokens(*set);
         }
-        // One class for all the node's sets, in the order they were added
-        // (`L1-F1`): separate classes would order by their names.
-        if let Some(rules) = css::node_declaration_rules(node.declarations()) {
+        // One class for the node's state styles and all its sets, in the
+        // order they were added (`L1-F1`): separate classes would order by
+        // their names.
+        let mut rules = css::state_rules(node.state_styles());
+        rules.extend(css::node_declaration_rules(node.declarations()));
+        if !rules.is_empty() {
             classes.push(self.sheet.add(Layer::Declarations, &rules));
         }
         if let Some(rules) = css::node_rules(&layout, flow, node.declarations(), display) {

@@ -856,6 +856,28 @@ fn a_state_variant_is_the_typed_state_style() {
     assert_eq!(style(&utility, ControlState::Normal), Some(Color::rgb(255, 255, 255)));
 }
 
+// L1-F1: `crates/rustnative-web/tests/precedence.rs` holds a browser to the
+// same.
+#[test]
+fn a_typed_state_style_outweighs_a_class_without_a_state() {
+    let (blue, red) = (Color::rgb(0, 0, 255), Color::rgb(255, 0, 0));
+    let background = |set, state| {
+        let node = resolved(
+            Node::button("b", "Go")
+                .with_state_style(ControlState::Hovered, VisualStyle::new().background(blue))
+                .with_class(set),
+        );
+        let authored = StyleOverride::new(node.visual_style().clone())
+            .with_states(node.state_styles().clone());
+        Theme::default().resolve(node.kind(), state, &authored).properties().background_override()
+    };
+    let plain = classes!("bg-[#ff0000]");
+    assert_eq!(background(plain, ControlState::Hovered), Some(blue));
+    assert_eq!(background(plain, ControlState::Normal), Some(red));
+    let hover = classes!("hover:bg-[#ff0000]");
+    assert_eq!(background(hover, ControlState::Hovered), Some(red), "the class for that state");
+}
+
 #[test]
 fn environment_variants_follow_the_environment_without_re_rendering() {
     let mut tree = ComponentTree::new(Show(label().with_class(classes!(

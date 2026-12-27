@@ -19,7 +19,7 @@ use rustnative_core::environment::keys;
 use rustnative_core::layout::LayoutDirection;
 use rustnative_core::{
     ColorScheme, Component, ComponentTree, ControlState, DeclarationSet, Event, Node,
-    PointerPrecision, SizeMode, StyleOverride, Theme,
+    PointerPrecision, SizeMode, StyleOverride, Theme, VisualStyle,
 };
 use rustnative_style::{Condition, Direction, Pointer, Scheme, State, Vocabulary};
 use rustnative_web_testing::{Page, StaticServer, browser_or_skip, browser_with_or_skip};
@@ -612,6 +612,94 @@ fn a_later_set_wins_on_every_backend() {
             web.as_str(),
             Some(format!("{expected}px").as_str()),
             "web: {first} then {second} under {env}"
+        );
+    }
+}
+
+/// A typed state style wins over every class without a state, and a class
+/// for the same state wins over it, on every backend.
+#[test]
+fn a_typed_state_style_wins_over_a_stateless_class_on_every_backend() {
+    let radius = |radius| VisualStyle::new().border_radius(radius);
+    let state = |state| Condition { state, ..Condition::ALWAYS };
+    let md = Condition { min_width: Some(768), ..state(Some(State::Hover)) };
+    // (typed state style, the node's sets, environment, expected radius):
+    // the typed style sets 1, the classes 2 and 3.
+    let cases = [
+        (ControlState::Hovered, vec!["rounded-[2px]"], state(Some(State::Hover)), 1),
+        (ControlState::Hovered, vec!["rounded-[2px]"], state(None), 2),
+        (ControlState::Focused, vec!["rounded-[2px]"], state(Some(State::Focus)), 1),
+        (ControlState::Pressed, vec!["rounded-[2px]"], state(Some(State::Active)), 1),
+        (ControlState::Disabled, vec!["rounded-[2px]"], state(Some(State::Disabled)), 1),
+        (ControlState::Hovered, vec!["md:rounded-[2px]"], md, 1),
+        (
+            ControlState::Hovered,
+            vec!["rounded-[3px]", "rounded-[2px]"],
+            state(Some(State::Hover)),
+            1,
+        ),
+        (ControlState::Hovered, vec!["hover:rounded-[2px]"], state(Some(State::Hover)), 2),
+        (
+            ControlState::Hovered,
+            vec!["hover:rounded-[2px]", "rounded-[3px]"],
+            state(Some(State::Hover)),
+            2,
+        ),
+    ];
+    let node = |index: usize| {
+        let (typed, sets, ..) = &cases[index];
+        sets.iter().fold(
+            Node::label(format!("t{index}"), "x")
+                .with_style(radius(9))
+                .with_state_style(*typed, radius(1)),
+            |node, classes| node.with_class(set(classes)),
+        )
+    };
+    for (index, (typed, sets, env, expected)) in cases.iter().enumerate() {
+        let mut tree = ComponentTree::new(Show(node(index)));
+        tree.set_environment(&keys::WINDOW_WIDTH, width_for(*env));
+        let view = tree.view();
+        let authored = StyleOverride::new(view.visual_style().clone())
+            .with_states(view.state_styles().clone());
+        let state = if env.state.is_some() { *typed } else { ControlState::Normal };
+        let native = Theme::default().resolve(view.kind(), state, &authored);
+        assert_eq!(
+            native.properties().border_radius_override(),
+            Some(*expected),
+            "native: {typed:?} against {sets:?} under {env}"
+        );
+    }
+
+    let Some(browser) =
+        browser_or_skip("a_typed_state_style_wins_over_a_stateless_class_on_every_backend")
+    else {
+        return;
+    };
+    let theme = Theme::default();
+    let rendered =
+        rustnative_web::render(&Node::column("root", (0..cases.len()).map(node)), &theme);
+    let page_text = format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>t</title>\
+         <style>{}</style></head><body>{}</body></html>",
+        rendered.css(&theme),
+        rendered.html
+    );
+    let server = StaticServer::start().unwrap();
+    server.set("/", rustnative_web_testing::Response::ok("text/html; charset=utf-8", page_text));
+    let page = browser.page().unwrap();
+    page.goto(&server.url("/")).unwrap();
+    for (index, (typed, sets, env, expected)) in cases.iter().enumerate() {
+        let id = format!("t{index}");
+        emulate(&page, Condition { state: None, ..*env });
+        enter(&page, &id, env.state);
+        let web = page
+            .eval(&format!("getComputedStyle(document.getElementById('{id}')).borderTopLeftRadius"))
+            .unwrap();
+        leave(&page, &id, env.state);
+        assert_eq!(
+            web.as_str(),
+            Some(format!("{expected}px").as_str()),
+            "web: {typed:?} against {sets:?} under {env}"
         );
     }
 }

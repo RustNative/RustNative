@@ -1189,17 +1189,23 @@ const CURSORS = {
 const STATE_SELECTORS = [["hover", ":hover"], ["focus", ":focus"], ["active", ":active"], ["disabled", ":is(:disabled,[aria-disabled=true])"]];
 
 /// `css::visual_rules`.
-/** @param {unknown} style @param {any} states @param {any} opacity @param {any} cursor */
-export function visualRules(style, states, opacity, cursor) {
+/** @param {unknown} style @param {any} opacity @param {any} cursor */
+export function visualRules(style, opacity, cursor) {
   let normal = visualDeclarations(style);
   if (abs(fround(opacity) - 1) > 1.1920929e-7) normal += `opacity:${fixed3(opacity)};`;
   if (cursor) normal += `cursor:${CURSORS[cursor]};`;
-  let rules = normal ? `&{${normal}}` : "";
+  return normal && `&{${normal}}`;
+}
+
+/// `css::state_rules`.
+/** @param {any} states */
+function stateRules(states) {
+  let rules = "";
   for (const [state, selector] of STATE_SELECTORS) {
     const declarations = visualDeclarations(states && states[state]);
     if (declarations) rules += `&${selector}{${declarations}}`;
   }
-  return rules || null;
+  return rules;
 }
 
 /** @param {any} condition @param {any} other */
@@ -1680,13 +1686,14 @@ export class Realizer {
     const classes = ["rn", kind];
     const layout = this.sheet.layout(layoutCss(node.layout, flow, container));
     if (layout) classes.push(layout);
-    const visual = visualRules(node.style, node.states, node.opacity ?? 1, node.cursor);
+    const visual = visualRules(node.style, node.opacity ?? 1, node.cursor);
     if (visual) classes.push(this.sheet.add("v", visual));
-    // One class for all the node's sets, in the order they were added
-    // (`web::node_declaration_rules`); one set keeps its build-time name.
+    // One class for the node's state styles and all its sets, in the order
+    // they were added (`dom.rs`); one set alone keeps its build-time name.
     const declared = (node.sets || []).filter((/** @type {any} */ set) => set.d);
-    if (declared.length === 1) classes.push(this.sheet.add("d", declared[0].rules, declared[0].d));
-    else if (declared.length > 1) classes.push(this.sheet.add("d", declared.map((/** @type {any} */ set) => set.rules).join("")));
+    const states = stateRules(node.states);
+    const text = states + declared.map((/** @type {any} */ set) => set.rules).join("");
+    if (text) classes.push(this.sheet.add("d", text, states || declared[1] ? undefined : declared[0].d));
     const rules = nodeRules(node.layout, flow, node.sets || [], display);
     if (rules) classes.push(this.sheet.add("n", rules));
     const deduped = classes.filter((name, index) => index === 0 || name !== classes[index - 1]);
