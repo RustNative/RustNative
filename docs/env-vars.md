@@ -10,7 +10,11 @@ off); the ones a release build **honours** say why.
 `crates/rustnative-conformance/tests/env_inventory.rs` checks this page
 against the source: every `std::env::var`, `var_os`, and `vars` call in a
 library crate's non-test code is in the table, under the file that makes
-it, and every row names a variable its file still reads. The core reads its
+it, and every row names a variable its file still reads. A name that is not
+written at the call (a helper's argument, a lookup in variables read
+elsewhere) counts too: every string in that code with the shape of a
+variable's name (`TWO_WORDS`), or that is in the table, must be in it for its
+file. The core reads its
 variables in one place, `crates/rustnative-core/src/env.rs`, which applies
 the release rule. Tooling that never ships inside an application (the
 `rustnative` CLI, `rustnative-build`, the macro crates, `rustnative-webgen`,
@@ -50,16 +54,20 @@ only), or **test only** (a test helper compiled into the library).
 | `GDK_BACKEND` | `rustnative-linux/src/desktop/session.rs` | honoured: GTK's own backend choice | Which display server GTK will use. |
 | `WSL_DISTRO_NAME` | `rustnative-linux/src/desktop/session.rs` | honoured: the platform says it is WSL | WSLg detection. |
 | `WSL_INTEROP` | `rustnative-linux/src/desktop/session.rs` | honoured: the platform says it is WSL | WSLg detection. |
-| `LANG` | `rustnative-linux/src/desktop/locale.rs` | honoured: the platform's locale | The user's locale. |
-| `LC_ALL` | `rustnative-linux/src/desktop/locale.rs` | honoured: the platform's locale | The user's locale. |
-| `LC_MESSAGES` | `rustnative-linux/src/desktop/locale.rs` | honoured: the platform's locale | The user's message locale. |
+| `LANG` | `rustnative-linux/src/desktop/locale.rs`, `rustnative-tui/src/session.rs` | honoured: the platform's locale | The user's locale. |
+| `LC_ALL` | `rustnative-linux/src/desktop/locale.rs`, `rustnative-tui/src/session.rs` | honoured: the platform's locale | The user's locale. |
+| `LC_MESSAGES` | `rustnative-linux/src/desktop/locale.rs`, `rustnative-tui/src/session.rs` | honoured: the platform's locale | The user's message locale. |
 | `XDG_ACTIVATION_TOKEN` | `rustnative-linux/src/desktop/single_instance.rs` | honoured: the launcher's focus-stealing token | Hands focus to the running instance. |
 | `DESKTOP_STARTUP_ID` | `rustnative-linux/src/desktop/single_instance.rs` | honoured: the launcher's startup notification id | Hands focus to the running instance (X11). |
-| `TERM` | `rustnative-tui/src/term/mod.rs`, `rustnative-tui/src/term/unix.rs`, `rustnative-tui/src/term/windows.rs`, `rustnative-tui/src/color.rs` | honoured: the terminal's own description | What the terminal supports. |
-| `WT_SESSION` | `rustnative-tui/src/term/windows.rs`, `rustnative-tui/src/color.rs` | honoured: Windows Terminal says it is there | What the terminal supports. |
+| `TERM` | `rustnative-tui/src/term/mod.rs`, `rustnative-tui/src/term/unix.rs`, `rustnative-tui/src/term/windows.rs`, `rustnative-tui/src/color.rs`, `rustnative-tui/src/probe.rs` | honoured: the terminal's own description | What the terminal supports. |
+| `WT_SESSION` | `rustnative-tui/src/term/windows.rs`, `rustnative-tui/src/color.rs`, `rustnative-tui/src/probe.rs` | honoured: Windows Terminal says it is there | What the terminal supports. |
 | `COLORTERM` | `rustnative-tui/src/color.rs` | honoured: the terminal's colour depth | Colour depth. |
-| `TERM_PROGRAM` | `rustnative-tui/src/color.rs` | honoured: the terminal's name | Colour depth. |
+| `TERM_PROGRAM` | `rustnative-tui/src/color.rs`, `rustnative-tui/src/probe.rs` | honoured: the terminal's name | Colour depth, and whether the terminal takes notifications and the clipboard. |
+| `SSH_CONNECTION` | `rustnative-tui/src/probe.rs` | honoured: the SSH server says the session is remote | Whether the terminal is on another machine. |
+| `SSH_TTY` | `rustnative-tui/src/probe.rs` | honoured: the SSH server says the session is remote | Whether the terminal is on another machine. |
 | `NO_COLOR` | `rustnative-tui/src/color.rs` | honoured: the user's choice (no-color.org) | Turns colour off. |
+| `NO_MOTION` | `rustnative-tui/src/session.rs` | honoured: the user's choice, for every terminal program | Reduces motion, unless it is empty or `0`. |
+| `RUSTNATIVE_REDUCED_MOTION` | `rustnative-tui/src/session.rs` | honoured: the user's choice, for these programs alone | Reduces motion, unless it is empty or `0`. |
 | `RUSTNATIVE_TUI_COLORS` | `rustnative-tui/src/color.rs` | honoured: a terminal user's override of a wrong guess | Forces a colour depth. |
 | `RUSTNATIVE_TUI_FPS` | `rustnative-tui/src/session.rs` | honoured: a terminal user's frame-rate choice (slow links) | Frame rate. |
 | `RUSTNATIVE_TUI_MOUSE` | `rustnative-tui/src/session.rs` | honoured: a terminal user's choice to keep the terminal's own selection | Mouse reporting on or off. |
@@ -80,5 +88,9 @@ only), or **test only** (a test helper compiled into the library).
 | `REMOTE_ADDR` | `rustnative-server/src/serverless.rs` | honoured: CGI/WAGI's request | The client's address. |
 | `HTTP_*` | `rustnative-server/src/serverless.rs` | honoured: CGI/WAGI's request headers | The request's headers. |
 | `HTTP_AUTHORIZATION` | `rustnative-durable/src/edge.rs` | honoured: CGI's request header | The request's credentials. |
+| `RUSTNATIVE_LIMIT_DEADLINE_MS` | `rustnative-server/src/serverless.rs` | honoured: the host's limit, as it states it | How long a request may take, in milliseconds. |
+| `RUSTNATIVE_LIMIT_MEMORY_BYTES` | `rustnative-server/src/serverless.rs` | honoured: the host's limit, as it states it | How much memory a request may use. |
+| `RUSTNATIVE_LIMIT_RESPONSE_BYTES` | `rustnative-server/src/serverless.rs` | honoured: the host's limit, as it states it | How large an answer may be. |
+| `RUSTNATIVE_LIMIT_PAYLOAD_BYTES` | `rustnative-server/src/serverless.rs` | honoured: the host's limit, as it states it | How large a request's body may be. |
 | `CARGO_MANIFEST_DIR` | `rustnative-interop/src/lib.rs` | build only: read by `generate_rust` in a build script | The crate being built. |
 | `OUT_DIR` | `rustnative-interop/src/lib.rs` | build only: read by `generate_rust` in a build script | Where generated code goes. |

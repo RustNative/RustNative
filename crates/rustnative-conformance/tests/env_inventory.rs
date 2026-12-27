@@ -13,6 +13,14 @@
 //! computed name (a helper's parameter) makes its file need at least one
 //! row; and every row's name must still appear, quoted, in each file it
 //! lists, so a row cannot outlive the read it describes.
+//!
+//! A computed name is somewhere a literal: an argument of the helper, an
+//! entry of a list, a key looked up in the variables another file collected
+//! ([`names`]). So every literal of a library that has a variable's shape,
+//! or is the name of a row, must be in a row for its file too, whether or
+//! not a read is in sight. One that names something else is in
+//! [`OTHER_NAMES`]. What this does not see is a new name of one word
+//! (`EDITOR`) that is looked up by a computed name.
 
 #![allow(
     clippy::unwrap_used,
@@ -161,8 +169,20 @@ const OS_CALLS: [&str; 4] =
 /// too) and character literals, blanked: a `use` in prose or in test data
 /// is not one.
 fn code_only(text: &str) -> String {
+    code_and_strings(text).0
+}
+
+/// [`code_only`], and what the string literals held, but for the names given
+/// to `env!` and `option_env!`, which are read as the crate is built.
+fn code_and_strings(text: &str) -> (String, Vec<String>) {
     let chars: Vec<char> = text.chars().collect();
     let mut out = String::with_capacity(text.len());
+    let mut strings = Vec::new();
+    let mut keep = |out: &str, string: Option<&[char]>| {
+        if !out.trim_end().ends_with("env!(") {
+            strings.extend(string.map(|string| string.iter().collect::<String>()));
+        }
+    };
     let mut at = 0;
     while let Some(&c) = chars.get(at) {
         let next = chars.get(at + 1).copied();
@@ -191,6 +211,7 @@ fn code_only(text: &str) -> String {
                 let close = (open + 1..chars.len()).find(|&end| {
                     chars[end] == '"' && (1..=hashes).all(|n| chars.get(end + n) == Some(&'#'))
                 });
+                keep(&out, chars.get(open + 1..close.unwrap_or(chars.len())));
                 at = close.map_or(chars.len(), |end| end + 1 + hashes);
                 out.push_str("\"\"");
             } else {
@@ -199,12 +220,14 @@ fn code_only(text: &str) -> String {
             }
         } else if c == '"' {
             at += 1;
+            let start = at;
             while let Some(&c) = chars.get(at) {
                 at += if c == '\\' { 2 } else { 1 };
                 if c == '"' {
                     break;
                 }
             }
+            keep(&out, chars.get(start..at.saturating_sub(1)));
             out.push_str("\"\"");
         } else if c == '\'' && (next == Some('\\') || chars.get(at + 2) == Some(&'\'')) {
             // A character literal (`'"'`, `'\n'`), not a lifetime.
@@ -219,8 +242,44 @@ fn code_only(text: &str) -> String {
             at += 1;
         }
     }
-    out
+    (out, strings)
 }
+
+/// The literals in `text` that have the shape of a variable's name, or are
+/// one of `known`: capitals and digits with an underscore between them.
+fn names(text: &str, known: &BTreeSet<&str>) -> BTreeSet<String> {
+    let shaped = |name: &str| {
+        name.starts_with(|c: char| c.is_ascii_uppercase())
+            && name.contains('_')
+            && name.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    };
+    let strings = code_and_strings(text).1;
+    strings.into_iter().filter(|name| shaped(name) || known.contains(name.as_str())).collect()
+}
+
+/// Literals with the shape of a variable's name that are something else:
+/// the file, and what the name is or starts with.
+const OTHER_NAMES: [(&str, &str); 15] = [
+    // The error codes of a foreign interface.
+    ("rustnative-interop/src/generate.rs", "INVALID_ARGUMENT"),
+    ("rustnative-interop/src/generate.rs", "INVALID_HANDLE"),
+    ("rustnative-interop/src/generate.rs", "TIMED_OUT"),
+    ("rustnative-interop/src/generate.rs", "WRONG_THREAD"),
+    ("rustnative-interop/src/idl.rs", "INVALID_ARGUMENT"),
+    ("rustnative-interop/src/idl.rs", "INVALID_HANDLE"),
+    ("rustnative-interop/src/idl.rs", "TIMED_OUT"),
+    ("rustnative-interop/src/idl.rs", "WRONG_THREAD"),
+    // The environment it makes up for the terminal under test.
+    ("rustnative-tui/src/harness.rs", "COLORTERM"),
+    ("rustnative-tui/src/harness.rs", "TERM"),
+    // Names of messages and windows, for diagnostics.
+    ("rustnative-windows/src/native/message_loop.rs", "WM_"),
+    ("rustnative-windows/src/native/rendering/controls.rs", "CONTAINER_"),
+    ("rustnative-windows/src/native/rendering/tabs.rs", "TCM_INSERTITEMW"),
+    // Set for the program the updater starts, not read.
+    ("rustnative-windows/src/update.rs", "RUSTNATIVE_UPDATE_ROOT"),
+    ("rustnative-windows/src/update.rs", "RUSTNATIVE_VERSION"),
+];
 
 /// Every `use` declaration in `code` ([`code_only`]): its tree, its words
 /// separated by single spaces, and whether it is `pub`.
@@ -509,6 +568,15 @@ fn rows() -> Vec<Row> {
         .collect()
 }
 
+impl Row {
+    /// Whether this is the row of variable `name`: its own, or one for every
+    /// name that starts as it does (`HTTP_*`).
+    fn is_for(&self, name: &str) -> bool {
+        let start = quoted_part(&self.name);
+        self.name == name || (start != self.name && !start.is_empty() && name.starts_with(start))
+    }
+}
+
 /// The part of a row's name a file must quote: all of it, or what comes
 /// before a `<placeholder>` or a `*`.
 fn quoted_part(name: &str) -> &str {
@@ -537,6 +605,55 @@ fn every_environment_read_is_in_the_inventory() {
         }
     }
     assert!(missing.is_empty(), "docs/env-vars.md is missing:\n{}", missing.join("\n"));
+}
+
+// L3-F44: `NO_MOTION`, looked up in what another file collected, and
+// `RUSTNATIVE_LIMIT_MEMORY_BYTES`, read through a helper, were in no row.
+#[test]
+fn every_name_a_library_looks_up_is_in_the_inventory() {
+    let rows = rows();
+    let known = rows.iter().map(|row| row.name.as_str()).collect();
+    let mut missing = Vec::new();
+    let mut others = BTreeSet::new();
+    for (file, text) in &sources() {
+        // The core asks for a variable by name, and reads it in one place.
+        let core = file.starts_with("rustnative-core/");
+        let reader = if core { "rustnative-core/src/env.rs" } else { file };
+        for name in names(text, &known) {
+            let other =
+                OTHER_NAMES.iter().find(|(at, start)| at == file && name.starts_with(start));
+            if let Some(other) = other {
+                others.insert(*other);
+            } else if !rows
+                .iter()
+                .any(|row| row.is_for(&name) && row.files.iter().any(|listed| listed == reader))
+            {
+                missing.push(format!("{file}: `{name}` is named but not listed for {reader}"));
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "docs/env-vars.md is missing (or OTHER_NAMES, if it is no variable):\n{}",
+        missing.join("\n")
+    );
+    assert_eq!(others.len(), OTHER_NAMES.len(), "OTHER_NAMES lists more than {others:?}");
+}
+
+#[test]
+fn a_computed_name_is_seen_wherever_it_is_written() {
+    let text = r##"
+        // "IN_A_COMMENT"
+        let limit = number("LIMIT_BYTES");
+        let locale = ["LC_ALL", r#"LC_RAW"#, "LANG"].iter().find_map(get);
+        let odd = ("Not_ONE", "NOT-ONE", "ONEWORD", "an ERROR_CODE", "_NOR", "1_NOR", "\"");
+        let built = (env!("OUT_DIR"), option_env!( "CI_JOB" ), concat!("PART_", "x"));
+    "##;
+    let found = names(text, &BTreeSet::from(["LANG"]));
+    assert_eq!(
+        found.iter().collect::<Vec<_>>(),
+        ["LANG", "LC_ALL", "LC_RAW", "LIMIT_BYTES", "PART_"]
+    );
 }
 
 // L3-F44
