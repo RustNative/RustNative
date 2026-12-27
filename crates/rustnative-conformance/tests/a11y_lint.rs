@@ -61,8 +61,8 @@ use rustnative_components::{
 use rustnative_conformance::reference::{ReferenceScreen, Variant};
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, CommandId, Component, Event, ImageData, KeyCode,
-    KeyModifiers, LiveRegion, Node, NodeId, Relation, Services, Size, Store, Theme, Window,
-    WindowId,
+    KeyModifiers, LiveRegion, Node, NodeId, Rect, Relation, Services, Size, Store, Theme,
+    VirtualElement, Window, WindowId,
 };
 use rustnative_headless::{HeadlessApp, HeadlessTree, Query};
 
@@ -211,6 +211,76 @@ fn the_lint_finds_what_cannot_be_announced() {
     // The pad has neither a role nor a name.
     let counts = ["icon", "typed", "pad", "bar", "saved", "fine", "ok"].map(of);
     assert_eq!(counts, [1, 1, 2, 1, 1, 0, 0], "{found:#?}");
+}
+
+/// The faults of one node with `info`, without the node they name.
+fn faults_of(info: &AccessibilityInfo) -> Vec<String> {
+    let node = Node::column("it", []).with_accessibility(info.clone());
+    let found = faults(page(Node::column("root", [node])).realized());
+    let what = |fault: String| fault.split_once(") ").expect("names its node").1.to_owned();
+    found.into_iter().map(what).collect()
+}
+
+#[test]
+fn the_lint_asks_a_name_of_each_role_that_needs_one() {
+    use AccessibilityRole as Role;
+    for role in [
+        // Shown.
+        Role::Image,
+        Role::Dialog,
+        Role::ProgressBar,
+        // Operated.
+        Role::Button,
+        Role::TextInput,
+        Role::CheckBox,
+        Role::RadioButton,
+        Role::Slider,
+        Role::ComboBox,
+        Role::SpinButton,
+        Role::Link,
+        Role::Tab,
+        Role::MenuItem,
+    ] {
+        let info = AccessibilityInfo::new(role);
+        assert_eq!(faults_of(&info), ["has no name"], "{role:?}");
+        assert_eq!(faults_of(&info.clone().name(" ")), ["has no name"], "{role:?}, a blank one");
+        assert_eq!(faults_of(&info.name("Named")), [""; 0], "{role:?}, named");
+    }
+    // A list needs one only where the keyboard stops at it.
+    let list = AccessibilityInfo::new(Role::List);
+    assert_eq!(faults_of(&list), [""; 0]);
+    assert_eq!(faults_of(&list.focusable(true)), ["has no name"]);
+    // A decorative image has no role.
+    assert_eq!(faults_of(&AccessibilityInfo::new(Role::None)), [""; 0]);
+}
+
+#[test]
+fn the_lint_finds_a_live_region_nothing_exposes_and_a_status_that_is_none() {
+    use AccessibilityRole as Role;
+    let live = |role, live| AccessibilityInfo::new(role).name("Saved").live(live);
+    for region in [LiveRegion::Polite, LiveRegion::Assertive] {
+        let nothing = faults_of(&live(Role::None, region));
+        assert_eq!(nothing, ["is a live region nothing exposes"], "{region:?}");
+        for role in [Role::Status, Role::Alert, Role::Group] {
+            assert_eq!(faults_of(&live(role, region)), [""; 0], "{role:?}, {region:?}");
+        }
+    }
+    for role in [Role::Status, Role::Alert] {
+        let off = faults_of(&live(role, LiveRegion::Off));
+        assert_eq!(off, ["reports status and is not a live region"], "{role:?}");
+    }
+}
+
+#[test]
+fn the_lint_finds_a_drawn_element_with_no_name() {
+    use AccessibilityRole as Role;
+    let bar = |key, info| VirtualElement::new(key, info, Rect::new(0, 0, 10, 10));
+    let chart = AccessibilityInfo::new(Role::Canvas)
+        .name("Sales by quarter")
+        .element(bar("q1", AccessibilityInfo::new(Role::Image).name("Q1: 40")));
+    assert_eq!(faults_of(&chart), [""; 0]);
+    let chart = chart.element(bar("q2", AccessibilityInfo::new(Role::Image)));
+    assert_eq!(faults_of(&chart), ["draws an element with no name"]);
 }
 
 #[test]
