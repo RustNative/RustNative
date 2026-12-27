@@ -82,7 +82,10 @@ HTML semantics first, ARIA where HTML has none:
 - `labelled_by`, `described_by`, and `controls` as `aria-labelledby`,
   `aria-describedby`, and `aria-controls`, resolved to the element ids of the
   named nodes (a key names a node of the naming node's own component, or
-  nothing);
+  nothing; a `RelationTarget`, which `ComponentContext::relation_target`
+  makes, the node of the component that made it. In the props of an island
+  or a WebAssembly subtree it names a node of the page that is in no island:
+  one in another island is not found);
 - the automation id as `data-automation-id`.
 
 Hidden nodes carry the `hidden` attribute, which the base stylesheet makes

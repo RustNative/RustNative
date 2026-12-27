@@ -439,6 +439,38 @@ fn needs_escape(key: &str) -> bool {
     key.contains('~') || key.starts_with('#')
 }
 
+/// What the key of a node outside the reader's own tree begins with, where
+/// a [`crate::RelationTarget`] names it on a wire: then [`key_of`] of that
+/// node. [`key_of`] writes a digit after the `#` of a node without a key,
+/// and escapes a key that starts with one, so no node has such a key.
+const OUTSIDE: &str = "#^";
+
+/// A relationship's target as props carry it: a key of the component that
+/// declares the relationship, or (`placed`) a node of the sender's tree.
+pub(crate) fn relation_key(id: NodeId, placed: bool) -> String {
+    let key = key_of(id);
+    // One read off a wire already says so, and goes on unchanged.
+    if placed && !key.starts_with(OUTSIDE) { format!("{OUTSIDE}{key}") } else { key }
+}
+
+/// What [`relation_key`] wrote, or `None` for a text it never writes.
+pub(crate) fn read_relation_key(key: &str) -> Option<(NodeId, bool)> {
+    if key.strip_prefix(OUTSIDE).is_some_and(|node| !node.is_empty()) {
+        return Some((NodeId::outside(key), true));
+    }
+    let local = own_key(key)?;
+    Some((NodeId::from_key(local), false))
+}
+
+/// The local key a root key on a wire stands for ([`key_of`]'s plain or
+/// escaped form), or `None` for any other key.
+fn own_key(key: &str) -> Option<&str> {
+    match key.strip_prefix('~') {
+        Some(local) => needs_escape(local).then_some(local),
+        None => (!needs_escape(key)).then_some(key),
+    }
+}
+
 /// The identity a node read off a wire gets for `key`: a root key the
 /// sender wrote ([`key_of`]'s plain or escaped form) is the receiver's own
 /// key of that name, so a tree that makes the trip equals the one sent;
@@ -446,11 +478,7 @@ fn needs_escape(key: &str) -> bool {
 /// [`key_of`] never writes) gets an identity of its own that gives the key
 /// back. Neither is pinned (see `NodeId::from_key`).
 fn wire_id(key: &str) -> NodeId {
-    let own = match key.strip_prefix('~') {
-        Some(local) => needs_escape(local).then_some(local),
-        None => (!needs_escape(key)).then_some(key),
-    };
-    match own {
+    match own_key(key) {
         Some(local) => NodeId::from_wire(local, true),
         None => NodeId::from_wire(key, false),
     }
@@ -727,6 +755,35 @@ mod tests {
     use super::*;
     use crate::input::InputInterest;
     use crate::layout::LayoutStyle;
+
+    // What an island's props say of a node outside it (U36's rest): the
+    // node, and none of the island's own, whatever their keys are.
+    #[test]
+    fn a_relation_target_off_a_wire_names_only_the_node_it_named() {
+        use crate::RelationTarget;
+        let text = |target: &RelationTarget| serde_json::to_value(target).unwrap();
+        let read = |key: &str| serde_json::from_value::<RelationTarget>(key.into());
+        let owner = crate::ComponentId::next(&mut 3);
+        for (key, sent) in [("title", "#^title"), ("#^title", "#^~#^title"), ("a~b", "#^~a~b")] {
+            let target = RelationTarget::of(crate::ComponentId::ROOT, key);
+            assert_eq!(text(&target), sent);
+            let arrived = read(sent).unwrap();
+            assert_eq!(text(&arrived), sent, "it goes on as it came");
+            assert_ne!(arrived, target);
+            assert_ne!(arrived, RelationTarget::from(key));
+            assert_ne!(arrived, RelationTarget::from(sent), "nor a key that looks like it");
+        }
+        let sent = text(&RelationTarget::of(owner, "title"));
+        assert_eq!(sent, format!("#^{}~title", owner.get()));
+        // A key of the declaring component stays one.
+        for (key, sent) in [("title", "title"), ("#^title", "~#^title"), ("4~x", "~4~x")] {
+            assert_eq!(text(&key.into()), sent);
+            assert_eq!(read(sent).unwrap(), key.into());
+        }
+        for key in ["#^", "4~x", "#7", "~plain"] {
+            assert!(read(key).is_err(), "{key}");
+        }
+    }
 
     fn through_json(node: &Node) -> WireNode {
         serde_json::from_str(&serde_json::to_string(&WireNode::from_node(node)).unwrap()).unwrap()

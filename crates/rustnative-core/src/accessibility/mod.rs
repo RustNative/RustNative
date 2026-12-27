@@ -40,7 +40,9 @@
 //! component refers to *that* component's `"title"`. A field in a child
 //! component is labelled by its parent's node through a [`RelationTarget`]
 //! the parent makes ([`crate::ComponentContext::relation_target`]) and hands
-//! down in the child's props. A target that does not resolve to a node in
+//! down in the child's props. It serializes, so the props of an island (a
+//! component the browser runs) can hold one, for a node of the page that is
+//! in no island. A target that does not resolve to a node in
 //! the current tree is ignored, not an error: relationships are advisory
 //! metadata.
 

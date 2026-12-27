@@ -1465,8 +1465,14 @@ export class Realizer {
   }
   /** @param {string} key */
   elementId(key) { return this.scope + key; }
+  /// The element id of the node a relationship names: one realized here, or
+  /// (`#^`, a `RelationTarget` in an island's props) one of the page's.
   /** @param {string} key */
-  related(key) { return this.keys.has(key) ? this.scope + key : null; }
+  related(key) {
+    if (this.keys.has(key)) return this.scope + key;
+    const id = key.startsWith("#^") && key.slice(2);
+    return id && globalThis.document?.getElementById(id) ? id : null;
+  }
   /** @param {unknown} node */
   root(node) { return this.element(node, { t: "root" }); }
   /** @param {any} node @param {unknown} flow */

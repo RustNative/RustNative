@@ -116,6 +116,138 @@ impl Component for Shelved {
     }
 }
 
+/// A field named and described by whatever nodes its props say.
+#[rustnative_web::client]
+pub mod field {
+    use rustnative_core::{
+        AccessibilityInfo, AccessibilityRole, Event, Node, NodeId, RelationTarget,
+    };
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Field {
+        pub label: Option<RelationTarget>,
+        pub help: Option<RelationTarget>,
+        pub presses: i32,
+    }
+
+    impl Field {
+        pub fn update(&mut self, event: Event, _fx: &mut Effects<()>) {
+            if let Event::Click { target } = event {
+                if target == NodeId::from_key("press") {
+                    self.presses += 1;
+                }
+            }
+        }
+
+        pub fn view(&self) -> Node {
+            let mut info = AccessibilityInfo::new(AccessibilityRole::TextInput);
+            if let Some(label) = self.label {
+                info = info.labelled_by(label);
+            }
+            if let Some(help) = self.help {
+                info = info.described_by(help).described_by("title");
+            }
+            Node::column(
+                "field",
+                [
+                    Node::label("title", format!("Pressed {}", self.presses)),
+                    Node::text_input("input", "").with_accessibility(info),
+                    Node::button("press", "Press"),
+                ],
+            )
+        }
+    }
+}
+
+/// A caption, under the key the island has one of its own, and the fields
+/// it names: one by the caption and one, from `inner`, by a caption of a
+/// component that is not the page's root.
+struct Labelled {
+    inner: bool,
+}
+
+impl Component for Labelled {
+    type Props = bool;
+    type Message = ();
+    fn new(inner: bool) -> Self {
+        Self { inner }
+    }
+    fn props(&self) -> &bool {
+        &self.inner
+    }
+    fn set_props(&mut self, inner: bool) {
+        self.inner = inner;
+    }
+    fn view(&self) -> Node {
+        Node::column("labelled", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let props = field::Field {
+            label: Some(context.relation_target("title")),
+            help: Some(context.relation_target("help")),
+            presses: 0,
+        };
+        let island = context.child_with_props::<Client<field::Field>, _>("in", props, Client::new);
+        let name = if self.inner { "Town" } else { "Name" };
+        let mut children = vec![
+            Node::label("title", name),
+            Node::label("help", format!("{name} as posted")),
+            island,
+        ];
+        if !self.inner {
+            children.push(context.child_with_props::<Labelled, _>("inner", true, Labelled::new));
+        }
+        Node::column("labelled", children)
+    }
+}
+
+// An island's node could not name a label outside it: a target did not
+// serialize, and an island's props must.
+#[test]
+fn a_label_of_the_page_names_a_field_in_an_island() {
+    let folder = fresh("labelled");
+    let site = Site::new().page("/", || {
+        Page::new::<Labelled>(Head::new("Labelled", "Fields a page's captions name."), false)
+    });
+    let report = site.export(&folder).unwrap();
+    let html = std::fs::read_to_string(folder.join("index.html")).unwrap();
+    assert!(html.contains("aria-labelledby=\"title\""), "{html}");
+    let browser = browser_or_skip("a_label_of_the_page_names_a_field_in_an_island");
+    let server = StaticServer::start().unwrap();
+    serve(&server, &folder, &report, "script-src 'self'");
+    std::fs::remove_dir_all(&folder).unwrap();
+    let Some(browser) = browser else { return };
+    let page = browser.page().unwrap();
+    page.goto(&server.url("/")).unwrap();
+    let wait = std::time::Duration::from_secs(10);
+    page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", wait).unwrap();
+    // As sent, then as the browser wrote it again.
+    for presses in 0..2 {
+        for (island, name) in ["Name", "Town"].into_iter().enumerate() {
+            page.find_accessible("textbox", name).unwrap();
+            let described = format!(
+                "document.getElementById('i{island}-input').getAttribute('aria-describedby').split(' ')\
+                 .map((id) => document.getElementById(id).textContent).join(', ')"
+            );
+            assert_eq!(
+                page.eval(&described).unwrap(),
+                format!("{name} as posted, Pressed {presses}")
+            );
+            page.click(&format!("#i{island}-press")).unwrap();
+            let pressed = format!(
+                "document.getElementById('i{island}-title').textContent === 'Pressed {}'",
+                presses + 1
+            );
+            page.wait_until(&pressed, wait).unwrap();
+        }
+    }
+    let console = page.console();
+    assert!(console.iter().all(|line| !line.contains("rn:mismatch")), "{console:?}");
+}
+
 #[rustnative_web::client]
 pub mod tally {
     use rustnative_core::{Event, Node, NodeId};

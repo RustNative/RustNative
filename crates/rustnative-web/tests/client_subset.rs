@@ -1214,6 +1214,7 @@ fn every_framework_type_is_copied_as_rust_copies_it() {
     let rust: std::collections::BTreeMap<String, bool> = types![
         rustnative_core::Node,
         rustnative_core::NodeId,
+        rustnative_core::RelationTarget,
         rustnative_core::Event,
         rustnative_core::KeyCode,
         rustnative_core::KeyModifiers,

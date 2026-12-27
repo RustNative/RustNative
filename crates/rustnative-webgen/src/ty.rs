@@ -65,6 +65,7 @@ impl IntK {
 pub static FRAMEWORK: &[(&str, Ty, bool)] = &[
     ("Node", Ty::Node, false),
     ("NodeId", Ty::NodeId, true),
+    ("RelationTarget", Ty::Relation, true),
     ("Event", Ty::Event, false),
     ("KeyCode", Ty::KeyCode, true),
     ("KeyModifiers", Ty::Modifiers, true),
@@ -158,6 +159,8 @@ pub enum Ty {
     // Framework types.
     Node,
     NodeId,
+    /// `RelationTarget`, by the text it serializes as.
+    Relation,
     Event,
     Effects(Box<Ty>),
     KeyCode,
@@ -297,6 +300,7 @@ impl Ty {
                 | Self::Str
                 | Self::Unit
                 | Self::NodeId
+                | Self::Relation
                 | Self::Alignment
                 | Self::Overflow
                 | Self::Direction

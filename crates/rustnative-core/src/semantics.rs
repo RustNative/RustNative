@@ -265,6 +265,21 @@ struct Relationships {
 /// the component that declares the relationship, or the node of another
 /// component that made this with [`crate::ComponentContext::relation_target`]
 /// (see "Relationship keys" in [`crate::accessibility`]).
+///
+/// It serializes, so an island's props can hold one: a node of the page
+/// outside every island, which the island's field is labelled by. Read
+/// back, it names that node and none of the reader's own, whatever their
+/// keys are.
+///
+/// ```
+/// use rustnative_core::RelationTarget;
+///
+/// let own = RelationTarget::from("title");
+/// let sent = serde_json::to_string(&own)?;
+/// assert_eq!(sent, "\"title\"");
+/// assert_eq!(serde_json::from_str::<RelationTarget>(&sent)?, own);
+/// # Ok::<(), serde_json::Error>(())
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct RelationTarget {
     id: NodeId,
@@ -283,6 +298,25 @@ impl RelationTarget {
             NodeId::scoped(owner, local)
         };
         Self { id, placed: true }
+    }
+}
+
+impl serde::Serialize for RelationTarget {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&crate::wire::relation_key(self.id, self.placed))
+    }
+}
+
+/// For props of one's own. A target outside the reader's tree is kept for the
+/// rest of the program, so one that a stranger sends does not belong here:
+/// each new text would stay.
+impl<'de> serde::Deserialize<'de> for RelationTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let key = String::deserialize(deserializer)?;
+        let (id, placed) = crate::wire::read_relation_key(&key).ok_or_else(|| {
+            serde::de::Error::invalid_value(serde::de::Unexpected::Str(&key), &"a relation target")
+        })?;
+        Ok(Self { id, placed })
     }
 }
 

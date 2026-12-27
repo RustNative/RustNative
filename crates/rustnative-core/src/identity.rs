@@ -393,6 +393,18 @@ impl NodeId {
         Self(u128::from(interned))
     }
 
+    /// The id a [`crate::RelationTarget`] read off a wire as `key` has, in
+    /// the namespace of wire keys. Pinned as [`Self::from_key`] pins: props
+    /// read outside a render keep the target for as long as they like.
+    pub(crate) fn outside(key: &str) -> Self {
+        let interned = KEY_INTERNER.with(|interner| {
+            let mut interner = interner.borrow_mut();
+            let pinned = interner.rendering == 0;
+            interner.intern_in(key, true, pinned)
+        });
+        Self(u128::from(interned))
+    }
+
     /// Whether this node's key is pinned (kept for good).
     #[cfg(test)]
     pub(crate) fn is_pinned(self) -> bool {
