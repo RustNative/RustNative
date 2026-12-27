@@ -144,6 +144,10 @@ const TESTS: &[(&str, Test)] = &[
         "styling::what_inherits_a_direction_turns_with_the_container_or_the_window_that_does",
         styling::what_inherits_a_direction_turns_with_the_container_or_the_window_that_does,
     ),
+    (
+        "styling::a_view_made_anew_lies_and_reads_as_in_a_fresh_window",
+        styling::a_view_made_anew_lies_and_reads_as_in_a_fresh_window,
+    ),
     ("styling::the_safe_area_is_the_windows_insets", styling::the_safe_area_is_the_windows_insets),
     (
         "accessibility::the_tree_carries_the_portable_model",

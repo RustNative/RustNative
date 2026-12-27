@@ -751,6 +751,7 @@ impl Renderer {
     fn update_node(&mut self, node: &TreeNode, window: HWND) -> Result<(), Error> {
         if controls::needs_replacement(&self.registry, node) {
             self.remove_node(node.id, window);
+            self.direction.replaced(&self.snapshot, node.id);
             return self.insert_node(node, window);
         }
         self.apply_node(node, false)
@@ -878,7 +879,8 @@ impl Renderer {
     }
 
     /// Puts `id`'s window into `parent`'s, or `window` itself. Windows takes
-    /// the keyboard from a window it reparents, so it is given back.
+    /// the keyboard from a window it reparents, so it is given back. It keeps
+    /// where the window was on the screen, so the node is placed again.
     fn reparent(&mut self, id: NodeId, parent: Option<NodeId>, window: HWND) {
         let Some(object) = self.registry.get(id) else {
             return;
@@ -890,6 +892,7 @@ impl Renderer {
         //
         // `SetParent` returns the *previous* parent handle, not a status.
         informational(unsafe { SetParent(object.hwnd(), parent_hwnd) });
+        self.positioned.remove(&id);
         if let Some(focus) = focus {
             focus_window(focus);
             self.keyboard_moved = true;

@@ -16,6 +16,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use rustnative_conformance::walk::{Step, Walk, steps};
 use rustnative_core::{
     Alignment, Application, ColumnStyle, Component, ComponentContext, EdgeInsets, Event,
     LayoutDirection, LayoutStyle, MenuBar, MenuItem, Node, PanicPolicy, Size, SizeMode, Window,
@@ -1551,5 +1552,135 @@ fn native_what_inherits_a_direction_turns_with_the_container_or_the_window_that_
                 check(&harness, turn, base);
             }
         }
+    }
+}
+
+/// Where a node lies in its parent (left, top, right, bottom, from the
+/// parent's top left corner on the screen), and whether it reads from the
+/// right.
+type Lies = (&'static str, [i32; 4], bool);
+
+/// What each of `walk` leaves of its nodes in one window that shows them in
+/// turn.
+fn walked(walk: &[Step]) -> Vec<Vec<Lies>> {
+    let shown = Rc::new(RefCell::new(walk[0].view.clone()));
+    let mut application = Application::new(Walk::new(Rc::clone(&shown)), window("walk"));
+    application.set_locale(rustnative_core::Locale::new(walk[0].locale));
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let mut seen = Vec::new();
+    for step in walk {
+        *shown.borrow_mut() = step.view.clone();
+        harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+            runtime.with_application(|application| {
+                application.set_locale(rustnative_core::Locale::new(step.locale));
+            });
+        });
+        harness.click(WindowId::PRIMARY, "next");
+        let on_screen = |key: &str| {
+            let hwnd = harness.expect_control(WindowId::PRIMARY, key);
+            (hwnd, super::util::window_rect(hwnd).expect("a live window"))
+        };
+        let lies = |(key, parent): &(&'static str, &'static str)| {
+            let ((hwnd, own), (_, around)) = (on_screen(key), on_screen(parent));
+            let sides = [
+                own.left - around.left,
+                own.top - around.top,
+                own.right - around.left,
+                own.bottom - around.top,
+            ];
+            (*key, sides, super::rendering::direction::is_rtl(hwnd))
+        };
+        seen.push(step.nodes.iter().map(lies).collect());
+    }
+    seen
+}
+
+/// Review of U20c: what a render changes is all it may leave another way
+/// than a window that shows the last tree alone.
+#[test]
+fn native_a_tree_lies_and_reads_the_same_whatever_was_shown_before() {
+    // The first; and, of the first forty, some that met an object made anew.
+    for seed in [0, 5, 22, 39] {
+        let walk = steps(seed, 8);
+        for (at, (step, seen)) in walk.iter().zip(walked(&walk)).enumerate() {
+            let fresh = walked(std::slice::from_ref(step)).remove(0);
+            assert_eq!(seen, fresh, "seed {seed}, step {at}, in {}", step.locale);
+        }
+    }
+}
+
+fn sized(width: u32, own: Option<LayoutDirection>) -> LayoutStyle {
+    let mut layout = LayoutStyle::new()
+        .width(SizeMode::Fixed(width))
+        .height(SizeMode::Fixed(30))
+        .align_self(Alignment::Start);
+    layout.direction = own;
+    layout
+}
+
+/// Two trees with one root, and what is asked of the second, from a window
+/// that showed the first and from a fresh one.
+fn after_the_first(
+    locale: &'static str,
+    nodes: &[(&'static str, &'static str)],
+    trees: [Vec<Node>; 2],
+) -> [Vec<Lies>; 2] {
+    let step = |mut children: Vec<Node>| {
+        children.insert(0, Node::button("next", "Next"));
+        Step { view: Node::column("root", children), locale, nodes: nodes.to_vec() }
+    };
+    let [first, second] = trees.map(step);
+    let first = Step { nodes: Vec::new(), ..first };
+    let fresh = walked(std::slice::from_ref(&second)).remove(0);
+    [walked(&[first, second]).remove(1), fresh]
+}
+
+// Review of U20c: a control made anew was not told the direction of its own
+// that the one before it had been told.
+#[test]
+fn native_a_control_replaced_on_an_update_reads_as_its_node_does() {
+    use rustnative_core::Control;
+    type Make = fn(LayoutStyle) -> Node;
+    let makes: [Make; 5] = [
+        |layout| Node::label_with_layout("n", "Ab", layout),
+        |layout| Node::button_with_layout("n", "Ab", layout),
+        |layout| Node::column_with_layout("n", [], layout, ColumnStyle::new()),
+        |layout| {
+            let label = "Ab".to_owned();
+            Node::control_with_layout("n", Control::Checkbox { label, checked: false }, layout)
+        },
+        |layout| {
+            let label = "Ab".to_owned();
+            Node::control_with_layout("n", Control::Toggle { label, on: false }, layout)
+        },
+    ];
+    for (locale, own) in [("ar-EG", LayoutDirection::Ltr), ("en-GB", LayoutDirection::Rtl)] {
+        // Each in the place of the one before it.
+        for (at, to) in makes.iter().enumerate() {
+            let from = makes[(at + makes.len() - 1) % makes.len()];
+            let trees = [from, *to].map(|make| vec![make(sized(100, Some(own)))]);
+            let [seen, fresh] = after_the_first(locale, &[("n", "root")], trees);
+            assert_eq!(seen[0].2, own.is_rtl(), "{at} in {locale}");
+            assert_eq!(seen, fresh, "{at} in {locale}");
+        }
+    }
+}
+
+// Review of U20c: a window keeps its place on the screen as it changes
+// parents, which was taken for the place it had in the old one.
+#[test]
+fn native_a_node_moved_into_a_container_made_in_the_same_render_lies_in_it() {
+    let leaf = || Node::column_with_layout("leaf", [], sized(50, None), ColumnStyle::new());
+    let within = |key: &str, children: Vec<Node>| {
+        let plain = ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0);
+        Node::column_with_layout(key, children, sized(300, Some(LayoutDirection::Ltr)), plain)
+    };
+    for locale in ["en-GB", "ar-EG"] {
+        let trees =
+            [vec![within("a", vec![leaf()])], vec![within("a", vec![]), within("b", vec![leaf()])]];
+        let [seen, fresh] = after_the_first(locale, &[("leaf", "b")], trees);
+        assert_eq!(seen[0].1[0], 0, "in {locale}");
+        assert_eq!(seen, fresh, "in {locale}");
     }
 }

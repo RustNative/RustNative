@@ -74,9 +74,20 @@ impl Directions {
         }
     }
 
+    /// Takes in that the host made the object of `id` anew, which an update
+    /// may ask of it: the new one was told nothing, and what was inside the
+    /// old one lies in it now. [`Self::settle`] gives them all again.
+    pub fn replaced(&mut self, snapshot: &TreeSnapshot, id: NodeId) {
+        for id in std::iter::once(id).chain(snapshot.child_ids(id).iter().copied()) {
+            self.known.remove(&id);
+            self.pending.push(id);
+        }
+    }
+
     /// Every node of `snapshot` whose own effective direction, or its
-    /// parent's, is another than at the last call, with its own; `base` is
-    /// the window's direction. Visits only those and where they begin: a
+    /// parent's, is another than at the last call, or whose object is a new
+    /// one, with its own; `base` is the window's direction. Visits only
+    /// those and where they begin: a
     /// node that has a direction of its own, or that changed parents within
     /// one direction, ends the search.
     #[must_use]
@@ -201,6 +212,21 @@ mod tests {
                 assert_eq!(tree.turned(&view(None, other), base), []);
             }
         }
+    }
+
+    // Review of U20c: an object made anew was told nothing of its direction.
+    #[test]
+    fn what_a_host_made_anew_is_told_again_with_what_lies_in_it() {
+        let mut tree = Tree(TreeSnapshot::default(), Directions::default());
+        let view = view(Some(Rtl), Ltr);
+        tree.turned(&view, Ltr);
+        tree.1.replaced(&tree.0, NodeId::from_key("box"));
+        let mut wanted = all(&["box", "child", "inner", "other"], Rtl);
+        wanted[3].1 = Ltr;
+        assert_eq!(tree.turned(&view, Ltr), wanted, "not what lies deeper");
+        tree.1.replaced(&tree.0, NodeId::from_key("child"));
+        assert_eq!(tree.turned(&view, Ltr), all(&["child"], Rtl));
+        assert_eq!(tree.turned(&view, Ltr), [], "once");
     }
 
     #[test]

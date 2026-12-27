@@ -358,9 +358,7 @@ fn a_long_list_is_where_it_was_after_a_reload_and_after_going_back() {
     .unwrap();
     assert_eq!(page.eval("shown()").unwrap(), json!([400_000, -5]));
 
-    page.eval("globalThis.before = true").unwrap();
-    page.call("Page.reload", json!({})).unwrap();
-    page.wait_until("!globalThis.before", WAIT).unwrap();
+    reload(&page);
     ready(&page);
     page.eval("settled()").unwrap();
     assert_eq!(page.eval("shown()").unwrap(), json!([400_000, -5]), "reloaded");
@@ -426,9 +424,7 @@ fn a_list_the_style_sheet_hides_is_where_it_was_once_it_is_displayed() {
         assert_eq!(page.eval("shown()").unwrap(), json!([first, -5]));
 
         wide(&page, 400);
-        page.eval("globalThis.before = true").unwrap();
-        page.call("Page.reload", json!({})).unwrap();
-        page.wait_until("!globalThis.before", WAIT).unwrap();
+        reload(&page);
         ready(&page);
         page.eval("settled()").unwrap();
         assert_eq!(page.eval(boxes).unwrap(), json!(0), "hidden, of {count}");
@@ -450,6 +446,161 @@ fn a_list_the_style_sheet_hides_is_where_it_was_once_it_is_displayed() {
     assert_eq!(page.eval(boxes).unwrap(), json!(0));
     wide(&page, 800);
     assert_eq!(page.eval("shown()").unwrap(), json!([524_388, 0]));
+}
+
+/// Reloads the page `page` shows; returns before its islands begin.
+fn reload(page: &Page) {
+    page.eval("globalThis.before = true").unwrap();
+    page.call("Page.reload", json!({})).unwrap();
+    page.wait_until("!globalThis.before", WAIT).unwrap();
+}
+
+// Review of U20c: lists were put back once the last island had begun, which
+// threw back one that a person had scrolled while a module was loading.
+#[test]
+fn a_list_scrolled_while_another_island_loads_stays_where_it_is() {
+    let Some(site) = Site::start("a_list_scrolled_while_another_island_loads_stays_where_it_is")
+    else {
+        return;
+    };
+    let slow = "await new Promise((done) => { globalThis.go = done; }); \
+                export default (rn) => ({ name: 'slow', shape: 's', message: null, init: null, \
+                update() {}, view: () => rn.label('s', 'slow') });";
+    site.server.set("/slow.js", Response::ok("text/javascript", slow));
+    site.server.set("/list.js", Response::ok("text/javascript", LIST_MODULE));
+    let range = json!({ "first": 0, "last_exclusive": 14 });
+    let state = json!({ "count": 100_000, "range": range, "row": false });
+    let islands = [
+        json!({ "i": 0, "kind": "client", "name": "list", "m": "/list.js", "fresh": true, "s": state }),
+        json!({ "i": 1, "kind": "client", "name": "slow", "m": "/slow.js", "fresh": true, "s": {} }),
+    ];
+    site.page("/", &format!("<style>{LAYER_ORDER}@layer rn-base{{{BASE_CSS}}}</style>"), &islands);
+    let begun = "document.querySelector('#i0-list [data-index]') && globalThis.go";
+    let is_ready = "document.documentElement.hasAttribute('data-rn-ready')";
+    let scrolled = |page: &Page, to: u32| {
+        page.eval(&format!("(async () => {{ list().scrollTop = {to}; await settled(); }})()"))
+            .unwrap();
+    };
+    for left in [0, 20_000] {
+        let page = site.browser.page().unwrap();
+        page.goto(&site.server.url("/")).unwrap();
+        page.wait_until(begun, WAIT).unwrap();
+        page.eval("go()").unwrap();
+        ready(&page);
+        scrolled(&page, left);
+        reload(&page);
+        page.wait_until(begun, WAIT).unwrap();
+        // Put back as its own island began, not with the last one.
+        page.eval("settled()").unwrap();
+        assert_eq!(page.eval("shown()").unwrap(), json!([left / 20, 0]), "left at {left}");
+        scrolled(&page, 6000);
+        assert_eq!(page.eval(is_ready).unwrap(), json!(false), "the other one is loading");
+        page.eval("go()").unwrap();
+        ready(&page);
+        page.eval("settled()").unwrap();
+        assert_eq!(page.eval("shown()").unwrap(), json!([300, 0]), "left at {left}");
+    }
+}
+
+// Review of U20c: the same of one the server rendered, scrolled before its
+// own island begins, be it on the server's elements or on new ones.
+#[test]
+fn a_list_scrolled_before_its_own_island_begins_stays_where_it_is() {
+    let Some(site) = Site::start("a_list_scrolled_before_its_own_island_begins_stays_where_it_is")
+    else {
+        return;
+    };
+    let late = "await new Promise((done) => { globalThis.go = done; });";
+    // With a text in each item: markup has no empty one.
+    let module = LIST_MODULE.replace(r#", "", sized"#, r#", "-", sized"#);
+    assert_ne!(module, LIST_MODULE);
+    site.server.set("/list.js", Response::ok("text/javascript", format!("{late}{module}")));
+    let range = json!({ "first": 0, "last_exclusive": 14 });
+    let island = json!({
+        "i": 0, "kind": "client", "name": "list", "m": "/list.js", "fresh": true,
+        "s": { "count": 100_000, "range": range, "row": false },
+    });
+    let style = format!("<style>{LAYER_ORDER}@layer rn-base{{{BASE_CSS}}}</style>");
+    site.page("/", &style, std::slice::from_ref(&island));
+    let page = site.browser.page().unwrap();
+    page.goto(&site.server.url("/")).unwrap();
+    page.wait_until("globalThis.go", WAIT).unwrap();
+    page.eval("go()").unwrap();
+    ready(&page);
+    // What the server would have rendered.
+    let markup = page.eval("document.querySelector('[data-rn-i]').outerHTML").unwrap();
+    let rules = page
+        .eval(
+            r"[...document.adoptedStyleSheets].flatMap((sheet) => [...sheet.cssRules])
+  .map((rule) => rule.cssText).join('')",
+        )
+        .unwrap();
+    let mut attached = island.clone();
+    attached["fresh"] = json!(false);
+    attached["persist"] = json!(true);
+    let data = json!({ "config": { "version": "v1" }, "islands": [attached] });
+    let html = format!(
+        "<!doctype html><html lang=\"en\" data-rn-build=\"v1\"><head><meta charset=\"utf-8\">\
+         <title>served</title><link rel=\"icon\" href=\"data:,\"></head><body>{style}<style>{}</style>\
+         {}\
+         <script type=\"application/json\" id=\"rn-data\">{data}</script>\
+         <script type=\"module\" src=\"/rn.js\"></script></body></html>",
+        rules.as_str().unwrap(),
+        markup.as_str().unwrap()
+    );
+    site.server.set("/served", Response::ok("text/html; charset=utf-8", html));
+
+    let page = site.browser.page().unwrap();
+    page.goto(&site.server.url("/served")).unwrap();
+    let scroll = |page: &Page, to: u32| {
+        page.wait_until("globalThis.go", WAIT).unwrap();
+        page.eval(&format!("document.getElementById('i0-list').scrollTop = {to}")).unwrap();
+        page.eval("globalThis.served = document.getElementById('i0-list'); go()").unwrap();
+        ready(page);
+        page.eval("settled()").unwrap();
+    };
+    // Nothing is kept: the server's element, and its items are asked for.
+    scroll(&page, 6000);
+    assert_eq!(page.eval("[shown(), served === list()]").unwrap(), json!([[300, 0], true]));
+    // Its state is, with other items than the server's: a new element.
+    reload(&page);
+    scroll(&page, 9000);
+    assert_eq!(page.eval("[shown(), served === list()]").unwrap(), json!([[450, 0], false]));
+    // Nobody scrolls: where the page was left.
+    reload(&page);
+    page.wait_until("globalThis.go", WAIT).unwrap();
+    page.eval("go()").unwrap();
+    ready(&page);
+    page.eval("settled()").unwrap();
+    assert_eq!(page.eval("shown()").unwrap(), json!([450, 0]));
+}
+
+// Review of U20c: an observer that has the list render resizes what it and
+// others observe, too late for this frame, which the browser tells `window`.
+#[test]
+fn a_long_list_put_back_raises_no_error() {
+    let Some(site) = Site::start("a_long_list_put_back_raises_no_error") else { return };
+    let page = long_list(&site, 200_000_000, 0, false);
+    page.eval(
+        r"(async () => {
+  // No further at once than what is held reaches.
+  for (let to = 0; to < 20001400;) {
+    to = Math.min(to + 2000000, 20001400);
+    list().scrollTop = to - origin();
+    await settled();
+  }
+})()",
+    )
+    .unwrap();
+    assert_eq!(page.eval("shown()").unwrap(), json!([1_000_070, 0]));
+    let listen =
+        "globalThis.errors = []; addEventListener('error', (e) => errors.push(e.message));";
+    page.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": listen })).unwrap();
+    reload(&page);
+    ready(&page);
+    page.eval("settled()").unwrap();
+    assert_eq!(page.eval("shown()").unwrap(), json!([1_000_070, 0]));
+    assert_eq!(page.eval("errors").unwrap(), json!([]));
 }
 
 // Review of U20c: at 0 the sign of `scrollLeft` does not say which way it

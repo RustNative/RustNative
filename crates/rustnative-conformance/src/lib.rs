@@ -22,6 +22,9 @@
 //!   which its suite must fail, and one per driver action that does
 //!   nothing, which some suite must notice (`tests/mutant_hosts.rs`);
 //! - **layout conformance** (`tests/layout_conformance.rs`);
+//! - **random walks** ([`walk`]) — random trees one after another, for a
+//!   backend's own test that each leaves every native object as a fresh
+//!   window has it;
 //! - **service contracts** ([`services`]) — what every implementation of a
 //!   core service promises, run against the core's fakes in
 //!   `tests/services_fake.rs`.
@@ -81,6 +84,7 @@ pub mod reference;
 pub mod services;
 pub mod suites;
 pub mod syntax;
+pub mod walk;
 
 rustnative_core::rsx_mod!(
     /// The `.rsx` spelling of every case (`src/markup_file.rsx`).

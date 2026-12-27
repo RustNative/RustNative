@@ -399,6 +399,10 @@ impl Renderer {
         if let Some(old) = old {
             detach(&old.view);
         }
+        // Told its direction and placed again, with what went into it, from
+        // where its own content starts.
+        self.directions.replaced(&self.snapshot, node.id);
+        self.contents.remove(&node.id);
         self.placed.remove(&node.id);
         replaced
     }

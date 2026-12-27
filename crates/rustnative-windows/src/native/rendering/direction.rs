@@ -47,6 +47,11 @@ impl DirectionState {
         self.directions.note(diff);
     }
 
+    /// Records that `id`'s object is a new one, which was told nothing.
+    pub(crate) fn replaced(&mut self, snapshot: &TreeSnapshot, id: NodeId) {
+        self.directions.replaced(snapshot, id);
+    }
+
     /// Sets or clears the right-to-left styles on `window` and on the
     /// realized objects whose effective direction, or whose parent's,
     /// changed since the last call, and returns those: a window stays where

@@ -408,7 +408,12 @@
 //! - **A host that places only what changed** asks [`layout::Directions`]
 //!   which nodes read, or lie, the other way since it last did: a container
 //!   or a window that turns round leaves its descendants' rectangles as they
-//!   were, and layout names none of them.
+//!   were, and layout names none of them. Tell it with
+//!   `Directions::replaced` of each object the host made anew for an update.
+//! - **In a browser**, a page reloaded or returned to has each virtual list
+//!   where it was one frame after `rn:ready`, not at it: a script that reads
+//!   a list's place or items then waits for a `requestAnimationFrame`. A
+//!   list that a person scrolled before its island began stays there.
 //!
 //! A container that is not a virtual list still ends at `i32::MAX` pixels:
 //! each of its children is realized, and that is some 89 million rows.

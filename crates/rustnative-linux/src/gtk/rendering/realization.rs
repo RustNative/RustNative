@@ -463,6 +463,8 @@ impl Renderer {
                 content.append(&object.widget);
             }
         }
+        // Told its direction and placed again, with what went into it.
+        self.directions.replaced(&self.snapshot, node.id);
         self.placed.remove(&node.id);
         Ok(())
     }

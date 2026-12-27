@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::prelude::*;
+use rustnative_conformance::walk::{Step, Walk, steps};
 use rustnative_core::{
     Alignment, Application, ColumnStyle, Component, ComponentContext, EdgeInsets, Event,
     LayoutDirection, LayoutStyle, Node, NodeId, Size, SizeMode, Window, WindowId,
@@ -1270,5 +1271,93 @@ fn what_inherits_a_direction_turns_with_the_container_or_the_window_that_does() 
                 }
             }
         }
+    });
+}
+
+/// Where a node lies in its parent (x, y, width, height), and whether it
+/// reads from the right.
+type Lies = (&'static str, [i32; 4], bool);
+
+/// What each of `walk` leaves of its nodes in one window that shows them in
+/// turn.
+fn walked(walk: &[Step]) -> Vec<Vec<Lies>> {
+    let shown = Rc::new(RefCell::new(walk[0].view.clone()));
+    let mut application =
+        Application::new(Walk::new(Rc::clone(&shown)), Window::new("Walk", Size::new(400, 700)));
+    // SAFETY: `application` outlives `harness`, declared after it.
+    let harness = unsafe { Harness::attach(&mut application) };
+    let lies = |(key, parent): &(&'static str, &'static str)| {
+        let widget = harness.expect(key);
+        let bounds = widget.compute_bounds(&harness.expect(parent)).expect("placed");
+        #[allow(clippy::cast_possible_truncation, reason = "a whole number of pixels")]
+        let sides = [bounds.x(), bounds.y(), bounds.width(), bounds.height()]
+            .map(|side| side.round() as i32);
+        (*key, sides, widget.direction() == gtk::TextDirection::Rtl)
+    };
+    let mut seen = Vec::new();
+    for step in walk {
+        *shown.borrow_mut() = step.view.clone();
+        harness.with_registry(|registry| {
+            // Starting takes the desktop's.
+            registry.with_application(|application| {
+                application.set_locale(rustnative_core::Locale::new(step.locale));
+            });
+        });
+        harness.click("next");
+        super::testing::wait_frames(&harness.expect("root"), 2);
+        harness.pump();
+        seen.push(step.nodes.iter().map(lies).collect());
+    }
+    seen
+}
+
+/// Review of U20c: what a render changes is all it may leave another way
+/// than a window that shows the last tree alone.
+#[test]
+fn a_tree_lies_and_reads_the_same_whatever_was_shown_before() {
+    on_gtk(|| {
+        // The first; and, of the first forty, some that met an object made anew.
+        for seed in [0, 5, 22, 39] {
+            let walk = steps(seed, 8);
+            for (at, (step, seen)) in walk.iter().zip(walked(&walk)).enumerate() {
+                let fresh = walked(std::slice::from_ref(step)).remove(0);
+                assert_eq!(seen, fresh, "seed {seed}, step {at}, in {}", step.locale);
+            }
+        }
+    });
+}
+
+// Review of U20c: another role, or an action, makes a widget anew though its
+// layout stays, and nobody told the new one, or what went into it, where to
+// be and how to read.
+#[test]
+fn a_widget_made_anew_lies_and_reads_as_the_one_before_it_did() {
+    use rustnative_core::{AccessibilityInfo, AccessibilityRole, AccessibleActionKind};
+    let view = |anew: bool| {
+        let side = |w, h| LayoutStyle::new().width(SizeMode::Fixed(w)).height(SizeMode::Fixed(h));
+        let start = |layout: LayoutStyle| layout.align_self(Alignment::Start);
+        let plain = ColumnStyle::new().padding(EdgeInsets::all(10)).gap(0);
+        let own = start(side(50, 20)).direction(LayoutDirection::Rtl);
+        let leaf = |key: &str| Node::label_with_layout(key, "Ab", own);
+        let heading = AccessibilityInfo::new(AccessibilityRole::Heading { level: 2 });
+        let button =
+            AccessibilityInfo::new(AccessibilityRole::Button).action(AccessibleActionKind::Invoke);
+        let (mut title, mut card) = (
+            leaf("title"),
+            Node::column_with_layout("card", [leaf("inside")], start(side(200, 60)), plain),
+        );
+        if anew {
+            title = title.with_accessibility(heading);
+            card = card.with_accessibility(button);
+        }
+        let nodes = vec![("title", "root"), ("card", "root"), ("inside", "card")];
+        let next = Node::button("next", "Next");
+        Step { view: Node::column("root", [next, title, card]), locale: "en-GB", nodes }
+    };
+    on_gtk(move || {
+        let seen = walked(&[view(false), view(true), view(false)]);
+        assert_eq!(seen[0][2], ("inside", [10, 10, 50, 20], true));
+        assert_eq!(seen[1], seen[0], "made anew");
+        assert_eq!(seen[2], seen[0], "and back");
     });
 }

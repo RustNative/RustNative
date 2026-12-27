@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use rustnative_core::{
     Alignment, Application, Color, ColorScheme, ColumnStyle, Component, EdgeInsets, Event,
-    LayoutDirection, LayoutStyle, Locale, Node, Scalar, Size, SizeMode, Typography, VisualStyle,
-    Window, WindowId, keys,
+    LayoutDirection, LayoutStyle, Locale, Node, Overflow, Scalar, Size, SizeMode, Typography,
+    VisualStyle, Window, WindowId, keys,
 };
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
@@ -413,6 +413,71 @@ pub(super) fn what_inherits_a_direction_turns_with_the_container_or_the_window_t
                     check(turn, base);
                 }
             }
+        }
+    });
+}
+
+/// A `control` that is a label and then a button, and a `box` that scrolls
+/// and then does not, with what lies in it: each click makes their views
+/// anew.
+struct Remade(usize);
+
+impl Component for Remade {
+    type Props = usize;
+    type Message = ();
+    fn new(step: usize) -> Self {
+        Self(step)
+    }
+    fn props(&self) -> &usize {
+        &self.0
+    }
+    fn set_props(&mut self, step: usize) {
+        self.0 = step;
+    }
+    fn view(&self) -> Node {
+        let side = |w, h| {
+            let size = LayoutStyle::new().width(SizeMode::Fixed(w)).height(SizeMode::Fixed(h));
+            size.align_self(Alignment::Start)
+        };
+        let second = self.0 % 2 == 1;
+        let make = if second { Node::button_with_layout } else { Node::label_with_layout };
+        let control = make("control", "Ab", side(100, 40).direction(LayoutDirection::Rtl));
+        let overflow = if second { Overflow::Clip } else { Overflow::Scroll };
+        let plain = ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0).overflow(overflow);
+        // Wider than what it is in, so that its content starts beside it.
+        let wide = Node::label_with_layout("wide", "Ab", side(300, 20));
+        let own = side(200, 60).direction(LayoutDirection::Rtl);
+        let within =
+            Node::column_with_layout("box", [Node::label("inside", "Ab"), wide], own, plain);
+        Node::column("root", [Node::button("next", "Next"), control, within])
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.0 += 1;
+        }
+    }
+}
+
+/// Review of U20c: a view made anew was not told its direction, and what went
+/// into it lay where the old one's content had started.
+pub(super) fn a_view_made_anew_lies_and_reads_as_in_a_fresh_window(_: &Instrumentation) {
+    on_main(|| {
+        let launch = |step| {
+            Harness::launch(Application::new(
+                Remade::new(step),
+                Window::new("Remade", Size::new(360, 400)),
+            ))
+        };
+        let seen = |harness: &Harness| {
+            ["control", "box", "inside", "wide"]
+                .map(|key| (key, harness.frame(key), style_of(harness, key)[7] > 0.5))
+        };
+        let fresh = [0, 1].map(|step| seen(&launch(step)));
+        assert!(fresh.iter().flatten().all(|(_, _, from_right)| *from_right), "{fresh:?}");
+        let harness = launch(0);
+        for step in [1, 0, 1] {
+            harness.click("next");
+            assert_eq!(seen(&harness), fresh[step], "made anew");
         }
     });
 }

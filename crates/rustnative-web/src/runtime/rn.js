@@ -1778,16 +1778,32 @@ function scrolledTo(list) {
 
 /// Has a virtual list show its content from `offset` on, and ask for the
 /// items there, once it has a size: CSS alone may display it, which nothing
-/// else tells of. Some browsers tell of a list without one too. The list
-/// alone holds its observer, which so goes with it.
+/// else tells of. Some browsers tell of a list without one too. In a frame
+/// of its own: what an observer resizes, others hear of too late, an error
+/// on `window`. The list alone holds its observer, which so goes with it.
 /** @param {HTMLElement} list @param {number} offset */
 function putAt(list, offset) {
   places.set(list, [offset]);
-  new ResizeObserver((_, observer) => {
+  new ResizeObserver((_, observer) => requestAnimationFrame(() => {
     if (!list.clientHeight) return;
     observer.disconnect();
     list.dispatchEvent(new Event("scroll"));
-  }).observe(list);
+  })).observe(list);
+}
+
+/// Notes in `lists`, the places the page was left with, those of the
+/// island `scope` that were scrolled since, and with `put` puts each at its
+/// own. A browser puts an element back itself, no further than where it
+/// stood, which counted from an origin this page does not have: one that
+/// stands anywhere else a person has scrolled.
+/** @param {string} scope @param {Record<string, [number, number?] | undefined>} lists @param {boolean} [put] */
+function putBack(scope, lists, put) {
+  for (const list of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll(`[data-vlist][id^="${scope}"]`))) {
+    scrolledTo(list);
+    const now = places.get(list) ?? [0], was = lists[list.id] ?? [0];
+    const [to] = now[1] && Math.abs(now[1] - (was[1] ?? 0)) >= 1 ? lists[list.id] = now : was;
+    if (put && to) putAt(list, to);
+  }
 }
 
 /// The items a scrolled virtual list should realize: those its viewport
@@ -3856,7 +3872,9 @@ function stateOf(module, saved, now) {
 
 /// Attaches every island the page declares; `restored` holds island states
 /// to start from instead of the page's (a page returned to). Whether the
-/// page is still there once they have.
+/// page is still there once they have. A virtual list goes back to where it
+/// was in the frame after its island began, so the last one is there, with
+/// its items, a frame after `rn:ready`.
 /** @param {any} [restored] */
 export async function start(restored = null) {
   const of = page;
@@ -3876,10 +3894,8 @@ export async function start(restored = null) {
   navigation();
   serviceWorker();
   development();
-  if (restored === null && history.state && history.state.rn && (arrivedByHistory() || restoring(history.state.rn))) {
-    const saved = savedEntry(history.state.rn);
-    if (saved) restored = saved.states;
-  }
+  const { states = null, lists = {} } = savedEntry(history.state?.rn) ?? {};
+  if (restored === null && history.state?.rn && (arrivedByHistory() || restoring(history.state.rn))) restored = states;
   /// The host of `spec`, for `place` to put on the page.
   /** @param {any} spec @param {HTMLElement} root @returns {Promise<any>} */
   const make = async (spec, root) => {
@@ -3911,19 +3927,19 @@ export async function start(restored = null) {
     let host = null;
     try {
       host = await make(spec, root);
-      if (host && place(host, of)) await host.begin?.();
+      if (host && place(host, of)) {
+        // Twice: what begins may replace the server's elements, or load
+        // for as long as a person scrolls them.
+        putBack(host.scope, lists);
+        await host.begin?.();
+        if (of === page) putBack(host.scope, lists, true);
+      }
     } catch (error) {
       host ??= new Host(spec.i, spec.name ?? spec.component, root);
       if (place(host, of)) host.fail(error);
     }
   }));
   if (of !== page) return false;
-  // A browser puts back no more of a virtual list than where its element
-  // stood, which counted from an origin this page does not have.
-  for (const [id, offset] of Object.entries(savedEntry(history.state?.rn)?.lists ?? {})) {
-    const list = document.getElementById(id);
-    if (list?.hasAttribute("data-vlist")) putAt(list, offset);
-  }
   document.documentElement.setAttribute("data-rn-ready", "");
   tell("rn:ready");
   return true;
@@ -3983,9 +3999,12 @@ function saveEntry() {
   // A WebAssembly subtree's state is the module's own; it starts again, as
   // does an island whose state may hold a password.
   islands.forEach((island, index) => { if (island instanceof Island && !(island instanceof WasmIsland) && !island.masked) states[index] = island.kept(); });
-  /** @type {Record<string, number>} */
+  /** @type {Record<string, [number, number?] | undefined>} */
   const lists = {};
-  for (const list of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-vlist][id]"))) lists[list.id] = scrolledTo(list).offset;
+  for (const list of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-vlist][id]"))) {
+    scrolledTo(list);
+    lists[list.id] = places.get(list);
+  }
   // May fail: storage refused.
   try { sessionStorage.setItem(`rn:entry:${id}`, JSON.stringify({ states, lists, scroll: [scrollX, scrollY] })); } catch {}
 }
