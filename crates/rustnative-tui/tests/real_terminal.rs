@@ -371,6 +371,30 @@ fn retaken() {
     println!("SURVIVED");
 }
 
+/// A session during which `signals` came, each heard, and a `SIGTERM` that
+/// is still pending when the session closes.
+#[cfg(unix)]
+fn left_pending(signals: &[i32], wait: Duration) {
+    let terminal = rustnative_tui::term::open().expect("a terminal");
+    for signal in signals {
+        // SAFETY: a signal to this process, which handles it.
+        unsafe { libc::raise(*signal) };
+    }
+    unread(wait);
+    // SAFETY: a set made here, and this thread's own mask.
+    unsafe {
+        let mut termination: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&raw mut termination);
+        libc::sigaddset(&raw mut termination, libc::SIGTERM);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const termination, std::ptr::null_mut());
+        libc::raise(libc::SIGTERM);
+        drop(terminal);
+        println!("CLOSED");
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &raw const termination, std::ptr::null_mut());
+    }
+    println!("OUTLIVED");
+}
+
 /// A second signal while the terminal is given back, stuck: it takes nothing
 /// at all.
 #[cfg(target_os = "linux")]
@@ -461,6 +485,16 @@ fn child() {
         "cycles" => return cycles(),
         #[cfg(unix)]
         "retaken" => return retaken(),
+        // The bound on a second request is by time, and only where one
+        // `SIGTERM` came before: a hang-up needs no clock.
+        #[cfg(unix)]
+        "pending-again" => return left_pending(&[libc::SIGHUP], Duration::ZERO),
+        #[cfg(unix)]
+        "pending-first" => return left_pending(&[], Duration::ZERO),
+        #[cfg(unix)]
+        "pending-later" => {
+            return left_pending(&[libc::SIGTERM], Duration::from_millis(1_100));
+        }
         #[cfg(target_os = "linux")]
         "given-back" => return given_back(),
         #[cfg(target_os = "linux")]
@@ -1042,6 +1076,31 @@ fn one_request_to_end_that_arrives_twice_lets_the_save_finish() {
     assert!(output(&terminal).contains("RESULT ok"), "{}", output(&terminal));
     assert_restored(&terminal);
     assert_cooked(&terminal);
+}
+
+// Seen under load: the second of two signals was still pending when the run
+// had ended, and killed the process after it, state saved and all.
+#[cfg(unix)]
+#[test]
+fn a_pending_signal_of_the_same_request_ends_with_the_session() {
+    let mut terminal = pty::Pty::spawn("pending-again", 60, 16);
+    let status = terminal.wait_exit(WAIT).expect("it ended");
+    assert_eq!(status.code(), Some(0), "{status:?}\n{}", output(&terminal));
+    assert!(output(&terminal).contains("OUTLIVED"), "{}", output(&terminal));
+}
+
+// What the session was not asked is the application's to hear.
+#[cfg(unix)]
+#[test]
+fn a_pending_signal_that_is_a_request_of_its_own_reaches_the_application() {
+    use std::os::unix::process::ExitStatusExt as _;
+    for scenario in ["pending-first", "pending-later"] {
+        let mut terminal = pty::Pty::spawn(scenario, 60, 16);
+        let status = terminal.wait_exit(WAIT).expect("it ended");
+        assert_eq!(status.signal(), Some(libc::SIGTERM), "{scenario}: {status:?}");
+        assert!(output(&terminal).contains("CLOSED"), "{}", output(&terminal));
+        assert!(!output(&terminal).contains("OUTLIVED"), "{}", output(&terminal));
+    }
 }
 
 // U45 re-review 1, N1: a component that never returned kept the process

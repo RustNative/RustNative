@@ -351,6 +351,22 @@ fn since_first_termination() -> Option<u64> {
     Some(now.saturating_sub(first))
 }
 
+/// Whether `signal`, now, belongs to a request to end this session already
+/// had: [`on_signal`] would let it pass.
+/// A pending signal does not tell when it was sent: one that waited longer
+/// than [`SECOND_REQUEST_MS`] counts as a request of its own.
+fn already_asked(signal: c_int) -> bool {
+    let first = TERMINATED_AT.load(Ordering::Acquire);
+    ENDING.load(Ordering::Acquire)
+        && match signal {
+            libc::SIGHUP => true,
+            libc::SIGINT | libc::SIGTERM | libc::SIGQUIT => {
+                first == 0 || uptime().saturating_sub(first) < SECOND_REQUEST_MS
+            }
+            _ => false,
+        }
+}
+
 extern "C" fn on_signal(signal: c_int) {
     // SAFETY: the errno location is the calling thread's own.
     let errno = unsafe { *errno_location() };
@@ -497,6 +513,13 @@ impl ProcessTerminal {
 
     fn uninstall_handlers(&mut self) {
         for (signal, previous) in self.previous.drain(..) {
+            if already_asked(signal) {
+                // One may still wait for a thread to take it, and would find
+                // the application's action, by default the process's end.
+                // Ignoring a signal discards it, for every thread.
+                // SAFETY: a plain disposition, replaced below.
+                unsafe { libc::signal(signal, libc::SIG_IGN) };
+            }
             // SAFETY: restoring a disposition `sigaction` returned.
             unsafe { libc::sigaction(signal, &raw const previous, std::ptr::null_mut()) };
         }

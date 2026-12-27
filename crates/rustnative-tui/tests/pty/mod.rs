@@ -320,13 +320,14 @@ mod unix {
         /// Linux tells; elsewhere this returns at once.
         pub fn until_signals_arrived(&mut self, timeout: Duration) {
             let path = format!("/proc/{}/status", self.child.id());
-            let started = Instant::now();
+            let until = super::settle(timeout);
             while let Ok(status) = std::fs::read_to_string(&path) {
                 let pending = status.lines().find_map(|line| line.strip_prefix("ShdPnd:"));
                 if pending.is_none_or(|set| set.trim().bytes().all(|digit| digit == b'0')) {
                     return;
                 }
-                assert!(started.elapsed() < timeout, "still pending: {pending:?}");
+                // Nothing has passed since a time still to come.
+                assert!(until.elapsed().is_zero(), "still pending: {pending:?}");
                 self.pump(Duration::from_millis(5));
             }
         }

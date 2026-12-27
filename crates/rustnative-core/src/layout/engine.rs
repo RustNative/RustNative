@@ -820,8 +820,8 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             return 0;
         }
         let boxes = self.row_boxes(rect, children, style);
-        let below = row_bottom(children, &boxes, style).saturating_sub(rect.height.max(0));
-        if below > 0 { gutter } else { 0 }
+        let bottom = i64::from(row_bottom(children, &boxes, style));
+        if bottom > i64::from(rect.size().height) { gutter } else { 0 }
     }
 
     /// Where each visible child of a grid goes, and how many rows there
