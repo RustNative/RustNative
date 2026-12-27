@@ -12,11 +12,12 @@
 use std::time::Duration;
 
 use rustnative_sync::bus::{
-    Broker, BrokerLimits, BusMessage, Connect, Principal, QoS, Refused, topic_matches,
+    Broker, BrokerLimits, BusMessage, Connect, LocalBus, Principal, QoS, Refused, topic_matches,
 };
 use rustnative_sync::mqtt::{
     Acl, Anonymous, Authority, Login, MqttClient, MqttError, MqttLimits, MqttServer,
 };
+use tokio::sync::mpsc::error::TryRecvError;
 
 fn acl() -> Acl {
     Acl::new()
@@ -310,4 +311,68 @@ async fn a_client_id_belongs_to_the_longest_user_name_that_claims_it() {
     MqttClient::connect(&address, connect("a/b/c"), as_ab()).await.unwrap().disconnect().await;
     MqttClient::connect(&address, connect("a/c"), as_a()).await.unwrap().disconnect().await;
     assert_eq!(refused(MqttClient::connect(&address, connect("a/c"), as_ab()).await), 4);
+}
+
+// L9-F47: what waited for room in one session, or was buffered in it, went to
+// whoever had the client id by then, whatever that one may read.
+#[tokio::test(start_paused = true)]
+async fn a_message_goes_to_no_other_session_that_has_the_client_id_by_now() {
+    for clean_session in [true, false] {
+        let limits = BrokerLimits { max_queued: 1, ..BrokerLimits::default() };
+        let broker = Broker::with_limits(limits);
+        let (alice, bob) = (Principal::named("alice"), Principal::named("bob"));
+        let bobs = || Connect { clean_session, ..connect("x") };
+        let secret = |payload: &[u8]| BusMessage {
+            topic: "alice/secret".into(),
+            payload: payload.to_vec(),
+            qos: QoS::AtLeastOnce,
+            retain: false,
+        };
+
+        // One publisher waits for room as she leaves.
+        let hers = broker.attach(&alice, connect("x")).unwrap();
+        assert!(hers.subscribe("alice/#", QoS::AtLeastOnce));
+        broker.publish(&secret(b"buffered"));
+        let publisher = LocalBus::connect(&broker, connect("publisher")).unwrap();
+        let waiting = secret(b"waiting");
+        let publishing = tokio::spawn(async move { publisher.publish_waiting(&waiting).await });
+        tokio::task::yield_now().await;
+        assert!(!publishing.is_finished(), "it waits");
+        hers.disconnect();
+        let mut his = broker.attach(&bob, bobs()).unwrap();
+        publishing.await.unwrap();
+        assert!(his.incoming.try_recv().is_err(), "clean: {clean_session}");
+        his.disconnect();
+        assert!(broker.attach(&bob, bobs()).unwrap().incoming.try_recv().is_err());
+        drop(broker.attach(&bob, connect("x")).unwrap());
+
+        // An older connection of hers ends after her newest has.
+        let older = broker.attach(&alice, connect("x")).unwrap();
+        assert!(older.subscribe("alice/#", QoS::AtLeastOnce));
+        broker.publish(&secret(b"buffered"));
+        broker.attach(&alice, connect("x")).unwrap().disconnect();
+        let mut his = broker.attach(&bob, bobs()).unwrap();
+        drop(older);
+        assert!(his.incoming.try_recv().is_err(), "clean: {clean_session}");
+    }
+}
+
+// MQTT 3.1.1 §3.1.2.4: the state of a clean session is in no later one.
+#[test]
+fn a_clean_session_is_not_resumed_while_it_is_open() {
+    let broker = Broker::new();
+    let message = BusMessage {
+        topic: "t".into(),
+        payload: b"x".to_vec(),
+        qos: QoS::AtLeastOnce,
+        retain: false,
+    };
+    let mut clean = LocalBus::connect(&broker, connect("x")).unwrap();
+    assert!(clean.subscribe("t", QoS::AtLeastOnce));
+    let persistent = Connect { clean_session: false, ..connect("x") };
+    let mut later = LocalBus::connect(&broker, persistent).unwrap();
+    assert!(!later.session_present());
+    broker.publish(&message);
+    assert!(later.incoming.try_recv().is_err(), "it subscribed to nothing");
+    assert!(matches!(clean.incoming.try_recv(), Err(TryRecvError::Disconnected)), "it is over");
 }

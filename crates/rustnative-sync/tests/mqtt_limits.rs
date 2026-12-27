@@ -348,6 +348,25 @@ async fn a_subscriber_that_takes_nothing_is_disconnected_and_keeps_its_messages(
     assert_eq!(broker.dropped("slow"), 2);
 }
 
+// L9-F47: a clean session under the same id ended the older connection only
+// once that took its next delivery, and one that waits for an
+// acknowledgement takes none.
+#[tokio::test]
+async fn a_clean_session_ends_the_connection_it_takes_over_at_once() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let broker = Broker::new();
+    let limits = MqttLimits { max_inflight: 1, ..MqttLimits::default() };
+    tokio::spawn(MqttServer::new(broker.clone(), Anonymous, limits).serve(listener));
+    let mut older = raw_persistent_subscriber(address, "device").await;
+    broker.publish(&numbered(0));
+    let sent = Packet::read(&mut older).await.unwrap();
+    assert!(matches!(sent, Packet::Publish { .. }), "{sent:?}");
+    let newer = raw(address, "device", 30).await;
+    until_closed(older).await;
+    drop(newer);
+}
+
 /// Reads whatever the broker sends until it closes `stream`, failing
 /// after three seconds.
 async fn until_closed(mut stream: TcpStream) {

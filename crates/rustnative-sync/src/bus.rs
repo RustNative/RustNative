@@ -236,6 +236,9 @@ impl Default for BrokerLimits {
 }
 
 struct Session {
+    /// Which session this is, of all that ever had its client id. What was on
+    /// its way to one is not another's, who may have the id by now (L9-F47).
+    identity: u64,
     owner: Principal,
     /// Which attachment owns the session now. Subscribing, releasing an
     /// exactly-once id, and teardown (the will, forgetting a clean
@@ -289,14 +292,16 @@ impl Inflight {
 /// disconnected.
 struct Blocked {
     client_id: String,
+    session: u64,
     generation: u64,
     sender: mpsc::Sender<BusMessage>,
     message: BusMessage,
 }
 
 impl Session {
-    fn new(owner: Principal) -> Self {
+    fn new(identity: u64, owner: Principal, clean: bool) -> Self {
         Self {
+            identity,
             owner,
             generation: 0,
             subscriptions: BTreeMap::new(),
@@ -305,7 +310,7 @@ impl Session {
             kick: Arc::new(Notify::new()),
             away_since: None,
             will: None,
-            clean: true,
+            clean,
             awaiting_release: BTreeSet::new(),
             inflight: Inflight::default(),
             dropped: 0,
@@ -331,6 +336,7 @@ impl Session {
                     }
                     return Some(Blocked {
                         client_id: client_id.to_owned(),
+                        session: self.identity,
                         generation: self.generation,
                         sender: online.clone(),
                         message: returned,
@@ -421,7 +427,11 @@ impl BrokerState {
     /// sent), and a persistent one keeps the message.
     fn give_up(&mut self, blocked: Blocked) {
         let max_queued = self.limits.max_queued;
-        let Some(session) = self.sessions.get_mut(&blocked.client_id) else { return };
+        // A session that is gone takes nothing, whoever has its id now.
+        let session = self.sessions.get_mut(&blocked.client_id);
+        let Some(session) = session.filter(|session| session.identity == blocked.session) else {
+            return;
+        };
         if session.generation == blocked.generation {
             session.online = None;
             session.kick.notify_one();
@@ -499,19 +509,24 @@ impl Broker {
         state.next_generation += 1;
         let generation = state.next_generation;
         let capacity = state.limits.max_queued.max(1);
-        if connect.clean_session {
-            state.sessions.remove(&connect.client_id);
+        // A clean session lasts as long as its connection (MQTT 3.1.1
+        // §3.1.2.4): neither kind of attachment goes on with one.
+        let goes_on = !connect.clean_session
+            && state.sessions.get(&connect.client_id).is_some_and(|session| !session.clean);
+        if !goes_on {
+            if let Some(ended) = state.sessions.remove(&connect.client_id) {
+                ended.kick.notify_one();
+            }
         }
         let session_present = state.sessions.contains_key(&connect.client_id);
         let session = state
             .sessions
             .entry(connect.client_id.clone())
-            .or_insert_with(|| Session::new(principal.clone()));
+            .or_insert_with(|| Session::new(generation, principal.clone(), connect.clean_session));
         session.generation = generation;
         session.kick.notify_one();
         session.kick = Arc::new(Notify::new());
         let kick = Arc::clone(&session.kick);
-        session.clean = connect.clean_session;
         session.will = connect.will;
         session.away_since = None;
         let (sender, receiver) = mpsc::channel(capacity);
@@ -524,10 +539,12 @@ impl Broker {
         // Dropping the older attachment's sender ends its deliveries, so
         // its connection closes and hands back what it had not delivered.
         session.online = Some(sender);
+        let session = session.identity;
         drop(state);
         Ok(LocalBus {
             broker: self.clone(),
             client_id: connect.client_id,
+            session,
             generation,
             session_present,
             kick,
@@ -599,6 +616,7 @@ impl Drop for Owed<'_> {
 pub struct LocalBus {
     broker: Broker,
     client_id: String,
+    session: u64,
     generation: u64,
     session_present: bool,
     kick: Arc<Notify>,
@@ -782,7 +800,8 @@ impl LocalBus {
     /// Ends this attachment's deliveries and puts back what it had not
     /// sent: `unsent`, then what was still buffered. A persistent session
     /// gets them back, ahead of anything queued since (or redelivered to its
-    /// newer attachment); a clean session gets nothing back.
+    /// newer attachment); a clean session gets nothing back, and neither does
+    /// another one that has the client id by now.
     pub(crate) fn hand_back(&mut self, unsent: Option<BusMessage>) {
         self.incoming.close();
         let mut messages: Vec<BusMessage> = unsent.into_iter().collect();
@@ -791,7 +810,10 @@ impl LocalBus {
         }
         let mut state = self.broker.state();
         let max_queued = state.limits.max_queued;
-        let Some(session) = state.sessions.get_mut(&self.client_id) else { return };
+        let session = state.sessions.get_mut(&self.client_id);
+        let Some(session) = session.filter(|session| session.identity == self.session) else {
+            return;
+        };
         if session.clean {
             return;
         }
