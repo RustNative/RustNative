@@ -98,18 +98,24 @@
 //! **Two processes** on one store share its queue: either sends the oldest
 //! mutation, one at a time between them. In the step that picks a mutation, a
 //! process claims it for 30 s ([`StateStore::update`] shows it to one of
-//! them only), and renews the claim every 10 s while it sends. **A request
+//! them only), and renews the claim every 10 s while it sends. **A handler
 //! begins only on a claim that has not lapsed**: a process that was suspended
 //! after it claimed a mutation, and before it sent it, claims it again, or
-//! leaves it to the one that has it by then.
+//! leaves it to the one that has it by then. The store is asked right before
+//! the future the handler returned is first polled, and not again:
+//!
+//! - What the handler does before its first byte leaves (it renews a token,
+//!   say), its own retries, and its second write are not checked.
+//! - A handler can be called, and its future dropped unpolled, more than once
+//!   for one attempt. What it does before it returns the future is repeated.
 //!
 //! A claim that lapsed, its process having ended, may be taken over, so the
 //! mutation is sent again under the same key. That is also so for a process
 //! that did not renew its claim in time while its request was on its way: it
-//! was suspended, could not write to the store, or the system clock was set
-//! by more than ten seconds. Both have then sent it. A server that honours
-//! the key runs it once; **one that ignores keys can see that write twice**,
-//! as it can after a lost answer.
+//! was suspended, its UI thread stood still for some 20 s, it could not write
+//! to the store, or the system clock was set by more than ten seconds. Both
+//! have then sent it. A server that honours the key runs it once; **one that
+//! ignores keys can see that write twice**, as it can after a lost answer.
 //!
 //! A claim is judged by the system clock, so **a store that two machines
 //! share is not supported**: where their clocks differ, both send. Give each
@@ -158,17 +164,44 @@
 //!
 //! # The stored queue
 //!
-//! The store holds `{"version":2,"mutations":[…]}`, oldest first. Version 1
-//! was the bare list, and is still read. The mutation being sent has a
-//! `claim`, which an earlier version ignores.
+//! The store holds `{"version":2,"written":{…},"mutations":[…]}`, oldest
+//! first. Version 1 was the bare list, and is still read. The mutation being
+//! sent has a `claim`; an earlier version ignores that and `written`.
 //!
 //! Dropped mutations are counted in [`MutationStatus::dropped`]. A queue the
 //! store could not read is never overwritten: a read or write error is
-//! retried at the next change and after a growing delay
-//! ([`MutationStatus::unsaved`] meanwhile). A stored queue that does not
+//! logged, and retried at the next change and after a delay of half a minute
+//! at most ([`MutationStatus::unsaved`] meanwhile; when a mutation waits for
+//! it, [`Cache::held_up`] has the store's error). A stored queue that does not
 //! decode is set aside ([`StateStore::quarantine`]) before a new one is
 //! written (`L8-F7`); one entry that does not decode stays where it is,
 //! unsent, until it expires (at once, when it has no expiry to read).
+//!
+//! **A queue that the store lost is put back.** `written` names the last
+//! writes, so a running client sees that the stored queue is gone, or is one
+//! from before (its file was deleted, or damaged and the previous one read).
+//! That is logged, and what this process made, or found stored when it
+//! started, is stored again from memory:
+//!
+//! - What another process made is left to that one.
+//! - A mutation that another process sent, or the person gave up there, since
+//!   this one last looked, cannot be told from a lost one. It is sent again,
+//!   under the same key; so is one that is on its way elsewhere.
+//! - What no running client remembers is lost.
+//!
+//! # Wiping the queue
+//!
+//! **Removing [`OFFLINE_QUEUE_KEY`] from the store wipes nothing while a
+//! client runs**: that is a store that lost the queue. In each window, and in
+//! each process:
+//!
+//! - [`QueryClient::set_owner`] with another owner ([`Owner::SignedOut`], say)
+//!   drops everything of the person who was named before;
+//! - or [`QueryClient::discard`], for each of
+//!   [`QueryClient::queued_mutations`], keeps them signed in.
+//!
+//! Either is final: a store that loses the queue afterwards, or goes back to
+//! the one before, does not bring them back.
 //!
 //! [`StateStore`]: rustnative_core::StateStore
 //! [`Cache::held_up`]: crate::Cache::held_up
@@ -203,21 +236,69 @@ const QUEUE_VERSION: u32 = 2;
 #[derive(Serialize, Deserialize)]
 struct StoredQueue<Q> {
     version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    written: Option<History>,
     mutations: Q,
 }
 
+/// Which writes the stored queue is the outcome of. A client that has seen one
+/// of them sees by it that the store has since lost the queue, or gone back to
+/// an older one ([`Mutations::restore`]): without it, a mutation that is not
+/// there any more would look sent.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct History {
+    /// The queue's own name: one begun anew has another.
+    queue: String,
+    /// How many times it has been written.
+    count: u64,
+    /// The names of the last of those writes, the newest last.
+    last: Vec<String>,
+}
+
+impl History {
+    // ponytail: how many writes of others a client may miss and still tell
+    // that the store went back before the last one it saw.
+    const KEPT: usize = 16;
+
+    /// Whether this is `seen`, or came after it. After more writes than are
+    /// kept it is taken to have.
+    fn follows(&self, seen: &Self) -> bool {
+        if self.queue != seen.queue {
+            return false;
+        }
+        let Some(since) = self.count.checked_sub(seen.count) else { return false };
+        let since = usize::try_from(since).unwrap_or(usize::MAX);
+        self.last.iter().rev().nth(since).is_none_or(|write| Some(write) == seen.last.last())
+    }
+
+    /// With one more write.
+    fn and_one(mut self) -> Self {
+        self.count = self.count.saturating_add(1);
+        self.last.push(fresh_key().split_off(24));
+        let old = self.last.len().saturating_sub(Self::KEPT);
+        self.last.drain(..old);
+        self
+    }
+
+    /// Of a queue that is begun.
+    fn begun() -> Self {
+        Self { queue: fresh_key().split_off(16), ..Self::default() }
+    }
+}
+
 /// Reads a stored queue of any version so far; or why it is none.
-fn decode_queue(bytes: &[u8]) -> Result<Vec<Entry>, String> {
+fn decode_queue(bytes: &[u8]) -> Result<StoredQueue<Vec<Entry>>, String> {
     // Version 1 was the bare list.
     if bytes.trim_ascii_start().starts_with(b"[") {
-        return serde_json::from_slice(bytes).map_err(|error| json_error(&error));
+        let mutations = serde_json::from_slice(bytes).map_err(|error| json_error(&error))?;
+        return Ok(StoredQueue { version: 1, written: None, mutations });
     }
     let stored = serde_json::from_slice::<StoredQueue<Vec<Entry>>>(bytes)
         .map_err(|error| json_error(&error))?;
     if stored.version != QUEUE_VERSION {
         return Err(format!("it is a queue of version {}", stored.version));
     }
-    Ok(stored.mutations)
+    Ok(stored)
 }
 
 /// How long a mutation may wait in the offline queue.
@@ -229,6 +310,10 @@ const NOT_YET_FIRST: Duration = Duration::from_secs(5);
 
 /// The longest delay before a mutation answered "not yet" is sent again.
 const NOT_YET_MOST: Duration = Duration::from_secs(60 * 60);
+
+/// The longest delay before a store that failed is asked again: it is on this
+/// computer, and mended long before a server that is down.
+const STORE_MOST: Duration = Duration::from_secs(30);
 
 /// How long a handler may take, unless [`QueryClient::with_send_limit`] says
 /// otherwise: four requests of the default time limit.
@@ -264,7 +349,8 @@ pub struct MutationStatus {
     pub dropped: usize,
     /// Whether the offline queue's last change could not be written to the
     /// store (or the stored queue could not be read yet); it is kept in
-    /// memory and written at the next change, or after a growing delay.
+    /// memory and written at the next change, or after a delay of half a
+    /// minute at most.
     pub unsaved: bool,
 }
 
@@ -290,7 +376,8 @@ pub struct HeldUp {
     pub key: String,
     /// Why the last attempt failed.
     pub error: String,
-    /// How many attempts in a row have.
+    /// How many attempts in a row have. One that the state store kept from
+    /// beginning is none.
     pub attempts: u32,
 }
 
@@ -430,9 +517,12 @@ pub struct QueuedMutation {
 type Apply = Rc<dyn Fn(Option<&Erased>) -> Option<Erased>>;
 /// What a handler answered, or the message of its panic.
 type Handled = Result<Result<(), MutationError>, String>;
-/// `None`: the request was not begun, as it was no longer this process's to
-/// begin ([`Turn::has_come`]).
-type Handler = Rc<dyn Fn(MutationRequest, Turn) -> LocalFuture<Option<Handled>>>;
+type Handler = Rc<dyn Fn(MutationRequest, Turn) -> LocalFuture<Result<Handled, NotBegun>>>;
+
+/// The request was not begun, as it was not known to be this process's to
+/// begin ([`Turn::has_come`]): for this error of the store, or, with none, as
+/// the store has no claim of it that will do.
+struct NotBegun(Option<String>);
 
 /// A change to send; see the [module documentation](self).
 pub struct Mutation {
@@ -528,24 +618,29 @@ struct Turn {
 impl Turn {
     /// Whether the request may begin now: the store has a live claim of this
     /// process on the mutation, which will not end before it is renewed.
-    fn has_come(&self) -> bool {
-        let Some(store) = &self.store else { return true };
-        let stored = store.load(OFFLINE_QUEUE_KEY).ok();
-        let queue = stored.and_then(|stored| match stored {
-            Some(queue) => decode_queue(&queue).ok(),
-            None => Some(Vec::new()),
-        });
-        let queue = queue.unwrap_or_default();
-        let Some(known) = queue.iter().find(|entry| entry.is(&self.key)).and_then(Entry::known)
-        else {
-            return self.alone.load(Ordering::SeqCst);
+    fn has_come(&self) -> Result<(), NotBegun> {
+        let Some(store) = &self.store else { return Ok(()) };
+        let queue = match store.load(OFFLINE_QUEUE_KEY) {
+            Ok(Some(queue)) => decode_queue(&queue).map(|stored| stored.mutations),
+            Ok(None) => Ok(Vec::new()),
+            Err(error) => Err(error.to_string()),
+        };
+        let known = match &queue {
+            Ok(queue) => queue.iter().find(|entry| entry.is(&self.key)).and_then(Entry::known),
+            Err(_) => None,
         };
         let now = self.process.now();
-        known.claim.as_ref().is_some_and(|claim| {
-            claim.by == self.process.id
-                && claim.is_live(now)
-                && claim.until > now.saturating_add(millis(RENEW))
-        })
+        let may = known.map_or_else(
+            || self.alone.load(Ordering::SeqCst),
+            |known| {
+                known.claim.as_ref().is_some_and(|claim| {
+                    claim.by == self.process.id
+                        && claim.is_live(now)
+                        && claim.until > now.saturating_add(millis(RENEW))
+                })
+            },
+        );
+        if may { Ok(()) } else { Err(NotBegun(queue.err())) }
     }
 }
 
@@ -685,6 +780,11 @@ pub struct Process {
     /// clients of a process do so one after the other, on whatever threads
     /// they are.
     held: Mutex<BTreeMap<String, u64>>,
+    /// The mutations it puts back when the store has lost them, by first key:
+    /// those that its clients made, or found stored when they first looked,
+    /// until one of them sees that it has left the queue. What another process
+    /// makes is left to that one, which knows what became of it.
+    ours: Mutex<HashSet<String>>,
     /// How far its clock is ahead of the system's, in milliseconds: nothing,
     /// but in a test.
     ahead: AtomicI64,
@@ -694,7 +794,12 @@ impl Process {
     /// Another process than any so far.
     #[must_use]
     pub fn another() -> Arc<Self> {
-        Arc::new(Self { id: fresh_key(), held: Mutex::default(), ahead: AtomicI64::new(0) })
+        Arc::new(Self {
+            id: fresh_key(),
+            held: Mutex::default(),
+            ours: Mutex::default(),
+            ahead: AtomicI64::new(0),
+        })
     }
 
     /// Its name in the claims it makes.
@@ -737,8 +842,9 @@ impl Process {
 }
 
 /// The queue as it is stored.
-fn encode_queue(mutations: &[Entry]) -> Result<Vec<u8>, ServiceError> {
-    serde_json::to_vec(&StoredQueue { version: QUEUE_VERSION, mutations })
+fn encode_queue(mutations: &[Entry], written: &History) -> Result<Vec<u8>, ServiceError> {
+    let written = Some(written.clone());
+    serde_json::to_vec(&StoredQueue { version: QUEUE_VERSION, written, mutations })
         .map_err(|error| ServiceError::new(error.to_string()))
 }
 
@@ -832,8 +938,18 @@ pub(crate) struct Mutations {
     /// The changes to `queue` that the store does not have yet.
     owed: Vec<Change>,
     store: Option<Arc<dyn StateStore>>,
-    /// Whether the store could not be read or written last time.
-    unsaved: bool,
+    /// The stored queue this client last saw; `None` when none was stored.
+    seen: Option<History>,
+    /// Whether it has ever looked.
+    looked: bool,
+    /// What its last write took out or changed, for as long as nobody has
+    /// written after it: a store that goes back one write has it again.
+    newest: Vec<Change>,
+    /// Why the store could not be read or written last time, if it could not.
+    unsaved: Option<String>,
+    /// Why the store could not be asked for a [`Turn`], as the log was told,
+    /// since one last began.
+    unasked_why: Option<String>,
     /// Failures to save in a row, for the delay before the next try.
     unsaved_tries: u32,
     process: Arc<Process>,
@@ -851,7 +967,11 @@ pub(crate) struct Mutations {
     optimistic: Vec<Update>,
     busy: Option<Busy>,
     /// Whether the store has never had the mutation being sent, so that nobody
-    /// else can send it. Another one for each sending.
+    /// else can send it. Another one for each sending. A store whose write
+    /// failed so late that it was made ([`StateStore::update`]) counts as one
+    /// that never had it: should another process then take the mutation over,
+    /// send it, and remove it before this one begins, it is sent twice, under
+    /// the same key.
     alone: Arc<AtomicBool>,
     sends: u64,
     limit: Duration,
@@ -874,7 +994,11 @@ impl Default for Mutations {
             elsewhere: HashSet::new(),
             owed: Vec::new(),
             store: None,
-            unsaved: false,
+            seen: None,
+            looked: false,
+            newest: Vec::new(),
+            unsaved: None,
+            unasked_why: None,
             unsaved_tries: 0,
             process: Process::this(),
             holder: HOLDERS.fetch_add(1, Ordering::Relaxed),
@@ -897,13 +1021,14 @@ impl Default for Mutations {
 impl Drop for Mutations {
     fn drop(&mut self) {
         self.release();
-        if !self.owed.is_empty() {
-            self.commit(false, false);
+        if self.owed.is_empty() {
+            return;
         }
-        if !self.owed.is_empty() {
+        self.commit(false, false);
+        if let Some(why) = &self.unsaved {
             rustnative_core::log::error(&format!(
                 "rustnative-data: the offline queue's last {} changes could not be stored, and \
-                 end with their client",
+                 end with their client: {why}",
                 self.owed.len()
             ));
         }
@@ -958,6 +1083,22 @@ impl Mutations {
 
     /// Makes `change` to the queue in memory; the store is owed it.
     fn owe(&mut self, change: Change) {
+        match &change {
+            Change::Add(queued) => {
+                self.process.ours.lock().insert(first_key(&queued.key).to_owned());
+            }
+            Change::Remove(key) => {
+                self.process.ours.lock().remove(first_key(key));
+            }
+            Change::DropOwner(owner) => {
+                let mut ours = self.process.ours.lock();
+                let queued = self.queue.iter().filter_map(Entry::mutation);
+                for dropped in queued.filter(|queued| queued.owner == *owner) {
+                    ours.remove(first_key(&dropped.key));
+                }
+            }
+            Change::Replace(..) | Change::Name(..) => {}
+        }
         change.apply(&mut self.queue, &self.process);
         let owed = &mut self.owed;
         match &change {
@@ -1059,25 +1200,55 @@ impl Mutations {
         // process may have claimed a mutation while this one waited.
         let mut now = 0;
         let mut queue = std::mem::take(&mut self.queue);
+        let remembered = queue.iter().filter_map(Entry::mutation);
+        let remembered: Vec<_> = remembered.map(|one| first_key(&one.key).to_owned()).collect();
+        self.unsaved = None;
         let saved = if let Some(store) = self.store.clone() {
             let mut read = Vec::new();
+            // The queue as it is stored after this step, and whether by it.
+            let (mut history, mut wrote) = (None, false);
             let saved = stored::change(&*store, OFFLINE_QUEUE_KEY, decode_queue, |stored| {
                 now = process.now();
-                read = stored.unwrap_or_default();
+                let stored = stored.map(|stored| {
+                    read = stored.mutations;
+                    // As an earlier version stored it: seen, but by no name.
+                    stored.written.unwrap_or_default()
+                });
+                let put_back = self.has_lost(stored.as_ref()) && self.restore(&mut read, &queue);
+                history = stored.filter(|_| !put_back);
                 for change in &self.owed {
                     change.apply(&mut read, &process);
                 }
-                let stored = read.len();
+                let unexpired = read.len();
                 done.expired = self.expire(&mut read, now);
-                let expired = read.len() != stored;
+                let expired = read.len() != unexpired;
                 done.next = if ready { self.next(&read, &held, now) } else { None };
                 let sending = done.next.as_ref().map(|next| next.key.as_str()).or(self.sending());
                 let claimed = sending.is_some_and(|key| claim(&mut read, key, &process.id, now));
-                let unchanged = self.owed.is_empty() && !expired && !claimed;
-                if unchanged { Ok(None) } else { encode_queue(&read).map(Some) }
+                if self.owed.is_empty() && !expired && !claimed && !put_back {
+                    return Ok(None);
+                }
+                // One without a name is an earlier version's: named now.
+                let known = history.take().filter(|known| !known.queue.is_empty());
+                let next = known.unwrap_or_else(History::begun).and_one();
+                let queue = encode_queue(&read, &next)?;
+                (history, wrote) = (Some(next), true);
+                Ok(Some(queue))
             });
+            self.unsaved = saved.as_ref().err().map(ToString::to_string);
             if saved.is_ok() {
                 queue = read;
+                if wrote {
+                    self.newest.clone_from(&self.owed);
+                    // What was added is remembered, and put back if it is still
+                    // to be; who signed out may have signed in again since.
+                    self.newest
+                        .retain(|change| !matches!(change, Change::Add(_) | Change::DropOwner(_)));
+                } else if history != self.seen {
+                    self.newest.clear();
+                }
+                self.seen = history;
+                self.keep_ours(&queue, remembered);
             } else {
                 now = process.now();
                 done.expired = 0;
@@ -1108,7 +1279,6 @@ impl Mutations {
             self.is_tried(&front.mutation) && self.holds(&held, &front.mutation.key)
         });
         done.passed = !waits && self.tried.take().is_some();
-        self.unsaved = !saved;
         if saved {
             self.owed.clear();
             self.unsaved_tries = 0;
@@ -1126,6 +1296,70 @@ impl Mutations {
         }
         done.look = self.look(done.next.is_some(), now);
         done
+    }
+
+    /// Whether the store has lost what this client saw in it, now that it has
+    /// `stored`: the queue is gone, or is another, or one from before.
+    fn has_lost(&self, stored: Option<&History>) -> bool {
+        let Some(seen) = &self.seen else { return false };
+        // An earlier version's names no writes, and tells nothing.
+        let named = |history: &&History| !history.queue.is_empty();
+        stored.is_none_or(|stored| {
+            named(&stored) && Some(seen).filter(named).is_some_and(|seen| !stored.follows(seen))
+        })
+    }
+
+    /// Puts back into `stored`, a queue that is not the one this client saw,
+    /// what is this process's in `queue`, which it remembers: last, and in the
+    /// order it was made. Whether that changed it.
+    ///
+    /// Nobody can tell a mutation that the store lost from one that another
+    /// process has sent, or the person given up there, since this client last
+    /// looked. So such a one is sent again, under the same key.
+    fn restore(&self, stored: &mut Vec<Entry>, queue: &[Entry]) -> bool {
+        let before = stored.len();
+        let mut lost = 0_usize;
+        let ours = self.process.ours.lock();
+        for entry in queue {
+            let Some(key) = entry.mutation().map(|queued| queued.key.as_str()) else { continue };
+            if stored.iter().any(|stored| stored.is_write(key)) {
+                continue;
+            }
+            if !ours.contains(first_key(key)) {
+                lost += 1;
+                continue;
+            }
+            stored.push(entry.clone());
+        }
+        drop(ours);
+        let put_back = stored.len() - before;
+        for change in &self.newest {
+            change.apply(stored, &self.process);
+        }
+        if put_back + lost > 0 {
+            rustnative_core::log::error(&format!(
+                "rustnative-data: the store lost the offline queue, or has an older one: \
+                 {put_back} of this process's mutations are put back, and {lost} of others' are \
+                 left to them"
+            ));
+        }
+        put_back > 0 || !self.newest.is_empty()
+    }
+
+    /// Notes what is this process's to put back, now that `queue` is stored:
+    /// what this client finds there when it first looks, and no more what has
+    /// left it since it `remembered` it.
+    fn keep_ours(&mut self, queue: &[Entry], remembered: Vec<String>) {
+        let mut ours = self.process.ours.lock();
+        if !std::mem::replace(&mut self.looked, true) {
+            let found = queue.iter().filter_map(Entry::mutation);
+            ours.extend(found.map(|queued| first_key(&queued.key).to_owned()));
+        }
+        for key in remembered {
+            if !queue.iter().any(|entry| entry.is_write(&key)) {
+                ours.remove(&key);
+            }
+        }
     }
 
     /// Drops what has expired from `queue`, once the owner is known; how many
@@ -1242,6 +1476,9 @@ enum Outcome {
     NotYet(String),
     /// There was no answer, for this reason: tried again after a delay.
     Later(String),
+    /// It was not begun, as the store could not be asked, or told, whose it is
+    /// to send, for this reason: tried again after a short delay.
+    Unstored(String),
     /// It left the queue while it was being sent, or another process has
     /// taken it over.
     Gone,
@@ -1296,10 +1533,10 @@ impl QueryClient {
             let background = client.upgrade().and_then(|inner| QueryClient { inner }.background());
             let Some(background) = background else {
                 let detached = MutationError::NotSent("the client is not attached".into());
-                return Box::pin(std::future::ready(Some(Ok(Err(detached)))));
+                return Box::pin(std::future::ready(Ok(Ok(Err(detached)))));
             };
-            if !turn.has_come() {
-                return Box::pin(std::future::ready(None));
+            if let Err(not_begun) = turn.has_come() {
+                return Box::pin(std::future::ready(Err(not_begun)));
             }
             let (key, owner) = (request.key.clone(), request.owner.clone());
             match rustnative_core::panic::catch(true, || send(request)) {
@@ -1310,12 +1547,13 @@ impl QueryClient {
                     let sending = caught(move || sending);
                     // Again, as the executor may come to it much later.
                     Box::pin(background.offload(async move {
-                        if turn.has_come() { Some(sending.await) } else { None }
+                        turn.has_come()?;
+                        Ok(sending.await)
                     }))
                 }
                 Err(panic) => {
                     let panic = rustnative_core::panic::panic_message(&*panic);
-                    Box::pin(std::future::ready(Some(Err(panic))))
+                    Box::pin(std::future::ready(Ok(Err(panic))))
                 }
             }
         });
@@ -1341,6 +1579,8 @@ impl QueryClient {
                 mutations.owed = made.map(Change::Add).collect();
             }
             mutations.store = Some(store);
+            (mutations.seen, mutations.looked) = (None, false);
+            mutations.newest.clear();
             mutations.conflict = policy;
         }
         self.advance();
@@ -1374,6 +1614,7 @@ impl QueryClient {
         let (done, limit, save) = {
             let mut mutations = self.inner.mutations.borrow_mut();
             let ready = current.is_some() && mutations.is_ready();
+            let told = mutations.unsaved.clone();
             let done = mutations.commit(current.is_some(), ready);
             if let (Some(attachment), Some(queued)) = (current, &done.next) {
                 mutations.sends += 1;
@@ -1387,11 +1628,18 @@ impl QueryClient {
                     task: None,
                 });
             }
-            let save = mutations.unsaved && !mutations.alarms.contains_key(&Alarm::Save);
+            let save = mutations.unsaved.is_some() && !mutations.alarms.contains_key(&Alarm::Save);
             if save && current.is_some() {
                 mutations.unsaved_tries = mutations.unsaved_tries.saturating_add(1);
             }
-            (done, mutations.limit, save.then(|| growing(mutations.unsaved_tries)))
+            let delay = growing(mutations.unsaved_tries).min(STORE_MOST);
+            if let Some(why) = mutations.unsaved.as_ref().filter(|why| told.as_ref() != Some(why)) {
+                rustnative_core::log::error(&format!(
+                    "rustnative-data: the offline queue could not be read or stored, and is kept \
+                     in memory: {why}"
+                ));
+            }
+            (done, mutations.limit, save.then_some(delay))
         };
         if done.passed {
             self.set_alarm(Alarm::Retry, None);
@@ -1507,7 +1755,7 @@ impl QueryClient {
             let mutations = self.inner.mutations.borrow();
             let sending = mutations.sending();
             let waiting = mutations.own().filter(|queued| Some(queued.key.as_str()) != sending);
-            (usize::from(sending.is_some()), waiting.count(), mutations.unsaved)
+            (usize::from(sending.is_some()), waiting.count(), mutations.unsaved.is_some())
         };
         self.inner.cache.update(move |cache| {
             cache.mutations.pending = pending;
@@ -1736,6 +1984,7 @@ impl QueryClient {
             ));
             return (queued, Outcome::Rejected);
         };
+        let mut refused = 0;
         loop {
             let request = MutationRequest {
                 kind: queued.kind.clone(),
@@ -1748,23 +1997,34 @@ impl QueryClient {
                 },
             };
             let answer = match caught(|| handler(request, turn.clone())).await {
-                Ok(Some(answer)) => answer,
-                // Its claim lapsed before it began: this renews it, unless
+                Ok(Ok(answer)) => answer,
+                // Its claim lapsed before it began, say: this renews it, unless
                 // another process has taken the mutation over.
-                Ok(None) => {
+                Ok(Err(NotBegun(why))) => {
+                    refused += 1;
+                    self.tell_unasked(why.as_deref());
                     self.advance();
-                    if turn.has_come() {
+                    let again = turn.has_come();
+                    // Once: what the UI thread can ask, the executor may not.
+                    if again.is_ok() && refused < 2 {
                         continue;
                     }
-                    let ours = self.inner.mutations.borrow().has_claimed(&queued.key);
-                    let why = "the store could not be asked whether it is still ours to send";
-                    return (queued, if ours { Outcome::Later(why.into()) } else { Outcome::Gone });
+                    let mutations = self.inner.mutations.borrow();
+                    if !mutations.has_claimed(&queued.key) {
+                        return (queued, Outcome::Gone);
+                    }
+                    let why = again.err().and_then(|again| again.0).or(why);
+                    let why = why.or_else(|| mutations.unsaved.clone());
+                    let why = why.unwrap_or_else(|| "its claim ran out twice".to_owned());
+                    return (queued, Outcome::Unstored(why));
                 }
                 // The work was dropped unfinished: the tree it was sent from
                 // ended, and its executor with it. It says nothing about the
                 // mutation.
                 Err(dropped) => return (queued, Outcome::Later(dropped)),
             };
+            self.inner.mutations.borrow_mut().unasked_why = None;
+            refused = 0;
             let server = match answer {
                 Ok(Ok(())) => return (queued, Outcome::Sent),
                 Ok(Err(MutationError::Unreachable(why))) => return (queued, Outcome::Offline(why)),
@@ -1837,6 +2097,19 @@ impl QueryClient {
             }
             turn.key.clone_from(&forced.key);
             queued = forced;
+        }
+    }
+
+    /// Logs why the store could not be asked, unless it was the same before.
+    fn tell_unasked(&self, why: Option<&str>) {
+        let Some(why) = why else { return };
+        let mut mutations = self.inner.mutations.borrow_mut();
+        if mutations.unasked_why.as_deref() != Some(why) {
+            mutations.unasked_why = Some(why.to_owned());
+            rustnative_core::log::error(&format!(
+                "rustnative-data: a mutation waits, as the store could not be asked whether it \
+                 is still this process's to send: {why}"
+            ));
         }
     }
 
@@ -1913,6 +2186,7 @@ impl QueryClient {
                 self.try_again(queued, why);
             }
             Outcome::Later(why) => self.try_again(queued, why),
+            Outcome::Unstored(why) => self.ask_again(queued, why),
             Outcome::Gone => {}
         }
         // The client was wrong about the network, unless the application
@@ -1936,6 +2210,21 @@ impl QueryClient {
         };
         self.show_held_up(Some(HeldUp { key: queued.key.clone(), error, attempts }));
         self.set_alarm(Alarm::Retry, Some(growing(attempts)));
+    }
+
+    /// The same for a mutation that the store kept from being sent: no attempt,
+    /// and no reason for the delay a server is given.
+    fn ask_again(&self, queued: &QueuedMutation, error: String) {
+        let (attempts, delay) = {
+            let mut mutations = self.inner.mutations.borrow_mut();
+            let key = first_key(&queued.key).to_owned();
+            let before = mutations.tried.take().filter(|tried| tried.key == key);
+            let attempts = before.map_or(0, |tried| tried.attempts);
+            mutations.tried = Some(Tried { key, attempts });
+            (attempts, growing(mutations.unsaved_tries).min(STORE_MOST))
+        };
+        self.show_held_up(Some(HeldUp { key: queued.key.clone(), error, attempts }));
+        self.set_alarm(Alarm::Retry, Some(delay));
     }
 
     /// Makes the pending updates of `key` again, on the answer that has just

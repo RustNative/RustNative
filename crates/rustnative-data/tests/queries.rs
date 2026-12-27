@@ -768,8 +768,8 @@ fn a_stored_queue_that_does_not_decode_is_set_aside_not_overwritten() {
 }
 
 /// tests/fixtures/offline-queue: v1 is the bare list written before the
-/// queue had a version, v2 the envelope this version writes, and v2-claimed
-/// that with a mutation that was being sent.
+/// queue had a version, v2 the envelope, v2-claimed that with a mutation
+/// that was being sent, and v2-written what this version writes.
 fn stored_queue(version: &str) -> Vec<u8> {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     std::fs::read(fixtures.join(format!("offline-queue/v{version}.json"))).unwrap()
@@ -778,7 +778,7 @@ fn stored_queue(version: &str) -> Vec<u8> {
 #[test]
 fn the_frozen_offline_queue_formats_still_load() {
     let key = rustnative_data::mutation::OFFLINE_QUEUE_KEY;
-    for version in ["1", "2", "2-claimed"] {
+    for version in ["1", "2", "2-claimed", "2-written"] {
         let memory = MemoryStateStore::new();
         memory.save(key, &stored_queue(version)).unwrap();
         let client = QueryClient::new()
@@ -2995,6 +2995,302 @@ fn a_mutation_that_no_store_ever_had_is_sent_without_one() {
     app.settle();
     assert_eq!((sent.load(Ordering::SeqCst), client.queued_mutations()), (1, vec![]));
     assert!(status(&client).unsaved);
+}
+
+/// A store that fails where a test says so.
+#[derive(Default)]
+struct Faulty {
+    inner: MemoryStateStore,
+    /// It cannot be written.
+    full: AtomicBool,
+    /// The executor cannot read it. It runs on the test's own thread: of three
+    /// loads the UI thread makes the first and, told of the second's failure,
+    /// the third.
+    not_there: AtomicBool,
+    loads: AtomicU32,
+}
+
+impl StateStore for Faulty {
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        let nth = self.loads.fetch_add(1, Ordering::SeqCst);
+        if self.not_there.load(Ordering::SeqCst) && nth % 3 == 1 {
+            return Err(ServiceError::new("not on this thread"));
+        }
+        self.inner.load(key)
+    }
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+        self.inner.save(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<(), ServiceError> {
+        self.inner.remove(key)
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        if self.full.load(Ordering::SeqCst) {
+            return Err(ServiceError::new("the disk is full"));
+        }
+        self.inner.update(key, change)
+    }
+}
+
+#[test]
+fn a_mutation_the_store_keeps_from_being_sent_says_why_and_goes_soon_after() {
+    // The review of c90d197d: held for up to an hour, as for a server, and
+    // "could not be asked" was all it said.
+    let process = rustnative_data::mutation::Process::another();
+    let store = Arc::new(Faulty::default());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client()
+        .in_process(Arc::clone(&process))
+        .with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
+    let (sent, open) = gated(&client);
+    drop(open); // answered at once
+    client.mutate(Mutation::new("add", "slept on"));
+    process.set_clock_ahead(60);
+    store.full.store(true, Ordering::SeqCst);
+    app.settle();
+    let held = held_up(&client).expect("it is said to wait");
+    assert_eq!((held.error.as_str(), held.attempts), ("the disk is full", 0));
+    for _ in 0..12 {
+        app.advance(Duration::from_secs(600));
+    }
+    assert_eq!(sent.load(Ordering::SeqCst), 0);
+    assert_eq!(held_up(&client), Some(held), "for as long as it does");
+
+    store.full.store(false, Ordering::SeqCst);
+    app.advance(Duration::from_secs(30));
+    assert_eq!((sent.load(Ordering::SeqCst), client.queued_mutations()), (1, vec![]));
+    assert_eq!(held_up(&client), None);
+}
+
+#[test]
+fn a_store_the_executor_cannot_ask_holds_a_mutation_up_and_does_not_spin() {
+    let store = Arc::new(Faulty::default());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
+    let (called, open) = gated(&client);
+    drop(open);
+    store.loads.store(0, Ordering::SeqCst);
+    store.not_there.store(true, Ordering::SeqCst);
+    client.mutate(Mutation::new("add", "eggs"));
+    for _ in 0..1000 {
+        app.step();
+    }
+    assert_eq!(called.load(Ordering::SeqCst), 2, "tried once more, and then after a delay");
+    assert_eq!(held_up(&client).unwrap().error, "not on this thread");
+    store.not_there.store(false, Ordering::SeqCst);
+    app.advance(Duration::from_secs(5));
+    assert_eq!((held_up(&client), client.queued_mutations()), (None, vec![]));
+}
+
+#[test]
+fn mutations_the_store_loses_before_they_are_sent_are_put_back() {
+    // The review of c90d197d: none was sent, none was left, and nothing said so.
+    let directory = shared_directory("damaged");
+    for how in ["removed", "damaged", "the last write"] {
+        std::fs::remove_dir_all(&directory).ok();
+        let files = rustnative_core::services::FileStateStore::in_directory(&directory).unwrap();
+        let store = Arc::new(files);
+        let mut app = Harness::new(&["a"], &["milk"]);
+        let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&sent);
+        client.register_mutation("add", move |request| {
+            log.lock().push(request.payload);
+            async { Ok(()) }
+        });
+        client.set_owner(Owner::SignedOut);
+        client.mutate(eggs());
+        client.mutate(Mutation::new("add", "second"));
+        let files = std::fs::read_dir(&directory).unwrap().flatten().map(|file| file.path());
+        for file in files.filter(|file| file.is_file()) {
+            let extension = file.extension().unwrap().to_owned();
+            match how {
+                "removed" if extension != "lock" => std::fs::remove_file(file).unwrap(),
+                "damaged" if extension != "lock" => std::fs::write(file, b"torn").unwrap(),
+                "the last write" if extension == "state" => std::fs::write(file, b"torn").unwrap(),
+                _ => {}
+            }
+        }
+        app.settle();
+        assert_eq!(*sent.lock(), ["eggs", "second"], "{how}");
+        assert_eq!((client.queued_mutations(), status(&client).unsaved), (vec![], false));
+    }
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+#[test]
+fn an_earlier_runs_mutations_are_put_back_too_and_another_processs_are_left_to_it() {
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let make = |what: &str| {
+        let client = QueryClient::new()
+            .in_process(rustnative_data::mutation::Process::another())
+            .with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+        client.set_owner(Owner::SignedOut);
+        client.mutate(Mutation::new("add", what));
+        client
+    };
+    drop(make("an earlier run's"));
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
+    client.set_online(false);
+    let other = make("another process's");
+    client.mutate(Mutation::new("add", "ours"));
+    assert_eq!(client.queued_mutations().len(), 3);
+
+    store.remove(rustnative_data::mutation::OFFLINE_QUEUE_KEY).unwrap();
+    client.set_online(true);
+    client.set_online(false);
+    let payloads = |client: &QueryClient| {
+        let queued = client.queued_mutations().into_iter();
+        queued.map(|queued| queued.payload).collect::<Vec<_>>()
+    };
+    assert_eq!(payloads(&client), ["an earlier run's", "ours"]);
+    // That one puts back its own, though the store has a queue again.
+    other.set_online(false);
+    other.set_online(true);
+    assert_eq!(payloads(&other), ["an earlier run's", "ours", "another process's"]);
+    app.settle();
+}
+
+#[test]
+fn a_mutation_given_up_in_the_write_the_store_lost_stays_given_up() {
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&sent);
+    client.register_mutation("add", move |request| {
+        log.lock().push(request.payload);
+        async { Ok(()) }
+    });
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "first"));
+    client.mutate(Mutation::new("add", "given up"));
+    let before = stored(&store);
+    assert!(client.discard(&client.queued_mutations()[1].key));
+    store.save(rustnative_data::mutation::OFFLINE_QUEUE_KEY, before.as_bytes()).unwrap();
+    client.set_online(true);
+    app.settle();
+    assert_eq!(*sent.lock(), ["first"]);
+    assert_eq!(client.queued_mutations(), []);
+}
+
+#[test]
+fn a_queue_the_store_refused_for_hours_is_saved_soon_after_it_is_mended() {
+    let store = Arc::new(Faulty::default());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_online(false);
+    store.full.store(true, Ordering::SeqCst);
+    client.mutate(Mutation::new("add", "eggs"));
+    for _ in 0..12 {
+        app.advance(Duration::from_secs(600));
+    }
+    assert!(status(&client).unsaved);
+    store.full.store(false, Ordering::SeqCst);
+    app.advance(Duration::from_secs(30));
+    assert!(!status(&client).unsaved);
+    assert!(stored(&store.inner).contains("eggs"));
+}
+
+#[test]
+fn a_window_that_was_not_told_of_a_sign_out_puts_nothing_of_that_person_back() {
+    let store = Arc::new(MemoryStateStore::new());
+    let _app = Harness::new(&["a"], &["milk"]);
+    let process = rustnative_data::mutation::Process::another();
+    let [told, other] = [(); 2].map(|()| {
+        let client = QueryClient::new()
+            .in_process(Arc::clone(&process))
+            .with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+        client.set_owner(Owner::Principal("alice".into()));
+        client.set_online(false);
+        client
+    });
+    told.mutate(Mutation::new("add", "alice's"));
+    other.mutate(Mutation::new("add", "alice's too"));
+    other.set_online(true);
+    told.set_online(true);
+    told.set_owner(Owner::SignedOut);
+    store.remove(rustnative_data::mutation::OFFLINE_QUEUE_KEY).unwrap();
+    other.set_online(false);
+    other.set_online(true);
+    assert_eq!(other.queued_mutations(), []);
+}
+
+#[test]
+fn a_person_whose_queue_was_wiped_does_not_get_it_back() {
+    // Signing out wipes it, in each window; so does giving up each mutation.
+    // The key is removed too, which on its own the queue outlives.
+    let wipes: [fn(&QueryClient); 2] = [
+        |client| client.set_owner(Owner::SignedOut),
+        |client| {
+            for queued in client.queued_mutations() {
+                assert!(client.discard(&queued.key));
+            }
+        },
+    ];
+    for (wipe, apart) in [(0, false), (0, true), (1, false), (1, true)] {
+        let store = Arc::new(MemoryStateStore::new());
+        let _app = Harness::new(&["a"], &["milk"]);
+        let shared = rustnative_data::mutation::Process::another();
+        let clients = ["one", "two"].map(|window| {
+            let another = rustnative_data::mutation::Process::another();
+            let client = QueryClient::new()
+                .in_process(if apart { another } else { Arc::clone(&shared) })
+                .with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+            client.set_owner(Owner::Principal("alice".into()));
+            client.set_online(false);
+            client.mutate(Mutation::new("add", window));
+            client
+        });
+        let key = rustnative_data::mutation::OFFLINE_QUEUE_KEY;
+        for client in &clients {
+            wipes[wipe](client);
+        }
+        store.remove(key).unwrap();
+        for client in &clients {
+            client.set_owner(Owner::SignedOut);
+            client.set_online(true);
+            client.mutate(Mutation::new("add", "somebody else's"));
+            client.set_owner(Owner::Principal("alice".into()));
+            assert_eq!(client.queued_mutations(), [], "wiped by {wipe}, apart: {apart}");
+        }
+        assert!(!stored(&store).contains("one") && !stored(&store).contains("two"));
+    }
+}
+
+#[test]
+fn a_mutation_the_store_came_to_know_of_is_no_longer_sent_without_it() {
+    // It was stored in the meantime, and another process sent it and took it
+    // out: only a store that never had it lets it go without a claim.
+    let store = Arc::new(Faulty::default());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let log = Arc::clone(&sent);
+    client.register_mutation("add", move |request| {
+        log.lock().push(request.payload);
+        async { Ok(()) }
+    });
+    store.full.store(true, Ordering::SeqCst);
+    client.mutate(Mutation::new("add", "sent by another"));
+    store.full.store(false, Ordering::SeqCst);
+    client.mutate(Mutation::new("add", "next"));
+    let mut queue: serde_json::Value = serde_json::from_str(&stored(&store.inner)).unwrap();
+    queue["mutations"].as_array_mut().unwrap().remove(0);
+    let queue = serde_json::to_vec(&queue).unwrap();
+    store.save(rustnative_data::mutation::OFFLINE_QUEUE_KEY, &queue).unwrap();
+    app.settle();
+    assert_eq!(*sent.lock(), ["next"]);
 }
 
 const PROCESS: &str = "RUSTNATIVE_QUEUE_CHILD";

@@ -20,10 +20,16 @@
 //!   claim of the process that begins it: never after its answer was stored,
 //!   or the person gave it up in any window, and never on a claim that lapsed
 //!   before it began.
+//! - A live claim is nobody else's to take.
 //! - So two requests for one mutation are on their way at once only when the
-//!   first one's claim lapsed after it began, by a leap of the clock: the
-//!   computer slept, or the clock was set. Never two of one process.
+//!   first one's process could not keep its claim: the computer slept, the
+//!   clock was set, or its store failed or lost the queue, and it has not had
+//!   the time to renew it since. Never two of one process.
 //! - Each repeat is under the same key, so the server runs it once.
+//!
+//! The store fails too, for one client at a time, and loses the queue, or the
+//! last write to it: nothing made in a process that lives on is lost by that.
+//! One that the store never had is sent without a claim.
 //!
 //! A server's half — running a key's write once — is
 //! `rustnative-server/tests/deferred.rs`; a write torn half way through is
@@ -38,6 +44,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use parking_lot::Mutex;
@@ -85,8 +92,11 @@ struct Clock(Arc<Mutex<Time>>);
 struct Time {
     /// In seconds ahead of the real time.
     now: i64,
-    /// How often it went on by more than a claim lasts, or was set.
+    /// How often it went on by more than a claim lasts, or was set, or a store
+    /// failed: a claim may not have been renewed in time.
     leaps: usize,
+    /// For how long time has gone on by itself since, in seconds.
+    quiet: u64,
     processes: Vec<Arc<ProcessId>>,
 }
 
@@ -97,20 +107,31 @@ impl Clock {
     fn leaps(&self) -> usize {
         self.0.lock().leaps
     }
+    /// Time goes on; the processes run every few seconds.
     fn pass(&self, seconds: u64) {
-        self.move_by(i64::try_from(seconds).unwrap(), seconds >= 30);
+        self.0.lock().quiet += seconds;
+        self.move_by(i64::try_from(seconds).unwrap());
     }
-    /// Sets it forward, or back, while no time passes.
+    /// It is set forward, or back, or goes on while nothing runs.
     fn set(&self, by: i64) {
-        self.move_by(by, true);
+        self.leap();
+        self.move_by(by);
     }
-    fn move_by(&self, seconds: i64, leaps: bool) {
+    fn leap(&self) {
+        let mut time = self.0.lock();
+        (time.leaps, time.quiet) = (time.leaps + 1, 0);
+    }
+    fn move_by(&self, seconds: i64) {
         let mut time = self.0.lock();
         time.now += seconds;
-        time.leaps += usize::from(leaps);
         for process in &time.processes {
             process.set_clock_ahead(time.now);
         }
+    }
+    /// Whether a process that had a claim at `leaps` may not have it now.
+    fn may_have_cost_a_claim(&self, leaps: usize) -> bool {
+        let time = self.0.lock();
+        time.leaps > leaps && time.quiet <= 10
     }
     /// Another process, on this clock.
     fn process(&self) -> Arc<ProcessId> {
@@ -122,49 +143,162 @@ impl Clock {
     }
 }
 
-/// Whether `process` has a live claim on the mutation `key` in `files`.
-fn has_claimed(process: &ProcessId, key: &str, files: &MemoryStateStore) -> bool {
-    let stored = files.load(rustnative_data::mutation::OFFLINE_QUEUE_KEY).unwrap();
-    let queue = stored.map(|queue| serde_json::from_slice::<serde_json::Value>(&queue).unwrap());
-    let entries = queue.iter().flat_map(|queue| queue["mutations"].as_array().unwrap());
-    let mut claims = entries.filter(|entry| entry["key"] == key).map(|entry| &entry["claim"]);
-    claims.any(|claim| {
-        claim["by"] == process.id()
-            && claim["until"].as_u64().is_some_and(|until| process.now() < until)
-    })
+const QUEUE: &str = rustnative_data::mutation::OFFLINE_QUEUE_KEY;
+
+fn entries(queue: Option<&[u8]>) -> Vec<serde_json::Value> {
+    let queue = queue.map(|queue| serde_json::from_slice::<serde_json::Value>(queue).unwrap());
+    queue.map_or_else(Vec::new, |queue| queue["mutations"].as_array().unwrap().clone())
 }
 
-/// The store on disk: a crashed process writes nothing more.
+fn key_of(entry: &serde_json::Value) -> String {
+    entry["key"].as_str().unwrap().to_owned()
+}
+
+fn id_of(payload: &serde_json::Value) -> Id {
+    let item: Item = serde_json::from_value(payload.clone()).unwrap();
+    (item.maker, item.place)
+}
+
+/// Whose live claim `entry` has.
+fn claimed_by(entry: &serde_json::Value, now: u64) -> Option<&str> {
+    let until = entry["claim"]["until"].as_u64()?;
+    // One that ends later than any could is from before the clock was set back.
+    (now < until && until <= now + 60_000).then(|| entry["claim"]["by"].as_str().unwrap())
+}
+
+/// What is wrong with the store, as one client finds it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Fault {
+    #[default]
+    None,
+    /// It cannot be read or written.
+    Locked,
+    /// It cannot be written.
+    Full,
+    /// What it is given is written, and still it says that it failed.
+    Late,
+    /// Two in three times it cannot be read where no change is made.
+    Unsteady,
+}
+
+/// One client's way to the store on disk: a crashed process writes nothing
+/// more.
+#[derive(Clone)]
 struct Disk {
     files: MemoryStateStore,
+    /// What the last write replaced.
+    previous: Arc<Mutex<Option<Vec<u8>>>>,
     fuse: Arc<Fuse>,
+    clock: Clock,
+    server: Arc<Mutex<Server>>,
+    process: Arc<ProcessId>,
+    fault: Arc<Mutex<Fault>>,
+    loads: Arc<AtomicUsize>,
+    /// The keys it has been told are stored: another can have sent those.
+    told: Arc<Mutex<BTreeSet<String>>>,
+}
+
+impl Disk {
+    /// Whether a request under `key` may begin: on a live claim of its
+    /// process, or as nobody else can know of it.
+    fn may_begin(&self, key: &str) -> bool {
+        let stored = self.files.load(QUEUE).unwrap();
+        let entry = entries(stored.as_deref()).into_iter().find(|entry| key_of(entry) == key);
+        entry.map_or_else(
+            || !self.told.lock().contains(key),
+            |entry| claimed_by(&entry, self.process.now()) == Some(self.process.id()),
+        )
+    }
+
+    /// Looks at the claims in `after`, which this client writes over `before`.
+    fn check_claims(&self, before: Option<&[u8]>, after: &[u8]) {
+        let (before, now) = (entries(before), self.process.now());
+        let mut ids = BTreeSet::new();
+        for id in entries(Some(after)).iter().map(|entry| id_of(&entry["payload"])) {
+            if !ids.insert(id) {
+                self.server.lock().doubled.push(id);
+            }
+        }
+        for entry in entries(Some(after)) {
+            let old = before.iter().find(|old| key_of(old) == key_of(&entry));
+            let (id, process) = (id_of(&entry["payload"]), self.process.id());
+            let whose = old.and_then(|old| claimed_by(old, now));
+            let is_ours = claimed_by(&entry, now) == Some(process);
+            let mut server = self.server.lock();
+            if is_ours && whose.is_some_and(|by| by != process) {
+                server.stolen.push(id);
+            }
+            if is_ours && old.is_none_or(|old| old["claim"] != entry["claim"]) {
+                for one in server.running.iter_mut().filter(|one| one.id == id) {
+                    if one.process == process {
+                        (one.leaps, one.lost) = (self.clock.leaps(), false);
+                    } else {
+                        one.lost |= self.clock.may_have_cost_a_claim(one.leaps);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The store loses the queue, or, going `back`, its last write.
+    fn lose(&self, back: bool) {
+        let previous = self.previous.lock().take().filter(|_| back);
+        match previous {
+            Some(previous) => self.files.save(QUEUE, &previous).unwrap(),
+            None => self.files.remove(QUEUE).unwrap(),
+        }
+    }
 }
 
 impl StateStore for Disk {
     fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
-        self.files.load(key)
+        let nth = self.loads.fetch_add(1, Ordering::SeqCst);
+        match *self.fault.lock() {
+            Fault::Locked => Err(ServiceError::new("locked")),
+            Fault::Unsteady if nth % 3 != 0 => Err(ServiceError::new("unsteady")),
+            _ => self.files.load(key),
+        }
     }
-    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
-        if self.fuse.step() { self.files.save(key, value) } else { Err(ServiceError::new("dead")) }
+    fn save(&self, _: &str, _: &[u8]) -> Result<(), ServiceError> {
+        Err(ServiceError::new("the queue is changed in one step"))
     }
-    fn remove(&self, key: &str) -> Result<(), ServiceError> {
-        if self.fuse.step() { self.files.remove(key) } else { Err(ServiceError::new("dead")) }
+    fn remove(&self, _: &str) -> Result<(), ServiceError> {
+        Err(ServiceError::new("the queue is changed in one step"))
     }
     fn update(
         &self,
         key: &str,
         change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
     ) -> Result<(), ServiceError> {
-        let mut dead = Ok(());
-        self.files.update(key, &mut |stored| match change(stored) {
-            StateChange::Keep => StateChange::Keep,
-            write if self.fuse.step() => write,
-            _ => {
-                dead = Err(ServiceError::new("dead"));
-                StateChange::Keep
+        let fault = *self.fault.lock();
+        if fault == Fault::Locked {
+            return Err(ServiceError::new("locked"));
+        }
+        let mut failed = None;
+        self.files.update(key, &mut |stored| {
+            let change = change(stored);
+            let StateChange::Save(queue) = &change else { return change };
+            if fault == Fault::Full {
+                failed = Some("full");
+                return StateChange::Keep;
             }
+            if !self.fuse.step() {
+                failed = Some("dead");
+                return StateChange::Keep;
+            }
+            self.check_claims(stored, queue);
+            *self.previous.lock() = stored.map(<[u8]>::to_vec);
+            if fault == Fault::Late {
+                failed = Some("late");
+            }
+            change
         })?;
-        dead
+        if let Some(why) = failed {
+            return Err(ServiceError::new(why));
+        }
+        let stored = self.files.load(key)?;
+        self.told.lock().extend(entries(stored.as_deref()).iter().map(key_of));
+        Ok(())
     }
 }
 
@@ -212,50 +346,64 @@ struct Server {
     /// Every key each mutation was sent under, and as whom.
     keys: BTreeMap<(Id, bool), BTreeSet<String>>,
     owners: BTreeMap<Id, BTreeSet<Option<String>>>,
+    /// How many requests have begun.
+    begun: usize,
     /// The requests not answered yet.
     running: Vec<Request>,
     /// The mutations a request was begun for without a claim to it.
     unclaimed: Vec<Id>,
     /// The mutations that were on their way twice at once, where the first
-    /// one's claim cannot have lapsed since it began.
+    /// one's process could have kept its claim.
     twice: Vec<Id>,
+    /// The mutations whose live claim another process took.
+    stolen: Vec<Id>,
+    /// The mutations that were stored twice in one queue.
+    doubled: Vec<Id>,
 }
 
 /// Which process began a request, of which mutation, and when.
-#[derive(Clone, PartialEq, Eq)]
 struct Request {
+    /// Its number.
+    nth: usize,
     process: String,
     id: Id,
-    /// How often the clock had leapt when it began.
+    /// How often the clock had leapt when it was last claimed.
     leaps: usize,
+    /// Whether another process has taken the mutation since, rightly.
+    lost: bool,
 }
 
 /// A request on its way, until it is answered or given up.
-struct Running(Arc<Mutex<Server>>, Request);
+struct Running(Arc<Mutex<Server>>, usize);
 
 impl Running {
-    fn start(server: &Arc<Mutex<Server>>, one: Request, claimed: bool) -> Self {
+    fn start(server: &Arc<Mutex<Server>>, disk: &Disk, request: &MutationRequest) -> Self {
+        let (claimed, clock) = (disk.may_begin(&request.key), &disk.clock);
         let mut running = server.lock();
+        running.begun += 1;
+        let nth = running.begun;
+        let (process, id) = (disk.process.id().to_owned(), item(request).0);
+        let one = Request { nth, process, id, leaps: clock.leaps(), lost: false };
         let mut beside = running.running.iter().filter(|other| other.id == one.id);
-        if beside.any(|other| other.process == one.process || other.leaps == one.leaps) {
+        if beside.any(|other| {
+            other.process == one.process
+                || !(other.lost || clock.may_have_cost_a_claim(other.leaps))
+        }) {
             running.twice.push(one.id);
         }
         if !claimed {
             running.unclaimed.push(one.id);
         }
-        running.running.push(one.clone());
+        running.running.push(one);
         drop(running);
-        Self(Arc::clone(server), one)
+        Self(Arc::clone(server), nth)
     }
 }
 
 impl Drop for Running {
     fn drop(&mut self) {
         let mut server = self.0.lock();
-        let at = server.running.iter().position(|one| *one == self.1);
-        if let Some(at) = at {
-            server.running.remove(at);
-        }
+        server.running.retain(|one| one.nth != self.1);
     }
 }
 
@@ -321,6 +469,7 @@ struct Process {
     /// The windows that are open; both clients work in either.
     trees: [Option<ComponentTree>; 2],
     clients: [QueryClient; 2],
+    disks: [Disk; 2],
     clock: Clock,
 }
 
@@ -335,25 +484,32 @@ impl Process {
     ) -> Self {
         // A run is another process than the one before it.
         let process = clock.process();
-        let clients = [(); 2].map(|()| {
-            let process = if apart { clock.process() } else { Arc::clone(&process) };
-            let disk = Disk { files: files.clone(), fuse: Arc::clone(fuse) };
+        let previous = Arc::default();
+        let disks = [(); 2].map(|()| Disk {
+            files: files.clone(),
+            previous: Arc::clone(&previous),
+            fuse: Arc::clone(fuse),
+            clock: clock.clone(),
+            server: Arc::clone(server),
+            process: if apart { clock.process() } else { Arc::clone(&process) },
+            fault: Arc::default(),
+            loads: Arc::default(),
+            told: Arc::default(),
+        });
+        let clients = [0, 1].map(|client: usize| {
+            let disk = disks[client].clone();
             let client = QueryClient::new()
-                .in_process(Arc::clone(&process))
-                .with_offline_queue(Arc::new(disk), ConflictPolicy::ClientWins);
-            let (server, fuse, clock) = (Arc::clone(server), Arc::clone(fuse), clock.clone());
-            let files = files.clone();
+                .in_process(Arc::clone(&disk.process))
+                .with_offline_queue(Arc::new(disk.clone()), ConflictPolicy::ClientWins);
+            let (server, fuse) = (Arc::clone(server), Arc::clone(fuse));
             client.register_mutation("add", move |request| {
-                let (server, fuse, clock) = (Arc::clone(&server), Arc::clone(&fuse), clock.clone());
-                let (process, files) = (Arc::clone(&process), files.clone());
+                let (server, fuse) = (Arc::clone(&server), Arc::clone(&fuse));
+                let disk = disk.clone();
                 async move {
                     if !fuse.step() {
                         std::future::pending::<()>().await;
                     }
-                    let (id, leaps) = (item(&request).0, clock.leaps());
-                    let one = Request { process: process.id().to_owned(), id, leaps };
-                    let claimed = has_claimed(&process, &request.key, &files);
-                    let _running = Running::start(&server, one, claimed);
+                    let _running = Running::start(&server, &disk, &request);
                     let (network, answer) = {
                         let mut server = server.lock();
                         let arrives = !matches!(server.network, Network::Down | Network::Busy);
@@ -375,7 +531,8 @@ impl Process {
             client
         });
         let executor = ManualExecutor::new();
-        let mut process = Self { executor, trees: [None, None], clients, clock: clock.clone() };
+        let mut process =
+            Self { executor, trees: [None, None], clients, disks, clock: clock.clone() };
         process.open(0);
         process
     }
@@ -408,20 +565,43 @@ impl Process {
         }
     }
 
+    /// Up to a minute passes with the processes awake; more, as while the
+    /// computer sleeps.
     fn wait(&mut self, seconds: u64) {
-        self.clock.pass(seconds);
-        self.executor.advance(Duration::from_secs(seconds));
-        self.settle();
+        let step = if seconds <= 60 { 10 } else { seconds };
+        if seconds <= 60 {
+            self.settle(); // what it has to do now, it does before
+        }
+        for _ in 0..seconds.div_ceil(step) {
+            if seconds <= 60 {
+                let works = self.disks.iter().all(|disk| *disk.fault.lock() == Fault::None);
+                if !works {
+                    self.clock.leap();
+                }
+                self.clock.pass(step);
+            } else {
+                self.clock.set(i64::try_from(step).unwrap());
+            }
+            self.executor.advance(Duration::from_secs(step));
+            self.settle();
+        }
     }
 
     /// What is said to hold a client's queue up is the one the others wait
-    /// for (U46 re-review 2 P2).
-    fn check_held_up(&self) {
+    /// for (U46 re-review 2 P2). Those in `given_up`, expired ones among them,
+    /// wait for nothing.
+    fn check_held_up(&self, given_up: &BTreeSet<Id>) {
         let first_key = |key: &str| key.trim_end_matches("-forced").to_owned();
         for client in &self.clients {
             let held_up = client.store().read(|cache| cache.held_up().map(|held| held.key.clone()));
             let Some(held_up) = held_up else { continue };
-            let queued = client.queued_mutations();
+            let mut queued = client.queued_mutations();
+            if client.store().read(|cache| cache.mutations().unsaved) {
+                // Not taken out yet.
+                queued.retain(|queued| {
+                    queued.key == held_up || !given_up.contains(&id_of(&queued.payload))
+                });
+            }
             let first = queued.first().map(|queued| first_key(&queued.key));
             assert_eq!(first, Some(first_key(&held_up)), "the rest waits for the one held up");
         }
@@ -443,12 +623,16 @@ enum Op {
     /// One round of the tasks that can run.
     Step,
     Settle,
-    /// So many seconds pass at once, as while a computer sleeps.
+    /// So many seconds pass: [`Process::wait`].
     Wait(u64),
     /// The clock is set forward, or back.
     SetClock(i64),
     /// The person gives up the oldest mutation a client shows.
     Discard(usize),
+    /// One client's store fails from now on, or works again.
+    Store(usize, Fault),
+    /// The stored queue is gone, or, going back, the last write to it.
+    Lose(bool),
 }
 
 /// Runs `ops` in a process, or with each client in one of its own (`apart`),
@@ -467,8 +651,15 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
     // Made in a living process by who is signed in at the end, and when, and
     // neither given up nor expired since.
     let mut kept = BTreeMap::<Id, (Kind, i64)>::new();
+    // One given up may still be sent, by a process that did not know: too late.
+    // So may one that a sign-out dropped, where the store lost that write and
+    // the process ended, and one that had expired, where the clock is set back.
+    let mut given_up = BTreeSet::new();
+    let mut made_at = BTreeMap::<Id, i64>::new();
     let mut process = Process::start(&files, &server, &fuse, &clock, owner, apart);
     let finish = [
+        Op::Store(0, Fault::None),
+        Op::Store(1, Fault::None),
         Op::Network(Network::Up),
         Op::Open(0),
         Op::Online(0, true),
@@ -489,6 +680,7 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
                 let item = Item { maker, place: made[maker], kind };
                 made[maker] += 1;
                 makers.insert((maker, item.place), owner);
+                made_at.insert((maker, item.place), clock.now());
                 process.clients[maker].mutate(Mutation::new("add", item));
                 // The call returned in a living process: it is made.
                 if !fuse.crashed() {
@@ -497,11 +689,15 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
             }
             Op::Online(client, online) => process.clients[client].set_online(online),
             Op::Network(network) => server.lock().network = network,
+            // Signing out while the store refuses is another test's.
+            Op::SignIn(_) if process.disks.iter().any(|disk| *disk.fault.lock() != Fault::None) => {
+            }
             Op::SignIn(person_index) => {
                 if person_index != owner {
                     owner = person_index;
                     // What the one before had not sent is dropped.
                     kept.clear();
+                    given_up.extend(makers.keys());
                 }
                 for client in &process.clients {
                     client.set_owner(person(owner));
@@ -516,12 +712,23 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
             Op::Discard(client) => {
                 let client = &process.clients[client];
                 if let Some(oldest) = client.queued_mutations().first() {
-                    let oldest_item: Item = serde_json::from_value(oldest.payload.clone()).unwrap();
-                    kept.remove(&(oldest_item.maker, oldest_item.place));
+                    kept.remove(&id_of(&oldest.payload));
+                    given_up.insert(id_of(&oldest.payload));
                     assert!(client.discard(&oldest.key), "it was shown");
                 }
             }
+            Op::Store(client, fault) => {
+                *process.disks[client].fault.lock() = fault;
+                clock.leap();
+            }
+            Op::Lose(back) => {
+                process.disks[0].lose(back);
+                clock.leap();
+            }
         }
+        let expired =
+            made_at.iter().filter(|(_, made)| clock.now() - **made >= i64::try_from(DAY).unwrap());
+        given_up.extend(expired.map(|(id, _)| *id));
         {
             let server = server.lock();
             kept.retain(|id, (kind, made)| {
@@ -532,7 +739,7 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
             });
         }
         if !fuse.crashed() {
-            process.check_held_up();
+            process.check_held_up(&given_up);
         }
     }
     let survived = !fuse.crashed();
@@ -541,6 +748,12 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
         assert_eq!(left.collect::<Vec<_>>(), [], "nothing is held up for good");
     }
     drop(process);
+    if !survived && ops.iter().any(|op| matches!(op, Op::Store(..) | Op::Lose(_))) {
+        // What only that process remembered has ended with it.
+        let stored = entries(files.load(QUEUE).unwrap().as_deref());
+        let stored: BTreeSet<_> = stored.iter().map(|entry| id_of(&entry["payload"])).collect();
+        kept.retain(|id, _| stored.contains(id) || server.lock().effects.contains(id));
+    }
 
     server.lock().network = Network::Up;
     server.lock().running.clear();
@@ -555,9 +768,12 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
     assert_eq!(left, [], "everything left is sent (step {steps})");
     let server = server.lock();
     assert_eq!(server.unclaimed, [], "a request begins on a claim to it (step {steps})");
+    assert_eq!(server.doubled, [], "each is stored once (step {steps})");
+    assert_eq!(server.stolen, [], "nobody takes over a live claim (step {steps})");
     assert_eq!(server.twice, [], "each is sent by one client at a time (step {steps})");
     for maker in 0..2 {
-        let places = server.effects.iter().filter(|(by, _)| *by == maker);
+        let effects = server.effects.iter().filter(|id| !given_up.contains(*id));
+        let places = effects.filter(|(by, _)| *by == maker);
         let places = places.map(|(_, place)| *place).collect::<Vec<_>>();
         let in_order = places.windows(2).all(|pair| pair[0] < pair[1]);
         assert!(in_order, "client {maker}'s run once and in order: {places:?} (step {steps})");
@@ -808,6 +1024,39 @@ fn a_mutation_taken_over_before_its_request_began_is_left_to_who_has_it() {
     }
 }
 
+#[test]
+fn a_queue_the_store_lost_is_put_back_by_those_who_made_it() {
+    // The review of c90d197d: what was made and not yet sent was gone, with
+    // nothing said. Gone back by one write, the store has the first alone.
+    for back in [false, true] {
+        for network in [Network::Up, Network::Hangs, Network::LosesAnswers] {
+            crash_everywhere(&[
+                Op::Network(network),
+                Op::Mutate(0, Kind::Fine),
+                Op::Mutate(1, Kind::Conflicting),
+                Op::Mutate(0, Kind::Fine),
+                Op::Lose(back),
+                Op::Settle,
+                Op::Mutate(1, Kind::Fine),
+                Op::Lose(back),
+                Op::Settle,
+            ]);
+        }
+    }
+}
+
+#[test]
+fn a_write_that_was_made_and_reported_as_failed_loses_and_repeats_nothing() {
+    crash_everywhere(&[
+        Op::Store(0, Fault::Late),
+        Op::Mutate(0, Kind::Fine),
+        Op::Mutate(1, Kind::Fine),
+        Op::Settle,
+        Op::Mutate(0, Kind::Fine),
+        Op::Wait(HOUR),
+    ]);
+}
+
 fn op() -> impl Strategy<Value = Op> {
     let client = || 0..2_usize;
     let kind = prop::sample::select(vec![Kind::Fine, Kind::Fine, Kind::Refused, Kind::Conflicting]);
@@ -827,10 +1076,23 @@ fn op() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// With a store that fails, or loses what it had.
+fn op_or_fault() -> impl Strategy<Value = Op> {
+    let faults = vec![Fault::None, Fault::Locked, Fault::Full, Fault::Unsteady];
+    prop_oneof![
+        8 => op(),
+        1 => prop::sample::select(vec![-SET_BY, -20, 20, SET_BY]).prop_map(Op::SetClock),
+        1 => Just(Op::Wait(60)),
+        2 => (0..2_usize, prop::sample::select(faults)).prop_map(|(at, fault)| Op::Store(at, fault)),
+        1 => any::<bool>().prop_map(Op::Lose),
+    ]
+}
+
 /// Apart from [`op`], whose seeds would stand for other operations.
 fn op_or_set_clock() -> impl Strategy<Value = Op> {
     prop_oneof![
         8 => op(),
+        1 => Just(Op::Wait(60)),
         2 => prop::sample::select(vec![-SET_BY, -20, 20, SET_BY]).prop_map(Op::SetClock),
     ]
 }
@@ -846,6 +1108,13 @@ proptest! {
     #[test]
     fn no_setting_of_the_clock_loses_or_repeats_a_mutation(
         ops in prop::collection::vec(op_or_set_clock(), 1..12)
+    ) {
+        crash_everywhere(&ops);
+    }
+
+    #[test]
+    fn no_fault_of_the_store_loses_or_repeats_a_mutation(
+        ops in prop::collection::vec(op_or_fault(), 1..16)
     ) {
         crash_everywhere(&ops);
     }

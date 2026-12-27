@@ -229,18 +229,36 @@ client.mutate(
   closed one left.
 - **Two processes on one store** share its queue, and neither loses what the
   other writes. The one that sends a mutation claims it in the store for 30
-  seconds, and renews that every ten. It begins no request on a claim that
+  seconds, and renews that every ten. It begins no handler on a claim that
   has lapsed: after the computer slept, say, it claims the mutation again, or
   leaves it to the other.
+  - "Begins" is the first poll of the future the handler returned, not the
+    first byte on the network. A token renewed first, a retry in the handler,
+    and its second write are not checked again.
+  - The handler can be called more than once for one attempt, so do the work
+    inside the future, not before returning it.
 - **The other sends the mutation again**, under the same key, when the process
   that claimed it ends, or does not renew its claim in time while its request
-  is on its way: it is suspended, cannot write to the store, or the system
-  clock is set by more than ten seconds. A server that ignores the key can
-  then see that write twice.
+  is on its way: it is suspended, its UI thread stands still for about 20
+  seconds, it cannot write to the store, or the system clock is set by more
+  than ten seconds. A server that ignores the key can then see that write
+  twice.
 - **Two machines on one store** are not supported, even where the file system
   shares its locks between them. A claim is judged by the system clock: when
   one machine's clock is more than ten seconds off the other's, both can send
   the same mutation. Give each machine a store of its own.
+- **When the store fails,** the queue stays in memory, `MutationStatus::unsaved`
+  is true, and the store is tried again within half a minute. If a mutation
+  waits for that, `Cache::held_up` has the store's error. The log has it too.
+- **When the store loses the queue** (its file is deleted, or damaged and an
+  older one read), a running client puts back what its process made, or found
+  there when it started. The log says so. A mutation that another process has
+  sent, or that was given up there, since this one last looked can then be
+  sent again, under the same key.
+- **To wipe the queue,** call `set_owner` with another owner
+  (`Owner::SignedOut`, say), or `discard` each of `queued_mutations`, in each
+  window and each process. Removing `OFFLINE_QUEUE_KEY` from the store does not
+  wipe it: a running client takes that for a loss, and puts the queue back.
 - **Conflicts** follow the client's `ConflictPolicy`:
   - `ServerWins`: roll back.
   - `ClientWins`: send again with `force`.
