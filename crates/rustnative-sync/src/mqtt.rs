@@ -1054,10 +1054,17 @@ fn idle_timeout(keep_alive: u16, max: Duration) -> Duration {
     honoured * 3 / 2
 }
 
+/// Writes `bytes` and sees them off: a stream that buffers, as a TLS one
+/// does, may keep the end of them until it is flushed.
+async fn put(writer: &mut (impl AsyncWrite + Unpin), bytes: &[u8]) -> io::Result<()> {
+    writer.write_all(bytes).await?;
+    writer.flush().await
+}
+
 /// Writes `bytes` within `within`; `false` when the client failed or did
 /// not take them in time.
 async fn write(writer: &mut (impl AsyncWrite + Unpin), bytes: &[u8], within: Duration) -> bool {
-    matches!(tokio::time::timeout(within, writer.write_all(bytes)).await, Ok(Ok(())))
+    matches!(tokio::time::timeout(within, put(writer, bytes)).await, Ok(Ok(())))
 }
 
 async fn send(writer: &mut (impl AsyncWrite + Unpin), packet: &Packet, within: Duration) -> bool {
@@ -1234,7 +1241,7 @@ impl MqttClient {
             will: connect.will,
             login,
         };
-        writer.write_all(&packet.encode()?).await?;
+        put(&mut writer, &packet.encode()?).await?;
         match Packet::read(&mut reader).await? {
             Packet::ConnAck { code: 0, .. } => {}
             Packet::ConnAck { code, .. } => return Err(MqttError::Refused { code }),
@@ -1310,7 +1317,7 @@ impl MqttClient {
                         Ok(bytes) => bytes,
                         Err(error) => break error,
                     };
-                    if let Err(error) = responder.lock().await.write_all(&bytes).await {
+                    if let Err(error) = put(&mut *responder.lock().await, &bytes).await {
                         break error.into();
                     }
                 }
@@ -1331,7 +1338,7 @@ impl MqttClient {
             loop {
                 tokio::time::sleep(every).await;
                 let Ok(bytes) = Packet::PingReq.encode() else { break };
-                if pinging.lock().await.write_all(&bytes).await.is_err() {
+                if put(&mut *pinging.lock().await, &bytes).await.is_err() {
                     break;
                 }
             }
@@ -1350,7 +1357,7 @@ impl MqttClient {
 
     async fn write(&self, packet: &Packet) -> Result<(), MqttError> {
         let bytes = packet.encode()?;
-        self.writer.lock().await.write_all(&bytes).await?;
+        put(&mut *self.writer.lock().await, &bytes).await?;
         Ok(())
     }
 
