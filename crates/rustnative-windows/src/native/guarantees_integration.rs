@@ -603,11 +603,18 @@ fn objects_return_in_a_process_alone() {
     // What is kept by design (the measuring fonts), and what Windows itself
     // makes at first use, is made by now.
     let before = cycles(10);
-    let after = cycles(100);
-    assert!(
-        after.iter().zip(&before).all(|(after, before)| after <= before),
-        "GDI, USER, and kernel handles: {before:?} before, {after:?} after 100 cycles"
+    let halfway = cycles(50);
+    let after = cycles(50);
+    let counted = format!(
+        "GDI, USER, and kernel handles: {before:?} before, {halfway:?} after 50 cycles, \
+         {after:?} after 100"
     );
+    assert!(after[0] <= before[0] && after[1] <= before[1], "{counted}");
+    // Windows makes kernel handles of its own at a time of its own: 30
+    // seconds after the start its thread pool starts another thread, with an
+    // event, whatever this process does. That falls into one half; what a
+    // cycle leaves behind is in both.
+    assert!(halfway[2] <= before[2] || after[2] <= halfway[2], "{counted}");
 }
 
 // ---------------------------------------------------------------------------
