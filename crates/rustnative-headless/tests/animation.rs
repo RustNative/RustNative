@@ -15,7 +15,8 @@ use std::time::Duration;
 use rustnative_core::{
     AnimatedProperty, AnimatedValue, Animation, AnimationRequests, ColumnStyle, Component,
     ComponentContext, Easing, Event, ItemExtent, LayoutStyle, MotionPreference, Node, NodeId,
-    NodeOverrides, Point, Rect, Size, SizeMode, Transition, VirtualListStyle, VirtualRange, Window,
+    NodeOverrides, Overflow, Point, Rect, RowStyle, Size, SizeMode, Transition, VirtualListStyle,
+    VirtualRange, Window,
 };
 use rustnative_headless::{FRAME, HeadlessApp, Query};
 
@@ -105,6 +106,44 @@ impl Component for Mover {
     }
 }
 
+/// A panel in a row scrolled past it, in another that is too, and a button
+/// that slides it to the left.
+#[derive(Default)]
+struct Far(Option<AnimationRequests>);
+
+impl Component for Far {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self::default()
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let row = |key: &str, first| {
+            let far = sized(&format!("{key}-far"), 1_500_000_000, 30);
+            let end = Node::button(format!("{key}-end"), "slide");
+            let layout = LayoutStyle::new().width(SizeMode::Fixed(300));
+            let style = RowStyle::new().overflow(Overflow::Scroll);
+            Node::row_with_layout(key, [first, far, end], layout, style)
+        };
+        row("outer", row("inner", sized("panel", 80, 30)))
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.0 = Some(context.animations());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Click { .. } = event {
+            let left = AnimatedValue::Offset(Point::new(-50, 0));
+            let slide = Animation::new(AnimatedProperty::Translation, left, linear());
+            self.0.as_ref().unwrap().animate("panel", slide);
+        }
+    }
+}
+
 fn launch() -> (HeadlessApp, Rc<Cell<u32>>) {
     let renders = Rc::new(Cell::new(0));
     let props = Rc::clone(&renders);
@@ -118,6 +157,19 @@ fn drawn(app: &HeadlessApp, key: &str) -> Rect {
 
 fn click(app: &mut HeadlessApp, key: &str) {
     app.click(&Query::key(key)).unwrap();
+}
+
+// U51c: it was moved on past the end of what a coordinate can say.
+#[test]
+fn what_is_as_far_away_as_a_coordinate_goes_is_drawn_there_while_it_moves() {
+    let window = Window::new("animation", Size::new(300, 500));
+    let mut app = HeadlessApp::launch(window, || Far::new(()));
+    app.tab();
+    app.tab();
+    click(&mut app, "outer-end");
+    app.advance(FRAME * 5);
+    assert_eq!(app.animated(&Query::key("panel")).unwrap().translation, Some(Point::new(-25, 0)));
+    assert_eq!(drawn(&app, "panel").x, i32::MIN);
 }
 
 #[test]

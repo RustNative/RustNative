@@ -651,7 +651,8 @@ impl Renderer {
             to_px(rect.x.saturating_add(rect.width), density),
             to_px(rect.y.saturating_add(rect.height), density),
         );
-        controls::place(object, left, top, (right - left).max(0), (bottom - top).max(0))
+        let (width, height) = (right.saturating_sub(left), bottom.saturating_sub(top));
+        controls::place(object, left, top, width.max(0), height.max(0))
     }
 
     /// Runs layout in what the safe area leaves of `size`, and once more if

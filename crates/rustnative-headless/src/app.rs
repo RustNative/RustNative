@@ -428,8 +428,8 @@ impl HeadlessApp {
         let mut within = Some(node);
         while let Some(node) = within {
             let moved = animator.overrides.rect_for(node.id, node.rect);
-            drawn.x += moved.x - node.rect.x;
-            drawn.y += moved.y - node.rect.y;
+            drawn.x = drawn.x.saturating_add(moved.x.saturating_sub(node.rect.x));
+            drawn.y = drawn.y.saturating_add(moved.y.saturating_sub(node.rect.y));
             within = node.parent.and_then(|parent| self.realized().get(parent));
         }
         Ok(drawn)

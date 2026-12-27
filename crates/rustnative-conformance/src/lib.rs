@@ -25,6 +25,8 @@
 //! - **random walks** ([`walk`]) — random trees one after another, for a
 //!   backend's own test that each leaves every native object as a fresh
 //!   window has it;
+//! - **random nests** ([`nests`]) — containers in one another, for a
+//!   backend's own test that the focus is seen as fully as they allow;
 //! - **service contracts** ([`services`]) — what every implementation of a
 //!   core service promises, run against the core's fakes in
 //!   `tests/services_fake.rs`.
@@ -80,6 +82,7 @@ pub mod gaps;
 pub mod host;
 pub mod macro_cases;
 pub mod mutants;
+pub mod nests;
 pub mod reference;
 pub mod services;
 pub mod suites;

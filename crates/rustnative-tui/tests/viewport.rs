@@ -13,14 +13,15 @@ mod common;
 use std::time::Duration;
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Color, ColumnStyle, Component, ComponentContext,
-    Constraints, Control, EdgeInsets, Event, InputRequests, ItemExtent, KeyCode, KeyModifiers,
-    LayoutDirection, LayoutStyle, Lifecycle, Node, NodeId, Overflow, Rect, RowStyle, SizeMode,
-    TreeError, VirtualListStyle, VirtualRange, VisualStyle, WindowId, WindowRequests,
+    AccessibilityInfo, AccessibilityRole, Axis, Color, ColumnStyle, Component, ComponentContext,
+    Constraints, Control, EdgeInsets, Event, InputInterest, InputRequests, ItemExtent, KeyCode,
+    KeyModifiers, LayoutDirection, LayoutStyle, Lifecycle, Node, NodeId, Overflow, Rect, RowStyle,
+    SizeMode, TreeError, VirtualListStyle, VirtualRange, VisualStyle, WindowId, WindowRequests,
 };
-use rustnative_tui::TuiHarness;
+use rustnative_tui::paint::popup_frame;
 use rustnative_tui::session::SessionError;
 use rustnative_tui::term::Signal;
+use rustnative_tui::{TuiHarness, Width};
 
 const SHIFT: KeyModifiers = KeyModifiers { shift: true, alt: false, ctrl: false, meta: false };
 const CTRL: KeyModifiers = KeyModifiers { shift: false, alt: false, ctrl: true, meta: false };
@@ -972,6 +973,90 @@ fn the_end_is_asked_for_and_told_once() {
             .collect();
         assert_eq!(told, [Lifecycle::Terminating], "{signals:?}");
         assert_eq!(terminal.terminal().stops(), 0, "{signals:?}");
+    }
+}
+
+// U51c, found by its reviewer: while the list is scrolled and not laid out
+// again, its first item is as far right as a coordinate goes, and the column
+// its bar takes there was added past that. The focus stayed where it was.
+#[test]
+fn a_container_with_a_bar_is_placed_as_far_away_as_a_coordinate_goes() {
+    fn view(_: &str) -> Node {
+        let sized = |width, height| {
+            LayoutStyle::new().width(SizeMode::Fixed(width)).height(SizeMode::Fixed(height))
+        };
+        let button = |key: String| Node::button_with_layout(key, "", sized(40, 16));
+        let rows = (0..6).map(|n| button(format!("row-{n}")));
+        let style = ColumnStyle::new().overflow(Overflow::Scroll);
+        let first = Node::column_with_layout("first", rows, sized(80, 48), style);
+        let count = 40_000_000;
+        let items = [first.with_item_index(0), button("last".into()).with_item_index(count - 1)];
+        let list = VirtualListStyle::new(count, ItemExtent::Fixed(80)).axis(Axis::Horizontal);
+        let layout = sized(160, 64).direction(LayoutDirection::Rtl);
+        Node::virtual_list_with_layout("list", list, layout, items)
+    }
+    let mut terminal =
+        TuiHarness::launch(common::window("bar"), 40, 10, || Shown { view, ..Shown::new(()) });
+    for _ in 0..7 {
+        terminal.press_tab();
+    }
+    assert_eq!(terminal.focused_key().as_deref(), Some("last"));
+    assert!(!terminal.node("last").unwrap().visible_cells.is_empty());
+}
+
+// U51c: a drag goes on after what it began on was scrolled away.
+#[test]
+fn a_drag_goes_on_over_a_node_as_far_away_as_a_coordinate_goes() {
+    fn view(_: &str) -> Node {
+        let wide = |width| LayoutStyle::new().width(SizeMode::Fixed(width));
+        let held = Node::label_with_layout("held", "held", wide(80))
+            .with_input(InputInterest::new().pointer());
+        // A row scrolled a thousand million pixels, in one that is too.
+        let row = |key: &str, first| {
+            let far = Node::label_with_layout(format!("{key}-far"), "", wide(1_500_000_000));
+            let end = Node::button_with_layout(format!("{key}-end"), "", wide(80));
+            let style = RowStyle::new().gap(0).padding(EdgeInsets::all(0));
+            let style = style.overflow(Overflow::Scroll);
+            Node::row_with_layout(key, [first, far, end], wide(320), style)
+        };
+        row("outer", row("inner", held))
+    }
+    let log = common::Log::default();
+    let shown = std::rc::Rc::clone(&log);
+    let mut terminal = TuiHarness::launch(common::window("drag"), 40, 4, move || Shown {
+        view,
+        log: std::rc::Rc::clone(&shown),
+        ..Shown::new(())
+    });
+    terminal.send(b"\x1b[<0;2;1M");
+    terminal.press_tab();
+    terminal.press_tab();
+    assert_eq!(terminal.node("held").unwrap().window_rect.x, i32::MIN);
+    terminal.send(b"\x1b[<32;40;1M");
+    let moved = log.borrow().iter().any(|event| {
+        matches!(event, Event::PointerMove { pointer, .. } if pointer.position().x == i32::MAX)
+    });
+    assert!(moved, "{:?}", log.borrow());
+}
+
+// U51c: with cells of one pixel, so may a cell be.
+#[test]
+fn the_list_of_a_select_as_far_away_as_a_cell_goes_is_beside_it() {
+    let options = ["one".to_owned(), "two".to_owned()];
+    let control = Control::Select { options: options.to_vec(), selected: None };
+    let mut terminal = TuiHarness::launch(common::window("select"), 20, 10, || Shown {
+        view: |_| Node::label("empty", ""),
+        ..Shown::new(())
+    });
+    terminal.settle();
+    let mut node = terminal.node("empty").unwrap();
+    node.control = Some(control);
+    let window = terminal.screen().bounds();
+    let below = i32::MIN + node.cells.height;
+    for (at, row) in [(i32::MAX, i32::MAX - 4), (i32::MIN, below)] {
+        node.cells.y = at;
+        let frame = popup_frame(&node, &options, window, Width::default());
+        assert_eq!((frame.y, frame.height), (row, 4), "from {at}");
     }
 }
 

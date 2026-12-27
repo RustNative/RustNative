@@ -405,10 +405,10 @@ pub fn popup_frame(
     let frame_width = (widest + 4).max(node.cells.width).min(window.width);
     let height = shown + 2;
     let below = node.cells.bottom();
-    let y = if below + height <= window.bottom() {
+    let y = if below.saturating_add(height) <= window.bottom() {
         below
     } else {
-        (node.cells.y - height).max(window.y)
+        node.cells.y.saturating_sub(height).max(window.y)
     };
     let x = node.cells.x.min(window.right() - frame_width).max(window.x);
     GridRect::new(x, y, frame_width, height.min(window.height))

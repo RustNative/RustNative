@@ -561,8 +561,8 @@ mod platform {
             bounds.extend([
                 to_px(rect.x, density),
                 to_px(rect.y, density),
-                to_px(rect.x + rect.width, density),
-                to_px(rect.y + rect.height, density),
+                to_px(rect.x.saturating_add(rect.width), density),
+                to_px(rect.y.saturating_add(rect.height), density),
             ]);
             floats.extend(spec.floats);
         }

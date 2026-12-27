@@ -272,7 +272,7 @@ impl Place {
         let mut viewport = window_rect;
         viewport.width -= bar;
         if direction == LayoutDirection::Rtl {
-            viewport.x += bar;
+            viewport.x = viewport.x.saturating_add(bar);
         }
         let clip = content_clip(overflow.unwrap_or_default(), viewport, inherited_clip);
         let cells = mapping.rect(window_rect);

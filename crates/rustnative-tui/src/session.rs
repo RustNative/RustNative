@@ -1760,7 +1760,11 @@ impl<T: Terminal> Session<T> {
         let model = self.models.get(&window)?;
         let node = model.get(target)?;
         let point = self.config.mapping.unit_center(i32::from(mouse.column), i32::from(mouse.row));
-        let local = Point::new(point.x - node.window_rect.x, point.y - node.window_rect.y);
+        // A drag goes on over a node that was scrolled far away.
+        let local = Point::new(
+            point.x.saturating_sub(node.window_rect.x),
+            point.y.saturating_sub(node.window_rect.y),
+        );
         let mut event = PointerEvent::new(1, PointerKind::Mouse, local, self.now())
             .with_modifiers(mouse.modifiers);
         if let Some(button) = button {
@@ -2042,8 +2046,8 @@ impl<T: Terminal> Session<T> {
         if !self.interactable(window, target) {
             return;
         }
-        let column = x - node.cells.x;
-        let row = y - node.cells.y;
+        let column = x.saturating_sub(node.cells.x);
+        let row = y.saturating_sub(node.cells.y);
         if node.is_text_field() {
             let multiline = node.kind != NodeKind::TextInput;
             let value =
