@@ -51,7 +51,7 @@ subtle = "2.6"
 # `O_NOFOLLOW`, and the state store's lock (`flock`; std's `File::lock` needs
 # Rust 1.89).
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", default-features = false, features = ["std", "fs", "process"] }
+rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
 
 [features]
 # The markup syntax (`rsx!`, and `.rsx` files, which lower to it). On by
