@@ -35,7 +35,8 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 pub(super) fn the_clipboard_round_trips(_: &Instrumentation) {
     block_on(AndroidClipboard.write_text("from the suite".into())).expect("written");
     let read = block_on(AndroidClipboard.read_text()).expect("read");
-    assert_eq!(read.as_deref(), Some("from the suite"));
+    // Not `assert_eq!`: it prints what was read, perhaps the user's own.
+    assert!(read.as_deref() == Some("from the suite"), "another text");
 }
 
 pub(super) fn a_url_nothing_opens_says_so(_: &Instrumentation) {
@@ -119,7 +120,7 @@ pub(super) fn http_honours_the_platform_policy_and_pins(_: &Instrumentation) {
         .expect_err("cleartext");
     assert!(error.to_string().to_lowercase().contains("cleartext"), "{error}");
     // A pinned host is never reached over plain HTTP.
-    let pins = rustnative_core::CertificatePins::new().pin("example.com", [0; 32]);
+    let pins = rustnative_core::CertificatePins::new().pin("example.com", [0; 32]).expect("a host");
     let pinned = AndroidHttp::new().with_pins(pins.clone());
     let error =
         block_on(pinned.execute(HttpRequest::get("http://example.com/"))).expect_err("pinned");

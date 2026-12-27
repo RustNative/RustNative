@@ -20,14 +20,19 @@
 //! methods" rule at the one boundary where a raw handle unavoidably exists:
 //! between `CreateWindowExW` returning and the registry adopting it.
 
+use std::num::NonZeroIsize;
 use std::ptr::{null, null_mut};
 
 use rustnative_core::{NodeKind, TreeNode};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::System::SystemServices::{SS_LEFT, SS_NOPREFIX};
+use windows_sys::Win32::UI::Controls::{
+    EM_EMPTYUNDOBUFFER, EM_GETPASSWORDCHAR, EM_SETPASSWORDCHAR,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BS_PUSHBUTTON, CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL, ES_LEFT, SetWindowTextW,
-    WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_CONTROLPARENT, WS_VISIBLE,
+    BS_PUSHBUTTON, CreateWindowExW, DestroyWindow, ES_AUTOHSCROLL, ES_LEFT, ES_PASSWORD,
+    SetWindowTextW, WM_GETTEXTLENGTH, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_CONTROLPARENT, WS_VISIBLE,
 };
 
 use super::super::CONTAINER_CLASS_NAME;
@@ -35,11 +40,12 @@ use super::super::graphics::canvas::{self, CANVAS_CLASS_NAME};
 use super::super::graphics::surface::{self, SURFACE_CLASS_NAME};
 use super::super::registry::{NativeObject, NativeObjectRegistry};
 use super::super::util::{module_instance, wide, window_text};
-use super::super::win32::{best_effort, must_succeed};
+use super::super::win32::{best_effort, informational, must_succeed};
 use super::native_controls;
 use super::tabs::{self, TAB_CLASS_NAME};
 use crate::Error;
 use crate::error::NativeContext;
+use crate::ffi::menu_label;
 
 /// Creates the native object realizing `node` and registers it under
 /// `node.id`.
@@ -82,7 +88,12 @@ pub(crate) fn create(
             node,
             parent,
             "EDIT",
-            WS_BORDER | ES_LEFT as u32 | ES_AUTOHSCROLL as u32,
+            // Masked before it is given its text, which is then never shown
+            // nor answered to another process (L6-F28); `mask` changes it.
+            WS_BORDER
+                | ES_LEFT as u32
+                | ES_AUTOHSCROLL as u32
+                | if node.masked { ES_PASSWORD as u32 } else { 0 },
             NativeObject::TextInput,
         ),
         NodeKind::TabBar => {
@@ -120,9 +131,11 @@ pub(crate) fn create(
         }
         NodeKind::Surface => {
             let hwnd = create_own(node, parent, SURFACE_CLASS_NAME)?;
-            let id = surface::register(hwnd);
+            // `create_own` refuses a null handle.
+            let Some(window) = NonZeroIsize::new(hwnd as isize) else { return Ok(()) };
+            let id = surface::register(window);
             if let Err(error) = registry.insert(node.id, NativeObject::Surface { hwnd, id }) {
-                destroy_orphan(hwnd, "SURFACE");
+                surface::release(hwnd);
                 return Err(error);
             }
             Ok(())
@@ -227,6 +240,86 @@ pub(crate) fn needs_replacement(registry: &NativeObjectRegistry, node: &TreeNode
     !fits
 }
 
+/// Runs `write`, which writes `node`'s text to `hwnd`, with the control
+/// masked as `node` says (L6-F28), whoever does the writing: masked before a
+/// secret arrives, and unmasked only once the text it held is replaced: not
+/// when that failed.
+///
+/// `EM_SETPASSWORDCHAR` sets and clears `ES_PASSWORD` with it, which is what
+/// makes Windows refuse the text to other processes and to Copy.
+pub(crate) fn mask<R, E>(
+    hwnd: HWND,
+    node: &TreeNode,
+    write: impl FnOnce() -> Result<R, E>,
+) -> Result<R, E> {
+    /// `●`, which Windows' own password fields show.
+    const DOT: usize = 0x25CF;
+    if node.kind != NodeKind::TextInput {
+        return write();
+    }
+    let set = |dot: usize| {
+        // Neither message has a failure to report.
+        if (native_controls::send(hwnd, EM_GETPASSWORDCHAR, 0, 0) != 0) != (dot != 0) {
+            informational(native_controls::send(hwnd, EM_SETPASSWORDCHAR, dot, 0));
+            informational(super::super::util::invalidate(hwnd, true));
+        }
+    };
+    if node.masked {
+        set(DOT);
+    }
+    let written = write();
+    if !node.masked && written.is_ok() {
+        set(0);
+    }
+    written
+}
+
+/// Empties a control whose node is gone, as [`update_text`] fills it, and
+/// answers whether nothing is left of its text. A text field also forgets
+/// what the person could undo.
+pub(crate) fn empty(object: &NativeObject) -> bool {
+    let hwnd = object.hwnd();
+    // SAFETY: `hwnd` is a live window owned by the caller; the text is
+    // NUL-terminated and alive for the call.
+    let write = || unsafe { SetWindowTextW(hwnd, [0].as_ptr()) } != 0;
+    let forget_typing = || {
+        let written = write();
+        informational(native_controls::send(hwnd, EM_EMPTYUNDOBUFFER, 0, 0));
+        written && native_controls::send(hwnd, WM_GETTEXTLENGTH, 0, 0) == 0
+    };
+    crate::native::context::quietly(|| match object {
+        NativeObject::TextInput(_) => forget_typing(),
+        NativeObject::Label(_) | NativeObject::Button(_) => write(),
+        NativeObject::Control { companion, tag, .. } => {
+            native_controls::blank(hwnd, *companion, tag);
+            if *tag == "image" {
+                canvas::set_draw_list(hwnd, &rustnative_core::DrawList::new());
+            }
+            !holds_typing(object) || forget_typing()
+        }
+        NativeObject::Canvas(_) => {
+            canvas::set_draw_list(hwnd, &rustnative_core::DrawList::new());
+            true
+        }
+        NativeObject::TabBar(_) => {
+            tabs::clear(hwnd);
+            true
+        }
+        NativeObject::Container { .. }
+        | NativeObject::Surface { .. }
+        | NativeObject::Foreign { .. } => true,
+    })
+}
+
+/// Whether a person types into `object`: an `EDIT`, which keeps what was
+/// typed for Undo.
+pub(crate) fn holds_typing(object: &NativeObject) -> bool {
+    matches!(
+        object,
+        NativeObject::TextInput(_) | NativeObject::Control { tag: "spinner" | "multiline", .. }
+    )
+}
+
 /// Writes `node`'s text to its native control, if that control displays
 /// text at all.
 ///
@@ -289,7 +382,7 @@ fn update_text_quietly(registry: &NativeObjectRegistry, node: &TreeNode) -> Resu
             Ok(false)
         }
         NodeKind::Label | NodeKind::Button => {
-            let text = wide(node.text.as_deref().unwrap_or_default());
+            let text = caption(node);
             // SAFETY: `hwnd` is a live HWND owned by the registry entry
             // matched above; `text` is a NUL-terminated wide buffer kept
             // alive for the duration of this synchronous call.
@@ -322,6 +415,13 @@ fn update_text_quietly(registry: &NativeObjectRegistry, node: &TreeNode) -> Resu
     }
 }
 
+/// What a control is given to show `node`'s text: `BUTTON` underlines the
+/// letter after an `&`, and has no style that says not to (L6-F29, L6-F75).
+fn caption(node: &TreeNode) -> Vec<u16> {
+    let text = node.text.as_deref().unwrap_or_default();
+    if node.kind == NodeKind::Button { menu_label(text) } else { wide(text) }
+}
+
 /// Creates one of the predefined system control classes.
 fn create_simple(
     registry: &mut NativeObjectRegistry,
@@ -331,7 +431,11 @@ fn create_simple(
     extra_style: u32,
     wrap: fn(HWND) -> NativeObject,
 ) -> Result<(), Error> {
-    let text = wide(node.text.as_deref().unwrap_or_default());
+    // Not a field's: an `EDIT` keeps its text itself, and what it is created
+    // with stays the window's caption for as long as it lives, which any
+    // process reads with `GetWindowText`, password or not (L6-F28). The
+    // renderer writes it next (`Renderer::apply_node`).
+    let text = if node.kind == NodeKind::TextInput { wide("") } else { caption(node) };
     let class = wide(class_name);
     // SAFETY: `class`/`text` are NUL-terminated wide buffers naming a
     // predefined system window class and the initial window text; `parent`

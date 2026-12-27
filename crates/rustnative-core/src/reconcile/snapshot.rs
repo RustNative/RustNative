@@ -8,6 +8,7 @@
 //! O(children) instead of rescanning every node in the tree, which is what
 //! the standards audit's P1.11 finding ("avoidable O(n²) work") flags.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use crate::event::AccessibilityInfo;
@@ -34,7 +35,7 @@ use crate::virtualization::VirtualListStyle;
 /// exception to the "prefer private fields" default here (see the
 /// standards audit's P1.21, "a good boundary... not... one file per
 /// concern").
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct TreeNode {
     /// The node's identity.
     pub id: NodeId,
@@ -45,8 +46,12 @@ pub struct TreeNode {
     /// The node's index among its siblings, in declarative order.
     pub index: usize,
     /// The node's text content, for `Label`/`Button`/`TextInput` nodes;
-    /// `None` for containers.
+    /// `None` for containers. A [`Self::masked`] field's is the secret
+    /// itself, for the native field that holds it and nothing else: what
+    /// draws, measures or describes the node reads [`Self::shown_text`].
     pub text: Option<String>,
+    /// Whether [`Self::text`] is a secret (see [`crate::Node::masked`]).
+    pub masked: bool,
     /// The node's layout style.
     pub layout: LayoutStyle,
     /// The node's column style, if it is a `Column`.
@@ -116,7 +121,95 @@ pub struct TreeNode {
     pub foreign: Option<String>,
 }
 
+/// Every field, but a masked one's text: a node printed by a failed
+/// assertion or a log line does not hold a password (L6-F28).
+impl std::fmt::Debug for TreeNode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self {
+            id,
+            kind,
+            parent,
+            index,
+            text,
+            masked,
+            layout,
+            column_style,
+            row_style,
+            accessibility,
+            style_override,
+            visual_style,
+            disabled,
+            input,
+            opacity,
+            transitions,
+            item_index,
+            virtualization,
+            draw_list,
+            tabs,
+            control,
+            grid,
+            hidden,
+            cursor,
+            shared_id,
+            foreign,
+        } = self;
+        f.debug_struct("TreeNode")
+            .field("id", id)
+            .field("kind", kind)
+            .field("parent", parent)
+            .field("index", index)
+            .field("text", &crate::node::unless_masked(*masked, text))
+            .field("masked", masked)
+            .field("layout", layout)
+            .field("column_style", column_style)
+            .field("row_style", row_style)
+            .field("accessibility", accessibility)
+            .field("style_override", style_override)
+            .field("visual_style", visual_style)
+            .field("disabled", disabled)
+            .field("input", input)
+            .field("opacity", opacity)
+            .field("transitions", transitions)
+            .field("item_index", item_index)
+            .field("virtualization", virtualization)
+            .field("draw_list", draw_list)
+            .field("tabs", tabs)
+            .field("control", control)
+            .field("grid", grid)
+            .field("hidden", hidden)
+            .field("cursor", cursor)
+            .field("shared_id", shared_id)
+            .field("foreign", foreign)
+            .finish()
+    }
+}
+
 impl TreeNode {
+    /// The mark a masked field shows for each character.
+    pub const MASK: char = '\u{2022}';
+
+    /// `text` as a masked field shows it: one [`Self::MASK`] for each
+    /// character.
+    #[must_use]
+    pub fn marks(text: &str) -> String {
+        text.chars().map(|_| Self::MASK).collect()
+    }
+
+    /// The node's text as it may be shown: a masked field's as marks.
+    #[must_use]
+    pub fn shown_text(&self) -> Option<Cow<'_, str>> {
+        let text = self.text.as_deref()?;
+        Some(if self.masked { Cow::Owned(Self::marks(text)) } else { Cow::Borrowed(text) })
+    }
+
+    /// The node's text as it may be told to assistive technology or a
+    /// developer's tool: none for a masked field, whose length is nobody's
+    /// business either.
+    #[must_use]
+    pub fn told_text(&self) -> Option<&str> {
+        if self.masked { None } else { self.text.as_deref() }
+    }
+
     /// `disabled` is whether the node's parent is (see [`Self::disabled`]).
     pub(super) fn from_node(
         node: &Node,
@@ -140,6 +233,7 @@ impl TreeNode {
             parent,
             index,
             text,
+            masked: node.is_masked(),
             layout: node.layout(),
             column_style: node.column_style(),
             row_style: node.row_style(),

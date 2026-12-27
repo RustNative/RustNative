@@ -391,3 +391,105 @@ fn an_offset_clamped_by_shrinking_content_stays_clamped_when_it_grows_back()
     );
     Ok(())
 }
+
+#[derive(Default)]
+struct SignIn {
+    password: String,
+}
+
+impl Component for SignIn {
+    type Props = ();
+    type Message = ();
+
+    fn new((): ()) -> Self {
+        Self::default()
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+
+    fn view(&self) -> Node {
+        Node::column(
+            "form",
+            [
+                Node::text_input("password", self.password.clone()).masked(true),
+                Node::label("length", self.password.len().to_string()),
+            ],
+        )
+    }
+
+    fn update(&mut self, event: Event) {
+        if let Event::TextChanged { value, .. } = event {
+            self.password = value;
+        }
+    }
+}
+
+/// Keeps its window until it is clicked, and then ends the application.
+struct Unsaved {
+    windows: Option<rustnative_core::WindowRequests>,
+    saved: bool,
+}
+
+impl Component for Unsaved {
+    type Props = ();
+    type Message = ();
+
+    fn new((): ()) -> Self {
+        Self { windows: None, saved: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+
+    fn view(&self) -> Node {
+        Node::button("save", "Save")
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        self.windows = Some(context.windows());
+        self.view()
+    }
+
+    fn update(&mut self, event: Event) {
+        let Some(windows) = &self.windows else { return };
+        match event {
+            Event::WindowCloseRequested { window } if !self.saved => windows.keep_open(window),
+            Event::Click { .. } => {
+                self.saved = true;
+                windows.quit();
+            }
+            _ => {}
+        }
+    }
+}
+
+// L6-F38
+#[test]
+fn a_component_refuses_a_close_and_later_ends_the_application() -> Result<(), QueryError> {
+    let mut app =
+        HeadlessApp::launch(Window::new("Unsaved", Size::new(400, 400)), || Unsaved::new(()));
+    assert!(!app.request_close(), "unsaved work keeps the window");
+    assert!(!app.take_quit_request());
+    app.click(&Query::key("save"))?;
+    assert!(app.take_quit_request(), "the component asked to end");
+    assert!(app.request_close(), "nothing keeps it now");
+    Ok(())
+}
+
+// L6-F28
+#[test]
+fn a_masked_field_takes_what_is_typed_and_shows_marks() -> Result<(), QueryError> {
+    let mut app =
+        HeadlessApp::launch(Window::new("Sign in", Size::new(400, 400)), || SignIn::new(()));
+    app.type_text(&Query::key("password"), "hunter2")?;
+    assert!(app.find(&Query::text("7")).is_ok(), "the component got every character");
+    let field = app.find(&Query::key("password"))?;
+    assert!(app.realized().is_masked(field.id));
+    assert_eq!(field.text.as_deref(), Some("\u{2022}".repeat(7).as_str()));
+    assert!(!app.realized().describe().contains("hunter"), "{}", app.realized().describe());
+    let printed = format!("{:?}", app.realized());
+    assert!(printed.contains("password") && !printed.contains("hunter"), "{printed}");
+    Ok(())
+}

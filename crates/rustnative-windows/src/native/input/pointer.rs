@@ -50,22 +50,25 @@ use rustnative_core::{
     PointerButtons, PointerEvent, PointerKind, PointerPhase, WheelDelta,
 };
 use windows_sys::Win32::Foundation::{HWND, POINT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, ScreenToClient};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture};
 use windows_sys::Win32::UI::Input::Pointer::{
     GetPointerInfo, GetPointerPenInfo, POINTER_INFO, POINTER_PEN_INFO,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GetCursorPos,
-    GetMessageExtraInfo, GetParent, KillTimer, MSG, SetTimer, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, WindowFromPoint,
+    CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GetMessageExtraInfo, GetParent,
+    KillTimer, MSG, SetTimer, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_POINTERDOWN, WM_POINTERUP,
+    WM_POINTERUPDATE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDBLCLK,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, WindowFromPoint,
 };
 
 use super::super::context::root_window;
+use super::super::dpi::node_point;
 use super::super::runtime::Runtime;
-use super::super::util::{hiword, hiword_signed, loword, loword_signed};
+use super::super::util::{
+    client_to_screen, cursor_position, hiword, hiword_signed, loword, loword_signed,
+    screen_to_client,
+};
 use super::super::win32::{best_effort, ignored_by_contract};
 use super::keys::modifiers;
 
@@ -95,6 +98,10 @@ const SIGNATURE_MASK: usize = 0xFFFF_FF00;
 /// as the MSAA constants in `rendering::accessibility`: a frozen ABI.
 const PT_TOUCH: i32 = 2;
 const PT_PEN: i32 = 3;
+/// `POINTER_FLAG_INCONTACT`.
+const POINTER_FLAG_INCONTACT: u32 = 0x0000_0004;
+/// `POINTER_FLAG_SECONDBUTTON`.
+const POINTER_FLAG_SECONDBUTTON: u32 = 0x0000_0020;
 /// `POINTER_FLAG_CANCELED`.
 const POINTER_FLAG_CANCELED: u32 = 0x0000_8000;
 
@@ -141,14 +148,9 @@ impl PointerState {
 pub(crate) fn deepest_child_at(root: HWND, screen: POINT) -> HWND {
     let mut current = root;
     loop {
-        let mut local = screen;
-        // SAFETY: `current` is `root` or a child `ChildWindowFromPointEx`
-        // just returned, both live; `local` is a valid, exclusively borrowed
-        // `POINT`.
-        if unsafe { ScreenToClient(current, &raw mut local) } == 0 {
-            return current;
-        }
-        // SAFETY: as above; the flags are documented constants.
+        let Some(local) = screen_to_client(current, screen) else { return current };
+        // SAFETY: `current` is `root` or a child this call just returned,
+        // both live; the flags are documented constants.
         let child = unsafe {
             ChildWindowFromPointEx(current, local, CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT)
         };
@@ -207,21 +209,11 @@ pub(crate) fn interested_ancestor(
 /// `screen` in `id`'s local coordinates (the client area of the node's own
 /// native window — for a container, its viewport).
 fn local_point(runtime: &Runtime, id: NodeId, screen: POINT) -> Point {
-    let Some(object) = runtime.renderer.registry.get(id) else {
-        return Point::new(screen.x, screen.y);
-    };
-    let mut point = screen;
-    // SAFETY: `object.hwnd()` is a live HWND owned by this window's
-    // registry; `point` is a valid, exclusively borrowed `POINT`.
-    let converted = unsafe { ScreenToClient(object.hwnd(), &raw mut point) } != 0;
-    best_effort(converted, "ScreenToClient", "the sample is reported in screen coordinates");
-    // Device pixels from Win32; a node's coordinates are logical, the
-    // space its draw list and hit regions are in (`native::dpi`).
-    let dpi = runtime.renderer.scale_dpi();
-    Point::new(
-        crate::native::dpi::to_logical(point.x, dpi),
-        crate::native::dpi::to_logical(point.y, dpi),
-    )
+    let local = node_point(&runtime.renderer, id, screen);
+    if runtime.renderer.registry.get(id).is_some() {
+        best_effort(local.is_some(), "ScreenToClient", "the sample is in screen coordinates");
+    }
+    local.unwrap_or(Point::new(screen.x, screen.y))
 }
 
 fn now(runtime: &Runtime) -> std::time::Duration {
@@ -236,15 +228,13 @@ fn mouse_screen_point(message: &MSG) -> POINT {
         clippy::cast_possible_wrap,
         reason = "the words are signed 16-bit client coordinates, reinterpreted as the `GET_X_LPARAM` macro does"
     )]
-    let mut point = POINT {
+    let point = POINT {
         x: i32::from(loword_signed(message.lParam) as i16),
         y: i32::from(hiword_signed(message.lParam) as i16),
     };
-    // SAFETY: `message.hwnd` is the live window the message was addressed
-    // to; `point` is a valid, exclusively borrowed `POINT`.
-    let converted = unsafe { ClientToScreen(message.hwnd, &raw mut point) } != 0;
-    best_effort(converted, "ClientToScreen", "the sample keeps client coordinates");
-    point
+    let screen = client_to_screen(message.hwnd, point);
+    best_effort(screen.is_some(), "ClientToScreen", "the sample keeps client coordinates");
+    screen.unwrap_or(point)
 }
 
 fn mouse_buttons(wparam: WPARAM) -> PointerButtons {
@@ -356,11 +346,10 @@ pub(crate) fn mouse_message(runtime: &mut Runtime, message: &MSG) {
 /// If it also left this top-level window altogether, hover ends; otherwise
 /// the next `WM_MOUSEMOVE` over the new window settles it.
 pub(crate) fn mouse_left(runtime: &mut Runtime) {
-    let mut cursor = POINT { x: 0, y: 0 };
-    // SAFETY: `cursor` is a valid, exclusively borrowed `POINT`.
-    let located = unsafe { GetCursorPos(&raw mut cursor) } != 0;
-    // SAFETY: `WindowFromPoint` takes a plain `POINT`.
-    let under = if located { unsafe { WindowFromPoint(cursor) } } else { std::ptr::null_mut() };
+    let under = cursor_position().map_or(std::ptr::null_mut(), |cursor| {
+        // SAFETY: `WindowFromPoint` takes a plain `POINT`.
+        unsafe { WindowFromPoint(cursor) }
+    });
     if under.is_null() || root_window(under) != runtime.window {
         set_hover(runtime, None);
     }
@@ -497,7 +486,19 @@ pub(crate) fn touch_or_pen(
         sample = sample.with_button(PointerButton::Primary);
     }
     if phase != PointerPhase::Up && phase != PointerPhase::Cancel {
-        sample = sample.with_buttons(PointerButtons::none().with(PointerButton::Primary));
+        // A pen is also seen above the surface, pressing nothing (L6-F41).
+        let touching = kind == PointerKind::Touch
+            || phase == PointerPhase::Down
+            || info.pointerFlags & POINTER_FLAG_INCONTACT != 0;
+        let mut held = PointerButtons::none();
+        if touching {
+            held = held.with(PointerButton::Primary);
+        }
+        // The button on a pen's barrel.
+        if info.pointerFlags & POINTER_FLAG_SECONDBUTTON != 0 {
+            held = held.with(PointerButton::Secondary);
+        }
+        sample = sample.with_buttons(held);
     }
     let pen = pen.unwrap_or_default();
     if let Some(pressure) = pen.pressure {
@@ -717,12 +718,17 @@ fn capture(runtime: &mut Runtime, pointer_id: u32, node: NodeId, implicit: bool)
     }
 }
 
+/// Whether the window has the mouse, as Windows says.
+fn has_capture(runtime: &Runtime) -> bool {
+    // SAFETY: `GetCapture` takes no arguments.
+    unsafe { GetCapture() == runtime.window }
+}
+
 fn release(runtime: &mut Runtime, pointer_id: u32) {
     if runtime.input.pointer.captures.remove(&pointer_id).is_none() {
         return;
     }
-    // SAFETY: `GetCapture` takes no arguments.
-    if pointer_id == MOUSE_POINTER_ID && unsafe { GetCapture() } == runtime.window {
+    if pointer_id == MOUSE_POINTER_ID && has_capture(runtime) {
         // SAFETY: releases this thread's capture, which the check above
         // established is ours.
         let released = unsafe { ReleaseCapture() } != 0;
@@ -763,14 +769,11 @@ pub(crate) fn capture_lost(runtime: &mut Runtime) {
     let Some(capture) = runtime.input.pointer.captures.get(&MOUSE_POINTER_ID).copied() else {
         return;
     };
-    // SAFETY: `GetCapture` takes no arguments.
-    if unsafe { GetCapture() } == runtime.window {
+    if has_capture(runtime) {
         return;
     }
     runtime.input.pointer.captures.remove(&MOUSE_POINTER_ID);
-    let mut cursor = POINT { x: 0, y: 0 };
-    // SAFETY: `cursor` is a valid, exclusively borrowed `POINT`.
-    let _ = unsafe { GetCursorPos(&raw mut cursor) };
+    let cursor = cursor_position().unwrap_or_default();
     let sample = PointerEvent::new(
         MOUSE_POINTER_ID,
         PointerKind::Mouse,

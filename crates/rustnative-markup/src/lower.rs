@@ -296,7 +296,7 @@ fn lower_modifier(attr: &Attr, name: &str, value: &TokenStream) -> TokenStream {
     let span = attr.value.span();
     let node = hygienic("__node");
     match name {
-        "disabled" | "hidden" => {
+        "disabled" | "hidden" | "masked" => {
             let method = format_ident!("{}", name, span = attr.name.span());
             let value =
                 if matches!(attr.value, AttrValue::Flag) { quote!(true) } else { value.clone() };

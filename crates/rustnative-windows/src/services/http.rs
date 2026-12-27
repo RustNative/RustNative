@@ -8,13 +8,14 @@
 //! only once the server's certificate matches a pin, the body. A mismatch
 //! ends the request with an error before a byte of the body leaves the
 //! machine. Redirects are not followed for a pinned host, so a redirect
-//! cannot lead the request somewhere the pins do not cover.
+//! cannot lead the request somewhere the pins do not cover. A client with
+//! pins connects to no host it cannot look up ([`HostPins::NotPlain`]).
 //!
 //! The request's limits (`L3-F36`) are enforced here: its time limit is
 //! one deadline, and every blocking call's `WinHTTP` timeout is set from the
 //! time left just before it, so none ends after the deadline; its response
 //! limit ends the read with an error; and redirects are followed here, not
-//! by `WinHTTP`: at most `MAX_REDIRECTS`, never from `https` to `http`, and
+//! by `WinHTTP`, as [`HttpRequest::redirected`] says: at most `MAX_REDIRECTS`, never from `https` to `http`, and
 //! without credential headers to another origin. Headers reach `WinHttpAddRequestHeaders` already
 //! checked by [`HttpRequest::header`], so none carries a line break
 //! (`L6-F5`).
@@ -24,7 +25,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use rustnative_core::services::Redirects;
-use rustnative_core::{CertificatePins, HttpRequest, HttpResponse, HttpService, ServiceError};
+use rustnative_core::{
+    CertificatePins, HostPins, HttpRequest, HttpResponse, HttpService, ServiceError,
+};
 use windows_sys::Win32::Networking::WinHttp::{
     URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
     WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_INTERNET_SCHEME_HTTPS,
@@ -154,7 +157,9 @@ fn crack(url: &str) -> Result<Target, ServiceError> {
         secure: parts.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS,
         host: text(&host, parts.dwHostNameLength),
         port: parts.nPort,
-        path: text(&path, parts.dwUrlPathLength) + &text(&extra, parts.dwExtraInfoLength),
+        // The fragment is the client's own, never sent (RFC 9110 §4.2.5).
+        path: text(&path, parts.dwUrlPathLength)
+            + text(&extra, parts.dwExtraInfoLength).split('#').next().unwrap_or_default(),
     })
 }
 
@@ -246,10 +251,15 @@ fn query_headers(request: &Handle) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Sets one `u32` option on `handle`.
-fn set_option(handle: &Handle, option: u32, value: u32) {
+/// Sets one `u32` option on `handle`. An option refused fails the request:
+/// a time limit or a redirect policy that was not applied must not pass for
+/// one that was (`L6-F60`).
+fn set_option(handle: &Handle, option: u32, value: u32) -> Result<(), ServiceError> {
     // SAFETY: each option used here takes one `u32`, whose size is passed.
-    unsafe { WinHttpSetOption(handle.0, option, (&raw const value).cast(), 4) };
+    if unsafe { WinHttpSetOption(handle.0, option, (&raw const value).cast(), 4) } == 0 {
+        return Err(last_error("WinHttpSetOption"));
+    }
+    Ok(())
 }
 
 /// The milliseconds left before `deadline`, at least 1 (0 would mean "no
@@ -265,7 +275,7 @@ fn remaining(deadline: Instant) -> Result<u32, ServiceError> {
 fn read_body(request: &Handle, limit: usize, deadline: Instant) -> Result<Vec<u8>, ServiceError> {
     let mut body = Vec::new();
     loop {
-        set_option(request, WINHTTP_OPTION_RECEIVE_TIMEOUT, remaining(deadline)?);
+        set_option(request, WINHTTP_OPTION_RECEIVE_TIMEOUT, remaining(deadline)?)?;
         let mut available = 0_u32;
         // SAFETY: WinHTTP writes the count into `available`.
         if unsafe { WinHttpQueryDataAvailable(request.0, &raw mut available) } == 0 {
@@ -321,27 +331,33 @@ fn set_timeouts(handle: &Handle, deadline: Instant) -> Result<(), ServiceError> 
 
 /// Sends one request (`WinHTTP` follows no redirect itself) and receives
 /// its status and headers.
-#[allow(clippy::too_many_arguments, reason = "one exchange's parts, all needed")]
 fn exchange(
     session: &Handle,
     pins: &CertificatePins,
     target: &Target,
-    method: &str,
-    headers: &[(String, String)],
-    body: &[u8],
+    request: &HttpRequest,
     deadline: Instant,
 ) -> Result<Answer, ServiceError> {
-    let pinned = pins.is_pinned(&target.host);
-    if pinned && !target.secure {
-        return Err(ServiceError::new(format!("{} is pinned; plain HTTP is refused", target.host)));
-    }
+    let (headers, body) = (request.headers(), request.body_bytes());
+    let digests = match pins.lookup(&target.host) {
+        HostPins::Pinned(_) if !target.secure => {
+            let message = format!("{} is pinned; plain HTTP is refused", target.host);
+            return Err(ServiceError::new(message));
+        }
+        HostPins::Pinned(digests) => Some(digests),
+        HostPins::NotPinned => None,
+        HostPins::NotPlain => {
+            let message = format!("{:?} is not a plain host, and may be a pinned one", target.host);
+            return Err(ServiceError::new(message));
+        }
+    };
     let host = wide(&target.host);
     // SAFETY: a live session and a nul-terminated host name.
     let connection = Handle::new(
         unsafe { WinHttpConnect(session.0, host.as_ptr(), target.port, 0) },
         "WinHttpConnect",
     )?;
-    let verb = wide(method);
+    let verb = wide(request.method().as_str());
     let path = wide(&target.path);
     let flags = if target.secure { WINHTTP_FLAG_SECURE } else { 0 };
     // SAFETY: a live connection; nul-terminated verb and path; null version,
@@ -363,7 +379,7 @@ fn exchange(
     // Redirects are followed by `send`, which applies the policy (limit,
     // no downgrade, no credentials to another origin) that `WinHTTP`'s own
     // following does not (it resends added headers to any host).
-    set_option(&handle, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_REDIRECTS);
+    set_option(&handle, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_REDIRECTS)?;
     set_timeouts(&handle, deadline)?;
     if !headers.is_empty() {
         let headers = headers.iter().fold(String::new(), |mut all, (name, value)| {
@@ -394,9 +410,8 @@ fn exchange(
     {
         return Err(last_error("WinHttpSendRequest"));
     }
-    if pinned {
-        let digest = server_certificate(&handle)?;
-        if !pins.allows(&target.host, &digest) {
+    if let Some(digests) = digests {
+        if !digests.contains(&server_certificate(&handle)?) {
             return Err(ServiceError::new(format!(
                 "{} presented a certificate that matches none of its pins",
                 target.host
@@ -419,7 +434,7 @@ fn exchange(
             return Err(last_error("WinHttpWriteData"));
         }
     }
-    set_option(&handle, WINHTTP_OPTION_RECEIVE_TIMEOUT, remaining(deadline)?);
+    set_option(&handle, WINHTTP_OPTION_RECEIVE_TIMEOUT, remaining(deadline)?)?;
     // SAFETY: a live request whose body has been written.
     if unsafe { WinHttpReceiveResponse(handle.0, std::ptr::null_mut()) } == 0 {
         return Err(last_error("WinHttpReceiveResponse"));
@@ -427,68 +442,6 @@ fn exchange(
     let status = query_status(&handle)?;
     let headers = query_headers(&handle);
     Ok(Answer { handle, status, headers, _connection: connection })
-}
-
-/// `path` with its `.` and `..` segments resolved (RFC 3986 §5.2.4); the
-/// query or fragment after it is kept as it is.
-fn without_dots(path: &str) -> String {
-    let (path, rest) = path.find(['?', '#']).map_or((path, ""), |at| path.split_at(at));
-    let mut segments: Vec<&str> = Vec::new();
-    let parts: Vec<&str> = path.split('/').collect();
-    for (index, segment) in parts.iter().enumerate() {
-        let last = index + 1 == parts.len();
-        match *segment {
-            "." => {
-                if last {
-                    segments.push("");
-                }
-            }
-            ".." => {
-                if segments.len() > 1 {
-                    segments.pop();
-                }
-                if last {
-                    segments.push("");
-                }
-            }
-            other => segments.push(other),
-        }
-    }
-    let joined = segments.join("/");
-    let joined = if joined.starts_with('/') { joined } else { format!("/{joined}") };
-    joined + rest
-}
-
-/// The URL a `Location` header names, relative to the URL whose parts are
-/// `from` (RFC 3986 §5.2: absolute, network-path, absolute-path, query,
-/// fragment, and relative-path references; review N2).
-fn resolve(from: &Target, location: &str) -> String {
-    let scheme = if from.secure { "https" } else { "http" };
-    // `WinHttpCrackUrl` keeps an IPv6 host's brackets.
-    let host = if from.host.contains(':') && !from.host.starts_with('[') {
-        format!("[{}]", from.host)
-    } else {
-        from.host.clone()
-    };
-    let origin = format!("{scheme}://{host}:{}", from.port);
-    let base = if from.path.is_empty() { "/" } else { from.path.as_str() };
-    let path = base.split(['?', '#']).next().unwrap_or("/");
-    let lower = location.to_ascii_lowercase();
-    if lower.starts_with("http://") || lower.starts_with("https://") {
-        location.to_owned()
-    } else if location.starts_with("//") {
-        format!("{scheme}:{location}")
-    } else if location.starts_with('/') {
-        format!("{origin}{}", without_dots(location))
-    } else if location.starts_with('?') {
-        format!("{origin}{path}{location}")
-    } else if location.starts_with('#') || location.is_empty() {
-        let without_fragment = base.split('#').next().unwrap_or(base);
-        format!("{origin}{without_fragment}{location}")
-    } else {
-        let directory = path.rsplit_once('/').map_or("/", |(directory, _)| directory);
-        format!("{origin}{}", without_dots(&format!("{directory}/{location}")))
-    }
 }
 
 fn send(
@@ -512,55 +465,104 @@ fn send(
         },
         "WinHttpOpen",
     )?;
-    let mut target = crack(request.url())?;
-    // A pinned host's redirects are not followed: a redirect cannot lead
-    // the request somewhere the pins do not cover.
-    let follow = request.redirect_policy() == Redirects::Follow && !pins.is_pinned(&target.host);
-    let mut method = request.method().as_str().to_owned();
-    let mut headers = request.headers().to_vec();
-    let mut body = request.body_bytes();
-    let mut followed = 0;
-    loop {
-        let answer = exchange(&session, pins, &target, &method, &headers, body, deadline)?;
-        let location = answer
-            .headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("location"))
-            .map(|(_, value)| value.clone());
-        let redirect = matches!(answer.status, 301 | 302 | 303 | 307 | 308);
-        let (true, true, Some(location)) = (follow, redirect, location) else {
+    let follow = request.redirect_policy() == Redirects::Follow;
+    let mut request = request.clone();
+    for _ in 0..=HttpRequest::MAX_REDIRECTS {
+        let target = crack(request.url())?;
+        let answer = exchange(&session, pins, &target, &request, deadline)?;
+        let head = HttpResponse::new(answer.status, answer.headers, Vec::new());
+        let next = if follow { next_hop(&request, pins, &target.host, &head) } else { None };
+        let Some(next) = next else {
             let body = read_body(&answer.handle, request.response_limit(), deadline)?;
-            return Ok(HttpResponse::new(answer.status, answer.headers, body));
+            return Ok(HttpResponse::new(head.status(), head.headers().to_vec(), body));
         };
-        followed += 1;
-        if followed > HttpRequest::MAX_REDIRECTS {
-            return Err(ServiceError::new(format!(
-                "more than {} redirects",
-                HttpRequest::MAX_REDIRECTS
-            )));
-        }
-        let next = crack(&resolve(&target, &location))?;
-        if target.secure && !next.secure {
-            return Err(ServiceError::new("a redirect from https to http is not followed"));
-        }
-        if (next.secure, &next.host, next.port) != (target.secure, &target.host, target.port) {
-            headers.retain(|(name, _)| !rustnative_core::services::is_credential_header(name));
-        }
-        if answer.status == 303 || (matches!(answer.status, 301 | 302) && method == "POST") {
-            if method != "HEAD" {
-                "GET".clone_into(&mut method);
-            }
-            body = &[];
-            // The body's own headers go with it (review N6).
-            headers.retain(|(name, _)| !name.to_ascii_lowercase().starts_with("content-"));
-        }
-        target = next;
+        request = next?;
     }
+    Err(ServiceError::new(format!("more than {} redirects", HttpRequest::MAX_REDIRECTS)))
+}
+
+/// The request that follows the redirect `host` answered with, if it is one
+/// to follow.
+fn next_hop(
+    request: &HttpRequest,
+    pins: &CertificatePins,
+    host: &str,
+    head: &HttpResponse,
+) -> Option<Result<HttpRequest, ServiceError>> {
+    // A pinned host's redirects are not followed, wherever in the chain it
+    // is: a redirect cannot lead the request somewhere the pins do not
+    // cover.
+    if pins.lookup(host) != HostPins::NotPinned {
+        return None;
+    }
+    // The core decides what a redirect may lead to (`L3-F35`).
+    request.redirected(head)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Review A13: only the first host was asked about. Decided here, since
+    // a pinned host is one with a certificate, which loopback has not.
+    #[test]
+    fn a_pinned_hosts_redirect_is_not_followed_wherever_it_is_in_the_chain() {
+        let pins = CertificatePins::new().pin("pinned.example", [0; 32]).unwrap();
+        let head = HttpResponse::new(
+            302,
+            vec![("Location".to_owned(), "https://elsewhere.example/".to_owned())],
+            Vec::new(),
+        );
+        let request = HttpRequest::get("https://first.example/");
+        assert!(next_hop(&request, &pins, "first.example", &head).is_some());
+        assert!(next_hop(&request, &pins, "Pinned.example.", &head).is_none());
+    }
+
+    // U44's review A1: a host written another way than its pin was looked up
+    // as one without pins, and connected to.
+    #[test]
+    fn a_client_with_pins_connects_to_no_host_it_cannot_look_up() {
+        let pins = CertificatePins::new().pin("localhost", [0; 32]).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for (host, reason) in [
+            ("LOCALHOST.", "plain HTTP"),
+            ("127%2E0%2E0%2E1", "not a plain host"),
+            ("127\u{3002}0\u{3002}0\u{3002}1", "not a plain host"),
+            ("\u{ff4c}ocalhost", "not a plain host"),
+            ("127.1", "not a plain host"),
+        ] {
+            let request = HttpRequest::get(format!("http://{host}:{port}/"));
+            let error = send("test", &pins, &request).unwrap_err().to_string();
+            assert!(error.contains(reason), "{host}: {error}");
+        }
+        let nobody = listener.accept().map(|_| ()).unwrap_err();
+        assert_eq!(nobody.kind(), std::io::ErrorKind::WouldBlock, "something was sent");
+
+        // The same on a redirect from a host without pins.
+        let (port, server) = serve(2, |port, _| {
+            format!("HTTP/1.1 302 Found\r\nLocation: http://127%2E0%2E0%2E1:{port}/next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").into_bytes()
+        });
+        let outcome =
+            send("test", &pins, &HttpRequest::get(format!("http://127.0.0.1:{port}/first")));
+        let seen = finish(port, 2, server);
+        assert!(outcome.is_err_and(|error| error.to_string().contains("not a plain host")));
+        assert_eq!(seen.len(), 1, "{seen:?}");
+    }
+
+    // `HttpRequest::redirected` answers a request that follows no redirect
+    // itself, which was read as the caller's own policy.
+    #[test]
+    fn every_redirect_up_to_the_limit_is_followed() {
+        const MOVED: &[u8] = b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let (port, server) = serve(3, |_, n| if n < 2 { MOVED.to_vec() } else { EMPTY.to_vec() });
+        let request = HttpRequest::get(format!("http://127.0.0.1:{port}/"));
+        let outcome = send("test", &CertificatePins::new(), &request);
+        let seen = finish(port, 3, server);
+        assert_eq!(outcome.map(|response| response.status()).ok(), Some(200));
+        assert_eq!(seen.len(), 3, "{seen:?}");
+    }
 
     #[test]
     fn sha256_matches_the_standard_vector() {
@@ -571,8 +573,8 @@ mod tests {
 
     #[test]
     fn urls_crack_into_host_port_and_path() {
-        let target =
-            crack("https://example.com:8443/a/b?c=d").unwrap_or_else(|error| panic!("{error}"));
+        let target = crack("https://example.com:8443/a/b?c=d#here")
+            .unwrap_or_else(|error| panic!("{error}"));
         assert!(target.secure);
         assert_eq!(
             (target.host.as_str(), target.port, target.path.as_str()),
@@ -735,20 +737,63 @@ ok",
     }
 
     #[test]
-    fn a_relative_location_resolves_against_the_request_url() {
-        // Review N2: RFC 3986 §5.4 cases on `WinHttpCrackUrl`'s parts.
-        let at = |url: &str, location: &str| resolve(&crack(url).unwrap(), location);
-        assert_eq!(at("http://h:1", "next"), "http://h:1/next");
-        assert_eq!(at("http://h:1/a/b/c?q=1", "d"), "http://h:1/a/b/d");
-        assert_eq!(at("http://h:1/a/b/c?q=1", "./d/"), "http://h:1/a/b/d/");
-        assert_eq!(at("http://h:1/a/b/c?q=1", "../d"), "http://h:1/a/d");
-        assert_eq!(at("http://h:1/a/b/c?q=1", "../../../../d"), "http://h:1/d");
-        assert_eq!(at("http://h:1/a/b/c?q=1", "?y"), "http://h:1/a/b/c?y");
-        assert_eq!(at("http://h:1/a/b/c?q=1", "#f"), "http://h:1/a/b/c?q=1#f");
-        assert_eq!(at("http://h:1/a/b/c", "/x/../y?z"), "http://h:1/y?z");
-        assert_eq!(at("https://h/a", "//o.example/p"), "https://o.example/p");
-        assert_eq!(at("https://h/a", "HTTP://o.example/p"), "HTTP://o.example/p");
-        assert_eq!(at("http://[::1]:8/a/b", "c"), "http://[::1]:8/a/c");
+    fn an_option_winhttp_refuses_fails_the_request() {
+        // L6-F60: a session handle takes no per-request feature flags.
+        let agent = wide("test");
+        // SAFETY: as in `send`.
+        let session = Handle::new(
+            unsafe {
+                WinHttpOpen(
+                    agent.as_ptr(),
+                    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    0,
+                )
+            },
+            "WinHttpOpen",
+        )
+        .unwrap();
+        let refused =
+            set_option(&session, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_REDIRECTS);
+        assert!(refused.is_err(), "WinHTTP refused the option, and nobody heard");
+    }
+
+    /// The conformance suite's host: the real client, and a server of the
+    /// test's own on loopback.
+    struct Loopback {
+        port: u16,
+    }
+
+    impl rustnative_conformance::services::ServiceHost for Loopback {
+        fn services(&self) -> rustnative_core::Services {
+            rustnative_core::Services::default().with_http(Arc::new(WinHttp::new()))
+        }
+
+        fn block_on<F: Future>(&self, future: F) -> F::Output {
+            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(future)
+        }
+
+        fn http_origin(&self) -> Option<String> {
+            Some(format!("http://127.0.0.1:{}", self.port))
+        }
+    }
+
+    #[test]
+    fn the_client_keeps_the_conformance_suites_http_promises() {
+        // L6-F60: the suite every host runs, against the real client.
+        const ECHO: &[u8] = b"HTTP/1.1 200 OK\r\nX-Conformance: yes\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
+        const MOVED: &[u8] = b"HTTP/1.1 302 Found\r\nLocation: /conformance/echo\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        // The suite's requests in order: echo; moved, followed to echo;
+        // moved, not followed; echo, not following.
+        let expected = [ECHO, MOVED, ECHO, MOVED, ECHO];
+        let (port, server) = serve(expected.len(), move |_, n| expected[n].to_vec());
+        let outcome = rustnative_conformance::services::http(&Loopback { port });
+        assert_eq!(outcome, rustnative_conformance::services::Outcome::Passed);
+        let seen = finish(port, expected.len(), server);
+        let paths: Vec<_> = seen.iter().filter_map(|head| head.split(' ').nth(1)).collect();
+        let (echo, moved) = ("/conformance/echo", "/conformance/moved");
+        assert_eq!(paths, [echo, moved, echo, moved, echo], "what the server was asked");
     }
 
     #[test]
@@ -843,7 +888,7 @@ ok",
 
     #[test]
     fn a_pinned_host_is_refused_over_plain_http() {
-        let pins = CertificatePins::new().pin("example.com", [0; 32]);
+        let pins = CertificatePins::new().pin("example.com", [0; 32]).unwrap();
         let outcome = send("test", &pins, &HttpRequest::get("http://example.com/"));
         assert!(outcome.is_err_and(|error| error.to_string().contains("plain HTTP")));
     }

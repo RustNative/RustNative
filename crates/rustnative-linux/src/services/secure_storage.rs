@@ -256,7 +256,8 @@ impl Drop for Session {
 
 impl SecureStorage for LinuxSecureStorage {
     fn traits(&self) -> SecureStorageTraits {
-        SecureStorageTraits { hardware_backed: false, biometric_gating: false }
+        // The Secret Service answers any program on the session bus.
+        SecureStorageTraits::default()
     }
 
     fn put(&self, name: &str, secret: &[u8]) -> Result<(), ServiceError> {

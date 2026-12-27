@@ -171,20 +171,25 @@ fn set_interval(runtime: &mut Runtime, next: Option<u32>) {
 
 /// The first node in tree order that takes gamepad input, chosen among
 /// the nodes that do (`gamepad_nodes`) by their paths from the root: a
-/// read of their ancestors, not of the tree (L3-F30).
+/// read of their ancestors, not of the tree (L3-F30). One that is hidden or
+/// disabled, or inside one that is, takes none, as it takes no keys
+/// (L6-F25).
 pub(crate) fn first_interested(runtime: &Runtime) -> Option<rustnative_core::NodeId> {
     let snapshot = &runtime.renderer.snapshot;
     let path = |id: rustnative_core::NodeId| {
         let mut path = Vec::new();
         let mut at = snapshot.get(id);
         while let Some(node) = at {
+            if node.hidden || node.disabled {
+                return None;
+            }
             path.push(node.index);
             at = node.parent.and_then(|parent| snapshot.get(parent));
         }
         path.reverse();
-        path
+        Some((path, id))
     };
-    runtime.renderer.gamepad_nodes.iter().map(|id| (path(*id), *id)).min().map(|(_, id)| id)
+    runtime.renderer.gamepad_nodes.iter().filter_map(|id| path(*id)).min().map(|(_, id)| id)
 }
 
 /// Keeps `nodes`, the nodes that take gamepad input, up to date with

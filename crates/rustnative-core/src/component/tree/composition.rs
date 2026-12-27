@@ -203,6 +203,14 @@ impl ComponentTree {
         }
     }
 
+    /// The events that end the session in progress, whichever node it is in:
+    /// none without one ([`crate::Application::end_composition`]).
+    pub(crate) fn finish_composition(&mut self) -> Vec<Event> {
+        let mut events = Vec::new();
+        self.leave_composition(|_| true, &mut events);
+        events
+    }
+
     /// Ends the session in progress, committing what it was composing.
     fn end_composition(&mut self, first: &mut Vec<Event>) {
         let Some(Composing { at: target, text, .. }) = self.composing.take() else { return };

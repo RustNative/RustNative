@@ -33,10 +33,10 @@ use windows_sys::Win32::Graphics::Gdi::{
 use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, IsZoomed, SPI_GETHIGHCONTRAST, SystemParametersInfoW,
+    IsZoomed, SPI_GETHIGHCONTRAST, SystemParametersInfoW,
 };
 
-use super::util::wide;
+use super::util::{wide, window_rect};
 
 /// Everything this module reads, in one value — what a test compares.
 #[derive(Debug, Clone, PartialEq)]
@@ -130,9 +130,7 @@ pub(crate) fn apply(application: &mut Application, traits: &HostTraits) {
 /// snapped half or third — as `WindowMode::Split` with its share of the
 /// work area's width.
 pub(crate) fn window_mode(window: HWND) -> WindowMode {
-    let mut rect = RECT::default();
-    // SAFETY: `window` is live; `rect` is a valid out-parameter.
-    let have_rect = unsafe { GetWindowRect(window, &raw mut rect) } != 0;
+    let Some(rect) = window_rect(window) else { return WindowMode::Full };
     // SAFETY: `window` is live.
     let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
     let mut info = MONITORINFO {
@@ -143,7 +141,7 @@ pub(crate) fn window_mode(window: HWND) -> WindowMode {
     let have_info = unsafe { GetMonitorInfoW(monitor, &raw mut info) } != 0;
     // SAFETY: `window` is live.
     let maximized = unsafe { IsZoomed(window) } != 0;
-    if !have_rect || !have_info {
+    if !have_info {
         return WindowMode::Full;
     }
     mode_of(rect, info.rcWork, maximized)

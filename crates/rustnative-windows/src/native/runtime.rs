@@ -108,18 +108,19 @@ impl Runtime {
         }) else {
             return Ok(());
         };
-        let host = self.with_application(|application| {
+        let (host, locale) = self.with_application(|application| {
             use rustnative_core::environment::keys;
-            super::rendering::styling::HostSettings {
+            let host = super::rendering::styling::HostSettings {
                 high_contrast: application.environment_for(self.window_id, &keys::CONTRAST)
                     == rustnative_core::Contrast::High,
                 text_scale: application.environment_for(self.window_id, &keys::TEXT_SCALE).get(),
-            }
+            };
+            (host, application.environment_for(self.window_id, &keys::LOCALE))
         });
         if self.renderer.interrupted() {
             self.renderer.start_over();
         }
-        self.renderer.set_host_settings(host);
+        self.renderer.set_host_settings(host, locale);
         let direction_changed = self.renderer.direction.set_base(direction);
         self.renderer.render(&tree, self.window, &theme)?;
         if direction_changed {
@@ -144,6 +145,11 @@ impl Runtime {
         // A render can change how many items a list has, or how large they
         // measured, either of which moves the window of items it needs.
         virtual_list::after_render(self);
+        if self.renderer.take_keyboard_moved()
+            && self.with_application(|application| application.end_composition(self.window_id))
+        {
+            self.finish_application_change(true)?;
+        }
         self.report_surface_changes();
         // What a render asked of the tray, jump list, or taskbar.
         super::surfaces::apply(self);
@@ -474,6 +480,12 @@ impl WindowRegistry {
                 self.create_window(id)?;
             }
         }
+        // Here because everything the application does ends in a sync: a
+        // component may ask from a task's message, a timer's or a service's
+        // as well as from input (review A2).
+        if self.with_application(Application::take_quit_request) {
+            super::inspect::close_primary();
+        }
         Ok(())
     }
 
@@ -783,6 +795,9 @@ fn arm_tasks_timer(window: usize) -> bool {
 /// freed memory, and work postponed for those windows is discarded.
 pub(crate) struct OwnedRegistry {
     registry: HostRef<WindowRegistry>,
+    /// Whether [`Self::with`] ever ran, so whether windows may exist: a
+    /// start refused because a callback holds the state created none.
+    started: std::cell::Cell<bool>,
 }
 
 impl OwnedRegistry {
@@ -801,7 +816,7 @@ impl OwnedRegistry {
                 this.this = Some(registry);
                 this.embed_parent = embed_parent;
             });
-            Self { registry }
+            Self { registry, started: std::cell::Cell::new(false) }
         }
     }
 
@@ -810,7 +825,10 @@ impl OwnedRegistry {
     pub(crate) fn with<R>(&self, f: impl FnOnce(&mut WindowRegistry) -> R) -> Option<R> {
         // SAFETY: the registry lives until `self` is dropped, and inside
         // `exclusive` nothing else borrows it.
-        super::context::exclusive(|| unsafe { self.registry.with(f) })
+        super::context::exclusive(|| unsafe {
+            self.started.set(true);
+            self.registry.with(f)
+        })
     }
 
     /// Answers `f` from a shared view of the registry, or `None` when a
@@ -836,8 +854,20 @@ impl Drop for OwnedRegistry {
     fn drop(&mut self) {
         // A start refused because a callback holds the state (`Reentered`)
         // created nothing, and what is queued is that callback's own: it is
-        // left to arrive (re-review 2, finding 4).
-        if !super::context::busy() {
+        // left to arrive (re-review 2, finding 4). Asked of this registry,
+        // not of the thread: a registry that did start has windows to
+        // destroy whoever holds the state now.
+        if self.started.get() {
+            // Holds and owners both live in stack frames, so an owner is
+            // never dropped inside a hold taken after it started.
+            let held = super::context::busy();
+            debug_assert!(!held, "a run was torn down inside one of its own callbacks");
+            if held {
+                // Its windows cannot be destroyed under that callback's
+                // borrow, and freeing their runtimes would leave them
+                // pointing at freed memory: leaked instead.
+                return;
+            }
             self.tear_down();
         }
         // SAFETY: the pointer `HostRef::from_box` leaked in `new`, freed
@@ -870,10 +900,9 @@ impl OwnedRegistry {
             .unwrap_or_default();
         for hwnd in windows {
             // SAFETY: windows this registry created, destroyed with nothing
-            // borrowed so their own `WM_DESTROY` reaches their runtimes;
-            // `IsWindow` accepts any handle value.
+            // borrowed so their own `WM_DESTROY` reaches their runtimes.
             unsafe {
-                if windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(hwnd) != 0 {
+                if super::util::is_window(hwnd) {
                     best_effort(
                         windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd) != 0,
                         "DestroyWindow(teardown)",

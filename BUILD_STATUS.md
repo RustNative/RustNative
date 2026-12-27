@@ -919,7 +919,8 @@ the parts it owes:
   refuses origins outside its grant when each request is made, so
   refused requests never leave.
 - **The isolated worker** (`C67`, `rustnative_windows::isolated`).
-  - Runs with a low-integrity token.
+  - Runs in an AppContainer with no capabilities: no file of the
+    person's to read or write, and no network.
   - A job object caps its memory, withholds UI access, and kills it when
     its owner drops it.
   - It talks to the owner in typed JSON messages over pipes.
@@ -2897,7 +2898,9 @@ not produce mouse messages. Three tests need exactly those and are
 - `services::clipboard::tests::written_text_reads_back`
 
 CI runs them (`cargo test --workspace -- --ignored` on `windows-latest`),
-and so can anyone on an ordinary desktop session. Also not exercised with
+and so can anyone on an ordinary desktop session, except that the clipboard
+there is its user's: its tests belong in a window station of their own
+(U42). Also not exercised with
 real hardware here: a physical touch screen, pen, or game controller (the
 tests stand in for the *device* with a real `POINTER_INFO` or a controller
 source; everything after that is production code), and an installed CJK IME
@@ -2986,8 +2989,8 @@ names a file and a test, so the claim is falsifiable.
 | **P2.27** `async-trait` isolation | confined to `services/` in both crates | `grep async_trait` finds nothing outside `services/` |
 | **P2.28** style phases | `core/style/phase.rs` (`StyleOverride`/`ResolvedStyle`) | `an_unthemed_snapshot_leaves_the_resolved_style_at_its_resting_default` |
 | **P2.29** reverse HWND lookup | `windows/native/registry.rs` (`by_hwnd`) | `id_for_hwnd_is_a_real_reverse_lookup` |
-| **P2.30** erase-background brush | `windows/native/rendering/styling.rs` (cache) | `the_background_brush_cache_survives_repeated_erases_without_exhausting_gdi` |
-| **P2.31** Win32 result handling | `windows/native/win32.rs` | applied at every call site; `best_effort` asserts in debug |
+| **P2.30** erase-background brush | `windows/native/rendering/styling.rs` (the DC's own brush, no cache) | `painting_ever_new_colours_creates_no_gdi_objects` |
+| **P2.31** Win32 result handling | `windows/native/win32.rs` | applied at every call site; `best_effort` says a failure once per site, and a test that caused one fails |
 | **P2.32** error context | `windows/error.rs` (`NativeContext`, `Win32Category`) | `display_names_the_window_and_node_but_never_the_raw_handle` |
 | **P2.33** panic policy | `core/panic.rs`, honored in `native/message_loop.rs` | three `native_panic_policy_*` tests |
 | **P2.34** property tests | `core/tests/property_tests.rs` | 8 properties |

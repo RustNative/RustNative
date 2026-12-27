@@ -21,7 +21,6 @@ use std::collections::HashMap;
 
 use rustnative_core::{LayoutDirection, LayoutResult, NodeId, TreeDiff, TreeOp, TreeSnapshot};
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SetWindowLongPtrW, SetWindowPos, WS_EX_LAYOUTRTL, WS_EX_RTLREADING,
@@ -174,7 +173,7 @@ fn set_rtl(hwnd: HWND, rtl: bool) {
             "SetWindowPos(frame changed)",
             "the old direction shows until repaint",
         );
-        let invalidated = InvalidateRect(hwnd, std::ptr::null(), 1) != 0;
+        let invalidated = super::super::util::invalidate(hwnd, true);
         best_effort(
             invalidated,
             "InvalidateRect(direction)",

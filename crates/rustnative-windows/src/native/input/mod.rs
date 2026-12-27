@@ -18,7 +18,9 @@ pub(crate) mod ime;
 mod keys;
 pub(crate) mod pointer;
 
-pub(crate) use focus::{focus_next, focused_node, set_hovered, set_pressed, sync_focus};
+pub(crate) use focus::{
+    focus_next, focused_node, set_hovered, set_pressed, sync_focus, takes_keys,
+};
 pub(crate) use keys::{key_code, modifiers};
 
 use rustnative_core::InputRequest;
@@ -29,6 +31,8 @@ use super::runtime::Runtime;
 #[derive(Debug, Default)]
 pub(crate) struct InputState {
     pub(crate) pointer: pointer::PointerState,
+    /// Where each node that draws its own text says its caret is.
+    pub(crate) carets: std::collections::HashMap<rustnative_core::NodeId, rustnative_core::Rect>,
     pub(crate) drag: drop_target::DragState,
     pub(crate) gamepad: gamepad::GamepadInputState,
     /// Where the next Tab goes on from, also when the focused node is gone.
@@ -46,6 +50,7 @@ pub(crate) fn apply_requests(runtime: &mut Runtime, requests: Vec<InputRequest>)
         match request {
             InputRequest::SetDropEffect(effect) => runtime.input.drag.effect = effect,
             InputRequest::EndComposition { node } => ime::end_composition(runtime, node),
+            InputRequest::SetCaretArea { node, area } => ime::set_caret_area(runtime, node, area),
             other => pointer::apply_request(runtime, other),
         }
     }
@@ -58,5 +63,7 @@ pub(crate) fn after_render(runtime: &mut Runtime) {
     let focused = focus::focused_node(runtime).or(runtime.focused);
     runtime.input.focus_place.follow(&runtime.renderer.snapshot, focused);
     pointer::prune(runtime);
+    let snapshot = &runtime.renderer.snapshot;
+    runtime.input.carets.retain(|node, _| snapshot.contains(*node));
     gamepad::sync_timer(runtime);
 }

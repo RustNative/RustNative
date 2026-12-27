@@ -540,6 +540,13 @@
           "kind": "Argument",
           "name": "value",
           "required": true
+        },
+        {
+          "builder": "Node::masked",
+          "flag": true,
+          "kind": "Modifier",
+          "name": "masked",
+          "required": false
         }
       ],
       "children": false,

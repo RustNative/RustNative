@@ -80,4 +80,8 @@ pub enum ClipboardAction {
         /// The clipboard's text content.
         text: Option<String>,
     },
+    /// Paste, but the clipboard could not be read: another process held it
+    /// open. Not the same as an empty clipboard, which is
+    /// [`Self::Paste`] with no text (L6-F75).
+    PasteFailed,
 }

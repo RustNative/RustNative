@@ -10,6 +10,7 @@ use rustnative_core::surfaces::{ACTIVATE, JumpTask, NOTIFICATION, TrayMenuItem};
 use rustnative_core::{
     Application, Component, ComponentContext, Event, Node, Size, Window, WindowId,
 };
+use windows_sys::Win32::UI::Shell::{NIM_DELETE, NIN_SELECT};
 use windows_sys::Win32::UI::Shell::{NOTIFYICONIDENTIFIER, Shell_NotifyIconGetRect};
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP;
 
@@ -72,14 +73,17 @@ fn native_tray_icon_answers_with_surface_actions() {
     harness.pump();
     let hwnd = harness.hwnd(WindowId::PRIMARY);
     assert!(
-        harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.tray.shown),
+        harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.tray.shown()),
         "the icon was added"
     );
     assert!(icon_exists(hwnd), "the shell knows the icon");
 
     ACTIONS.with(|actions| actions.borrow_mut().clear());
-    let click = isize::try_from(WM_LBUTTONUP).unwrap_or(0);
-    harness.send(hwnd, super::surfaces::WM_FRAMEWORK_TRAY, 0, click);
+    // What the shell sends for a click, and for Enter on the icon (L6-F71).
+    for event in [WM_LBUTTONUP, NIN_SELECT, super::surfaces::NIN_KEYSELECT] {
+        let event = isize::try_from(event).unwrap_or(0);
+        harness.send(hwnd, super::surfaces::WM_FRAMEWORK_TRAY, 0, event);
+    }
     let balloon = isize::try_from(windows_sys::Win32::UI::Shell::NIN_BALLOONUSERCLICK).unwrap_or(0);
     harness.send(hwnd, super::surfaces::WM_FRAMEWORK_TRAY, 0, balloon);
     harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
@@ -87,9 +91,16 @@ fn native_tray_icon_answers_with_surface_actions() {
     });
     assert_eq!(
         ACTIONS.with(|actions| actions.borrow().clone()),
-        [ACTIVATE, NOTIFICATION, "export"],
-        "a click, a notification click, and a menu choice"
+        [ACTIVATE, ACTIVATE, NOTIFICATION, "export"],
+        "a click, the keyboard, a notification click, and a menu choice"
     );
+
+    // Explorer restarted: its icons are gone, and it says so (L6-F71).
+    let icon = crate::services::notifications::icon(hwnd, 1);
+    assert!(crate::services::notifications::tell(NIM_DELETE, &icon));
+    assert!(!icon_exists(hwnd));
+    harness.send(hwnd, super::surfaces::taskbar_created(), 0, 0);
+    assert!(icon_exists(hwnd), "the icon is back");
 
     // The shell takes the jump list and the progress.
     super::surfaces::set_jump_list(&[JumpTask {

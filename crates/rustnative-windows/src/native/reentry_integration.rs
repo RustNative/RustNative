@@ -868,6 +868,65 @@ fn a_window_destroyed_inside_a_dispatch_hands_back_the_windows_the_application_l
     destroy(first);
 }
 
+/// Destroys its own window from inside an update, with a surface in it.
+struct Presenting {
+    surface: Rc<Cell<Option<rustnative_core::SurfaceId>>>,
+}
+
+impl Component for Presenting {
+    type Props = Rc<Cell<Option<rustnative_core::SurfaceId>>>;
+    type Message = ();
+    fn new(surface: Self::Props) -> Self {
+        Self { surface }
+    }
+    fn props(&self) -> &Self::Props {
+        &self.surface
+    }
+    fn set_props(&mut self, surface: Self::Props) {
+        self.surface = surface;
+    }
+    fn view(&self) -> Node {
+        let size = rustnative_core::LayoutStyle::new()
+            .width(rustnative_core::SizeMode::Fixed(60))
+            .height(rustnative_core::SizeMode::Fixed(20));
+        let holder = Node::column("holder", [Node::native_surface("surface", size)]);
+        Node::column("root", [Node::button("go", "Go"), holder])
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { .. } => {
+                let root = crate::native_window_handle(WindowId::PRIMARY).unwrap_or(0) as HWND;
+                // SAFETY: the component's own live window.
+                unsafe { windows_sys::Win32::UI::WindowsAndMessaging::DestroyWindow(root) };
+            }
+            Event::SurfaceResized { surface, .. } => self.surface.set(Some(surface)),
+            _ => {}
+        }
+    }
+}
+
+// L6-F31 (review B3): the runtime that knows the surface was held, so it
+// was let go of only after Windows had destroyed it with the window.
+#[test]
+fn a_window_destroyed_inside_a_dispatch_leaves_a_surface_to_whoever_holds_it() {
+    let surface = Rc::new(Cell::new(None));
+    let window = Window::new("self", Size::new(320, 200));
+    let mut application = Application::new(Presenting::new(Rc::clone(&surface)), window);
+    application.set_panic_policy(PanicPolicy::ReportAndContinue);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let root = harness.hwnd(WindowId::PRIMARY);
+    let id = surface.get().expect("the surface was laid out");
+    let handle = crate::native_surface(id).expect("and can be drawn to");
+    harness.click(WindowId::PRIMARY, "go");
+    assert!(!NativeHarness::window_exists(root));
+    let hwnd = handle.hwnd() as HWND;
+    assert!(alive(hwnd as isize), "a thread is rendering to it");
+    drop(handle);
+    harness.pump();
+    assert!(!alive(hwnd as isize), "and it is gone with the last handle");
+}
+
 // ---------------------------------------------------------------------------
 // Fix round 2: a start that fails leaves nothing behind (review N1)
 // ---------------------------------------------------------------------------
@@ -1023,4 +1082,47 @@ fn a_run_or_guest_whose_first_render_panics_leaves_no_window_and_no_work_behind(
         .expect("a guest after the failed starts");
     assert!(primary.is_some());
     a_run_reaches_its_loop("at the end");
+}
+
+// U42 (a): it went on to free the runtimes its windows still pointed at.
+#[test]
+fn a_run_torn_down_under_a_callbacks_hold_leaves_its_windows_their_state() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{DestroyWindow, IsWindow};
+
+    struct Plain;
+    impl Component for Plain {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("hello", "Hello")
+        }
+        fn update(&mut self, _: Event) {}
+    }
+
+    // Until the window is gone too.
+    let _exclusive = super::harness::exclusive();
+    // Leaked, as what outlives the harness here still refers to it.
+    let application =
+        Box::leak(Box::new(Application::new(Plain, Window::new("held", Size::new(200, 100)))));
+    // SAFETY: `application` lives for good.
+    let harness = unsafe { NativeHarness::attach(application) };
+    let window = harness.hwnd(WindowId::PRIMARY);
+    let ended = super::context::exclusive(|| {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(harness)))
+    })
+    .expect("no callback holds the state");
+    assert_eq!(ended.is_err(), cfg!(debug_assertions), "a debug build says so");
+    // SAFETY: a handle may be asked about whether or not it is one; the
+    // window is this thread's, and what it points at was kept.
+    unsafe {
+        assert_ne!(IsWindow(window), 0, "it was not destroyed under the hold");
+        assert_ne!(DestroyWindow(window), 0, "and can still be, reading its state");
+    }
 }

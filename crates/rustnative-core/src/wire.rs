@@ -68,7 +68,7 @@ use crate::control::Control;
 use crate::identity::NodeId;
 use crate::input::{Cursor, GesturePolicy, InputInterest};
 use crate::layout::{ColumnStyle, GridStyle, LayoutStyle, RowStyle};
-use crate::node::Node;
+use crate::node::{Field, Node};
 use crate::virtualization::VirtualListStyle;
 
 /// What kind of node, with its content.
@@ -85,11 +85,8 @@ pub enum WireKind {
         /// Its text.
         text: String,
     },
-    /// A text input.
-    TextInput {
-        /// Its value.
-        value: String,
-    },
+    /// A text input: its value, and whether that is a secret.
+    TextInput(Field),
     /// A tab bar.
     TabBar {
         /// The labels.
@@ -454,7 +451,7 @@ impl WireNode {
         let content = match node {
             Node::Label(label) => WireKind::Label { text: label.text().to_owned() },
             Node::Button(button) => WireKind::Button { text: button.text().to_owned() },
-            Node::TextInput(input) => WireKind::TextInput { value: input.value().to_owned() },
+            Node::TextInput(input) => WireKind::TextInput(input.field().clone()),
             Node::TabBar(bar) => WireKind::TabBar {
                 labels: bar.tabs().labels().to_vec(),
                 selected: bar.tabs().selected(),
@@ -518,7 +515,9 @@ impl WireNode {
         let mut node = match self.content {
             WireKind::Label { text } => Node::label_with_layout(key, text, layout),
             WireKind::Button { text } => Node::button_with_layout(key, text, layout),
-            WireKind::TextInput { value } => Node::text_input_with_layout(key, value, layout),
+            WireKind::TextInput(Field { value, masked }) => {
+                Node::text_input_with_layout(key, value, layout).masked(masked)
+            }
             WireKind::TabBar { labels, selected } => Node::tab_bar(key, labels, selected, layout),
             WireKind::Control { control } => Node::control_with_layout(key, control, layout),
             WireKind::Canvas => Node::canvas(key, crate::graphics::DrawList::default(), layout),

@@ -33,7 +33,8 @@ pub struct RealizedNode {
     pub children: Vec<NodeId>,
     /// The text it shows. For a text field this is the *native* value —
     /// what the person typed — which, as on a real host, persists until a
-    /// render supplies a different value.
+    /// render supplies a different value. A masked field shows a
+    /// mark for each character, and that is what this holds.
     pub text: Option<String>,
     /// Its rectangle in its parent's coordinate space (what layout
     /// produced, and what a native backend would hand its host).
@@ -112,7 +113,7 @@ impl RealizationStats {
 }
 
 /// The realized model of one window.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct HeadlessTree {
     /// The "native objects": each node's data as the diff's operations
     /// left it, never copied from a snapshot (L4-F1).
@@ -152,6 +153,18 @@ pub struct HeadlessTree {
     /// through comparing, and the index it compares from next.
     #[cfg(debug_assertions)]
     shadow_list: std::cell::RefCell<Option<(NodeId, usize)>>,
+}
+
+/// What is shown, which a masked field's value is not part of.
+impl std::fmt::Debug for HeadlessTree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HeadlessTree")
+            .field("size", &self.size)
+            .field("focused", &self.focused)
+            .field("stats", &self.stats)
+            .field("nodes", &self.nodes)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HeadlessTree {
@@ -371,7 +384,9 @@ impl HeadlessTree {
             None => Point::new(0, 0),
         };
         let text = if node.kind == NodeKind::TextInput {
-            self.native_values.get(&id).cloned()
+            self.native_values
+                .get(&id)
+                .map(|value| if node.masked { TreeNode::marks(value) } else { value.clone() })
         } else {
             node.text.clone()
         };
@@ -731,10 +746,23 @@ impl HeadlessTree {
     }
 
     pub(crate) fn set_native_value(&mut self, id: NodeId, value: String) {
+        let masked = self.is_masked(id);
         if let Some(node) = self.nodes.get_mut(&id) {
-            node.text = Some(value.clone());
+            node.text = Some(if masked { TreeNode::marks(&value) } else { value.clone() });
         }
         self.native_values.insert(id, value);
+    }
+
+    /// Whether `id` is a masked field ([`rustnative_core::Node::masked`]).
+    #[must_use]
+    pub fn is_masked(&self, id: NodeId) -> bool {
+        self.objects.get(&id).is_some_and(|object| object.masked)
+    }
+
+    /// The value a text field holds, a masked one's included: what the
+    /// person's next keystroke edits.
+    pub(crate) fn native_value(&self, id: NodeId) -> Option<&str> {
+        self.native_values.get(&id).map(String::as_str)
     }
 
     /// Scrolls `id` to `offset` (clamped to its range) without a render —
@@ -831,6 +859,9 @@ impl HeadlessTree {
             }
             if let Some(text) = &node.text {
                 let _ = write!(out, " {text:?}");
+            }
+            if self.is_masked(node.id) {
+                out.push_str(" masked");
             }
             let rect = node.rect;
             let _ = write!(out, " [{},{} {}x{}]", rect.x, rect.y, rect.width, rect.height);
@@ -943,6 +974,7 @@ fn stale_fields(applied: &TreeNode, expected: &TreeNode) -> Vec<&'static str> {
         cursor,
         shared_id,
         foreign,
+        masked,
     } = expected;
     let mut stale = Vec::new();
     macro_rules! compare {
@@ -976,7 +1008,8 @@ fn stale_fields(applied: &TreeNode, expected: &TreeNode) -> Vec<&'static str> {
         hidden,
         cursor,
         shared_id,
-        foreign
+        foreign,
+        masked
     );
     stale
 }

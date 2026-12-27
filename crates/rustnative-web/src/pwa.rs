@@ -53,13 +53,16 @@
 //! application's base. Calls queued by an earlier worker (no key, owner, or
 //! expiry) are dropped unsent when the new worker first opens its queue,
 //! and island state kept before it was kept per owner
-//! (`rn:persist:<name>`) is removed, not read: once, on upgrade.
+//! (`rn:persist:<name>`) is removed, not read: once, on upgrade. The state
+//! of an island that has drawn a masked input is kept nowhere: it
+//! starts again after a return, a reload or an update, and is removed where
+//! a persistent island kept it before.
 //!
 //! The application also gets:
 //!
 //! - an update flow: a new build's worker waits; the runtime announces it
 //!   (`rn:update`), and applying it (`rn.applyUpdate()`) reloads the page
-//!   with its islands' state kept;
+//!   with its islands' state kept (but for passwords, see above);
 //! - a web app manifest (`/manifest.webmanifest`), linked from the head,
 //!   with the application's name, colours, and icons.
 //!

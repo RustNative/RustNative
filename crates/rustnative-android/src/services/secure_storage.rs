@@ -22,6 +22,9 @@ impl SecureStorage for AndroidSecureStorage {
             // A user-authentication-bound key is a separate key; this store's
             // is not bound, so reading never prompts.
             biometric_gating: false,
+            // Keystore keys and private preferences are the application's.
+            isolated_per_app: true,
+            max_secret_bytes: None,
         }
     }
 

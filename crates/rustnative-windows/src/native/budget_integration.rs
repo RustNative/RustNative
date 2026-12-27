@@ -23,6 +23,7 @@ use rustnative_core::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetParent, WM_COMMAND};
 
 use super::harness::NativeHarness;
+use super::util::{focus_window, focused_window};
 
 /// What a click on a cell changes besides its text (U20b re-review 3).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -160,7 +161,8 @@ impl Component for Root {
 }
 
 /// The nodes in the window, and the node visits of the costliest of five
-/// clicks on one cell deep down the third branch.
+/// clicks on one cell deep down the third branch, with the keyboard in the
+/// window itself: looking for the node that has it is no walk either.
 fn one_click(depth: u32, mode: Mode) -> (usize, usize) {
     let mut application =
         Application::new(Root::new((depth, mode)), Window::new("budget", Size::new(4000, 3000)));
@@ -171,6 +173,8 @@ fn one_click(depth: u32, mode: Mode) -> (usize, usize) {
     let control = harness.expect_control(WindowId::PRIMARY, &key);
     // SAFETY: `control` is a live control of this window.
     let parent = unsafe { GetParent(control) };
+    let window = harness.hwnd(WindowId::PRIMARY);
+    focus_window(window);
     let mut most = 0;
     for _ in 0..5 {
         let _before_this_click = perf::take_visits();
@@ -180,6 +184,7 @@ fn one_click(depth: u32, mode: Mode) -> (usize, usize) {
         harness.pump();
         most = most.max(perf::take_visits());
     }
+    assert_eq!(focused_window(), window, "the window had the keyboard throughout");
     let text = harness.with_runtime(WindowId::PRIMARY, |runtime| {
         runtime
             .renderer

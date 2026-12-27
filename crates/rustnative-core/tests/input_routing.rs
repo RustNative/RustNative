@@ -15,7 +15,7 @@ use std::time::Duration;
 use rustnative_core::{
     Application, Component, ComponentContext, DragData, DropEffect, Event, InputInterest,
     InputRequest, InputRequests, Node, NodeId, Point, PointerButton, PointerEvent, PointerKind,
-    Size, TreeSnapshot, Window, WindowId,
+    Rect, Size, TreeSnapshot, Window, WindowId,
 };
 
 type Log = Rc<RefCell<Vec<String>>>;
@@ -63,6 +63,7 @@ impl Component for Pad {
             }
             Event::PointerUp { pointer, .. } => {
                 input.release_pointer("pad", pointer.pointer_id());
+                input.set_caret_area("pad", Rect::new(pointer.position().x, 2, 1, 14));
                 self.log.borrow_mut().push("up".into());
             }
             Event::DragEnter { data, .. } => {
@@ -144,7 +145,11 @@ fn pointer_events_reach_the_owning_child_and_capture_requests_carry_the_global_i
     application.dispatch(Event::PointerUp { target: pad, pointer: sample(9) });
     assert_eq!(
         application.take_input_requests(WindowId::PRIMARY),
-        vec![InputRequest::ReleasePointer { node: pad, pointer_id: 0 }]
+        vec![
+            InputRequest::ReleasePointer { node: pad, pointer_id: 0 },
+            // L6-F66
+            InputRequest::SetCaretArea { node: pad, area: Rect::new(9, 2, 1, 14) },
+        ]
     );
 }
 

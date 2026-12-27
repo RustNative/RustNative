@@ -6,9 +6,16 @@ use std::ffi::OsStr;
 use std::iter::once;
 use std::os::windows::ffi::OsStrExt;
 
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND};
+use windows_sys::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect, ScreenToClient};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowTextLengthW, GetWindowTextW};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild,
+    IsWindow,
+};
+
+use super::win32::informational;
 
 pub(crate) fn module_instance() -> HINSTANCE {
     // SAFETY: a null `lpModuleName` is `GetModuleHandleW`'s documented
@@ -58,6 +65,76 @@ pub(crate) fn window_text(hwnd: HWND) -> String {
     )]
     let copied_len = copied as usize;
     String::from_utf16_lossy(&buffer[..copied_len])
+}
+
+// What a window handle may be asked whatever it is: Win32 checks the handle
+// of each of these and fails for one that is null, stale, or foreign, so none
+// has an obligation for its caller to keep. What a failure means is still the
+// caller's to say (`native::win32`).
+
+/// Whether `hwnd` is a window that exists now.
+pub(crate) fn is_window(hwnd: HWND) -> bool {
+    // SAFETY: any handle value may be asked about.
+    unsafe { IsWindow(hwnd) != 0 }
+}
+
+/// The window of this thread that has the keyboard; null when none has.
+pub(crate) fn focused_window() -> HWND {
+    // SAFETY: `GetFocus` takes no arguments.
+    unsafe { GetFocus() }
+}
+
+/// Gives the keyboard to `hwnd`.
+pub(crate) fn focus_window(hwnd: HWND) {
+    // SAFETY: any handle value; it answers the window that had the keyboard.
+    informational(unsafe { SetFocus(hwnd) });
+}
+
+/// Those of `windows` that are inside `root`, at any depth.
+pub(crate) fn within(root: HWND, windows: impl Iterator<Item = isize>) -> Vec<isize> {
+    // SAFETY: `IsChild` accepts any handle values.
+    windows.filter(|hwnd| unsafe { IsChild(root, *hwnd as HWND) } != 0).collect()
+}
+
+/// `hwnd`'s client area, from its own origin.
+pub(crate) fn client_rect(hwnd: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    // SAFETY: any handle value, and a writable `RECT`.
+    (unsafe { GetClientRect(hwnd, &raw mut rect) } != 0).then_some(rect)
+}
+
+/// `hwnd` with its frame, on the screen.
+pub(crate) fn window_rect(hwnd: HWND) -> Option<RECT> {
+    let mut rect = RECT::default();
+    // SAFETY: any handle value, and a writable `RECT`.
+    (unsafe { GetWindowRect(hwnd, &raw mut rect) } != 0).then_some(rect)
+}
+
+/// A point of the screen in `hwnd`'s client coordinates.
+pub(crate) fn screen_to_client(hwnd: HWND, mut point: POINT) -> Option<POINT> {
+    // SAFETY: any handle value, and a writable `POINT`.
+    (unsafe { ScreenToClient(hwnd, &raw mut point) } != 0).then_some(point)
+}
+
+/// A point of `hwnd`'s client area on the screen.
+pub(crate) fn client_to_screen(hwnd: HWND, mut point: POINT) -> Option<POINT> {
+    // SAFETY: any handle value, and a writable `POINT`.
+    (unsafe { ClientToScreen(hwnd, &raw mut point) } != 0).then_some(point)
+}
+
+/// Where the mouse is, unless another desktop has it.
+pub(crate) fn cursor_position() -> Option<POINT> {
+    let mut point = POINT::default();
+    // SAFETY: a writable `POINT`.
+    (unsafe { GetCursorPos(&raw mut point) } != 0).then_some(point)
+}
+
+/// Has all of `hwnd` painted again, its background too with `erase`.
+/// Returns whether it will be.
+pub(crate) fn invalidate(hwnd: HWND, erase: bool) -> bool {
+    // SAFETY: any handle value (null repaints the whole desktop, which is
+    // harmless); a null rectangle is the whole client area.
+    unsafe { InvalidateRect(hwnd, std::ptr::null(), i32::from(erase)) != 0 }
 }
 
 pub(crate) fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {

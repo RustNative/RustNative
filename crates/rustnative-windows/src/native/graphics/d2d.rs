@@ -16,10 +16,12 @@
 //! closed here, so a malformed list cannot leak state into the next frame.
 
 use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 use std::mem::ManuallyDrop;
 
 use rustnative_core::{
-    Color, DrawCommand, DrawList, Paint, Path, PathSegment, RectF, Transform2D, Vec2,
+    Color, DrawCommand, DrawList, ImageData, Path, PathSegment, RectF, Transform2D, Vec2,
 };
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F,
@@ -30,15 +32,15 @@ use windows::Win32::Graphics::Direct2D::{
     D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
     D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_ELLIPSE,
     D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LAYER_OPTIONS_NONE, D2D1_LAYER_PARAMETERS,
-    D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Factory,
-    ID2D1Geometry, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
+    D2D1_QUADRATIC_BEZIER_SEGMENT, D2D1_ROUNDED_RECT, D2D1CreateFactory, ID2D1Bitmap, ID2D1Factory,
+    ID2D1Geometry, ID2D1Layer, ID2D1PathGeometry, ID2D1RenderTarget, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_WEIGHT_NORMAL, DWRITE_MEASURING_MODE_NATURAL, DWriteCreateFactory, IDWriteFactory,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
-use windows::core::{Interface, Result, w};
+use windows::core::{HSTRING, Interface, Result, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 /// The process's Direct2D and DirectWrite factories, one pair per UI
@@ -90,34 +92,122 @@ enum Scope {
     Layer,
 }
 
-/// Draws `list` into `target`, which must be between `BeginDraw` and
-/// `EndDraw`.
-///
-/// # Errors
-///
-/// A Direct2D or DirectWrite resource that could not be created. Drawing
-/// calls themselves report failure only at `EndDraw`, which is the caller's.
-pub(crate) fn draw(
-    target: &ID2D1RenderTarget,
-    factories: &Factories,
-    list: &DrawList,
-) -> Result<()> {
-    let mut transforms = vec![Transform2D::identity()];
-    let mut scopes: Vec<Scope> = Vec::new();
-    // SAFETY: `target` is a live render target in a drawing state (the
-    // caller's contract); `matrix` is a valid, borrowed `Matrix3x2`.
-    unsafe { target.SetTransform(&matrix(Transform2D::identity())) };
+/// What drawing keeps from one paint to the next, all of it created on one
+/// render target and dropped with it (L6-F29, L6-F43).
+#[derive(Default)]
+pub(crate) struct Painter {
+    /// One brush for every colour: Direct2D records a drawing call with the
+    /// colour the brush had at the call.
+    brush: Option<ID2D1SolidColorBrush>,
+    /// The bitmap of each image the last list drew.
+    images: HashMap<ImageKey, Uploaded>,
+}
 
-    for command in list.commands() {
-        let current = *transforms.last().unwrap_or(&Transform2D::identity());
+/// Which pixels a bitmap holds: where they are, and how they were read.
+/// The address cannot come to name others, as [`Uploaded`] keeps them.
+type ImageKey = (usize, u32, bool);
+
+struct Uploaded {
+    _pixels: ImageData,
+    bitmap: ID2D1Bitmap,
+}
+
+impl Painter {
+    /// Draws `list` into `target`, which must be between `BeginDraw` and
+    /// `EndDraw`, and always the same one. Text is drawn for `locale`.
+    ///
+    /// A command whose resource cannot be created (an image larger than the
+    /// device takes) draws nothing and the rest is still drawn; a scope that
+    /// cannot be opened ends the drawing, since what follows would be drawn
+    /// outside its clip. Either way every scope is closed (L6-F75).
+    ///
+    /// # Errors
+    ///
+    /// The first resource that could not be created. Drawing calls
+    /// themselves report failure only at `EndDraw`, which is the caller's.
+    pub(crate) fn draw(
+        &mut self,
+        target: &ID2D1RenderTarget,
+        factories: &Factories,
+        list: &DrawList,
+        locale: &str,
+    ) -> Result<()> {
+        let locale = HSTRING::from(locale);
+        let mut transforms = vec![Transform2D::identity()];
+        let mut scopes: Vec<Scope> = Vec::new();
+        let mut drawn = Ok(());
+        let mut last_images = std::mem::take(&mut self.images);
+        // SAFETY: `target` is a live render target in a drawing state (the
+        // caller's contract); `matrix` is a valid, borrowed `Matrix3x2`.
+        unsafe { target.SetTransform(&matrix(Transform2D::identity())) };
+
+        for command in list.commands() {
+            let done = match command {
+                DrawCommand::PushTransform(transform) => {
+                    let current = *transforms.last().unwrap_or(&Transform2D::identity());
+                    let next = transform.then(current);
+                    transforms.push(next);
+                    scopes.push(Scope::Transform);
+                    // SAFETY: as for the initial `SetTransform`.
+                    unsafe { target.SetTransform(&matrix(next)) };
+                    Ok(())
+                }
+                DrawCommand::PushClip(rect) => {
+                    // SAFETY: `rect` is a plain value; the factory is live.
+                    let mask = unsafe { factories.d2d.CreateRectangleGeometry(&d2d_rect(*rect)) }
+                        .and_then(|mask| mask.cast::<ID2D1Geometry>());
+                    match mask {
+                        Ok(mask) => {
+                            push_layer(target, Some(mask), 1.0);
+                            scopes.push(Scope::Layer);
+                            Ok(())
+                        }
+                        Err(error) => {
+                            drawn = drawn.and(Err(error));
+                            break;
+                        }
+                    }
+                }
+                DrawCommand::PushOpacity(opacity) => {
+                    push_layer(target, None, opacity.get());
+                    scopes.push(Scope::Layer);
+                    Ok(())
+                }
+                DrawCommand::Pop => {
+                    pop(target, &mut scopes, &mut transforms);
+                    Ok(())
+                }
+                // Declares where input goes; draws nothing.
+                DrawCommand::HitRegion(..) => Ok(()),
+                DrawCommand::Image(image, rect) => {
+                    self.image(target, &mut last_images, image, *rect)
+                }
+                figure => self.figure(target, factories, figure, &locale),
+            };
+            drawn = drawn.and(done);
+        }
+        while !scopes.is_empty() {
+            pop(target, &mut scopes, &mut transforms);
+        }
+        drawn
+    }
+
+    /// Draws one command that is neither a scope nor an image.
+    fn figure(
+        &mut self,
+        target: &ID2D1RenderTarget,
+        factories: &Factories,
+        command: &DrawCommand,
+        locale: &HSTRING,
+    ) -> Result<()> {
         match command {
             DrawCommand::FillRect(rect, paint) => {
-                let brush = brush(target, paint.color)?;
+                let brush = self.brush(target, paint.color)?;
                 // SAFETY: `rect`/`brush` are live and borrowed for the call.
                 unsafe { target.FillRectangle(&d2d_rect(*rect), &brush) };
             }
             DrawCommand::StrokeRect(rect, paint) => {
-                let brush = brush(target, paint.color)?;
+                let brush = self.brush(target, paint.color)?;
                 // SAFETY: as above; a `None` stroke style is the documented
                 // default solid stroke.
                 unsafe {
@@ -125,7 +215,7 @@ pub(crate) fn draw(
                 }
             }
             DrawCommand::FillRoundedRect(rect, radius, paint) => {
-                let brush = brush(target, paint.color)?;
+                let brush = self.brush(target, paint.color)?;
                 let rounded = D2D1_ROUNDED_RECT {
                     rect: d2d_rect(*rect),
                     radiusX: radius.get(),
@@ -135,7 +225,7 @@ pub(crate) fn draw(
                 unsafe { target.FillRoundedRectangle(&raw const rounded, &brush) };
             }
             DrawCommand::FillEllipse(rect, paint) => {
-                let brush = brush(target, paint.color)?;
+                let brush = self.brush(target, paint.color)?;
                 let ellipse = D2D1_ELLIPSE {
                     point: Vector2 {
                         X: rect.x.get() + rect.width.get() / 2.0,
@@ -148,90 +238,104 @@ pub(crate) fn draw(
                 unsafe { target.FillEllipse(&raw const ellipse, &brush) };
             }
             DrawCommand::StrokeLine(from, to, paint) => {
-                let brush = brush(target, paint.color)?;
+                let brush = self.brush(target, paint.color)?;
+                let width = paint.stroke_width.get();
                 // SAFETY: as above.
-                unsafe {
-                    target.DrawLine(
-                        vector(*from),
-                        vector(*to),
-                        &brush,
-                        paint.stroke_width.get(),
-                        None,
-                    );
-                }
+                unsafe { target.DrawLine(vector(*from), vector(*to), &brush, width, None) };
             }
             DrawCommand::FillPath(path, paint) => {
                 let geometry = geometry(&factories.d2d, path)?;
-                let brush = brush(target, paint.color)?;
+                let brush = self.brush(target, paint.color)?;
                 // SAFETY: as above; a `None` opacity brush means none.
                 unsafe { target.FillGeometry(&geometry, &brush, None) };
             }
             DrawCommand::StrokePath(path, paint) => {
-                stroke_path(target, &factories.d2d, path, *paint)?;
+                let geometry = geometry(&factories.d2d, path)?;
+                let brush = self.brush(target, paint.color)?;
+                // SAFETY: as above.
+                unsafe { target.DrawGeometry(&geometry, &brush, paint.stroke_width.get(), None) };
             }
             DrawCommand::Text { origin, text, size, color } => {
-                draw_text(target, &factories.dwrite, *origin, text, size.get(), *color)?;
+                let brush = self.brush(target, *color)?;
+                draw_text(target, &factories.dwrite, (*origin, size.get()), text, &brush, locale)?;
             }
-            DrawCommand::Image(image, rect) => {
-                let pixels = image.premultiplied_bgra();
-                let properties = D2D1_BITMAP_PROPERTIES {
-                    pixelFormat: D2D1_PIXEL_FORMAT {
-                        format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                        alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                    },
-                    dpiX: 96.0,
-                    dpiY: 96.0,
-                };
-                // SAFETY: `pixels` is exactly `width * height * 4` bytes
-                // (`ImageData` validated its dimensions), so a pitch of
-                // `width * 4` reads inside it; the copy is made before this
-                // call returns.
-                let bitmap = unsafe {
-                    target.CreateBitmap(
-                        D2D_SIZE_U { width: image.width(), height: image.height() },
-                        Some(pixels.as_ptr().cast()),
-                        image.width().saturating_mul(4),
-                        &raw const properties,
-                    )
-                }?;
-                // SAFETY: `bitmap` was just created on this target.
-                unsafe {
-                    target.DrawBitmap(
-                        &bitmap,
-                        Some(&d2d_rect(*rect)),
-                        1.0,
-                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                        None,
-                    );
-                }
-            }
-            DrawCommand::PushTransform(transform) => {
-                let next = transform.then(current);
-                transforms.push(next);
-                scopes.push(Scope::Transform);
-                // SAFETY: as for the initial `SetTransform`.
-                unsafe { target.SetTransform(&matrix(next)) };
-            }
-            DrawCommand::PushClip(rect) => {
-                // SAFETY: `rect` is a plain value; the factory is live.
-                let mask: ID2D1Geometry =
-                    unsafe { factories.d2d.CreateRectangleGeometry(&d2d_rect(*rect)) }?.cast()?;
-                push_layer(target, Some(mask), 1.0)?;
-                scopes.push(Scope::Layer);
-            }
-            DrawCommand::PushOpacity(opacity) => {
-                push_layer(target, None, opacity.get())?;
-                scopes.push(Scope::Layer);
-            }
-            DrawCommand::Pop => pop(target, &mut scopes, &mut transforms),
-            // Declares where input goes; draws nothing.
-            DrawCommand::HitRegion(..) => {}
+            // `draw` handles the scopes, images and hit regions.
+            _ => {}
         }
+        Ok(())
     }
-    while !scopes.is_empty() {
-        pop(target, &mut scopes, &mut transforms);
+
+    /// The one brush, in `color`.
+    fn brush(&mut self, target: &ID2D1RenderTarget, color: Color) -> Result<ID2D1SolidColorBrush> {
+        if let Some(brush) = &self.brush {
+            // SAFETY: a live brush; the colour is borrowed for the call.
+            unsafe { brush.SetColor(&d2d_color(color)) };
+            return Ok(brush.clone());
+        }
+        // SAFETY: `color` is a plain value borrowed for the call; a `None`
+        // brush-properties pointer is the documented default.
+        let brush = unsafe { target.CreateSolidColorBrush(&d2d_color(color), None) }?;
+        Ok(self.brush.insert(brush).clone())
     }
-    Ok(())
+
+    /// Draws `image`, uploading it only if the last list did not draw it.
+    fn image(
+        &mut self,
+        target: &ID2D1RenderTarget,
+        last: &mut HashMap<ImageKey, Uploaded>,
+        image: &ImageData,
+        rect: RectF,
+    ) -> Result<()> {
+        let key = (image.pixels().as_ptr() as usize, image.width(), image.is_premultiplied());
+        let uploaded = match self.images.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(match last.remove(&key) {
+                Some(uploaded) => uploaded,
+                None => Uploaded { _pixels: image.clone(), bitmap: upload(target, image)? },
+            }),
+        };
+        // SAFETY: the bitmap was created on this target.
+        unsafe {
+            target.DrawBitmap(
+                &uploaded.bitmap,
+                Some(&d2d_rect(rect)),
+                1.0,
+                D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
+                None,
+            );
+        }
+        Ok(())
+    }
+
+    /// The bitmaps kept, for tests to compare between paints.
+    #[cfg(test)]
+    pub(crate) fn uploads(&self) -> Vec<usize> {
+        self.images.values().map(|image| image.bitmap.as_raw() as usize).collect()
+    }
+}
+
+/// Copies `image` into a bitmap of `target`.
+fn upload(target: &ID2D1RenderTarget, image: &ImageData) -> Result<ID2D1Bitmap> {
+    let pixels = image.premultiplied_bgra();
+    let properties = D2D1_BITMAP_PROPERTIES {
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+    };
+    // SAFETY: `pixels` is exactly `width * height * 4` bytes (`ImageData`
+    // validated its dimensions), so a pitch of `width * 4` reads inside it;
+    // the copy is made before this call returns.
+    unsafe {
+        target.CreateBitmap(
+            D2D_SIZE_U { width: image.width(), height: image.height() },
+            Some(pixels.as_ptr().cast()),
+            image.width().saturating_mul(4),
+            &raw const properties,
+        )
+    }
 }
 
 /// Closes the innermost scope.
@@ -258,10 +362,7 @@ fn pop(target: &ID2D1RenderTarget, scopes: &mut Vec<Scope>, transforms: &mut Vec
 /// pushed, so `maskTransform` stays identity: passing the current transform
 /// there as well applied it twice, which the rotated-clip pixel test caught
 /// as a square turned 90 degrees instead of 45.
-fn push_layer(target: &ID2D1RenderTarget, mask: Option<ID2D1Geometry>, opacity: f32) -> Result<()> {
-    // SAFETY: a `None` size asks for a layer sized to the target, the
-    // documented default.
-    let layer = unsafe { target.CreateLayer(None) }?;
+fn push_layer(target: &ID2D1RenderTarget, mask: Option<ID2D1Geometry>, opacity: f32) {
     let parameters = D2D1_LAYER_PARAMETERS {
         // The whole plane: the mask, not these bounds, is what clips.
         contentBounds: D2D_RECT_F {
@@ -277,42 +378,32 @@ fn push_layer(target: &ID2D1RenderTarget, mask: Option<ID2D1Geometry>, opacity: 
         opacityBrush: ManuallyDrop::new(None),
         layerOptions: D2D1_LAYER_OPTIONS_NONE,
     };
-    // SAFETY: `parameters` and `layer` are live and borrowed for the call;
-    // Direct2D takes its own references to the mask it keeps.
-    unsafe { target.PushLayer(&raw const parameters, &layer) };
+    // SAFETY: `parameters` is live and borrowed for the call; Direct2D takes
+    // its own references to the mask it keeps, and manages the layer's
+    // resources itself when given none (Windows 8 and later).
+    unsafe { target.PushLayer(&raw const parameters, None::<&ID2D1Layer>) };
     // The `ManuallyDrop` fields are this function's to release once the
     // target has taken its own reference.
     drop(ManuallyDrop::into_inner(parameters.geometricMask));
     drop(ManuallyDrop::into_inner(parameters.opacityBrush));
-    Ok(())
-}
-
-fn stroke_path(
-    target: &ID2D1RenderTarget,
-    factory: &ID2D1Factory,
-    path: &Path,
-    paint: Paint,
-) -> Result<()> {
-    let geometry = geometry(factory, path)?;
-    let brush = brush(target, paint.color)?;
-    // SAFETY: `geometry`/`brush` are live and borrowed for the call.
-    unsafe { target.DrawGeometry(&geometry, &brush, paint.stroke_width.get(), None) };
-    Ok(())
 }
 
 fn draw_text(
     target: &ID2D1RenderTarget,
     dwrite: &IDWriteFactory,
-    origin: Vec2,
+    (origin, size): (Vec2, f32),
     text: &str,
-    size: f32,
-    color: Color,
+    brush: &ID2D1SolidColorBrush,
+    locale: &HSTRING,
 ) -> Result<()> {
     if size <= 0.0 || text.is_empty() {
         return Ok(());
     }
-    // SAFETY: the family and locale are static wide literals; a `None` font
-    // collection is the documented "system fonts".
+    // The locale chooses among the glyphs Unicode gives several languages
+    // (Chinese, Japanese and Korean draw one character differently), in the
+    // fonts Windows falls back to from Segoe UI.
+    // SAFETY: the family is a static wide literal and the locale a live
+    // string; a `None` font collection is the documented "system fonts".
     let format = unsafe {
         dwrite.CreateTextFormat(
             w!("Segoe UI"),
@@ -321,10 +412,9 @@ fn draw_text(
             DWRITE_FONT_STYLE_NORMAL,
             DWRITE_FONT_STRETCH_NORMAL,
             size,
-            w!("en-us"),
+            locale,
         )
     }?;
-    let brush = brush(target, color)?;
     let utf16 = text.encode_utf16().collect::<Vec<_>>();
     // An unbounded layout box: the text is one line starting at `origin`,
     // not wrapped to anything.
@@ -337,7 +427,7 @@ fn draw_text(
             &utf16,
             &format,
             &raw const layout,
-            &brush,
+            brush,
             D2D1_DRAW_TEXT_OPTIONS_NONE,
             DWRITE_MEASURING_MODE_NATURAL,
         );
@@ -408,12 +498,6 @@ fn geometry(factory: &ID2D1Factory, path: &Path) -> Result<ID2D1PathGeometry> {
         sink.Close()?;
     }
     Ok(geometry)
-}
-
-fn brush(target: &ID2D1RenderTarget, color: Color) -> Result<ID2D1SolidColorBrush> {
-    // SAFETY: `color` is a plain value borrowed for the call; a `None`
-    // brush-properties pointer is the documented default.
-    unsafe { target.CreateSolidColorBrush(&d2d_color(color), None) }
 }
 
 pub(crate) fn d2d_color(color: Color) -> D2D1_COLOR_F {

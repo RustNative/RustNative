@@ -665,10 +665,12 @@ impl HeadlessApp {
         }
         self.move_focus(Some(node.id));
         for character in text.chars() {
-            let mut value = self
-                .realized()
-                .get(node.id)
-                .and_then(|node| {
+            let tree = self.realized();
+            let mut value = tree
+                .native_value(node.id)
+                .map(str::to_owned)
+                .or_else(|| {
+                    let node = tree.get(node.id)?;
                     node.text
                         .clone()
                         .or_else(|| node.control.as_ref().and_then(rustnative_core::Control::text))
@@ -848,6 +850,25 @@ impl HeadlessApp {
     pub fn dispatch(&mut self, event: Event) {
         self.app.dispatch_to_window(self.window, event);
         self.settle();
+    }
+
+    /// Asks the current window to close, as its close button does, and
+    /// returns whether it does: `false` when a component kept it open
+    /// ([`rustnative_core::WindowRequests::keep_open`]).
+    pub fn request_close(&mut self) -> bool {
+        let window = self.window;
+        self.app.dispatch_to_window(window, Event::WindowCloseRequested { window });
+        let closes = self.app.close_answered(window);
+        self.settle();
+        closes
+    }
+
+    /// Whether a component asked the application to end since the last call
+    /// ([`rustnative_core::WindowRequests::quit`]). A host then asks the
+    /// primary window to close; here the test does, by
+    /// [`Self::request_close`].
+    pub fn take_quit_request(&mut self) -> bool {
+        self.app.take_quit_request()
     }
 
     // ------------------------------------------------------------------

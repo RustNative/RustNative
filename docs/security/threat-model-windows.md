@@ -16,7 +16,7 @@ or test that holds it.
 | Entry point | Threat | Mitigation |
 |---|---|---|
 | Deep links (`url-schemes`) and a second launch's arguments | A crafted link drives the application | Links arrive as `Event::OpenUrl`; the application decides; nothing runs from a link by itself (Milestone 30) |
-| Files the person opens | A malformed file exploits a parser | Parse untrusted formats in an `IsolatedWorker`: low integrity, a job with a memory cap and no UI access, killed with its owner (`native::isolated`, tested) |
+| Files the person opens | A malformed file exploits a parser | Parse untrusted formats in an `IsolatedWorker`: an AppContainer with no file or network access, a job with a memory cap and no UI access, killed with its owner (`native::isolated`, tested) |
 | Network responses | A hostile server or a network attacker | `WinHttp` uses the system trust store; certificate pinning per host (`CertificatePins`, Milestone 47) |
 | Updates | A forged update | Ed25519-signed manifests with the key pinned at build; digest checked before anything switches; side-by-side install with rollback (`update`, tested) |
 | Third-party capability packages | A package reaching beyond its purpose | Services only through `ScopedServices` and the package's declared grants; HTTP origins and file paths checked at each call (`NotGranted`, tested) |

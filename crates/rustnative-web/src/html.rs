@@ -214,6 +214,9 @@ pub fn render_into(out: &mut String, element: &Element) {
     out.push('<');
     out.push_str(tag);
     for (name, value) in &element.attrs {
+        if element.is_secret(name) {
+            continue;
+        }
         let Some(value) = attribute(tag, name, value) else { continue };
         out.push(' ');
         out.push_str(name);

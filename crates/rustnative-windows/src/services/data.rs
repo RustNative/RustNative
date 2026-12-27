@@ -5,17 +5,17 @@
 use std::marker::PhantomData;
 
 use rustnative_core::ImageData;
-use rustnative_data::{Conditions, ImageDecoder, fitted};
+use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICBitmapFrameDecode, IWICBitmapSource,
     IWICImagingFactory, WICBitmapDitherTypeNone, WICBitmapInterpolationModeFant,
     WICBitmapPaletteTypeCustom, WICDecodeMetadataCacheOnDemand,
 };
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
-};
+use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows_sys::Win32::Networking::WinInet::InternetGetConnectedState;
 use windows_sys::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
+
+use crate::ffi::Apartment;
 
 /// The device's conditions, asked of Windows: external power from
 /// `GetSystemPowerStatus`, and the network from `WinINet`'s connected state.
@@ -39,7 +39,8 @@ impl Conditions for WindowsConditions {
 }
 
 /// Decodes PNG, JPEG, GIF, BMP, TIFF, and whatever else the Windows
-/// Imaging Component has codecs for, scaling down while decoding.
+/// Imaging Component has codecs for, scaling down while decoding. An image
+/// that would decode to more than [`ImageLoader::MAX_PIXELS`] is refused.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WicDecoder;
 
@@ -52,20 +53,15 @@ struct FirstFrame<'a> {
     width: u32,
     height: u32,
     bytes: PhantomData<&'a [u8]>,
+    /// Left after the interfaces above are released: fields drop in order.
+    _apartment: Apartment,
 }
 
 /// The first frame of `bytes`. WIC reads only the headers to answer this.
 fn first_frame(bytes: &[u8]) -> Result<FirstFrame<'_>, String> {
-    // The decoder runs on an executor thread; WIC needs COM there. The
-    // multithreaded apartment is joined once and kept: "already
-    // initialized" (in either model) is fine, since WIC's factory is
-    // free-threaded.
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "an apartment already initialized, in either model, is fine, as said above"
-    )]
-    // SAFETY: no reserved argument; a documented apartment constant.
-    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    // The decoder runs on an executor thread, and WIC needs COM there: any
+    // apartment will do, since its factory is free-threaded.
+    let apartment = Apartment::any().map_err(|code| format!("COM is unavailable: 0x{code:08X}"))?;
     let message = |error: windows::core::Error| error.message();
     // SAFETY: a documented CLSID and interface; no outer object.
     let factory: IWICImagingFactory =
@@ -82,7 +78,7 @@ fn first_frame(bytes: &[u8]) -> Result<FirstFrame<'_>, String> {
         let frame = decoder.GetFrame(0).map_err(message)?;
         let (mut width, mut height) = (0, 0);
         frame.GetSize(&raw mut width, &raw mut height).map_err(message)?;
-        Ok(FirstFrame { factory, frame, width, height, bytes: PhantomData })
+        Ok(FirstFrame { factory, frame, width, height, bytes: PhantomData, _apartment: apartment })
     }
 }
 
@@ -96,10 +92,19 @@ impl ImageDecoder for WicDecoder {
         let first = first_frame(bytes)?;
         let (factory, frame, width, height) =
             (&first.factory, &first.frame, first.width, first.height);
+        let (out_width, out_height) = fitted(width, height, fit);
+        // Before anything is allocated for it: a header of a few bytes may
+        // declare any size (L6-F19).
+        let pixels = u64::from(out_width) * u64::from(out_height);
+        if pixels > ImageLoader::MAX_PIXELS {
+            return Err(format!(
+                "a {out_width}x{out_height} image is over the limit of {} pixels",
+                ImageLoader::MAX_PIXELS
+            ));
+        }
         // SAFETY: each call is on a live WIC object, which `first` keeps
         // alive while it borrows `bytes`.
         unsafe {
-            let (out_width, out_height) = fitted(width, height, fit);
             let source: IWICBitmapSource = if (out_width, out_height) == (width, height) {
                 frame.clone().into()
             } else {
@@ -164,6 +169,38 @@ mod tests {
         assert_eq!((image.width(), image.height()), (2, 1));
         assert_eq!(&image.pixels()[..4], &[255, 0, 0, 255], "RGBA red");
         assert!(WicDecoder.decode(b"not an image", None).is_err());
+    }
+
+    /// A PNG of a few bytes whose header declares `side` by `side` pixels.
+    fn png_declaring(side: u32) -> Vec<u8> {
+        fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+            let mut body = kind.to_vec();
+            body.extend_from_slice(data);
+            let crc = !body.iter().fold(u32::MAX, |crc, byte| {
+                (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                    (crc >> 1) ^ if crc & 1 == 1 { 0xEDB8_8320 } else { 0 }
+                })
+            });
+            out.extend_from_slice(&u32::try_from(data.len()).unwrap().to_be_bytes());
+            out.extend_from_slice(&body);
+            out.extend_from_slice(&crc.to_be_bytes());
+        }
+        let mut header = [side.to_be_bytes(), side.to_be_bytes()].concat();
+        header.extend_from_slice(&[8, 6, 0, 0, 0]); // 8-bit RGBA
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        chunk(&mut out, b"IHDR", &header);
+        chunk(&mut out, b"IDAT", &[0x78, 0x9c, 0x03, 0, 0, 0, 0, 1]); // an empty stream
+        chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    // L6-F19
+    #[test]
+    fn an_image_declaring_a_huge_size_is_refused_before_it_is_allocated() {
+        let huge = png_declaring(65_535);
+        assert_eq!(WicDecoder.dimensions(&huge), Some((65_535, 65_535)), "WIC reads the header");
+        let refused = WicDecoder.decode(&huge, None).unwrap_err();
+        assert!(refused.contains("pixels"), "{refused}");
     }
 
     #[test]

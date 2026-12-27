@@ -135,6 +135,9 @@ pub struct Application {
     /// retried by every later [`Self::flush_state`] rather than dropped
     /// with their trees.
     orphaned_state: Vec<std::rc::Rc<std::cell::RefCell<crate::persistence::StateCache>>>,
+    /// Windows a component asked to keep open in answer to the close
+    /// request being handled ([`Self::close_answered`]).
+    kept_open: HashSet<WindowId>,
 }
 
 impl fmt::Debug for Application {
@@ -289,6 +292,7 @@ impl Application {
             inspection: crate::inspect::Inspection::default(),
             host_palette: None,
             orphaned_state: Vec::new(),
+            kept_open: HashSet::new(),
         };
         application.update_size_class(WindowId::PRIMARY);
         // A component may request another window from its first render. The
@@ -346,6 +350,25 @@ impl Application {
         for event in entry.components.focus_changes(node) {
             self.dispatch_to_window(id, event);
         }
+    }
+
+    /// Ends the composition in progress in window `id`, as its node losing
+    /// the focus would: what was composed so far is committed there, or
+    /// cancelled if the node no longer takes text. Without one, nothing.
+    /// Returns whether a component handled it.
+    ///
+    /// For a host whose input method lost the text while the node kept the
+    /// focus, as when Windows moves its window into another. The text is
+    /// core's to know, so a host cannot say this with an event:
+    /// [`crate::Composition::Cancelled`] would drop it, and focus events
+    /// would tell components of a move that did not happen.
+    pub fn end_composition(&mut self, id: WindowId) -> bool {
+        let Some(entry) = self.windows.get_mut(&id) else { return false };
+        let mut handled = false;
+        for event in entry.components.finish_composition() {
+            handled |= self.dispatch_one(id, event);
+        }
+        handled
     }
 
     /// Dispatches `event` to the primary window. Returns whether it was
@@ -420,6 +443,10 @@ impl Application {
     fn dispatch_untraced(&mut self, id: WindowId, event: Event) -> bool {
         if event_window_id(&event).is_some_and(|event_window| event_window != id) {
             return false;
+        }
+        if matches!(event, Event::WindowCloseRequested { .. }) {
+            // An answer to an earlier request is not one to this.
+            self.kept_open.remove(&id);
         }
         // A minimized window's components keep their state and stop their
         // deferrable work (`PLAN.md` Milestone 54).
@@ -835,6 +862,24 @@ impl Application {
         id
     }
 
+    /// Whether window `id`, whose [`Event::WindowCloseRequested`] was just
+    /// dispatched, closes now: `false` when a component kept it open
+    /// ([`crate::WindowRequests::keep_open`]). A window other than the
+    /// primary has then left the application's set, as by
+    /// [`Self::close_window`]; the primary window closing is the end of the
+    /// application, which the backend carries out.
+    ///
+    /// Every backend decides by this, right after the dispatch, whatever
+    /// asked for the close (L6-F38).
+    #[must_use = "a window kept open must not be destroyed"]
+    pub fn close_answered(&mut self, id: WindowId) -> bool {
+        if self.kept_open.remove(&id) {
+            return false;
+        }
+        self.close_window(id);
+        true
+    }
+
     /// Closes window `id` and any window modal to it (transitively).
     /// Returns whether anything was closed; the primary window can never be
     /// closed this way and always returns `false`.
@@ -1222,6 +1267,10 @@ impl Application {
                     WindowCommand::Close(id) => {
                         self.close_window(id);
                     }
+                    WindowCommand::KeepOpen(id) => {
+                        self.kept_open.insert(id);
+                    }
+                    WindowCommand::Quit => self.inspection.quit = true,
                 }
             }
         }

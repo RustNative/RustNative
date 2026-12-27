@@ -377,6 +377,12 @@ On Windows, `WinHttp` is the host service, and it enforces
 
 Plain HTTP and redirects are refused for a pinned host.
 
+A client that has any pins connects only to hosts written plainly: ASCII
+letters, digits, `-`, `_` and `.`, or an IP address. Another spelling
+(`api%2Eexample.com`, full-width letters) could reach a pinned host without
+its pins. Write an internationalized name in its ASCII form (`xn--…`).
+`CertificatePins::pin` refuses a host that is not plain.
+
 ## Long-running work
 
 - `Operation<P, R>` covers a long-running operation (`C87`). It has a goal,

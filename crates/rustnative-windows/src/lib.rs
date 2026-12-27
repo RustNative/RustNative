@@ -62,6 +62,40 @@
 //! assert!(services.clipboard().is_some());
 //! ```
 //!
+//! # Migration (2026-12, U42)
+//!
+//! - `SurfaceHandle` is `Clone` and no longer `Copy`: each one keeps the
+//!   surface's window until it is dropped, so a render thread must drop the
+//!   handle it holds when the surface goes away.
+//! - `isolated::IsolatedWorker` runs in an `AppContainer`: the worker reads
+//!   none of the person's files and reaches no network. Hand it its input
+//!   through the channel (see that module).
+//! - `isolated::Sandbox::memory` caps the worker and every process it starts
+//!   together, where it was each process's own limit, and at most
+//!   `IsolatedWorker::MAX_PROCESSES` of them run at once.
+//! - Secure storage always takes a secret of `max_secret_bytes`. A longer
+//!   one is refused with an error that says so when its sealed form does
+//!   not fit, where Windows used to fail with an error of its own.
+//! - An amount in a currency that is not the locale's own is written with
+//!   its ISO code, not the locale's sign.
+//! - A permission that cannot be read from the registry is an error, not
+//!   `Granted`.
+//! - `Capability::Storage` is advertised.
+//! - A second launch hands its link to a running version of the same
+//!   installation (`versions/<version>/`), not only to its own file.
+//! - A virtual list's row whose property a mapper replaces starts from a
+//!   control that shows nothing of an earlier row ([`MapperMode::Replace`]).
+//! - `WinHttp` with pins refuses a host it cannot look up, such as an
+//!   internationalized name not in its ASCII form
+//!   (`rustnative_core::HostPins::NotPlain`).
+//! - `update::Updater::stage` fails when the folder of the version it
+//!   replaces has a file open, as the running version's has, and leaves that
+//!   folder whole; it used to delete what it could of it first. Beside the
+//!   versions, `versions/` can hold folders and files whose names start with a
+//!   dot: updates in progress or interrupted, cleared by a later `stage`.
+//! - A window whose component answers a close request with `keep_open` stays
+//!   open, whatever asked for the close.
+//!
 //! # Documentation coverage
 //!
 //! Every public item — fields and enum variants included — carries a doc
@@ -75,6 +109,7 @@
 #[cfg(windows)]
 pub mod crash;
 mod error;
+#[cfg(windows)]
 mod ffi;
 mod handle;
 #[cfg(windows)]

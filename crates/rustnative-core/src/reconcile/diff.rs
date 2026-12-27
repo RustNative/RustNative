@@ -264,6 +264,7 @@ pub(super) fn classify(previous: &TreeNode, next: &TreeNode) -> Change {
         index: _,
         kind,
         text,
+        masked,
         layout,
         column_style,
         row_style,
@@ -287,6 +288,8 @@ pub(super) fn classify(previous: &TreeNode, next: &TreeNode) -> Change {
     } = next;
     let geometry = previous.kind != *kind
         || previous.text != *text
+        // Marks are not as wide as the characters they stand for.
+        || previous.masked != *masked
         || previous.layout != *layout
         || previous.column_style != *column_style
         || previous.row_style != *row_style

@@ -16,10 +16,12 @@ contract. The Windows backend implements it; the headless backend models it.
   carries a `SurfaceId`; `rustnative_windows::native_surface(id)` turns that
   into a `SurfaceHandle` implementing `raw-window-handle`'s traits, the form
   `wgpu`, `ash-window`, and `glutin` accept.
-- A handle kept past the node's removal does not dangle: its
-  `window_handle()` reports `HandleError::Unavailable` once the window is gone.
-  An application drops its swapchain when the node goes away (Windows may reuse
-  a handle value).
+- On Windows a `SurfaceHandle` keeps the window it names (it is `Clone`, not
+  `Copy`): when its node is removed, or the window around it closes, the
+  surface's window is hidden and taken out of the tree, and destroyed when the
+  last handle is dropped. A render thread holding one never presents to a
+  window that is gone, nor to another that was given its handle value. Drop
+  the swapchain and the handle when the node goes away.
 - The same node keeps the same surface across renders — resizes, moves, and a
   scheme or theme switch never recreate it.
 
@@ -42,10 +44,8 @@ contract. The Windows backend implements it; the headless backend models it.
   `SurfaceResized` **for every surface**, even one whose size did not change,
   with the new `scale_factor` — held by
   `native::graphics_integration::a_dpi_change_moves_the_window_and_re_reports_every_surface`.
-- Recorded honestly (the Windows unit mapping, `rustnative_style::WINDOWS_UNITS`):
-  the framework's layout is not yet scaled by DPI, so a surface's size in
-  layout units is its size in device pixels; the scale factor tells the
-  renderer how dense those pixels are.
+- Layout is in logical pixels: a surface laid out 200 units wide has a `size`
+  400 pixels wide at 200 %.
 
 ## Present
 

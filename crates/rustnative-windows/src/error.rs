@@ -203,7 +203,7 @@ impl fmt::Display for NativeContext {
 /// A failure from the Windows backend.
 ///
 /// `Clone`, so what a guest or an embedded root reports is the caller's own
-/// copy ([`crate::ExternalLoop::error`]).
+/// copy (`ExternalLoop::error`).
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub enum Error {
@@ -283,11 +283,10 @@ impl Error {
     /// [`Self::windows_api`], recording which window or node the operation
     /// belonged to.
     pub(crate) fn windows_api_in(operation: &'static str, context: NativeContext) -> Self {
-        // SAFETY: `GetLastError` takes no arguments and reads only
-        // per-thread state; it is always safe to call, though callers are
-        // relied on to invoke this immediately after the failing API on the
-        // same thread, before any other call overwrites the code.
-        let code = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+        // `GetLastError`: callers are relied on to ask immediately after the
+        // failing API, on its thread, before any other call overwrites it.
+        let code = std::io::Error::last_os_error().raw_os_error().unwrap_or_default();
+        let code = u32::from_ne_bytes(code.to_ne_bytes());
         Self::WindowsApi { operation, code, category: Win32Category::of(code), context }
     }
 

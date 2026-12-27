@@ -58,7 +58,8 @@ pub enum WireEvent {
         /// The node's wire key.
         target: String,
     },
-    /// New text.
+    /// New text: the text itself, also of a masked field, and `Debug` prints
+    /// it.
     TextChanged {
         /// The node's wire key.
         target: String,
@@ -332,7 +333,8 @@ pub enum ServerFrame {
     /// The tree as a browser patches it: its elements and the rules they
     /// need, from the server's browser encoding.
     Dom {
-        /// The root element.
+        /// The root element, with the value of each masked field in it, which
+        /// `Debug` prints.
         element: Value,
         /// The `(class, rule)` pairs its classes need.
         rules: Value,
@@ -1642,8 +1644,8 @@ impl LiveClient {
 fn echo(tree: &mut WireNode, key: &str, value: &str) {
     use rustnative_core::wire::WireKind;
     if tree.key == key {
-        if let WireKind::TextInput { value: current } = &mut tree.content {
-            value.clone_into(current);
+        if let WireKind::TextInput(field) = &mut tree.content {
+            value.clone_into(&mut field.value);
         }
         return;
     }

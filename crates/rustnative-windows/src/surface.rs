@@ -2,55 +2,71 @@
 //! [`SurfaceId`] an application receives in `Event::SurfaceResized` into a
 //! window handle its own renderer can attach to.
 
+use std::hash::{Hash, Hasher};
 use std::num::NonZeroIsize;
+use std::sync::Arc;
 
 use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, RawWindowHandle,
     Win32WindowHandle, WindowHandle,
 };
 use rustnative_core::SurfaceId;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GWLP_HINSTANCE, GetWindowLongPtrW, IsWindow};
+
+use crate::native::graphics::surface::{Kept, lookup};
 
 /// A native surface's window, in the form every Rust graphics library
 /// accepts: it implements [`HasWindowHandle`] and [`HasDisplayHandle`], so
 /// it can be handed straight to `wgpu::Instance::create_surface`,
 /// `ash-window`, `glutin`, and friends.
 ///
-/// The handle is valid for as long as the surface node exists. A handle
-/// kept past that — the node was removed, or its window closed — does not
-/// dangle into another window: [`HasWindowHandle::window_handle`] checks
-/// the window is still alive and reports [`HandleError::Unavailable`]
-/// otherwise. (Windows can reuse a handle value for a new window, so an
-/// application should still drop its swapchain when the node goes away.)
-///
-/// `Send` and `Sync`, so it can be given to a render thread.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// `Send` and `Sync`, so it can be given to a render thread. The window
+/// lasts as long as the handle does: when the node is removed, or its window
+/// closed, while a handle is held, the surface leaves the screen and
+/// [`HasWindowHandle::window_handle`] reports [`HandleError::Unavailable`],
+/// but what already borrowed the window goes on presenting into it. Drop the
+/// handle (and whatever was made from it) to let the window go. A window
+/// cannot outlast its thread, so join the render thread before the thread
+/// that called `Platform::run` ends.
+#[derive(Debug, Clone)]
 pub struct SurfaceHandle {
-    hwnd: NonZeroIsize,
-    hinstance: Option<NonZeroIsize>,
+    kept: Arc<Kept>,
+}
+
+/// Handles are equal when they are for the same surface.
+impl PartialEq for SurfaceHandle {
+    fn eq(&self, other: &Self) -> bool {
+        self.kept.id == other.kept.id
+    }
+}
+
+impl Eq for SurfaceHandle {}
+
+impl Hash for SurfaceHandle {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.kept.id.hash(state);
+    }
 }
 
 impl SurfaceHandle {
     /// The raw `HWND` value, for APIs that take one directly (DXGI's
-    /// `CreateSwapChainForHwnd`, for instance).
+    /// `CreateSwapChainForHwnd`, for instance): valid while this handle is
+    /// held.
     #[must_use]
-    pub const fn hwnd(&self) -> isize {
-        self.hwnd.get()
+    pub fn hwnd(&self) -> isize {
+        self.kept.hwnd.get()
     }
 }
 
 impl HasWindowHandle for SurfaceHandle {
     fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
-        // SAFETY: `IsWindow` accepts any handle value, live or not, and
-        // takes no pointers.
-        if unsafe { IsWindow(self.hwnd.get() as windows_sys::Win32::Foundation::HWND) } == 0 {
+        if !self.kept.is_placed() {
             return Err(HandleError::Unavailable);
         }
-        let mut raw = Win32WindowHandle::new(self.hwnd);
-        raw.hinstance = self.hinstance;
-        // SAFETY: the window was just confirmed alive, and a surface's
-        // window lives exactly as long as its node; the borrow is tied to
-        // `self`, which the application holds only while it uses it.
+        let mut raw = Win32WindowHandle::new(self.kept.hwnd);
+        raw.hinstance = NonZeroIsize::new(crate::native::util::module_instance() as isize);
+        // SAFETY: the window exists, and is destroyed only once nothing
+        // holds `kept`, which `self` does for the whole borrow (or with its
+        // thread; see the type's documentation).
         Ok(unsafe { WindowHandle::borrow_raw(RawWindowHandle::Win32(raw)) })
     }
 }
@@ -83,12 +99,5 @@ impl HasDisplayHandle for SurfaceHandle {
 /// ```
 #[must_use]
 pub fn native_surface(surface: SurfaceId) -> Option<SurfaceHandle> {
-    let hwnd = crate::native::graphics::surface::lookup(surface)?;
-    let hwnd = NonZeroIsize::new(hwnd as isize)?;
-    // SAFETY: `hwnd` is a live window this thread created; `GWLP_HINSTANCE`
-    // is a documented index.
-    let hinstance = unsafe {
-        GetWindowLongPtrW(hwnd.get() as windows_sys::Win32::Foundation::HWND, GWLP_HINSTANCE)
-    };
-    Some(SurfaceHandle { hwnd, hinstance: NonZeroIsize::new(hinstance) })
+    lookup(surface).map(|kept| SurfaceHandle { kept })
 }

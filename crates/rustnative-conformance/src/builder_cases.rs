@@ -103,6 +103,7 @@ pub fn cases() -> Vec<(&'static str, Node)> {
         ("shared_id", Node::label("thumb", "Photo").with_shared_id("photo")),
         ("disabled", Node::button("off", "Off").disabled(true)),
         ("hidden", Node::label("gone", "Gone").hidden(true)),
+        ("masked", Node::text_input("password", "").masked(true)),
         (
             "grid",
             Node::grid(

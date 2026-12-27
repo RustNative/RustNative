@@ -1,8 +1,9 @@
 //! Printing and serial ports on Windows (`PLAN.md` Milestone 51): the
-//! spooler through GDI (`StartDocW`), and COM ports through `CreateFileW`
+//! spooler through GDI (`StartDocW`), and COM ports through `std`'s files
 //! and the communications API.
 
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 
 use rustnative_core::ServiceError;
 use rustnative_core::industrial::{
@@ -11,13 +12,11 @@ use rustnative_core::industrial::{
 use windows_sys::Win32::Devices::Communication::{
     COMMTIMEOUTS, DCB, GetCommState, SetCommState, SetCommTimeouts,
 };
-use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Graphics::Gdi::{CreateDCW, DeleteDC, TextOutW};
 use windows_sys::Win32::Graphics::Printing::{
     EnumPrintersW, GetDefaultPrinterW, PRINTER_ENUM_CONNECTIONS, PRINTER_ENUM_LOCAL,
     PRINTER_INFO_4W,
 };
-use windows_sys::Win32::Storage::FileSystem::{CreateFileW, OPEN_EXISTING};
 use windows_sys::Win32::Storage::Xps::{DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
 
 use crate::native::util::wide;
@@ -151,6 +150,12 @@ pub struct WindowsSerial;
 
 struct Port(std::fs::File);
 
+/// Opens the device `name` for this process alone, as a port must be.
+fn open_port(name: &str, write: bool) -> std::io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(write).share_mode(0).open(format!(r"\\.\{name}"))
+}
+
 impl SerialPort for Port {
     fn write(&mut self, bytes: &[u8]) -> Result<usize, ServiceError> {
         std::io::Write::write(&mut self.0, bytes)
@@ -169,26 +174,9 @@ impl SerialService for WindowsSerial {
         (1..=32)
             .map(|number| format!("COM{number}"))
             .filter(|name| {
-                let path = wide(format!(r"\\.\{name}"));
-                // SAFETY: a NUL-terminated path; the handle is closed at once.
-                let handle = unsafe {
-                    CreateFileW(
-                        path.as_ptr(),
-                        GENERIC_READ,
-                        0,
-                        std::ptr::null(),
-                        OPEN_EXISTING,
-                        0,
-                        std::ptr::null_mut(),
-                    )
-                };
-                let present = handle != INVALID_HANDLE_VALUE
-                    || std::io::Error::last_os_error().raw_os_error() == Some(5);
-                if handle != INVALID_HANDLE_VALUE {
-                    // SAFETY: the handle just opened.
-                    unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
-                }
-                present
+                // One that is refused is another program's, and present.
+                open_port(name, false)
+                    .map_or_else(|error| error.raw_os_error() == Some(5), |_| true)
             })
             .collect()
     }
@@ -198,27 +186,12 @@ impl SerialService for WindowsSerial {
         port: &str,
         settings: SerialSettings,
     ) -> Result<Box<dyn SerialPort>, ServiceError> {
-        let path = wide(format!(r"\\.\{port}"));
-        // SAFETY: a NUL-terminated path.
-        let handle = unsafe {
-            CreateFileW(
-                path.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                0,
-                std::ptr::null(),
-                OPEN_EXISTING,
-                0,
-                std::ptr::null_mut(),
-            )
+        let file = open_port(port, true)
+            .map_err(|error| ServiceError::new(format!("open {port}: {error}")))?;
+        let mut dcb = DCB {
+            DCBlength: u32::try_from(std::mem::size_of::<DCB>()).unwrap_or(0),
+            ..DCB::default()
         };
-        if handle == INVALID_HANDLE_VALUE {
-            return Err(error(&format!("open {port}")));
-        }
-        // SAFETY: a handle we own, handed to `File` once.
-        let file = unsafe { std::fs::File::from_raw_handle(handle) };
-        // SAFETY: zeroed is a valid DCB before GetCommState fills it.
-        let mut dcb: DCB = unsafe { std::mem::zeroed() };
-        dcb.DCBlength = u32::try_from(std::mem::size_of::<DCB>()).unwrap_or(0);
         let raw = file.as_raw_handle();
         // SAFETY: a comm handle and a DCB of the right size.
         if unsafe { GetCommState(raw, &raw mut dcb) } == 0 {

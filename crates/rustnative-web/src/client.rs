@@ -897,6 +897,7 @@ pub fn event_json(event: &Event) -> Option<serde_json::Value> {
             let action = match action {
                 rustnative_core::ClipboardAction::Copy => json!("Copy"),
                 rustnative_core::ClipboardAction::Cut => json!("Cut"),
+                rustnative_core::ClipboardAction::PasteFailed => json!("PasteFailed"),
                 rustnative_core::ClipboardAction::Paste { text } => {
                     json!({ "Paste": { "text": text } })
                 }
@@ -1090,6 +1091,7 @@ pub fn event_from_json(json: &serde_json::Value) -> Option<Event> {
             let action = match value.as_str() {
                 Some("Copy") => ClipboardAction::Copy,
                 Some("Cut") => ClipboardAction::Cut,
+                Some("PasteFailed") => ClipboardAction::PasteFailed,
                 _ => ClipboardAction::Paste {
                     text: value
                         .get("Paste")?

@@ -169,8 +169,9 @@ impl Application {
         self.replace_services(|services| services.with_catalogues(catalogues));
     }
 
-    /// Whether an inspector asked the application to close since the last
-    /// call — a backend closes its windows when it did.
+    /// Whether an inspector, or a component ([`crate::WindowRequests::quit`]),
+    /// asked the application to close since the last call — a backend then
+    /// asks its primary window to close, as the person would.
     pub fn take_quit_request(&mut self) -> bool {
         std::mem::take(&mut self.inspection.quit)
     }
@@ -495,7 +496,7 @@ fn node_info(tree: &ComponentTree, node: &Node, snapshot: &TreeSnapshot) -> Node
         id: node_name(id),
         key: id.local_key(),
         kind: format!("{:?}", node.kind()),
-        text: realized.and_then(|realized| realized.text.clone()),
+        text: realized.and_then(|realized| realized.told_text().map(str::to_owned)),
         component: tree.node_component_path(id).unwrap_or_default(),
         classes: node.declarations().iter().map(|set| set_text(*set)).collect(),
         hidden: node.is_hidden(),
@@ -631,7 +632,7 @@ fn explain_layout(
     if let Some(direction) = node.layout.direction {
         reasons.push(format!("lays its children out {direction:?}"));
     }
-    if let Some(text) = &node.text {
+    if let Some(text) = node.told_text() {
         reasons.push(format!(
             "its content is the text {text:?}, in {:?}",
             node.visual_style.properties().typography_override()

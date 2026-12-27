@@ -4,13 +4,14 @@ use std::collections::HashMap;
 
 use rustnative_core::{MenuBar, MenuItem, NodeId};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreateMenu, CreatePopupMenu, DestroyMenu, HMENU, MF_CHECKED, MF_GRAYED, MF_POPUP,
-    MF_SEPARATOR, MF_STRING,
+    AppendMenuW, CreateMenu, CreatePopupMenu, DestroyMenu, HMENU, MENU_ITEM_FLAGS, MF_CHECKED,
+    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING,
 };
 
-use super::util::wide;
+use super::win32::must_succeed;
 use crate::Error;
 use crate::error::NativeContext;
+use crate::ffi::menu_label;
 
 /// A native menu realized from a portable `MenuBar`, together with the
 /// command-id-to-`NodeId` table `window_proc` uses to translate a
@@ -36,7 +37,7 @@ impl std::fmt::Debug for BuiltMenu {
 
 /// Owns a menu until it is transferred to a top-level HWND. This makes
 /// all menu-construction failure paths release nested Win32 resources.
-struct OwnedMenu {
+pub(crate) struct OwnedMenu {
     handle: HMENU,
     attached: bool,
 }
@@ -45,6 +46,44 @@ impl OwnedMenu {
     fn new(handle: HMENU) -> Self {
         Self { handle, attached: false }
     }
+
+    pub(crate) fn handle(&self) -> HMENU {
+        self.handle
+    }
+
+    /// Adds an entry: `id` is a command, or the submenu's handle under
+    /// `MF_POPUP`.
+    fn append(
+        &self,
+        flags: MENU_ITEM_FLAGS,
+        id: usize,
+        label: &str,
+        operation: &'static str,
+    ) -> Result<(), Error> {
+        let label = menu_label(label);
+        // SAFETY: a live menu this value owns, and a NUL-terminated label
+        // that lives for the call, which copies it. A number that is not
+        // what `flags` says makes the call fail.
+        let added = unsafe { AppendMenuW(self.handle, flags, id, label.as_ptr()) } != 0;
+        must_succeed(added, operation)
+    }
+}
+
+/// An empty popup menu, for a submenu or to be shown by itself.
+fn empty_popup() -> Result<OwnedMenu, Error> {
+    // SAFETY: no arguments; a null return is its documented failure signal.
+    let handle = unsafe { CreatePopupMenu() };
+    must_succeed(!handle.is_null(), "CreatePopupMenu")?;
+    Ok(OwnedMenu::new(handle))
+}
+
+/// A popup menu with an item per label, numbered from 1.
+pub(crate) fn popup<'a>(labels: impl Iterator<Item = &'a str>) -> Result<OwnedMenu, Error> {
+    let menu = empty_popup()?;
+    for (index, label) in labels.enumerate() {
+        menu.append(MF_STRING, index + 1, label, "AppendMenuW(popup item)")?;
+    }
+    Ok(menu)
 }
 
 impl Drop for OwnedMenu {
@@ -95,55 +134,33 @@ pub(crate) fn build_native_menu(menu: &MenuBar) -> Result<BuiltMenu, Error> {
     let mut commands = HashMap::new();
     let mut next_command_id: u16 = 1;
     for item in menu.items() {
-        append_menu_item(handle, item, &mut commands, &mut next_command_id)?;
+        append_menu_item(&owned, item, &mut commands, &mut next_command_id)?;
     }
     Ok(BuiltMenu { menu: owned, commands })
 }
 
 fn append_menu_item(
-    parent: HMENU,
+    parent: &OwnedMenu,
     item: &MenuItem,
     commands: &mut HashMap<u16, NodeId>,
     next_command_id: &mut u16,
 ) -> Result<(), Error> {
     if item.is_separator() {
-        // SAFETY: `parent` is a live `HMENU` owned by the caller
-        // (either freshly created by `build_native_menu` or an ancestor
-        // `submenu` created below, in either case not yet attached to a
-        // window); `MF_SEPARATOR` ignores the `uIDNewItem`/`lpNewItem`
-        // arguments, so the null `lpNewItem` here is valid.
-        if unsafe { AppendMenuW(parent, MF_SEPARATOR, 0, std::ptr::null()) } == 0 {
-            return Err(Error::windows_api("AppendMenuW(separator)"));
-        }
-        return Ok(());
+        return parent.append(MF_SEPARATOR, 0, "", "AppendMenuW(separator)");
     }
 
-    let label = wide(item.label());
     if item.is_submenu() {
-        // SAFETY: `CreatePopupMenu` takes no arguments; a null return
-        // (checked below) is its documented failure signal.
-        let submenu = unsafe { CreatePopupMenu() };
-        if submenu.is_null() {
-            return Err(Error::windows_api("CreatePopupMenu"));
-        }
-        let submenu_guard = OwnedMenu::new(submenu);
+        let submenu = empty_popup()?;
         for child in item.children() {
-            append_menu_item(submenu, child, commands, next_command_id)?;
+            append_menu_item(&submenu, child, commands, next_command_id)?;
         }
         let mut flags = MF_STRING | MF_POPUP;
         if !item.is_enabled() {
             flags |= MF_GRAYED;
         }
-        // SAFETY: `parent` is a live `HMENU` as above; `submenu` was
-        // just checked non-null and, per `MF_POPUP`, is consumed as a
-        // submenu handle rather than a plain item id; `label` is a
-        // NUL-terminated wide buffer kept alive for the duration of
-        // this call.
-        if unsafe { AppendMenuW(parent, flags, submenu as usize, label.as_ptr()) } == 0 {
-            return Err(Error::windows_api("AppendMenuW(submenu)"));
-        }
+        parent.append(flags, submenu.handle as usize, item.label(), "AppendMenuW(submenu)")?;
         // The parent menu now owns the submenu and will destroy it.
-        std::mem::forget(submenu_guard);
+        std::mem::forget(submenu);
     } else {
         let command_id = *next_command_id;
         *next_command_id = next_command_id
@@ -161,14 +178,7 @@ fn append_menu_item(
         if item.is_checked() == Some(true) {
             flags |= MF_CHECKED;
         }
-        // SAFETY: `parent` is a live `HMENU` owned by the caller, as in
-        // the branches above; `label` is a NUL-terminated wide buffer
-        // kept alive for the duration of this call; `command_id`, per
-        // plain `MF_STRING`, is consumed as a numeric item id, not a
-        // pointer.
-        if unsafe { AppendMenuW(parent, flags, command_id as usize, label.as_ptr()) } == 0 {
-            return Err(Error::windows_api("AppendMenuW(item)"));
-        }
+        parent.append(flags, command_id.into(), item.label(), "AppendMenuW(item)")?;
     }
     Ok(())
 }
@@ -228,6 +238,24 @@ mod tests {
         ];
         expected.sort_unstable_by_key(|id| id.get());
         assert_eq!(targets, expected, "every id maps back to the item that declared it");
+    }
+
+    // L6-F29, L6-F75: what the person reads, not what underlines a letter.
+    #[test]
+    fn a_menu_item_reads_as_the_application_wrote_it() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetMenuStringW, MF_BYPOSITION};
+        // Menus are USER objects (`harness::exclusive`).
+        let _exclusive = crate::native::harness::exclusive();
+        let bar = MenuBar::new([MenuItem::action("save", "Save & Close")]);
+        let bar = build_native_menu(&bar).unwrap();
+        let popup = popup(["Save & Close"].into_iter()).unwrap();
+        for menu in [bar.handle(), popup.handle()] {
+            let mut text = [0_u16; 32];
+            // SAFETY: a live menu and a buffer of the length given.
+            let length = unsafe { GetMenuStringW(menu, 0, text.as_mut_ptr(), 32, MF_BYPOSITION) };
+            let text = String::from_utf16_lossy(&text[..usize::try_from(length).unwrap()]);
+            assert_eq!(text, "Save && Close", "a single & would underline the space");
+        }
     }
 
     #[test]

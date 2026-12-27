@@ -9,10 +9,10 @@
 //! a currency symbol) are honored, as every Windows application honors
 //! them.
 //!
-//! A currency is formatted by Windows when it is the locale's own
-//! currency (`LOCALE_SINTLSYMBOL`); another currency is the locale's
-//! number with the ISO code before it, since Windows formats only a
-//! locale's own currency. Units have no Windows API; they are the locale's
+//! A currency is formatted by Windows. The locale's own
+//! (`LOCALE_SINTLSYMBOL`) has its symbol; another has its ISO code where the
+//! locale puts a symbol, since Windows knows no locale's symbol for another
+//! country's money ("$" alone would say the wrong dollar). Units have no Windows API; they are the locale's
 //! number followed by the unit's international symbol.
 
 use std::cmp::Ordering;
@@ -21,10 +21,12 @@ use rustnative_core::Locale;
 use rustnative_core::i18n::{Date, DateStyle, LocaleService, Time};
 use windows_sys::Win32::Foundation::SYSTEMTIME;
 use windows_sys::Win32::Globalization::{
-    COMPARESTRING_RESULT, CSTR_GREATER_THAN, CSTR_LESS_THAN, CompareStringEx, DATE_LONGDATE,
-    DATE_SHORTDATE, GetCurrencyFormatEx, GetDateFormatEx, GetLocaleInfoEx, GetNumberFormatEx,
-    GetTimeFormatEx, LCMAP_LINGUISTIC_CASING, LCMAP_LOWERCASE, LCMAP_UPPERCASE, LCMapStringEx,
-    LINGUISTIC_IGNORECASE, LOCALE_IDIGITS, LOCALE_RETURN_NUMBER, LOCALE_SINTLSYMBOL, NUMBERFMTW,
+    COMPARESTRING_RESULT, CSTR_GREATER_THAN, CSTR_LESS_THAN, CURRENCYFMTW, CompareStringEx,
+    DATE_LONGDATE, DATE_SHORTDATE, GetCurrencyFormatEx, GetDateFormatEx, GetLocaleInfoEx,
+    GetNumberFormatEx, GetTimeFormatEx, LCMAP_LINGUISTIC_CASING, LCMAP_LOWERCASE, LCMAP_UPPERCASE,
+    LCMapStringEx, LINGUISTIC_IGNORECASE, LOCALE_ICURRDIGITS, LOCALE_ICURRENCY, LOCALE_INEGCURR,
+    LOCALE_INEGNUMBER, LOCALE_RETURN_NUMBER, LOCALE_SGROUPING, LOCALE_SINTLSYMBOL,
+    LOCALE_SMONDECIMALSEP, LOCALE_SMONGROUPING, LOCALE_SMONTHOUSANDSEP, NUMBERFMTW,
 };
 
 /// Windows' locale services.
@@ -66,6 +68,28 @@ fn locale_text(locale: &[u16], kind: u32) -> Option<String> {
     fill(|buffer, length| unsafe { GetLocaleInfoEx(locale.as_ptr(), kind, buffer, length) })
 }
 
+/// How the locale groups digits, as the formatting functions take it: the
+/// digits of `3;2;0` read as one number, 32. A list that does not end in 0
+/// groups once and then no more, which is a 0 at the end of the number.
+fn grouping(locale: &[u16], kind: u32) -> u32 {
+    let sizes = locale_text(locale, kind).unwrap_or_else(|| "3;0".to_owned());
+    let (sizes, last) = match sizes.strip_suffix(";0") {
+        Some(sizes) => (sizes, ""),
+        None => (sizes.as_str(), "0"),
+    };
+    format!("{}{last}", sizes.replace(';', "")).parse().unwrap_or(3)
+}
+
+/// How many digits `currency` has after the point (ISO 4217).
+fn minor_digits(currency: &str) -> u8 {
+    match currency.to_ascii_uppercase().as_str() {
+        "BIF" | "CLP" | "DJF" | "GNF" | "ISK" | "JPY" | "KMF" | "KRW" | "PYG" | "RWF" | "UGX"
+        | "VND" | "VUV" | "XAF" | "XOF" | "XPF" => 0,
+        "BHD" | "IQD" | "JOD" | "KWD" | "LYD" | "OMR" | "TND" => 3,
+        _ => 2,
+    }
+}
+
 fn number_text(value: f64, decimals: u8) -> Vec<u16> {
     wide(&format!("{:.*}", usize::from(decimals), value))
 }
@@ -82,10 +106,10 @@ impl LocaleService for WindowsLocale {
         let format = NUMBERFMTW {
             NumDigits: u32::from(decimals),
             LeadingZero: 1,
-            Grouping: 3,
+            Grouping: grouping(&name, LOCALE_SGROUPING),
             lpDecimalSep: decimal.as_mut_ptr(),
             lpThousandSep: thousand.as_mut_ptr(),
-            NegativeOrder: 1,
+            NegativeOrder: locale_number(&name, LOCALE_INEGNUMBER).unwrap_or(1),
         };
         // SAFETY: every pointer is to a NUL-terminated buffer alive for the
         // call; the output buffer and its length are `fill`'s.
@@ -99,7 +123,8 @@ impl LocaleService for WindowsLocale {
         let name = wide(locale.tag());
         let own = locale_text(&name, LOCALE_SINTLSYMBOL);
         if own.as_deref().is_some_and(|own| own.eq_ignore_ascii_case(currency)) {
-            let digits = locale_number(&name, LOCALE_IDIGITS).unwrap_or(2);
+            // The currency's digits: rounding to the number's first rounds twice.
+            let digits = locale_number(&name, LOCALE_ICURRDIGITS).unwrap_or(2);
             let number = number_text(value, u8::try_from(digits).unwrap_or(2));
             // SAFETY: as in `format_number`; a null format is the locale's
             // own.
@@ -116,7 +141,51 @@ impl LocaleService for WindowsLocale {
                 return text;
             }
         }
-        format!("{currency} {}", self.format_number(locale, value, 2))
+        let digits = minor_digits(currency);
+        let number = number_text(value, digits);
+        let part = |kind, otherwise: &str| {
+            wide(&locale_text(&name, kind).unwrap_or_else(|| otherwise.to_owned()))
+        };
+        let mut decimal = part(LOCALE_SMONDECIMALSEP, ".");
+        let mut thousand = part(LOCALE_SMONTHOUSANDSEP, ",");
+        let mut symbol = wide(currency);
+        let format = CURRENCYFMTW {
+            NumDigits: u32::from(digits),
+            LeadingZero: 1,
+            Grouping: grouping(&name, LOCALE_SMONGROUPING),
+            lpDecimalSep: decimal.as_mut_ptr(),
+            lpThousandSep: thousand.as_mut_ptr(),
+            // Each order's own form with a space: a code is letters.
+            NegativeOrder: match locale_number(&name, LOCALE_INEGCURR).unwrap_or(1) {
+                0 => 14,
+                1 => 9,
+                2 => 12,
+                3 => 11,
+                4 => 15,
+                5 => 8,
+                6 => 13,
+                7 => 10,
+                spaced => spaced,
+            },
+            PositiveOrder: match locale_number(&name, LOCALE_ICURRENCY).unwrap_or(0) {
+                0 => 2,
+                1 => 3,
+                spaced => spaced,
+            },
+            lpCurrencySymbol: symbol.as_mut_ptr(),
+        };
+        // SAFETY: as in `format_number`.
+        fill(|buffer, length| unsafe {
+            GetCurrencyFormatEx(
+                name.as_ptr(),
+                0,
+                number.as_ptr(),
+                &raw const format,
+                buffer,
+                length,
+            )
+        })
+        .unwrap_or_else(|| format!("{currency} {value:.*}", usize::from(digits)))
     }
 
     fn format_date(&self, locale: &Locale, date: Date, style: DateStyle) -> String {
@@ -243,6 +312,33 @@ fn map(locale: &Locale, text: &str, flags: u32) -> Option<String> {
 mod tests {
     use super::*;
 
+    // L6-F20: every locale was grouped by threes.
+    #[test]
+    fn digits_are_grouped_as_the_locale_groups_them() {
+        let indian = WindowsLocale.format_number(&Locale::new("en-IN"), 12_345_678.0, 0);
+        assert_eq!(indian, "1,23,45,678");
+    }
+
+    // L6-F20: an amount in another currency is still written the locale's
+    // way.
+    #[test]
+    fn another_countrys_money_is_written_the_locales_way() {
+        let de = Locale::new("de-DE");
+        assert_eq!(WindowsLocale.format_currency(&de, 9.5, "USD"), "9,50 USD");
+        assert!(WindowsLocale.format_currency(&de, -9.5, "USD").contains('-'));
+    }
+
+    #[test]
+    fn an_amount_has_the_digits_its_currency_has() {
+        let (nz, ja) = (Locale::new("en-NZ"), Locale::new("ja-JP"));
+        // L6-F20
+        assert_eq!(WindowsLocale.format_currency(&nz, 1_234.4, "JPY"), "JPY 1,234");
+        assert_eq!(WindowsLocale.format_currency(&nz, 9.5, "KWD"), "KWD 9.500");
+        // Review A12: rounded to 1,234.50 first, and then to 1,235.
+        let yen = WindowsLocale.format_currency(&ja, 1_234.496, "JPY");
+        assert!(yen.ends_with("1,234"), "{yen}");
+    }
+
     #[test]
     fn windows_formats_as_each_locale_writes() {
         let service = WindowsLocale;
@@ -254,7 +350,6 @@ mod tests {
         let french = service.format_number(&fr, 1_234.5, 1);
         assert!(french.ends_with(",5") && french.starts_with('1'), "{french}");
         assert_eq!(service.format_currency(&de, 9.5, "EUR"), "9,50 €");
-        assert_eq!(service.format_currency(&de, 9.5, "USD"), "USD 9,50", "not the locale's own");
         let date = Date { year: 2026, month: 9, day: 24 };
         assert_eq!(service.format_date(&de, date, DateStyle::Short), "24.09.2026");
         assert!(service.format_date(&de, date, DateStyle::Long).contains("September"));

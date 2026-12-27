@@ -23,8 +23,9 @@ use windows_sys::Win32::UI::Controls::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW;
 
-use super::super::util::wide;
 use super::super::win32::{best_effort, informational};
+use super::native_controls::send;
+use crate::ffi::menu_label;
 
 /// The system tab control's class name.
 pub(crate) const TAB_CLASS_NAME: &str = "SysTabControl32";
@@ -45,10 +46,9 @@ pub(crate) fn ensure_class() {
 
 /// Makes the control show `tabs`: its labels, in order, and its selection.
 pub(crate) fn sync(hwnd: HWND, tabs: &Tabs) {
-    // SAFETY: `hwnd` is a live tab control; this message takes no pointers.
-    informational(unsafe { SendMessageW(hwnd, TCM_DELETEALLITEMS, 0, 0) });
+    clear(hwnd);
     for (index, label) in tabs.labels().iter().enumerate() {
-        let mut text = wide(label);
+        let mut text = menu_label(label);
         let item = TCITEMW { mask: TCIF_TEXT, pszText: text.as_mut_ptr(), ..TCITEMW::default() };
         // SAFETY: `item` and the text it points to live for the call; the
         // control copies the text.
@@ -59,18 +59,21 @@ pub(crate) fn sync(hwnd: HWND, tabs: &Tabs) {
     select(hwnd, tabs.selected());
 }
 
+/// Removes every tab.
+pub(crate) fn clear(hwnd: HWND) {
+    informational(send(hwnd, TCM_DELETEALLITEMS, 0, 0));
+}
+
 /// Selects tab `index` without raising a selection notification.
 pub(crate) fn select(hwnd: HWND, index: usize) {
     // The framework's own write: muted (`native::context::quietly`).
     crate::native::context::quietly(|| {
-        // SAFETY: `hwnd` is a live tab control; `TCM_SETCURSEL` takes an
-        // index and returns the previous one.
-        informational(unsafe { SendMessageW(hwnd, TCM_SETCURSEL, index, 0) });
+        // It answers the index selected before.
+        informational(send(hwnd, TCM_SETCURSEL, index, 0));
     });
 }
 
 /// The tab the control currently has selected, if any.
 pub(crate) fn selection(hwnd: HWND) -> Option<usize> {
-    // SAFETY: `hwnd` is a live tab control; this message takes no pointers.
-    usize::try_from(unsafe { SendMessageW(hwnd, TCM_GETCURSEL, 0, 0) }).ok()
+    usize::try_from(send(hwnd, TCM_GETCURSEL, 0, 0)).ok()
 }

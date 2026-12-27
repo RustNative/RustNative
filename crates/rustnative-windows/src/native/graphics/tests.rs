@@ -49,6 +49,14 @@ fn red() -> Paint {
 
 /// Draws `list` on a white `SIZE`x`SIZE` bitmap and returns its pixels.
 fn rasterize(list: &DrawList) -> Pixels {
+    let (pixels, drawn) = rasterize_for(list, "en-US");
+    assert!(drawn, "every resource the list needs was created");
+    pixels
+}
+
+/// Draws `list` for `locale`, also returning whether all of it was drawn.
+fn rasterize_for(list: &DrawList, locale: &str) -> (Pixels, bool) {
+    let mut drawn = false;
     // SAFETY: initializes COM for this test thread; balanced below when it
     // succeeded (it reports `S_FALSE` if already initialized, also a
     // success that must be balanced).
@@ -85,7 +93,7 @@ fn rasterize(list: &DrawList) -> Pixels {
                 target.BeginDraw();
                 target.Clear(Some(&d2d::d2d_color(Color::rgb(255, 255, 255))));
             }
-            d2d::draw(&target, factories, list).expect("drawing resources");
+            drawn = d2d::Painter::default().draw(&target, factories, list, locale).is_ok();
             // SAFETY: matches the `BeginDraw` above.
             unsafe { target.EndDraw(None, None) }.expect("EndDraw");
         })
@@ -101,7 +109,7 @@ fn rasterize(list: &DrawList) -> Pixels {
         // every COM object this function created has been released.
         unsafe { CoUninitialize() };
     }
-    pixels
+    (pixels, drawn)
 }
 
 fn full() -> RectF {
@@ -221,4 +229,36 @@ fn text_is_rasterized_where_it_was_placed() {
         .unwrap_or(255);
     assert!(darkest < 64, "the glyphs put dark pixels on the canvas (darkest {darkest})");
     assert_eq!(pixels.at(1, 1), WHITE, "and nothing above-left of where the text starts");
+}
+
+// L6-F75: one image the device could not hold ended the drawing there, with
+// the scopes around it still open at `EndDraw`.
+#[test]
+fn an_image_too_large_for_the_device_leaves_out_only_itself() {
+    // Wider than any Direct2D target takes, and one pixel high.
+    let width = 16_777_217;
+    let huge = ImageData::rgba(width, 1, vec![255; width as usize * 4], true).unwrap();
+    let list = DrawList::new()
+        .push_transform(Transform2D::translation(20.0, 0.0))
+        .push_opacity(0.5)
+        .image(huge, full())
+        .fill_rect(RectF::new(0.0, 0.0, 10.0, 10.0), red())
+        .pop()
+        .pop()
+        .fill_rect(RectF::new(0.0, 30.0, 10.0, 10.0), red());
+    let (pixels, drawn) = rasterize_for(&list, "en-US");
+    assert!(!drawn, "it says something was left out");
+    let [blue, _, red, _] = pixels.at(25, 5);
+    assert!(red == 255 && (120..=135).contains(&blue), "drawn, in its scopes: {blue} {red}");
+    assert_eq!(pixels.at(5, 35), RED, "and what follows is outside them");
+}
+
+// L6-F43: every canvas asked for the glyphs of English.
+#[test]
+fn a_canvas_draws_a_shared_character_as_its_language_does() {
+    // "Straight", which Japanese and Chinese draw differently.
+    let list = DrawList::new().text(Vec2::new(2.0, 0.0), "\u{76f4}", 30.0, Color::rgb(0, 0, 0));
+    let (japanese, _) = rasterize_for(&list, "ja-JP");
+    let (chinese, _) = rasterize_for(&list, "zh-CN");
+    assert_ne!(japanese.0, chinese.0);
 }

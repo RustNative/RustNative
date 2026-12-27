@@ -12,7 +12,7 @@
 //! |---|---|
 //! | `Label` | `<span>`, or `<h1>`–`<h6>` for a heading |
 //! | `Button` | `<button type="button">` |
-//! | `TextInput` | `<input type="text">` |
+//! | `TextInput` | `<input type="text">`, or `type="password"` when masked |
 //! | `Column`, `Row` | `<div>` (a flex container); `<ul>` of `<li>` for a list of list items; `<dialog>` for a dialog |
 //! | grid | `<div>` (a grid container) |
 //! | virtual list | a scrolling `<div>` with spacers for the unrealized items; a scroll sends `VisibleRangeChanged` |
@@ -39,7 +39,7 @@ use serde::{Deserialize, Serialize};
 use crate::css::{self, Container, Display, Flow, Layer, StyleSheet};
 
 /// One element of the browser's tree.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Element {
     /// Its tag name.
     #[serde(rename = "t")]
@@ -67,7 +67,31 @@ pub enum Child {
     Element(Element),
 }
 
+/// Every part, but a secret attribute's value ([`Element::is_secret`]).
+impl std::fmt::Debug for Element {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let attrs = self.attrs.iter().map(|(name, value)| {
+            (name.as_str(), if self.is_secret(name) { "<masked>" } else { value.as_str() })
+        });
+        f.debug_struct("Element")
+            .field("tag", &self.tag)
+            .field("key", &self.key)
+            .field("attrs", &attrs.collect::<Vec<_>>())
+            .field("children", &self.children)
+            .finish()
+    }
+}
+
 impl Element {
+    /// Whether attribute `name` holds a secret: the value of a password
+    /// input. The browser gets it as the input's property only. As an
+    /// attribute it would be in the server's markup and in every copy of the
+    /// page's (L6-F28).
+    #[must_use]
+    pub fn is_secret(&self, name: &str) -> bool {
+        name == "value" && self.tag == "input" && self.get("type") == Some("password")
+    }
+
     /// An element with no attributes or children.
     #[must_use]
     pub fn new(tag: &str) -> Self {
@@ -477,7 +501,7 @@ impl<'a> Realizer<'a> {
             Node::TextInput(input) => {
                 let name = node.id().local_key().unwrap_or_default();
                 let element = Element::new("input")
-                    .attr("type", "text")
+                    .attr("type", if input.is_masked() { "password" } else { "text" })
                     .attr("name", name)
                     .attr("value", input.value());
                 self.decorate(
@@ -1134,7 +1158,10 @@ impl<'a> Realizer<'a> {
         }
         let native_value = matches!(element.tag.as_str(), "progress" | "select" | "textarea")
             || (element.tag == "input"
-                && matches!(element.get("type"), Some("range" | "number" | "text" | "date")));
+                && matches!(
+                    element.get("type"),
+                    Some("range" | "number" | "text" | "password" | "date")
+                ));
         match info.value() {
             Some(AccessibleValue::Range { min, max, current, .. }) if !native_value => {
                 element.set("aria-valuemin", css::fixed3(min.get()));
@@ -1273,6 +1300,21 @@ mod tests {
         let (heading, _) = realize(&heading);
         assert_eq!(heading.tag, "h2");
         assert!(heading.get("role").is_none(), "an h2 needs no role");
+    }
+
+    // L6-F28
+    #[test]
+    fn a_masked_field_is_a_password_input_and_says_no_value() {
+        let secret = Node::text_input("secret", "zq-marker")
+            .with_accessibility(
+                AccessibilityInfo::new(AccessibilityRole::TextInput).text_value("zq-marker"),
+            )
+            .masked(true);
+        let (element, _) = realize(&secret);
+        assert_eq!(element.get("type"), Some("password"));
+        assert_eq!(element.get("aria-valuetext"), None);
+        assert!(!crate::html::render(&element).contains("zq-marker"), "the page's markup");
+        assert!(!format!("{element:?}").contains("zq-marker"), "{element:?}");
     }
 
     #[test]

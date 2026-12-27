@@ -417,3 +417,60 @@ fn state_saved_under_the_root_type_name_is_moved_to_the_window_key() {
     assert_eq!(store.keys(), ["main#value"], "moved to the new key");
     assert_eq!(store.load("main#value").unwrap().as_deref(), Some(&b"7"[..]));
 }
+
+/// Keeps its window open while there is unsaved work, and quits when told
+/// the work may go.
+struct Editor {
+    windows: Option<rustnative_core::WindowRequests>,
+    unsaved: bool,
+}
+
+impl Component for Editor {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { windows: None, unsaved: true }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::button("discard", "Discard")
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.windows = Some(context.windows());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        let Some(windows) = &self.windows else { return };
+        match event {
+            Event::WindowCloseRequested { window } if self.unsaved => windows.keep_open(window),
+            Event::Click { .. } => {
+                self.unsaved = false;
+                windows.quit();
+            }
+            _ => {}
+        }
+    }
+}
+
+// L6-F38
+#[test]
+fn a_component_keeps_its_window_open_until_it_agrees_to_close() {
+    let window = || Window::new("editor", Size::new(100, 100));
+    let mut application = Application::new(Editor::new(()), window());
+    let second = application.open_window(Editor::new(()), window(), None);
+    for id in [WindowId::PRIMARY, second] {
+        application.dispatch_to_window(id, Event::WindowCloseRequested { window: id });
+        assert!(!application.close_answered(id), "unsaved work keeps {id:?} open");
+        assert!(application.window_ids().contains(&id));
+
+        let discard = rustnative_core::NodeId::from_key("discard");
+        application.dispatch_to_window(id, Event::Click { target: discard });
+        assert!(application.take_quit_request(), "the backend is asked to close");
+        application.dispatch_to_window(id, Event::WindowCloseRequested { window: id });
+        assert!(application.close_answered(id), "nothing keeps {id:?} open now");
+    }
+    assert_eq!(application.window_ids(), [WindowId::PRIMARY], "the second window has left");
+}

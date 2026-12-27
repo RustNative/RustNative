@@ -146,6 +146,8 @@ pub(crate) struct NativeHarness {
     /// Declared after `registry` so it is dropped after it, as in
     /// `run_application`.
     _ole: super::app::OleApartment,
+    /// After everything that is torn down, and while no other harness runs.
+    _failures: NoFailures,
     _lock: Exclusive,
 }
 
@@ -160,6 +162,17 @@ impl Drop for DrainQueue {
         while unsafe { PeekMessageW(&raw mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0
         {
         }
+    }
+}
+
+/// Fails a test in which a best-effort call failed, the teardown's included.
+/// A test that expects one takes it first (`win32::failures`).
+struct NoFailures;
+
+impl Drop for NoFailures {
+    fn drop(&mut self) {
+        let failures = super::win32::failures();
+        assert!(failures.is_empty() || std::thread::panicking(), "{failures:#?}");
     }
 }
 
@@ -189,14 +202,22 @@ impl NativeHarness {
     /// conditions under test.
     pub(crate) unsafe fn attach(application: &mut Application) -> Self {
         let lock = exclusive();
+        // What failed before this harness is another test's.
+        super::win32::failures();
         register_window_classes(module_instance())
             .expect("registering this backend's window classes must succeed");
 
         let ole = super::app::OleApartment::enter();
         // SAFETY: forwarded from this function's own contract above.
         let registry = unsafe { OwnedRegistry::new(application, std::ptr::null_mut()) };
-        let mut harness =
-            Self { registry, _drain: DrainQueue, quit: false, _ole: ole, _lock: lock };
+        let mut harness = Self {
+            registry,
+            _drain: DrainQueue,
+            quit: false,
+            _ole: ole,
+            _failures: NoFailures,
+            _lock: lock,
+        };
         // Through the one entry, as `run_application` does.
         harness
             .registry

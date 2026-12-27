@@ -19,9 +19,12 @@
 //! than their origin and size separately, so neighbours that touch in
 //! logical pixels still touch on screen at a fractional scale.
 
-use rustnative_core::Rect;
-use windows_sys::Win32::Foundation::HWND;
+use rustnative_core::{NodeId, Point, Rect};
+use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
+
+use super::rendering::Renderer;
+use super::util::{client_to_screen, screen_to_client};
 
 /// The baseline DPI a logical pixel is defined at.
 pub(crate) const BASELINE_DPI: u32 = 96;
@@ -139,6 +142,27 @@ pub(crate) fn rect_to_device(rect: Rect, dpi: u32) -> Rect {
     let right = to_device(rect.x.saturating_add(rect.width), dpi);
     let bottom = to_device(rect.y.saturating_add(rect.height), dpi);
     Rect::new(left, top, right.saturating_sub(left), bottom.saturating_sub(top))
+}
+
+/// `screen`, a point of the screen as Win32 gives it, in `node`'s own
+/// logical coordinates: the space its draw list, its hit regions, and its
+/// virtual elements are in. The only way from one to the other, as a site
+/// that converted for itself forgot the scale (drops and UI Automation did).
+pub(crate) fn node_point(renderer: &Renderer, node: NodeId, screen: POINT) -> Option<Point> {
+    let point = screen_to_client(renderer.registry.get(node)?.hwnd(), screen)?;
+    let dpi = renderer.scale_dpi();
+    Some(Point::new(to_logical(point.x, dpi), to_logical(point.y, dpi)))
+}
+
+/// The way back: `area` of `node` as device pixels on the screen. In a
+/// mirrored window the corners change sides, so both are converted.
+pub(crate) fn on_screen(renderer: &Renderer, node: NodeId, area: Rect) -> Option<Rect> {
+    let hwnd = renderer.registry.get(node)?.hwnd();
+    let area = rect_to_device(area, renderer.scale_dpi());
+    let far = (area.x.saturating_add(area.width), area.y.saturating_add(area.height));
+    let one = client_to_screen(hwnd, POINT { x: area.x, y: area.y })?;
+    let other = client_to_screen(hwnd, POINT { x: far.0, y: far.1 })?;
+    Some(Rect::new(one.x.min(other.x), one.y.min(other.y), area.width, area.height))
 }
 
 #[cfg(test)]

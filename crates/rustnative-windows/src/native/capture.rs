@@ -18,13 +18,13 @@
 
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::{HWND, RECT};
+use super::util::client_rect;
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleBitmap, CreateCompatibleDC,
     DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SelectObject,
 };
 use windows_sys::Win32::Storage::Xps::{PW_CLIENTONLY, PrintWindow};
-use windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect;
 
 /// A captured image: `width × height` pixels, BGRA, top row first.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,11 +40,7 @@ const PW_RENDERFULLCONTENT: u32 = 0x0000_0002;
 
 /// Captures `hwnd`'s client area.
 pub(crate) fn capture_client(hwnd: HWND) -> Option<Capture> {
-    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    // SAFETY: `hwnd` is a live window owned by the calling thread's harness.
-    if unsafe { GetClientRect(hwnd, &raw mut client) } == 0 {
-        return None;
-    }
+    let client = client_rect(hwnd)?;
     let width = client.right - client.left;
     let height = client.bottom - client.top;
     if width <= 0 || height <= 0 {

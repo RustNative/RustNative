@@ -2633,6 +2633,7 @@ impl Cx<'_> {
         let (expected, function): (Vec<Ty>, &str) = match method {
             "disabled" => (vec![Ty::Bool], "disabled"),
             "hidden" => (vec![Ty::Bool], "hidden"),
+            "masked" => (vec![Ty::Bool], "masked"),
             "with_class" | "with_declarations" => (vec![Ty::Decl], "withClass"),
             "with_accessibility" => (vec![Ty::A11y], "withAccessibility"),
             "with_style" => (vec![Ty::Visual], "withStyle"),

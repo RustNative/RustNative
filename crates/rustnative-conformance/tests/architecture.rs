@@ -829,10 +829,7 @@ const OWNERS: [(&str, &[&str], &[&str]); 4] = [
     (
         "rustnative-windows",
         &["windows_sys", "windows", "windows_core", "windows_numerics"],
-        &[
-            "crash", "error", "ffi", "isolated", "mappers", "native", "platform", "services",
-            "surface",
-        ],
+        &["crash", "ffi", "isolated", "mappers", "native", "platform", "services"],
     ),
     (
         "rustnative-linux",

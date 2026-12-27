@@ -182,6 +182,7 @@ fn range(resolved: &Resolved) -> Result<(f64, f64, f64, f64)> {
 )]
 mod com {
     use super::*;
+    use windows::Win32::Foundation::E_ACCESSDENIED;
     use windows::Win32::UI::Accessibility::{
         IExpandCollapseProvider_Impl, IInvokeProvider_Impl, IRangeValueProvider_Impl,
         IScrollItemProvider_Impl, ISelectionItemProvider_Impl, IToggleProvider_Impl,
@@ -232,6 +233,11 @@ mod com {
         fn Value(&self) -> Result<BSTR> {
             guarded_com("IValueProvider::Value", self.target.window, || {
                 let resolved = self.target.resolve()?;
+                // Refused, as the system's own password field refuses it,
+                // rather than answered empty: the field is not empty.
+                if resolved.masked {
+                    return Err(E_ACCESSDENIED.into());
+                }
                 Ok(match resolved.info.value() {
                     Some(AccessibleValue::Text(text)) => BSTR::from(text.as_str()),
                     // A field this crate answers for reads as its contents.

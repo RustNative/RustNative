@@ -72,7 +72,8 @@ fn subclass_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
     if message == WM_NCDESTROY {
         // SAFETY: removes exactly the subclass `install` added, from its own
         // window, during that window's final message, as documented.
-        let _ = unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
+        let removed = unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) } != 0;
+        best_effort(removed, "RemoveWindowSubclass(uia)", "the window is gone after this");
     }
     handled.unwrap_or_else(|| {
         // SAFETY: forwards the message unchanged to the next procedure in

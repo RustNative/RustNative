@@ -20,6 +20,14 @@ pub struct SecureStorageTraits {
     pub hardware_backed: bool,
     /// Reading can require biometric confirmation.
     pub biometric_gating: bool,
+    /// The host keeps other applications of the same person from reading
+    /// them. A desktop's store does not: it guards against other people and
+    /// a stolen disk, and any program the person runs may ask it (L6-F20).
+    pub isolated_per_app: bool,
+    /// The longest secret the store is certain to take, in bytes; `None`
+    /// when it states no limit. [`SecureStorage::put`] refuses what does not
+    /// fit, so keep a key here and what it encrypts in a file.
+    pub max_secret_bytes: Option<usize>,
 }
 
 /// Secrets — tokens, keys — in the host's protected store.
@@ -31,7 +39,8 @@ pub trait SecureStorage: Send + Sync {
     ///
     /// # Errors
     ///
-    /// The store refused.
+    /// The store refused, for one because `secret` is longer than it takes
+    /// ([`SecureStorageTraits::max_secret_bytes`]).
     fn put(&self, name: &str, secret: &[u8]) -> Result<(), ServiceError>;
 
     /// The secret stored under `name`.

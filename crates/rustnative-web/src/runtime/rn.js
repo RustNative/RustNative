@@ -1297,7 +1297,7 @@ export class Realizer {
       }
       case "input": {
         const element = el("input");
-        setAttr(element, "type", "text");
+        setAttr(element, "type", node.masked ? "password" : "text");
         setAttr(element, "name", node.k);
         setAttr(element, "value", node.value);
         return this.decorate(element, node, flow, "rn-input", { t: "none" }, "TextInput", null);
@@ -1531,7 +1531,7 @@ export class Realizer {
     if (a11y.focusable && !nativelyFocusable && getAttr(element, "tabindex") === null) setAttr(element, "tabindex", "0");
     else if (!a11y.focusable && nativelyFocusable && !["input", "select", "textarea"].includes(element.t)) setAttr(element, "tabindex", "-1");
     const nativeValue = ["progress", "select", "textarea"].includes(element.t)
-      || (element.t === "input" && ["range", "number", "text", "date"].includes(getAttr(element, "type")));
+      || (element.t === "input" && ["range", "number", "text", "password", "date"].includes(getAttr(element, "type")));
     if (a11y.value && !nativeValue) {
       if (a11y.value.range) {
         setAttr(element, "aria-valuemin", fixed3(a11y.value.range[0]));
@@ -1653,7 +1653,7 @@ function base(kind, key, layoutStyle, info) {
 
 export function label(key, text, layoutStyle) { const node = base("label", key, layoutStyle, a11y("Label")); node.text = String(text); return node; }
 export function button(key, text, layoutStyle) { const node = base("button", key, layoutStyle, a11y("Button", true)); node.text = String(text); return node; }
-export function textInput(key, value, layoutStyle) { const node = base("input", key, layoutStyle, a11y("TextInput", true)); node.value = String(value); return node; }
+export function textInput(key, value, layoutStyle) { const node = base("input", key, layoutStyle, a11y("TextInput", true)); node.value = String(value); node.masked = false; return node; }
 export function tabBar(key, labels, selected, layoutStyle) { const node = base("tabs", key, layoutStyle, a11y("TabList", true)); node.labels = labels.map(String); node.selected = selected; return node; }
 export function column(key, children, layoutStyle, style) { const node = base("column", key, layoutStyle, a11y("Group")); node.col = style ?? DEFAULT_CONTAINER(); node.virt = null; node.children = flatten(children); return node; }
 export function row(key, children, layoutStyle, style) { const node = base("row", key, layoutStyle, a11y("Group")); node.col = style ?? DEFAULT_CONTAINER(); node.virt = null; node.children = flatten(children); return node; }
@@ -1714,6 +1714,7 @@ export function extendChildren(target, children) { for (const child of flatten(c
 // Modifiers: each returns the node, as the builder methods do.
 export function disabled(node, value) { node.disabled = value; return node; }
 export function hidden(node, value) { node.hidden = value; return node; }
+export function masked(node, value) { if (node.kind === "input") node.masked = value; return node; }
 export function withClass(node, set) { node.sets.push(set); return node; }
 export function withAccessibility(node, info) { node.a11y = info; return node; }
 export function withStyle(node, style) { node.style = style; return node; }
@@ -1743,7 +1744,7 @@ export function create(element, svg = false) {
   const inSvg = svg || tag === "svg";
   const node = inSvg ? document.createElementNS(SVG, tag) : document.createElement(tag);
   for (const [name, given] of element.a || []) {
-    const value = name === "xmlns" ? null : attrValue(tag, name, given);
+    const value = name === "xmlns" || isSecret(element, name) ? null : attrValue(tag, name, given);
     if (value !== null) node.setAttribute(name, value);
   }
   for (const child of element.c || []) node.appendChild(create(child, inSvg));
@@ -1754,6 +1755,30 @@ export function create(element, svg = false) {
 function getAttrOf(element, name) {
   const pair = (element.a || []).find((entry) => entry[0] === name);
   return pair ? pair[1] : null;
+}
+
+/// Whether attribute `name` holds a secret: the value of a password input,
+/// which is the input's property only, never an attribute that a copy of the
+/// page's markup would hold (`Element::is_secret`).
+function isSecret(element, name) {
+  return name === "value" && element.t === "input" && getAttrOf(element, "type") === "password";
+}
+
+/// Whether `element` has a password input in it, empty or not.
+function hasSecret(element) {
+  return typeof element !== "string" && (isSecret(element, "value") || (element.c || []).some(hasSecret));
+}
+
+/// Gives the password inputs of adopted markup their values, which the
+/// markup leaves out; one that was typed in meanwhile keeps what it holds.
+export function fillSecrets(dom, element) {
+  if (typeof element === "string") return;
+  if (isSecret(element, "value")) {
+    if (dom.value === "") dom.value = getAttrOf(element, "value") ?? "";
+    return;
+  }
+  const childNodes = [...dom.childNodes].filter((node) => node.nodeType === 1 || node.nodeType === 3);
+  (element.c || []).forEach((child, index) => { if (childNodes[index]) fillSecrets(childNodes[index], child); });
 }
 
 function sameNode(old, next) {
@@ -1784,7 +1809,8 @@ export function patch(dom, old, next, svg = false) {
     if (name === "xmlns") continue;
     const allowed = attrValue(tagOf(next.t), name, value);
     if (allowed === null) { dom.removeAttribute(name); continue; }
-    if (oldAttrs.get(name) !== value) dom.setAttribute(name, allowed);
+    if (isSecret(next, name)) dom.removeAttribute(name);
+    else if (oldAttrs.get(name) !== value || isSecret(old, name)) dom.setAttribute(name, allowed);
     if (name === "value" && dom.value !== value) setValueKeepingSelection(dom, value);
     if (name === "checked" && !dom.checked) dom.checked = true;
     if (name === "selected" && !dom.selected) dom.selected = true;
@@ -1853,7 +1879,7 @@ export function mismatch(dom, element, path = "") {
   }
   if (!dom || dom.nodeType !== 1 || dom.localName !== element.t) return `${path}: <${element.t}>`;
   for (const [name, value] of element.a || []) {
-    if (name === "xmlns") continue;
+    if (name === "xmlns" || isSecret(element, name)) continue;
     if (dom.getAttribute(name) !== value) return `${path}/${element.t}: @${name}=${JSON.stringify(value)} but ${JSON.stringify(dom.getAttribute(name))}`;
   }
   const children = element.c || [];
@@ -1972,6 +1998,10 @@ export class Island {
     this.listening = new AbortController();
     // Where a persistent island keeps its state (`localStorage`), if it is one.
     this.persist = null;
+    // Whether it has ever drawn a password input. Its state may hold what is
+    // typed there from then on, under any name and also while the input shows
+    // it in clear, so it is written to no storage.
+    this.masked = false;
   }
 
   realize() {
@@ -1996,8 +2026,10 @@ export class Island {
       replacement.setAttribute("data-rn-i", String(this.index));
       this.root.replaceWith(replacement);
       this.root = replacement;
-    }
+    } else fillSecrets(this.root, element);
     this.tree = element;
+    this.masked ||= hasSecret(element);
+    if (this.masked) this.keep();
     this.listen();
     if (this.module.init) this.run(() => this.step(this.module.init(this.state, this.fx())));
     // The person may be in one of its fields already (they typed before the
@@ -2065,10 +2097,18 @@ export class Island {
     this.root = patch(this.root, this.tree, element);
     this.tree = element;
     this.renders++;
+    this.masked ||= hasSecret(element);
     this.syncControlled(this.root, element);
-    if (this.persist) {
-      try { localStorage.setItem(this.persist, JSON.stringify(this.state)); } catch (_) { /* storage refused */ }
-    }
+    this.keep();
+  }
+
+  /// Keeps the state of a persistent island, or nothing of a `masked` one.
+  keep() {
+    if (!this.persist) return;
+    try {
+      if (this.masked) localStorage.removeItem(this.persist);
+      else localStorage.setItem(this.persist, JSON.stringify(this.state));
+    } catch (_) { /* storage refused */ }
   }
 
   // A control shows what the state says, even when the state refused the
@@ -2595,6 +2635,8 @@ export class LiveIsland {
     this.secret = null;
     this.sealed = null;
     this.sequence = 0;
+    // As an `Island`'s, for the client module that takes over.
+    this.masked = false;
     this.unacknowledged = [];
     this.socket = null;
     this.closed = false;
@@ -2642,10 +2684,12 @@ export class LiveIsland {
         if (frame.sealed) this.sealed = frame.sealed;
         applySheet({ entries: () => frame.rules || [] });
         const element = frame.element;
+        this.masked ||= hasSecret(element);
         if (this.tree === null) {
           // The server's markup is the session's first tree unless the
           // session started from somewhere else.
           if (mismatch(this.root, element)) this.replace(create(element));
+          else fillSecrets(this.root, element);
         } else {
           const root = patch(this.root, this.tree, element);
           if (root !== this.root) this.replace(root, false);
@@ -2847,6 +2891,7 @@ export class LiveIsland {
     this.listening.abort();
     this.socket?.close();
     const island = new Island(this.index, module, this.snapshot, this.root, this.flow);
+    island.masked = this.masked;
     islands[this.index] = island;
     island.attach();
     document.dispatchEvent(new CustomEvent("rn:handoff", { detail: { island: this.index } }));
@@ -3199,8 +3244,9 @@ function saveEntry() {
   const id = current;
   if (!id) return;
   const states = {};
-  // A WebAssembly subtree's state is the module's own; it starts again.
-  islands.forEach((island, index) => { if (island instanceof Island && !(island instanceof WasmIsland)) states[index] = island.state; });
+  // A WebAssembly subtree's state is the module's own; it starts again, as
+  // does an island whose state may hold a password.
+  islands.forEach((island, index) => { if (island instanceof Island && !(island instanceof WasmIsland) && !island.masked) states[index] = island.state; });
   try { sessionStorage.setItem(`rn:entry:${id}`, JSON.stringify({ states, scroll: [scrollX, scrollY] })); } catch (_) { /* storage refused */ }
 }
 

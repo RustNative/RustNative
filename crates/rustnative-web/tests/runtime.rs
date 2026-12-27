@@ -41,6 +41,7 @@ fn corpus() -> Vec<Node> {
         Node::label("deep", "Deep")
             .with_accessibility(AccessibilityInfo::new(AccessibilityRole::Heading { level: 8 })),
         Node::button("go", "Go").disabled(true),
+        Node::text_input("pin", "1234").masked(true),
         Node::text_input("name", "Ada")
             .with_accessibility(AccessibilityInfo::new(AccessibilityRole::TextInput).name("Name").focusable(true)),
         Node::tab_bar("tabs", ["One", "Two", "Three"], 1, LayoutStyle::new()),
@@ -183,11 +184,16 @@ fn node_program() -> Option<PathBuf> {
 }
 
 fn run_node(script: &str, input: &Value) -> Value {
-    let directory = std::env::temp_dir().join(format!("rn-runtime-test-{}", std::process::id()));
+    // A folder for each script: the tests run side by side, and in one they
+    // share, a script could read `rn.mjs` just emptied by another's write.
+    let directory = std::env::temp_dir().join(format!(
+        "rn-runtime-test-{}-{}",
+        std::process::id(),
+        rustnative_web::hash::cyrb53(script)
+    ));
     std::fs::create_dir_all(&directory).unwrap();
     std::fs::write(directory.join("rn.mjs"), rustnative_web::runtime::RUNTIME_JS).unwrap();
-    let script_path =
-        directory.join(format!("script-{}.mjs", rustnative_web::hash::cyrb53(script)));
+    let script_path = directory.join("script.mjs");
     std::fs::write(&script_path, script).unwrap();
     let input_path =
         directory.join(format!("input-{}.json", rustnative_web::hash::cyrb53(&input.to_string())));
@@ -256,6 +262,201 @@ process.stdout.write(JSON.stringify(out));
         failures.len(),
         cases.len(),
         failures.join("\n")
+    );
+}
+
+// L6-F28: as an attribute, the value was in every copy of the page's markup.
+#[test]
+fn a_masked_value_is_the_inputs_property_and_never_an_attribute() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+const made = () => {
+  const attrs = new Map();
+  return {
+    nodeType: 1, localName: "input", value: "", childNodes: [], firstChild: null,
+    setAttribute: (name, value) => attrs.set(name, String(value)),
+    removeAttribute: (name) => attrs.delete(name),
+    getAttribute: (name) => attrs.get(name) ?? null,
+  };
+};
+globalThis.document = { createElement: made, activeElement: null };
+const field = (type, value) => ({ t: "input", a: [["type", type], ["value", value]] });
+const seen = [];
+const see = (dom) => seen.push([dom.getAttribute("value"), dom.value]);
+const dom = rn.create(field("password", "one"));
+see(dom);
+rn.patch(dom, field("password", "one"), field("password", "two"));
+see(dom);
+rn.patch(dom, field("password", "two"), field("text", "two"));
+see(dom);
+rn.patch(dom, field("text", "two"), field("password", "two"));
+see(dom);
+// The server's markup, which leaves the value out, is adopted and filled.
+const adopted = made();
+adopted.setAttribute("type", "password");
+seen.push([rn.mismatch(adopted, field("password", "one")), null]);
+rn.fillSecrets(adopted, field("password", "one"));
+see(adopted);
+rn.fillSecrets(adopted, field("password", "typed over"));
+see(adopted);
+process.stdout.write(JSON.stringify(seen));
+"#;
+    let seen = run_node(script, &json!([]));
+    assert_eq!(
+        seen,
+        json!([
+            [null, "one"],
+            [null, "two"],
+            ["two", "two"],
+            [null, "two"],
+            [null, null],
+            [null, "one"],
+            [null, "one"]
+        ])
+    );
+}
+
+// Re-review N2: the runtime kept every island's state in the browser's
+// storage by itself, a login form's password with it.
+#[test]
+fn a_masked_value_reaches_no_storage_however_the_page_is_left() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+const listeners = () => {
+  const all = {};
+  return { addEventListener: (type, run) => { (all[type] ??= []).push(run); }, fire: (type, event = {}) => { for (const run of all[type] ?? []) run(event); } };
+};
+class Part {
+  constructor(tag) { Object.assign(this, { nodeType: 1, localName: tag, childNodes: [], parentNode: null, value: "", style: {}, attrs: new Map() }, listeners()); }
+  get id() { return this.attrs.get("id") ?? ""; }
+  get type() { return this.attrs.get("type") ?? "text"; }
+  get firstChild() { return this.childNodes[0] ?? null; }
+  setAttribute(name, value) { this.attrs.set(name, String(value)); }
+  removeAttribute(name) { this.attrs.delete(name); }
+  getAttribute(name) { return this.attrs.get(name) ?? null; }
+  appendChild(child) { child.parentNode = this; this.childNodes.push(child); return child; }
+  insertBefore(child, before) {
+    this.childNodes = this.childNodes.filter((each) => each !== child);
+    const at = before ? this.childNodes.indexOf(before) : this.childNodes.length;
+    child.parentNode = this;
+    this.childNodes.splice(at, 0, child);
+  }
+  get nextSibling() { return this.parentNode?.childNodes[this.parentNode.childNodes.indexOf(this) + 1] ?? null; }
+  remove() { this.parentNode.childNodes = this.parentNode.childNodes.filter((each) => each !== this); }
+  replaceWith(next) {
+    next.parentNode = this.parentNode;
+    if (this.parentNode) this.parentNode.childNodes = this.parentNode.childNodes.map((each) => (each === this ? next : each));
+  }
+  getRootNode() { return document; }
+  find(key) { return this.id.endsWith(`-${key}`) ? this : this.childNodes.map((child) => child.find?.(key)).find(Boolean); }
+}
+class Storage extends Map {
+  get length() { return this.size; }
+  key(index) { return [...this.keys()][index]; }
+  getItem(name) { return this.get(name) ?? null; }
+  setItem(name, value) { this.set(name, String(value)); }
+  removeItem(name) { this.delete(name); }
+}
+const module = (body) => `data:text/javascript,${encodeURIComponent(`export default (rn) => ({ name: "it", ${body} })`)}`;
+const typed = 'update(state, event) { if (event.type === "TextChanged") state.anything = event.value; if (event.type === "Click") state.step = 2; },';
+const field = (masked) => `rn.masked(rn.textInput("field", state.anything ?? ""), ${masked})`;
+const islands = [
+  // A password under a name that does not say so.
+  module(`${typed} view(state) { return ${field(true)}; }`),
+  // Its input is no longer shown when the page is left.
+  module(`${typed} view(state) { return rn.column("all", [state.step === 2 ? rn.label("field", "Done") : ${field(true)}, rn.button("next", "Next")]); }`),
+  // The component keeps the text and never gives it back.
+  module(`${typed} view(state) { return rn.masked(rn.textInput("field", ""), true); }`),
+  // An ordinary field, which is kept.
+  module(`${typed} view(state) { return ${field(false)}; }`),
+  // A field drawn empty, then shown in clear, then typed into.
+  module(`${typed} view(state) { return rn.column("all", [${field("state.step !== 2")}, rn.button("next", "Show")]); }`),
+].map((m, i) => ({ kind: "client", i, m, name: `it${i}`, s: {}, fresh: true, persist: true }));
+const roots = islands.map(() => { const root = new Part("div"); new Part("body").appendChild(root); return root; });
+const data = { textContent: JSON.stringify({ config: { dev: true, sw: "/sw.js" }, islands }) };
+globalThis.sessionStorage = new Storage();
+globalThis.localStorage = new Storage();
+// What an earlier version of the runtime kept.
+localStorage.setItem("rn:persist:it0", '{"anything":"hunter2"}');
+const page = listeners();
+const source = listeners();
+const worker = { postMessage() {} };
+globalThis.CSSStyleSheet = class { cssRules = []; insertRule() {} replaceSync() {} };
+globalThis.CustomEvent = class {};
+globalThis.EventSource = class { constructor() { return source; } };
+globalThis.DOMParser = class { parseFromString() { return { title: "", head: new Page(), body: new Part("body"), documentElement: new Part("html"), querySelectorAll: () => [] }; } };
+class Page extends Part { querySelector() { return null; } querySelectorAll() { return []; } }
+globalThis.window = page;
+globalThis.scrollX = globalThis.scrollY = 0;
+globalThis.scrollTo = () => {};
+globalThis.location = new URL("https://example.test/");
+location.reload = () => {};
+globalThis.history = { state: null, replaceState(state) { this.state = state; }, pushState(state) { this.state = state; } };
+Object.defineProperty(globalThis, "navigator", { value: { serviceWorker: { addEventListener() {}, register: async () => ({ waiting: worker, addEventListener() {} }) } } });
+globalThis.fetch = async () => ({ headers: new Map([["content-type", "text/html"]]), text: async () => "" });
+globalThis.document = {
+  ...listeners(), dispatchEvent() {}, adoptedStyleSheets: [], activeElement: null, head: new Page(), body: new Part("body"), documentElement: new Part("html"),
+  createElement: (tag) => new Part(tag), createTextNode: (text) => ({ nodeType: 3, nodeValue: text }),
+  getElementById: (id) => (id === "rn-data" ? data : null),
+  querySelector: (selector) => roots[Number(/data-rn-i="(\d+)"/.exec(selector)?.[1])] ?? null,
+  querySelectorAll: () => [], importNode: (node) => node,
+};
+const settle = () => new Promise((done) => setTimeout(done, 5));
+await rn.start();
+await settle();
+const out = { old: [...localStorage.values()] };
+rn.islands[4].root.fire("click", { target: rn.islands[4].root.find("next") });
+// The same, but drawn masked only by the server, before the client module
+// takes over.
+const root = new Part("div");
+new Part("body").appendChild(root);
+const shown = module(`${typed} view(state) { return ${field(false)}; }`);
+rn.islands[5] = new rn.LiveIsland({ i: 5, m: shown, s: {} }, root);
+for (const type of ["password", "text"]) rn.islands[5].receive({ frame: "dom", acknowledged: 0, element: { t: "input", k: "field", a: [["id", "i5-field"], ["type", type]] } });
+await rn.islands[5].handoff();
+await settle();
+out.shown = [rn.islands[4], rn.islands[5]].map((island) => island.root.find("field").type);
+for (const [index, island] of rn.islands.entries()) {
+  const target = island.root.find("field");
+  target.value = index === 3 ? "kept" : "hunter2";
+  island.root.fire("input", { target });
+  await settle();
+}
+rn.islands[1].root.fire("click", { target: rn.islands[1].root.find("next") });
+await settle();
+out.persisted = Object.fromEntries(localStorage);
+const left = async (how) => {
+  sessionStorage.clear();
+  await how();
+  out[how.name] = [...sessionStorage].filter(([name]) => name.startsWith("rn:entry:")).map(([, value]) => JSON.parse(value).states);
+  out[`${how.name} clear`] = ![...sessionStorage.values()].join().includes("hunter2");
+};
+await left(function pagehide() { page.fire("pagehide"); });
+await left(function reload() { source.fire("reload"); });
+await left(function update() { rn.applyUpdate(); });
+await left(async function navigation() { await rn.go("https://example.test/next"); });
+process.stdout.write(JSON.stringify(out), () => process.exit(0));
+"#;
+    let kept = json!([{ "3": { "anything": "kept" } }]);
+    assert_eq!(
+        run_node(script, &json!([])),
+        json!({
+            "old": [],
+            "shown": ["text", "text"],
+            "persisted": { "rn:persist:it3": r#"{"anything":"kept"}"# },
+            "pagehide": kept, "pagehide clear": true,
+            "reload": kept, "reload clear": true,
+            "update": kept, "update clear": true,
+            "navigation": kept, "navigation clear": true,
+        })
     );
 }
 

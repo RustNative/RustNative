@@ -10,9 +10,8 @@
 //! - [`StyleCache`], the renderer's map from node to realized style, plus
 //!   the transient interaction state (hover/press/focus) that feeds style
 //!   resolution.
-//! - [`background_brush_for`], a small process-wide brush cache keyed by
-//!   color, used by container windows that paint their own background from
-//!   a `WNDPROC` that cannot reach the renderer.
+//! - [`dc_brush`], which container windows paint their own background and
+//!   border with, creating no GDI object at all.
 
 use std::collections::HashMap;
 use std::hash::Hash;
@@ -21,17 +20,18 @@ use std::rc::{Rc, Weak};
 #[cfg(test)]
 use rustnative_core::VisualStyle;
 use rustnative_core::{
-    Color, ControlState, NodeId, ResolvedStyle, StyleOverride, Theme, Typography,
+    Color, ControlState, Locale, NodeId, ResolvedStyle, StyleOverride, Theme, Typography,
 };
 use rustnative_style::family::{FontFamily, first_family};
 use windows_sys::Win32::Foundation::{COLORREF, HWND};
 use windows_sys::Win32::Graphics::Gdi::{
     CLIP_DEFAULT_PRECIS, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_WINDOW, COLOR_WINDOWTEXT,
-    CreateFontIndirectW, CreateSolidBrush, DEFAULT_CHARSET, DEFAULT_PITCH, DEFAULT_QUALITY,
-    DeleteObject, FF_DONTCARE, GetSysColor, HBRUSH, HFONT, HGDIOBJ, LOGFONTW, OUT_DEFAULT_PRECIS,
+    CreateFontIndirectW, CreateSolidBrush, DC_BRUSH, DEFAULT_CHARSET, DEFAULT_PITCH,
+    DEFAULT_QUALITY, DeleteObject, FF_DONTCARE, GetStockObject, GetSysColor, HBRUSH, HDC, HFONT,
+    HGDIOBJ, LOGFONTW, OUT_DEFAULT_PRECIS, SetDCBrushColor,
 };
 
-use super::super::user_data::BackgroundColorSlot;
+use crate::native::win32::{best_effort, informational};
 
 /// Cached GDI resources realizing one node's fully resolved `VisualStyle`.
 ///
@@ -254,6 +254,7 @@ pub(crate) struct StyleCache {
     interaction: HashMap<NodeId, ControlState>,
     theme: Theme,
     host: HostSettings,
+    locale: Locale,
     /// The window's DPI: fonts are realized at their logical size times
     /// its scale (`native::dpi`), so text fills the room layout made.
     dpi: u32,
@@ -295,6 +296,18 @@ impl StyleCache {
         self.host.text_scale
     }
 
+    /// Records the language text is drawn for; returns whether it changed.
+    pub(crate) fn set_locale(&mut self, locale: Locale) -> bool {
+        let changed = self.locale != locale;
+        self.locale = locale;
+        changed
+    }
+
+    /// The language text is drawn for.
+    pub(crate) const fn locale(&self) -> &Locale {
+        &self.locale
+    }
+
     /// Records the window's DPI; returns whether it changed (every realized
     /// font must then be realized again).
     pub(crate) fn set_dpi(&mut self, dpi: u32) -> bool {
@@ -314,17 +327,16 @@ impl StyleCache {
     /// Resolves and stores `id`'s style for the given node kind, override,
     /// and disabled flag, returning the realized resources.
     ///
-    /// Storing the result also drops the *previous* `ControlStyle` for this
-    /// node, which is what frees the GDI handles the last resolution
-    /// created — style realization and style disposal are the same
-    /// operation here, so neither can be forgotten.
+    /// Also returns the style this one replaces. The control still names
+    /// its font until it is sent the new one, so the caller drops the old
+    /// style only then: dropping it frees the font (L6-F27).
     pub(crate) fn realize(
         &mut self,
         id: NodeId,
         kind: rustnative_core::NodeKind,
         style_override: &StyleOverride,
         disabled: bool,
-    ) -> &ControlStyle {
+    ) -> (&ControlStyle, Option<ControlStyle>) {
         let state = if disabled {
             ControlState::Disabled
         } else {
@@ -340,8 +352,8 @@ impl StyleCache {
             host,
             &mut self.pool,
         );
-        self.realized.insert(id, resolved);
-        &self.realized[&id]
+        let retired = self.realized.insert(id, resolved);
+        (&self.realized[&id], retired)
     }
 
     /// Records `id`'s live interaction state, returning whether it changed
@@ -359,10 +371,12 @@ impl StyleCache {
         true
     }
 
-    /// Drops everything realized for `id`, freeing its GDI handles.
-    pub(crate) fn forget(&mut self, id: NodeId) {
-        self.realized.remove(&id);
+    /// Forgets `id`, returning the style its control still uses, to be
+    /// dropped once the control is destroyed or given another.
+    #[must_use]
+    pub(crate) fn forget(&mut self, id: NodeId) -> Option<ControlStyle> {
         self.interaction.remove(&id);
+        self.realized.remove(&id)
     }
 
     /// Drops interaction state for every node no longer in the tree.
@@ -376,73 +390,20 @@ impl StyleCache {
     }
 }
 
-/// A brush for `hwnd`'s cached background color.
+/// The system's own brush that paints with whatever colour its device
+/// context names, set to `color` in `hdc`.
 ///
-/// A window with nothing cached reads back the slot's zeroed initial value,
-/// which is `RGB(0, 0, 0)` — so this always answers with *some* brush rather
-/// than an `Option`. That is the right shape: the caller
-/// (`container_proc`'s `WM_ERASEBKGND`) reaches this only for windows of
-/// this crate's own container class, every one of which has its background
-/// color written by `Renderer::apply_control_style` before it can be asked
-/// to paint.
-///
-/// Container windows paint their own background from `container_proc`,
-/// which — unlike the `WM_CTLCOLOR*` path — has no route back to the
-/// `Renderer` and therefore no route to that node's [`ControlStyle`]. The
-/// resolved color reaches it through the container's own `GWLP_USERDATA`
-/// (see `native::user_data`), and this function turns that color into a
-/// brush.
-///
-/// The brush comes from a small process-wide cache rather than being
-/// created per call. `WM_ERASEBKGND` arrives on every repaint of every
-/// container — many times a second during a drag-resize — and an earlier
-/// revision created and destroyed a brush on each one; that is the
-/// standards audit's P2.30 finding. A UI uses a handful of distinct
-/// background colors, so the cache stays tiny, and its entries are
-/// intentionally kept for the life of the process: they are shared by every
-/// container painting that color, so there is no single owner that could
-/// safely free one, and bounding it instead by *color count* means it
-/// cannot grow with the number of nodes, repaints, or windows.
-pub(crate) fn background_brush_for(hwnd: HWND) -> HBRUSH {
-    cached_brush(BackgroundColorSlot::get(hwnd))
-}
-
-/// The process-wide color-to-brush cache backing [`background_brush_for`].
-pub(crate) fn cached_brush(color: COLORREF) -> HBRUSH {
-    use std::sync::Mutex;
-    use std::sync::OnceLock;
-
-    /// A cached `HBRUSH`, wrapped so the cache can be `Send`.
-    ///
-    /// GDI brush handles are not thread-affine (unlike an `HDC` or an
-    /// `HWND`'s message queue): `FillRect` accepts a brush created on any
-    /// thread. The wrapper exists because `HBRUSH` is a raw pointer type
-    /// and so is `!Send` by default, not because there is thread-affinity
-    /// to work around.
-    struct SharedBrush(HBRUSH);
-
-    // SAFETY: see the type's own doc comment — an `HBRUSH` is an opaque GDI
-    // handle with no thread affinity, and every access here is additionally
-    // serialized by the `Mutex` below.
-    unsafe impl Send for SharedBrush {}
-
-    static CACHE: OnceLock<Mutex<HashMap<COLORREF, SharedBrush>>> = OnceLock::new();
-    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-
-    // A poisoned lock here means a previous caller panicked mid-insert. The
-    // map itself is still structurally intact (a `HashMap` insert either
-    // happened or did not), and the alternative — propagating the panic
-    // from inside a `WNDPROC` — is strictly worse, so the guard is taken
-    // either way.
-    let mut cache = cache.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let entry = cache.entry(color).or_insert_with(|| {
-        // SAFETY: `CreateSolidBrush` takes a plain `COLORREF` value and no
-        // pointer arguments. A null return means GDI handle exhaustion,
-        // which callers treat as "no brush" via `FillRect` simply failing —
-        // it is never dereferenced here.
-        SharedBrush(unsafe { CreateSolidBrush(color) })
-    });
-    entry.0
+/// Containers paint through this rather than through brushes of their own:
+/// a brush kept per colour grows with every colour ever painted, and each
+/// frame of a colour transition, each cell of a heat map, is a new one
+/// (L6-F26). There is nothing here to keep, share, or free.
+pub(crate) fn dc_brush(hdc: HDC, color: COLORREF) -> HBRUSH {
+    // SAFETY: `hdc` is a device context the caller is painting into, or a
+    // dead one, which the call refuses; a stock object needs no freeing.
+    unsafe {
+        informational(SetDCBrushColor(hdc, color));
+        GetStockObject(DC_BRUSH)
+    }
 }
 
 /// Makes `hwnd` translucent, or fully opaque again.
@@ -456,7 +417,6 @@ pub(crate) fn cached_brush(color: COLORREF) -> HBRUSH {
 /// is why this is best effort: the node stays opaque, and nothing else
 /// about it changes.
 pub(crate) fn set_opacity(hwnd: HWND, opacity: f32) {
-    use crate::native::win32::best_effort;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW,
         WS_EX_LAYERED,
@@ -477,7 +437,7 @@ pub(crate) fn set_opacity(hwnd: HWND, opacity: f32) {
         // SAFETY: as above; only the documented `WS_EX_LAYERED` bit is
         // toggled, and `SetWindowLongPtrW` returns the previous value
         // rather than a status.
-        crate::native::win32::informational(unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next) });
+        informational(unsafe { SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next) });
     }
     if opaque {
         return;
@@ -498,7 +458,6 @@ pub(crate) fn set_opacity(hwnd: HWND, opacity: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::test_support::TestWindow;
 
     #[test]
     fn control_style_drop_frees_every_gdi_handle_it_created() {
@@ -596,34 +555,30 @@ mod tests {
         assert!(!resolved.background_brush.is_null());
     }
 
+    // L6-F26: one brush per colour, kept for good, ran the process out of
+    // GDI objects; so the colours are what this varies.
     #[test]
-    fn the_background_brush_cache_returns_one_handle_per_color() {
-        let first = TestWindow::new();
-        let second = TestWindow::new();
-        BackgroundColorSlot::set(first.hwnd, 0x00AA_BBCC);
-        BackgroundColorSlot::set(second.hwnd, 0x00AA_BBCC);
-
-        let one = background_brush_for(first.hwnd);
-        let two = background_brush_for(second.hwnd);
-        assert_eq!(
-            one, two,
-            "two windows sharing a background color must share one cached brush (P2.30)"
-        );
-    }
-
-    #[test]
-    fn the_background_brush_cache_survives_repeated_erases_without_exhausting_gdi() {
-        // The pre-cache implementation created and destroyed a brush on
-        // every `WM_ERASEBKGND`. This drives the same call path far past
-        // the process GDI quota to prove the cached path allocates once
-        // per color rather than once per erase.
-        let window = TestWindow::new();
-        BackgroundColorSlot::set(window.hwnd, 0x0001_0203);
-        let first = background_brush_for(window.hwnd);
-        for _ in 0..20_000 {
-            let brush = background_brush_for(window.hwnd);
-            assert_eq!(brush, first, "every erase of the same color reuses the one brush");
+    fn painting_ever_new_colours_creates_no_gdi_objects() {
+        use windows_sys::Win32::Graphics::Gdi::{CreateCompatibleDC, DeleteDC, GetDCBrushColor};
+        use windows_sys::Win32::System::Threading::{
+            GR_GDIOBJECTS, GetCurrentProcess, GetGuiResources,
+        };
+        let _exclusive = crate::native::harness::exclusive();
+        // SAFETY: a memory device context, deleted below.
+        let hdc = unsafe { CreateCompatibleDC(std::ptr::null_mut()) };
+        // SAFETY: the current process's pseudo-handle; no pointers.
+        let objects = || unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
+        let before = objects();
+        for color in 0..2_000 {
+            assert!(!dc_brush(hdc, color).is_null());
+            // SAFETY: the live context above.
+            assert_eq!(unsafe { GetDCBrushColor(hdc) }, color, "painted in the colour asked for");
         }
+        // Other tests create and free a few at the same time.
+        let grown = objects().saturating_sub(before);
+        assert!(grown < 1_000, "{grown} more GDI objects after 2000 colours");
+        // SAFETY: created above; deleted once.
+        unsafe { DeleteDC(hdc) };
     }
 
     #[test]

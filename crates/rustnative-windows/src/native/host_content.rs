@@ -12,7 +12,12 @@
 //!   `Capability::WebContent`), so `host_content` builds the
 //!   application's fallback. Recorded in `BUILD_STATUS.md`.
 //!
-//! Owed: the system media transport controls (SMTC) and picture-in-picture
+//! Both are the oldest interfaces Windows still has (`MCIWnd`, Video for
+//! Windows). They parse whatever file they are handed inside this process,
+//! and neither is developed any further, so give `Media` a file the
+//! application trusts. The replacement is Media Foundation.
+//!
+//! Owed: that replacement, and the system media transport controls (SMTC) and picture-in-picture
 //! for media, both `WinRT` APIs outside `windows-sys`.
 
 use rustnative_core::{HostContent, Size};

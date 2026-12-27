@@ -296,14 +296,14 @@ panic = 1
 let_ignore = 16
 
 [crates."rustnative-windows"]
-unsafe = 550  # U36: `OutputDebugStringW` in crash.rs; `ImmGetContext`, `ImmNotifyIME`, `ImmReleaseContext` in ime.rs
-allow = 32
+unsafe = 506  # U36: `OutputDebugStringW` in crash.rs; `ImmGetContext`, `ImmNotifyIME`, `ImmReleaseContext` in ime.rs
+allow = 31
 allow_bare = 0
-expect_attr = 47
+expect_attr = 41
 unwrap = 0
 expect = 2
 panic = 0
-let_ignore = 26
+let_ignore = 13
 
 [examples."adoption-android"]
 unsafe = 0

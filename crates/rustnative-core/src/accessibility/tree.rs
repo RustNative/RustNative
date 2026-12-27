@@ -127,7 +127,7 @@ impl AccessibilityTree {
                     id: node.id,
                     info: node.accessibility.clone(),
                     parent: inherited,
-                    text: node.text.clone(),
+                    text: node.told_text().map(str::to_owned),
                     disabled: node.disabled,
                 },
             );
@@ -162,7 +162,7 @@ impl AccessibilityTree {
                 {
                     if let Some(element) = self.nodes.get_mut(&node.id) {
                         element.info = node.accessibility.clone();
-                        element.text.clone_from(&node.text);
+                        element.text = node.told_text().map(str::to_owned);
                         element.disabled = node.disabled;
                     }
                 }
@@ -292,7 +292,7 @@ impl AccessibilityTree {
                         id,
                         info: node.accessibility.clone(),
                         parent: inherited,
-                        text: node.text.clone(),
+                        text: node.told_text().map(str::to_owned),
                         disabled: node.disabled,
                     },
                 );

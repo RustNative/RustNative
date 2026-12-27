@@ -558,6 +558,26 @@ fn a_tree_that_takes_over_a_focused_node_goes_on_composing_in_it() {
     }
 }
 
+// A host whose input method lost the text while the node kept the focus.
+#[test]
+fn a_composition_its_host_ends_is_committed_once_with_the_focus_where_it_was() {
+    let (mut application, editors) = application();
+    application.dispatch(Event::FocusGained { target: node(0) });
+    let composing = |text: &str| Event::Composition {
+        target: Some(node(0)),
+        composition: Composition::Updated { text: text.to_owned(), cursor: 1 },
+    };
+    application.dispatch(composing("日"));
+    assert!(application.end_composition(WindowId::PRIMARY));
+    let expected = Editor { text: "日".to_owned(), ..Editor::default() };
+    assert_eq!(editors.borrow()["first"], expected);
+    assert!(!application.end_composition(WindowId::PRIMARY), "nothing is composed now");
+    assert_eq!(editors.borrow()["first"], expected);
+    // The focus stayed: it goes on composing there.
+    application.dispatch(composing("本"));
+    assert_eq!(editors.borrow()["first"].preedit.as_deref(), Some("本"));
+}
+
 fn application() -> (Application, Editors) {
     let editors = Editors::default();
     let page = Page::new(Rc::clone(&editors));

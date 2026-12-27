@@ -24,7 +24,9 @@ use std::sync::{Arc, OnceLock};
 use gio::prelude::*;
 use glib::translate::IntoGlib as _;
 use rustnative_core::services::Redirects;
-use rustnative_core::{CertificatePins, HttpRequest, HttpResponse, HttpService, ServiceError};
+use rustnative_core::{
+    CertificatePins, HostPins, HttpRequest, HttpResponse, HttpService, ServiceError,
+};
 use soup::prelude::*;
 
 /// The SHA-256 digest of `bytes`, by GLib.
@@ -142,8 +144,16 @@ async fn send(
     let uri = glib::Uri::parse(request.url(), glib::UriFlags::ENCODED)
         .map_err(|error| ServiceError::new(format!("`{}` is not a URL: {error}", request.url())))?;
     let host = uri.host().map(|host| host.to_string()).unwrap_or_default();
-    let pinned = pins.is_pinned(&host);
-    if pinned && uri.scheme() != "https" {
+    let digests = match pins.lookup(&host) {
+        HostPins::Pinned(digests) => Some(digests),
+        HostPins::NotPinned => None,
+        HostPins::NotPlain => {
+            return Err(ServiceError::new(format!(
+                "{host:?} is not a plain host, and may be a pinned one"
+            )));
+        }
+    };
+    if digests.is_some() && uri.scheme() != "https" {
         return Err(ServiceError::new(format!(
             "{host} is pinned, and cannot be reached over plain HTTP"
         )));
@@ -217,8 +227,7 @@ async fn send(
         })
     };
     let outcome =
-        exchange(&message, &cancellable, pinned, pins, &host, &refused, request.response_limit())
-            .await;
+        exchange(&message, &cancellable, digests, &host, &refused, request.response_limit()).await;
     timer.abort();
     if let Some(reason) = refused.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take() {
         return Err(ServiceError::new(reason));
@@ -238,16 +247,14 @@ async fn send(
 async fn exchange(
     message: &soup::Message,
     cancellable: &gio::Cancellable,
-    pinned: bool,
-    pins: &CertificatePins,
+    digests: Option<Vec<[u8; 32]>>,
     host: &str,
     refused: &Arc<std::sync::Mutex<Option<String>>>,
     limit: usize,
 ) -> Result<Vec<u8>, glib::Error> {
-    if pinned {
+    if let Some(digests) = digests {
         message.add_flags(soup::MessageFlags::NEW_CONNECTION | soup::MessageFlags::NO_REDIRECT);
-        let (pins, host, cancel, verdict) =
-            (pins.clone(), host.to_owned(), cancellable.clone(), Arc::clone(refused));
+        let (host, cancel, verdict) = (host.to_owned(), cancellable.clone(), Arc::clone(refused));
         // Runs on the HTTP thread as the handshake completes, before the
         // request is written.
         // Connected by name: the binding's typed handler assumes a stream
@@ -273,7 +280,7 @@ async fn exchange(
                         certificate.property::<Option<glib::ByteArray>>("certificate")
                     })
                     .and_then(|der| sha256(&der));
-                if !digest.is_some_and(|digest| pins.allows(&host, &digest)) {
+                if !digest.is_some_and(|digest| digests.contains(&digest)) {
                     *verdict.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
                         Some(format!("{host}'s certificate matches none of its pins"));
                     cancel.cancel();
@@ -518,7 +525,7 @@ mod tests {
 
     #[test]
     fn a_pinned_host_is_refused_over_plain_http_and_on_a_mismatch() {
-        let pins = CertificatePins::new().pin("example.com", [0; 32]);
+        let pins = CertificatePins::new().pin("example.com", [0; 32]).unwrap();
         let http = SoupHttp::new().with_pins(pins);
         let outcome = run(http.execute(HttpRequest::get("http://example.com/")));
         assert!(outcome.is_err_and(|error| error.to_string().contains("plain HTTP")));

@@ -106,6 +106,8 @@ windows-sys = { version = ">=0.59, <=0.61", features = [
     "Win32_System_Pipes",
     # Milestone 57: secure storage.
     "Win32_Security_Credentials",
+    # U42: the isolated worker's AppContainer (L6-F18).
+    "Win32_Security_Isolation",
 ] }
 
 [workspace.lints.rust]

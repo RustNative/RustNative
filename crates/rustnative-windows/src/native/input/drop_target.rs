@@ -23,15 +23,14 @@ use std::path::PathBuf;
 use rustnative_core::{DragData, DropEffect, Event, NodeId, Point};
 use windows::Win32::Foundation::POINTL;
 use windows::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, IDataObject, TYMED_HGLOBAL};
-use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
 use windows::Win32::System::Ole::{
     DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE, DROPEFFECT_NONE, IDropTarget,
     RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
 };
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
 use windows_sys::Win32::Foundation::{HWND, POINT};
-use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 
+use super::super::dpi::node_point;
 use super::super::runtime::Runtime;
 use super::super::win32::{best_effort, ignored_by_contract};
 use super::pointer::{deepest_child_at, interested_ancestor};
@@ -72,13 +71,9 @@ pub(crate) fn register(runtime: &mut Runtime) {
 /// Revokes the registration made by [`register`]; called from `WM_DESTROY`
 /// while the window still exists, as `RevokeDragDrop` requires.
 pub(crate) fn revoke(hwnd: HWND) {
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "a window that never registered refuses the revoke, and the window is going away either way"
-    )]
     // SAFETY: `hwnd` is live inside its own `WM_DESTROY`. Revoking a window
     // that never registered (OLE was unavailable) is a refused no-op.
-    let _ = unsafe { RevokeDragDrop(handle(hwnd)) };
+    ignored_by_contract(unsafe { RevokeDragDrop(handle(hwnd)) });
 }
 
 /// Forgets the registration `revoke` ended, once the window's runtime can
@@ -163,25 +158,8 @@ fn read_text(data: &IDataObject) -> Option<String> {
     let mut medium = unsafe { data.GetData(&raw const request) }.ok()?;
     // SAFETY: as in `read_files`.
     let global = unsafe { medium.u.hGlobal };
-    // SAFETY: `global` is the `CF_UNICODETEXT` global just returned.
-    let pointer = unsafe { GlobalLock(global) }.cast::<u16>();
-    let text = if pointer.is_null() {
-        None
-    } else {
-        let mut length = 0usize;
-        // SAFETY: `CF_UNICODETEXT` data is a NUL-terminated UTF-16 buffer,
-        // locked (and so stable) until the unlock below.
-        while unsafe { *pointer.add(length) } != 0 {
-            length += 1;
-        }
-        // SAFETY: `length` initialized units were just walked above.
-        let units = unsafe { std::slice::from_raw_parts(pointer, length) };
-        let text = String::from_utf16_lossy(units);
-        // SAFETY: pairs the successful lock above. Unlocking reports the
-        // remaining lock count through its error channel, not a failure.
-        ignored_by_contract(unsafe { GlobalUnlock(global) });
-        Some(text)
-    };
+    // SAFETY: the `CF_UNICODETEXT` global just returned, released below.
+    let text = unsafe { crate::ffi::global_text(global.0) };
     // SAFETY: as in `read_files`.
     unsafe { ReleaseStgMedium(&raw mut medium) };
     text
@@ -197,13 +175,7 @@ fn target_at(runtime: &Runtime, screen: POINT) -> Option<NodeId> {
 }
 
 fn local(runtime: &Runtime, id: NodeId, screen: POINT) -> Point {
-    let mut point = screen;
-    if let Some(object) = runtime.renderer.registry.get(id) {
-        // SAFETY: `object.hwnd()` is a live HWND from this window's
-        // registry; `point` is a valid, exclusively borrowed `POINT`.
-        let _ = unsafe { ScreenToClient(object.hwnd(), &raw mut point) };
-    }
-    Point::new(point.x, point.y)
+    node_point(&runtime.renderer, id, screen).unwrap_or(Point::new(screen.x, screen.y))
 }
 
 /// Delivers a drag event to `target` and returns the component's answer.
@@ -212,7 +184,7 @@ fn ask(runtime: &mut Runtime, event: Event) -> DropEffect {
     if runtime.dispatch_or_quit(event) { runtime.input.drag.effect } else { DropEffect::None }
 }
 
-fn enter(runtime: &mut Runtime, data: DragData, screen: POINT) -> DropEffect {
+pub(crate) fn enter(runtime: &mut Runtime, data: DragData, screen: POINT) -> DropEffect {
     runtime.input.drag.data = Some(data.clone());
     runtime.input.drag.target = target_at(runtime, screen);
     match runtime.input.drag.target {

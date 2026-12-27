@@ -28,32 +28,33 @@
 //! exists before any of them is positioned, so geometry does not depend on
 //! the order operations happened to arrive in.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use rustnative_core::{
     AnimatedProperty, AnimatedValue, ControlState, Frame, LayoutCache, LayoutEngine, NodeId,
     NodeKind, Overflow, Point, Rect, Scalar, Size, StyleOverride, Theme, Transition, TreeDiff,
     TreeNode, TreeOp, TreeSnapshot, VirtualRange, VisualStyle,
 };
-use windows_sys::Win32::Foundation::{HWND, RECT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::InvalidateRect;
+use windows_sys::Win32::Foundation::{HWND, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::HFONT;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_STYLE, GetClientRect, GetParent, GetWindowLongPtrW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE,
-    SWP_NOZORDER, SendMessageW, SetParent, SetWindowPos, ShowWindow, WM_SETFONT, WS_VISIBLE,
+    GWL_STYLE, GetParent, GetWindowLongPtrW, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOZORDER,
+    SendMessageW, SetParent, SetWindowPos, ShowWindow, WM_SETFONT, WS_VISIBLE,
 };
 
 use super::super::EnableWindow;
 use super::super::measure::WindowsIntrinsicMeasurer;
 use super::super::registry::{NativeObject, NativeObjectRegistry};
 use super::super::user_data::BackgroundColorSlot;
+use super::super::util::{client_rect, focus_window, focused_window, invalidate, within};
 use super::super::win32::{best_effort, ignored_by_contract, informational};
 use super::accessibility::AccessibilityBridge;
 use super::animated::AnimatedOverrides;
 use super::controls;
 use super::pool::ControlPool;
 use super::scrolling::{ScrollState, dimension_to_u32};
-use super::styling::StyleCache;
+use super::styling::{ControlStyle, StyleCache};
 use super::virtual_list::VirtualLists;
 use crate::Error;
 
@@ -72,6 +73,9 @@ pub(crate) struct Renderer {
     /// the next render means a panic or an error interrupted the last one
     /// half-applied (L6-F23).
     interrupted: bool,
+    /// Set when a window the keyboard was in was moved into another, until
+    /// [`Renderer::take_keyboard_moved`].
+    keyboard_moved: bool,
     layout: HashMap<NodeId, Rect>,
     /// The rectangle each object was last moved to, with the object it was
     /// — so a relayout moves only what moved. Moving every object on every
@@ -95,6 +99,9 @@ pub(crate) struct Renderer {
     /// Native windows a removal parked for an insertion in the same render
     /// to take back — see `rendering::pool`.
     pool: ControlPool,
+    /// The mappers that ever ran on a node's object, for each on which any
+    /// did (`mappers::applying`).
+    mapped: HashMap<NodeId, BTreeSet<u64>>,
     /// Each native surface's last reported size, so a relayout that did not
     /// change it does not tell the application to rebuild its swapchain.
     /// The size and DPI each surface was last reported at.
@@ -146,6 +153,7 @@ impl Renderer {
             styles: StyleCache::default(),
             snapshot: TreeSnapshot::default(),
             interrupted: false,
+            keyboard_moved: false,
             layout: HashMap::new(),
             positioned: HashMap::new(),
             animated: AnimatedOverrides::default(),
@@ -155,6 +163,7 @@ impl Renderer {
             scroll: ScrollState::default(),
             virtual_lists: VirtualLists::default(),
             pool: ControlPool::default(),
+            mapped: HashMap::new(),
             surface_sizes: HashMap::new(),
             dpi: None,
             scale_dpi: crate::native::dpi::BASELINE_DPI,
@@ -202,13 +211,33 @@ impl Renderer {
         // The writes these make to the native controls are muted where they
         // happen (`controls::update_text`, `native_controls::sync`,
         // `tabs::select`); mappers and foreign factories run unmuted.
+        let focused = self.holder_of_focus(window);
+        // A node that stays may leave a container that goes or is replaced,
+        // which Windows destroys with all that is inside: it is taken out
+        // first, and put where it belongs at its own operation, the last.
         for operation in diff.operations() {
-            self.apply_operation(operation, window)?;
+            if let TreeOp::Move { id, parent, .. } = operation {
+                if diff.previous(*id).is_some_and(|old| old.parent != *parent) {
+                    self.reparent(*id, None, window);
+                }
+            }
+        }
+        let removed = diff
+            .operations()
+            .iter()
+            .filter_map(|operation| match operation {
+                TreeOp::Remove(node) => Some((node.id, node.parent)),
+                _ => None,
+            })
+            .collect();
+        for operation in diff.operations() {
+            self.apply_operation(operation, &removed, window)?;
         }
         // Whatever no insertion took back is not coming back (see
         // `rendering::pool`).
         if !self.pool.is_empty() {
-            self.pool.drain();
+            let accessibility = &mut self.accessibility;
+            self.pool.drain(|hwnd| accessibility.forget(hwnd));
         }
 
         self.collect_appearance_transitions(&diff);
@@ -232,8 +261,36 @@ impl Renderer {
         if layout_invalidated || restyle_all {
             self.relayout(window);
         }
+        // The window has the keyboard when the node that had it can no longer
+        // use it, as when that is gone (`destroy`), and `sync_focus` tells the
+        // node. Windows leaves it in what a hidden or disabled container
+        // holds, gives it to the container around a hidden control, and to
+        // nobody when a control is disabled.
+        if focused.is_some_and(|id| {
+            self.snapshot.contains(id) && !crate::native::input::takes_keys(&self.snapshot, id)
+        }) {
+            focus_window(window);
+        }
         self.interrupted = false;
         Ok(())
+    }
+
+    /// The node the keyboard is in, also where it is in a window its control
+    /// has beside or inside its own. Only such a window costs a walk: every
+    /// render asks this, mostly with the keyboard in `window` itself, in a
+    /// node's control or in another window.
+    fn holder_of_focus(&self, window: HWND) -> Option<NodeId> {
+        let focus = focused_window();
+        if within(window, std::iter::once(focus as isize)).is_empty() {
+            return None;
+        }
+        self.registry.id_for_hwnd(focus).or_else(|| {
+            let holds = |node: &&TreeNode| {
+                let object = self.registry.get(node.id);
+                object.is_some_and(|object| object.content_hwnd().is_none() && has_focus(object))
+            };
+            self.snapshot.nodes().find(holds).map(|node| node.id)
+        })
     }
 
     /// Whether the last render stopped half-way, leaving native objects
@@ -250,7 +307,7 @@ impl Renderer {
         // Windows the application lent are handed back first: dropping the
         // registry destroys containers, and with them anything still
         // parented inside.
-        self.registry.release_borrowed_foreign();
+        self.registry.release_what_outlives_the_window();
         let fresh = Self { dpi: self.dpi, scale_dpi: self.scale_dpi, ..Self::new() };
         // Dropping the old renderer's registry destroys its windows.
         *self = fresh;
@@ -258,8 +315,13 @@ impl Renderer {
 
     /// Records the system settings styles follow; a change restyles every
     /// node and lays the window out again at the next render.
-    pub(crate) fn set_host_settings(&mut self, host: super::styling::HostSettings) {
-        if self.styles.set_host_settings(host) {
+    pub(crate) fn set_host_settings(
+        &mut self,
+        host: super::styling::HostSettings,
+        locale: rustnative_core::Locale,
+    ) {
+        let relocated = self.styles.set_locale(locale);
+        if self.styles.set_host_settings(host) || relocated {
             self.restyle_all = true;
         }
     }
@@ -267,20 +329,17 @@ impl Renderer {
     /// Runs layout for the whole window and applies the result to every
     /// native object.
     pub(crate) fn relayout(&mut self, window: HWND) {
-        let mut client = RECT::default();
-        // SAFETY: `window` is a live HWND owned by this renderer's window
-        // for the duration of `relayout`; `client` is a valid, exclusively
-        // borrowed `RECT` for `GetClientRect` to write into.
-        let read_client_rect = unsafe { GetClientRect(window, &raw mut client) } != 0;
+        let read_client_rect = client_rect(window);
         // Best effort: a zeroed `RECT` lays the tree out at zero size,
         // which is the correct result for a window with no client area
         // (minimized, or mid-destruction) and self-corrects on the next
         // `WM_SIZE`.
         best_effort(
-            read_client_rect,
+            read_client_rect.is_some(),
             "GetClientRect(window)",
             "layout falls back to a zero-size client",
         );
+        let client = read_client_rect.unwrap_or_default();
 
         // Win32 reports device pixels; layout runs in logical ones.
         let dpi = crate::native::dpi::dpi_of(window);
@@ -590,7 +649,13 @@ impl Renderer {
         }
     }
 
-    fn apply_operation(&mut self, operation: &TreeOp, window: HWND) -> Result<(), Error> {
+    /// `removed` is the parent of each node the diff removes.
+    fn apply_operation(
+        &mut self,
+        operation: &TreeOp,
+        removed: &HashMap<NodeId, Option<NodeId>>,
+        window: HWND,
+    ) -> Result<(), Error> {
         match operation {
             TreeOp::Insert(node) => self.insert_node(node, window),
             TreeOp::Update(node) => self.update_node(node, window),
@@ -599,7 +664,7 @@ impl Renderer {
                 Ok(())
             }
             TreeOp::Remove(node) => {
-                self.remove_or_park(node, window);
+                self.remove_or_park(node, removed, window);
                 Ok(())
             }
         }
@@ -614,12 +679,8 @@ impl Renderer {
         // A foreign object's accessibility is its own: no subclass.
         if let Some(object) = self.registry.get(node.id).filter(|_| node.foreign.is_none()) {
             AccessibilityBridge::attach(object.hwnd(), node.kind);
-            // Creation applied the text; registered text mappers still run
-            // (a replacement overrides what creation wrote).
-            crate::mappers::apply(object.hwnd(), node, crate::MappedProperty::Text, (), || {});
         }
-        self.apply_semantics_and_style(node);
-        Ok(())
+        self.apply_node(node, true)
     }
 
     /// Realizes `node` on a native window a removal in this same render
@@ -630,13 +691,12 @@ impl Renderer {
     /// is given everything that is a property of the *node*: its text, its
     /// semantics, its style. Only the registry's idea of which node it
     /// belongs to changes, which is what makes a recycled row answer as the
-    /// row it now is.
+    /// row it now is. What the last row put on it is off already
+    /// ([`undress`]).
     fn reuse_node(&mut self, node: &TreeNode, parent: HWND) -> Result<bool, Error> {
-        // A foreign object is one factory's, not interchangeable.
-        if node.foreign.is_some() {
-            return Ok(false);
-        }
-        let Some(object) = self.pool.take(parent, node.kind) else {
+        let mappers = crate::mappers::applying(node);
+        let tag = node.control.as_ref().map(super::native_controls::tag);
+        let Some(object) = self.pool.take(parent, node.kind, tag, &mappers) else {
             return Ok(false);
         };
         if let Err(error) = self.registry.insert(node.id, object) {
@@ -647,29 +707,47 @@ impl Renderer {
             }
             return Err(error);
         }
-        self.apply_semantics_and_style(node);
-        // The `EN_CHANGE` this write sends is muted where it is written
-        // (`controls::update_text`).
-        controls::update_text(&self.registry, node)?;
+        self.apply_node(node, false)?;
         Ok(true)
     }
 
-    fn update_node(&mut self, node: &TreeNode, window: HWND) -> Result<(), Error> {
-        if controls::needs_replacement(&self.registry, node) {
-            self.remove_node(node.id);
-            return self.insert_node(node, window);
+    /// Everything of `node`'s that its native object shows, on an object
+    /// just created, taken back from the pool, or kept: one path, so no way
+    /// to a control skips a mapper or a property. A `created` control was
+    /// given its text already, so only the mappers registered for it run;
+    /// not a text field, which is created empty (`controls::create_simple`).
+    fn apply_node(&mut self, node: &TreeNode, created: bool) -> Result<(), Error> {
+        let mappers = crate::mappers::applying(node);
+        if !mappers.is_empty() {
+            self.mapped.entry(node.id).or_default().extend(mappers);
         }
-
         self.apply_semantics_and_style(node);
         let Some(hwnd) = self.registry.get(node.id).map(NativeObject::hwnd) else {
             return Ok(());
         };
         let registry = &self.registry;
-        // Muted like every write this renderer makes: see `reuse_node`.
-        crate::mappers::apply(hwnd, node, crate::MappedProperty::Text, Ok(false), || {
-            controls::update_text(registry, node)
+        let has_text = created && node.kind != NodeKind::TextInput;
+        controls::mask(hwnd, node, || {
+            // The `EN_CHANGE` this write sends is muted where it is written
+            // (`controls::update_text`).
+            crate::mappers::apply(hwnd, node, crate::MappedProperty::Text, Ok(false), || {
+                if has_text { Ok(false) } else { controls::update_text(registry, node) }
+            })
         })?;
+        if let Some(NativeObject::Control { companion: Some(companion), .. }) =
+            self.registry.get(node.id)
+        {
+            super::native_controls::follow(hwnd, *companion, node.control.as_ref());
+        }
         Ok(())
+    }
+
+    fn update_node(&mut self, node: &TreeNode, window: HWND) -> Result<(), Error> {
+        if controls::needs_replacement(&self.registry, node) {
+            self.remove_node(node.id, window);
+            return self.insert_node(node, window);
+        }
+        self.apply_node(node, false)
     }
 
     /// Both post-realization passes every insert and update needs, in the
@@ -689,19 +767,38 @@ impl Renderer {
             crate::mappers::apply(hwnd, node, crate::MappedProperty::Style, (), || {
                 self.apply_control_style(node);
             });
-        } else {
-            self.apply_control_style(node);
         }
         self.apply_opacity(node.id);
     }
 
     /// Removes `id`'s native object, destroying it.
-    fn remove_node(&mut self, id: NodeId) {
-        self.forget_node(id);
+    fn remove_node(&mut self, id: NodeId, window: HWND) {
+        // Dropped after the window that uses it is gone.
+        let _style = self.forget_node(id);
         if let Some(object) = self.registry.remove(id) {
-            self.accessibility.forget(object.hwnd());
-            object.destroy();
+            self.destroy(object, window);
         }
+    }
+
+    /// Destroys the native object of a node that is gone, and what is parked
+    /// inside it.
+    ///
+    /// If the keyboard was in it, no node has focus afterwards, as in the
+    /// headless, terminal and web backends: the window itself has the
+    /// keyboard, so shortcuts and Tab still arrive. The control hears that
+    /// it lost the keyboard while it still exists, which is where an input
+    /// method ends its composition. What is inside a container is removed
+    /// before it, or was taken out of it (`render`).
+    fn destroy(&mut self, object: NativeObject, window: HWND) {
+        if has_focus(&object) {
+            focus_window(window);
+        }
+        let accessibility = &mut self.accessibility;
+        if object.content_hwnd().is_some() {
+            self.pool.discard_within(object.hwnd(), |hwnd| accessibility.forget(hwnd));
+        }
+        accessibility.forget(object.hwnd());
+        object.destroy();
     }
 
     /// Removes `node`, parking its native object for reuse when `node` is
@@ -711,33 +808,58 @@ impl Renderer {
     /// this deliberately does not `forget` them: the same window is about
     /// to answer for a different row, and tearing that down only to build
     /// it again is the churn recycling exists to avoid.
-    fn remove_or_park(&mut self, node: &TreeNode, window: HWND) {
-        if !self.is_virtual_item(node) || node.foreign.is_some() {
-            self.remove_node(node.id);
+    ///
+    /// A surface is never parked: a render thread may hold its window (B2).
+    /// Nor is a foreign object, whose kind is a surface's too, nor a control
+    /// the keyboard is in: the next row would get the next key, the rest of
+    /// a composition and the focus (re-review R3).
+    fn remove_or_park(
+        &mut self,
+        node: &TreeNode,
+        removed: &HashMap<NodeId, Option<NodeId>>,
+        window: HWND,
+    ) {
+        if !self.is_virtual_item(node, removed) || node.kind == NodeKind::Surface {
+            self.remove_node(node.id, window);
             return;
         }
         let parent = self.native_parent(node, window);
-        self.forget_node(node.id);
-        if let Some(object) = self.registry.remove(node.id) {
-            self.pool.put(parent, node.kind, object);
+        let mappers = self.mapped.remove(&node.id).unwrap_or_default();
+        // Dropped after the window names its font no more, or is gone.
+        let style = self.forget_node(node.id);
+        let Some(object) = self.registry.remove(node.id) else { return };
+        let mapped = !mappers.is_empty();
+        if !has_focus(&object) && undress(&object, style.as_ref(), mapped, &mut self.accessibility)
+        {
+            self.pool.put(parent, node.kind, object, mappers);
+        } else {
+            self.destroy(object, window);
         }
     }
 
     /// Everything the renderer holds about a node that is leaving,
-    /// independent of what happens to its native window.
-    fn forget_node(&mut self, id: NodeId) {
+    /// independent of what happens to its native window. Returns the style
+    /// that window still uses.
+    #[must_use]
+    fn forget_node(&mut self, id: NodeId) -> Option<ControlStyle> {
         self.animated.forget(id);
         self.removed_nodes.push(id);
-        self.styles.forget(id);
         self.layout.remove(&id);
         self.positioned.remove(&id);
+        self.mapped.remove(&id);
+        self.styles.forget(id)
     }
 
-    /// Whether `node` is inside a virtual list, and so interchangeable with
-    /// the rows around it.
-    fn is_virtual_item(&self, node: &TreeNode) -> bool {
+    /// Whether `node`, which is being removed, was inside a virtual list
+    /// that stays, and so interchangeable with the rows around it. The
+    /// snapshot is already the next one: a row's own nodes are in `removed`.
+    fn is_virtual_item(&self, node: &TreeNode, removed: &HashMap<NodeId, Option<NodeId>>) -> bool {
         let mut parent = node.parent;
         while let Some(id) = parent {
+            if let Some(above) = removed.get(&id) {
+                parent = *above;
+                continue;
+            }
             let Some(ancestor) = self.snapshot.get(id) else {
                 return false;
             };
@@ -749,16 +871,30 @@ impl Renderer {
         false
     }
 
+    /// Puts `id`'s window into `parent`'s, or `window` itself. Windows takes
+    /// the keyboard from a window it reparents, so it is given back.
     fn reparent(&mut self, id: NodeId, parent: Option<NodeId>, window: HWND) {
         let Some(object) = self.registry.get(id) else {
             return;
         };
+        let focus = has_focus(object).then(focused_window);
         let parent_hwnd = self.parent_hwnd(parent, window);
         // SAFETY: both handles are live native windows owned by this
         // renderer's registry (or the top-level window it renders into).
         //
         // `SetParent` returns the *previous* parent handle, not a status.
         informational(unsafe { SetParent(object.hwnd(), parent_hwnd) });
+        if let Some(focus) = focus {
+            focus_window(focus);
+            self.keyboard_moved = true;
+        }
+    }
+
+    /// Whether a window the keyboard was in was moved into another since the
+    /// last call: what was composed in it is discarded (`container.rs`,
+    /// `WM_KILLFOCUS`), though no node lost the focus.
+    pub(crate) fn take_keyboard_moved(&mut self) -> bool {
+        std::mem::take(&mut self.keyboard_moved)
     }
 
     /// Realizes `node`'s resolved `visual_style` (font, foreground, and
@@ -780,33 +916,32 @@ impl Renderer {
         let content_hwnd = object.content_hwnd();
 
         let style_override = self.animated_override(node);
-        let style = self.styles.realize(node.id, node.kind, &style_override, node.disabled);
+        let (style, retired) =
+            self.styles.realize(node.id, node.kind, &style_override, node.disabled);
         let font = style.font;
         let background = style.background;
         let (border, radius) = (style.border, style.radius);
 
-        if !font.is_null() {
-            // SAFETY: `hwnd`/`content_hwnd` are live HWNDs owned by this
-            // renderer's registry; `font` is a valid `HFONT` kept alive in
-            // the style cache for at least as long as any control can still
-            // reference it (until the next realization or node removal
-            // replaces/frees it); `WM_SETFONT`'s `lParam` of `1` requests
-            // an immediate redraw, a documented valid value.
-            //
-            // `WM_SETFONT` is documented to return no meaningful value.
-            unsafe {
-                informational(SendMessageW(hwnd, WM_SETFONT, font as WPARAM, 1));
-                if let Some(content_hwnd) = content_hwnd {
-                    informational(SendMessageW(content_hwnd, WM_SETFONT, font as WPARAM, 1));
-                }
+        // A null font is the system's own: what a control that loses its
+        // typography goes back to, never the font about to be freed
+        // (L6-F27). One that had none keeps what it has, which for a
+        // foreign object is its application's.
+        if !font.is_null() || retired.as_ref().is_some_and(|style| !style.font.is_null()) {
+            // `font` is kept alive in the style cache, and then by `retired`,
+            // for as long as any control can still reference it.
+            for hwnd in std::iter::once(hwnd).chain(content_hwnd) {
+                set_font(hwnd, font, true);
             }
         }
+
+        // No control names its font any more.
+        drop(retired);
 
         match node.kind {
             // This container-only slot is reserved for the resolved
             // background `COLORREF` (read back by the `WM_ERASEBKGND`
             // handler in `container_proc`, through
-            // `styling::background_brush_for`), never aliased with the
+            // `BackgroundColorSlot`), never aliased with the
             // `Runtime` pointer stored there for top-level windows — see
             // `user_data`'s module docs.
             NodeKind::Column | NodeKind::Row => {
@@ -818,10 +953,11 @@ impl Renderer {
             }
             // A canvas clears to its node's background before drawing, so
             // an unstyled canvas matches the container it sits in.
-            NodeKind::Canvas => crate::native::graphics::canvas::set_background(
-                hwnd,
-                Some(colorref_to_color(background)),
-            ),
+            NodeKind::Canvas => {
+                let color = Some(colorref_to_color(background));
+                crate::native::graphics::canvas::set_background(hwnd, color);
+                crate::native::graphics::canvas::set_locale(hwnd, self.styles.locale());
+            }
             // A leaf's own padding insets its text.
             NodeKind::Label | NodeKind::TextInput => super::padding::set(
                 hwnd,
@@ -834,17 +970,14 @@ impl Renderer {
             NodeKind::TabBar | NodeKind::Control | NodeKind::Surface => {}
         }
 
-        // SAFETY: `hwnd` is a live HWND owned by this renderer's registry;
-        // a null `lpRect` is `InvalidateRect`'s documented way to
-        // invalidate the entire client area.
-        unsafe {
-            // `EnableWindow` returns the window's *previous* disabled state.
-            ignored_by_contract(EnableWindow(hwnd, i32::from(!node.disabled)));
-            let invalidated = InvalidateRect(hwnd, std::ptr::null(), 1) != 0;
-            // Best effort: a missed invalidation means the control keeps
-            // its current pixels until something else repaints it.
-            best_effort(invalidated, "InvalidateRect", "the control repaints on the next paint");
-        }
+        set_enabled(hwnd, !node.disabled);
+        // Best effort: a missed invalidation means the control keeps its
+        // current pixels until something else repaints it.
+        best_effort(
+            invalidate(hwnd, true),
+            "InvalidateRect",
+            "the control repaints on the next paint",
+        );
     }
 
     fn position_node(&mut self, id: NodeId) {
@@ -1175,18 +1308,100 @@ impl Renderer {
 /// which also answers "no" for every child of a window not yet shown — as
 /// every window is during its first render, which is exactly when a hidden
 /// screen most needs hiding.
-fn set_visible(hwnd: HWND, visible: bool) {
-    // SAFETY: `hwnd` is a live window owned by the renderer's registry;
-    // `GWL_STYLE` is a documented index.
-    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
-    #[allow(clippy::cast_possible_wrap, reason = "a single fixed style bit")]
-    let already = style & (WS_VISIBLE as isize) != 0;
-    if already == visible {
+pub(super) fn set_visible(hwnd: HWND, visible: bool) {
+    if is_shown(hwnd) == visible {
         return;
     }
     // SAFETY: as above; `ShowWindow` returns the previous visibility, not
     // a status.
     informational(unsafe { ShowWindow(hwnd, if visible { SW_SHOWNA } else { SW_HIDE }) });
+}
+
+/// Whether `hwnd` itself is shown, whatever it is in (see [`set_visible`]).
+pub(super) fn is_shown(hwnd: HWND) -> bool {
+    // SAFETY: `hwnd` is a live window owned by the renderer's registry;
+    // `GWL_STYLE` is a documented index.
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+    #[allow(clippy::cast_possible_wrap, reason = "a single fixed style bit")]
+    let visible = style & (WS_VISIBLE as isize) != 0;
+    visible
+}
+
+/// Gives `hwnd` a font to draw with; a null one is the system's own.
+fn set_font(hwnd: HWND, font: HFONT, redraw: bool) {
+    // SAFETY: a live window owned by the renderer's registry. The message
+    // returns nothing.
+    let sent = unsafe { SendMessageW(hwnd, WM_SETFONT, font as WPARAM, isize::from(redraw)) };
+    informational(sent);
+}
+
+/// Whether the person can use `hwnd`.
+pub(super) fn set_enabled(hwnd: HWND, enabled: bool) {
+    // SAFETY: a live window owned by the renderer's registry; answers
+    // whether it was disabled.
+    ignored_by_contract(unsafe { EnableWindow(hwnd, i32::from(enabled)) });
+}
+
+/// Whether the keyboard is in `object`: in its own windows, or in any inside
+/// them.
+fn has_focus(object: &NativeObject) -> bool {
+    let focus = focused_window();
+    if focus.is_null() {
+        return false;
+    }
+    let companion = match object {
+        NativeObject::Control { companion, .. } => *companion,
+        _ => None,
+    };
+    [Some(object.hwnd()), companion].contains(&Some(focus))
+        || !within(object.hwnd(), std::iter::once(focus as isize)).is_empty()
+}
+
+/// Takes off `object` what the node leaving it put on it, before another
+/// node may have it, and answers whether one may. Not a mapper's to skip
+/// (reviews B1 and B5): a Replace mapper runs instead of the code that would
+/// write over the last row's.
+///
+/// Always: the font, which is freed with `style` (`L6-F27`), and what was
+/// typed, which may be a secret (`L6-F28`). A field that keeps it is not
+/// given away. A native control's last state is forgotten, so that the next
+/// row's is written even where it is the same: the person may have scrolled
+/// its list since. The rest where `mapped`, that is, where a mapper ran and
+/// will run again (`pool`); elsewhere the built-in code writes all of it.
+fn undress(
+    object: &NativeObject,
+    style: Option<&ControlStyle>,
+    mapped: bool,
+    accessibility: &mut AccessibilityBridge,
+) -> bool {
+    let hwnd = object.hwnd();
+    if style.is_some_and(|style| !style.font.is_null()) {
+        for hwnd in std::iter::once(hwnd).chain(object.content_hwnd()) {
+            set_font(hwnd, std::ptr::null_mut(), false);
+        }
+    }
+    super::native_controls::forget(hwnd);
+    if !mapped {
+        return !controls::holds_typing(object) || controls::empty(object);
+    }
+    accessibility.clear(hwnd);
+    set_visible(hwnd, true);
+    set_enabled(hwnd, true);
+    match object {
+        NativeObject::Container { viewport, content } => {
+            super::shape::set_shape(*viewport, None, 0);
+            for hwnd in [*viewport, *content] {
+                BackgroundColorSlot::set(hwnd, 0);
+            }
+        }
+        NativeObject::Canvas(_) => crate::native::graphics::canvas::set_background(hwnd, None),
+        NativeObject::Label(_) | NativeObject::TextInput(_) => {
+            super::padding::set(hwnd, None, matches!(object, NativeObject::TextInput(_)));
+        }
+        NativeObject::Button(_) => super::padding::set_button(hwnd, None),
+        _ => {}
+    }
+    controls::empty(object) || !controls::holds_typing(object)
 }
 
 /// A native surface's new size, waiting to be reported to its component.

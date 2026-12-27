@@ -14,10 +14,11 @@
 //!
 //! Two behaviors are decided by system state a test process cannot fake:
 //! hover (`WM_MOUSELEAVE` fires from where the *real* cursor is) and the
-//! system clipboard. Their tests are `#[ignore]`d with a reason naming what
-//! they need, rather than degraded into passing without checking anything,
-//! and CI runs them explicitly (`cargo test -- --ignored` on the Windows
-//! runner). A development shell that is denied the clipboard
+//! system clipboard, which on a desktop holds what its user copied. Their
+//! tests are `#[ignore]`d with a reason naming what they need, rather than
+//! degraded into passing without checking anything, and CI runs them
+//! explicitly (`cargo test -- --ignored` on the Windows runner, whose
+//! clipboard is nobody's). A development shell that is denied the clipboard
 //! (`OpenClipboard` failing with `ERROR_ACCESS_DENIED`, as a job object with
 //! UI restrictions does) reports them as ignored, not passed.
 
@@ -26,9 +27,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Application, ColumnStyle, Component, ComponentContext,
-    DropEffect, Event, GamepadButton, GamepadSource, GamepadState, InputInterest, InputRequests,
-    LayoutStyle, Node, NodeId, Overflow, PointerPhase, Size, SizeMode, Window, WindowId,
+    AccessibilityInfo, AccessibilityRole, Application, ClipboardAction, ColumnStyle, Component,
+    ComponentContext, Composition, DragData, DropEffect, Event, GamepadButton, GamepadSource,
+    GamepadState, InputInterest, InputRequests, LayoutStyle, Node, NodeId, Overflow, Point,
+    PointerButton, PointerButtons, PointerKind, PointerPhase, Rect, Size, SizeMode, Window,
+    WindowId,
 };
 use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -43,7 +46,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::harness::NativeHarness;
 use super::input::gamepad::{GAMEPAD_TIMER_ID, GamepadInputState};
-use super::input::{gamepad, ime, pointer};
+use super::input::{drop_target, gamepad, ime, pointer};
 
 type Log = Rc<RefCell<Vec<String>>>;
 
@@ -70,7 +73,14 @@ fn describe(event: &Event) -> String {
             format!("down:{}@{},{}{pen}", name(*target), pointer.position().x, pointer.position().y)
         }
         Event::PointerMove { target, pointer } => {
-            format!("move:{}@{},{}", name(*target), pointer.position().x, pointer.position().y)
+            // As every move had: only what differs is written.
+            let held = if pointer.kind() == PointerKind::Pen {
+                format!(" {:?}", pointer.buttons())
+            } else {
+                String::new()
+            };
+            let Point { x, y } = pointer.position();
+            format!("move:{}@{x},{y}{held}", name(*target))
         }
         Event::PointerUp { target, pointer } => {
             format!("up:{}@{},{}", name(*target), pointer.position().x, pointer.position().y)
@@ -80,14 +90,14 @@ fn describe(event: &Event) -> String {
         Event::PointerLeave { target } => format!("leave:{}", name(*target)),
         Event::Wheel { target, delta } => format!("wheel:{}:{delta:?}", name(*target)),
         Event::Gesture { target, gesture } => format!("gesture:{}:{gesture:?}", name(*target)),
-        Event::Clipboard { action, .. } => format!("clip:{action:?}"),
+        Event::Clipboard { action, .. } => clipboard_action(action).to_owned(),
         Event::ClipboardChanged { .. } => "clipboard-changed".to_owned(),
         Event::KeyUp { key, .. } => format!("keyup:{key:?}"),
         Event::KeyDown { key, .. } => format!("keydown:{key:?}"),
         Event::Composition { composition, .. } => format!("ime:{composition:?}"),
         Event::TextInput { text, .. } => format!("text:{text}"),
-        Event::DragEnter { target, data, .. } => {
-            format!("dragenter:{}:{}", name(*target), data.files().len())
+        Event::DragEnter { target, data, position: Point { x, y } } => {
+            format!("dragenter:{}:{}@{x},{y}", name(*target), data.files().len())
         }
         Event::DragOver { target, .. } => format!("dragover:{}", name(*target)),
         Event::DragLeave { target } => format!("dragleave:{}", name(*target)),
@@ -178,6 +188,10 @@ impl Component for Probe {
                 let effect =
                     if data.files().is_empty() { DropEffect::None } else { DropEffect::Copy };
                 input.set_drop_effect(effect);
+            }
+            Event::Composition { composition: Composition::Updated { cursor, .. }, .. } => {
+                let along = i32::try_from(*cursor).expect("a short text");
+                input.set_caret_area("editor", Rect::new(8 * along + 5, 10, 2, 20));
             }
             _ => {}
         }
@@ -477,6 +491,24 @@ impl Drop for CtrlHeld {
     }
 }
 
+/// What `native_clipboard_paste_and_change_notification` puts on the clipboard.
+const PASTED: &str = "pasted from the M25 test";
+
+/// Which kind of action came. A pasted text may be the user's own, and a
+/// failed assertion prints what was recorded, so the text is never in it.
+fn clipboard_action(action: &ClipboardAction) -> &'static str {
+    match action {
+        ClipboardAction::Copy => "clip:Copy",
+        ClipboardAction::Cut => "clip:Cut",
+        ClipboardAction::Paste { text: None } => "clip:Paste, no text",
+        ClipboardAction::Paste { text: Some(text) } if text == PASTED => {
+            "clip:Paste, the test's text"
+        }
+        ClipboardAction::Paste { text: Some(_) } => "clip:Paste, another text",
+        ClipboardAction::PasteFailed => "clip:PasteFailed",
+    }
+}
+
 /// Ctrl+C on the focused node delivers the key press, then a copy; the key
 /// release arrives as `KeyUp`. No clipboard access is needed for either.
 ///
@@ -517,7 +549,7 @@ fn native_copy_shortcut_and_key_up() {
 /// Catches: a paste reported without its text, and a clipboard listener that
 /// was never registered.
 #[test]
-#[ignore = "needs clipboard access, which a UI-restricted job object denies (see module docs)"]
+#[ignore = "opens the clipboard, on a desktop its user's own: run it in a window station of its own; CI runs it with --ignored"]
 fn native_clipboard_paste_and_change_notification() {
     let fixture = Fixture::new();
     let mut application = fixture.application(false);
@@ -527,11 +559,10 @@ fn native_clipboard_paste_and_change_notification() {
     fixture.take();
 
     let _clipboard = crate::services::clipboard::test_lock();
-    let text = "pasted from the M25 test";
     let mut written = false;
     for _ in 0..20 {
         // Another process may hold the clipboard open momentarily.
-        if crate::services::clipboard::write_text_now(text).is_ok() {
+        if crate::services::clipboard::write_text_now(PASTED).is_ok() {
             written = true;
             break;
         }
@@ -554,10 +585,26 @@ fn native_clipboard_paste_and_change_notification() {
         let _ctrl = CtrlHeld::press();
         harness.post(top, WM_KEYDOWN, usize::from(b'V'), 0);
     }
-    assert_eq!(
-        fixture.take(),
-        vec!["keydown:Character('V')".to_owned(), format!("clip:Paste {{ text: Some({text:?}) }}")]
-    );
+    assert_eq!(fixture.take(), ["keydown:Character('V')", "clip:Paste, the test's text"]);
+}
+
+// Found with L6-F70: OLE's points are the screen's pixels, and a component's
+// are its own node's logical ones, as a press's have always been.
+#[test]
+fn a_drag_is_where_the_pointer_is_at_every_scale() {
+    let _forced = super::dpi::force_dpi(192);
+    let fixture = Fixture::new();
+    let mut application = fixture.application(false);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let corner = screen_rect(harness.expect_control(WindowId::PRIMARY, "zone"));
+    fixture.take();
+
+    let screen = POINT { x: corner.left + 40, y: corner.top + 20 };
+    harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+        drop_target::enter(runtime, DragData::default(), screen);
+    });
+    assert_eq!(fixture.take(), ["dragenter:zone:0@20,10"]);
 }
 
 /// A real Shell data object for two real files, driven through the
@@ -657,14 +704,13 @@ fn native_drop_target_negotiates_and_delivers_files() {
     assert_eq!(effect, DROPEFFECT_COPY);
     harness.pump();
 
+    let RECT { left, top, right, bottom } = screen_rect(zone);
+    let scale = harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.renderer.scale_dpi());
+    let middle = |from: i32, to: i32| super::dpi::to_logical((from + to) / 2 - from, scale);
+    let entered = format!("dragenter:zone:2@{},{}", middle(left, right), middle(top, bottom));
     assert_eq!(
         fixture.take(),
-        vec![
-            "dragenter:zone:2".to_owned(),
-            "dragleave:zone".to_owned(),
-            "dragenter:zone:2".to_owned(),
-            format!("drop:zone:{files:?}"),
-        ]
+        vec![entered.clone(), "dragleave:zone".to_owned(), entered, format!("drop:zone:{files:?}"),]
     );
 
     for pidl in pidls {
@@ -956,4 +1002,123 @@ fn a_pens_tilt_and_rotation_reach_the_component() {
     });
     let log = fixture.take();
     assert_eq!(log.first().map(String::as_str), Some("down:pad@5,6 altitude=45 azimuth=0 roll=90"));
+}
+
+/// L6-F41: a pen above the surface moved with its tip held down.
+#[test]
+fn a_hovering_pen_holds_nothing_and_its_barrel_button_is_the_secondary() {
+    const PT_PEN: i32 = 3;
+    const IN_CONTACT: u32 = 0x4;
+    const BARREL: u32 = 0x20;
+    let fixture = Fixture::new();
+    let mut application = fixture.application(false);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let pad = harness.expect_control(WindowId::PRIMARY, "pad");
+    let origin = screen_rect(pad);
+    fixture.take();
+    harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+        for flags in [0, IN_CONTACT, BARREL] {
+            let info = POINTER_INFO {
+                pointerType: PT_PEN,
+                pointerFlags: flags,
+                ptPixelLocation: POINT { x: origin.left + 5, y: origin.top + 6 },
+                ..POINTER_INFO::default()
+            };
+            pointer::touch_or_pen(runtime, pad, 3, PointerPhase::Move, &info, None);
+        }
+    });
+    let none = PointerButtons::none();
+    let expected = [none, none.with(PointerButton::Primary), none.with(PointerButton::Secondary)]
+        .map(|held| format!("move:pad@5,6 {held:?}"));
+    assert_eq!(fixture.take(), expected);
+}
+
+/// L6-F66: the candidate list opened in the window's corner, whatever the
+/// component drew.
+#[test]
+fn an_input_methods_candidates_open_at_the_caret_the_component_drew() {
+    use windows_sys::Win32::UI::Input::Ime::{
+        CANDIDATEFORM, ImmGetCandidateWindow, ImmGetContext, ImmReleaseContext,
+    };
+    // Where the thread's input method would open its list for `hwnd`.
+    fn candidates(hwnd: HWND) -> Option<(i32, i32, i32)> {
+        let mut form = CANDIDATEFORM::default();
+        // SAFETY: `hwnd` is live, `form` writable, and the context released.
+        unsafe {
+            let context = ImmGetContext(hwnd);
+            if context.is_null() {
+                return None;
+            }
+            ImmGetCandidateWindow(context, 0, &raw mut form);
+            ImmReleaseContext(hwnd, context);
+        }
+        Some((form.ptCurrentPos.x, form.ptCurrentPos.y, form.rcArea.top))
+    }
+
+    let fixture = Fixture::new();
+    let mut application = fixture.application(false);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let editor = harness.expect_control(WindowId::PRIMARY, "editor");
+    // SAFETY: `editor` is a live window of this thread.
+    unsafe { SetFocus(editor) };
+    harness.post(harness.hwnd(WindowId::PRIMARY), 0, 0, 0);
+    if candidates(editor).is_none() {
+        eprintln!("this session has no input contexts: the caret's place is not checked");
+        return;
+    }
+    for composition in [Composition::Started, Composition::Updated { text: "ab".into(), cursor: 2 }]
+    {
+        let target = Some(NodeId::from_key("editor"));
+        let said = Event::Composition { target, composition };
+        harness.with_runtime_mut(WindowId::PRIMARY, |runtime| runtime.dispatch_or_quit(said));
+    }
+    let dpi = harness.with_runtime_mut(WindowId::PRIMARY, |runtime| runtime.renderer.scale_dpi());
+    let device = |value| super::dpi::to_device(value, dpi);
+    let expected = Some((device(21), device(30), device(10)));
+    assert_eq!(candidates(editor), expected, "under the caret, and not over it");
+
+    // Another editor of the thread moved it; the next composition moves it back.
+    harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+        let other = runtime.input.carets.insert(NodeId::from_key("editor"), Rect::new(1, 1, 1, 1));
+        ime::set_caret_area(runtime, NodeId::from_key("editor"), Rect::new(1, 1, 1, 1));
+        runtime.input.carets.insert(NodeId::from_key("editor"), other.expect("it was said"));
+    });
+    assert_ne!(candidates(editor), expected);
+    harness.send(editor, ime::WM_IME_STARTCOMPOSITION, 0, 0);
+    assert_eq!(candidates(editor), expected);
+}
+
+/// L6-F75: a clipboard another program held was an empty one, so a paste
+/// replaced the selection with nothing.
+#[test]
+#[ignore = "opens the clipboard, on a desktop its user's own: run it in a window station of its own; CI runs it with --ignored"]
+fn a_paste_from_a_clipboard_that_cannot_be_opened_says_so() {
+    let fixture = Fixture::new();
+    let mut application = fixture.application(false);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let top = harness.hwnd(WindowId::PRIMARY);
+    fixture.take();
+
+    let _clipboard = crate::services::clipboard::test_lock();
+    let (opened, is_open) = std::sync::mpsc::channel();
+    let (done, is_done) = std::sync::mpsc::channel::<()>();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            // Where this session may not open it at all, nor may the paste.
+            let _held = crate::ffi::Clipboard::open();
+            opened.send(()).expect("the test waits");
+            // Ends when the test does, also by panicking.
+            is_done.recv().ok();
+        });
+        is_open.recv().expect("the thread runs");
+        {
+            let _ctrl = CtrlHeld::press();
+            harness.post(top, WM_KEYDOWN, usize::from(b'V'), 0);
+        }
+        drop(done);
+    });
+    assert_eq!(fixture.take(), ["keydown:Character('V')", "clip:PasteFailed"]);
 }

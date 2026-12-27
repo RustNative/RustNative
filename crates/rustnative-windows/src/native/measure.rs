@@ -13,7 +13,9 @@
 
 use rustnative_core::{IntrinsicMeasurer, NodeKind, Size, Typography};
 use windows_sys::Win32::Foundation::{HWND, RECT};
-use windows_sys::Win32::Graphics::Gdi::{DrawTextW, GetDC, HGDIOBJ, ReleaseDC, SelectObject};
+use windows_sys::Win32::Graphics::Gdi::{
+    DeleteObject, DrawTextW, GetDC, HGDIOBJ, ReleaseDC, SelectObject,
+};
 
 use super::win32::best_effort;
 
@@ -31,10 +33,15 @@ pub(crate) struct WindowsIntrinsicMeasurer {
 
 thread_local! {
     /// Fonts for measuring, by family, size, weight, and scale (in
-    /// thousandths) — a handful per application, kept for its life.
+    /// thousandths): a handful for most applications, and never more than
+    /// [`FONTS_KEPT`] (L6-F29).
     static FONTS: std::cell::RefCell<std::collections::HashMap<(String, u16, u16, u32), isize>> =
         std::cell::RefCell::new(std::collections::HashMap::new());
 }
+
+/// How many measuring fonts are kept; then they are freed and made anew. An
+/// application that animates a font's size asks for one after another.
+const FONTS_KEPT: usize = 64;
 
 /// What a measurement depends on: the kind (its padding and wrapping), the
 /// text, the width it may take, the font, and the text scale.
@@ -67,8 +74,16 @@ fn measuring_font(typography: &Typography, scale: f32) -> HGDIOBJ {
     let key =
         (typography.family.clone(), typography.size, typography.weight, text_scale_milli(scale));
     FONTS.with(|fonts| {
+        let mut fonts = fonts.borrow_mut();
+        if fonts.len() >= FONTS_KEPT && !fonts.contains_key(&key) {
+            for (_, font) in fonts.drain() {
+                // SAFETY: a font of this cache, selected into no device
+                // context: each measurement puts the context's own back.
+                let deleted = unsafe { DeleteObject(font as HGDIOBJ) } != 0;
+                best_effort(deleted || font == 0, "DeleteObject(font)", "one font leaks");
+            }
+        }
         *fonts
-            .borrow_mut()
             .entry(key)
             .or_insert_with(|| super::rendering::styling::create_font(typography, scale) as isize)
     }) as HGDIOBJ
@@ -134,6 +149,9 @@ impl WindowsIntrinsicMeasurer {
     ) -> Size {
         const DT_WORDBREAK: u32 = 0x0000_0010;
         const DT_CALCRECT: u32 = 0x0000_0400;
+        // `&` is drawn, by every control this backend creates, not read as
+        // the mark of a shortcut (L6-F29).
+        const DT_NOPREFIX: u32 = 0x0000_0800;
 
         let text = text.unwrap_or_default();
         if text.is_empty() {
@@ -194,6 +212,7 @@ impl WindowsIntrinsicMeasurer {
             max_width.map_or(i32::MAX / 4, |width| device((width - padding).max(1)));
         let mut rect = RECT { left: 0, top: 0, right: available_width, bottom: i32::MAX / 4 };
         let flags = DT_CALCRECT
+            | DT_NOPREFIX
             | if matches!(kind, NodeKind::Label) && max_width.is_some() { DT_WORDBREAK } else { 0 };
 
         // SAFETY: `hdc` was just validated non-null and is still owned by
@@ -289,5 +308,36 @@ mod tests {
         let size = measurer.measure(NodeKind::Label, Some(&huge), None);
         assert!(size.width > 0, "an enormous single line still measures to a usable width");
         assert!(size.height > 0);
+    }
+
+    // L6-F29: `&` was measured as the mark of a shortcut, so not at all.
+    #[test]
+    fn an_ampersand_takes_its_place_in_a_measurement() {
+        let window = TestWindow::new();
+        let measurer = WindowsIntrinsicMeasurer { window: window.hwnd, text_scale: 1.0, dpi: 96 };
+        for kind in [NodeKind::Label, NodeKind::Button] {
+            let without = measurer.measure(kind, Some("SaveClose"), None);
+            let with = measurer.measure(kind, Some("Save&Close"), None);
+            assert!(with.width > without.width, "{kind:?}: {with:?} and {without:?}");
+        }
+    }
+
+    // L6-F29: each size of text ever measured kept a font for good.
+    #[test]
+    fn measuring_ever_new_fonts_keeps_a_bounded_number() {
+        use windows_sys::Win32::System::Threading::{
+            GR_GDIOBJECTS, GetCurrentProcess, GetGuiResources,
+        };
+        // SAFETY: this process's pseudo-handle and a documented flag.
+        let objects = || unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) };
+        let window = TestWindow::new();
+        let measurer = WindowsIntrinsicMeasurer { window: window.hwnd, text_scale: 1.0, dpi: 96 };
+        let before = objects();
+        for size in 1..=400 {
+            let typography = Typography { size, ..Typography::default() };
+            measurer.measure_styled(NodeKind::Label, Some("text"), None, Some(&typography));
+        }
+        let kept = objects().saturating_sub(before);
+        assert!(kept <= 100, "{kept} GDI objects for 400 fonts");
     }
 }

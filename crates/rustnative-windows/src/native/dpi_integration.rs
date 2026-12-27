@@ -1,6 +1,9 @@
 //! Per-monitor DPI held end to end (`PLAN.md` Milestone 69, "Scale"): at
-//! 150 % the layout stays in logical pixels while every native control is
-//! placed, and every font created, at one and a half times that.
+//! every scale from 100 % to 250 % the layout stays in logical pixels while
+//! every native control is placed, and every font created, at that scale.
+//! The scale is imposed on the thread's windows (`dpi::force_dpi`): a window
+//! moving between two real monitors is checked on a machine that has them
+//! (OWED).
 
 use rustnative_core::{Application, Component, Event, Node, NodeId, Size, Window, WindowId};
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -58,25 +61,35 @@ fn sizes(harness: &NativeHarness, key: &str) -> (Size, (i32, i32)) {
 }
 
 #[test]
-fn at_150_percent_layout_is_logical_and_controls_are_scaled() {
-    let _forced = dpi::force_dpi(144);
+fn layout_is_logical_and_controls_are_scaled_at_every_scale_windows_offers() {
+    // 100 % to 250 %, in the steps Settings has.
+    for scale in [96, 120, 144, 168, 192, 216, 240] {
+        layout_is_logical_and_controls_are_scaled_at(scale);
+    }
+}
+
+fn layout_is_logical_and_controls_are_scaled_at(scale: u32) {
+    let _forced = dpi::force_dpi(scale);
     let mut application = Application::new(Scaled, Window::new("Scaled", Size::new(360, 240)));
     // SAFETY: `application` is declared before the harness and outlives it.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     assert_eq!(
         harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.renderer.scale_dpi()),
-        144
+        scale
     );
 
     for key in ["title", "go"] {
         let (logical, (width, height)) = sizes(&harness, key);
         let (expected_width, expected_height) = (
-            dpi::to_device(i32::try_from(logical.width).unwrap(), 144),
-            dpi::to_device(i32::try_from(logical.height).unwrap(), 144),
+            dpi::to_device(i32::try_from(logical.width).unwrap(), scale),
+            dpi::to_device(i32::try_from(logical.height).unwrap(), scale),
         );
         // Edges round independently, so a size may differ by one pixel.
-        assert!((width - expected_width).abs() <= 1, "{key}: {width} vs {expected_width}");
-        assert!((height - expected_height).abs() <= 1, "{key}: {height} vs {expected_height}");
+        assert!((width - expected_width).abs() <= 1, "{scale}: {key}: {width} vs {expected_width}");
+        assert!(
+            (height - expected_height).abs() <= 1,
+            "{scale}: {key}: {height} vs {expected_height}"
+        );
     }
 
     let root = harness.with_runtime(WindowId::PRIMARY, |runtime| {
@@ -86,7 +99,7 @@ fn at_150_percent_layout_is_logical_and_controls_are_scaled() {
     let mut client = RECT::default();
     // SAFETY: the primary window is live; `client` is a valid out-parameter.
     unsafe { GetClientRect(harness.hwnd(WindowId::PRIMARY), &raw mut client) };
-    let logical_client = u32::try_from(dpi::to_logical(client.right, 144)).unwrap();
+    let logical_client = u32::try_from(dpi::to_logical(client.right, scale)).unwrap();
     assert!(
         root.width.abs_diff(logical_client) <= 1,
         "the root fills the client area in logical pixels: {root:?} in {}",
@@ -94,5 +107,5 @@ fn at_150_percent_layout_is_logical_and_controls_are_scaled() {
     );
 
     let title = harness.expect_control(WindowId::PRIMARY, "title");
-    assert_eq!(font_height(&mut harness, title), -21, "a 14 px font is created at 21 px");
+    assert_eq!(font_height(&mut harness, title), -dpi::to_device(14, scale), "a 14 px font");
 }

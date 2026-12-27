@@ -183,6 +183,8 @@ impl UiaState {
                 (&node.accessibility, new_name.as_deref()),
                 // A system control announces its own caption changes.
                 !native_text,
+                // A masked field's contents are not announced (L6-F28).
+                !node.masked,
             );
             if info.elements() != node.accessibility.elements() {
                 diff_elements(
@@ -236,6 +238,7 @@ fn queue_info_changes(
     (old, old_name): (&AccessibilityInfo, Option<&str>),
     (new, new_name): (&AccessibilityInfo, Option<&str>),
     announce_name: bool,
+    announce_text: bool,
 ) {
     let mut changed = |property, old: VARIANT, new: VARIANT| {
         pending.push(Pending::Property { target, property, old, new });
@@ -278,7 +281,7 @@ fn queue_info_changes(
     let value_changed = old.value() != new.value();
     match (old.value(), new.value()) {
         (Some(AccessibleValue::Text(before)), Some(AccessibleValue::Text(after)))
-            if value_changed =>
+            if value_changed && announce_text =>
         {
             changed(UIA_ValueValuePropertyId, text(Some(before)), text(Some(after)));
         }
@@ -331,6 +334,7 @@ fn diff_elements(
                     host.with_element(Some(*id)),
                     (before.info(), before.info().name_hint()),
                     (after.info(), after.info().name_hint()),
+                    true,
                     true,
                 );
             }
@@ -386,9 +390,7 @@ fn element_provider(runtime: &mut Runtime, target: Target) -> Option<IRawElement
 fn host_provider(target: &Target) -> Result<IRawElementProviderFragmentRoot> {
     let target = *target;
     target.with_runtime(|runtime| {
-        provider_for_node(runtime, target.window, target.node)
-            .ok_or_else(|| windows::core::Error::from_hresult(target::UIA_E_ELEMENTNOTAVAILABLE))?
-            .cast()
+        provider_for_node(runtime, target.window, target.node).ok_or_else(gone)?.cast()
     })
 }
 
@@ -403,35 +405,41 @@ fn children_of(info: &AccessibilityInfo, parent: Option<NodeId>) -> Option<&[Vir
 /// `id`'s parent element (`None` for a top-level element) and its index
 /// among its siblings.
 fn locate(info: &AccessibilityInfo, id: NodeId) -> Option<(Option<NodeId>, usize)> {
-    fn search(
-        elements: &[VirtualElement],
-        parent: Option<NodeId>,
-        id: NodeId,
-    ) -> Option<(Option<NodeId>, usize)> {
+    let mut levels = vec![(None, info.elements())];
+    while let Some((parent, elements)) = levels.pop() {
         for (index, element) in elements.iter().enumerate() {
             if element.id() == id {
                 return Some((parent, index));
             }
-            if let Some(found) = search(element.info().elements(), Some(element.id()), id) {
-                return Some(found);
+            if !element.info().elements().is_empty() {
+                levels.push((Some(element.id()), element.info().elements()));
             }
         }
-        None
     }
-    search(info.elements(), None, id)
+    None
 }
 
 fn fragment(runtime: &mut Runtime, target: Target) -> Result<IRawElementProviderFragment> {
     element_provider(runtime, target).ok_or_else(windows::core::Error::empty)?.cast()
 }
 
-fn node_info(runtime: &Runtime, node: NodeId) -> Result<AccessibilityInfo> {
-    runtime
-        .renderer
-        .snapshot
-        .get(node)
-        .map(|node| node.accessibility.clone())
-        .ok_or_else(|| windows::core::Error::from_hresult(target::UIA_E_ELEMENTNOTAVAILABLE))
+fn node_info(runtime: &Runtime, node: NodeId) -> Result<&AccessibilityInfo> {
+    runtime.renderer.snapshot.get(node).map(|node| &node.accessibility).ok_or_else(gone)
+}
+
+fn gone() -> windows::core::Error {
+    windows::core::Error::from_hresult(target::UIA_E_ELEMENTNOTAVAILABLE)
+}
+
+/// The fragment for one of `target`'s node's elements, or the empty answer
+/// for "none there".
+fn element_fragment(
+    runtime: &mut Runtime,
+    target: Target,
+    element: Option<NodeId>,
+) -> Result<IRawElementProviderFragment> {
+    let element = element.ok_or_else(windows::core::Error::empty)?;
+    fragment(runtime, target.with_element(Some(element)))
 }
 
 fn navigate_children(
@@ -441,27 +449,23 @@ fn navigate_children(
 ) -> Result<IRawElementProviderFragment> {
     let target = *target;
     target.with_runtime(|runtime| {
-        let info = node_info(runtime, target.node)?;
-        let children = children_of(&info, parent).unwrap_or_default();
+        let children = children_of(node_info(runtime, target.node)?, parent).unwrap_or_default();
         let child = if first { children.first() } else { children.last() };
-        match child {
-            Some(child) => fragment(runtime, target.with_element(Some(child.id()))),
-            None => Err(windows::core::Error::empty()),
-        }
+        let child = child.map(VirtualElement::id);
+        element_fragment(runtime, target, child)
     })
 }
 
 fn navigate_parent(target: &Target) -> Result<IRawElementProviderFragment> {
     let target = *target;
     target.with_runtime(|runtime| {
-        let info = node_info(runtime, target.node)?;
         let element = target.element.ok_or_else(windows::core::Error::empty)?;
-        match locate(&info, element) {
-            Some((Some(parent), _)) => fragment(runtime, target.with_element(Some(parent))),
-            Some((None, _)) => provider_for_node(runtime, target.window, target.node)
+        let (parent, _) = locate(node_info(runtime, target.node)?, element).ok_or_else(gone)?;
+        match parent {
+            Some(parent) => element_fragment(runtime, target, Some(parent)),
+            None => provider_for_node(runtime, target.window, target.node)
                 .ok_or_else(windows::core::Error::empty)?
                 .cast(),
-            None => Err(windows::core::Error::from_hresult(target::UIA_E_ELEMENTNOTAVAILABLE)),
         }
     })
 }
@@ -469,21 +473,32 @@ fn navigate_parent(target: &Target) -> Result<IRawElementProviderFragment> {
 fn navigate_sibling(target: &Target, next: bool) -> Result<IRawElementProviderFragment> {
     let target = *target;
     target.with_runtime(|runtime| {
-        let info = node_info(runtime, target.node)?;
         let element = target.element.ok_or_else(windows::core::Error::empty)?;
-        let (parent, index) = locate(&info, element)
-            .ok_or_else(|| windows::core::Error::from_hresult(target::UIA_E_ELEMENTNOTAVAILABLE))?;
-        let siblings = children_of(&info, parent).unwrap_or_default();
-        let sibling = if next {
-            siblings.get(index + 1)
-        } else {
-            index.checked_sub(1).and_then(|i| siblings.get(i))
-        };
-        match sibling {
-            Some(sibling) => fragment(runtime, target.with_element(Some(sibling.id()))),
-            None => Err(windows::core::Error::empty()),
-        }
+        let info = node_info(runtime, target.node)?;
+        let (parent, index) = locate(info, element).ok_or_else(gone)?;
+        let siblings = children_of(info, parent).unwrap_or_default();
+        let sibling = if next { index.checked_add(1) } else { index.checked_sub(1) };
+        let sibling = sibling.and_then(|index| siblings.get(index)).map(VirtualElement::id);
+        element_fragment(runtime, target, sibling)
     })
+}
+
+/// The deepest of `elements` containing `point`, topmost first.
+fn hit(elements: &[VirtualElement], point: Point) -> Option<NodeId> {
+    // The bounds are the application's: added wider than they come.
+    let inside = |at: i32, from: i32, size: i32| {
+        (i64::from(from)..i64::from(from) + i64::from(size)).contains(&i64::from(at))
+    };
+    let mut found = None;
+    let mut level = elements;
+    while let Some(hit) = level.iter().rev().find(|element| {
+        let bounds = element.bounds();
+        inside(point.x, bounds.x, bounds.width) && inside(point.y, bounds.y, bounds.height)
+    }) {
+        found = Some(hit.id());
+        level = hit.info().elements();
+    }
+    found
 }
 
 /// The deepest virtual element of `target`'s node containing the screen
@@ -491,30 +506,11 @@ fn navigate_sibling(target: &Target, next: bool) -> Result<IRawElementProviderFr
 fn element_at(target: &Target, screen: Point) -> Result<IRawElementProviderFragment> {
     let target = *target;
     target.with_runtime(|runtime| {
+        let screen = windows_sys::Win32::Foundation::POINT { x: screen.x, y: screen.y };
+        let local = super::dpi::node_point(&runtime.renderer, target.node, screen);
         let info = node_info(runtime, target.node)?;
-        let hwnd = runtime
-            .renderer
-            .registry
-            .get(target.node)
-            .map(super::registry::NativeObject::hwnd)
-            .ok_or_else(windows::core::Error::empty)?;
-        let mut local = windows_sys::Win32::Foundation::POINT { x: screen.x, y: screen.y };
-        // SAFETY: `hwnd` is a live window from this runtime's registry;
-        // `local` is a valid, exclusively borrowed `POINT`.
-        unsafe { windows_sys::Win32::Graphics::Gdi::ScreenToClient(hwnd, &raw mut local) };
-        let mut found = None;
-        let mut level = info.elements();
-        while let Some(hit) = level.iter().rev().find(|element| {
-            let b = element.bounds();
-            local.x >= b.x && local.y >= b.y && local.x < b.x + b.width && local.y < b.y + b.height
-        }) {
-            found = Some(hit.id());
-            level = hit.info().elements();
-        }
-        match found {
-            Some(id) => fragment(runtime, target.with_element(Some(id))),
-            None => Err(windows::core::Error::empty()),
-        }
+        let found = local.and_then(|local| hit(info.elements(), local));
+        element_fragment(runtime, target, found)
     })
 }
 
@@ -682,7 +678,41 @@ pub(crate) fn release_window(runtime: &mut Runtime) -> Vec<Ready> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustnative_core::{AccessibilityRole, Rect};
+    use rustnative_core::{
+        AccessibilityRole, Application, ColumnStyle, Component, Event, LayoutStyle, Node, Rect,
+        Size, SizeMode, Window, WindowId,
+    };
+
+    use super::super::harness::NativeHarness;
+
+    /// A drawn node with two virtual elements.
+    struct Chart;
+
+    impl Component for Chart {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            let bar = |key: &str, left, top| {
+                let info = AccessibilityInfo::new(AccessibilityRole::Button).name(key);
+                VirtualElement::new(key, info, Rect::new(left, top, 50, 40))
+            };
+            let size = LayoutStyle::new().width(SizeMode::Fixed(200)).height(SizeMode::Fixed(60));
+            let chart = Node::column_with_layout("chart", [], size, ColumnStyle::new());
+            let info = AccessibilityInfo::new(AccessibilityRole::Canvas).name("Chart");
+            Node::column(
+                "root",
+                [chart.with_accessibility(info.element(bar("a", 0, 0)).element(bar("b", 60, 10)))],
+            )
+        }
+        fn update(&mut self, _: Event) {}
+    }
 
     fn element(key: &str, children: Vec<VirtualElement>) -> VirtualElement {
         let mut info = AccessibilityInfo::new(AccessibilityRole::Button);
@@ -701,5 +731,39 @@ mod tests {
         assert_eq!(locate(&info, NodeId::from_key("a2")), Some((Some(NodeId::from_key("a")), 1)));
         assert_eq!(locate(&info, NodeId::from_key("zzz")), None);
         assert_eq!(children_of(&info, Some(NodeId::from_key("a"))).map(<[_]>::len), Some(2));
+    }
+
+    // L6-F25: bounds the application gave, at the edge of the coordinates.
+    #[test]
+    fn a_point_is_found_in_bounds_that_end_past_the_last_coordinate() {
+        let info = AccessibilityInfo::new(AccessibilityRole::Button);
+        let edge = Rect::new(i32::MAX - 1, 0, i32::MAX, 10);
+        let elements = [VirtualElement::new("edge", info, edge)];
+        assert_eq!(hit(&elements, Point::new(i32::MAX, 5)), Some(NodeId::from_key("edge")));
+        assert_eq!(hit(&elements, Point::new(0, 5)), None);
+    }
+
+    // Found with L6-F70: an element's bounds are logical, UI Automation's points and
+    // rectangles are the screen's pixels.
+    #[test]
+    fn a_virtual_element_is_where_it_was_drawn_at_every_scale() {
+        let _forced = super::super::dpi::force_dpi(192);
+        let mut application = Application::new(Chart, Window::new("Chart", Size::new(320, 200)));
+        // SAFETY: `application` is declared first, so it outlives the harness.
+        let harness = unsafe { NativeHarness::attach(&mut application) };
+        let chart = harness.expect_control(WindowId::PRIMARY, "chart");
+        let window = harness.hwnd(WindowId::PRIMARY) as usize;
+        let node = NodeId::from_key("chart");
+        let target = Target { window, hwnd: chart as usize, node, element: None };
+        let origin = windows_sys::Win32::Foundation::POINT { x: 0, y: 0 };
+        let origin = super::super::util::client_to_screen(chart, origin).unwrap();
+
+        // Twice "b"'s logical middle; outside every element if taken as is.
+        let found = element_at(&target, Point::new(origin.x + 170, origin.y + 60)).unwrap();
+        // SAFETY: a live provider of this thread.
+        let bounds = unsafe { found.BoundingRectangle() }.unwrap();
+        let (x, y) = (f64::from(origin.x), f64::from(origin.y));
+        let place = [bounds.left - x, bounds.top - y, bounds.width, bounds.height];
+        assert_eq!(format!("{place:?}"), "[120.0, 20.0, 100.0, 80.0]");
     }
 }

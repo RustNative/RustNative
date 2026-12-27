@@ -18,19 +18,19 @@ use std::ptr::null;
 
 use rustnative_core::inspect::{InspectBackend, Lifetimes, MapperEntry, RealizedObject, node_name};
 use rustnative_core::{Color, NodeId, Platform, PlatformCapabilities, Rect, WindowId};
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
-use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, MapWindowPoints};
+use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetClientRect, GetParent, GetWindowRect, HWND_TOPMOST,
-    IsWindow, LWA_COLORKEY, PostMessageW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WM_CLOSE, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DestroyWindow, GetParent, HWND_TOPMOST, LWA_COLORKEY, PostMessageW,
+    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
+    WM_CLOSE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_POPUP,
 };
 
 use super::graphics::canvas;
 use super::rendering::Renderer;
 use super::runtime::Runtime;
-use super::util::{module_instance, wide};
+use super::util::{client_rect, client_to_screen, is_window, module_instance, wide, window_rect};
 use super::win32::{best_effort, ignored_by_contract};
 
 /// The overlay's key colour: drawn where nothing is, and keyed out.
@@ -48,14 +48,9 @@ pub(crate) struct WindowsInspect<'a> {
 }
 
 fn parent_rect(hwnd: HWND) -> Option<[i32; 4]> {
-    let mut rect = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    // SAFETY: `hwnd` is a live window the registry owns; `rect` is a
-    // valid out-parameter.
-    if unsafe { GetWindowRect(hwnd, &raw mut rect) } == 0 {
-        return None;
-    }
+    let rect = window_rect(hwnd)?;
     let mut points = [POINT { x: rect.left, y: rect.top }, POINT { x: rect.right, y: rect.bottom }];
-    // SAFETY: as above; the parent of a live child window is live (or
+    // SAFETY: the parent of a live child window is live (or
     // null, which maps to screen coordinates); `points` holds the two
     // points the count names.
     unsafe { MapWindowPoints(std::ptr::null_mut(), GetParent(hwnd), points.as_mut_ptr(), 2) };
@@ -150,15 +145,18 @@ impl InspectBackend for WindowsInspect<'_> {
 /// whether any was answered.
 pub(crate) fn poll(runtime: &Runtime) -> bool {
     let backend = WindowsInspect { window: runtime.window_id, renderer: &runtime.renderer };
-    let answered = runtime.with_application(|application| application.poll_inspection(&backend));
-    // Asked to close (the development loop restarting it): closed as the
-    // person closing the window would, so state is flushed and placement
-    // saved.
-    if runtime.with_application(rustnative_core::Application::take_quit_request) {
-        // SAFETY: posting to this runtime's own live window.
-        let _ = unsafe { PostMessageW(runtime.window, WM_CLOSE, 0, 0) };
+    runtime.with_application(|application| application.poll_inspection(&backend))
+}
+
+/// Asked to close, by the development loop restarting it or by a component:
+/// the primary window is closed as the person closing it would, so state is
+/// flushed and placement saved.
+pub(crate) fn close_primary() {
+    if let Some(primary) = super::window_handles::get(WindowId::PRIMARY) {
+        // SAFETY: a live window of this thread; the message has no pointers.
+        let posted = unsafe { PostMessageW(primary as HWND, WM_CLOSE, 0, 0) } != 0;
+        best_effort(posted, "PostMessageW(quit)", "the application stays open");
     }
-    answered
 }
 
 /// Shows, moves, redraws, or removes `runtime`'s overlay to match the
@@ -175,8 +173,7 @@ pub(crate) fn sync_overlay(runtime: &Runtime) {
     let list = draw(&HashMap::new()).and_then(|_| draw(&backend.window_rects()));
     let root = runtime.window;
     let existing = OVERLAYS.with(|overlays| overlays.borrow().get(&(root as isize)).copied());
-    // SAFETY: `IsWindow` accepts any value, stale or not.
-    let existing = existing.map(|hwnd| hwnd as HWND).filter(|hwnd| unsafe { IsWindow(*hwnd) } != 0);
+    let existing = existing.map(|hwnd| hwnd as HWND).filter(|hwnd| is_window(*hwnd));
     let Some(list) = list else {
         if let Some(overlay) = existing {
             // SAFETY: `overlay` is a live popup this module created.
@@ -235,15 +232,11 @@ fn create_overlay(root: HWND) -> Option<HWND> {
 
 /// Puts `overlay` exactly over `root`'s client area.
 fn place(root: HWND, overlay: HWND) {
-    let mut client = RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    let mut origin = POINT { x: 0, y: 0 };
-    // SAFETY: `root` is live; both out-parameters are valid.
-    let measured = unsafe {
-        GetClientRect(root, &raw mut client) != 0 && ClientToScreen(root, &raw mut origin) != 0
-    };
-    if !measured {
+    let (Some(client), Some(origin)) =
+        (client_rect(root), client_to_screen(root, POINT { x: 0, y: 0 }))
+    else {
         return;
-    }
+    };
     // SAFETY: both windows are live.
     let placed = unsafe {
         SetWindowPos(
@@ -264,6 +257,5 @@ fn place(root: HWND, overlay: HWND) {
 pub(crate) fn overlay_of(root: HWND) -> Option<HWND> {
     OVERLAYS
         .with(|overlays| overlays.borrow().get(&(root as isize)).map(|hwnd| *hwnd as HWND))
-        // SAFETY: `IsWindow` accepts any value.
-        .filter(|hwnd| unsafe { IsWindow(*hwnd) } != 0)
+        .filter(|hwnd| is_window(*hwnd))
 }

@@ -627,3 +627,81 @@ fn the_trace_keeps_no_panic_message() {
     assert!(text.contains("failure"), "the failure is traced: {text}");
     assert!(!text.contains(MARKER), "{text}");
 }
+
+/// A sign-in form whose password field is masked, and named as an app might.
+struct SignIn {
+    password: String,
+}
+
+impl Component for SignIn {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { password: MARKER.to_owned() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("form", [Node::text_input("secret", self.password.clone()).masked(true)])
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+// L6-F28
+#[test]
+fn a_recording_told_to_reveal_a_masked_field_still_withholds_it() {
+    let secret = NodeId::from_key("secret");
+    let mut app = Application::new(SignIn::new(()), Window::new("Form", Size::new(320, 200)));
+    app.start_recording(RecordingPolicy::default().reveal("secret"));
+    app.dispatch(Event::TextChanged { target: secret, value: MARKER.into() });
+    app.dispatch(Event::TextInput { target: Some(secret), text: MARKER.into() });
+    for character in MARKER.chars() {
+        app.dispatch(Event::KeyDown {
+            target: Some(secret),
+            key: KeyCode::Character(character),
+            modifiers: KeyModifiers::default(),
+        });
+    }
+    let recording = serde_json::to_string(&app.stop_recording().unwrap()).unwrap();
+    assert!(!recording.contains(MARKER), "{recording}");
+    assert!(!typed(&recording).contains(MARKER), "key by key: {recording}");
+    assert!(recording.contains("TextChanged"), "that it happened is kept: {recording}");
+}
+
+// L6-F28
+#[test]
+fn a_masked_field_tells_nobody_its_text() {
+    let info =
+        rustnative_core::AccessibilityInfo::new(rustnative_core::AccessibilityRole::TextInput)
+            .text_value(MARKER);
+    let field = Node::text_input("secret", MARKER).masked(true);
+    assert!(!format!("{field:?}").contains(MARKER), "{field:?}");
+    let field = field.with_accessibility(info);
+    assert!(!format!("{field:?}").contains(MARKER), "as its accessible value: {field:?}");
+    let wire = rustnative_core::wire::WireNode::from_node(&field);
+    assert!(!format!("{wire:?}").contains(MARKER), "{wire:?}");
+    let snapshot = rustnative_core::TreeSnapshot::from_node(&field).unwrap();
+    let node = snapshot.get(NodeId::from_key("secret")).unwrap();
+    assert_eq!(node.text.as_deref(), Some(MARKER), "the native field holds it");
+    assert_eq!(node.shown_text().unwrap().chars().count(), MARKER.chars().count());
+    assert!(!node.shown_text().unwrap().contains('z'));
+    assert!(!format!("{node:?}").contains(MARKER), "{node:?}");
+    assert_eq!(node.accessibility.value(), None, "nor the value the application described");
+    let tree = rustnative_core::AccessibilityTree::from_snapshot(&snapshot);
+    assert_eq!(tree.name_of(node.id), None, "a password is not its field's name");
+}
+
+// L6-F28
+#[test]
+fn a_masked_field_stays_masked_over_a_wire() {
+    use rustnative_core::wire::WireNode;
+    let field = Node::text_input("secret", "zq").masked(true);
+    let sent = serde_json::to_string(&WireNode::from_node(&field)).unwrap();
+    assert!(sent.contains(r#""kind":"text_input","value":"zq","masked":true"#), "{sent}");
+    let read: WireNode = serde_json::from_str(&sent).unwrap();
+    assert!(read.into_node().is_masked(), "{sent}");
+    let plain = serde_json::to_string(&WireNode::from_node(&Node::text_input("a", ""))).unwrap();
+    assert!(!plain.contains("masked"), "an older peer reads a plain field as before: {plain}");
+}

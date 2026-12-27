@@ -11,10 +11,14 @@ application — the person decides in Settings, which `open_settings` opens.
 
 | Permission | Read from | Portable state |
 |---|---|---|
-| Camera | `HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam` `Value`, and `…\webcam\NonPackaged` `Value` | `Deny` in either → `PermanentlyDenied`; otherwise `Granted` |
+| Camera | `HKCU\Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\webcam` `Value`, the same under `HKLM`, and `HKCU\…\webcam\NonPackaged` `Value` | `Deny` in any → `PermanentlyDenied`; otherwise `Granted` |
 | Microphone | `…\ConsentStore\microphone` (same shape) | same |
 | Location | `…\ConsentStore\location` (same shape) | same |
-| Notifications, Contacts, Photos, Bluetooth | not gated for desktop applications | `Granted` |
+| Notifications | `HKCU\…\PushNotifications` `ToastEnabled` | 0 → `PermanentlyDenied`; otherwise `Granted` (one application silenced in Settings is not visible to it) |
+| Contacts, Photos, Bluetooth | not gated for desktop applications | `Granted` |
+
+A value that is absent was never set, which Windows treats as allowed. One
+that cannot be read is a `ServiceError`, never an answer.
 
 `NotAsked`, `Limited`, and `Denied` do not occur on Windows for a desktop
 application: there is no prompt to not have been shown, no partial grant,

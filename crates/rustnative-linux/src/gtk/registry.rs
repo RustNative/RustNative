@@ -432,7 +432,17 @@ impl WindowRegistry {
         self.schedule_deferred(window);
         let unsaved = self.with_application(|application| application.has_unsaved_state());
         self.lifecycle.after_change(unsaved);
-        self.sync()
+        self.sync()?;
+        // Asked to end, by the development loop restarting the application
+        // or by a component: the primary window is closed as the person
+        // closing it would, so state is flushed and placement saved.
+        if self.with_application(rustnative_core::Application::take_quit_request) {
+            let primary = self.windows.get(&WindowId::PRIMARY).filter(|primary| !primary.destroyed);
+            if let Some(window) = primary.and_then(|primary| primary.window.as_ref()) {
+                window.close();
+            }
+        }
+        Ok(())
     }
 
     fn pump(&mut self, window: WindowId) -> Result<(), Error> {
@@ -485,12 +495,14 @@ impl WindowRegistry {
 
     fn close_requested(&mut self, window: WindowId) -> Result<(), Error> {
         self.dispatch(window, Event::WindowCloseRequested { window })?;
+        if !self.with_application(|application| application.close_answered(window)) {
+            return Ok(());
+        }
         // The primary window's close is the application's exit; any other
         // window leaves the application's set so `sync` closes it.
         if window == WindowId::PRIMARY {
             self.destroy(window);
         } else {
-            self.with_application(|application| application.close_window(window));
             self.sync()?;
         }
         Ok(())

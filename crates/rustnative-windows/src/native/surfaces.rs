@@ -21,20 +21,25 @@ use windows::Win32::UI::Shell::{
     ITaskbarList3, ShellLink, TBPF_NOPROGRESS, TBPF_NORMAL, TaskbarList,
 };
 use windows_core::{HSTRING, Interface, PCWSTR};
-use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Shell::{
-    NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_DELETE, NIM_MODIFY,
-    NIM_SETVERSION, NIN_BALLOONUSERCLICK, NOTIFYICON_VERSION_4, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_MESSAGE, NIM_ADD, NIM_DELETE, NIM_MODIFY, NIM_SETVERSION, NIN_BALLOONUSERCLICK, NIN_SELECT,
+    NINF_KEY, NOTIFYICON_VERSION_4,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, IDI_APPLICATION, LoadIconW, MF_STRING,
+    ChangeWindowMessageFilterEx, IDI_APPLICATION, MSGFLT_ALLOW, RegisterWindowMessageW,
     SetForegroundWindow, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenu, WM_APP,
-    WM_CONTEXTMENU, WM_LBUTTONUP,
+    WM_CONTEXTMENU,
 };
 
 use super::context::with_runtime;
 use super::runtime::Runtime;
 use super::util::wide;
+use super::win32::{best_effort, ignored_by_contract};
+use crate::services::notifications::{icon, set_face, set_message, tell};
+
+/// The icon chosen with the keyboard (`NIN_KEYSELECT` in `shellapi.h`).
+pub(crate) const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 
 /// The tray icon's callback message to the primary window.
 pub(crate) const WM_FRAMEWORK_TRAY: u32 = WM_APP + 8;
@@ -48,70 +53,90 @@ const PKEY_TITLE: PROPERTYKEY = PROPERTYKEY {
     pid: 2,
 };
 
-/// The tray's state on the primary window's runtime.
+/// The tray icon the application asked for, on the primary window's runtime.
 #[derive(Debug, Default)]
 pub(crate) struct Tray {
-    /// Whether the icon is added.
-    pub(crate) shown: bool,
-    /// Its menu.
-    pub(crate) menu: Vec<TrayMenuItem>,
+    /// Its tooltip and menu; `None` while no icon is asked for.
+    icon: Option<(String, Vec<TrayMenuItem>)>,
 }
 
-fn icon_data(hwnd: HWND) -> NOTIFYICONDATAW {
-    // SAFETY: zeroed is a valid NOTIFYICONDATAW before its fields are set.
-    let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
-    data.cbSize = u32::try_from(std::mem::size_of::<NOTIFYICONDATAW>()).unwrap_or(0);
-    data.hWnd = hwnd;
-    data.uID = TRAY_ID;
-    data
-}
-
-fn copy(text: &str, into: &mut [u16]) {
-    let wide: Vec<u16> = text.encode_utf16().take(into.len().saturating_sub(1)).collect();
-    into[..wide.len()].copy_from_slice(&wide);
-    into[wide.len()] = 0;
-}
-
-fn show_tray(runtime: &mut Runtime, tooltip: &str, menu: Vec<TrayMenuItem>) -> bool {
-    let mut data = icon_data(runtime.window);
-    data.uFlags = NIF_ICON | NIF_TIP | NIF_MESSAGE;
-    data.uCallbackMessage = WM_FRAMEWORK_TRAY;
-    // SAFETY: a stock icon, shared and never freed.
-    data.hIcon = unsafe { LoadIconW(std::ptr::null_mut(), IDI_APPLICATION) };
-    copy(tooltip, &mut data.szTip);
-    let action = if runtime.tray.shown { NIM_MODIFY } else { NIM_ADD };
-    // SAFETY: a fully initialized NOTIFYICONDATAW for this window's icon.
-    let ok = unsafe { Shell_NotifyIconW(action, &raw const data) } != 0;
-    if ok && !runtime.tray.shown {
-        data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
-        // SAFETY: as above; opts into the version-4 callback layout.
-        unsafe { Shell_NotifyIconW(NIM_SETVERSION, &raw const data) };
+impl Tray {
+    /// Whether the application has an icon.
+    #[cfg(test)]
+    pub(crate) fn shown(&self) -> bool {
+        self.icon.is_some()
     }
-    runtime.tray.shown |= ok;
-    runtime.tray.menu = menu;
-    ok
+}
+
+/// The message Explorer broadcasts once its taskbar exists: at its first
+/// start, and after it crashed or was restarted, when every icon is gone.
+pub(crate) fn taskbar_created() -> u32 {
+    static MESSAGE: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    *MESSAGE.get_or_init(|| {
+        let name = wide("TaskbarCreated");
+        // SAFETY: a NUL-terminated name.
+        unsafe { RegisterWindowMessageW(name.as_ptr()) }
+    })
+}
+
+fn show_tray(runtime: &mut Runtime, tooltip: String, menu: Vec<TrayMenuItem>) {
+    let window = runtime.window;
+    if runtime.tray.icon.is_none() {
+        // Explorer does not run elevated, so an elevated application must
+        // let its broadcast in.
+        // SAFETY: this runtime's live window; no pointers but a null one.
+        let allowed = unsafe {
+            ChangeWindowMessageFilterEx(
+                window,
+                taskbar_created(),
+                MSGFLT_ALLOW,
+                std::ptr::null_mut(),
+            )
+        } != 0;
+        best_effort(allowed, "ChangeWindowMessageFilterEx", "no icon after Explorer restarts");
+    }
+    runtime.tray.icon = Some((tooltip, menu));
+    place_tray(runtime);
+}
+
+/// Puts the icon the application asked for in the notification area:
+/// updates the one that is there, or adds it. An icon that cannot be added
+/// now (no taskbar yet) is added when Explorer says it has one
+/// ([`taskbar_created`], `L6-F71`).
+pub(crate) fn place_tray(runtime: &Runtime) {
+    let Some((tooltip, _)) = &runtime.tray.icon else { return };
+    let mut data = icon(runtime.window, TRAY_ID);
+    data.uFlags = NIF_MESSAGE;
+    data.uCallbackMessage = WM_FRAMEWORK_TRAY;
+    set_face(&mut data, IDI_APPLICATION, tooltip);
+    if !tell(NIM_MODIFY, &data) && tell(NIM_ADD, &data) {
+        data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
+        best_effort(
+            tell(NIM_SETVERSION, &data),
+            "Shell_NotifyIconW(NIM_SETVERSION)",
+            "the icon does not answer the keyboard",
+        );
+    }
 }
 
 fn hide_tray(runtime: &mut Runtime) {
-    if runtime.tray.shown {
-        let data = icon_data(runtime.window);
-        // SAFETY: removing this window's own icon.
-        unsafe { Shell_NotifyIconW(NIM_DELETE, &raw const data) };
-        runtime.tray.shown = false;
+    if runtime.tray.icon.take().is_some() {
+        // Refused only when the icon is gone already, with Explorer.
+        ignored_by_contract(tell(NIM_DELETE, &icon(runtime.window, TRAY_ID)));
     }
 }
 
-fn notify(runtime: &mut Runtime, title: &str, body: &str) -> bool {
-    if !runtime.tray.shown && !show_tray(runtime, title, Vec::new()) {
-        return false;
+fn notify(runtime: &mut Runtime, title: &str, body: &str) {
+    if runtime.tray.icon.is_none() {
+        show_tray(runtime, title.to_owned(), Vec::new());
     }
-    let mut data = icon_data(runtime.window);
-    data.uFlags = NIF_INFO;
-    data.dwInfoFlags = NIIF_INFO;
-    copy(title, &mut data.szInfoTitle);
-    copy(body, &mut data.szInfo);
-    // SAFETY: as above.
-    unsafe { Shell_NotifyIconW(NIM_MODIFY, &raw const data) != 0 }
+    let mut data = icon(runtime.window, TRAY_ID);
+    set_message(&mut data, title, body);
+    best_effort(
+        tell(NIM_MODIFY, &data),
+        "Shell_NotifyIconW(NIM_MODIFY)",
+        "the notification is not shown",
+    );
 }
 
 /// Replaces the jump list's tasks.
@@ -185,24 +210,19 @@ pub(crate) fn apply(runtime: &mut Runtime) {
     let commands = runtime.with_application(|application| application.services().surfaces().take());
     for command in commands {
         match command {
-            SurfaceCommand::ShowTray { tooltip, menu } => {
-                show_tray(runtime, &tooltip, menu);
-            }
+            SurfaceCommand::ShowTray { tooltip, menu } => show_tray(runtime, tooltip, menu),
             SurfaceCommand::HideTray => hide_tray(runtime),
-            SurfaceCommand::JumpList(tasks) => {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a jump list or taskbar progress that cannot be set leaves the shell as it was; surface commands have no reply channel"
-                )]
-                let _ = set_jump_list(&tasks);
-            }
-            SurfaceCommand::Progress(progress) => {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a jump list or taskbar progress that cannot be set leaves the shell as it was; surface commands have no reply channel"
-                )]
-                let _ = set_progress(runtime.window, progress);
-            }
+            // Surface commands have no reply channel.
+            SurfaceCommand::JumpList(tasks) => best_effort(
+                set_jump_list(&tasks).is_ok(),
+                "ICustomDestinationList",
+                "the jump list stays as it was",
+            ),
+            SurfaceCommand::Progress(progress) => best_effort(
+                set_progress(runtime.window, progress).is_ok(),
+                "ITaskbarList3",
+                "the taskbar button stays as it was",
+            ),
             // A balloon has no buttons: a notification with actions shows as
             // a plain one, and its click still arrives as `NOTIFICATION`.
             SurfaceCommand::Notify { title, body }
@@ -223,10 +243,13 @@ pub(crate) fn apply(runtime: &mut Runtime) {
 /// run a modal loop while holding the runtime).
 pub(crate) fn tray_callback(hwnd: HWND, event: u32) {
     let action = match event {
-        WM_LBUTTONUP => Some(ACTIVATE.to_owned()),
+        // Chosen, with the mouse or the keyboard. A click also sends the
+        // button messages, which say nothing more.
+        NIN_SELECT | NIN_KEYSELECT => Some(ACTIVATE.to_owned()),
         NIN_BALLOONUSERCLICK => Some(NOTIFICATION.to_owned()),
-        WM_CONTEXTMENU => with_runtime(hwnd, |runtime| (runtime.window, runtime.tray.menu.clone()))
-            .and_then(|(window, menu)| choose_from_menu(window, &menu)),
+        WM_CONTEXTMENU => with_runtime(hwnd, |runtime| runtime.tray.icon.clone())
+            .flatten()
+            .and_then(|(_, menu)| choose_from_menu(hwnd, &menu)),
         _ => None,
     };
     if let Some(action) = action {
@@ -248,21 +271,14 @@ fn choose_from_menu(window: HWND, items: &[TrayMenuItem]) -> Option<String> {
     if items.is_empty() {
         return None;
     }
-    // SAFETY: a new menu, destroyed below.
-    let menu = unsafe { CreatePopupMenu() };
-    for (index, item) in items.iter().enumerate() {
-        let label = wide(&item.label);
-        // SAFETY: a live menu and a NUL-terminated label.
-        unsafe { AppendMenuW(menu, MF_STRING, index + 1, label.as_ptr()) };
-    }
-    let mut point = POINT { x: 0, y: 0 };
-    // SAFETY: an out-pointer; the window is made foreground so the menu
+    let menu = super::menu::popup(items.iter().map(|item| item.label.as_str())).ok()?;
+    let point = super::util::cursor_position().unwrap_or_default();
+    // SAFETY: the window is made foreground so the menu
     // closes when the person clicks elsewhere (documented requirement).
     let chosen = unsafe {
-        GetCursorPos(&raw mut point);
         SetForegroundWindow(window);
         TrackPopupMenu(
-            menu,
+            menu.handle(),
             TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
             point.x,
             point.y,
@@ -271,8 +287,6 @@ fn choose_from_menu(window: HWND, items: &[TrayMenuItem]) -> Option<String> {
             std::ptr::null(),
         )
     };
-    // SAFETY: the menu created above.
-    unsafe { DestroyMenu(menu) };
     let index = usize::try_from(chosen).ok()?.checked_sub(1)?;
     items.get(index).map(|item| item.id.clone())
 }

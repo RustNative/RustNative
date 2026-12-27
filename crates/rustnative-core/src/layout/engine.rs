@@ -1304,7 +1304,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 .measurer
                 .measure_styled(
                     node.kind,
-                    node.text.as_deref(),
+                    node.shown_text().as_deref(),
                     None,
                     node.visual_style.properties().typography_override(),
                 )
@@ -1368,7 +1368,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                     .measurer
                     .measure_styled(
                         node.kind,
-                        node.text.as_deref(),
+                        node.shown_text().as_deref(),
                         width.map(|width| width.saturating_sub(padding.horizontal())),
                         node.visual_style.properties().typography_override(),
                     )

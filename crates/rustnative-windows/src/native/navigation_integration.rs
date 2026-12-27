@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::harness::NativeHarness;
 use super::lifecycle::{FLUSH_TIMER_ID, saved_placement};
-use super::single_instance::{Claim, claim, forward};
+use super::single_instance::{Launch, launch};
 
 #[derive(Clone, PartialEq, Default)]
 struct Log {
@@ -273,11 +273,13 @@ fn a_second_launch_hands_its_link_to_the_first_instance() {
     // after it): the listener is a window, a USER object
     // (`harness::exclusive`).
     let app_id = format!("rust-native-test.{}", std::process::id());
-    let Claim::First(_instance) = claim(&app_id) else { panic!("this process is the first") };
-    assert!(matches!(claim(&app_id), Claim::AlreadyRunning), "a second claim sees the first");
+    let Ok(Launch::Instance(_instance)) = launch(&app_id, "") else {
+        panic!("this process is the first")
+    };
 
     // What `run_application` does in a second process: hand the URL over.
-    assert!(forward(&app_id, "myapp://open/7"), "the running instance's listener was found");
+    let second = launch(&app_id, "myapp://open/7");
+    assert!(matches!(second, Ok(Launch::HandedOver)), "the listener was found: {second:?}");
     harness.pump();
 
     assert!(log.events.borrow().contains(&"link myapp://open/7".to_owned()));

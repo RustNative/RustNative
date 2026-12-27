@@ -25,26 +25,27 @@ use windows::Win32::System::Variant::{VARIANT, VT_ARRAY, VT_UNKNOWN};
 use windows::Win32::UI::Accessibility::{
     Assertive, ExpandCollapseState, ExpandCollapseState_Collapsed, ExpandCollapseState_Expanded,
     HeadingLevel1, LiveSetting, Off, Polite, ToggleState, ToggleState_Indeterminate,
-    ToggleState_Off, ToggleState_On, UIA_AutomationIdPropertyId, UIA_ButtonControlTypeId,
-    UIA_CONTROLTYPE_ID, UIA_CheckBoxControlTypeId, UIA_ComboBoxControlTypeId,
-    UIA_ControlTypePropertyId, UIA_ControllerForPropertyId, UIA_CustomControlTypeId,
-    UIA_DataItemControlTypeId, UIA_DescribedByPropertyId, UIA_EditControlTypeId,
-    UIA_GroupControlTypeId, UIA_HeadingLevelPropertyId, UIA_HelpTextPropertyId,
-    UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId, UIA_IsContentElementPropertyId,
-    UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId, UIA_IsKeyboardFocusablePropertyId,
-    UIA_IsRequiredForFormPropertyId, UIA_ItemStatusPropertyId, UIA_LabeledByPropertyId,
-    UIA_ListControlTypeId, UIA_ListItemControlTypeId, UIA_LiveSettingPropertyId,
-    UIA_MenuControlTypeId, UIA_MenuItemControlTypeId, UIA_NamePropertyId, UIA_PROPERTY_ID,
-    UIA_PaneControlTypeId, UIA_PositionInSetPropertyId, UIA_ProgressBarControlTypeId,
-    UIA_RadioButtonControlTypeId, UIA_SeparatorControlTypeId, UIA_SizeOfSetPropertyId,
-    UIA_SliderControlTypeId, UIA_SpinnerControlTypeId, UIA_StatusBarControlTypeId,
-    UIA_TabControlTypeId, UIA_TabItemControlTypeId, UIA_TableControlTypeId, UIA_TextControlTypeId,
-    UIA_ToolBarControlTypeId, UIA_TreeControlTypeId, UIA_TreeItemControlTypeId,
-    UIA_WindowControlTypeId,
+    ToggleState_Off, ToggleState_On, UIA_AriaPropertiesPropertyId, UIA_AutomationIdPropertyId,
+    UIA_ButtonControlTypeId, UIA_CONTROLTYPE_ID, UIA_CheckBoxControlTypeId,
+    UIA_ComboBoxControlTypeId, UIA_ControlTypePropertyId, UIA_ControllerForPropertyId,
+    UIA_CustomControlTypeId, UIA_DataItemControlTypeId, UIA_DescribedByPropertyId,
+    UIA_EditControlTypeId, UIA_GroupControlTypeId, UIA_HeadingLevelPropertyId,
+    UIA_HelpTextPropertyId, UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId,
+    UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
+    UIA_IsKeyboardFocusablePropertyId, UIA_IsPasswordPropertyId, UIA_IsRequiredForFormPropertyId,
+    UIA_LabeledByPropertyId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
+    UIA_LiveSettingPropertyId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
+    UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_PaneControlTypeId, UIA_PositionInSetPropertyId,
+    UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_SeparatorControlTypeId,
+    UIA_SizeOfSetPropertyId, UIA_SliderControlTypeId, UIA_SpinnerControlTypeId,
+    UIA_StatusBarControlTypeId, UIA_TabControlTypeId, UIA_TabItemControlTypeId,
+    UIA_TableControlTypeId, UIA_TextControlTypeId, UIA_ToolBarControlTypeId, UIA_TreeControlTypeId,
+    UIA_TreeItemControlTypeId, UIA_WindowControlTypeId,
 };
 use windows::core::{BSTR, IUnknown, Interface};
 
 use super::super::runtime::Runtime;
+use super::super::win32::best_effort;
 use super::target::{Resolved, Target};
 
 /// The UI Automation control type for a portable role, or `None` for
@@ -138,13 +139,10 @@ fn unknown_array(items: &[IUnknown]) -> Option<VARIANT> {
         // is handed, so `item` keeps its own reference.
         let stored = unsafe { SafeArrayPutElement(array, &raw const index, item.as_raw()) };
         if stored.is_err() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "releasing the array on a path that already reports the failed store"
-            )]
             // SAFETY: `array` was created above and has not been handed to
             // a variant; destroying it releases whatever was already stored.
-            let _ = unsafe { windows::Win32::System::Ole::SafeArrayDestroy(array) };
+            let freed = unsafe { windows::Win32::System::Ole::SafeArrayDestroy(array) };
+            best_effort(freed.is_ok(), "SafeArrayDestroy", "the array is leaked");
             return None;
         }
     }
@@ -177,7 +175,11 @@ pub(crate) fn value(
     let exposed = info.role() != AccessibilityRole::None;
     match property {
         UIA_ControlTypePropertyId => control_type(info.role()).map(|kind| VARIANT::from(kind.0)),
-        UIA_NamePropertyId => resolved.name.as_deref().map(text),
+        // A masked field without a name says so: left to the system's proxy, a
+        // client in this process is told the field's text for one (L6-F28).
+        UIA_NamePropertyId => {
+            resolved.name.as_deref().or_else(|| resolved.masked.then_some("")).map(text)
+        }
         UIA_HelpTextPropertyId => info.description_hint().map(text),
         UIA_AutomationIdPropertyId => info.automation_id_hint().map(text),
         UIA_IsControlElementPropertyId | UIA_IsContentElementPropertyId => {
@@ -192,8 +194,11 @@ pub(crate) fn value(
             Some(VARIANT::from(focusable && !resolved.disabled))
         }
         UIA_IsEnabledPropertyId if !native => Some(VARIANT::from(!resolved.disabled)),
+        UIA_IsPasswordPropertyId => resolved.masked.then(|| VARIANT::from(true)),
         UIA_IsRequiredForFormPropertyId => info.is_required().then(|| VARIANT::from(true)),
-        UIA_ItemStatusPropertyId => info.is_busy().then(|| text("Busy")),
+        // The state's name, not a word: a screen reader says it in the
+        // person's own language (L6-F43).
+        UIA_AriaPropertiesPropertyId => info.is_busy().then(|| text("busy=true")),
         UIA_LiveSettingPropertyId => (info.live_region() != LiveRegion::Off)
             .then(|| VARIANT::from(live_setting(info.live_region()).0)),
         UIA_PositionInSetPropertyId => {

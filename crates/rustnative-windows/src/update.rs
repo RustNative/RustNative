@@ -15,8 +15,11 @@
 //! - **Side-by-side versions.** A version is unpacked into
 //!   `versions/<version>/` beside the running one (a strict [`Version`] is
 //!   always one path component) and verified before anything switches;
-//!   every file is flushed before the rename that publishes it; activating it is an atomic rename of the `current`
-//!   pointer, and the previous version is kept.
+//!   every file is flushed before the rename that publishes it; activating
+//!   it is an atomic rename of the `current` pointer, and the previous
+//!   version is kept. A folder an interrupted update left is in no later
+//!   one's way: each unpacks into one of its own, and clears the others' if
+//!   it can.
 //! - **Automatic rollback.** The [`Launcher`] starts the current version.
 //!   A version that fails twice before reaching `interactive` (it calls
 //!   [`mark_interactive`] then — Milestone 42's startup phase) is rolled
@@ -35,6 +38,8 @@ pub use rustnative_update::{
     Version, public_key,
 };
 use rustnative_update::{read_version_record, write_atomically};
+
+mod folders;
 
 #[allow(clippy::needless_pass_by_value, reason = "used as `map_err(io)`")]
 fn io(error: std::io::Error) -> UpdateError {
@@ -111,42 +116,35 @@ impl Updater {
         let package = self.installation.read_package(manifest, download)?;
         let package = package.as_slice();
         let versions = match &manifest.payload {
-            PayloadKind::Application => self.installation.root().join("versions"),
+            PayloadKind::Application => versions(self.installation.root()),
             PayloadKind::Model { name, .. } => self.installation.model_directory(name)?,
         };
-        let staging = versions.join(format!("{}.staging", manifest.version));
         // L6-F7: a strict version is one path component, never `..`.
-        let target = versions.join(manifest.version.as_str());
-        // A staging folder that cannot be cleared would publish its old files
-        // with the new version. A file held for a moment (a scanner, an
-        // indexer) is waited out first.
-        match rustnative_core::fs::retry_sharing(|| std::fs::remove_dir_all(&staging)) {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(io(error)),
-            _ => {}
+        let staged = Self::unpack(&versions, &manifest.version, package);
+        folders::clear(&versions);
+        let target = staged?;
+        if matches!(manifest.payload, PayloadKind::Model { .. }) {
+            write_atomically(&versions.join("current"), manifest.version.as_str().as_bytes())?;
         }
-        std::fs::create_dir_all(&staging).map_err(io)?;
+        Ok(target)
+    }
+
+    /// Unpacks `package` as `version` in `versions`, replacing one there.
+    fn unpack(versions: &Path, version: &Version, package: &[u8]) -> Result<PathBuf, UpdateError> {
+        let staging = folders::Folder::create(versions, version).map_err(io)?;
         for (name, contents) in stored_entries(package)? {
             // A package names files below itself only.
             if name.contains("..") || name.starts_with(['/', '\\']) || name.contains(':') {
                 return Err(UpdateError::BadPackage(format!("unsafe path {name:?}")));
             }
-            let path = staging.join(&name);
+            let path = staging.path.join(&name);
             if let Some(parent) = path.parent() {
                 std::fs::create_dir_all(parent).map_err(io)?;
             }
             // L6-F7: flushed before the directory rename publishes it.
             write_atomically(&path, &contents)?;
         }
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "an old folder that stays makes the `rename` below fail, and that error is returned"
-        )]
-        let _ = std::fs::remove_dir_all(&target);
-        std::fs::rename(&staging, &target).map_err(io)?;
-        if matches!(manifest.payload, PayloadKind::Model { .. }) {
-            write_atomically(&versions.join("current"), manifest.version.as_str().as_bytes())?;
-        }
-        Ok(target)
+        staging.publish(versions, version).map_err(io)
     }
 
     /// Makes `version` the one the launcher starts, keeping the current one
@@ -158,6 +156,28 @@ impl Updater {
     pub fn activate(&self, version: &Version) -> Result<(), UpdateError> {
         activate(self.installation.root(), version)
     }
+}
+
+/// Where the versions of the installation at `root` are.
+fn versions(root: &Path) -> PathBuf {
+    root.join("versions")
+}
+
+/// Where `version` of the installation at `root` is.
+fn version_directory(root: &Path, version: &Version) -> PathBuf {
+    versions(root).join(version.as_str())
+}
+
+/// The installation `executable` runs from and its place in its version,
+/// whichever that is; `None` when it is in no [`version_directory`].
+pub(crate) fn installed(executable: &Path) -> Option<(PathBuf, PathBuf)> {
+    executable.ancestors().skip(1).find_map(|directory| {
+        let version = directory.file_name()?.to_str()?.parse::<Version>().ok()?;
+        let root = directory.parent()?.parent()?;
+        let place = executable.strip_prefix(directory).ok()?;
+        (version_directory(root, &version) == directory)
+            .then(|| (root.to_owned(), place.to_owned()))
+    })
 }
 
 /// Makes `version` current under `root`, keeping the old current as
@@ -182,7 +202,7 @@ pub fn activate(root: &Path, version: &Version) -> Result<(), UpdateError> {
 /// parser is migrated once, with its `versions/` directory
 /// ([`read_version_record`]).
 fn read_version(root: &Path, pointer: &str) -> Result<Option<Version>, UpdateError> {
-    read_version_record(&root.join(pointer), &root.join("versions"))
+    read_version_record(&root.join(pointer), &versions(root))
 }
 
 /// The launch failures counted for the current version. A count that is
@@ -212,7 +232,7 @@ fn forget_failures(root: &Path) -> Result<(), UpdateError> {
 ///
 /// The marker cannot be written.
 pub fn mark_interactive(root: &Path, version: &Version) -> Result<(), UpdateError> {
-    write_atomically(&root.join("versions").join(version.as_str()).join(".interactive"), b"")?;
+    write_atomically(&version_directory(root, version).join(".interactive"), b"")?;
     forget_failures(root)
 }
 
@@ -307,7 +327,7 @@ impl Launcher {
     pub fn launch(&self) -> Result<Launch, UpdateError> {
         let version = read_version(&self.root, "current")?
             .ok_or_else(|| UpdateError::Io("no version is current".to_owned()))?;
-        let directory = self.root.join("versions").join(version.as_str());
+        let directory = version_directory(&self.root, &version);
         let status: ExitStatus = std::process::Command::new(directory.join(&self.exe))
             .current_dir(&directory)
             .env("RUSTNATIVE_UPDATE_ROOT", &self.root)
@@ -590,6 +610,39 @@ mod tests {
             reason = "best-effort cleanup: the path may already be gone"
         )]
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // A leftover that could not be cleared stopped every later try of its
+    // version, and one that could be in part was published with it.
+    #[test]
+    fn a_leftover_that_cannot_be_deleted_stops_no_update_and_gets_into_none() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let root =
+            std::env::temp_dir().join(format!("rustnative-update-leftover-{}", std::process::id()));
+        let updater = Updater::new(&root, APP, &keys(), "1.0.0").unwrap();
+        let package = zip(&[("a.txt", b"hello")]);
+        let taken = verified(&updater, &manifest("2.0.0", &package, 100));
+        // As this release leaves one, and as earlier ones did.
+        let held = [".2.0.0~1-0.new", "2.0.0.staging"].map(|leftover| {
+            let folder = root.join("versions").join(leftover);
+            std::fs::create_dir_all(&folder).unwrap();
+            let stale = folder.join("stale.txt");
+            std::fs::write(&stale, b"stale").unwrap();
+            std::fs::OpenOptions::new().read(true).share_mode(0).open(stale).unwrap()
+        });
+        let names = |folder: &Path| -> Vec<_> {
+            std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name()).collect()
+        };
+        for _ in 0..2 {
+            let target = updater.stage(&taken, &package[..]).unwrap();
+            assert_eq!(target, root.join("versions/2.0.0"));
+            assert_eq!(names(&target), ["a.txt"]);
+            assert!(root.join("versions/.2.0.0~1-0.new/stale.txt").exists(), "it is held");
+        }
+        drop(held);
+        updater.stage(&taken, &package[..]).unwrap();
+        assert!(!root.join("versions/.2.0.0~1-0.new").exists(), "cleared once it can be");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

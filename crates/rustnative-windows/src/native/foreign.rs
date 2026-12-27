@@ -16,9 +16,10 @@ use std::rc::Rc;
 use rustnative_core::{NodeId, Size};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, HWND_MESSAGE, IsChild, IsWindow, SW_HIDE, SetParent, ShowWindow,
+    DestroyWindow, HWND_MESSAGE, SW_HIDE, SetParent, ShowWindow,
 };
 
+use super::util::{is_window, within};
 use super::win32::{best_effort, ignored_by_contract};
 use crate::Error;
 use crate::error::NativeContext;
@@ -105,8 +106,7 @@ pub(crate) fn create(kind: &str, parent: HWND, node: NodeId) -> Result<ForeignCo
         reason: "the factory created nothing",
         context,
     })?;
-    // SAFETY: `IsWindow` accepts any handle value.
-    if control.hwnd.is_null() || unsafe { IsWindow(control.hwnd) } == 0 {
+    if !is_window(control.hwnd) {
         return Err(Error::ForeignUnavailable {
             kind: kind.to_owned(),
             reason: "the factory returned no window",
@@ -123,15 +123,7 @@ pub(crate) fn create(kind: &str, parent: HWND, node: NodeId) -> Result<ForeignCo
 /// what `WM_DESTROY` does before Windows destroys the children with it,
 /// also when the runtime that knows them is held further up the stack.
 pub(crate) fn release_borrowed_within(root: HWND) {
-    let inside: Vec<isize> = BORROWED.with(|borrowed| {
-        borrowed
-            .borrow()
-            .iter()
-            .copied()
-            // SAFETY: `IsChild` accepts any handle values.
-            .filter(|hwnd| unsafe { IsChild(root, *hwnd as HWND) } != 0)
-            .collect()
-    });
+    let inside = BORROWED.with(|borrowed| within(root, borrowed.borrow().iter().copied()));
     for hwnd in inside {
         release(hwnd as HWND, Ownership::Borrowed);
     }
@@ -144,8 +136,7 @@ pub(crate) fn release(hwnd: HWND, ownership: Ownership) {
     if ownership == Ownership::Borrowed {
         BORROWED.with(|borrowed| borrowed.borrow_mut().remove(&(hwnd as isize)));
     }
-    // SAFETY: `IsWindow` accepts any handle value.
-    if unsafe { IsWindow(hwnd) } == 0 {
+    if !is_window(hwnd) {
         return;
     }
     match ownership {

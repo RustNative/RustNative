@@ -12,7 +12,8 @@ pub mod http;
 pub mod industrial;
 #[cfg(windows)]
 pub mod locale;
-pub mod notifications;
+#[cfg(windows)]
+pub(crate) mod notifications;
 #[cfg(windows)]
 pub mod permissions;
 #[cfg(windows)]
@@ -52,35 +53,16 @@ where
     F: FnOnce() -> Result<T, rustnative_core::ServiceError> + Send + 'static,
     T: Send + 'static,
 {
-    use windows_sys::Win32::System::Com::{
-        COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
-    };
-
     let (sender, receiver) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
         .name("rustnative-dialog-sta".to_owned())
         .spawn(move || {
-            // SAFETY: `std::ptr::null()` is a documented-valid
-            // `pvReserved` argument (it must always be null);
-            // `COINIT_APARTMENTTHREADED` is a documented, valid
-            // initialization-mode constant. This call happens on a
-            // freshly spawned thread that performs no other COM
-            // activity before it, satisfying `CoInitializeEx`'s
-            // per-thread, call-before-any-other-COM-use contract.
-            let initialized =
-                unsafe { CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32) };
-            let result = if initialized >= 0 {
-                let result = f();
-                // SAFETY: pairs the successful `CoInitializeEx` call
-                // immediately above, on the same thread, after `f`
-                // (the only COM/dialog activity this thread performs)
-                // has returned.
-                unsafe { CoUninitialize() };
-                result
-            } else {
-                Err(rustnative_core::ServiceError::new(format!(
-                    "failed to initialize the dialog STA (HRESULT 0x{initialized:08X})"
-                )))
+            let result = match crate::ffi::Apartment::single_threaded() {
+                // Left once `f`, the thread's only COM activity, is done.
+                Ok(_apartment) => f(),
+                Err(code) => Err(rustnative_core::ServiceError::new(format!(
+                    "failed to initialize the dialog STA (HRESULT 0x{code:08X})"
+                ))),
             };
             #[expect(
                 clippy::let_underscore_must_use,

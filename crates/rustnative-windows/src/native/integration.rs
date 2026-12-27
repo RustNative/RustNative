@@ -375,6 +375,16 @@ fn native_window_lifecycle() {
     assert_eq!(harness.live_window_ids(), vec![WindowId::PRIMARY]);
     let hwnd = harness.hwnd(WindowId::PRIMARY);
     assert!(NativeHarness::window_exists(hwnd), "the primary window must be a real live HWND");
+    // SAFETY: a live window; this reads one of its fields.
+    let style = unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowLongPtrW(
+            hwnd,
+            windows_sys::Win32::UI::WindowsAndMessaging::GWL_STYLE,
+        )
+    };
+    let frame = isize::try_from(windows_sys::Win32::UI::WindowsAndMessaging::WS_OVERLAPPEDWINDOW)
+        .expect("a style fits");
+    assert_eq!(style & frame, frame, "the system draws its frame");
 
     for key in ["root", "caption", "go", "field"] {
         assert!(
@@ -591,6 +601,92 @@ fn native_dynamic_window_close() {
         "a closed window must not be resurrected by the next window sync"
     );
     assert!(NativeHarness::window_exists(harness.hwnd(WindowId::PRIMARY)));
+}
+
+/// Refuses to close until it is clicked, and then ends the application; or
+/// saves in a task and ends it from the task's message.
+struct Unsaved {
+    windows: Option<rustnative_core::WindowRequests>,
+    dirty: bool,
+    saves: bool,
+}
+
+impl Component for Unsaved {
+    type Props = bool;
+    type Message = ();
+    fn new(saves: bool) -> Self {
+        Self { windows: None, dirty: true, saves }
+    }
+    fn props(&self) -> &bool {
+        &self.saves
+    }
+    fn set_props(&mut self, saves: bool) {
+        self.saves = saves;
+    }
+    fn view(&self) -> Node {
+        Node::button("discard", "Discard")
+    }
+    fn message(&mut self, (): ()) {
+        self.dirty = false;
+        if let Some(windows) = &self.windows {
+            windows.quit();
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if self.windows.is_none() && self.saves {
+            // Its output is the message.
+            let saved = context.sleep(Duration::from_millis(20));
+            context.spawn(async move {
+                saved.await;
+            });
+        }
+        self.windows = Some(context.windows());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        let Some(windows) = &self.windows else { return };
+        match event {
+            Event::WindowCloseRequested { window } if self.dirty => windows.keep_open(window),
+            Event::Click { .. } => {
+                self.dirty = false;
+                windows.quit();
+            }
+            _ => {}
+        }
+    }
+}
+
+// L6-F38: the person's close is a request the component may refuse.
+#[test]
+fn a_window_its_component_keeps_open_survives_its_close_button() {
+    let mut application = Application::new(Unsaved::new(false), window("unsaved"));
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let hwnd = harness.hwnd(WindowId::PRIMARY);
+
+    harness.request_close(WindowId::PRIMARY);
+    harness.pump();
+    assert!(NativeHarness::window_exists(hwnd), "unsaved work keeps the window");
+    assert!(!harness.quit_requested());
+
+    harness.click(WindowId::PRIMARY, "discard");
+    harness.pump();
+    assert!(!NativeHarness::window_exists(hwnd), "the component asked to quit");
+    assert!(harness.quit_requested());
+}
+
+// L6-F38, review A2: asked from a task's message, with no input after it.
+#[test]
+fn a_component_ends_the_application_from_a_tasks_message() {
+    let mut application = Application::new(Unsaved::new(true), window("saving"));
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !harness.quit_requested() && std::time::Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+        harness.pump();
+    }
+    assert!(harness.quit_requested(), "nobody asked whether the component had quit");
 }
 
 /// A modal child disables its owner for exactly as long as it is open.

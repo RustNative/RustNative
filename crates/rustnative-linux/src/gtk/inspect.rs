@@ -125,23 +125,13 @@ impl InspectBackend for GtkInspect<'_> {
     }
 }
 
-/// Answers waiting inspection requests for `runtime`'s window, closing it
-/// if the inspector asked the application to quit. Returns whether any
-/// request was answered.
+/// Answers waiting inspection requests for `runtime`'s window. Returns
+/// whether any was answered.
 pub(crate) fn poll(
     runtime: &WindowRuntime,
     application: &mut rustnative_core::Application,
 ) -> bool {
-    let answered = application.poll_inspection(&GtkInspect { runtime });
-    // Asked to close (the development loop restarting it): closed as the
-    // person closing the window would, so state is flushed and placement
-    // saved.
-    if application.take_quit_request() {
-        if let Some(window) = &runtime.window {
-            window.close();
-        }
-    }
-    answered
+    application.poll_inspection(&GtkInspect { runtime })
 }
 
 /// Shows, redraws, or removes `runtime`'s overlay to match the

@@ -12,7 +12,7 @@ use windows_sys::Win32::System::DataExchange::{
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 use super::super::runtime::Runtime;
-use super::super::win32::best_effort;
+use super::super::win32::{best_effort, ignored_by_contract};
 use super::focus::focused_node;
 use super::keys::{ClipboardShortcut, clipboard_shortcut};
 
@@ -37,9 +37,10 @@ pub(crate) fn listen(runtime: &Runtime) {
 
 /// Unsubscribes; called from `WM_DESTROY`.
 pub(crate) fn stop_listening(runtime: &Runtime) {
-    // SAFETY: `runtime.window` is still live inside its own `WM_DESTROY`.
-    let stopped = unsafe { RemoveClipboardFormatListener(runtime.window) } != 0;
-    best_effort(stopped, "RemoveClipboardFormatListener", "the listener ends with the window");
+    // Refused when the window is gone already, and its listener with it: the
+    // rest of `WM_DESTROY` is postponed when the runtime was held.
+    // SAFETY: any window handle may be given.
+    ignored_by_contract(unsafe { RemoveClipboardFormatListener(runtime.window) });
 }
 
 /// Reports a clipboard shortcut on the focused node, after the key press
@@ -52,11 +53,8 @@ pub(crate) fn shortcut(runtime: &mut Runtime, key: KeyCode, modifiers: KeyModifi
     let action = match shortcut {
         ClipboardShortcut::Copy => ClipboardAction::Copy,
         ClipboardShortcut::Cut => ClipboardAction::Cut,
-        // A clipboard held open by another process is reported as "no
-        // text" rather than failing the key press.
-        ClipboardShortcut::Paste => ClipboardAction::Paste {
-            text: crate::services::clipboard::read_text_now().ok().flatten(),
-        },
+        ClipboardShortcut::Paste => crate::services::clipboard::read_text_now()
+            .map_or(ClipboardAction::PasteFailed, |text| ClipboardAction::Paste { text }),
     };
     let target = focused_node(runtime);
     runtime.dispatch_or_quit(Event::Clipboard { target, action });

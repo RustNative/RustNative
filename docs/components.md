@@ -119,6 +119,43 @@ rsx! {
 }
 ```
 
+## Password fields
+
+A text input is masked with `Node::masked` (`masked` in markup). The component
+still gets the real text in `Event::TextChanged`. The inspector and
+recordings withhold it, and `Debug` of a node prints `<masked>`.
+
+A host that masks shows a mark for each character, and tells assistive
+technology that the field is a password field and never what it holds.
+
+- Hosts that mask: Windows, the web, headless.
+- Hosts that show and speak the text in clear for now: GTK, Android, the
+  terminal.
+
+On the web the value is only the input's property, never its `value`
+attribute or part of the server's markup. The page's own scripts can still
+read the property. The component's state holds the value too, so do not
+write it to storage yourself or give it as the state a page starts from.
+
+The runtime writes no such state to the browser's storage. Once an island has
+drawn a masked input, empty or not, nothing of that island is kept until the
+page is left, also while a "show password" button has the input in clear:
+neither for a return to the page (back, forward), a reload for
+a new version or in development, nor of a `persist` island, whose earlier
+kept state is removed. It starts again from the page's state, its other
+fields included. Put a password field in an island of its own to keep the
+rest. An input that starts in clear and was never drawn masked counts as an
+ordinary one, and its text is kept: start with it masked. A form's `reset` empties a masked input, and a page without scripts
+shows it empty.
+
+```rust
+Node::text_input("password", self.password.clone()).masked(true)
+```
+
+```rust
+rsx! { <TextInput key="password" value={self.password.clone()} masked /> }
+```
+
 ## Lists
 
 `rustnative_data::list` has two parts (`C26`).

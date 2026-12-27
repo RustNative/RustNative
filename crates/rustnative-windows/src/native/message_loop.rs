@@ -962,14 +962,8 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
                 // control's own once the holder is done.
                 let control = lparam as HWND;
                 when_free("WM_CTLCOLOR", hwnd, move || {
-                    // SAFETY: invalidating accepts any window handle.
-                    unsafe {
-                        windows_sys::Win32::Graphics::Gdi::InvalidateRect(
-                            control,
-                            std::ptr::null(),
-                            1,
-                        );
-                    }
+                    // A control that is gone by then has nothing to repaint.
+                    ignored_by_contract(super::util::invalidate(control, true));
                 });
             }
             answer.flatten().unwrap_or_else(default)
@@ -1111,8 +1105,10 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             // What must happen before Windows destroys the children, and
             // needs no runtime, happens now — also when the runtime is held
             // further up and the rest is postponed: lent windows are handed
-            // back, and OLE lets go of the drop target.
+            // back, surfaces a render thread holds leave the window, and OLE
+            // lets go of the drop target.
             super::foreign::release_borrowed_within(hwnd);
+            super::graphics::surface::release_within(hwnd);
             input::drop_target::revoke(hwnd);
             // Resolved now: postponed, the work runs after the window is gone.
             if let Some(runtime) = super::context::runtime_ref(hwnd) {
@@ -1120,29 +1116,32 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             }
             0
         }
+        // A registered message: its number is known only at run time.
+        _ if message == super::surfaces::taskbar_created() => {
+            with_runtime_when_free("taskbar", hwnd, |runtime| {
+                super::surfaces::place_tray(runtime);
+            });
+            default()
+        }
         _ => default(),
     }
 }
 
-/// `WM_CLOSE`: tells the application, then destroys the window, unless
-/// telling it failed.
+/// `WM_CLOSE`: tells the application, then destroys the window, unless a
+/// component kept it open (L6-F38) or telling the application failed.
 fn close(hwnd: HWND) {
     let destroy = with_runtime(hwnd, |runtime| {
         let window = runtime.window_id;
-        if !runtime.dispatch_or_quit(Event::WindowCloseRequested { window }) {
-            // The dispatch already recorded the error and posted
-            // `WM_QUIT`; tearing the window down on top of that would run
-            // destruction during an error unwind.
-            return false;
-        }
+        // A failed dispatch already recorded the error and posted `WM_QUIT`;
+        // tearing the window down on top of that would run destruction
+        // during an error unwind.
+        //
         // The primary window's close is the application's own exit path,
-        // handled by `WM_DESTROY` posting `WM_QUIT`; any other window must
-        // additionally be removed from the application's window set so
-        // `WindowRegistry::sync` does not immediately recreate it.
-        if window != rustnative_core::WindowId::PRIMARY {
-            runtime.with_application(|application| application.close_window(window));
-        }
-        true
+        // handled by `WM_DESTROY` posting `WM_QUIT`; any other has left the
+        // application's window set, so `WindowRegistry::sync` does not
+        // recreate it.
+        runtime.dispatch_or_quit(Event::WindowCloseRequested { window })
+            && runtime.with_application(|application| application.close_answered(window))
     });
     // A window with no runtime published yet is still a real window that
     // asked to close, so honor it.
@@ -1172,7 +1171,7 @@ fn destroyed(hwnd: HWND, runtime: super::context::RuntimeRef) {
     runtime.with(|runtime| {
         runtime.destroyed = true;
         // Before Windows destroys the children with this window.
-        runtime.renderer.registry.release_borrowed_foreign();
+        runtime.renderer.registry.release_what_outlives_the_window();
         super::animation::release(runtime);
         input::drop_target::forget(runtime);
         clipboard::stop_listening(runtime);
@@ -1381,11 +1380,10 @@ fn resync_control(runtime: &mut Runtime, id: rustnative_core::NodeId) {
     };
     let (hwnd, companion) = (*hwnd, *companion);
     if let Some(control) = runtime.renderer.snapshot.get(id).and_then(|node| node.control.clone()) {
-        // Forget what was shown: the person changed the control since.
-        super::rendering::native_controls::forget(hwnd);
-        // The framework's own write: `sync` mutes the `EN_CHANGE` a spinner
-        // or multiline field sends about it.
-        super::rendering::native_controls::sync(hwnd, companion, &control);
+        // The person changed the control since it was shown. The framework's
+        // own write: the `EN_CHANGE` a spinner or multiline field sends about
+        // it is muted.
+        super::rendering::native_controls::show(hwnd, companion, &control);
     }
 }
 
@@ -1400,7 +1398,7 @@ fn slider_moved(hwnd: HWND, control: HWND) {
     }
     with_runtime_when_free("slider", hwnd, move |runtime| {
         if let Some(id) = runtime.renderer.registry.id_for_hwnd(control) {
-            let value = super::rendering::native_controls::slider_position(control);
+            let value = super::rendering::native_controls::slider_value(control);
             control_changed(runtime, id, Event::ValueChanged { target: id, value });
         }
     });

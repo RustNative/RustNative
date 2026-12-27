@@ -56,7 +56,7 @@ Notifications are realized through the notification area's balloon
 
 | Service | Windows | Notes |
 |---|---|---|
-| `SecureStorage` | **Realized** | Credential Manager. Values are sealed with DPAPI for the signed-in user. `hardware_backed: false` (the logon secret protects it, not a TPM). `biometric_gating: false`. |
+| `SecureStorage` | **Realized** | Credential Manager. Values are sealed with DPAPI for the signed-in user. `hardware_backed: false` (the logon secret protects it, not a TPM). `biometric_gating: false`. `isolated_per_app: false`: any program the person runs can ask for them. `max_secret_bytes: Some(2048)`. |
 | Feature flags (`Flags`) | **Realized** (portable) | Compiled defaults are overridden by remote configuration, then by local overrides (`RUSTNATIVE_FLAGS`). `to_cache` keeps the remote values for offline use. |
 | `PushService` | Unavailable | WNS channels (`PushNotificationChannelManager`) need Store-associated package identity. The server-side sender exists (Milestone 49: `wns_request`). |
 | `CommerceService` | Unavailable | The Microsoft Store's `StoreContext` needs a Store-associated application. `FakeStore` implements the contract for development and tests, and checks its own receipts (`FakeStore::validate`). Validating a real store's receipts on the server is owed with the store's billing. |

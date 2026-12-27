@@ -15,6 +15,7 @@ use super::tree::ComponentTree;
 use crate::animation::{AnimatedProperty, Animation, MotionPreference};
 use crate::identity::{ComponentId, NodeId, WindowId};
 use crate::input::DropEffect;
+use crate::layout::Rect;
 use crate::node::Node;
 use crate::scheduler::{SleepFuture, TaskHandle, TaskScope};
 use crate::services::Services;
@@ -37,6 +38,8 @@ pub(crate) struct QueuedMessage {
 pub(crate) enum WindowCommand {
     Open(Box<dyn FnOnce(&mut crate::application::Application) -> WindowId>),
     Close(WindowId),
+    KeepOpen(WindowId),
+    Quit,
 }
 
 /// A render-time capability for requesting that a sibling window be opened
@@ -69,6 +72,23 @@ impl WindowRequests {
     /// is a harmless no-op, matching `Application::close_window`.
     pub fn close(&self, id: WindowId) {
         self.sink.borrow_mut().push_back(WindowCommand::Close(id));
+    }
+
+    /// Answers [`Event::WindowCloseRequested`](crate::Event) for `id`: the
+    /// window stays open. Called while that event is handled; without it the
+    /// window closes. A component with unsaved work keeps its window and
+    /// asks about the work, and once it has an answer closes the window
+    /// itself ([`Self::close`], or [`Self::quit`] for the primary window).
+    pub fn keep_open(&self, id: WindowId) {
+        self.sink.borrow_mut().push_back(WindowCommand::KeepOpen(id));
+    }
+
+    /// Asks for the application to end, as closing its primary window does:
+    /// that window is sent [`Event::WindowCloseRequested`](crate::Event)
+    /// again, which it must not answer with [`Self::keep_open`] this time.
+    /// A handler of that event that calls both each time is asked for ever.
+    pub fn quit(&self) {
+        self.sink.borrow_mut().push_back(WindowCommand::Quit);
     }
 }
 
@@ -105,6 +125,16 @@ pub enum InputRequest {
     EndComposition {
         /// The framework-wide identity of the node that was composing.
         node: Option<NodeId>,
+    },
+    /// Where `node` draws the text being typed, so the input method's
+    /// candidate list opens beside it and not over it. Holds until the next
+    /// one for `node`, or until `node` is gone.
+    SetCaretArea {
+        /// The framework-wide identity of the node being typed into.
+        node: NodeId,
+        /// The caret, or the composed text's first line up to it, in
+        /// `node`'s own coordinates.
+        area: Rect,
     },
 }
 
@@ -202,6 +232,16 @@ impl InputRequests {
     /// Answers the current drag: what dropping now would do.
     pub fn set_drop_effect(&self, effect: DropEffect) {
         self.sink.borrow_mut().push_back(InputRequest::SetDropEffect(effect));
+    }
+
+    /// Says where this component's node `key` draws the text being typed,
+    /// in the node's own coordinates: the caret, or the composed text up to
+    /// it. A node that draws its own text says so whenever its caret moves;
+    /// without it the input method's candidate list opens in the node's
+    /// corner (L6-F66). Native text fields need nothing said.
+    pub fn set_caret_area(&self, key: impl AsRef<str>, area: Rect) {
+        let node = self.global(key.as_ref());
+        self.sink.borrow_mut().push_back(InputRequest::SetCaretArea { node, area });
     }
 }
 

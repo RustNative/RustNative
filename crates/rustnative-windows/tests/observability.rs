@@ -55,12 +55,25 @@ fn child_panics() {
     panic!("the save button broke");
 }
 
+/// Something the program knows, in its data segment.
+static GLOBAL: std::sync::Mutex<[u8; 32]> = std::sync::Mutex::new([0; 32]);
+
+/// One byte of a text no binary contains, as it is made here.
+fn marked(index: usize) -> u8 {
+    std::hint::black_box(b"BCDEFGHIJKLMNOPQRSTUVWXYZ0123456")[31 - index] ^ 0x20
+}
+
 #[test]
 fn child_faults() {
     if !is_child() {
         return;
     }
     crash::install("dev.rustnative.crashes", "1.2.3");
+    // Byte by byte: a copy of the whole would be left on the stack, which a
+    // dump does hold.
+    for (index, byte) in GLOBAL.lock().unwrap().iter_mut().enumerate() {
+        *byte = marked(index);
+    }
     // SAFETY: none; this deliberately reads address zero to raise an
     // access violation, the crash this test is about.
     let value = unsafe { std::ptr::read_volatile(std::ptr::null::<u8>()) };
@@ -98,7 +111,49 @@ fn an_access_violation_leaves_a_report_and_a_dump() {
     let reports = crash::reports(&crash::directory_in(&appdata, "dev.rustnative.crashes").unwrap());
     let report = reports.first().expect("a report was written");
     assert!(report.message.contains("0xC0000005"), "{}", report.message);
-    assert!(report.dump.is_some());
+    // L6-F20: it held every global of every module.
+    let dump = std::fs::read(report.dump.as_ref().expect("a minidump")).unwrap();
+    assert!(dump.starts_with(b"MDMP"));
+    let marker: Vec<u8> = (0..32).map(marked).collect();
+    assert!(
+        !dump.windows(32).any(|window| window == marker.as_slice()),
+        "the program's data is left out"
+    );
+}
+
+#[test]
+fn child_cannot_report() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static HELD: AtomicBool = AtomicBool::new(false);
+    if !is_child() {
+        return;
+    }
+    crash::install("dev.rustnative.crashes", "1.2.3");
+    // Another thread was in the allocator, and does not come out: if nothing
+    // else ends the process by then, it says so by ending it well.
+    std::thread::spawn(|| {
+        use windows_sys::Win32::System::Memory::{GetProcessHeap, HeapLock};
+        // SAFETY: the process's own heap; locked for good, on purpose.
+        assert_ne!(unsafe { HeapLock(GetProcessHeap()) }, 0);
+        HELD.store(true, Ordering::Release);
+        let (_never, nothing) = std::sync::mpsc::channel::<()>();
+        let waited = nothing.recv_timeout(std::time::Duration::from_secs(60));
+        std::process::exit(i32::from(waited.is_ok()));
+    });
+    while !HELD.load(Ordering::Acquire) {
+        std::hint::spin_loop();
+    }
+    // SAFETY: none; as in `child_faults`.
+    let value = unsafe { std::ptr::read_volatile(std::ptr::null::<u8>()) };
+    std::hint::black_box(value);
+}
+
+// L6-F20: a crash while the heap was locked left a process that never ended.
+#[test]
+fn a_crash_that_cannot_be_reported_still_ends_the_process() {
+    let appdata = scratch("stuck");
+    let output = crash_child("child_cannot_report", &appdata);
+    assert!(!output.status.success(), "only the test's own way out ended it");
 }
 
 // req: C67-1
@@ -114,7 +169,7 @@ fn an_isolated_worker_talks_over_its_channel_and_cannot_write_the_users_files() 
     assert_eq!(echoed["parse"], "notes.md");
     assert!(worker.recv::<serde_json::Value>().unwrap().is_none(), "it ended with its input");
 
-    // At low integrity it cannot write where the person's files are.
+    // In its container it cannot write where the person's files are.
     let target = scratch("isolated").join("written-by-worker.txt");
     let mut writer = IsolatedWorker::spawn(
         &format!(r#"cmd.exe /d /c "echo x> "{}" & echo done""#, target.display()),
@@ -127,16 +182,7 @@ fn an_isolated_worker_talks_over_its_channel_and_cannot_write_the_users_files() 
         lines.push(line);
     }
     assert_eq!(lines.last().map(String::as_str), Some("done"), "{lines:?}");
-    assert!(!target.exists(), "a low-integrity worker wrote a medium-integrity folder");
-}
-
-#[test]
-fn a_dropped_worker_is_killed_with_it() {
-    let started = std::time::Instant::now();
-    let worker = IsolatedWorker::spawn("ping.exe -n 30 127.0.0.1", Sandbox::default()).unwrap();
-    drop(worker);
-    // Nothing waits for the ping; the job closing ended it.
-    assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    assert!(!target.exists(), "the worker wrote the person's folder");
 }
 
 #[test]

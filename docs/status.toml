@@ -91,7 +91,7 @@ triples = [
 [backends.windows]
 name = "Windows"
 state = "built"
-checklist_percent = 84
+checklist_percent = 88
 crates = ["rustnative-windows"]
 
 [backends.linux]

@@ -16,7 +16,9 @@
 use std::sync::Arc;
 
 use rustnative_core::services::Redirects;
-use rustnative_core::{CertificatePins, HttpRequest, HttpResponse, HttpService, ServiceError};
+use rustnative_core::{
+    CertificatePins, HostPins, HttpRequest, HttpResponse, HttpService, ServiceError,
+};
 
 use super::{java, off_thread};
 use crate::jni_host::{Arg, Class, JavaRef, Ret};
@@ -80,7 +82,15 @@ fn send(pins: &CertificatePins, request: &HttpRequest) -> Result<HttpResponse, S
     let limit = i32::try_from(request.response_limit()).unwrap_or(i32::MAX);
     let follow = request.redirect_policy() == Redirects::Follow;
     let host = host(request.url()).to_owned();
-    let pinned = pins.is_pinned(&host);
+    let digests = match pins.lookup(&host) {
+        HostPins::Pinned(digests) => Some(digests),
+        HostPins::NotPinned => None,
+        HostPins::NotPlain => {
+            return Err(ServiceError::new(format!(
+                "{host:?} is not a plain host, and may be a pinned one"
+            )));
+        }
+    };
     let headers: Vec<String> =
         request.headers().iter().flat_map(|(name, value)| [name.clone(), value.clone()]).collect();
     // A redirect into one of these is not followed: Rust checks pins
@@ -95,7 +105,7 @@ fn send(pins: &CertificatePins, request: &HttpRequest) -> Result<HttpResponse, S
             Arg::Str(request.method().as_str()),
             Arg::Str(request.url()),
             Arg::Strs(&headers),
-            Arg::Bool(pinned),
+            Arg::Bool(digests.is_some()),
             Arg::Int(timeout),
             Arg::Bool(follow),
             Arg::Int(limit),
@@ -110,12 +120,12 @@ fn send(pins: &CertificatePins, request: &HttpRequest) -> Result<HttpResponse, S
     if let Some(message) = error(&response)? {
         return Err(ServiceError::new(message));
     }
-    if pinned {
+    if let Some(digests) = digests {
         let digest = match field(&response, "digest", &format!("({RESPONSE})[B"))? {
             Ret::Bytes(Some(digest)) => <[u8; 32]>::try_from(digest.as_slice()).ok(),
             _ => None,
         };
-        if !digest.is_some_and(|digest| pins.allows(&host, &digest)) {
+        if !digest.is_some_and(|digest| digests.contains(&digest)) {
             field(&response, "close", &format!("({RESPONSE})V"))?;
             return Err(ServiceError::new(format!(
                 "{host}'s certificate matches none of its pins"

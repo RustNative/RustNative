@@ -62,6 +62,9 @@ pub const MAX_RECORDED_EXCHANGES: usize = 10_000;
 /// key contains a pattern [`Self::redact`] names, anywhere, is withheld
 /// even then.
 ///
+/// A masked field ([`crate::Node::masked`]) is withheld whatever the policy
+/// says (L6-F28).
+///
 /// ```
 /// use rustnative_core::inspect::RecordingPolicy;
 ///
@@ -248,12 +251,13 @@ pub enum RecordedEvent {
         /// payload. A recording made before `U37` holds its debug text.
         description: String,
     },
-    /// A character keystroke into a field the recording does not reveal:
-    /// that it happened, not which key.
+    /// A character keystroke into a field the recording does not reveal,
+    /// or any text into a masked one: that it happened, not what it was.
     Withheld {
         /// The target.
         node: Option<NodeRef>,
-        /// `KeyDown` or `KeyUp`.
+        /// `KeyDown` or `KeyUp`; `TextChanged` or `TextInput` into a masked
+        /// field.
         kind: String,
     },
 }
@@ -658,8 +662,10 @@ impl Recorder {
         key: KeyCode,
         modifiers: KeyModifiers,
         up: bool,
+        masked: bool,
     ) -> RecordedEvent {
-        if matches!(key, KeyCode::Character(_)) && !self.reveals(node.as_ref()) {
+        let revealed = !masked && self.reveals(node.as_ref());
+        if matches!(key, KeyCode::Character(_)) && !revealed {
             let kind = if up { "KeyUp" } else { "KeyDown" }.to_owned();
             return RecordedEvent::Withheld { node, kind };
         }
@@ -680,7 +686,19 @@ impl Recorder {
         let optional = |id: &Option<NodeId>| id.as_ref().and_then(node);
         let unreplayable =
             || RecordedEvent::Unreplayable { description: super::trace::event_name(event) };
+        // Asked only of what can carry text: it looks through the tree.
+        let masked = match event {
+            Event::TextChanged { target, .. } => tree.is_masked(*target),
+            Event::TextInput { target, .. }
+            | Event::KeyDown { target, .. }
+            | Event::KeyUp { target, .. } => target.is_some_and(|target| tree.is_masked(target)),
+            _ => false,
+        };
+        let withheld =
+            |node| RecordedEvent::Withheld { node, kind: super::trace::event_name(event) };
         let recorded = match event {
+            Event::TextChanged { target, .. } if masked => Some(withheld(node(target))),
+            Event::TextInput { target, .. } if masked => Some(withheld(optional(target))),
             Event::Click { target } => node(target).map(|node| RecordedEvent::Click { node }),
             Event::FocusGained { target } => {
                 node(target).map(|node| RecordedEvent::FocusGained { node })
@@ -698,10 +716,10 @@ impl Recorder {
                 Some(RecordedEvent::TextInput { node, text })
             }
             Event::KeyDown { target, key, modifiers } => {
-                Some(self.key(optional(target), *key, *modifiers, false))
+                Some(self.key(optional(target), *key, *modifiers, false, masked))
             }
             Event::KeyUp { target, key, modifiers } => {
-                Some(self.key(optional(target), *key, *modifiers, true))
+                Some(self.key(optional(target), *key, *modifiers, true, masked))
             }
             Event::WindowResized { size, .. } => {
                 Some(RecordedEvent::Resized { width: size.width, height: size.height })

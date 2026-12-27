@@ -65,75 +65,66 @@ impl rustnative_core::SystemService for WindowsSystem {
         body: String,
     ) -> Result<(), rustnative_core::ServiceError> {
         run_blocking(move || {
-            use windows_sys::Win32::UI::Shell::{
-                NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_MODIFY, NOTIFYICONDATAW,
-                Shell_NotifyIconW,
-            };
-            use windows_sys::Win32::UI::WindowsAndMessaging::{IDI_INFORMATION, LoadIconW};
-
-            let mut host = notifications::notification_host()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let host = host.as_mut().map_err(|message| {
-                rustnative_core::ServiceError::new(format!(
-                    "failed to create the notification host window: {message}"
-                ))
-            })?;
-
-            // SAFETY: a null hwnd and a standard system icon ID are a
-            // documented-valid `LoadIconW` call; the returned handle is a
-            // static system resource that does not need `DestroyIcon`.
-            let icon = unsafe { LoadIconW(std::ptr::null_mut(), IDI_INFORMATION) };
-
-            // SAFETY: `zeroed()` is a valid initial bit pattern for
-            // `NOTIFYICONDATAW`, a plain-old-data Win32 struct with no
-            // internal invariants beyond `cbSize` being set before use,
-            // which happens on the next line.
-            let mut data: NOTIFYICONDATAW = unsafe { std::mem::zeroed() };
-            // This struct's size can never approach `u32::MAX`.
-            #[expect(
-                clippy::cast_possible_truncation,
-                reason = "a struct size far below `u32::MAX`"
-            )]
-            let struct_size = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
-            data.cbSize = struct_size;
-            // A real, stable `HWND` (rather than the documented-but-
-            // undefined-behavior-adjacent `NULL`) is what gives this
-            // notification icon a well-defined identity across repeated
-            // calls — see `NotificationHost`'s doc comment (standards
-            // audit P1.4).
-            data.hWnd = host.hwnd;
-            data.uID = 1;
-            data.uFlags = NIF_ICON | NIF_TIP | NIF_INFO;
-            data.hIcon = icon;
-            data.dwInfoFlags = NIIF_INFO;
-            notifications::copy_into_wide_buffer(&title, &mut data.szInfoTitle);
-            notifications::copy_into_wide_buffer(&body, &mut data.szInfo);
-            notifications::copy_into_wide_buffer(&title, &mut data.szTip);
-
-            // The icon is added exactly once and updated in place for
-            // every subsequent notification (`NIM_MODIFY`) rather than
-            // torn down and recreated per call: besides matching the
-            // audit's "maintain the icon until the notification lifecycle
-            // is complete" guidance, an add/delete cycle on every call is
-            // what caused the previous design's taskbar icon to visibly
-            // flicker in and out for each notification.
-            let message = if host.icon_added { NIM_MODIFY } else { NIM_ADD };
-            // SAFETY: `data` is a fully initialized, correctly sized
-            // `NOTIFYICONDATAW` owned on this stack frame for the duration
-            // of this call; `data.hWnd` is `host.hwnd`, a window created by
-            // `create_notification_host` and never destroyed for the
-            // remainder of the process, so it remains a valid handle for
-            // every call this function makes over the process's lifetime.
-            if unsafe { Shell_NotifyIconW(message, &raw const data) } == 0 {
-                return Err(rustnative_core::ServiceError::new(format!(
-                    "Shell_NotifyIconW({}) failed to post the notification",
-                    if host.icon_added { "NIM_MODIFY" } else { "NIM_ADD" }
-                )));
-            }
-            host.icon_added = true;
-            Ok(())
+            notifications::notify(&title, &body).map_err(rustnative_core::ServiceError::new)
         })
         .await
+    }
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use rustnative_core::SystemService;
+
+    use super::*;
+
+    // Review A14. The scheme is this test's own, registered for this person
+    // and removed again.
+    #[test]
+    fn a_url_the_policy_allows_reaches_the_program_registered_for_it() {
+        struct Scheme(String);
+        impl Drop for Scheme {
+            fn drop(&mut self) {
+                drop(reg(&["delete", &self.0, "/f"]));
+            }
+        }
+        fn reg(arguments: &[&str]) -> std::io::Result<std::process::Output> {
+            std::process::Command::new("reg.exe").args(arguments).output()
+        }
+        // Its handler is another process, which would inherit what another
+        // test starts one with.
+        let _exclusive = crate::native::harness::exclusive();
+        let scheme = format!("rustnative-u42-{}", std::process::id());
+        let made = std::env::temp_dir().join(&scheme);
+        let key = Scheme(format!(r"HKCU\Software\Classes\{scheme}"));
+        let command = format!("{}\\shell\\open\\command", key.0);
+        let handler = format!("cmd.exe /d /c mkdir \"{}\"", made.display());
+        for arguments in [
+            ["add", &key.0, "/f", "/v", "URL Protocol"].as_slice(),
+            &["add", &command, "/f", "/ve", "/d", &handler],
+        ] {
+            assert!(reg(arguments).unwrap().status.success(), "{arguments:?}");
+        }
+        let policy = rustnative_core::UrlPolicy::standard().allow_scheme(&scheme).unwrap();
+        let system = WindowsSystem::default().with_url_policy(policy);
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+        let opened = runtime.block_on(system.open_url(format!("{scheme}:opened")));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !made.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        drop(key);
+        opened.unwrap();
+        std::fs::remove_dir(&made).expect("the handler ran");
+    }
+
+    /// `ShellExecuteW` runs what it is given.
+    #[test]
+    fn a_url_the_policy_refuses_never_reaches_the_shell() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().expect("a runtime");
+        for url in [r"C:\Windows\System32\no-such-program.exe", "file:///C:/no-such-file", "x:y"] {
+            let refused = runtime.block_on(WindowsSystem::default().open_url(url.into()));
+            let error = refused.expect_err("a web address or a mail address only").to_string();
+            assert!(!error.contains("ShellExecuteW"), "{url}: {error}");
+        }
     }
 }

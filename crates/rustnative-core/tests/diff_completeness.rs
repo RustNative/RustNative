@@ -148,6 +148,7 @@ fn cases() -> Vec<Case> {
             Node::grid("n", GridStyle::new([Track::Fixed(20)]), LayoutStyle::new(), []),
         ),
         case("hidden", label(), label().hidden(true)),
+        case("masked", Node::text_input("n", "x"), Node::text_input("n", "x").masked(true)),
         case("cursor", label(), label().with_cursor(Cursor::Pointer)),
         case("shared_id", label().with_shared_id("hero"), label().with_shared_id("other")),
         case(
@@ -241,7 +242,8 @@ fn every_field_has_a_case() {
         hidden,
         cursor,
         shared_id,
-        foreign
+        foreign,
+        masked
     );
     let covered: Vec<&str> = cases().iter().map(|case| case.field).collect();
     for field in fields {

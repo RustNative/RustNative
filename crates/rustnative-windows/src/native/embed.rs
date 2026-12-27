@@ -70,13 +70,13 @@ use std::marker::PhantomData;
 use rustnative_core::{Application, WindowId};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    IsWindow, MSG, PostQuitMessage, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    MSG, PostQuitMessage, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
 };
 
 use super::app::OleApartment;
 use super::message_loop::register_window_classes;
 use super::runtime::OwnedRegistry;
-use super::util::module_instance;
+use super::util::{is_window, module_instance};
 use super::win32::{best_effort, ignored_by_contract};
 use crate::Error;
 
@@ -250,9 +250,7 @@ impl<'a> EmbeddedRoot<'a> {
         parent: HWND,
         run: impl FnOnce(&mut Self) -> R,
     ) -> Result<R, Error> {
-        // SAFETY: `IsWindow` accepts any handle value and takes no
-        // pointers.
-        if parent.is_null() || unsafe { IsWindow(parent) } == 0 {
+        if !is_window(parent) {
             return Err(Error::windows_api("IsWindow(embed parent)"));
         }
         let mut root = Self { host: ExternalLoop::start(application, parent)? };
@@ -376,8 +374,7 @@ mod tests {
             })
             .unwrap();
         drop(application);
-        // SAFETY: `IsWindow` accepts any handle value.
-        assert_eq!(unsafe { IsWindow(primary) }, 0, "the guest's window outlived its run");
+        assert!(!is_window(primary), "the guest's window outlived its run");
         assert_eq!(HOST_LOOPS.with(Cell::get), 0, "the thread still believes a host owns its loop");
 
         let host = super::super::test_support::TestWindow::top_level_class();
@@ -390,10 +387,8 @@ mod tests {
             })
             .unwrap();
         drop(application);
-        // SAFETY: as above.
-        assert_eq!(unsafe { IsWindow(root) }, 0, "the embedded root outlived its run");
-        // SAFETY: as above.
-        assert_ne!(unsafe { IsWindow(host.hwnd) }, 0, "the host's own window stays");
+        assert!(!is_window(root), "the embedded root outlived its run");
+        assert!(is_window(host.hwnd), "the host's own window stays");
         assert_eq!(HOST_LOOPS.with(Cell::get), 0);
     }
 

@@ -864,6 +864,7 @@ fn pointers_wheels_compositions_and_capabilities_agree() {
             action: ClipboardAction::Paste { text: Some("pasted".into()) },
         },
         Event::Clipboard { target: None, action: ClipboardAction::Copy },
+        Event::Clipboard { target: None, action: ClipboardAction::PasteFailed },
         click("where"),
         click("may"),
         click("socket"),

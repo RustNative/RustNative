@@ -196,7 +196,10 @@ pub fn element_table() -> Vec<ElementSpec> {
         element(
             "TextInput",
             Constructor::TextInput,
-            vec![required("value", AttrKind::Argument, "Node::text_input_with_layout")],
+            vec![
+                required("value", AttrKind::Argument, "Node::text_input_with_layout"),
+                flag("masked", "Node::masked"),
+            ],
             false,
         ),
         element(

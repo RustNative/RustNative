@@ -3,9 +3,9 @@
 
 use rustnative_core::{KeyCode, KeyModifiers};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END, VK_ESCAPE, VK_F1, VK_F24,
-    VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_RWIN,
-    VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetKeyState, MAPVK_VK_TO_CHAR, MapVirtualKeyW, VK_BACK, VK_CONTROL, VK_DELETE, VK_DOWN, VK_END,
+    VK_ESCAPE, VK_F1, VK_F24, VK_HOME, VK_INSERT, VK_LEFT, VK_LWIN, VK_MENU, VK_NEXT, VK_PRIOR,
+    VK_RETURN, VK_RIGHT, VK_RWIN, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 
 pub(crate) fn key_code(vkey: u32) -> KeyCode {
@@ -45,11 +45,25 @@ pub(crate) fn key_code(vkey: u32) -> KeyCode {
             let number = (value - VK_F1 + 1) as u8;
             KeyCode::Function(number)
         }
-        value if (0x30..=0x5A).contains(&value) => {
+        // Digits and letters: a virtual key of these is its ASCII code.
+        // 0x3A to 0x40, between them, are undefined.
+        value @ (0x30..=0x39 | 0x41..=0x5A) => {
             KeyCode::Character(char::from_u32(u32::from(value)).unwrap_or('?'))
         }
-        value => KeyCode::Unknown(u32::from(value)),
+        value => {
+            typed_character(value).map_or(KeyCode::Unknown(u32::from(value)), KeyCode::Character)
+        }
     }
+}
+
+/// What the key types with no modifier on the thread's keyboard layout:
+/// punctuation (`VK_OEM_*`) sits on other virtual keys from one layout to
+/// the next (L6-F25).
+fn typed_character(vkey: u16) -> Option<char> {
+    // SAFETY: a virtual key and a documented mapping; no pointers.
+    let mapped = unsafe { MapVirtualKeyW(u32::from(vkey), MAPVK_VK_TO_CHAR) };
+    // The top bit marks a dead key, which types the accent it shows.
+    char::from_u32(mapped & 0x7FFF_FFFF).filter(|c| !c.is_control() && !c.is_whitespace())
 }
 
 /// Whether `vkey` is currently held, per this thread's view of the keyboard
@@ -113,6 +127,31 @@ mod tests {
         assert_eq!(key_code(u32::from(VK_F1)), KeyCode::Function(1));
         assert_eq!(key_code(u32::from(VK_F24)), KeyCode::Function(24));
         assert_eq!(key_code(0x41), KeyCode::Character('A'));
+    }
+
+    // L6-F25: what each punctuation key is depends on the layout, so the
+    // expectation is asked of Windows the other way round.
+    #[test]
+    fn punctuation_keys_are_the_characters_they_type() {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::VkKeyScanW;
+        let mut checked = 0;
+        for character in ['/', '=', ',', '.', '-', '[', ';'] {
+            let mut unit = [0_u16];
+            character.encode_utf16(&mut unit);
+            // SAFETY: a UTF-16 unit; no pointers.
+            let scan = unsafe { VkKeyScanW(unit[0]) };
+            // -1: not on this layout; a high byte: typed with a modifier.
+            // A digit's key is named by its digit, whatever it types: `-` on
+            // a French layout is the `6` key.
+            if let Ok(vkey @ (0..=0x2F | 0x3A..=0xFF)) = u32::try_from(scan) {
+                assert_eq!(key_code(vkey), KeyCode::Character(character), "key {vkey:#x}");
+                checked += 1;
+            }
+        }
+        assert!(checked >= 2, "only {checked} of them are on this layout");
+        for undefined in 0x3A..=0x40 {
+            assert_eq!(key_code(undefined), KeyCode::Unknown(undefined), "{undefined:#x}");
+        }
     }
 
     #[test]

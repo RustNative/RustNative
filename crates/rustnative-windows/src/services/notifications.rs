@@ -1,167 +1,168 @@
-//! A persistent hidden message-only window whose sole purpose is to give
-//! the process's tray notification icon a stable, real `HWND` identity.
+//! Icons in the notification area: what the tray icon
+//! (`native::surfaces`) and the notifications an application sends through
+//! `SystemService::notify` share, and the window the latter belong to.
 //!
-//! The prior design called `Shell_NotifyIconW` with `hWnd = NULL`, which
-//! Windows happens to still accept but which is not a documented, supported
-//! input for the function — every example and every field description in
-//! Microsoft's own `NOTIFYICONDATA` reference assumes a real owning window
-//! (standards audit P1.4). Creating one real (if invisible) window and
-//! keeping it alive for the life of the process, rather than treating
-//! "no window" as an acceptable identity, is the fix.
-//!
-//! This window intentionally has no interactive behavior: it never needs to
-//! pump its own message queue (its `WNDPROC` only ever runs
-//! `DefWindowProcW`), since this crate does not yet implement click-through
-//! handling for notifications (`NIN_SELECT`/`NIN_BALLOONUSERCLICK`) — a
-//! real feature this could grow into later without changing the identity
-//! model established here.
+//! An icon is identified by a window and a number. Windows removes the icon
+//! with its window, and a window goes with the thread that created it, so
+//! the notification icon's window has a thread of its own that lasts as
+//! long as the process (`L6-F55`): the blocking pool, where `notify` runs,
+//! retires its threads after seconds without work.
 
-#[cfg(windows)]
+use std::sync::{Mutex, PoisonError};
+
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::Shell::{
+    NIF_ICON, NIF_INFO, NIF_TIP, NIIF_INFO, NIM_ADD, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{LoadIconW, MSG};
 
-#[cfg(windows)]
-use crate::ffi::wide_string;
-
-#[cfg(windows)]
-pub(crate) struct NotificationHost {
-    pub(crate) hwnd: HWND,
-    /// Whether `Shell_NotifyIconW(NIM_ADD, ..)` has already run for
-    /// `hwnd`/`uID = 1`; once true, `notify` uses `NIM_MODIFY` instead (see
-    /// its own doc comment for why).
-    pub(crate) icon_added: bool,
-}
-
-#[cfg(windows)]
-// SAFETY: `HWND` is an opaque handle value (not a Rust-aliasing-relevant
-// pointer to data this process reads/writes through directly). The Win32
-// APIs this type's `hwnd` is used with (`Shell_NotifyIconW`) are documented
-// to operate correctly when called from a thread other than the one that
-// created the window — the thread-affinity Win32 does document is about
-// *that window's own message queue* (`GetMessage`/`PeekMessage`/`SendMessage`
-// requiring the owning thread to pump it), which this host never needs
-// (see its own doc comment: it has no interactive behavior). Every access
-// to this type is additionally serialized through the `Mutex` it is stored
-// behind in `notification_host` below, so no two threads ever call into
-// Shell32 for this icon concurrently even if that were otherwise a concern.
-unsafe impl Send for NotificationHost {}
-
-/// Returns the process-wide notification host, creating it on first call.
-#[cfg(windows)]
-pub(crate) fn notification_host() -> &'static std::sync::Mutex<Result<NotificationHost, String>> {
-    static HOST: std::sync::OnceLock<std::sync::Mutex<Result<NotificationHost, String>>> =
-        std::sync::OnceLock::new();
-    HOST.get_or_init(|| std::sync::Mutex::new(create_notification_host()))
-}
-
-#[cfg(windows)]
-fn create_notification_host() -> Result<NotificationHost, String> {
-    use windows_sys::Win32::Foundation::{GetLastError, LPARAM, LRESULT, WPARAM};
-    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CS_HREDRAW, CS_VREDRAW, CreateWindowExW, DefWindowProcW, HWND_MESSAGE, RegisterClassW,
-        WNDCLASSW,
-    };
-
-    const CLASS_NAME: &str = "NativeRustFrameworkNotificationHost";
-
-    // SAFETY: this host window has no interactive behavior (see
-    // `NotificationHost`'s doc comment) — every message it could ever
-    // receive is handled correctly by the default window procedure's
-    // documented behavior for that message.
-    unsafe extern "system" fn notification_host_proc(
-        hwnd: HWND,
-        message: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        crate::native::message_loop::guarded(
-            "notification_host_proc",
-            hwnd,
-            // SAFETY: forwarding every message to the default window
-            // procedure is always valid; this host implements no custom
-            // behavior (see its module-level doc comment).
-            || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
-            // SAFETY: as above.
-            || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
-        )
+/// The icon numbered `id` of `window`, with nothing else set.
+pub(crate) fn icon(window: HWND, id: u32) -> NOTIFYICONDATAW {
+    NOTIFYICONDATAW {
+        cbSize: u32::try_from(size_of::<NOTIFYICONDATAW>()).unwrap_or(0),
+        hWnd: window,
+        uID: id,
+        ..Default::default()
     }
+}
 
-    // SAFETY: a null `lpModuleName` is `GetModuleHandleW`'s documented way
-    // to retrieve the calling process's own module handle; it takes no
-    // other arguments.
-    let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
-    let class_name = wide_string(CLASS_NAME);
+/// Sets `data`'s picture to a stock icon and its tooltip to `tip`.
+pub(crate) fn set_face(data: &mut NOTIFYICONDATAW, stock: windows_sys::core::PCWSTR, tip: &str) {
+    data.uFlags |= NIF_ICON | NIF_TIP;
+    // SAFETY: a null module and the id of a stock icon, which is shared and
+    // never freed.
+    data.hIcon = unsafe { LoadIconW(std::ptr::null_mut(), stock) };
+    copy(tip, &mut data.szTip);
+}
 
-    let class = WNDCLASSW {
-        style: CS_HREDRAW | CS_VREDRAW,
-        lpfnWndProc: Some(notification_host_proc),
-        cbClsExtra: 0,
-        cbWndExtra: 0,
-        hInstance: instance,
-        hIcon: std::ptr::null_mut(),
-        hCursor: std::ptr::null_mut(),
-        hbrBackground: std::ptr::null_mut(),
-        lpszMenuName: std::ptr::null(),
-        lpszClassName: class_name.as_ptr(),
-    };
+/// Sets the notification `data` shows.
+pub(crate) fn set_message(data: &mut NOTIFYICONDATAW, title: &str, body: &str) {
+    data.uFlags |= NIF_INFO;
+    data.dwInfoFlags = NIIF_INFO;
+    copy(title, &mut data.szInfoTitle);
+    copy(body, &mut data.szInfo);
+}
 
-    // SAFETY: `class` is a fully initialized `WNDCLASSW`, exclusively
-    // borrowed for the duration of this call; `class_name` (borrowed by
-    // `class.lpszClassName`) outlives this call.
-    let atom = unsafe { RegisterClassW(&raw const class) };
-    if atom == 0 {
-        const ERROR_CLASS_ALREADY_EXISTS: u32 = 1410;
-        // SAFETY: `GetLastError` takes no arguments and is called
-        // immediately after `RegisterClassW` reported failure, on the same
-        // thread, before any other call could overwrite the thread-local
-        // error code.
-        let error = unsafe { GetLastError() };
-        if error != ERROR_CLASS_ALREADY_EXISTS {
-            return Err(format!("RegisterClassW failed with error {error}"));
+/// Tells the shell to do `action` with `data`'s icon; whether it did.
+pub(crate) fn tell(action: u32, data: &NOTIFYICONDATAW) -> bool {
+    // SAFETY: a complete structure that lives for the call. The shell
+    // checks the window and the icon itself, and takes the call from any
+    // thread.
+    unsafe { Shell_NotifyIconW(action, data) != 0 }
+}
+
+/// Copies `text` into a fixed-size buffer, cut where it is full (between
+/// characters) and always terminated.
+fn copy(text: &str, into: &mut [u16]) {
+    let mut used = 0;
+    for character in text.chars() {
+        // The terminator needs the last place.
+        if used + character.len_utf16() >= into.len() {
+            break;
         }
+        used += character.encode_utf16(&mut into[used..]).len();
     }
-
-    // SAFETY: `class_name` is a NUL-terminated wide buffer naming the class
-    // just registered above; `HWND_MESSAGE` is the documented pseudo-parent
-    // for a message-only window, which needs no visible style, position,
-    // title, or size; a null `lpParam` is a documented-valid value this
-    // window's default procedure never reads; a null return (checked
-    // below) is `CreateWindowExW`'s documented failure signal.
-    let hwnd = unsafe {
-        CreateWindowExW(
-            0,
-            class_name.as_ptr(),
-            std::ptr::null(),
-            0,
-            0,
-            0,
-            0,
-            0,
-            HWND_MESSAGE,
-            std::ptr::null_mut(),
-            instance,
-            std::ptr::null(),
-        )
-    };
-
-    if hwnd.is_null() {
-        // SAFETY: same reasoning as above.
-        let error = unsafe { GetLastError() };
-        return Err(format!("CreateWindowExW failed with error {error}"));
-    }
-
-    Ok(NotificationHost { hwnd, icon_added: false })
+    into[used..].fill(0);
 }
 
-/// Copies `text` into a fixed-size `NOTIFYICONDATAW` wide-character field,
-/// truncating (and always null-terminating) when it doesn't fit.
-#[cfg(windows)]
-pub(crate) fn copy_into_wide_buffer(text: &str, buffer: &mut [u16]) {
-    if buffer.is_empty() {
-        return;
+/// Shows a notification, from any thread, until the shell takes it down.
+///
+/// The icon is updated in place when it is there, so it does not flicker,
+/// and added when it is not: the first time, and after Explorer restarted.
+pub(crate) fn notify(title: &str, body: &str) -> Result<(), String> {
+    // Held throughout: of two first notifications, one adds the icon.
+    static WINDOW: Mutex<Option<usize>> = Mutex::new(None);
+    let mut window = WINDOW.lock().unwrap_or_else(PoisonError::into_inner);
+    let window = match *window {
+        Some(window) => window,
+        None => *window.insert(lasting_window()?),
+    };
+    let mut data = icon(window as HWND, 1);
+    set_face(&mut data, windows_sys::Win32::UI::WindowsAndMessaging::IDI_INFORMATION, title);
+    set_message(&mut data, title, body);
+    if tell(NIM_MODIFY, &data) || tell(NIM_ADD, &data) {
+        Ok(())
+    } else {
+        Err("Shell_NotifyIconW failed to post the notification".to_owned())
     }
-    let encoded: Vec<u16> = text.encode_utf16().collect();
-    let usable = (buffer.len() - 1).min(encoded.len());
-    buffer[..usable].copy_from_slice(&encoded[..usable]);
-    buffer[usable] = 0;
+}
+
+/// Creates an invisible window that lasts as long as the process, on a
+/// thread that answers what it is sent and does nothing else.
+fn lasting_window() -> Result<usize, String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DispatchMessageW, GetMessageW, HWND_MESSAGE,
+    };
+
+    let (sender, created) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("rustnative-notifications".to_owned())
+        .spawn(move || {
+            let class = crate::ffi::wide_string("STATIC");
+            // SAFETY: a system class and its NUL-terminated name;
+            // `HWND_MESSAGE` makes the window message-only.
+            let window = unsafe {
+                CreateWindowExW(
+                    0,
+                    class.as_ptr(),
+                    std::ptr::null(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    HWND_MESSAGE,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                )
+            };
+            let window = if window.is_null() {
+                Err(format!("CreateWindowExW failed: {}", std::io::Error::last_os_error()))
+            } else {
+                Ok(window as usize)
+            };
+            let made = window.is_ok();
+            // Without a window, or anyone waiting for it, there is nothing
+            // to stay for.
+            if sender.send(window).is_err() || !made {
+                return;
+            }
+            let mut message = MSG::default();
+            // SAFETY: an out-structure of this thread, passed on as
+            // retrieved. Nobody posts this thread a quit message, so the
+            // loop ends only on an error (-1), and with it the thread.
+            while unsafe { GetMessageW(&raw mut message, std::ptr::null_mut(), 0, 0) } > 0 {
+                // SAFETY: the message just retrieved.
+                unsafe { DispatchMessageW(&raw const message) };
+            }
+        })
+        .map_err(|error| format!("starting the notification thread failed: {error}"))?;
+    created.recv().map_err(|_| "the notification thread ended".to_owned())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // L6-F55
+    #[test]
+    fn the_notification_window_outlives_the_thread_that_asked_for_it() {
+        // A window is a USER object (`harness::exclusive`).
+        let _exclusive = crate::native::harness::exclusive();
+        let window = std::thread::spawn(lasting_window).join().unwrap().unwrap();
+        // SAFETY: any handle value may be asked about.
+        let alive =
+            unsafe { windows_sys::Win32::UI::WindowsAndMessaging::IsWindow(window as HWND) != 0 };
+        assert!(alive, "the window went with the thread");
+    }
+
+    #[test]
+    fn text_is_cut_to_its_buffer_between_characters() {
+        let mut buffer = [7_u16; 4];
+        copy("ab😀", &mut buffer);
+        assert_eq!(buffer, [u16::from(b'a'), u16::from(b'b'), 0, 0], "no half of a pair");
+        copy("", &mut buffer);
+        assert_eq!(buffer, [0; 4]);
+    }
 }

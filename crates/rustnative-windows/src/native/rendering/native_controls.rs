@@ -19,7 +19,7 @@ use std::sync::Once;
 
 use rustnative_core::{CalendarDate, Control, DrawList, RectF};
 use windows_sys::Win32::Foundation::{HWND, SYSTEMTIME};
-use windows_sys::Win32::System::SystemServices::{SS_ETCHEDHORZ, SS_NOTIFY};
+use windows_sys::Win32::System::SystemServices::{SS_ETCHEDHORZ, SS_NOPREFIX, SS_NOTIFY};
 use windows_sys::Win32::UI::Controls::{
     DTM_GETSYSTEMTIME, DTM_SETSYSTEMTIME, GDT_VALID, ICC_BAR_CLASSES, ICC_DATE_CLASSES,
     ICC_LINK_CLASS, ICC_PROGRESS_CLASS, ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX,
@@ -27,6 +27,7 @@ use windows_sys::Win32::UI::Controls::{
     TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TBS_NOTICKS, UDM_SETBUDDY, UDM_SETRANGE32,
     UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_NOTHOUSANDS, UDS_SETBUDDYINT,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BS_CHECKBOX, BS_RADIOBUTTON, CB_ADDSTRING, CB_GETCURSEL,
     CB_RESETCONTENT, CB_SETCURSEL, CBS_DROPDOWNLIST, CreateWindowExW, ES_AUTOVSCROLL, ES_LEFT,
@@ -36,7 +37,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::super::util::{module_instance, wide, window_text};
-use super::super::win32::{best_effort, informational};
+use super::super::win32::{best_effort, ignored_by_contract};
 
 /// `TBM_GETPOS` (`WM_USER`), which `windows-sys` does not name.
 const TBM_GETPOS: u32 = 0x0400;
@@ -79,7 +80,7 @@ fn ensure_classes() {
         // falls back to clickable text (see `create`).
         let link = INITCOMMONCONTROLSEX { dwSize: size, dwICC: ICC_LINK_CLASS };
         // SAFETY: as above.
-        let _ = unsafe { InitCommonControlsEx(&raw const link) };
+        ignored_by_contract(unsafe { InitCommonControlsEx(&raw const link) });
     });
 }
 
@@ -92,9 +93,9 @@ fn style(value: i32) -> u32 {
 fn class_of(control: &Control) -> (&'static str, String, u32) {
     match control {
         Control::Checkbox { label, .. } | Control::Toggle { label, .. } => {
-            ("BUTTON", label.clone(), style(BS_CHECKBOX))
+            ("BUTTON", literal(label), style(BS_CHECKBOX))
         }
-        Control::Radio { label, .. } => ("BUTTON", label.clone(), style(BS_RADIOBUTTON)),
+        Control::Radio { label, .. } => ("BUTTON", literal(label), style(BS_RADIOBUTTON)),
         Control::Slider { .. } => ("msctls_trackbar32", String::new(), TBS_HORZ | TBS_NOTICKS),
         Control::Progress { percent } => (
             "msctls_progress32",
@@ -128,9 +129,20 @@ fn class_of(control: &Control) -> (&'static str, String, u32) {
     }
 }
 
-/// A link's text with the markup characters `SysLink` reads escaped.
+/// `text` where `&` underlines the next letter, showing each `&`.
+fn literal(text: &str) -> String {
+    text.replace('&', "&&")
+}
+
+/// A link's text with what `SysLink` would read as markup shown instead. It
+/// has no entities (`&lt;` is shown as it is written), so a tag in the text
+/// is broken by a character of no width.
 fn escape_link(text: &str) -> String {
-    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
+    let mut shown = literal(text);
+    for tag in ["/", "a", "A"] {
+        shown = shown.replace(&format!("<{tag}"), &format!("<\u{200b}{tag}"));
+    }
+    shown
 }
 
 /// The draw list showing an image at its natural size.
@@ -154,10 +166,17 @@ pub(crate) fn image_draw_list(control: &Control) -> DrawList {
 /// creation failed. Images are created by the caller, as canvases.
 pub(crate) fn create(control: &Control, parent: HWND) -> Option<(HWND, Option<HWND>)> {
     ensure_classes();
-    let (class, text, extra) = class_of(control);
+    let (class, mut text, extra) = class_of(control);
+    if class == "EDIT" {
+        // Written by `show`: what an `EDIT` is created with stays the
+        // window's caption, whatever it holds later (`controls`).
+        text.clear();
+    }
     let hwnd = match (create_window(class, &text, extra, parent), control) {
         (Some(hwnd), _) => hwnd,
-        (None, Control::Link { text }) => create_window("STATIC", text, SS_NOTIFY, parent)?,
+        (None, Control::Link { text }) => {
+            create_window("STATIC", text, SS_NOTIFY | SS_NOPREFIX, parent)?
+        }
         (None, _) => return None,
     };
     let companion = if let Control::Spinner { .. } = control {
@@ -168,14 +187,15 @@ pub(crate) fn create(control: &Control, parent: HWND) -> Option<(HWND, Option<HW
             parent,
         );
         if let Some(updown) = updown {
-            // SAFETY: both are live windows of this thread.
-            informational(unsafe { SendMessageW(updown, UDM_SETBUDDY, hwnd as usize, 0) });
+            // Shown and enabled as it was just created; the renderer has it
+            // follow its field next (`Renderer::apply_node`).
+            send(updown, UDM_SETBUDDY, hwnd as usize, 0);
         }
         updown
     } else {
         None
     };
-    sync(hwnd, companion, control);
+    show(hwnd, companion, control);
     Some((hwnd, companion))
 }
 
@@ -214,7 +234,61 @@ pub(crate) fn forget(hwnd: HWND) {
     SHOWN.with(|shown| shown.borrow_mut().remove(&(hwnd as isize)));
 }
 
-fn send(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
+/// Whether what `hwnd` showed is still kept.
+#[cfg(test)]
+pub(crate) fn remembers(hwnd: HWND) -> bool {
+    SHOWN.with(|shown| shown.borrow().contains_key(&(hwnd as isize)))
+}
+
+/// [`sync`], for a window whose state is not known: a new one, whose handle
+/// may have been another's (review B9), or one the person changed.
+pub(crate) fn show(hwnd: HWND, companion: Option<HWND>, control: &Control) {
+    forget(hwnd);
+    sync(hwnd, companion, control);
+}
+
+/// Makes a control realized as `tag`, whose node is gone, show nothing of
+/// it: no text, choice, value or limits.
+pub(crate) fn blank(hwnd: HWND, companion: Option<HWND>, tag: &str) {
+    let label = String::new();
+    let nothing = match tag {
+        "check" => Control::Checkbox { label, checked: false },
+        "radio" => Control::Radio { label, selected: false },
+        "trackbar" => Control::Slider { value: 0, min: 0, max: 100 },
+        "progress" => Control::Progress { percent: Some(0) },
+        "combobox" => Control::Select { options: Vec::new(), selected: None },
+        "listbox" => Control::ListBox { items: Vec::new(), selected: None },
+        // It has no way to show no date.
+        "datetime" => match CalendarDate::new(2000, 1, 1) {
+            Some(date) => Control::DatePicker { date },
+            None => return,
+        },
+        "spinner" => Control::Spinner { value: 0, min: 0, max: 0 },
+        // Not empty, by which `sync` tells which class it writes to.
+        "link" => Control::Link { text: " ".to_owned() },
+        "multiline" => Control::MultilineText { value: label },
+        // An image is a canvas; the others have nothing of their node's.
+        _ => return,
+    };
+    show(hwnd, companion, &nothing);
+    forget(hwnd);
+}
+
+/// Makes a spinner's arrows work, and be there, when its field does and is:
+/// the node's state is set on the field alone (review B8). They also stop
+/// at a value they cannot count from (`sync`).
+pub(crate) fn follow(hwnd: HWND, companion: HWND, control: Option<&Control>) {
+    let counts = match control {
+        Some(Control::Spinner { value, .. }) => i32::try_from(*value).is_ok(),
+        _ => true,
+    };
+    // SAFETY: a live window of this thread.
+    let enabled = unsafe { IsWindowEnabled(hwnd) } != 0;
+    super::realization::set_enabled(companion, counts && enabled);
+    super::realization::set_visible(companion, super::realization::is_shown(hwnd));
+}
+
+pub(super) fn send(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
     // SAFETY: `hwnd` is a live control of this thread; every message sent
     // through here takes plain values, or a pointer valid for the call.
     unsafe { SendMessageW(hwnd, message, wparam, lparam) }
@@ -264,17 +338,18 @@ fn sync_loudly(hwnd: HWND, companion: Option<HWND>, control: &Control) {
     };
     match control {
         Control::Checkbox { label, checked: on } | Control::Toggle { label, on } => {
-            caption(label);
+            caption(&literal(label));
             send(hwnd, BM_SETCHECK, usize::from(*on), 0);
         }
         Control::Radio { label, selected } => {
-            caption(label);
+            caption(&literal(label));
             send(hwnd, BM_SETCHECK, usize::from(*selected), 0);
         }
         Control::Slider { value, min, max } => {
-            send(hwnd, TBM_SETRANGEMIN, 0, signed(*min));
-            send(hwnd, TBM_SETRANGEMAX, 0, signed(*max));
-            send(hwnd, TBM_SETPOS, 1, signed(*value));
+            let track = Track::new(*min, *max);
+            send(hwnd, TBM_SETRANGEMIN, 0, track.position(*min));
+            send(hwnd, TBM_SETRANGEMAX, 0, track.position(*max));
+            send(hwnd, TBM_SETPOS, 1, track.position(*value));
         }
         Control::Progress { percent: Some(percent) } => {
             send(hwnd, PBM_SETPOS, usize::from(*percent), 0);
@@ -302,12 +377,20 @@ fn sync_loudly(hwnd: HWND, companion: Option<HWND>, control: &Control) {
         }
         Control::Spinner { value, min, max } => {
             if let Some(updown) = companion {
+                // The arrows count in 32 bits. They stop at that range's
+                // ends, and from a value past it, where a click would jump
+                // back, they do nothing (`follow` disables them): the field
+                // still takes any value.
+                let clamp = |value: i64| {
+                    i32::try_from(value).unwrap_or(if value < 0 { i32::MIN } else { i32::MAX })
+                };
+                let (low, high) =
+                    if i32::try_from(*value).is_ok() { (clamp(*min), clamp(*max)) } else { (0, 0) };
                 #[allow(
                     clippy::cast_sign_loss,
                     reason = "wParam carries the signed minimum's bits"
                 )]
-                let low = signed(*min) as usize;
-                send(updown, UDM_SETRANGE32, low, signed(*max));
+                send(updown, UDM_SETRANGE32, low as usize, high as isize);
             }
             caption(&value.to_string());
         }
@@ -324,9 +407,12 @@ fn sync_loudly(hwnd: HWND, companion: Option<HWND>, control: &Control) {
 }
 
 /// Re-attaches a spinner's up-down to its field after the field moved, so
-/// the arrows follow it.
+/// the arrows follow it. The message shows the arrows, also a hidden
+/// spinner's, so their state is set again.
 pub(crate) fn realign(hwnd: HWND, companion: HWND) {
     send(companion, UDM_SETBUDDY, hwnd as usize, 0);
+    let control = SHOWN.with(|shown| shown.borrow().get(&(hwnd as isize)).cloned());
+    follow(hwnd, companion, control.as_ref());
 }
 
 /// Whether a check box or radio button shows checked.
@@ -335,10 +421,57 @@ pub(crate) fn is_checked(hwnd: HWND) -> bool {
     send(hwnd, BM_GETCHECK, 0, 0) == 1
 }
 
-/// A trackbar's position.
+/// The value a trackbar's thumb is at.
 #[must_use]
-pub(crate) fn slider_position(hwnd: HWND) -> i64 {
-    i64::try_from(send(hwnd, TBM_GETPOS, 0, 0)).unwrap_or(0)
+pub(crate) fn slider_value(hwnd: HWND) -> i64 {
+    let position = i64::try_from(send(hwnd, TBM_GETPOS, 0, 0)).unwrap_or(0);
+    let shown = SHOWN.with(|shown| shown.borrow().get(&(hwnd as isize)).cloned());
+    match shown {
+        Some(Control::Slider { min, max, .. }) => Track::new(min, max).value(position),
+        _ => position,
+    }
+}
+
+/// How a slider's values lie on a trackbar, which counts in 32 bits
+/// (L6-F29): each on its own position where they fit, otherwise on
+/// [`Track::STEPS`] of them.
+#[derive(Clone, Copy)]
+struct Track {
+    min: i64,
+    max: i64,
+    /// Whether positions are the values themselves.
+    exact: bool,
+}
+
+impl Track {
+    /// Finer than any screen's track is long.
+    const STEPS: i64 = 10_000;
+
+    fn new(min: i64, max: i64) -> Self {
+        // The trackbar subtracts the two in 32 bits as well.
+        let fits = |value| i32::try_from(value).is_ok();
+        let exact = fits(min) && fits(max) && max.checked_sub(min).is_some_and(fits);
+        Self { min, max, exact }
+    }
+
+    fn position(self, value: i64) -> isize {
+        if self.exact {
+            return signed(value.clamp(self.min, self.max.max(self.min)));
+        }
+        let span = i128::from(self.max) - i128::from(self.min);
+        let along = i128::from(value) - i128::from(self.min);
+        let steps = if span > 0 { along * i128::from(Self::STEPS) / span } else { 0 };
+        isize::try_from(steps.clamp(0, i128::from(Self::STEPS))).unwrap_or(0)
+    }
+
+    fn value(self, position: i64) -> i64 {
+        if self.exact {
+            return position;
+        }
+        let span = i128::from(self.max) - i128::from(self.min);
+        let along = i128::from(position) * span / i128::from(Self::STEPS);
+        i64::try_from(i128::from(self.min) + along).unwrap_or(self.max)
+    }
 }
 
 /// A combo or list box's selection.
@@ -360,4 +493,51 @@ pub(crate) fn date(hwnd: HWND) -> Option<CalendarDate> {
         u8::try_from(time.wMonth).ok()?,
         u8::try_from(time.wDay).ok()?,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // L6-F29: `i64` bounds were cut to the trackbar's 32 bits.
+    #[test]
+    fn a_slider_spans_its_whole_range_whatever_its_size() {
+        let small = Track::new(-5, 40);
+        assert_eq!((small.position(-5), small.position(7), small.value(7)), (-5, 7, 7));
+        for (min, max) in
+            [(0, 10_000_000_000), (i64::from(i32::MIN), i64::from(i32::MAX)), (i64::MIN, i64::MAX)]
+        {
+            let track = Track::new(min, max);
+            assert_eq!(track.position(min), 0);
+            assert_eq!(track.position(max), 10_000);
+            assert_eq!((track.value(0), track.value(10_000)), (min, max));
+            let middle = track.position(min / 2 + max / 2);
+            assert!((4_999..=5_001).contains(&middle), "{min}..{max}: {middle}");
+        }
+        assert_eq!(Track::new(i64::MAX, i64::MIN).position(0), 0, "an empty range");
+    }
+
+    // Review B9: a window with a handle another had, and the same content,
+    // was taken to show it already.
+    #[test]
+    fn a_window_whose_state_is_not_known_is_written_whatever_is_remembered() {
+        let parent = crate::native::test_support::TestWindow::new();
+        let control = Control::Checkbox { label: "On".into(), checked: true };
+        let (hwnd, _) = create(&control, parent.hwnd).expect("a check box");
+        // As if this were another window than the one remembered.
+        send(hwnd, BM_SETCHECK, 0, 0);
+        sync(hwnd, None, &control);
+        assert!(!is_checked(hwnd), "it is remembered as showing this");
+        show(hwnd, None, &control);
+        assert!(is_checked(hwnd));
+    }
+
+    // L6-F29, L6-F75.
+    #[test]
+    fn a_link_shows_the_text_it_was_given() {
+        assert_eq!(escape_link("Terms & Privacy"), "Terms && Privacy");
+        assert_eq!(escape_link("a < b"), "a < b");
+        assert!(!escape_link("x</a><a href=\"y\">").contains("</a>"));
+        assert!(!escape_link("x</a><A href=\"y\">").contains("<A"));
+    }
 }

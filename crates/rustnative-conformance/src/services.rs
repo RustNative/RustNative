@@ -149,7 +149,10 @@ pub fn clipboard<H: ServiceHost>(host: &H) -> Outcome {
     let Some(clipboard) = services.clipboard() else { return Outcome::Unsupported };
     for text in ["plain", "ünïcødé — ✓", "two\nlines"] {
         ok(host.block_on(clipboard.write_text(text.to_owned())), "write_text");
-        assert_eq!(ok(host.block_on(clipboard.read_text()), "read_text").as_deref(), Some(text));
+        let read = ok(host.block_on(clipboard.read_text()), "read_text");
+        // Not `assert_eq!`: it prints what was read, which is the user's own
+        // text if another program wrote the clipboard in between.
+        assert!(read.as_deref() == Some(text), "another text than {text:?} was read back");
     }
     Outcome::Passed
 }

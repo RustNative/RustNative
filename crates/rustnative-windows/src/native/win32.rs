@@ -24,6 +24,9 @@
 //! | [`informational`] | The return is data (a previous value, a count), not a status. |
 //! | [`ignored_by_contract`] | Microsoft documents the return as meaningless in this call's context. |
 
+use std::collections::BTreeSet;
+use std::sync::Mutex;
+
 use crate::Error;
 
 /// The call must succeed: a failure is a genuine error and is converted
@@ -44,15 +47,41 @@ pub(crate) fn must_succeed(succeeded: bool, operation: &'static str) -> Result<(
 /// becoming *incorrect*, and there is a good reason not to fail the whole
 /// operation around it.
 ///
-/// A failure here is recorded as a `debug_assert!` rather than silently
-/// dropped, so a development or test build surfaces it — including the
-/// native integration tests in `tests/`, which run in debug — while a
-/// release build keeps the degraded-but-working behavior the
-/// classification promises. `reason` documents why this particular call is
-/// survivable, and is what a reader sees in the assertion message.
+/// The same in every build (L6-F29): a failure is said once for each call
+/// site in the error log, and the application goes on. It used to be a
+/// `debug_assert!`, which ended a development run over a full disk and,
+/// inside a COM method, the process. This crate's own tests still fail over
+/// one: the harness asks for [`failures`] when it is dropped. `reason` is
+/// why this particular call is survivable.
 #[track_caller]
 pub(crate) fn best_effort(succeeded: bool, operation: &'static str, reason: &'static str) {
-    debug_assert!(succeeded, "Win32 {operation} failed on a best-effort path ({reason})");
+    if !succeeded {
+        failed(operation, reason, std::panic::Location::caller());
+    }
+}
+
+#[cold]
+fn failed(operation: &str, reason: &str, site: &'static std::panic::Location<'static>) {
+    static SAID: Mutex<BTreeSet<&std::panic::Location<'static>>> = Mutex::new(BTreeSet::new());
+    let error = std::io::Error::last_os_error();
+    #[cfg(test)]
+    FAILURES.with(|failures| failures.borrow_mut().push(format!("{operation}: {error} ({site})")));
+    if SAID.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(site) {
+        rustnative_core::log::error(&format!(
+            "rustnative: Win32 {operation} failed ({error}); {reason} ({site})"
+        ));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    static FAILURES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// What failed on this thread's best-effort paths since the last call.
+#[cfg(test)]
+pub(crate) fn failures() -> Vec<String> {
+    FAILURES.with(std::cell::RefCell::take)
 }
 
 /// The return value is *data*, not a status code — a previously set value,
@@ -77,4 +106,21 @@ pub(crate) fn informational<T>(value: T) {
 #[inline]
 pub(crate) fn ignored_by_contract<T>(value: T) {
     drop(value);
+}
+
+#[cfg(test)]
+mod tests {
+    // L6-F29: it ended a debug build and not a release one.
+    #[test]
+    fn a_best_effort_that_fails_is_recorded_and_survived() {
+        super::failures();
+        super::best_effort(true, "A", "never said");
+        for _ in 0..2 {
+            super::best_effort(false, "B", "said once");
+        }
+        let failures = super::failures();
+        assert_eq!(failures.len(), 2, "{failures:?}");
+        assert!(failures.iter().all(|failure| failure.starts_with("B: ")), "{failures:?}");
+        assert!(super::failures().is_empty(), "taken");
+    }
 }

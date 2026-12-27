@@ -323,7 +323,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetSysColor, GetTextColor, GetTextExtentPoint32W, HGDIOBJ, LOGFONTW, SelectObject,
 };
 use windows_sys::Win32::System::Threading::{
-    GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources,
+    GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources, GetProcessHandleCount,
 };
 use windows_sys::Win32::UI::Controls::EM_POSFROMCHAR;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -332,11 +332,15 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     UISF_HIDEFOCUS, WM_CANCELMODE, WM_CTLCOLORSTATIC, WM_GETFONT, WM_QUERYUISTATE, WM_SYSCOMMAND,
 };
 
-fn gui_resources() -> (u32, u32) {
-    // SAFETY: the pseudo-handle for this process and documented flags.
+/// The GDI objects, USER objects, and kernel handles this process has.
+fn host_resources() -> [u32; 3] {
+    let mut handles = 0;
+    // SAFETY: the pseudo-handle for this process, documented flags, and a
+    // writable count.
     unsafe {
         let process = GetCurrentProcess();
-        (GetGuiResources(process, GR_GDIOBJECTS), GetGuiResources(process, GR_USEROBJECTS))
+        assert_ne!(GetProcessHandleCount(process, &raw mut handles), 0);
+        [GetGuiResources(process, GR_GDIOBJECTS), GetGuiResources(process, GR_USEROBJECTS), handles]
     }
 }
 
@@ -377,27 +381,52 @@ impl Component for Churn {
     }
 }
 
-/// Mounting and unmounting a styled subtree — windows, fonts, brushes,
-/// window regions — a hundred times returns the process's GDI and USER
-/// object counts to where they were: every native resource is released
-/// with its node.
+/// Mounting and unmounting a styled subtree — windows, fonts, window
+/// regions — a hundred times returns the process's GDI objects, USER
+/// objects, and kernel handles to where they were: every native resource is
+/// released with its node.
 #[test]
 fn gdi_and_user_objects_return_to_baseline() {
+    // The counts are the process's, so it is one that runs nothing else: the
+    // other tests' threads, sockets and files are kernel handles too.
+    let _exclusive = super::harness::exclusive();
+    let child = std::process::Command::new(std::env::current_exe().expect("this test binary"))
+        .args(["--exact", "native::guarantees_integration::objects_return_in_a_process_alone"])
+        .args(["--nocapture", "--test-threads=1"])
+        .env(ALONE, "1")
+        .output()
+        .expect("running it");
+    let said = String::from_utf8_lossy(&child.stdout);
+    let error = String::from_utf8_lossy(&child.stderr);
+    assert!(child.status.success() && said.contains("1 passed"), "{said}\n{error}");
+}
+
+const ALONE: &str = "RUSTNATIVE_MEASURE_ALONE";
+
+/// What the test above runs. Not a test of its own.
+#[test]
+fn objects_return_in_a_process_alone() {
+    if std::env::var_os(ALONE).is_none() {
+        return;
+    }
     let mut application = Application::new(Churn::new(()), window());
     // SAFETY: `application` outlives the harness.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
-    // One warm-up cycle fills the caches that are bounded by design (the
-    // colour-keyed brush cache, the measuring fonts).
-    harness.click(WindowId::PRIMARY, "toggle");
-    harness.click(WindowId::PRIMARY, "toggle");
-    let (gdi, user) = gui_resources();
-    for _ in 0..100 {
-        harness.click(WindowId::PRIMARY, "toggle");
-        harness.click(WindowId::PRIMARY, "toggle");
-    }
-    let (gdi_after, user_after) = gui_resources();
-    assert!(gdi_after <= gdi + 2, "GDI objects: {gdi} before, {gdi_after} after 100 cycles");
-    assert!(user_after <= user + 2, "USER objects: {user} before, {user_after} after 100 cycles");
+    let mut cycles = |count| {
+        for _ in 0..count {
+            harness.click(WindowId::PRIMARY, "toggle");
+            harness.click(WindowId::PRIMARY, "toggle");
+        }
+        host_resources()
+    };
+    // What is kept by design (the measuring fonts), and what Windows itself
+    // makes at first use, is made by now.
+    let before = cycles(10);
+    let after = cycles(100);
+    assert!(
+        after.iter().zip(&before).all(|(after, before)| after <= before),
+        "GDI, USER, and kernel handles: {before:?} before, {after:?} after 100 cycles"
+    );
 }
 
 // ---------------------------------------------------------------------------

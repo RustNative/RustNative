@@ -102,7 +102,7 @@ impl AccessibleProjection {
             name: node
                 .accessibility
                 .name_hint()
-                .filter(|name| Some(*name) != node.text.as_deref())
+                .filter(|name| Some(*name) != node.told_text())
                 .map(ToOwned::to_owned),
             description: node.accessibility.description_hint().map(ToOwned::to_owned),
             role: msaa_role(node.accessibility.role()),
@@ -207,6 +207,12 @@ impl AccessibilityBridge {
         } else {
             self.annotations.clear(hwnd);
         }
+    }
+
+    /// Makes `hwnd` say no more of a node than a control just created does.
+    pub(crate) fn clear(&mut self, hwnd: HWND) {
+        set_tab_stop(hwnd, false);
+        self.annotations.clear(hwnd);
     }
 
     /// Forgets everything recorded for a window that is being destroyed.
@@ -328,6 +334,9 @@ mod annotation {
 
     impl Annotator {
         pub(super) fn annotate(&mut self, hwnd: HWND, projection: &AccessibleProjection) {
+            // What an earlier projection set and this one does not (a name
+            // removed while the role stays) must not remain (L6-F75).
+            self.clear(hwnd);
             if self.services().is_some_and(|services| apply(services, hwnd, projection)) {
                 self.annotated.insert(hwnd as usize);
             }
@@ -581,6 +590,63 @@ mod tests {
             after & !bit,
             "a focusability change must not disturb class or frame style bits"
         );
+    }
+
+    // L6-F75: the role keeps the control annotated when the name goes, and
+    // the name must go all the same.
+    #[test]
+    fn a_removed_accessible_name_is_no_longer_announced() {
+        use windows::Win32::System::Variant::VARIANT;
+        use windows::Win32::UI::Accessibility::{AccessibleObjectFromWindow, IAccessible};
+        use windows::core::Interface;
+        use windows_sys::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WS_CHILD};
+
+        let _com = crate::ffi::Apartment::ole().unwrap();
+        let parent = TestWindow::new_top_level();
+        let (class, text) = (crate::ffi::wide_string("BUTTON"), crate::ffi::wide_string("Go"));
+        // SAFETY: a system class, NUL-terminated strings that outlive the
+        // call, and a live parent, which destroys the button with itself.
+        let button = unsafe {
+            CreateWindowExW(
+                0,
+                class.as_ptr(),
+                text.as_ptr(),
+                WS_CHILD,
+                0,
+                0,
+                40,
+                20,
+                parent.hwnd,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null(),
+            )
+        };
+        assert!(!button.is_null());
+        let announced = || {
+            let mut found = std::ptr::null_mut();
+            // SAFETY: a live window, the interface's own id, and an
+            // out-pointer that then holds one reference, taken over below.
+            unsafe {
+                AccessibleObjectFromWindow(
+                    windows::Win32::Foundation::HWND(button),
+                    0xFFFF_FFFC, // OBJID_CLIENT
+                    &IAccessible::IID,
+                    &raw mut found,
+                )
+                .unwrap();
+                IAccessible::from_raw(found).get_accName(&VARIANT::from(0)).unwrap().to_string()
+            }
+        };
+        let info = AccessibilityInfo::new(AccessibilityRole::Button);
+        let named = Node::button("go", "Go").with_accessibility(info.clone().name("Pay now"));
+        let plain = Node::button("go", "Go").with_accessibility(info);
+        let mut bridge = AccessibilityBridge::default();
+        bridge.apply(button, &node_for(&named, "go"));
+        assert_eq!(announced(), "Pay now");
+        bridge.apply(button, &node_for(&plain, "go"));
+        assert_eq!(announced(), "Go", "the button's own text again");
+        bridge.forget(button);
     }
 
     #[test]

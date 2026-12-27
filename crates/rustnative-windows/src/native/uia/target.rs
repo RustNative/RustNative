@@ -12,11 +12,11 @@
 use rustnative_core::{AccessibilityInfo, AccessibleAction, Event, NodeId, NodeKind, Rect};
 use windows::Win32::Foundation::E_FAIL;
 use windows::core::{Error, HRESULT, Result};
-use windows_sys::Win32::Foundation::{HWND, POINT};
-use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::GA_PARENT;
 
 use super::super::context::{ancestor, window_state, with_runtime};
+use super::super::dpi::on_screen;
 use super::super::runtime::Runtime;
 
 /// `UIA_E_ELEMENTNOTAVAILABLE` (`0x80040201`), as the signed value an
@@ -50,7 +50,10 @@ pub(crate) struct Resolved {
     pub(crate) kind: NodeKind,
     /// Whether the owning node is disabled.
     pub(crate) disabled: bool,
-    /// The owning node's text (a text input's contents).
+    /// Whether the target is a masked text input, whose contents no reader
+    /// is told (L6-F28).
+    pub(crate) masked: bool,
+    /// The owning node's text (a text input's contents), unless masked.
     pub(crate) text: Option<String>,
     /// The computed accessible name (see `AccessibilityTree::name_of`).
     pub(crate) name: Option<String>,
@@ -113,26 +116,22 @@ impl Target {
                 info: node.accessibility.clone(),
                 kind: node.kind,
                 disabled: node.disabled,
-                text: node.text.clone(),
+                masked: node.masked,
+                text: node.told_text().map(ToOwned::to_owned),
                 name: runtime.renderer.accessibility.tree().name_of(self.node),
                 screen_bounds: None,
             });
         };
         let element = node.accessibility.find_element(element_id)?;
-        let object = runtime.renderer.registry.get(self.node)?;
-        let bounds = element.bounds();
-        let mut origin = POINT { x: bounds.x, y: bounds.y };
-        // SAFETY: `object.hwnd()` is a live HWND from this window's
-        // registry; `origin` is a valid, exclusively borrowed `POINT`.
-        let converted = unsafe { ClientToScreen(object.hwnd(), &raw mut origin) } != 0;
+        runtime.renderer.registry.get(self.node)?;
         Some(Resolved {
             info: element.info().clone(),
             kind: node.kind,
             disabled: node.disabled,
+            masked: false,
             text: None,
             name: element.info().name_hint().map(ToOwned::to_owned),
-            screen_bounds: converted
-                .then(|| Rect::new(origin.x, origin.y, bounds.width, bounds.height)),
+            screen_bounds: on_screen(&runtime.renderer, self.node, element.bounds()),
         })
     }
 

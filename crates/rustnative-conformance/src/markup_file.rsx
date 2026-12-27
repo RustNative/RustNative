@@ -83,6 +83,7 @@ pub fn cases() -> Vec<(&'static str, Node)> {
         ("shared_id", <Label key="thumb" text="Photo" shared_id="photo" />),
         ("disabled", <Button key="off" text="Off" disabled />),
         ("hidden", <Label key="gone" text="Gone" hidden={true} />),
+        ("masked", <TextInput key="password" value="" masked />),
         (
             "grid",
             <Grid key="form" tracks={values::grid_tracks()}>

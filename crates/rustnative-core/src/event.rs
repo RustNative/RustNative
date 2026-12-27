@@ -108,7 +108,9 @@ pub enum Event {
         /// The committed text.
         text: String,
     },
-    /// A text-input control's content changed to `value`.
+    /// A text-input control's content changed to `value`: the text itself,
+    /// also of a masked field ([`Node::masked`](crate::Node::masked)), and
+    /// `Debug` prints it. Do not log this event.
     TextChanged {
         /// The text-input node whose content changed.
         target: NodeId,
@@ -129,8 +131,9 @@ pub enum Event {
         /// The window's new top-left position, in screen coordinates.
         position: Point,
     },
-    /// The person asked to close a window (e.g. clicked its close button);
-    /// the window remains open until the application actually removes it.
+    /// The person asked to close a window (e.g. clicked its close button).
+    /// It closes once this event has been handled, unless a component
+    /// answers with [`WindowRequests::keep_open`](crate::WindowRequests::keep_open).
     WindowCloseRequested {
         /// The window the close request applies to.
         window: WindowId,

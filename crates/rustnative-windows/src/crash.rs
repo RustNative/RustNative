@@ -6,6 +6,23 @@
 //! each report, and a report for an unhandled structured exception as well
 //! as a panic. `rustnative crash list` and `rustnative crash show <id>` read
 //! them.
+//!
+//! The dump holds each thread's registers and stack, and the list of
+//! modules: enough for a native backtrace of every thread. The program's
+//! globals and heap, where its data is, are left out (L6-F20, as L3-F5 for
+//! the report itself); a value on a stack is still in it, so a dump is for
+//! the person to send, not for the application to upload unasked.
+//!
+//! An unhandled exception is reported from inside the process that failed,
+//! which may be unable to finish: the failure may have come while a lock the
+//! report needs was held (the heap's, for one). A thread started beforehand
+//! ends the process after `REPORT_TIME` if it has not, so such a crash
+//! costs its report and not a window that never closes.
+
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::thread::Thread;
+use std::time::{Duration, Instant};
 
 pub use rustnative_core::crash::{
     CrashReport, directory, directory_in, installed, record_tree, reports,
@@ -13,7 +30,7 @@ pub use rustnative_core::crash::{
 use windows_sys::Win32::Foundation::{GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{CREATE_ALWAYS, CreateFileW, FILE_ATTRIBUTE_NORMAL};
 use windows_sys::Win32::System::Diagnostics::Debug::{
-    EXCEPTION_POINTERS, MINIDUMP_EXCEPTION_INFORMATION, MiniDumpWithDataSegs, MiniDumpWriteDump,
+    EXCEPTION_POINTERS, MINIDUMP_EXCEPTION_INFORMATION, MiniDumpNormal, MiniDumpWriteDump,
     OutputDebugStringW, SetUnhandledExceptionFilter,
 };
 use windows_sys::Win32::System::Threading::{
@@ -29,6 +46,40 @@ pub(crate) fn log(line: &str) {
     unsafe { OutputDebugStringW(line.as_ptr()) };
 }
 
+/// How long reporting an unhandled exception may take.
+const REPORT_TIME: Duration = Duration::from_secs(10);
+
+/// Where reporting an unhandled exception stands.
+static STAGE: AtomicU8 = AtomicU8::new(RUNNING);
+const RUNNING: u8 = 0;
+const REPORTING: u8 = 1;
+const REPORTED: u8 = 2;
+
+/// The thread that ends a process whose report does not finish.
+static WATCHDOG: OnceLock<Option<Thread>> = OnceLock::new();
+
+fn watch() {
+    while STAGE.load(Ordering::Acquire) == RUNNING {
+        std::thread::park();
+    }
+    let deadline = Instant::now() + REPORT_TIME;
+    while STAGE.load(Ordering::Acquire) == REPORTING {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            std::process::abort();
+        }
+        std::thread::park_timeout(left);
+    }
+}
+
+/// Moves reporting to `stage`, allocating nothing.
+fn stage(stage: u8) {
+    STAGE.store(stage, Ordering::Release);
+    if let Some(Some(watchdog)) = WATCHDOG.get() {
+        watchdog.unpark();
+    }
+}
+
 /// Turns crash capture on for application `id` at `version`: the portable
 /// panic report, a minidump beside each report of a panic that ends the
 /// application, and unhandled exceptions reported. Nothing, when there is
@@ -42,6 +93,11 @@ pub fn install(id: &str, version: &str) {
         return;
     }
     rustnative_core::crash::set_dump_writer(|path| write_dump(path, None));
+    WATCHDOG.get_or_init(|| {
+        let watchdog = std::thread::Builder::new().name("crash watchdog".into()).spawn(watch);
+        // Without one a crash is still reported, only without the limit.
+        watchdog.ok().map(|watchdog| watchdog.thread().clone())
+    });
     // SAFETY: the filter is a plain `extern "system"` function that lives
     // for the whole process.
     unsafe {
@@ -50,6 +106,7 @@ pub fn install(id: &str, version: &str) {
 }
 
 unsafe extern "system" fn on_exception(pointers: *const EXCEPTION_POINTERS) -> i32 {
+    stage(REPORTING);
     // SAFETY: Windows passes a valid EXCEPTION_POINTERS to the filter.
     let code = unsafe {
         pointers
@@ -61,6 +118,7 @@ unsafe extern "system" fn on_exception(pointers: *const EXCEPTION_POINTERS) -> i
         &format!("unhandled exception 0x{code:08X}"),
         Some(|path: &std::path::Path| write_dump(path, Some(pointers))),
     );
+    stage(REPORTED);
     0 // EXCEPTION_CONTINUE_SEARCH: let Windows end the process as usual.
 }
 
@@ -95,7 +153,7 @@ fn write_dump(path: &std::path::Path, pointers: Option<*const EXCEPTION_POINTERS
             GetCurrentProcess(),
             GetCurrentProcessId(),
             file,
-            MiniDumpWithDataSegs,
+            MiniDumpNormal,
             information.as_ref().map_or(std::ptr::null(), std::ptr::from_ref),
             std::ptr::null(),
             std::ptr::null(),

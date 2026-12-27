@@ -16,16 +16,17 @@
 use rustnative_core::EdgeInsets;
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    ClientToScreen, ExcludeClipRect, FillRect, GetWindowDC, HBRUSH, HDC, ReleaseDC,
+    ExcludeClipRect, FillRect, GetWindowDC, HBRUSH, HDC, ReleaseDC,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetClientRect, GetParent, GetPropW, GetWindowLongPtrW, GetWindowRect, HTNOWHERE,
-    RemovePropW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SendMessageW, SetPropW, SetWindowPos, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_NCCALCSIZE,
-    WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT, WS_EX_LAYOUTRTL,
+    GWL_EXSTYLE, GetParent, GetPropW, GetWindowLongPtrW, HTNOWHERE, RemovePropW, SWP_FRAMECHANGED,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetPropW, SetWindowPos,
+    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_NCCALCSIZE, WM_NCDESTROY, WM_NCHITTEST, WM_NCPAINT,
+    WS_EX_LAYOUTRTL,
 };
 
+use super::super::util::{client_rect, client_to_screen, window_rect};
 use crate::native::win32::{best_effort, informational};
 
 /// `BCM_SETTEXTMARGIN` and `BCM_GETTEXTMARGIN` (comctl32 6).
@@ -174,18 +175,8 @@ fn is_rtl(hwnd: HWND) -> bool {
 
 /// The client rectangle in window coordinates, and the window's size.
 fn client_in_window(hwnd: HWND) -> Option<(RECT, i32, i32)> {
-    let (mut window, mut client) = (RECT::default(), RECT::default());
-    let mut origin = POINT::default();
-    // SAFETY: `hwnd` is live; each out-parameter is a valid, exclusively
-    // borrowed struct.
-    let ok = unsafe {
-        GetWindowRect(hwnd, &raw mut window) != 0
-            && GetClientRect(hwnd, &raw mut client) != 0
-            && ClientToScreen(hwnd, &raw mut origin) != 0
-    };
-    if !ok {
-        return None;
-    }
+    let (window, client) = (window_rect(hwnd)?, client_rect(hwnd)?);
+    let origin = client_to_screen(hwnd, POINT::default())?;
     // A mirrored window's client origin is its right edge, and so is the
     // origin of its window DC.
     let left = if is_rtl(hwnd) { window.right - origin.x } else { origin.x - window.left };
@@ -291,15 +282,9 @@ fn subclass_proc_impl(
             if result != LRESULT::try_from(HTNOWHERE).unwrap_or_default() {
                 return result;
             }
-            let mut client = RECT::default();
-            let mut centre = POINT::default();
-            // SAFETY: `hwnd` is live; the out-parameters are valid.
-            unsafe {
-                GetClientRect(hwnd, &raw mut client);
-                centre.x = client.right / 2;
-                centre.y = client.bottom / 2;
-                ClientToScreen(hwnd, &raw mut centre);
-            }
+            let client = client_rect(hwnd).unwrap_or_default();
+            let centre = POINT { x: client.right / 2, y: client.bottom / 2 };
+            let centre = client_to_screen(hwnd, centre).unwrap_or(centre);
             let packed = (centre.x & 0xffff) | (centre.y & 0xffff) << 16;
             // SAFETY: as `next`, asking about a point inside the client.
             unsafe { DefSubclassProc(hwnd, WM_NCHITTEST, 0, packed as LPARAM) }
@@ -308,7 +293,9 @@ fn subclass_proc_impl(
             forget(hwnd);
             // SAFETY: removes exactly this subclass from its own window
             // during that window's final message, as documented.
-            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) };
+            let removed =
+                unsafe { RemoveWindowSubclass(hwnd, Some(subclass_proc), SUBCLASS_ID) } != 0;
+            best_effort(removed, "RemoveWindowSubclass(padding)", "the window is gone after this");
             next()
         }
         _ => next(),

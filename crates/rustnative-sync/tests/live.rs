@@ -95,7 +95,7 @@ fn find(node: &rustnative_core::wire::WireNode, key: &str) -> Option<String> {
     if node.key == key || node.key.ends_with(&format!("~{key}")) {
         return match &node.content {
             WireKind::Label { text } => Some(text.clone()),
-            WireKind::TextInput { value } => Some(value.clone()),
+            WireKind::TextInput(field) => Some(field.value.clone()),
             _ => None,
         };
     }

@@ -12,10 +12,13 @@
 //! renderer; the container removes them at `WM_NCDESTROY`.
 
 use windows_sys::Win32::Foundation::{COLORREF, HANDLE, HWND, RECT};
-use windows_sys::Win32::Graphics::Gdi::{CreateRoundRectRgn, FrameRect, HDC, SetWindowRgn};
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetClientRect, GetPropW, RemovePropW, SetPropW};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateRoundRectRgn, DeleteObject, FrameRect, HDC, SetWindowRgn,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetPropW, RemovePropW, SetPropW};
 
-use super::styling::cached_brush;
+use super::super::util::client_rect;
+use super::styling::dc_brush;
 use crate::native::win32::{best_effort, informational};
 
 fn name(text: &str) -> Vec<u16> {
@@ -67,12 +70,7 @@ pub(crate) fn apply_region(hwnd: HWND) {
     let radius = get(hwnd, RADIUS).and_then(|radius| i32::try_from(radius).ok());
     let region = match radius {
         Some(radius) => {
-            let mut client = RECT::default();
-            // SAFETY: `hwnd` is live; `client` is a valid, exclusively
-            // borrowed `RECT`.
-            if unsafe { GetClientRect(hwnd, &raw mut client) } == 0 {
-                return;
-            }
+            let Some(client) = client_rect(hwnd) else { return };
             let diameter = radius.saturating_mul(2);
             // SAFETY: plain integer arguments; a null result (GDI handle
             // exhaustion) is handled below by leaving the window unclipped.
@@ -90,6 +88,10 @@ pub(crate) fn apply_region(hwnd: HWND) {
     // success — it must not be used or freed afterwards, and it is not.
     // `SetWindowRgn` with a null region succeeds on any window.
     let applied = unsafe { SetWindowRgn(hwnd, region, 1) } != 0;
+    if !applied && !region.is_null() {
+        // SAFETY: refused, so still this function's to free (L6-F27).
+        informational(unsafe { DeleteObject(region) });
+    }
     best_effort(applied, "SetWindowRgn", "the container keeps its previous shape");
 }
 
@@ -99,13 +101,10 @@ pub(crate) fn paint_border(hwnd: HWND, hdc: HDC, client: &RECT) {
     let Some(color) = get(hwnd, BORDER).and_then(|color| COLORREF::try_from(color).ok()) else {
         return;
     };
-    let brush = cached_brush(color);
-    if brush.is_null() {
-        return;
-    }
+    let brush = dc_brush(hdc, color);
     // SAFETY: `hdc` is the erase DC Windows passed for this message;
-    // `client` is the container's client rectangle; `brush` is a live,
-    // cache-owned brush this call only reads.
+    // `client` is the container's client rectangle; `brush` is the
+    // system's own.
     let framed = unsafe { FrameRect(hdc, client, brush) } != 0;
     best_effort(framed, "FrameRect", "the border is missing for one frame");
 }

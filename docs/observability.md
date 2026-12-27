@@ -156,11 +156,21 @@ work in a sandboxed child process (`C67`).
 
 - **The channel.** Messages are typed, one JSON message per line over
   pipes.
-- **Low integrity.** The worker cannot write the person's files or
-  settings.
-- **A job object.** The job caps the worker's memory and denies it the
-  clipboard, other windows, and system settings. It also ends the worker
-  when its owner drops it.
+- **An AppContainer.** The worker cannot read or write the person's files,
+  and cannot open a network connection. Send it the bytes it is to parse,
+  not a path. It can read Windows' own files and part of the registry,
+  the names of the person's installed programs included.
+- **Its executable.** It may be anywhere the application can read, a
+  per-user install included. It must need no DLL or file beside it: the
+  container cannot open those outside `Program Files`.
+- **Bounded messages.** A line over 16 MB ends the worker.
+- **A job object.** The job denies the worker the clipboard, other windows,
+  and system settings, and ends it when its owner drops it.
+- **What is capped.** `Sandbox::memory` caps the memory the worker and every
+  process it starts commit together (256 MB by default). At most 16 of them
+  run at once.
+- **What is not capped.** Processor time: a worker that never answers keeps
+  `recv` waiting. Call `recv` where waiting is harmless.
 - **Crashes.** A crash shows as the end of the channel. Restart the
   worker with `rustnative_durable::supervise`.
 

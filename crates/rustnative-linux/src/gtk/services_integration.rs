@@ -47,7 +47,8 @@ fn the_clipboard_round_trips_through_gdk() {
         drive(async { crate::LinuxClipboard.write_text("from a task".into()).await })
             .expect("written");
         let read = drive(async { crate::LinuxClipboard.read_text().await }).expect("read");
-        assert_eq!(read.as_deref(), Some("from a task"));
+        // Not `assert_eq!`: it prints what was read, perhaps the user's own.
+        assert!(read.as_deref() == Some("from a task"), "another text");
     });
 }
 

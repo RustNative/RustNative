@@ -413,17 +413,60 @@ pub trait HttpService: Send + Sync {
 /// sent. A host with no pins is checked by the system's trust store alone.
 ///
 /// ```
-/// use rustnative_core::CertificatePins;
+/// use rustnative_core::{CertificatePins, HostPins};
 ///
 /// let digest = [7_u8; 32];
-/// let pins = CertificatePins::new().pin("api.example.com", digest);
-/// assert!(pins.allows("api.example.com", &digest));
-/// assert!(!pins.allows("api.example.com", &[0; 32]));
-/// assert!(pins.allows("other.example.com", &[0; 32]), "unpinned hosts are not restricted");
+/// let pins = CertificatePins::new().pin("api.example.com", digest)?;
+/// assert_eq!(pins.lookup("API.example.com."), HostPins::Pinned(vec![digest]));
+/// assert_eq!(pins.lookup("other.example.com"), HostPins::NotPinned);
+/// assert_eq!(pins.lookup("api%2Eexample.com"), HostPins::NotPlain);
+/// # Ok::<(), rustnative_core::ServiceError>(())
 /// ```
+///
+/// A host has one normal form here: ASCII letters in lower case, digits, `-`
+/// and `_` between single dots, without the one dot that may end it; or an
+/// IP address, an IPv6 one with or without its brackets. Anything else may
+/// become a pinned name on its way to the connection (a percent-encoded or
+/// full-width character does), so a client with pins connects to no such
+/// host. Write an internationalized name in its ASCII form (`xn--…`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CertificatePins {
     pins: Vec<(String, [u8; 32])>,
+}
+
+/// What [`CertificatePins::lookup`] knows of a host. Matched in full by each
+/// client, so that none leaves a case out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostPins {
+    /// It may present only a certificate with one of these SHA-256 digests,
+    /// over TLS, and no redirect of its own is followed.
+    Pinned(Vec<[u8; 32]>),
+    /// It has no pins: the system's trust store decides alone.
+    NotPinned,
+    /// It is not written plainly, so it may be a pinned host: refuse it
+    /// before connecting. Never the answer where there are no pins at all.
+    NotPlain,
+}
+
+/// The one form a host is stored and looked up in, if it has one
+/// ([`CertificatePins`]).
+fn plain_host(host: &str) -> Option<String> {
+    let bare = host.strip_prefix('[').and_then(|host| host.strip_suffix(']')).unwrap_or(host);
+    if let Ok(address) = bare.parse::<std::net::Ipv6Addr>() {
+        // One mapped from IPv4 connects to that.
+        return Some(address.to_canonical().to_string());
+    }
+    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    let plain = host.split('.').all(|label| {
+        !label.is_empty()
+            && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    });
+    // What ends in a number is an address to a resolver, also `127.1` and
+    // `0x7f000001`.
+    let last = host.rsplit('.').next().unwrap_or_default();
+    let number = last.starts_with("0x") || last.bytes().all(|byte| byte.is_ascii_digit());
+    let named = !number || host.parse::<std::net::Ipv4Addr>().is_ok();
+    (plain && named).then_some(host)
 }
 
 impl CertificatePins {
@@ -435,31 +478,37 @@ impl CertificatePins {
 
     /// Allows `host` to present the certificate whose SHA-256 digest is
     /// `sha256` (among any others pinned for it).
-    #[must_use]
-    pub fn pin(mut self, host: impl Into<String>, sha256: [u8; 32]) -> Self {
-        self.pins.push((host.into().to_ascii_lowercase(), sha256));
-        self
+    ///
+    /// # Errors
+    ///
+    /// `host` is not a plain host, so the pin would never apply.
+    pub fn pin(mut self, host: &str, sha256: [u8; 32]) -> Result<Self, ServiceError> {
+        let plain = plain_host(host)
+            .ok_or_else(|| ServiceError::new(format!("{host:?} is not a plain host to pin")))?;
+        self.pins.push((plain, sha256));
+        Ok(self)
     }
 
-    /// The hosts that have pins.
+    /// The hosts that have pins, in their normal form.
     pub fn hosts(&self) -> impl Iterator<Item = &str> {
         self.pins.iter().map(|(host, _)| host.as_str())
     }
 
-    /// Whether `host` has pins.
+    /// What `host` may present. Ask with the very text handed to the
+    /// connection, on the first request and on every redirect.
     #[must_use]
-    pub fn is_pinned(&self, host: &str) -> bool {
-        self.pins.iter().any(|(pinned, _)| pinned.eq_ignore_ascii_case(host))
-    }
-
-    /// Whether `host` may present a certificate with digest `sha256`.
-    #[must_use]
-    pub fn allows(&self, host: &str, sha256: &[u8; 32]) -> bool {
-        !self.is_pinned(host)
-            || self
-                .pins
-                .iter()
-                .any(|(pinned, digest)| pinned.eq_ignore_ascii_case(host) && digest == sha256)
+    pub fn lookup(&self, host: &str) -> HostPins {
+        if self.pins.is_empty() {
+            return HostPins::NotPinned;
+        }
+        let Some(host) = plain_host(host) else { return HostPins::NotPlain };
+        let digests: Vec<_> = self
+            .pins
+            .iter()
+            .filter(|(pinned, _)| *pinned == host)
+            .map(|(_, digest)| *digest)
+            .collect();
+        if digests.is_empty() { HostPins::NotPinned } else { HostPins::Pinned(digests) }
     }
 }
 
@@ -984,6 +1033,65 @@ impl Services {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // U44's review A1: a host written another way had no pins, and was
+    // connected to.
+    #[test]
+    fn a_pinned_host_is_pinned_however_it_is_written() {
+        let digest = [7; 32];
+        let pins = ["api.example.com.", "[2001:DB8:0::1]", "10.0.0.1", "xn--bcher-kva.example"]
+            .into_iter()
+            .try_fold(CertificatePins::new(), |pins, host| pins.pin(host, digest))
+            .unwrap();
+        assert_eq!(
+            pins.hosts().collect::<Vec<_>>(),
+            ["api.example.com", "2001:db8::1", "10.0.0.1", "xn--bcher-kva.example"]
+        );
+        for host in [
+            "api.example.com",
+            "API.Example.com",
+            "api.example.com.",
+            "2001:db8::1",
+            "[2001:db8:0:0::1]",
+            "10.0.0.1",
+            "10.0.0.1.",
+            "[::ffff:10.0.0.1]",
+            "XN--bcher-kva.example",
+        ] {
+            assert_eq!(pins.lookup(host), HostPins::Pinned(vec![digest]), "{host}");
+        }
+        for host in ["example.com", "x.api.example.com", "my_host", "localhost", "::1", "10.0.0.2"]
+        {
+            assert_eq!(pins.lookup(host), HostPins::NotPinned, "{host}");
+        }
+        for host in [
+            "",
+            ".",
+            "api.example.com..",
+            ".api.example.com",
+            "api..example.com",
+            "api%2Eexample.com",
+            "api\u{3002}example.com",
+            "api\u{ff0e}example.com",
+            "\u{ff41}pi.example.com",
+            "b\u{fc}cher.example",
+            "api.example.com\\x",
+            "api.example.com:443",
+            "me@api.example.com",
+            "api.example.com ",
+            "[api.example.com]",
+            "[::1",
+            "fe80::1%1",
+            "10.1",
+            "0x0a000001",
+            "167772161",
+            "010.0.0.1",
+        ] {
+            assert_eq!(pins.lookup(host), HostPins::NotPlain, "{host:?}");
+            assert!(CertificatePins::new().pin(host, digest).is_err(), "{host:?} pinned");
+            assert_eq!(CertificatePins::new().lookup(host), HostPins::NotPinned, "{host:?}");
+        }
+    }
 
     #[test]
     fn http_request_builder_round_trips() {

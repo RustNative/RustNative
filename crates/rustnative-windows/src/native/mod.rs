@@ -67,6 +67,8 @@ mod responsiveness_integration;
 mod runtime;
 pub(crate) mod single_instance;
 #[cfg(test)]
+mod stages_integration;
+#[cfg(test)]
 mod style_integration;
 pub(crate) mod surfaces;
 #[cfg(test)]

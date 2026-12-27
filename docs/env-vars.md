@@ -34,7 +34,8 @@ only), or **test only** (a test helper compiled into the library).
 | `HOME` | `rustnative-core/src/env.rs`, `rustnative-linux/src/services/state_store.rs`, `rustnative-tui/src/services.rs` | honoured: the platform's home directory | The fallback base for the directories above; written as `~` in the error log. |
 | `USERPROFILE` | `rustnative-core/src/env.rs` | honoured: Windows' home directory | Written as `~` in the error log. |
 | `TMPDIR` | `rustnative-core/src/env.rs` | honoured: macOS's per-user temporary directory | Where private files live on macOS. |
-| `LOCALAPPDATA` | `rustnative-core/src/env.rs`, `rustnative-windows/src/services/state_store.rs`, `rustnative-tui/src/services.rs` | honoured: Windows' per-user local data directory | Where private files, crash reports, and persisted state live on Windows. |
+| `LOCALAPPDATA` | `rustnative-core/src/env.rs`, `rustnative-windows/src/services/state_store.rs`, `rustnative-windows/src/isolated.rs`, `rustnative-tui/src/services.rs` | honoured: Windows' per-user local data directory | Where private files, crash reports, and persisted state live on Windows, and where an isolated worker's leftover container folders are looked for. |
+| `SystemRoot` | `rustnative-windows/src/isolated.rs` | honoured: Windows' own folder | The folder an isolated worker starts in. |
 | `RUSTNATIVE_EXIT_AT` | `rustnative-windows/src/native/message_loop.rs`, `rustnative-linux/src/gtk/app.rs` | honoured: `rustnative bench` and `rustnative pgo` measure release builds with it | `interactive` ends the run once the application is interactive. |
 | `RUSTNATIVE_TARGET` | `rustnative-host/src/lib.rs` | ignored (`wants_terminal` reads it in debug builds only) | `tui` runs the terminal backend. |
 | `RUSTNATIVE_BLESS` | `rustnative-headless/src/golden.rs` | test only | `1` rewrites golden files instead of comparing. |

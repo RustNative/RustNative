@@ -53,6 +53,10 @@ use crate::identity::NodeId;
 use crate::input::Scalar;
 use crate::layout::Rect;
 
+/// The most levels nodes ([`crate::Node::MAX_DEPTH`]) and virtual elements
+/// may nest.
+pub(crate) const MAX_LEVELS: usize = 128;
+
 /// A portable accessibility role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[non_exhaustive]
@@ -363,6 +367,8 @@ pub struct AccessibilityInfo {
     actions: BTreeSet<AccessibleActionKind>,
     relationships: Relationships,
     elements: Vec<VirtualElement>,
+    /// How many levels deep `elements` nest: 0 with none.
+    levels: usize,
 }
 
 impl AccessibilityInfo {
@@ -388,6 +394,7 @@ impl AccessibilityInfo {
             actions: BTreeSet::new(),
             relationships: Relationships::default(),
             elements: Vec::new(),
+            levels: 0,
         }
     }
 
@@ -426,6 +433,15 @@ impl AccessibilityInfo {
     #[must_use]
     pub fn text_value(mut self, value: impl Into<String>) -> Self {
         self.value = Some(AccessibleValue::Text(value.into()));
+        self
+    }
+
+    /// This metadata without a textual value, which for a masked field is
+    /// the secret or says something of it.
+    pub(crate) fn without_text_value(mut self) -> Self {
+        if matches!(self.value, Some(AccessibleValue::Text(_))) {
+            self.value = None;
+        }
         self
     }
 
@@ -535,9 +551,17 @@ impl AccessibilityInfo {
 
     /// Adds a semantic child that has no native object of its own (see
     /// [`VirtualElement`]).
+    ///
+    /// Elements nest at most [`crate::Node::MAX_DEPTH`] levels, as nodes
+    /// do: one that already nests that many is left out, because finding,
+    /// copying, and announcing an element take a level of stack for each.
     #[must_use]
     pub fn element(mut self, element: VirtualElement) -> Self {
-        self.elements.push(element);
+        let levels = element.info.levels + 1;
+        if levels <= MAX_LEVELS {
+            self.levels = self.levels.max(levels);
+            self.elements.push(element);
+        }
         self
     }
 
@@ -814,6 +838,24 @@ mod tests {
         assert_eq!(info.labelled_by_node(), Some(NodeId::from_key("caption")));
         assert!(info.described_by_nodes().eq([NodeId::from_key("hint")]));
         assert!(info.controls_nodes().eq([NodeId::from_key("panel")]));
+    }
+
+    // L6-F25: every backend walks these a stack frame to a level.
+    #[test]
+    fn virtual_elements_nest_no_deeper_than_nodes() {
+        let bounds = Rect::new(0, 0, 1, 1);
+        let mut info = AccessibilityInfo::new(AccessibilityRole::Group);
+        for level in 0..3 * crate::Node::MAX_DEPTH {
+            let element = VirtualElement::new(format!("level-{level}"), info, bounds);
+            info = AccessibilityInfo::new(AccessibilityRole::Group).element(element);
+        }
+        let mut deepest = 0;
+        let mut elements = info.elements();
+        while let Some(element) = elements.first() {
+            deepest += 1;
+            elements = element.info().elements();
+        }
+        assert!((1..=crate::Node::MAX_DEPTH).contains(&deepest), "{deepest} levels");
     }
 
     #[test]

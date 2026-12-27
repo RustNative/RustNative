@@ -3,6 +3,12 @@
 //! they are stored, so another account (or the same bytes copied to
 //! another machine) cannot read them.
 //!
+//! That keeps a secret from other people, not from other programs: whatever
+//! the same person runs can ask the Credential Manager for it, and DPAPI to
+//! open it. Mixing the application's id into the sealing would not change
+//! that, since the id is no secret, so `isolated_per_app` is false (L6-F20).
+//! A credential holds 2,560 bytes once sealed; [`MAX_SECRET`] always fits.
+//!
 //! Traits, stated: `hardware_backed` is false — the Credential Manager is
 //! protected by the user's logon secret, not a TPM (a TPM-bound key would
 //! be a Windows Hello key credential, a different API); `biometric_gating`
@@ -21,6 +27,12 @@ use windows_sys::Win32::Security::Cryptography::{
 };
 
 use crate::native::util::wide;
+
+/// What a credential can hold (`CRED_MAX_CREDENTIAL_BLOB_SIZE`).
+const MAX_SEALED: usize = 5 * 512;
+
+/// The longest secret certain to fit: DPAPI adds under 300 bytes.
+const MAX_SECRET: usize = 2_048;
 
 /// Secrets for application `app` in the Credential Manager.
 #[derive(Debug, Clone)]
@@ -111,11 +123,17 @@ fn unprotect(sealed: &[u8]) -> Result<Vec<u8>, ServiceError> {
 
 impl SecureStorage for WindowsSecureStorage {
     fn traits(&self) -> SecureStorageTraits {
-        SecureStorageTraits { hardware_backed: false, biometric_gating: false }
+        SecureStorageTraits { max_secret_bytes: Some(MAX_SECRET), ..Default::default() }
     }
 
     fn put(&self, name: &str, secret: &[u8]) -> Result<(), ServiceError> {
         let sealed = protect(secret)?;
+        if sealed.len() > MAX_SEALED {
+            return Err(ServiceError::new(format!(
+                "a secret of {} bytes is too long: the Credential Manager holds {MAX_SECRET}",
+                secret.len()
+            )));
+        }
         let target = self.target(name);
         // SAFETY: zeroed is a valid CREDENTIALW before its fields are set.
         let mut credential: CREDENTIALW = unsafe { std::mem::zeroed() };
@@ -205,5 +223,23 @@ mod tests {
         assert_eq!(store.get("token").unwrap(), None);
         store.delete("token").unwrap();
         assert!(!store.traits().hardware_backed, "stated, not claimed");
+    }
+
+    // L6-F20: the limit was the caller's to find out.
+    #[test]
+    fn a_secret_as_long_as_the_stated_limit_is_kept_and_a_longer_one_refused() {
+        let store = WindowsSecureStorage::new(&format!(
+            "dev.rustnative.secure-limit-{}",
+            std::process::id()
+        ));
+        let limit = store.traits().max_secret_bytes.expect("a limit is stated");
+        let secret = vec![0xa5; limit];
+        store.put("long", &secret).unwrap();
+        assert_eq!(store.get("long").unwrap(), Some(secret.clone()));
+        let error = store.put("long", &vec![1; 2 * limit]).unwrap_err();
+        assert!(error.to_string().contains("too long"), "{error}");
+        assert_eq!(store.get("long").unwrap(), Some(secret), "what was there is kept");
+        store.delete("long").unwrap();
+        assert!(!store.traits().isolated_per_app, "stated, not claimed");
     }
 }

@@ -340,3 +340,42 @@ fn to_service_error(
 ) -> rustnative_core::ServiceError {
     rustnative_core::ServiceError::new(format!("{operation} failed: {error}"))
 }
+
+#[cfg(all(test, windows))]
+mod tests {
+    use rustnative_core::{FileDialogKind, FileDialogRequest};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::UI::Shell::{
+        FILEOPENDIALOGOPTIONS, FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileDialog,
+    };
+
+    use super::*;
+
+    /// All but the showing, which needs a person.
+    #[test]
+    fn a_file_dialog_is_set_up_as_it_was_asked_for() {
+        let _apartment = crate::ffi::Apartment::single_threaded().expect("an apartment");
+        let request = FileDialogRequest {
+            kind: FileDialogKind::PickFolder,
+            title: Some("Where to".into()),
+            filters: vec![
+                ("Images".into(), vec!["png".into(), "jpg".into()]),
+                ("All".into(), Vec::new()),
+            ],
+            owner: None,
+        };
+        // SAFETY: the shell's own class, in this thread's apartment.
+        let dialog: IFileDialog =
+            unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
+                .expect("the shell has a file dialog");
+        // A folder dialog takes no file types, so they go to another kind.
+        configure_common_options(&dialog, &request, FILEOPENDIALOGOPTIONS::default())
+            .expect("it is taken");
+        let folders = FileDialogRequest { filters: Vec::new(), ..request };
+        configure_common_options(&dialog, &folders, FOS_PICKFOLDERS).expect("it is taken");
+        // SAFETY: a live dialog.
+        let options = unsafe { dialog.GetOptions() }.expect("it has options");
+        assert!(options.contains(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM), "{options:?}");
+        assert!(resolve_owner(&folders).is_none());
+    }
+}

@@ -118,7 +118,9 @@ pub fn from_node(node: &Node) -> Value {
     let fields: Value = match node {
         Node::Label(label) => json!({ "kind": "label", "text": label.text() }),
         Node::Button(button) => json!({ "kind": "button", "text": button.text() }),
-        Node::TextInput(input) => json!({ "kind": "input", "value": input.value() }),
+        Node::TextInput(input) => {
+            json!({ "kind": "input", "value": input.value(), "masked": input.is_masked() })
+        }
         Node::TabBar(bar) => {
             json!({ "kind": "tabs", "labels": bar.tabs().labels(), "selected": bar.tabs().selected() })
         }

@@ -64,8 +64,17 @@ pub enum MapperTarget {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MapperMode {
     /// Runs after the built-in mapper.
+    ///
+    /// Write the property for every node the mapper is called for, also
+    /// where that is the default: a virtual list's control goes on to
+    /// another row with what the mapper did to it for the last one.
     Extend,
-    /// Runs instead of the built-in mapper.
+    /// Runs instead of the built-in mapper. A virtual list's control goes on
+    /// to another row only where the same mappers apply, and arrives there
+    /// enabled, shown, without the last row's font, text or value: what the
+    /// mapper does not set is not set. What the mapper itself did to it for
+    /// the last row is still there, so write the property for every node the
+    /// mapper is called for, as with [`Self::Extend`].
     Replace,
 }
 
@@ -81,6 +90,9 @@ pub struct MapperContext<'a> {
 type MapperFn = Rc<dyn Fn(&MapperContext<'_>)>;
 
 struct Registration {
+    /// Which registration this is, of all ever made on this thread.
+    #[cfg(windows)]
+    serial: u64,
     target: MapperTarget,
     property: MappedProperty,
     mode: MapperMode,
@@ -92,6 +104,8 @@ struct Registration {
 
 thread_local! {
     static MAPPERS: RefCell<Vec<Registration>> = const { RefCell::new(Vec::new()) };
+    #[cfg(windows)]
+    static REGISTERED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// Registers `mapper` for `property` on `target`. A later registration for
@@ -102,12 +116,21 @@ pub fn register_mapper(
     mode: MapperMode,
     mapper: impl Fn(&MapperContext<'_>) + 'static,
 ) {
+    #[cfg(windows)]
+    let serial = REGISTERED.with(|registered| registered.replace(registered.get() + 1));
     MAPPERS.with(|mappers| {
         let mut mappers = mappers.borrow_mut();
         mappers.retain(|existing| {
             !(existing.target == target && existing.property == property && existing.mode == mode)
         });
-        mappers.push(Registration { target, property, mode, mapper: Rc::new(mapper) });
+        mappers.push(Registration {
+            #[cfg(windows)]
+            serial,
+            target,
+            property,
+            mode,
+            mapper: Rc::new(mapper),
+        });
     });
 }
 
@@ -140,6 +163,20 @@ pub fn active_mappers() -> Vec<MapperInfo> {
                 mode: registration.mode,
             })
             .collect()
+    })
+}
+
+/// The registrations that apply to `node`, whatever the property.
+#[cfg(windows)]
+pub(crate) fn applying(node: &TreeNode) -> std::collections::BTreeSet<u64> {
+    let key = node.id.local_key();
+    MAPPERS.with(|mappers| {
+        let mappers = mappers.borrow();
+        let applies = |registration: &&Registration| match &registration.target {
+            MapperTarget::Kind(target) => *target == node.kind,
+            MapperTarget::Key(target) => key.as_deref() == Some(target.as_str()),
+        };
+        mappers.iter().filter(applies).map(|registration| registration.serial).collect()
     })
 }
 

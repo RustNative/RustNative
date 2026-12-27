@@ -9,6 +9,7 @@ use super::runtime::OwnedRegistry;
 use super::util::module_instance;
 use super::win32::best_effort;
 use crate::Error;
+use crate::ffi::Apartment;
 
 /// OLE initialized on the UI thread for as long as this value lives.
 ///
@@ -22,27 +23,18 @@ use crate::Error;
 /// entered a multithreaded apartment on this thread) is not fatal: windows
 /// still work, they just do not accept drops.
 pub(crate) struct OleApartment {
-    initialized: bool,
+    _entered: Option<Apartment>,
 }
 
 impl OleApartment {
     pub(crate) fn enter() -> Self {
-        // SAFETY: a null reserved pointer is the documented argument; the
-        // call is made on the UI thread before any window exists.
-        let initialized = unsafe { windows::Win32::System::Ole::OleInitialize(None) }.is_ok();
-        best_effort(initialized, "OleInitialize", "windows on this thread do not accept drops");
-        Self { initialized }
-    }
-}
-
-impl Drop for OleApartment {
-    fn drop(&mut self) {
-        if self.initialized {
-            // SAFETY: pairs the successful `OleInitialize` in `enter`, on the
-            // same thread (this type is `!Send` through its use sites: it is
-            // created and dropped within one function or one harness).
-            unsafe { windows::Win32::System::Ole::OleUninitialize() };
-        }
+        let entered = Apartment::ole().ok();
+        best_effort(
+            entered.is_some(),
+            "OleInitialize",
+            "windows on this thread do not accept drops",
+        );
+        Self { _entered: entered }
     }
 }
 
@@ -85,16 +77,14 @@ pub(crate) fn run_application(
 ) -> Result<(), Error> {
     // A single-instance application hands its launch URL to the running
     // instance, if there is one, instead of starting a second copy.
-    let _instance = match app_id.map(super::single_instance::claim) {
-        Some(super::single_instance::Claim::AlreadyRunning) => {
-            let handed_over = super::single_instance::forward(
-                app_id.unwrap_or_default(),
-                launch_url.as_deref().unwrap_or_default(),
-            );
-            super::win32::best_effort(handed_over, "forward(deep link)", "the link is dropped");
-            return Ok(());
+    let _instance = match app_id {
+        Some(app_id) => {
+            let url = launch_url.as_deref().unwrap_or_default();
+            match super::single_instance::launch(app_id, url)? {
+                super::single_instance::Launch::Instance(instance) => Some(instance),
+                super::single_instance::Launch::HandedOver => return Ok(()),
+            }
         }
-        Some(super::single_instance::Claim::First(instance)) => Some(instance),
         None => None,
     };
     process_start();

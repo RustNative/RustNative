@@ -1448,6 +1448,16 @@ impl ComponentTree {
         self.root_view.clone().expect("component tree must be rendered before its view is read")
     }
 
+    /// Whether `id` names a masked text field of the last render
+    /// ([`Node::masked`]).
+    pub(crate) fn is_masked(&self, id: NodeId) -> bool {
+        let mut masked = false;
+        if let Some(view) = &self.root_view {
+            view.visit(&mut |node, _, _| masked |= node.id() == id && node.is_masked());
+        }
+        masked
+    }
+
     /// The last render's output *before* its declarations were folded into
     /// typed properties: what [`Self::view`] was resolved from.
     ///

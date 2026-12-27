@@ -99,6 +99,17 @@ impl NativeObject {
             super::foreign::release(hwnd, ownership);
             return;
         }
+        // A surface is also its handles' (`graphics::surface`).
+        if let Self::Surface { hwnd, .. } = self {
+            super::graphics::surface::release(hwnd);
+            return;
+        }
+        // What is inside a container goes with it, whatever order they are
+        // let go of in, but not what someone else holds.
+        if let Self::Container { viewport, .. } = self {
+            super::graphics::surface::withdraw_within(viewport);
+            super::foreign::release_borrowed_within(viewport);
+        }
         if let Self::Control { hwnd, companion, .. } = &self {
             super::rendering::native_controls::forget(*hwnd);
             if let Some(companion) = companion {
@@ -121,10 +132,14 @@ fn top_level(hwnd: HWND) -> isize {
 }
 
 impl NativeObjectRegistry {
-    /// Hands back every borrowed foreign object — called as the window
-    /// closes, before Windows destroys its children with it.
-    pub(crate) fn release_borrowed_foreign(&self) {
+    /// Hands back every borrowed foreign object, and takes every native
+    /// surface out of the tree — called as the window closes, before Windows
+    /// destroys its children with it.
+    pub(crate) fn release_what_outlives_the_window(&self) {
         for object in self.objects.values() {
+            if let NativeObject::Surface { hwnd, .. } = object {
+                super::graphics::surface::withdraw(*hwnd);
+            }
             if let NativeObject::Foreign {
                 hwnd,
                 ownership: super::foreign::Ownership::Borrowed,

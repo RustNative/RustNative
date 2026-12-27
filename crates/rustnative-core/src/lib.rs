@@ -361,6 +361,35 @@
 //!
 //! [`StateStore::update`] is a new required method: see [`persistence`].
 //!
+//! # Migration notes (2026-12, `U42`)
+//!
+//! - **Masked text input**: [`Node::masked`] makes a text input a password
+//!   field. `TreeNode::masked` is a new field, and `wire::WireKind::TextInput`
+//!   holds a [`node::Field`] (the same JSON as before); a backend draws `TreeNode::shown_text` and tells anyone
+//!   else only `TreeNode::told_text`, never the node's `text`. A recording
+//!   withholds what is typed into one whatever its policy reveals.
+//! - **`Event::WindowCloseRequested`** can be answered:
+//!   `WindowRequests::keep_open` leaves the window open, and without it the
+//!   window closes, as it did. `WindowRequests::quit` ends the application.
+//!   A backend decides by `Application::close_answered` right after the
+//!   dispatch, in place of closing the window itself.
+//! - **`ClipboardAction::PasteFailed`** says the clipboard could not be
+//!   read, which used to arrive as a paste of nothing: a `match` over the
+//!   actions needs the arm.
+//! - **`InputRequest::SetCaretArea`** (from `InputRequests::set_caret_area`)
+//!   says where a node that draws its own text has its caret, for the input
+//!   method's windows: a backend's `match` over the requests needs the arm.
+//! - **`SecureStorageTraits`** gained `isolated_per_app` and
+//!   `max_secret_bytes`; build one with `..Default::default()`.
+//! - **`CertificatePins::pin`** takes a `&str` and returns a `Result`: a host
+//!   that is not plain (see [`CertificatePins`]) is refused there, where its
+//!   pin used never to apply. [`CertificatePins::lookup`] replaces
+//!   `is_pinned` and `allows`, and answers a [`HostPins`]. A client that has
+//!   pins refuses to connect to a host that is not plain: write an
+//!   internationalized name in its ASCII form. One without pins is as before.
+//! - **Virtual elements** nest at most `Node::MAX_DEPTH` levels, as nodes
+//!   do; deeper ones are left out.
+//!
 //! # Documentation coverage
 //!
 //! Every public item — including individual struct fields and enum
@@ -684,8 +713,8 @@ pub use scheduler::{
 };
 pub use services::{
     CertificatePins, ClipboardService, FileDialogKind, FileDialogRequest, FileDialogService,
-    HttpRequest, HttpResponse, HttpService, MemoryClipboard, MemoryStorage, Method, Redirects,
-    ServiceError, Services, StorageService, SystemService, UrlPolicy,
+    HostPins, HttpRequest, HttpResponse, HttpService, MemoryClipboard, MemoryStorage, Method,
+    Redirects, ServiceError, Services, StorageService, SystemService, UrlPolicy,
 };
 pub use state::{Derived, Store, StoreSnapshot};
 pub use style::{

@@ -1,17 +1,21 @@
 //! The interaction-state machine (focus, hover, press) layered on top of
 //! native controls.
 
-use rustnative_core::{Event, NodeId};
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use rustnative_core::{Event, NodeId, TreeSnapshot};
 use windows_sys::Win32::UI::WindowsAndMessaging::{UIS_CLEAR, UISF_HIDEACCEL, UISF_HIDEFOCUS};
 
 use super::super::runtime::Runtime;
+use super::super::util::{focus_window, focused_window};
 
 pub(crate) fn focused_node(runtime: &Runtime) -> Option<NodeId> {
-    // SAFETY: `GetFocus` takes no arguments; a null return (checked
-    // below) is its documented "no focus in this thread's queue" signal.
-    let focus = unsafe { GetFocus() };
+    let focus = focused_window();
     if focus.is_null() { None } else { runtime.renderer.registry.id_for_hwnd(focus) }
+}
+
+/// Whether the keyboard may be in `id`: neither it nor anything it is in is
+/// disabled or hidden.
+pub(crate) fn takes_keys(snapshot: &TreeSnapshot, id: NodeId) -> bool {
+    snapshot.get(id).is_some_and(|node| !node.disabled) && !snapshot.is_effectively_hidden(id)
 }
 
 pub(crate) fn focus_next(runtime: &mut Runtime, backwards: bool) {
@@ -29,11 +33,7 @@ pub(crate) fn focus_next(runtime: &mut Runtime, backwards: bool) {
     });
     let Some(next_id) = next else { return };
     if let Some(object) = runtime.renderer.registry.get(next_id) {
-        // SAFETY: `object.hwnd()` is a live HWND owned by this
-        // renderer's registry.
-        unsafe {
-            SetFocus(object.hwnd());
-        }
+        focus_window(object.hwnd());
     }
     // Keyboard navigation shows the focus rectangle (and accelerator
     // underlines), as the system's dialog manager does on Tab: without

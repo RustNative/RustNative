@@ -184,6 +184,7 @@ impl Platform for WindowsPlatform {
                 Capability::CustomDrawing,
                 Capability::NativeSurfaces,
                 Capability::StatePersistence,
+                Capability::Storage,
                 Capability::DeepLinks,
                 Capability::Lifecycle,
                 // Milestone 39: cursors per node, hover, command shortcuts,
@@ -260,93 +261,220 @@ impl Platform for WindowsPlatform {
 
 #[cfg(all(test, windows))]
 mod tests {
+    use rustnative_core::capability::{AcceleratorKind, SurfaceKind};
+
     use super::*;
 
+    /// Each capability this backend advertises, and the test that shows it
+    /// works: its file's text, and its name.
+    const WITNESSES: &[(Capability, &str, &str)] = &[
+        (Capability::Clipboard, include_str!("services/clipboard.rs"), "written_text_reads_back"),
+        (
+            Capability::UrlLaunch,
+            include_str!("services/system.rs"),
+            "a_url_the_policy_allows_reaches_the_program_registered_for_it",
+        ),
+        (
+            Capability::Http,
+            include_str!("services/http.rs"),
+            "the_client_keeps_the_conformance_suites_http_promises",
+        ),
+        (
+            Capability::MultipleWindows,
+            include_str!("native/integration.rs"),
+            "native_dynamic_window_creation",
+        ),
+        (
+            Capability::WindowManagement,
+            include_str!("native/integration.rs"),
+            "native_modal_window_lifecycle",
+        ),
+        (
+            Capability::FileDialogs,
+            include_str!("services/dialogs.rs"),
+            "a_file_dialog_is_set_up_as_it_was_asked_for",
+        ),
+        (
+            Capability::Notifications,
+            include_str!("services/notifications.rs"),
+            "the_notification_window_outlives_the_thread_that_asked_for_it",
+        ),
+        (Capability::Menus, include_str!("native/integration.rs"), "native_menu_dispatch"),
+        (
+            Capability::DragAndDrop,
+            include_str!("native/input_integration.rs"),
+            "native_drop_target_negotiates_and_delivers_files",
+        ),
+        (
+            Capability::Touch,
+            include_str!("native/input_integration.rs"),
+            "native_touch_contacts_are_implicitly_captured_and_pinch",
+        ),
+        (
+            Capability::Pen,
+            include_str!("native/input_integration.rs"),
+            "a_pens_tilt_and_rotation_reach_the_component",
+        ),
+        (
+            Capability::Gamepad,
+            include_str!("native/input_integration.rs"),
+            "native_gamepad_polling_is_opt_in_and_active_window_only",
+        ),
+        (
+            Capability::Ime,
+            include_str!("native/input_integration.rs"),
+            "native_ime_composition_on_a_focusable_container",
+        ),
+        (
+            Capability::Animations,
+            include_str!("native/animation_integration.rs"),
+            "native_transition_moves_the_control_without_rerendering",
+        ),
+        (
+            Capability::ReducedMotionPreference,
+            include_str!("native/animation_integration.rs"),
+            "native_reduced_motion_arrives_immediately",
+        ),
+        (
+            Capability::CustomDrawing,
+            include_str!("native/graphics_integration.rs"),
+            "a_changed_draw_list_redraws_the_same_canvas_window",
+        ),
+        (
+            Capability::NativeSurfaces,
+            include_str!("native/graphics_integration.rs"),
+            "a_native_surface_is_laid_out_reported_and_handed_out",
+        ),
+        (
+            Capability::StatePersistence,
+            include_str!("native/navigation_integration.rs"),
+            "ending_the_session_flushes_state_before_the_application_is_told",
+        ),
+        (
+            Capability::Storage,
+            include_str!("services/state_store.rs"),
+            "a_saved_value_loads_back_and_removing_it_forgets_it",
+        ),
+        (
+            Capability::DeepLinks,
+            include_str!("native/navigation_integration.rs"),
+            "a_second_launch_hands_its_link_to_the_first_instance",
+        ),
+        (
+            Capability::Lifecycle,
+            include_str!("native/navigation_integration.rs"),
+            "low_memory_flushes_state_before_the_application_is_told",
+        ),
+        (
+            Capability::Cursors,
+            include_str!("native/integration.rs"),
+            "native_declared_cursor_is_shown",
+        ),
+        (
+            Capability::Hover,
+            include_str!("native/input_integration.rs"),
+            "native_pointer_hover_follows_the_real_cursor",
+        ),
+        (
+            Capability::CommandShortcuts,
+            include_str!("native/integration.rs"),
+            "native_commands_drive_shortcuts_and_menu_state",
+        ),
+        (
+            Capability::RightToLeft,
+            include_str!("native/integration.rs"),
+            "native_right_to_left_locale_mirrors_the_window",
+        ),
+        (
+            Capability::HostTraits,
+            include_str!("native/host_traits.rs"),
+            "host_traits_reach_the_environment",
+        ),
+        (
+            Capability::SystemAppearance,
+            include_str!("native/host_traits.rs"),
+            "host_traits_reach_the_environment",
+        ),
+        (
+            Capability::Permissions,
+            include_str!("services/permissions.rs"),
+            "a_permission_is_what_the_registry_says_and_an_error_when_it_cannot_say",
+        ),
+        (
+            Capability::MediaPlayback,
+            include_str!("native/controls_integration.rs"),
+            "native_host_content_is_the_hosts_player_or_the_stated_fallback",
+        ),
+        (
+            Capability::Camera,
+            include_str!("native/controls_integration.rs"),
+            "native_host_content_is_the_hosts_player_or_the_stated_fallback",
+        ),
+        (
+            Capability::Printing,
+            "tests/observability.rs",
+            "printers_are_listed_and_print_to_a_file_where_a_document_writer_exists",
+        ),
+        (
+            Capability::SerialPorts,
+            "tests/observability.rs",
+            "a_missing_serial_port_is_an_error_not_a_hang",
+        ),
+        (
+            Capability::Surface(SurfaceKind::TrayExtra),
+            include_str!("native/surfaces_integration.rs"),
+            "native_tray_icon_answers_with_surface_actions",
+        ),
+        (
+            Capability::Surface(SurfaceKind::JumpList),
+            include_str!("native/surfaces_integration.rs"),
+            "native_tray_icon_answers_with_surface_actions",
+        ),
+        (
+            Capability::Surface(SurfaceKind::TaskbarProgress),
+            include_str!("native/surfaces_integration.rs"),
+            "native_tray_icon_answers_with_surface_actions",
+        ),
+        (
+            Capability::WindowPlacement,
+            include_str!("native/navigation_integration.rs"),
+            "the_primary_window_reopens_where_it_was_closed",
+        ),
+        (
+            Capability::ServerSideDecorations,
+            include_str!("native/integration.rs"),
+            "native_window_lifecycle",
+        ),
+    ];
+
+    // Plan 6.2: an advertised capability without a test, and a test for one
+    // not advertised, both fail here.
     #[test]
     fn capabilities_only_advertise_realized_backend_features() {
         let capabilities = WindowsPlatform::new().capabilities();
-        assert!(capabilities.supports(Capability::MultipleWindows));
-        assert!(capabilities.supports(Capability::WindowManagement));
-        assert!(capabilities.supports(Capability::Clipboard));
-        assert!(capabilities.supports(Capability::UrlLaunch));
-        assert!(capabilities.supports(Capability::Http));
-        assert!(capabilities.supports(Capability::FileDialogs));
-        assert!(capabilities.supports(Capability::Notifications));
-        assert!(capabilities.supports(Capability::Menus));
-        // Milestone 25: OLE drop target, `WM_POINTER` touch and pen,
-        // `XInput` controllers, and IMM32 composition.
-        assert!(capabilities.supports(Capability::DragAndDrop));
-        assert!(capabilities.supports(Capability::Touch));
-        assert!(capabilities.supports(Capability::Pen));
-        assert!(capabilities.supports(Capability::Gamepad));
-        assert!(capabilities.supports(Capability::Ime));
-        // Milestone 27: frame-driven native property animation, and the
-        // system's own reduced-motion setting.
-        assert!(capabilities.supports(Capability::Animations));
-        assert!(capabilities.supports(Capability::ReducedMotionPreference));
-        // Milestone 29: Direct2D canvases and raw-window-handle surfaces.
-        assert!(capabilities.supports(Capability::CustomDrawing));
-        assert!(capabilities.supports(Capability::NativeSurfaces));
-        // Milestone 30: the file state store, single-instance deep links,
-        // and session/power lifecycle notifications.
-        assert!(capabilities.supports(Capability::StatePersistence));
-        // Milestone 48: media playback; web content is not offered.
-        assert!(capabilities.supports(Capability::MediaPlayback));
-        assert!(!capabilities.supports(Capability::WebContent));
-        assert!(capabilities.supports(Capability::DeepLinks));
-        assert!(capabilities.supports(Capability::Lifecycle));
-        // Milestone 39.
-        for realized in [
-            Capability::Cursors,
-            Capability::Hover,
-            Capability::CommandShortcuts,
-            Capability::RightToLeft,
-            Capability::HostTraits,
-            Capability::SystemAppearance,
-            Capability::Permissions,
-        ] {
-            assert!(capabilities.supports(realized), "{realized:?}");
+        for capability in Capability::ALL {
+            let expected = match capability {
+                // Answered from the machine, never assumed.
+                Capability::Accelerator(AcceleratorKind::Gpu) => {
+                    crate::native::accelerator::gpu_available()
+                }
+                Capability::Accelerator(AcceleratorKind::Npu) => {
+                    crate::native::accelerator::npu_available()
+                }
+                Capability::Camera => crate::native::host_content::camera_available(),
+                capability => WITNESSES.iter().any(|(witnessed, ..)| witnessed == capability),
+            };
+            assert_eq!(capabilities.supports(*capability), expected, "{capability:?}");
         }
-        // System sharing is still only a portable contract.
-        assert!(!capabilities.supports(Capability::SystemShare));
-        assert!(capabilities.supports(Capability::Printing));
-        assert!(capabilities.supports(Capability::SerialPorts));
-        // Answered from the machine, never assumed.
-        assert_eq!(
-            capabilities.supports(Capability::Accelerator(
-                rustnative_core::capability::AcceleratorKind::Gpu
-            )),
-            crate::native::accelerator::gpu_available()
-        );
-        assert_eq!(
-            capabilities.supports(Capability::Accelerator(
-                rustnative_core::capability::AcceleratorKind::Npu
-            )),
-            crate::native::accelerator::npu_available()
-        );
-        // Milestone 57 realizes the tray, the jump list, and taskbar
-        // progress; the rest need package identity or are not Windows
-        // concepts (`docs/surfaces.md`).
-        for surface in [
-            rustnative_core::SurfaceKind::TrayExtra,
-            rustnative_core::SurfaceKind::JumpList,
-            rustnative_core::SurfaceKind::TaskbarProgress,
-        ] {
-            assert!(capabilities.supports(Capability::Surface(surface)), "{surface:?}");
+        for (capability, source, test) in WITNESSES {
+            // A test target's file is not in the package: read, not included.
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(source);
+            let source = if source.starts_with("tests/") {
+                std::fs::read_to_string(file).unwrap()
+            } else {
+                (*source).to_owned()
+            };
+            assert!(source.contains(&format!("fn {test}(")), "{capability:?}: no test {test}");
         }
-        for surface in [
-            rustnative_core::SurfaceKind::Widget,
-            rustnative_core::SurfaceKind::LiveActivity,
-            rustnative_core::SurfaceKind::Tile,
-            rustnative_core::SurfaceKind::Extension,
-            rustnative_core::SurfaceKind::InstantApp,
-            rustnative_core::SurfaceKind::CompanionDevice,
-        ] {
-            assert!(!capabilities.supports(Capability::Surface(surface)), "{surface:?}");
-        }
-        // Milestone 34's display-server answers.
-        assert!(capabilities.supports(Capability::WindowPlacement));
-        assert!(capabilities.supports(Capability::ServerSideDecorations));
-        assert!(!capabilities.supports(Capability::GlobalMenuBar));
     }
 }

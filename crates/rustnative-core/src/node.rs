@@ -503,7 +503,7 @@ impl Node {
     pub fn text_input(key: impl AsRef<str>, value: impl Into<String>) -> Self {
         Self::TextInput(TextInput::new(
             NodeId::from_key(key.as_ref()),
-            value,
+            Into::<String>::into(value),
             LayoutStyle::default(),
         ))
     }
@@ -514,7 +514,11 @@ impl Node {
         value: impl Into<String>,
         layout: LayoutStyle,
     ) -> Self {
-        Self::TextInput(TextInput::new(NodeId::from_key(key.as_ref()), value, layout))
+        Self::TextInput(TextInput::new(
+            NodeId::from_key(key.as_ref()),
+            Into::<String>::into(value),
+            layout,
+        ))
     }
 
     /// Creates a [`Column`] node with the default layout and column style.
@@ -580,7 +584,11 @@ impl Node {
                 Self::Button(node)
             }
             Self::TextInput(mut node) => {
-                node.accessibility = accessibility;
+                node.accessibility = if node.field.masked {
+                    accessibility.without_text_value()
+                } else {
+                    accessibility
+                };
                 Self::TextInput(node)
             }
             Self::TabBar(mut node) => {
@@ -1106,6 +1114,52 @@ impl Node {
         node
     }
 
+    /// Makes a [`TextInput`] a secret's field (a password, a PIN, a recovery
+    /// code) or an ordinary one again. Any other node is unchanged.
+    ///
+    /// What the person types arrives as [`crate::Event::TextChanged`] as
+    /// ever. An inspector and a recording withhold it whatever their policy,
+    /// and `Debug` of a node, a snapshot's or a wire's prints `<masked>`
+    /// (L6-F28); `Debug` of the event itself prints what was typed.
+    ///
+    /// A host that masks shows a mark for each character, and tells
+    /// assistive technology that the field is a password and never its text.
+    ///
+    /// - Hosts that mask: Windows, the web, headless.
+    /// - Hosts that show and speak the text in clear for now: GTK, Android,
+    ///   the terminal.
+    ///
+    /// ```
+    /// use rustnative_core::Node;
+    ///
+    /// let field = Node::text_input("password", "hunter2").masked(true);
+    /// assert!(field.is_masked());
+    /// assert!(!format!("{field:?}").contains("hunter2"));
+    ///
+    /// // The same node in markup:
+    /// let markup = rustnative_core::rsx! { <TextInput key="password" value="hunter2" masked /> };
+    /// assert_eq!(markup, field);
+    /// ```
+    #[must_use]
+    pub fn masked(self, masked: bool) -> Self {
+        match self {
+            Self::TextInput(mut node) => {
+                node.field.masked = masked;
+                if masked {
+                    node.accessibility = node.accessibility.without_text_value();
+                }
+                Self::TextInput(node)
+            }
+            other => other,
+        }
+    }
+
+    /// Whether this is a secret's text field (see [`Self::masked`]).
+    #[must_use]
+    pub const fn is_masked(&self) -> bool {
+        matches!(self, Self::TextInput(node) if node.field.masked)
+    }
+
     /// Hides this node (and everything inside it) or shows it again.
     ///
     /// A hidden node stays in the tree — its native objects, its component
@@ -1366,7 +1420,7 @@ impl Node {
     /// it out about a third, leaving room for a backend's own frames
     /// (`docs/performance/core-costs.md`, `tests/depth.rs`). Real screens
     /// are tens of levels deep.
-    pub const MAX_DEPTH: usize = 128;
+    pub const MAX_DEPTH: usize = crate::accessibility::MAX_LEVELS;
 
     /// How many levels deep this tree is: 1 for a node with no children.
     /// Counted without recursion, so any depth can be asked.
@@ -1783,7 +1837,7 @@ macro_rules! leaf_node {
 
 leaf_node!(Label, text: String, text, role = Label, focusable = false);
 leaf_node!(Button, text: String, text, role = Button, focusable = true);
-leaf_node!(TextInput, value: String, value, role = TextInput, focusable = true);
+leaf_node!(TextInput, field: Field, field, role = TextInput, focusable = true);
 leaf_node!(Canvas, draw_list: DrawList, draw_list, role = Canvas, focusable = false);
 leaf_node!(Surface, content: SurfaceContent, content, role = Group, focusable = false);
 leaf_node!(TabBar, tabs: Tabs, tabs, role = TabList, focusable = true);
@@ -1880,11 +1934,63 @@ impl Canvas {
     }
 }
 
+/// `value` as `Debug` prints it: `<masked>` when it is a secret. Every type
+/// that holds a text field's value prints it by this, since a node printed
+/// by a failed assertion or a log line is not a place for a password
+/// (L6-F28).
+pub(crate) fn unless_masked<T: std::fmt::Debug>(masked: bool, value: &T) -> impl std::fmt::Debug {
+    struct Shown<'a, T>(Option<&'a T>);
+    impl<T: std::fmt::Debug> std::fmt::Debug for Shown<'_, T> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self.0 {
+                Some(value) => value.fmt(f),
+                None => f.write_str("<masked>"),
+            }
+        }
+    }
+    Shown((!masked).then_some(value))
+}
+
+/// A text field's content, and whether it is a secret, which its `Debug`
+/// does not print.
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Field {
+    /// The text.
+    pub value: String,
+    /// Whether it is a secret (see [`Node::masked`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub masked: bool,
+}
+
+impl From<String> for Field {
+    fn from(value: String) -> Self {
+        Self { value, masked: false }
+    }
+}
+
+impl std::fmt::Debug for Field {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        unless_masked(self.masked, &self.value).fmt(f)
+    }
+}
+
 impl TextInput {
     /// Returns the text field's current value.
     #[must_use]
     pub fn value(&self) -> &str {
-        &self.value
+        &self.field.value
+    }
+
+    /// The value, and whether it is a secret.
+    #[must_use]
+    pub const fn field(&self) -> &Field {
+        &self.field
+    }
+
+    /// Whether the value is a secret (see [`Node::masked`]).
+    #[must_use]
+    pub const fn is_masked(&self) -> bool {
+        self.field.masked
     }
 }
 

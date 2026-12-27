@@ -6,13 +6,16 @@ use std::rc::Rc;
 
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use rustnative_core::{
-    Application, Color, Component, ComponentContext, DrawList, Event, InputInterest, LayoutStyle,
-    Node, NodeId, Paint, RectF, Size, SizeMode, SurfaceId, Window, WindowId,
+    Application, Color, Component, ComponentContext, DrawList, Event, ImageData, InputInterest,
+    ItemExtent, LayoutStyle, Node, NodeId, Paint, RectF, Size, SizeMode, SurfaceId,
+    VirtualListStyle, Window, WindowId,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::UpdateWindow;
 use windows_sys::Win32::System::SystemServices::MK_LBUTTON;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, WM_DPICHANGED, WM_LBUTTONDOWN};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GetWindowRect, IsWindow, IsWindowVisible, WM_DPICHANGED, WM_LBUTTONDOWN,
+};
 
 use super::graphics::canvas;
 use super::harness::NativeHarness;
@@ -31,6 +34,7 @@ struct Scene {
     log: Log,
     blue: bool,
     surface_shown: bool,
+    image: ImageData,
 }
 
 fn fixed(width: u32, height: u32) -> LayoutStyle {
@@ -42,6 +46,7 @@ impl Scene {
         let color = if self.blue { Color::rgb(0, 0, 255) } else { Color::rgb(255, 0, 0) };
         DrawList::new()
             .fill_rect(RectF::new(0.0, 0.0, 100.0, 60.0), Paint::color(color))
+            .image(self.image.clone(), RectF::new(90.0, 50.0, 4.0, 4.0))
             // Two regions: left half is 1, right half is 2.
             .hit_region(1, RectF::new(0.0, 0.0, 50.0, 60.0))
             .hit_region(2, RectF::new(50.0, 0.0, 50.0, 60.0))
@@ -53,7 +58,8 @@ impl Component for Scene {
     type Message = ();
 
     fn new(log: Log) -> Self {
-        Self { log, blue: false, surface_shown: true }
+        let image = ImageData::rgba(1, 1, vec![0, 255, 0, 255], false).expect("one pixel");
+        Self { log, blue: false, surface_shown: true, image }
     }
     fn props(&self) -> &Log {
         &self.log
@@ -149,6 +155,43 @@ fn a_changed_draw_list_redraws_the_same_canvas_window() {
     );
 }
 
+// L6-F29: each paint uploaded every image and made every brush again.
+#[test]
+fn an_image_is_uploaded_once_for_the_canvas_that_goes_on_drawing_it() {
+    let log = Log::default();
+    let mut application = application(&log);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let canvas_hwnd = harness.expect_control(WindowId::PRIMARY, "canvas");
+    paint_now(canvas_hwnd);
+    let (_, first) = canvas::device_of(canvas_hwnd).expect("painted");
+    assert_eq!(first.len(), 1);
+    harness.click(WindowId::PRIMARY, "recolor");
+    paint_now(canvas_hwnd);
+    let (_, second) = canvas::device_of(canvas_hwnd).expect("painted");
+    assert_eq!(second, first, "another drawing with the same image");
+}
+
+// L6-F70: the target kept the DPI it was made at, so on a denser monitor
+// the canvas drew small and its hit regions were elsewhere.
+#[test]
+fn a_canvas_draws_at_the_dpi_its_window_is_at_now() {
+    let log = Log::default();
+    let mut application = application(&log);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let window = harness.hwnd(WindowId::PRIMARY);
+    let canvas_hwnd = harness.expect_control(WindowId::PRIMARY, "canvas");
+    paint_now(canvas_hwnd);
+    let _dpi = super::dpi::force_dpi(192);
+    let suggested = RECT { left: 40, top: 50, right: 40 + 720, bottom: 50 + 840 };
+    harness.send(window, WM_DPICHANGED, 0x00c0_00c0, (&raw const suggested) as isize);
+    paint_now(canvas_hwnd);
+    let (dpi, _) = canvas::device_of(canvas_hwnd).expect("painted");
+    assert!((dpi - 192.0).abs() < f32::EPSILON, "{dpi}");
+    assert_eq!(canvas::targets_created(canvas_hwnd), 1, "on the target it had");
+}
+
 /// A lost device is recovered from: the render target is rebuilt on the
 /// next paint, from the draw list, which survives because it is data.
 #[test]
@@ -161,7 +204,10 @@ fn a_lost_device_is_rebuilt_on_the_next_paint() {
     paint_now(canvas_hwnd);
     assert_eq!(canvas::targets_created(canvas_hwnd), 1);
 
-    canvas::discard_device_resources(canvas_hwnd);
+    // L6-F70: the device says so itself, at the end of a paint.
+    canvas::lose_device(canvas_hwnd);
+    paint_now(canvas_hwnd);
+    assert!(canvas::device_of(canvas_hwnd).is_none(), "nothing of a lost device is kept");
     paint_now(canvas_hwnd);
     assert_eq!(canvas::targets_created(canvas_hwnd), 2, "the next paint built a new target");
     assert!(canvas::draw_list_of(canvas_hwnd).is_some(), "and still has what to draw");
@@ -213,6 +259,128 @@ fn a_native_surface_is_laid_out_reported_and_handed_out() {
     harness.click(WindowId::PRIMARY, "drop-surface");
     assert!(crate::native_surface(surface).is_none(), "a removed surface has no handle");
     assert!(handle.window_handle().is_err(), "and a kept handle reports it unavailable");
+}
+
+fn exists(hwnd: isize) -> bool {
+    // SAFETY: `IsWindow` takes any value.
+    unsafe { IsWindow(hwnd as HWND) != 0 }
+}
+
+// L6-F31: the UI thread destroyed the window while a render thread was
+// presenting into it.
+#[test]
+fn a_surfaces_window_lasts_as_long_as_a_handle_to_it() {
+    let log = Log::default();
+    let mut application = application(&log);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let (surface, _) = log.surfaces.borrow()[0];
+    let handle = crate::native_surface(surface).expect("the surface exists");
+    let hwnd = handle.hwnd();
+
+    let borrowed = handle.window_handle().expect("a live window");
+    harness.click(WindowId::PRIMARY, "drop-surface");
+    assert!(exists(hwnd), "what is borrowed is still there");
+    let RawWindowHandle::Win32(raw) = borrowed.as_raw() else { panic!("a Win32 handle") };
+    assert_eq!(raw.hwnd.get(), hwnd);
+    // SAFETY: a live window of this thread.
+    assert_eq!(unsafe { IsWindowVisible(hwnd as HWND) }, 0, "though no longer on screen");
+
+    std::thread::spawn(move || drop(handle)).join().expect("the render thread");
+    harness.pump();
+    assert!(!exists(hwnd), "and gone with the last handle, wherever that was dropped");
+}
+
+// L6-F31: Windows destroys a window's children with it.
+#[test]
+fn a_surfaces_window_outlasts_the_window_it_was_in_while_a_handle_is_held() {
+    let log = Log::default();
+    let mut application = application(&log);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let (surface, _) = log.surfaces.borrow()[0];
+    let handle = crate::native_surface(surface).expect("the surface exists");
+    let hwnd = handle.hwnd();
+    harness.request_close(WindowId::PRIMARY);
+    assert!(harness.is_destroyed(WindowId::PRIMARY));
+    assert!(exists(hwnd));
+    assert!(handle.window_handle().is_err());
+    assert!(crate::native_surface(surface).is_none());
+    drop(handle);
+    harness.pump();
+    assert!(!exists(hwnd));
+}
+
+/// A list with a surface in each row, shown three rows at a time.
+struct Previews {
+    first: usize,
+    surfaces: Rc<RefCell<Vec<SurfaceId>>>,
+}
+
+impl Component for Previews {
+    type Props = Rc<RefCell<Vec<SurfaceId>>>;
+    type Message = ();
+
+    fn new(surfaces: Self::Props) -> Self {
+        Self { first: 0, surfaces }
+    }
+    fn props(&self) -> &Self::Props {
+        &self.surfaces
+    }
+    fn set_props(&mut self, surfaces: Self::Props) {
+        self.surfaces = surfaces;
+    }
+    fn view(&self) -> Node {
+        let rows = (self.first..self.first + 3).map(|index| {
+            let surface = Node::native_surface(format!("preview-{index}"), fixed(100, 16));
+            Node::column(format!("row-{index}"), [surface]).with_item_index(index)
+        });
+        let style = VirtualListStyle::new(100, ItemExtent::Fixed(20));
+        let list = Node::virtual_list_with_layout("list", style, fixed(200, 60), rows);
+        Node::column("root", [Node::button("next", "Next"), list])
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { .. } => self.first += 3,
+            Event::SurfaceResized { surface, .. } => self.surfaces.borrow_mut().push(surface),
+            _ => {}
+        }
+    }
+}
+
+// Review B2: a row's surface was parked with it, so it died with a parked
+// container under the thread rendering to it, or became the next row's.
+#[test]
+fn a_surface_scrolled_out_of_a_list_is_its_handles_and_no_other_rows() {
+    let surfaces = Rc::default();
+    let window = Window::new("previews", Size::new(320, 320));
+    let mut application = Application::new(Previews::new(Rc::clone(&surfaces)), window);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let shown = surfaces.borrow().clone();
+    assert_eq!(shown.len(), 3, "one surface a row");
+    let held: Vec<_> = shown
+        .iter()
+        .map(|surface| crate::native_surface(*surface).expect("the surface exists"))
+        .collect();
+    let on_screen = |harness: &NativeHarness, first: usize| -> Vec<isize> {
+        (first..first + 3)
+            .map(|index| {
+                harness.expect_control(WindowId::PRIMARY, &format!("preview-{index}")) as isize
+            })
+            .collect()
+    };
+    harness.click(WindowId::PRIMARY, "next");
+    harness.pump();
+    let now = on_screen(&harness, 3);
+    for handle in &held {
+        assert!(exists(handle.hwnd()), "a thread is rendering to it");
+        assert!(!now.contains(&handle.hwnd()), "another row has it");
+    }
+    let windows: Vec<_> = held.iter().map(crate::SurfaceHandle::hwnd).collect();
+    drop(held);
+    harness.pump();
+    assert!(windows.iter().all(|hwnd| !exists(*hwnd)), "gone with the last handle");
 }
 
 /// The surface hand-off's DPI contract (`docs/interop/surface-handoff.md`):

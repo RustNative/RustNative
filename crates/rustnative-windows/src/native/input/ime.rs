@@ -18,16 +18,19 @@
 
 use std::cell::Cell;
 
-use rustnative_core::{Composition, Event, NodeId};
-use windows_sys::Win32::Foundation::{HWND, LPARAM};
+use rustnative_core::{Composition, Event, NodeId, Rect};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, POINT, RECT};
+use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
 use windows_sys::Win32::UI::Input::Ime::{
-    CPS_CANCEL, GCS_COMPSTR, GCS_CURSORPOS, GCS_RESULTSTR, IME_COMPOSITION_STRING,
-    ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME, ImmReleaseContext, NI_COMPOSITIONSTR,
+    CANDIDATEFORM, CFS_EXCLUDE, CFS_POINT, COMPOSITIONFORM, CPS_CANCEL, GCS_COMPSTR, GCS_CURSORPOS,
+    GCS_RESULTSTR, IME_COMPOSITION_STRING, ImmGetCompositionStringW, ImmGetContext, ImmNotifyIME,
+    ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow, NI_COMPOSITIONSTR,
 };
 
+use super::super::dpi::rect_to_device;
 use super::super::registry::NativeObject;
 use super::super::runtime::Runtime;
-use super::super::win32::ignored_by_contract;
+use super::super::win32::{best_effort, ignored_by_contract};
 use super::focus::{focused_node, sync_focus};
 
 /// `WM_IME_STARTCOMPOSITION`.
@@ -90,6 +93,66 @@ fn read_cursor(hwnd: HWND) -> usize {
     // SAFETY: as in `read_string`.
     ignored_by_contract(unsafe { ImmReleaseContext(hwnd, context) });
     usize::try_from(position).unwrap_or(0)
+}
+
+/// [`rustnative_core::InputRequest::SetCaretArea`].
+pub(crate) fn set_caret_area(runtime: &mut Runtime, node: NodeId, area: Rect) {
+    if runtime.renderer.snapshot.contains(node) {
+        runtime.input.carets.insert(node, area);
+        if focused_node(runtime) == Some(node) {
+            place(runtime, node);
+        }
+    }
+}
+
+/// Puts the input method's windows beside the caret of `node`, which has the
+/// focus. Said again for each composition, as the windows of one thread share
+/// an input context and the last one typed into left its own caret there.
+fn place(runtime: &Runtime, node: NodeId) {
+    let Some(object) = runtime.renderer.registry.get(node) else { return };
+    let window = object.content_hwnd().unwrap_or_else(|| object.hwnd());
+    // A node that has not said gets its corner.
+    let area = runtime.input.carets.get(&node).copied().unwrap_or(Rect::new(0, 0, 0, 0));
+    let area = rect_to_device(area, runtime.renderer.scale_dpi());
+    let mut corner = POINT { x: area.x, y: area.y };
+    if window != object.hwnd() {
+        // SAFETY: both are live windows of this node, `corner` a valid point.
+        unsafe { MapWindowPoints(object.hwnd(), window, &raw mut corner, 1) };
+    }
+    let below = POINT { x: corner.x, y: corner.y.saturating_add(area.height) };
+    let caret = RECT {
+        left: corner.x,
+        top: corner.y,
+        right: corner.x.saturating_add(area.width),
+        bottom: below.y,
+    };
+    // SAFETY: `window` is live, of this thread.
+    let context = unsafe { ImmGetContext(window) };
+    if context.is_null() {
+        // No input method: nothing opens.
+        return;
+    }
+    let candidates = CANDIDATEFORM {
+        dwIndex: 0,
+        // Below the caret, and where that does not fit still not over it.
+        dwStyle: CFS_EXCLUDE,
+        ptCurrentPos: below,
+        rcArea: caret,
+    };
+    let composition =
+        COMPOSITIONFORM { dwStyle: CFS_POINT, ptCurrentPos: corner, rcArea: RECT::default() };
+    // SAFETY: `context` was just obtained; both forms outlive the calls.
+    let placed = unsafe {
+        ImmSetCandidateWindow(context, &raw const candidates) != 0
+            && ImmSetCompositionWindow(context, &raw const composition) != 0
+    };
+    best_effort(
+        placed,
+        "ImmSetCandidateWindow",
+        "candidates open where the input method puts them",
+    );
+    // SAFETY: releases exactly the context acquired above for `window`.
+    ignored_by_contract(unsafe { ImmReleaseContext(window, context) });
 }
 
 thread_local! {
@@ -159,6 +222,9 @@ pub(crate) fn handle(runtime: &mut Runtime, hwnd: HWND, message: u32, lparam: LP
         && object.and_then(NativeObject::content_hwnd) != Some(hwnd)
     {
         return;
+    }
+    if message == WM_IME_STARTCOMPOSITION {
+        place(runtime, target);
     }
     let mut say = |composition| {
         runtime.dispatch_or_quit(Event::Composition { target: Some(target), composition });
