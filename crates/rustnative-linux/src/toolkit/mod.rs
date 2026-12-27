@@ -99,24 +99,37 @@ pub(crate) fn capabilities(
 }
 
 /// The first command-line argument that is a link — how a desktop entry's
-/// `%u` hands one to the application.
+/// `%u` hands one to the application. One that is not Unicode, as a file's
+/// name may be, is none (L5-F23).
 #[cfg(target_os = "linux")]
-pub(crate) fn launch_url(arguments: impl Iterator<Item = String>) -> Option<String> {
-    // The program name is not a candidate.
-    arguments.skip(1).find(|argument| crate::desktop::is_link(argument))
+pub(crate) fn launch_url(
+    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Option<String> {
+    arguments
+        .into_iter()
+        // The program name is not a candidate.
+        .skip(1)
+        .filter_map(|argument| argument.into_string().ok())
+        .find(|argument| crate::desktop::is_link(argument))
 }
 
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
+    use std::ffi::OsString;
+
     use super::*;
 
     #[test]
     fn the_launch_url_is_the_first_url_shaped_argument() {
-        let arguments = ["app", "--verbose", "notes://open/42", "other://x"].map(str::to_owned);
-        assert_eq!(launch_url(arguments.into_iter()), Some("notes://open/42".to_owned()));
-        let program_only = ["notes://not-an-argument"].map(str::to_owned);
-        assert_eq!(launch_url(program_only.into_iter()), None);
-        let none = ["app", "file.txt", "://empty-scheme"].map(str::to_owned);
-        assert_eq!(launch_url(none.into_iter()), None);
+        use std::os::unix::ffi::OsStringExt as _;
+
+        let arguments = ["app", "--verbose", "notes://open/42", "other://x"].map(OsString::from);
+        assert_eq!(launch_url(arguments), Some("notes://open/42".to_owned()));
+        assert_eq!(launch_url(["notes://not-an-argument"].map(OsString::from)), None);
+        assert_eq!(launch_url(["app", "file.txt", "://empty-scheme"].map(OsString::from)), None);
+        // L5-F23
+        let foreign = OsString::from_vec(b"caf\xE9://x".to_vec());
+        assert_eq!(launch_url(["app".into(), foreign.clone()]), None);
+        assert_eq!(launch_url(["app".into(), foreign, "a://b".into()]), Some("a://b".to_owned()));
     }
 }

@@ -158,7 +158,7 @@ impl Platform for LinuxPlatform {
 
     fn run(&mut self, application: &mut Application) -> Result<(), Self::Error> {
         let options = crate::toolkit::RunOptions {
-            launch_url: crate::toolkit::launch_url(std::env::args()),
+            launch_url: crate::toolkit::launch_url(std::env::args_os()),
             app_id: self.app_id.clone(),
         };
         application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());

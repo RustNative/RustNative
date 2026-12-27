@@ -123,6 +123,8 @@ jobs:
           sudo locale-gen en_NZ.UTF-8 de_DE.UTF-8 fr_FR.UTF-8 tr_TR.UTF-8
       - name: cargo test -p rustnative-linux -p adoption-gtk (Xvfb)
         run: tools/linux-session.sh xvfb cargo test -p rustnative-linux -p adoption-gtk
+      - name: an application starts whatever its arguments are (L5-F23)
+        run: tools/linux-session.sh xvfb cargo test -p rustnative-host --test arguments
       - name: the session script stops its display server (L4-F22)
         run: tools/linux-session.sh check xvfb
 
@@ -166,6 +168,8 @@ jobs:
           key: ${{ matrix.distro }}
       - name: cargo test -p rustnative-linux -p adoption-gtk (Xvfb)
         run: tools/linux-session.sh xvfb cargo test -p rustnative-linux -p adoption-gtk
+      - name: an application starts whatever its arguments are (L5-F23)
+        run: tools/linux-session.sh xvfb cargo test -p rustnative-host --test arguments
       - name: the Linux packages, read back by the distribution's own tools
         run: cargo test -p rustnative-cli --bin rustnative -- package::linux toolchain::linux_distro doctor
 

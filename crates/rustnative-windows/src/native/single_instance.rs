@@ -373,9 +373,16 @@ fn is_link(text: &str) -> bool {
 }
 
 /// The first command-line argument that is a link, which is how Windows
-/// launches an application for a protocol it handles.
-pub(crate) fn launch_url(arguments: impl IntoIterator<Item = String>) -> Option<String> {
-    arguments.into_iter().skip(1).find(|argument| is_link(argument))
+/// launches an application for a protocol it handles. One that is not
+/// Unicode, as a file's name may be, is none (L5-F23).
+pub(crate) fn launch_url(
+    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Option<String> {
+    arguments
+        .into_iter()
+        .skip(1)
+        .filter_map(|argument| argument.into_string().ok())
+        .find(|argument| is_link(argument))
 }
 
 #[cfg(test)]
@@ -412,15 +419,25 @@ mod tests {
 
     #[test]
     fn the_launch_url_is_the_first_argument_that_is_a_url() {
-        let args =
-            ["app.exe", "--flag", "C:\\file.txt", "myapp://open/7", "other://x"].map(str::to_owned);
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt as _;
+
+        let args = ["app.exe", "--flag", "C:\\file.txt", "myapp://open/7", "other://x"]
+            .map(OsString::from);
         assert_eq!(launch_url(args).as_deref(), Some("myapp://open/7"));
         assert_eq!(
-            launch_url(["app.exe", "C:\\a://b"].map(str::to_owned)),
+            launch_url(["app.exe", "C:\\a://b"].map(OsString::from)),
             None,
             "a path is not a URL"
         );
-        assert_eq!(launch_url(["myapp://skipped-program-name"].map(str::to_owned)), None);
+        assert_eq!(launch_url(["myapp://skipped-program-name"].map(OsString::from)), None);
+        // L5-F23: `a://` and half of a surrogate pair.
+        let foreign = OsString::from_wide(&[0x61, 0x3A, 0x2F, 0x2F, 0xD800]);
+        assert_eq!(launch_url(["app.exe".into(), foreign.clone()]), None);
+        assert_eq!(
+            launch_url(["app.exe".into(), foreign, "myapp://x".into()]).as_deref(),
+            Some("myapp://x")
+        );
     }
 
     // L6-F14: a link sent to the listener is held to the command line's

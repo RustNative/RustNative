@@ -150,7 +150,7 @@ impl Platform for WindowsPlatform {
         crate::native::run_application(
             application,
             self.app_id.as_deref(),
-            crate::native::single_instance::launch_url(std::env::args()),
+            crate::native::single_instance::launch_url(std::env::args_os()),
         )
     }
 

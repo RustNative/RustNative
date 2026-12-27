@@ -9,7 +9,8 @@ use rustnative_core::{Application, Component, Platform, Size, Window};
 use rustnative_host::HostPlatform;
 
 fn main() {
-    let arguments: Vec<String> = std::env::args().collect();
+    // `args` panics at an argument that is not Unicode.
+    let arguments: Vec<_> = std::env::args_os().collect();
     let variant = Variant {
         pseudo: arguments.iter().any(|argument| argument == "--pseudo"),
         right_to_left: arguments.iter().any(|argument| argument == "--rtl"),

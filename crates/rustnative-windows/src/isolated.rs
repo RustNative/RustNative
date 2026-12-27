@@ -567,7 +567,7 @@ mod tests {
     /// memory. Not a test of its own.
     #[test]
     fn as_a_worker() {
-        if !std::env::args().any(|argument| argument == AS_A_WORKER[5]) {
+        if !std::env::args_os().any(|argument| argument == AS_A_WORKER[5]) {
             return;
         }
         let mut held: Vec<Vec<u8>> = Vec::new();
