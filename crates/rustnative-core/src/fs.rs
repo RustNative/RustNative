@@ -60,6 +60,7 @@ use std::fs::File;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
 
 /// The extension of a temporary file [`write_atomic`] has not committed yet.
 pub(crate) const TEMPORARY_EXTENSION: &str = "tmp";
@@ -90,6 +91,18 @@ pub(crate) const TEMPORARY_EXTENSION: &str = "tmp";
 /// # Ok::<(), std::io::Error>(())
 /// ```
 pub fn write_atomic(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<()> {
+    write(path.as_ref(), bytes, false).map(drop)
+}
+
+/// [`write_atomic`], and when the new file was last changed: what
+/// [`std::fs::Metadata::modified`] says of it until someone else writes it.
+/// Asked of the path after the write, that can be the time of a file another
+/// program has put there since. `None` where the file system has no such time.
+///
+/// # Errors
+///
+/// As [`write_atomic`].
+pub fn write_atomic_timed(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<Option<SystemTime>> {
     write(path.as_ref(), bytes, false)
 }
 
@@ -106,7 +119,7 @@ pub fn write_atomic(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<()> {
 ///
 /// As [`write_atomic`].
 pub fn write_atomic_private(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<()> {
-    write(path.as_ref(), bytes, true)
+    write(path.as_ref(), bytes, true).map(drop)
 }
 
 /// Opens and locks the file at `path`, until it is closed; `None` while
@@ -180,7 +193,8 @@ fn fill(mut file: File, bytes: &[u8], permissions: Option<std::fs::Permissions>)
     file.sync_all()
 }
 
-fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+/// Writes the file, and returns when it was last changed.
+fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<Option<SystemTime>> {
     let path = destination(path)?;
     let directory = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_owned(),
@@ -191,6 +205,9 @@ fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
     let (temporary, file) = create_temporary(&directory, name)?;
     let written = fill(file, bytes, final_permissions(&path, private));
+    // Of the closed temporary file, which no one else writes; the rename
+    // keeps it.
+    let modified = std::fs::metadata(&temporary).and_then(|metadata| metadata.modified()).ok();
     if let Err(error) = written.and_then(|()| retry_sharing(|| std::fs::rename(&temporary, &path)))
     {
         #[expect(
@@ -200,7 +217,7 @@ fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
         let _ = std::fs::remove_file(&temporary);
         return Err(error);
     }
-    sync_rename(&directory, &path)
+    sync_rename(&directory, &path).map(|()| modified)
 }
 
 /// The mode the new file gets: the old file's, or for a new file what

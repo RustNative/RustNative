@@ -18,12 +18,14 @@
 //!   ([`DocumentController::save_dialog`] with the `FileDialogService`) and
 //!   call [`DocumentController::save_as`] with the answer.
 //! - **Saving never leaves half a file.** The content is written beside the
-//!   target, flushed, and renamed over it ([`rustnative_core::fs::write_atomic`]),
+//!   target, flushed, and renamed over it ([`rustnative_core::fs::write_atomic_timed`]),
 //!   so a crash mid-save keeps the old file.
-//! - **Saving never overwrites someone else's change.** [`DocumentController::save`]
+//! - **Saving does not overwrite someone else's change.** [`DocumentController::save`]
 //!   and autosave answer [`DocumentError::Conflict`] when another program
 //!   (or a sync client) changed or removed the file since it was opened or
-//!   saved; `save_as` to a path the person chose writes regardless.
+//!   saved; `save_as` to a path the person chose writes regardless. One
+//!   moment stays open: a change made between that check and the rename that
+//!   follows is replaced, for no file system here does the two as one step.
 //!
 //! ```
 //! use rustnative_data::document::{DocumentController, DocumentError, TextDocument};
@@ -167,11 +169,11 @@ impl<D: Document> DocumentController<D> {
     /// The file cannot be read, or is not a `D`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DocumentError> {
         let path = path.as_ref();
-        let content = D::read(&std::fs::read(path)?).map_err(DocumentError::Format)?;
+        let (content, modified_at) = read::<D>(path)?;
         let mut document = Self::untitled(content.clone());
         document.saved = Some(content);
         document.path = Some(path.to_path_buf());
-        document.modified_at = modified(path);
+        document.modified_at = modified_at;
         Ok(document)
     }
 
@@ -231,6 +233,8 @@ impl<D: Document> DocumentController<D> {
     /// [`DocumentError::NeedsPath`] for a document never saved;
     /// [`DocumentError::Conflict`] when another program changed or removed
     /// the file since; an I/O failure otherwise, with the old file intact.
+    /// A change made after that check and before the new file is in place
+    /// is not seen, and is replaced.
     pub fn save(&mut self) -> Result<(), DocumentError> {
         let path = self.path.clone().ok_or(DocumentError::NeedsPath)?;
         match self.external_change() {
@@ -246,10 +250,15 @@ impl<D: Document> DocumentController<D> {
     /// Writing failed; the file at `path`, if any, is unchanged.
     pub fn save_as(&mut self, path: impl AsRef<Path>) -> Result<(), DocumentError> {
         let path = path.as_ref();
-        rustnative_core::fs::write_atomic(path, &self.content.present().write())?;
+        // The time of the file written here: the path may already hold one
+        // another program wrote since (L8-F9).
+        let bytes = self.content.present().write();
+        let modified_at = rustnative_core::fs::write_atomic_timed(path, &bytes)?;
+        #[cfg(test)]
+        tests::meanwhile();
         self.saved = Some(self.content.present().clone());
         self.path = Some(path.to_path_buf());
-        self.modified_at = modified(path);
+        self.modified_at = modified_at;
         Ok(())
     }
 
@@ -263,10 +272,10 @@ impl<D: Document> DocumentController<D> {
     /// file cannot be read.
     pub fn revert(&mut self) -> Result<(), DocumentError> {
         let path = self.path.clone().ok_or(DocumentError::NeedsPath)?;
-        let content = D::read(&std::fs::read(&path)?).map_err(DocumentError::Format)?;
+        let (content, modified_at) = read::<D>(&path)?;
         self.content.record(content.clone());
         self.saved = Some(content);
-        self.modified_at = modified(&path);
+        self.modified_at = modified_at;
         Ok(())
     }
 
@@ -350,6 +359,18 @@ impl<D: Document> DocumentController<D> {
     }
 }
 
+/// The document at `path`, and when the file was last changed. The time is
+/// taken first: a file written between the two is then seen as changed, where
+/// the other order took the new time for the old content and the next save
+/// wrote over it (L8-F9).
+fn read<D: Document>(path: &Path) -> Result<(D, Option<SystemTime>), DocumentError> {
+    let modified_at = modified(path);
+    #[cfg(test)]
+    tests::meanwhile();
+    let content = D::read(&std::fs::read(path)?).map_err(DocumentError::Format)?;
+    Ok((content, modified_at))
+}
+
 fn modified(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok()
 }
@@ -418,6 +439,65 @@ mod tests {
         assert_eq!(document.external_change(), ExternalChange::Modified);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(document.external_change(), ExternalChange::Deleted);
+    }
+
+    thread_local! {
+        /// The file a sync client writes to at the next [`meanwhile`].
+        static THEIRS: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Between two steps with a document's file: a sync client writes to it
+    /// here, if a test says so.
+    pub(super) fn meanwhile() {
+        let Some(path) = THEIRS.take() else { return };
+        std::fs::write(&path, "theirs").unwrap();
+        let file = std::fs::File::options().write(true).open(&path).unwrap();
+        // Any time but the file's own, however coarse the file system's is.
+        file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000)).unwrap();
+    }
+
+    /// Whether `document` sees what a sync client wrote, and keeps it.
+    fn sees_theirs(document: &mut DocumentController<TextDocument>, path: &Path, step: &str) {
+        assert!(THEIRS.take().is_none(), "{step}: written");
+        assert_eq!(document.external_change(), ExternalChange::Modified, "{step}");
+        document.edit(TextDocument("ours".into()));
+        assert!(matches!(document.save(), Err(DocumentError::Conflict(_))), "{step}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "theirs", "{step}");
+    }
+
+    // L8-F9: a file written while it was opened, reverted to or saved had its
+    // new time taken for that of the old text, and the next save wrote over it.
+    #[test]
+    fn a_file_written_while_it_is_opened_is_not_written_over() {
+        let path = scratch("opened.txt");
+        std::fs::write(&path, "first").unwrap();
+        THEIRS.set(Some(path.clone()));
+        let mut document = DocumentController::<TextDocument>::open(&path).unwrap();
+        sees_theirs(&mut document, &path, "open");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_file_written_while_it_is_reverted_to_is_not_written_over() {
+        let path = scratch("reverted.txt");
+        std::fs::write(&path, "first").unwrap();
+        let mut document = DocumentController::<TextDocument>::open(&path).unwrap();
+        THEIRS.set(Some(path.clone()));
+        document.revert().unwrap();
+        sees_theirs(&mut document, &path, "revert");
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_file_written_right_after_a_save_is_not_written_over() {
+        let path = scratch("saved.txt");
+        let mut document = DocumentController::untitled(TextDocument("first".into()));
+        document.save_as(&path).unwrap();
+        assert_eq!(document.external_change(), ExternalChange::None, "its own save is none");
+        THEIRS.set(Some(path.clone()));
+        document.save_as(&path).unwrap();
+        sees_theirs(&mut document, &path, "save");
+        std::fs::remove_file(&path).unwrap();
     }
 
     #[test]
