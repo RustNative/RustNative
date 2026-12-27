@@ -140,7 +140,9 @@ Application::new(RemoteView::new(client), window)
 ```
 
 - **Session.** Each connection is a session. Its `ComponentTree` runs on
-  its own thread on the server, and the tree travels as a
+  its own thread on the server, which sleeps until the client, a task or a
+  timer has something for it and then renders what that changed. The tree
+  travels as a
   `rustnative_core::wire::WireNode`. The client reconciles each arrival like
   any tree. A thread per session means a ceiling: `set_max_sessions`
   (default 1,024) bounds how many a server holds, and a connection past it
@@ -358,6 +360,14 @@ Application::new(RemoteView::new(client), window)
     bounds: pass what you gave `WebSocketStream::from_raw_socket`. A client
     of your own has to answer a ping, which a WebSocket library does when it
     is read from.
+  - **Migration (layer-solidity L3-F30).** A session rendered its whole tree
+    some 40 times a second, whether or not anything had changed. It renders
+    what changed now, when it changes, as every other host does. A `render`
+    that reads the wall clock, a global, or state that sessions share, and
+    counted on being called again, shows an old value: have the component
+    hear of the change, by a task that sends it a message
+    (`context.sleep`, a channel) or by a `Store`. Work left for later
+    (`Priority::Deferrable`) is delivered in a session too.
   - The browser client is built (Web milestone H): `LiveIsland` in the
     runtime, with reconnect and the automatic hand-over to the client
     module (`docs/web/wire-format.md`, `pages_in_a_browser`).

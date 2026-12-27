@@ -2,8 +2,12 @@
 //! server, its trees sent to the client, the client's events sent back.
 //!
 //! - The server ([`LiveServer`]) runs each session's `ComponentTree` on its
-//!   own thread (trees are not `Send`), renders after every event and task,
-//!   and sends the tree as a [`WireNode`] whenever it changed.
+//!   own thread (trees are not `Send`), and sends the tree as a [`WireNode`]
+//!   whenever it changed. The thread sleeps until the client, a task or a
+//!   timer has something for it, and then renders what that changed. So a
+//!   `render` that reads the wall clock, or state that sessions share, is not
+//!   called again when those change: a component hears of them by a task's
+//!   message (a timer, a channel) or a [`rustnative_core::Store`].
 //! - The client ([`LiveClient`] and the [`RemoteView`] component) shows the
 //!   latest tree through the ordinary reconciler and sends events back.
 //!   A control's new value (a text, a number, a tick, a choice, a tab, a
@@ -54,7 +58,8 @@ use rustnative_core::listen::{MIN_SEND_RATE, WRITE_WINDOW, WriteDeadline};
 use rustnative_core::panic::catch_async;
 use rustnative_core::wire::{ComponentNames, WireKeys, WireKind, WireNode};
 use rustnative_core::{
-    Component, ComponentId, ComponentTree, Composition, Control, Event, InputRequest, Node,
+    Component, ComponentId, ComponentTree, Composition, Control, Event, HostWake, InputRequest,
+    Node, Resumed, Scheduler, Services, Theme,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -814,11 +819,66 @@ enum Command {
     Detach(Option<u64>),
     Snapshot(oneshot::Sender<Option<Value>>),
     Drain(String, u64),
+    /// A task or a timer has something for the tree.
+    Wake,
+    /// The connection has taken a batch: there is room for the next.
+    Room,
     Stop,
 }
 
+/// Where a session's thread is told something. The thread ends once none is
+/// left who could.
+type Commands = Arc<mpsc::Sender<Command>>;
+
+/// What a session's thread is told, and how its own tasks tell it that they
+/// are done. They come by the same queue as the client: whatever comes while
+/// the thread is at something is there when it asks for the next, and the
+/// client's events wait behind one pump at most, however busy the tasks are.
+struct Inbox {
+    commands: mpsc::Receiver<Command>,
+    /// Weak: tasks that wait keep no session.
+    own: std::sync::Weak<mpsc::Sender<Command>>,
+    /// A [`Command::Wake`] is in the queue, and one is enough.
+    woken: Arc<AtomicBool>,
+}
+
+impl Inbox {
+    fn new() -> (Commands, Self) {
+        let (sender, commands) = mpsc::channel();
+        let sender = Arc::new(sender);
+        let own = Arc::downgrade(&sender);
+        (sender, Self { commands, own, woken: Arc::default() })
+    }
+
+    /// Has `scheduler` wake the thread that reads this.
+    fn wakes_for(&self, scheduler: &Scheduler) {
+        let (own, woken) = (self.own.clone(), Arc::clone(&self.woken));
+        let wake = move || {
+            woken.swap(true, Ordering::SeqCst)
+                || own.upgrade().is_some_and(|own| own.send(Command::Wake).is_ok())
+        };
+        let resume = wake.clone();
+        scheduler.set_host(HostWake::new(
+            move || {
+                wake();
+            },
+            move || if resume() { Resumed::Queued } else { Resumed::Refused },
+        ));
+    }
+
+    /// The next command; none once nobody is left to give one.
+    fn next(&self) -> Option<Command> {
+        let command = self.commands.recv().ok()?;
+        if matches!(command, Command::Wake) {
+            // Before the pump: what is done from here on wakes it again.
+            self.woken.store(false, Ordering::SeqCst);
+        }
+        Some(command)
+    }
+}
+
 struct SessionHandle {
-    commands: mpsc::Sender<Command>,
+    commands: Commands,
     detached_at: Option<Instant>,
     /// The secret its creator was sent; a resume must present it.
     secret: String,
@@ -856,7 +916,7 @@ struct Arrival {
 struct Joined {
     id: String,
     secret: String,
-    commands: mpsc::Sender<Command>,
+    commands: Commands,
     frames: FrameWindow,
     room: Arc<Semaphore>,
     /// Whether its thread still ran.
@@ -880,7 +940,7 @@ impl SessionHandle {
             id: id.to_owned(),
             secret: self.secret.clone(),
             alive: self.commands.send(Command::Attach(attachment, outbound, browser)).is_ok(),
-            commands: self.commands.clone(),
+            commands: Arc::clone(&self.commands),
             frames: Arc::clone(&self.frames),
             room: Arc::clone(&self.room),
         }
@@ -1496,20 +1556,24 @@ fn apply_host(tree: &mut ComponentTree, keys: &WireKeys, facts: HostFacts) {
     tree.adopt_focus(facts.focused.and_then(|key| keys.node(&key)));
 }
 
-/// One session's thread: owns the tree, applies events, pumps tasks, and
-/// sends the tree whenever it changed.
+/// One session's thread: owns the tree, applies events, runs its tasks on
+/// `scheduler`, and sends the tree whenever it changed. It sleeps while there
+/// is nothing to do, and never renders what nothing changed: each open session
+/// rendered all of its tree 40 times a second (`L3-F30`).
 fn run_session<A: LiveApp>(
     app: &A,
     snapshot: Option<Value>,
     sealing: &mut Option<Sealing>,
-    commands: mpsc::Receiver<Command>,
+    scheduler: &Scheduler,
+    inbox: Inbox,
 ) {
-    let mut tree = ComponentTree::new(app.root(snapshot));
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "a render error is kept in the tree's `last_render_error`, which the snapshot reports"
-    )]
-    let _ = tree.render();
+    inbox.wakes_for(scheduler);
+    let mut tree = ComponentTree::with_scheduler(
+        app.root(snapshot),
+        Services::default(),
+        Theme::default(),
+        scheduler.clone(),
+    );
     // The keys of the session's current tree (at first, the one about to be
     // sent): what an event from the client may name. Rebuilt whenever the
     // view changes, attached or not, so an event a reconnecting client
@@ -1538,20 +1602,22 @@ fn run_session<A: LiveApp>(
     // An event of this connection was not taken, so none after it is: the
     // client sends them all again when it has reconnected.
     let mut refused = false;
-    loop {
-        // The client's commands are this loop's input: read before every
-        // pump. A pump stops on its own budget (L3-F22), so with tasks still
-        // ready the read does not wait and the next pump follows at once.
-        let wait = if tree.has_ready_tasks() { Duration::ZERO } else { Duration::from_millis(25) };
-        let command = commands.recv_timeout(wait);
+    // The connection has not taken what was sent last, and there may be more
+    // to send since.
+    let mut behind = false;
+    while let Some(command) = inbox.next() {
+        let woken = matches!(command, Command::Wake);
         match command {
+            Command::Room if !behind => continue,
+            Command::Room => {}
+            Command::Wake => scheduler.resume_fired(),
             // No seal could name it, so it is not taken, nor any after it: the
             // connection is closed. No client counts that far.
-            Ok(Command::Event(_, sequence, _)) if sequence >= EVENTS => {
+            Command::Event(_, sequence, _) if sequence >= EVENTS => {
                 (refused, outbound) = (true, None);
                 continue;
             }
-            Ok(Command::Event(event, sequence, _weight)) => {
+            Command::Event(event, sequence, _weight) => {
                 // Events are resent after a reconnect; each is applied once.
                 if sequence > acknowledged && !refused {
                     // An event this side cannot read, or has no node or
@@ -1566,7 +1632,7 @@ fn run_session<A: LiveApp>(
                             // the connection does, so this session is let go
                             // by then.
                             Ok(false) => {
-                                drop(commands);
+                                drop(inbox);
                                 return;
                             }
                             // Nothing is lost: the client reconnects to this
@@ -1601,8 +1667,8 @@ fn run_session<A: LiveApp>(
                     acknowledged = sequence;
                 }
             }
-            Ok(Command::Host(facts, _weight)) => apply_host(&mut tree, &keys, facts),
-            Ok(Command::Attach(attachment, sender, arrived)) => {
+            Command::Host(facts, _weight) => apply_host(&mut tree, &keys, facts),
+            Command::Attach(attachment, sender, arrived) => {
                 attached = attachment;
                 outbound = Some(sender);
                 browser = arrived;
@@ -1615,7 +1681,7 @@ fn run_session<A: LiveApp>(
             }
             // Only the connection still attached detaches: one replaced by a
             // resume leaves its successor attached.
-            Ok(Command::Detach(attachment)) => {
+            Command::Detach(attachment) => {
                 if attachment.is_none_or(|attachment| attachment == attached) {
                     outbound = None;
                     // The frame it comes back to stores them anew, so images
@@ -1625,14 +1691,14 @@ fn run_session<A: LiveApp>(
                     }
                 }
             }
-            Ok(Command::Snapshot(reply)) => {
+            Command::Snapshot(reply) => {
                 #[expect(
                     clippy::let_underscore_must_use,
                     reason = "the receiver may have hung up, and then no one is waiting for the answer"
                 )]
                 let _ = reply.send(root_snapshot(&tree));
             }
-            Ok(Command::Drain(to, after_ms)) => {
+            Command::Drain(to, after_ms) => {
                 if let Some(sender) = &outbound {
                     #[expect(
                         clippy::let_underscore_must_use,
@@ -1647,21 +1713,23 @@ fn run_session<A: LiveApp>(
                 }
                 return;
             }
-            Ok(Command::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Command::Stop => return,
         }
         tree.pump_tasks();
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a render error is kept in the tree's `last_render_error`, which the snapshot reports"
-        )]
-        let _ = tree.render();
+        // What may wait goes on in slices, behind what the client has sent.
+        if woken {
+            tree.pump_deferred();
+        }
+        if tree.has_deferred_work() {
+            scheduler.request_resume();
+        }
         // A browser resolves declarations itself: it gets the unresolved
         // view.
         let view = if browser.is_some() { tree.unresolved_view() } else { tree.view() };
         // Nothing is made for a connection that has not taken the last batch
-        // yet: what changes meanwhile is still unsent once it has.
-        let room = outbound.as_ref().filter(|sender| sender.capacity() == BATCHES);
+        // yet: once it has, it says so, and gets what is shown by then.
+        behind = outbound.as_ref().is_some_and(|sender| sender.capacity() < BATCHES);
+        let room = outbound.as_ref().filter(|_| !behind);
         // Only what a browser is sent changes what it calls a component.
         let sent = browser.is_some() && room.is_some() && last.as_ref() != Some(&view);
         if sent {
@@ -1958,7 +2026,7 @@ impl<A: LiveApp> LiveServer<A> {
         };
         let issued = Arc::new(AtomicU64::new(version));
         let settled = Arc::new(AtomicU64::new(version));
-        let (commands, receiver) = mpsc::channel();
+        let (commands, inbox) = Inbox::new();
         let mut handle = SessionHandle {
             commands,
             detached_at: None,
@@ -1991,7 +2059,7 @@ impl<A: LiveApp> LiveServer<A> {
         // bound their number ([`Self::set_max_sessions`]).
         let spawned =
             std::thread::Builder::new().name("rustnative-live".to_owned()).spawn(move || {
-                run_session(&*app, snapshot, &mut sealing, receiver);
+                run_session(&*app, snapshot, &mut sealing, &Scheduler::new(), inbox);
                 if let Some(sealing) = &sealing {
                     sealing.ended();
                 }
@@ -2355,6 +2423,8 @@ impl<A: LiveApp> LiveServer<A> {
                     let _ = commands.send(command);
                 }
                 batch = frames.recv() => {
+                    #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
+                    let _ = commands.send(Command::Room);
                     for frame in batch.iter().flatten() {
                         if sink.send(send(frame)).await.is_err() {
                             break 'connection;
@@ -2418,8 +2488,9 @@ impl<A: LiveApp> LiveServer<A> {
 
     /// The state of session `id`, as a snapshot.
     pub async fn snapshot(&self, id: &str) -> Option<Value> {
-        let commands =
-            self.sessions.lock().unwrap_or_else(PoisonError::into_inner).get(id)?.commands.clone();
+        let commands = Arc::clone(
+            &self.sessions.lock().unwrap_or_else(PoisonError::into_inner).get(id)?.commands,
+        );
         let (reply, answer) = oneshot::channel();
         commands.send(Command::Snapshot(reply)).ok()?;
         answer.await.ok().flatten()
@@ -3228,6 +3299,9 @@ impl Component for Subtree {
 }
 
 #[cfg(test)]
+mod session_tests;
+
+#[cfg(test)]
 mod tests {
     use rustnative_core::environment::{SizeClass, keys};
     use rustnative_core::{
@@ -3235,9 +3309,9 @@ mod tests {
     };
 
     use super::{
-        Arc, Changed, ClientInner, ClientModules, ClientState, Command, HostFacts, LiveApp,
-        LiveClient, Mutex, Notify, PoisonError, RenderMode, ServerFrame, Subtree, SubtreeProps,
-        Value, WireEvent, WireNode, apply_host, async_mpsc, mpsc, run_session, watch,
+        Arc, Changed, ClientInner, ClientModules, ClientState, Command, HostFacts, Inbox, LiveApp,
+        LiveClient, Mutex, Notify, PoisonError, RenderMode, Scheduler, ServerFrame, Subtree,
+        SubtreeProps, Value, WireEvent, WireNode, apply_host, async_mpsc, mpsc, run_session, watch,
     };
 
     struct Plain;
@@ -3269,11 +3343,11 @@ mod tests {
     // one that was attaching, for as long as an old connection had its commands.
     #[test]
     fn a_drained_session_ends_though_an_old_connection_lingers() {
-        let (commands, taken) = mpsc::channel();
+        let (commands, inbox) = Inbox::new();
         commands.send(Command::Drain("ws://new".into(), 5)).unwrap();
         let (ended, end) = mpsc::channel();
         std::thread::spawn(move || {
-            run_session(&Plain, None, &mut None, taken);
+            run_session(&Plain, None, &mut None, &Scheduler::new(), inbox);
             ended.send(())
         });
         let waited = end.recv_timeout(std::time::Duration::from_secs(10));
@@ -3286,7 +3360,7 @@ mod tests {
     }
 
     /// What a session shows, once it has done all it was told before.
-    fn settled(commands: &mpsc::Sender<Command>) {
+    fn settled(commands: &super::Commands) {
         let (reply, answer) = super::oneshot::channel();
         commands.send(Command::Snapshot(reply)).unwrap();
         answer.blocking_recv().unwrap();
@@ -3297,9 +3371,11 @@ mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn a_connection_that_takes_nothing_has_one_batch_waiting_and_then_the_newest() {
-        let (commands, taken) = mpsc::channel();
+        let (commands, inbox) = Inbox::new();
         let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
-        let session = std::thread::spawn(move || run_session(&Tally(0), None, &mut None, taken));
+        let session = std::thread::spawn(move || {
+            run_session(&Tally(0), None, &mut None, &Scheduler::new(), inbox);
+        });
         commands.send(Command::Attach(1, outbound, None)).unwrap();
         settled(&commands);
         for sequence in 1..=50 {
@@ -3317,6 +3393,7 @@ mod tests {
                     shown.push((text, acknowledged));
                 }
             }
+            commands.send(Command::Room).unwrap();
         }
         assert_eq!(shown, [("0".to_owned(), 0), ("50".to_owned(), 50)]);
         // The last word of a drain has a place of its own, behind a batch
@@ -3407,9 +3484,11 @@ mod tests {
             serde_json::json!({ "element": keys, "rules": [] })
         });
         let browser = super::Browser { encoding, options: Value::Null, images: None };
-        let (commands, taken) = mpsc::channel();
+        let (commands, inbox) = Inbox::new();
         let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
-        std::thread::spawn(move || run_session(&Editors(false), None, &mut None, taken));
+        std::thread::spawn(move || {
+            run_session(&Editors(false), None, &mut None, &Scheduler::new(), inbox);
+        });
         commands.send(Command::Attach(1, outbound, Some(Box::new(browser)))).unwrap();
         settled(&commands);
         // It comes, goes, and another comes.
@@ -3420,6 +3499,7 @@ mod tests {
         }
         let first = frames.blocking_recv().unwrap();
         assert!(matches!(first[0], ServerFrame::Dom { acknowledged: 0, .. }), "{first:?}");
+        commands.send(Command::Room).unwrap();
         let then = frames.blocking_recv().unwrap();
         let ServerFrame::Dom { element, .. } = &then[0] else { panic!("{then:?}") };
         assert_eq!(*element, serde_json::json!(["editors", "pay", "/editor~text"]));
@@ -3716,7 +3796,7 @@ mod tests {
     #[cfg(feature = "server")]
     #[test]
     fn a_version_names_the_last_event_in_the_state() {
-        let (commands, taken) = mpsc::channel();
+        let (commands, inbox) = Inbox::new();
         let (before, _before) = async_mpsc::channel(super::BATCHES);
         let (after, mut frames) = async_mpsc::channel(super::BATCHES);
         commands.send(Command::Attach(1, before, None)).unwrap();
@@ -3726,7 +3806,7 @@ mod tests {
         }
         commands.send(Command::Attach(2, after, None)).unwrap();
         commands.send(Command::Stop).unwrap();
-        run_session(&Tally(0), None, &mut Some(sealing(0)), taken);
+        run_session(&Tally(0), None, &mut Some(sealing(0)), &Scheduler::new(), inbox);
         let first = frames.try_recv().unwrap().into_iter().next();
         let Some(ServerFrame::Tree { sealed: Some(sealed), .. }) = first else {
             panic!("no tree with a seal");
@@ -3857,7 +3937,7 @@ mod tests {
 
         let server = super::LiveServer::new(Plain, std::time::Duration::from_secs(30));
         server.set_browser_encoding(Arc::new(|_, _, _, _| Value::Null));
-        let (commands, taken) = mpsc::channel();
+        let (commands, inbox) = Inbox::new();
         let handle = super::SessionHandle {
             commands,
             detached_at: None,
@@ -3898,7 +3978,7 @@ mod tests {
                 scope.spawn(|| come(Value::Null)).join().unwrap();
                 drop(encoding);
             });
-            let told = taken.try_iter().filter_map(|command| match command {
+            let told = inbox.commands.try_iter().filter_map(|command| match command {
                 Command::Attach(attachment, ..) => Some(attachment),
                 _ => None,
             });
