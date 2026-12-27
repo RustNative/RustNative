@@ -410,7 +410,9 @@ impl ServerApp {
     /// sessions nor bearer tokens give one (`crate::deferred`); without it
     /// the service makes a random key when it starts, so every owner
     /// changes on a restart. The images live sessions show are named by a
-    /// key derived from it too (`LiveServer::mount`), sessions or not.
+    /// key derived from it too (`LiveServer::mount`), sessions or not, and the
+    /// digests in the admin surface's forms are keyed so: without it, a form
+    /// from before a restart is refused as old.
     #[must_use]
     pub fn owner_key(mut self, key: &Secret<[u8; 32]>) -> Self {
         self.owner_key = Some(crate::deferred::derive_key(key));
@@ -924,6 +926,7 @@ impl AppService {
         context.insert(CsrfToken(csrf.clone()));
         context.insert(CspNonce(nonce.clone()));
         context.insert(crate::request::MountPrefix(app.prefix.clone()));
+        context.insert(crate::deferred::AppKey(self.0.owner_key.clone()));
 
         for middleware in &app.before {
             if let Err(error) = caught(|| middleware(context)) {

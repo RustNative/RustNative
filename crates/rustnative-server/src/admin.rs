@@ -13,16 +13,25 @@
 //! `table_name`, `row_id`), and which columns were written (`columns`, their
 //! names; the values, which may be secrets, are not copied). `row_id` is what
 //! names the row (below), as the database holds it; a change of the key
-//! itself is recorded under both. What the database does by itself is not recorded: the
-//! rows a foreign key's `ON DELETE` or `ON UPDATE` removes or changes in
-//! other tables, and what a trigger writes.
+//! itself is recorded under both. A row id names a row only while the row is
+//! there: SQLite may give it to another after a deletion or a `VACUUM`. What
+//! the database does by itself is not recorded: the rows a foreign key's
+//! `ON DELETE` or `ON UPDATE` removes or changes in other tables, and what a
+//! trigger writes.
 //!
 //! A `BLOB` is shown as its size and cannot be edited, and saving a form
 //! writes only what was changed in it. A form carries a digest of the row it
-//! showed (`_shown`): when the row has changed since, saving is a `409` and
-//! writes nothing, so no one undoes another's change without seeing it. A
-//! request without the digest says nothing of what it saw, and is not
-//! checked.
+//! showed (`_shown`), of every column, those left out of the page too: when
+//! the row has changed since, or another has its place, saving and deleting
+//! are a `409` and write nothing, so no one undoes another's change without
+//! seeing it, or changes a row they never saw. The page that says so has a
+//! link to the row as it is now, and what was typed, and so has the `404` of a
+//! row that is gone. The digest is of this row alone, by its table and its key
+//! too, and is keyed as the owners of deferred writes are
+//! ([`crate::deferred`]), so that a short code cannot be guessed from it. A
+//! change without the digest is a `400` (migration, 2026-12: it was
+//! not checked): a script reads the row's form first, and sends the `_shown`
+//! it finds there.
 //!
 //! A row is named by its key, or by its row id where the key is several
 //! columns, or none, or a column of no type (whose `1` and `'1'` are two
@@ -30,43 +39,58 @@
 //! served. A row whose key is `NULL` or a `BLOB` is listed without a link.
 //!
 //! A column whose name says that it holds a secret ([`SECRET_NAMES`]) is
-//! hidden until [`Admin::showing`] names it: it is never read from the
-//! database here, nor written, so no page, no digest, no address and no
-//! record has its value; the pages say its name, and that it is hidden. A
-//! row whose key is such a column is named by its row id, and a table without
-//! another name for its rows is not served.
-//! [`Admin::hiding`] leaves out other columns no one should read here. A table
-//! with a column named as a field of the forms' own (`_shown`, `_csrf`) is not
-//! served unless that column is left out.
+//! hidden until [`Admin::showing`] names it, and so is one with a foreign key
+//! to it, which holds the same value: it is not written here, and read only
+//! for the digest, so no page, no address and no record has its value; the
+//! pages say its name, and that it is hidden. A row whose key is such a column
+//! is named by its row id, and a table without another name for its rows is not
+//! served. [`Admin::hiding`] leaves out other columns no one should read here.
+//! A table with a column named as a field of the forms' own (`_shown`, `_csrf`)
+//! is not served unless that column is left out.
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use hmac::{Hmac, Mac};
+use http::StatusCode;
 use rusqlite::types::Value;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 use rustnative_core::Route;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 
 use crate::auth::{Policy, Principal};
+use crate::config::Secret;
 use crate::db::ident::{column, quoted};
 use crate::db::schema::{Column, Schema, Table};
 use crate::db::{Db, DbError};
+use crate::deferred::{AppKey, OwnerKey};
 use crate::request::{FromRequest, MountPrefix, Path, Query, RequestContext};
 use crate::response::{Html, IntoResponse, Redirect, Response, ServerError, percent_encode};
 use crate::security::CsrfToken;
 use crate::{ServerApp, get};
 
-/// What the name of a column that holds a secret has in it, as whole words
-/// between underscores, in capitals or not: `password_hash` and `API_TOKEN`
-/// are hidden, and so is `tokens_used`, a number that [`Admin::showing`] brings
-/// back; `hashtag` is not.
+/// What the name of a column that holds a secret has in it, as whole words,
+/// however they are joined: `password_hash`, `API_TOKEN`, `accessToken` and
+/// `api-key` are hidden, and so is `tokens_used`, a number that
+/// [`Admin::showing`] brings back; `hashtag` is not. In a table named so
+/// (`api_keys`, `recovery_codes`) a column that is called just `key`, `value`
+/// or `code` is one too.
 pub const SECRET_NAMES: &[&str] = &[
     "password",
     "passwords",
     "passwd",
     "passwds",
+    "pwd",
+    "pwds",
+    "passphrase",
+    "passphrases",
+    "passcode",
+    "passcodes",
+    "credential",
+    "credentials",
     "secret",
     "secrets",
     "token",
@@ -75,18 +99,49 @@ pub const SECRET_NAMES: &[&str] = &[
     "recoveries",
     "api_key",
     "api_keys",
+    "apikey",
+    "apikeys",
     "private_key",
     "private_keys",
     "otp",
     "otps",
+    "totp",
+    "totps",
     "hash",
     "hashes",
 ];
 
-/// Whether `column` is named as a secret is ([`SECRET_NAMES`]).
-fn is_secret(column: &str) -> bool {
-    let words = format!("_{}_", column.to_ascii_lowercase());
-    SECRET_NAMES.iter().any(|name| words.contains(&format!("_{name}_")))
+/// The words of a name, small, each between underscores: `_api_key_` of
+/// `apiKey`, `APIKey`, `api-key` and `API_KEY2`.
+fn words(name: &str) -> String {
+    let letters = name.chars().collect::<Vec<_>>();
+    let small = |at: usize| letters.get(at).is_some_and(|letter| letter.is_lowercase());
+    let mut words = String::from("_");
+    for (at, letter) in letters.iter().enumerate() {
+        // A capital after a small letter, or the last of several before one;
+        // but the `s` of `OTPs` is no word's.
+        let plural = letters.get(at + 1) == Some(&'s') && !small(at + 2);
+        let begins =
+            letter.is_uppercase() && at > 0 && (small(at - 1) || (small(at + 1) && !plural));
+        if (begins || !letter.is_alphabetic()) && !words.ends_with('_') {
+            words.push('_');
+        }
+        if letter.is_alphabetic() {
+            words.extend(letter.to_lowercase());
+        }
+    }
+    if !words.ends_with('_') {
+        words.push('_');
+    }
+    words
+}
+
+/// Whether `column` of `table` is named as a secret is ([`SECRET_NAMES`]).
+fn is_secret(table: &str, column: &str) -> bool {
+    let says = |words: &str| SECRET_NAMES.iter().any(|name| words.contains(&format!("_{name}_")));
+    let column = words(column);
+    says(&column)
+        || (["_key_", "_value_", "_code_"].contains(&column.as_str()) && says(&words(table)))
 }
 
 /// The admin surface over `db`, described by `schema`.
@@ -170,10 +225,14 @@ const SHOWN: &str = "_shown";
 /// The fields of a form that are no column's.
 const OURS: [&str; 2] = ["_csrf", SHOWN];
 
-/// A fingerprint of a row's values, which differs when one of them does.
-fn fingerprint(values: &[Value]) -> String {
-    let mut hash = Sha256::new();
-    for value in values {
+/// A digest of the row `id` of `table` with these values, which differs when
+/// one of them does; under a key, for a secret can be among them.
+fn fingerprint(key: &Secret<[u8; 32]>, table: &str, id: &str, values: &[Value]) -> String {
+    // A key of any length will do.
+    let Ok(mut hash) = Hmac::<Sha256>::new_from_slice(key.expose()) else { return String::new() };
+    hash.update(b"rustnative admin row");
+    let name = [table, id].map(|name| Value::Text(name.to_owned()));
+    for value in name.iter().chain(values) {
         let (kind, bytes): (u8, Vec<u8>) = match value {
             Value::Null => (0, Vec::new()),
             Value::Integer(integer) => (1, integer.to_le_bytes().to_vec()),
@@ -181,11 +240,11 @@ fn fingerprint(values: &[Value]) -> String {
             Value::Text(text) => (3, text.as_bytes().to_vec()),
             Value::Blob(blob) => (4, blob.clone()),
         };
-        hash.update([kind]);
-        hash.update((bytes.len() as u64).to_le_bytes());
-        hash.update(bytes);
+        hash.update(&[kind]);
+        hash.update(&(bytes.len() as u64).to_le_bytes());
+        hash.update(&bytes);
     }
-    URL_SAFE_NO_PAD.encode(hash.finalize())
+    URL_SAFE_NO_PAD.encode(hash.finalize().into_bytes())
 }
 
 /// Whether text compared to this column is first converted to what the
@@ -227,18 +286,35 @@ struct Paging {
     page: u32,
 }
 
+/// The key of the digests in the forms, which every instance has that shares
+/// the sessions' key, the tokens', or `ServerApp::owner_key`.
+struct DigestKey(Secret<[u8; 32]>);
+
+impl FromRequest for DigestKey {
+    fn from_request(request: &RequestContext) -> Result<Self, ServerError> {
+        let own = request.value::<OwnerKey>().map(|key| &key.0);
+        let key = own.or_else(|| request.value::<AppKey>().map(|key| &key.0));
+        Ok(Self(key.cloned().ok_or_else(|| ServerError::internal("no key for a form's digest"))?))
+    }
+}
+
 /// Who is asking, and where the application is mounted.
 struct Visit {
     prefix: String,
     /// The principal, as JSON.
     who: String,
+    key: Secret<[u8; 32]>,
 }
 
 impl Visit {
-    fn new<P: Serialize>(prefix: MountPrefix, who: &P) -> Result<Self, ServerError> {
+    fn new<P: Serialize>(
+        prefix: MountPrefix,
+        key: DigestKey,
+        who: &P,
+    ) -> Result<Self, ServerError> {
         let who = serde_json::to_string(who)
             .map_err(|error| ServerError::internal(format!("the principal: {error}")))?;
-        Ok(Self { prefix: prefix.0, who })
+        Ok(Self { prefix: prefix.0, who, key: key.0 })
     }
 
     /// The address of `table`, or of `row` in it.
@@ -367,14 +443,53 @@ impl Admin {
         db.write(move |connection| Ok(work(&self, connection))).await?
     }
 
+    /// The columns of `table` with a foreign key to one that is a secret, by
+    /// way of others too: they hold its value.
+    fn referring(&self, connection: &Connection, table: &str) -> rusqlite::Result<Vec<String>> {
+        connection
+            .prepare(
+                // A foreign key that names no columns is to the table's key.
+                "WITH RECURSIVE refers (own, seq, of, col) AS ( \
+                     SELECT \"from\", seq, \"table\", \"to\" FROM pragma_foreign_key_list(?1) \
+                     UNION \
+                     SELECT own, one.seq, one.\"table\", one.\"to\" \
+                     FROM refers JOIN pragma_foreign_key_list(refers.of) AS one \
+                     WHERE one.\"from\" = coalesce(refers.col, (SELECT name \
+                         FROM pragma_table_info(refers.of) WHERE pk = refers.seq + 1)) \
+                         COLLATE NOCASE) \
+                 SELECT own, of, coalesce(col, (SELECT name FROM pragma_table_info(of) \
+                     WHERE pk = seq + 1)) FROM refers",
+            )?
+            .query_map([table], |row| {
+                let to: Option<String> = row.get(2)?;
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, to))
+            })?
+            .filter_map(|one| match one {
+                Ok((own, of, Some(to))) => self.is_hidden(&of, &to).then_some(Ok(own)),
+                Ok((.., None)) => None,
+                Err(error) => Some(Err(error)),
+            })
+            .collect()
+    }
+
+    /// Whether the application shows `column` of `table` whatever its name.
+    fn is_shown(&self, table: &str, column: &str) -> bool {
+        self.shown
+            .iter()
+            .any(|(of, shown)| table.eq_ignore_ascii_case(of) && column.eq_ignore_ascii_case(shown))
+    }
+
+    fn is_hidden(&self, table: &str, column: &str) -> bool {
+        is_secret(table, column) && !self.is_shown(table, column)
+    }
+
     fn table(&self, connection: &Connection, name: &str) -> Result<Served<'_>, ServerError> {
         let (name, table) =
             self.schema.tables.get_key_value(name).ok_or_else(ServerError::not_found)?;
+        let referring = self.referring(connection, name).map_err(failed)?;
         let is_hidden = |column: &Column| {
-            is_secret(&column.name)
-                && !self.shown.iter().any(|(of, shown)| {
-                    name.eq_ignore_ascii_case(of) && column.name.eq_ignore_ascii_case(shown)
-                })
+            let refers = referring.iter().any(|own| own.eq_ignore_ascii_case(&column.name));
+            self.is_hidden(name, &column.name) || (refers && !self.is_shown(name, &column.name))
         };
         // Saved, the column would get the field's value.
         if table.columns.iter().any(|column| OURS.contains(&column.name.as_str())) {
@@ -428,24 +543,30 @@ impl Admin {
         }
     }
 
-    /// The key of the row `id` as the database holds it, and its values.
+    /// The key of the row `id` as the database holds it, the values that are
+    /// served, and the digest of all it has.
     fn row(
         connection: &Connection,
+        visit: &Visit,
         table: &Served<'_>,
         id: &str,
-    ) -> Result<(String, Vec<Value>), ServerError> {
+    ) -> Result<(String, Vec<Value>, String), ServerError> {
         let Served { name, key, .. } = table;
         let columns = table.columns.iter().map(|one| column(name, &one.name));
         let selected = std::iter::once(key.clone()).chain(columns).collect::<Vec<_>>().join(", ");
         connection
             .query_row(
-                &format!("SELECT {selected} FROM {} WHERE {key} = ?1", quoted(name)),
+                &format!("SELECT {selected}, {0}.* FROM {0} WHERE {key} = ?1", quoted(name)),
                 [id],
                 |row| {
-                    let values = (1..=table.columns.len())
+                    let served = table.columns.len();
+                    let mut values = (1..row.as_ref().column_count())
                         .map(|index| row.get(index))
-                        .collect::<Result<_, _>>();
-                    Ok((text(&row.get(0)?), values?))
+                        .collect::<Result<Vec<Value>, _>>()?;
+                    let all = values.split_off(served);
+                    let id = text(&row.get(0)?);
+                    let digest = fingerprint(&visit.key, name, &id, &all);
+                    Ok((id, values, digest))
                 },
             )
             .map_err(|error| match error {
@@ -555,21 +676,26 @@ impl Admin {
     ) -> Result<Response, ServerError> {
         let table = self.table(connection, name)?;
         let name = table.name;
-        let values: Vec<Value> = match id {
-            Some(id) => Self::row(connection, &table, id)?.1,
-            None => vec![Value::Null; table.columns.len()],
+        let (values, digest) = match id {
+            Some(id) => {
+                let (_, values, digest) = Self::row(connection, visit, &table, id)?;
+                (values, digest)
+            }
+            None => (vec![Value::Null; table.columns.len()], String::new()),
+        };
+        let shown = |body: Html| {
+            body.and_trusted("<input type=\"hidden\" name=\"")
+                .text(SHOWN)
+                .and_trusted("\" value=\"")
+                .text(&digest)
+                .and_trusted("\">")
         };
         let mut body =
             Html::trusted("<form method=\"post\"><input type=\"hidden\" name=\"_csrf\" value=\"")
                 .text(csrf)
                 .and_trusted("\">");
         if id.is_some() {
-            body = body
-                .and_trusted("<input type=\"hidden\" name=\"")
-                .text(SHOWN)
-                .and_trusted("\" value=\"")
-                .text(&fingerprint(&values))
-                .and_trusted("\">");
+            body = shown(body);
         }
         for (column, value) in table.columns.iter().zip(&values) {
             if column.primary_key && column.kind.eq_ignore_ascii_case("INTEGER") {
@@ -607,9 +733,86 @@ impl Admin {
                 .text(&visit.address(name, Some(id)))
                 .and_trusted("/delete\"><input type=\"hidden\" name=\"_csrf\" value=\"")
                 .text(csrf)
-                .and_trusted("\"><button>Delete</button></form>");
+                .and_trusted("\">");
+            body = shown(body).and_trusted("<button>Delete</button></form>");
         }
         Ok(page(name, &body))
+    }
+
+    /// The key and the values of the row `id`, if it is still the one whose
+    /// form `fields` were sent from; otherwise the page that says so, with
+    /// what was typed. Asked in the transaction that writes, so nothing
+    /// changes the row between the two.
+    fn seen(
+        connection: &Connection,
+        visit: &Visit,
+        table: &Served<'_>,
+        id: &str,
+        fields: &[(String, String)],
+    ) -> Result<ControlFlow<Response, (String, Vec<Value>)>, ServerError> {
+        let found = match Self::row(connection, visit, table, id) {
+            Ok(found) => Some(found),
+            Err(error) if error.status() == StatusCode::NOT_FOUND => None,
+            Err(error) => return Err(error),
+        };
+        let mut shown = fields.iter().filter(|(field, _)| field == SHOWN).peekable();
+        let differs =
+            |seen: &str, digest: &str| !crate::constant_time_eq(seen.as_bytes(), digest.as_bytes());
+        let (status, title, why, now) = match found {
+            None => (
+                StatusCode::NOT_FOUND,
+                "This row is gone",
+                "This row is no longer there, so nothing was changed.",
+                None,
+            ),
+            Some((_, values, _)) if shown.peek().is_none() => (
+                StatusCode::BAD_REQUEST,
+                "Nothing was changed",
+                "This form does not say which row it showed, so nothing was changed.",
+                Some(values),
+            ),
+            Some((_, values, digest)) if shown.any(|(_, seen)| differs(seen, &digest)) => (
+                StatusCode::CONFLICT,
+                "This row has changed",
+                "This row has changed since you opened it, or another row has its place now, \
+                 so nothing was changed.",
+                Some(values),
+            ),
+            Some((key, values, _)) => return Ok(ControlFlow::Continue((key, values))),
+        };
+        let body = Html::trusted("<p>").text(why).and_trusted("</p><p><a href=\"");
+        let mut body = if now.is_some() {
+            body.text(&visit.address(table.name, Some(id)))
+                .and_trusted("\">Open the row as it is now</a></p>")
+        } else {
+            body.text(&visit.address(table.name, None)).and_trusted("\">Open the table</a></p>")
+        };
+        let mut first = true;
+        for (index, column) in table.columns.iter().enumerate() {
+            let Some((_, typed)) = fields.iter().find(|(field, _)| *field == column.name) else {
+                continue;
+            };
+            let value = now.as_ref().and_then(|values| values.get(index));
+            if value.is_some_and(|value| unchanged(value, typed)) {
+                continue;
+            }
+            if std::mem::take(&mut first) {
+                body = body.and_trusted(if now.is_some() {
+                    "<p>What you sent, where it differs from what the row holds now:</p>"
+                } else {
+                    "<p>What you sent:</p>"
+                });
+            }
+            body = body
+                .and_trusted("<p>")
+                .text(&column.name)
+                .and_trusted("</p><pre>")
+                .text(typed)
+                .and_trusted("</pre>");
+        }
+        let mut answer = page(title, &body);
+        *answer.status_mut() = status;
+        Ok(ControlFlow::Break(answer))
     }
 
     fn save(
@@ -626,19 +829,12 @@ impl Admin {
         let transaction =
             connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
         let (before, shown) = match id {
-            Some(id) => {
-                let (key, values) = Self::row(&transaction, &table, id)?;
-                (Some(key), values)
-            }
+            Some(id) => match Self::seen(&transaction, visit, &table, id, fields)? {
+                ControlFlow::Continue((key, values)) => (Some(key), values),
+                ControlFlow::Break(refused) => return Ok(refused),
+            },
             None => (None, vec![Value::Null; table.columns.len()]),
         };
-        let seen = fields.iter().find(|(field, _)| field == SHOWN);
-        if before.is_some() && seen.is_some_and(|(_, seen)| *seen != fingerprint(&shown)) {
-            return Err(ServerError::new(
-                http::StatusCode::CONFLICT,
-                "This row has changed since you opened it. Open it again, and make your change to what it holds now",
-            ));
-        }
         let mut named = false;
         let mut columns = Vec::new();
         let mut values = Vec::new();
@@ -693,10 +889,17 @@ impl Admin {
         visit: &Visit,
         name: &str,
         id: &str,
+        fields: &[(String, String)],
     ) -> Result<Response, ServerError> {
-        let Served { name, key, .. } = self.table(connection, name)?;
+        let table = self.table(connection, name)?;
+        let Served { name, ref key, .. } = table;
+        let transaction =
+            connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?;
+        if let ControlFlow::Break(refused) = Self::seen(&transaction, visit, &table, id, fields)? {
+            return Ok(refused);
+        }
         write(
-            connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?,
+            transaction,
             visit,
             &Change {
                 action: "delete",
@@ -752,10 +955,11 @@ impl ServerApp {
                 move |Path(table): Path<String>,
                       Query(paging): Query<Paging>,
                       prefix: MountPrefix,
+                      key: DigestKey,
                       Principal(who): Principal<P>| {
                     let admin = listing.clone();
                     async move {
-                        let visit = Visit::new(prefix, &who)?;
+                        let visit = Visit::new(prefix, key, &who)?;
                         admin
                             .run(move |admin, connection| {
                                 admin.list(connection, &visit, &table, paging.page)
@@ -773,10 +977,11 @@ impl ServerApp {
                 move |Path(table): Path<String>,
                       token: CsrfToken,
                       prefix: MountPrefix,
+                      key: DigestKey,
                       Principal(who): Principal<P>| {
                     let admin = creating.clone();
                     async move {
-                        let visit = Visit::new(prefix, &who)?;
+                        let visit = Visit::new(prefix, key, &who)?;
                         admin
                             .run(move |admin, connection| {
                                 admin.form(connection, &visit, &table, None, &token.0)
@@ -789,10 +994,11 @@ impl ServerApp {
                 move |Path(table): Path<String>,
                       Fields(fields): Fields,
                       prefix: MountPrefix,
+                      key: DigestKey,
                       Principal(who): Principal<P>| {
                     let admin = creating.clone();
                     async move {
-                        let visit = Visit::new(prefix, &who)?;
+                        let visit = Visit::new(prefix, key, &who)?;
                         admin
                             .write(move |admin, connection| {
                                 admin.save(connection, &visit, &table, None, &fields)
@@ -810,11 +1016,12 @@ impl ServerApp {
                 move |Path((table, id)): Path<(String, String)>,
                       token: CsrfToken,
                       prefix: MountPrefix,
+                      key: DigestKey,
                       Principal(who): Principal<P>| {
                     let admin = editing.clone();
                     async move {
                         let id = row_id(id)?;
-                        let visit = Visit::new(prefix, &who)?;
+                        let visit = Visit::new(prefix, key, &who)?;
                         admin
                             .run(move |admin, connection| {
                                 admin.form(connection, &visit, &table, Some(&id), &token.0)
@@ -827,11 +1034,12 @@ impl ServerApp {
                 move |Path((table, id)): Path<(String, String)>,
                       Fields(fields): Fields,
                       prefix: MountPrefix,
+                      key: DigestKey,
                       Principal(who): Principal<P>| {
                     let admin = editing.clone();
                     async move {
                         let id = row_id(id)?;
-                        let visit = Visit::new(prefix, &who)?;
+                        let visit = Visit::new(prefix, key, &who)?;
                         admin
                             .write(move |admin, connection| {
                                 admin.save(connection, &visit, &table, Some(&id), &fields)
@@ -846,15 +1054,17 @@ impl ServerApp {
             "/admin/:table/:id/delete",
             crate::post(
                 move |Path((table, id)): Path<(String, String)>,
+                      Fields(fields): Fields,
                       prefix: MountPrefix,
+                      key: DigestKey,
                       Principal(who): Principal<P>| {
                     let admin = deleting.clone();
                     async move {
                         let id = row_id(id)?;
-                        let visit = Visit::new(prefix, &who)?;
+                        let visit = Visit::new(prefix, key, &who)?;
                         admin
                             .write(move |admin, connection| {
-                                admin.delete(connection, &visit, &table, &id)
+                                admin.delete(connection, &visit, &table, &id, &fields)
                             })
                             .await
                     }

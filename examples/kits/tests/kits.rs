@@ -286,7 +286,14 @@ async fn the_admin_surface_shows_no_secret_and_takes_none() {
         ("accounts/2", "password_hash=mine", 400),
         ("accounts/new", "name=lin&admin=0&password_hash=mine", 400),
     ] {
-        let (answered, answer) = ada.submit(&format!("/admin/{path}"), fields).await;
+        // A change names the row it was made to, as the row's own form does.
+        let mut fields = fields.to_owned();
+        if path != "accounts/new" && !fields.contains("_shown") {
+            let (_, form) = ada.send("GET", &format!("/admin/{path}"), None).await;
+            let shown = form.split("name=\"_shown\" value=\"").nth(1).unwrap();
+            fields = format!("{fields}&_shown={}", shown.split('"').next().unwrap());
+        }
+        let (answered, answer) = ada.submit(&format!("/admin/{path}"), &fields).await;
         assert_eq!(answered, status, "{path} {fields}: {answer}");
         // The session's cookie is sent to the one who holds it.
         let body = answer.split_once('\n').unwrap().1;

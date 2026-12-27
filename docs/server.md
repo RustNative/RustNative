@@ -373,20 +373,32 @@ removes or changes in other tables, and what a trigger writes.
 
 - Saving a form writes only what was changed in it. A `BLOB` is shown as its
   size and cannot be edited.
-- A form carries a digest of the row it showed. If the row has changed since,
-  saving is a `409` and writes nothing. A request without the digest
-  (`_shown`), from a script, is not checked.
+- A form carries a digest of the row it showed, of its hidden columns too. If
+  the row has changed since, or another row has its place (SQLite gives a
+  deleted row's id to a new one), saving and deleting are a `409` and write
+  nothing. The page then links to the row as it is now, and shows what was
+  typed (never what was sent for a hidden column); so does the `404` of a row
+  that is gone. The digest is keyed as the owners of deferred writes are, so a hidden
+  value cannot be guessed from it.
+- A change without the digest (`_shown`) is a `400`. Before 2026-12 it was not
+  checked. A script reads the row's form first, and sends the `_shown` it finds
+  there with its change.
 - A table with a column named `_shown` or `_csrf`, as the forms' own fields
   are, answers `400` unless `Admin::hiding` leaves that column out.
 - A column whose name says that it holds a secret is hidden: its value is not
-  read, shown, written, or recorded, and the pages say its name with
-  "(hidden)". Such a name has one of these in it, as whole words between
-  underscores: `password`, `passwd`, `secret`, `token`, `recovery`, `api_key`,
-  `private_key`, `otp`, `hash`, or the plural of one
-  (`rustnative_server::admin::SECRET_NAMES`). `password_hash` and
-  `recovery_tokens` are hidden, `hashtag` is not. `tokens_used`, a number, is
-  hidden too: `Admin::showing("files", "hash")` shows a column that is no
-  secret.
+  shown, written, or recorded, and the pages say its name with
+  "(hidden)". Such a name has one of these in it, as whole words: `password`,
+  `passwd`, `pwd`, `passphrase`, `passcode`, `credential`, `secret`, `token`,
+  `recovery`, `api_key`, `private_key`, `otp`, `totp`, `hash`, or the plural of
+  one (`rustnative_server::admin::SECRET_NAMES`). It does not matter how the
+  words are joined: `password_hash`, `accessToken` and `"api-key"` are hidden,
+  `hashtag` is not. In a table with such a name (`api_keys`, `recovery_codes`)
+  a column that is called just `key`, `value` or `code` is hidden too.
+- A column with a foreign key to a hidden one holds the same value, so it is
+  hidden with it. A copy of a secret that no foreign key declares is not found:
+  name it so, or leave it out with `Admin::hiding`.
+- `tokens_used`, a number, is hidden too: `Admin::showing("files", "hash")`
+  shows a column that is no secret.
 - A row whose key is a hidden column is named by its row id. A table where that
   is the key itself (`otp INTEGER PRIMARY KEY`), or that has no row id, answers
   `400` until the column is shown.

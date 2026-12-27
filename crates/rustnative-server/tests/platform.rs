@@ -501,7 +501,11 @@ impl Desk {
     }
 
     fn serving(db: Db, admin: Admin) -> Self {
-        let signer = TokenSigner::new(Secret::new([1; 32]));
+        Self::keyed(db, admin, [1; 32])
+    }
+
+    fn keyed(db: Db, admin: Admin, key: [u8; 32]) -> Self {
+        let signer = TokenSigner::new(Secret::new(key));
         let service = ServerApp::new()
             .prefix("/app")
             .before(Authentication::<Staff>::sessions().tokens(signer.clone()).middleware())
@@ -527,6 +531,13 @@ impl Desk {
         (response.status(), location, String::from_utf8(response.body().to_vec()).unwrap())
     }
 
+    /// Sends the form of the row at `path`, or deletes the row (`/delete`),
+    /// as its page would.
+    async fn save(&self, path: &str, body: &str) -> (StatusCode, String, String) {
+        let form = self.ask("GET", path.trim_end_matches("/delete"), "").await.2;
+        self.ask("POST", path, &format!("{body}&_shown={}", digest(&form))).await
+    }
+
     /// (action, table, row, columns) of each record, and that each names
     /// who and when.
     fn audit(&self) -> Vec<(String, String, String, String)> {
@@ -541,6 +552,12 @@ impl Desk {
         });
         rows.unwrap().map(Result::unwrap).collect()
     }
+}
+
+/// The digest of the row that `form` shows.
+fn digest(form: &str) -> String {
+    let rest = form.split("name=\"_shown\" value=\"").nth(1).unwrap();
+    rest.split('"').next().unwrap().to_owned()
 }
 
 fn record(action: &str, table: &str, row: &str, columns: &str) -> (String, String, String, String) {
@@ -561,7 +578,7 @@ async fn the_admin_surface_follows_its_prefix_and_records_each_change() {
     assert!(list.contains("href=\"/app/admin/notes/1\""), "{list}");
     assert!(list.contains("href=\"/app/admin/notes/new\""), "{list}");
     assert!(!list.contains("\"/admin"), "{list}");
-    desk.ask("POST", "notes/1", "title=two").await;
+    desk.save("notes/1", "title=two").await;
 
     // What is refused, or changes nothing, leaves no record.
     desk.ask("POST", "notes/new", "title=other").await;
@@ -572,7 +589,7 @@ async fn the_admin_surface_follows_its_prefix_and_records_each_change() {
         let (status, ..) = desk.ask(method, path, "title=x").await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}");
     }
-    desk.ask("POST", "notes/1/delete", "").await;
+    desk.save("notes/1/delete", "").await;
     assert_eq!(
         desk.audit(),
         [
@@ -623,8 +640,8 @@ async fn a_row_with_a_composite_key_is_changed_alone() {
         "CREATE TABLE grants (user INTEGER, role TEXT, note TEXT, PRIMARY KEY (user, role));
          INSERT INTO grants VALUES (1, 'reader', 'a'), (1, 'writer', 'b');",
     );
-    assert_eq!(desk.ask("POST", "grants/2", "note=changed").await.0, StatusCode::SEE_OTHER);
-    desk.ask("POST", "grants/1/delete", "").await;
+    assert_eq!(desk.save("grants/2", "note=changed").await.0, StatusCode::SEE_OTHER);
+    desk.save("grants/1/delete", "").await;
     let left: Vec<(String, String)> = {
         let connection = desk.db.get().unwrap();
         let mut statement = connection.prepare("SELECT role, note FROM grants").unwrap();
@@ -649,7 +666,7 @@ async fn saving_a_form_writes_only_what_was_changed_in_it() {
     // As a browser sends it: without the line end, and, from an older page,
     // with the sizes.
     let sent = "name=b&note=twolines&data=%283+bytes%29&odd=%281+bytes%29";
-    assert_eq!(desk.ask("POST", "files/1", sent).await.0, StatusCode::SEE_OTHER);
+    assert_eq!(desk.save("files/1", sent).await.0, StatusCode::SEE_OTHER);
     let kept: (String, String, Vec<u8>, Vec<u8>) = desk
         .db
         .get()
@@ -659,7 +676,7 @@ async fn saving_a_form_writes_only_what_was_changed_in_it() {
         })
         .unwrap();
     assert_eq!(kept, ("b".into(), "two\nlines".into(), vec![0, 255, 16], vec![1]));
-    assert_eq!(desk.ask("POST", "files/1", "name=b").await.0, StatusCode::SEE_OTHER);
+    assert_eq!(desk.save("files/1", "name=b").await.0, StatusCode::SEE_OTHER);
     assert_eq!(desk.audit(), [record("update", "files", "1", "name")], "one change, one record");
 }
 
@@ -671,14 +688,10 @@ async fn a_form_older_than_the_row_changes_nothing() {
         "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT, body TEXT);
          INSERT INTO notes VALUES (1, 'a', 'b');",
     );
-    let shown = |form: &str| {
-        let rest = form.split("name=\"_shown\" value=\"").nth(1).expect("the digest").to_owned();
-        rest.split('"').next().unwrap().to_owned()
-    };
     let (_, _, form) = desk.ask("GET", "notes/1", "").await;
     let (_, _, new) = desk.ask("GET", "notes/new", "").await;
     assert!(!new.contains("_shown"), "a new row has shown nothing");
-    let old = shown(&form);
+    let old = digest(&form);
     let theirs = format!("title=theirs&body=b&_shown={old}");
     assert_eq!(desk.ask("POST", "notes/1", &theirs).await.0, StatusCode::SEE_OTHER);
     let mine = format!("title=a&body=mine&_shown={old}");
@@ -688,7 +701,7 @@ async fn a_form_older_than_the_row_changes_nothing() {
     assert_eq!(desk.audit(), [record("update", "notes", "1", "title")]);
 
     let (_, _, form) = desk.ask("GET", "notes/1", "").await;
-    let mine = format!("title=theirs&body=mine&_shown={}", shown(&form));
+    let mine = format!("title=theirs&body=mine&_shown={}", digest(&form));
     assert_eq!(desk.ask("POST", "notes/1", &mine).await.0, StatusCode::SEE_OTHER);
 }
 
@@ -712,7 +725,7 @@ async fn a_column_named_as_a_field_of_the_forms_is_never_written() {
         let schema = Schema::of(&desk.db.get().unwrap()).unwrap();
         let hidden = Admin::new(desk.db.clone(), schema).hiding(&[column]);
         let hidden = Desk::serving(desk.db.clone(), hidden);
-        assert_eq!(hidden.ask("POST", &row, "title=b").await.0, StatusCode::SEE_OTHER, "{table}");
+        assert_eq!(hidden.save(&row, "title=b").await.0, StatusCode::SEE_OTHER, "{table}");
         let kept: (String, String) = desk
             .db
             .get()
@@ -738,9 +751,9 @@ async fn the_audit_names_the_row_by_its_real_key() {
     );
     desk.ask("POST", "tags/new", "slug=red&note=x").await;
     desk.ask("POST", "plain/new", "slug=blue").await;
-    desk.ask("POST", "tags/red", "slug=green&note=x").await;
-    desk.ask("POST", "tags/green/delete", "").await;
-    desk.ask("POST", "notes/01/delete", "").await;
+    desk.save("tags/red", "slug=green&note=x").await;
+    desk.save("tags/green/delete", "").await;
+    desk.save("notes/01/delete", "").await;
     assert_eq!(
         desk.audit(),
         [
@@ -802,7 +815,7 @@ async fn every_row_has_an_address_or_its_table_is_refused() {
     let (_, _, list) = desk.ask("GET", "tags", "").await;
     assert!(!list.contains("password_hash") && !list.contains(">h<"), "{list}");
     assert!(list.contains("a/b"), "a key is not hidden: {list}");
-    desk.ask("POST", "tags/~YS9i", "note=n9&password_hash=mine").await;
+    desk.save("tags/~YS9i", "note=n9&password_hash=mine").await;
     assert_eq!(desk.audit(), [record("update", "tags", "a/b", "note")]);
 }
 
@@ -851,17 +864,17 @@ async fn a_column_named_as_a_secret_is_hidden_until_it_is_shown() {
         assert_eq!(page.matches("seen-").count(), if path == "people/new" { 0 } else { 4 });
     }
 
-    // Nor is one written, or named in the record; and the digest of a form
-    // says nothing of it, for a short code could be guessed from it.
-    let digest = |page: String| {
-        page.split("name=\"_shown\" value=\"").nth(1).unwrap().get(..43).unwrap().to_owned()
-    };
-    let before = digest(desk.ask("GET", "people/1", "").await.2);
+    // Nor is one written, or named in the record; and who has not the
+    // server's key cannot try short codes until one makes the form's digest.
+    let schema = Schema::of(&desk.db.get().unwrap()).unwrap();
+    let other = Desk::keyed(desk.db.clone(), Admin::new(desk.db.clone(), schema), [2; 32]);
+    let (_, _, ours) = desk.ask("GET", "people/1", "").await;
+    let (_, _, theirs) = other.ask("GET", "people/1", "").await;
+    assert_ne!(digest(&ours), digest(&theirs));
     desk.db.writer().unwrap().execute("UPDATE people SET otp = 'planted-c'", []).unwrap();
-    assert_eq!(digest(desk.ask("GET", "people/1", "").await.2), before);
     let sent = "name=lin&otp=mine&password_hash=mine";
-    assert_eq!(desk.ask("POST", "people/1", sent).await.0, StatusCode::SEE_OTHER);
-    assert_eq!(desk.ask("POST", "people/1", "otp=mine").await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(desk.save("people/1", sent).await.0, StatusCode::SEE_OTHER);
+    assert_eq!(desk.save("people/1", "otp=mine").await.0, StatusCode::BAD_REQUEST);
     let kept: (String, String) = desk
         .db
         .get()
@@ -875,7 +888,7 @@ async fn a_column_named_as_a_secret_is_hidden_until_it_is_shown() {
     // A key names its row in addresses and in the record: the row id does.
     let (_, _, list) = desk.ask("GET", "links", "").await;
     assert!(list.contains("/app/admin/links/1\"") && !list.contains("planted"), "{list}");
-    assert_eq!(desk.ask("POST", "links/1", "note=n2").await.0, StatusCode::SEE_OTHER);
+    assert_eq!(desk.save("links/1", "note=n2").await.0, StatusCode::SEE_OTHER);
     assert_eq!(desk.ask("GET", "links/planted-a", "").await.0, StatusCode::NOT_FOUND);
     for table in ["codes", "seals"] {
         let (status, _, page) = desk.ask("GET", table, "").await;
@@ -930,6 +943,208 @@ async fn a_column_named_for_several_secrets_is_hidden_too() {
     let shown = Admin::new(desk.db.clone(), schema).showing("people", "tokens_used");
     let page = Desk::serving(desk.db, shown).ask("GET", "people/1", "").await.2;
     assert_eq!(page.matches("planted").count(), 1, "{page}");
+}
+
+#[tokio::test]
+async fn a_secret_is_known_by_its_words_however_they_are_joined() {
+    let secrets = [
+        "passwordHash",
+        "apiKey",
+        "accessToken",
+        "APIKeyID",
+        "userOTPs",
+        "api-token",
+        "private key",
+        "Token2",
+        "totp",
+        "pwd",
+        "passphrase",
+        "passcode",
+        "apikeys",
+        "credentials",
+    ];
+    let seen = ["Hashtag", "tokenizer", "keyboard", "key", "value", "code", "author"];
+    let planted = secrets.map(|name| format!(", \"{name}\" TEXT DEFAULT 'planted'")).concat();
+    let shown = seen.map(|name| format!(", \"{name}\" TEXT DEFAULT 'seen'")).concat();
+    // In a table that is named as a secret is, a `key` is one.
+    let desk = Desk::new(
+        "admin-words",
+        &format!(
+            "CREATE TABLE people (id INTEGER PRIMARY KEY{planted}{shown});
+             INSERT INTO people (id) VALUES (1);
+             CREATE TABLE apiKeys (id INTEGER PRIMARY KEY, owner TEXT, \"Key\" TEXT, value TEXT);
+             INSERT INTO apiKeys VALUES (1, 'seen', 'planted', 'planted');
+             CREATE TABLE recovery_codes (id INTEGER PRIMARY KEY, code TEXT, key_owner TEXT);
+             INSERT INTO recovery_codes VALUES (1, 'planted', 'seen');"
+        ),
+    );
+    let ours: [(&str, &[&str], usize); 3] = [
+        ("people/1", &secrets, seen.len()),
+        ("apiKeys/1", &["Key", "value"], 1),
+        ("recovery_codes/1", &["code"], 1),
+    ];
+    for (path, hidden, visible) in ours {
+        let page = desk.ask("GET", path, "").await.2;
+        for column in hidden {
+            assert!(page.contains(&format!(">{column} (hidden)<")), "{path} {column}: {page}");
+        }
+        assert!(!page.contains("planted"), "{path}: {page}");
+        assert_eq!(page.matches("value=\"seen\"").count(), visible, "{path}: {page}");
+    }
+}
+
+#[tokio::test]
+async fn a_foreign_key_to_a_hidden_column_is_hidden_with_it() {
+    let desk = Desk::new(
+        "admin-referring",
+        "CREATE TABLE links (token TEXT PRIMARY KEY, note TEXT);
+         CREATE TABLE clicks (id INTEGER PRIMARY KEY, link TEXT UNIQUE REFERENCES Links, page TEXT);
+         CREATE TABLE sales (id INTEGER PRIMARY KEY, came_by TEXT REFERENCES clicks (LINK),
+             click INTEGER REFERENCES clicks, of INTEGER REFERENCES sales (id));
+         INSERT INTO links VALUES ('planted', 'n1');
+         INSERT INTO clicks VALUES (7, 'planted', 'seen');
+         INSERT INTO sales VALUES (1, 'planted', 7, 1);",
+    );
+    // What refers to it by way of another holds the same value.
+    for (path, column) in [("clicks", "link"), ("clicks/7", "link"), ("sales", "came_by")] {
+        let page = desk.ask("GET", path, "").await.2;
+        assert!(page.contains(&format!(">{column} (hidden)<")), "{path}: {page}");
+        assert!(!page.contains("planted"), "{path}: {page}");
+    }
+    let sale = desk.ask("GET", "sales/1", "").await.2;
+    assert!(sale.contains("name=\"click\" type=\"number\" value=\"7\""), "{sale}");
+    assert_eq!(desk.save("clicks/7", "link=mine").await.0, StatusCode::BAD_REQUEST);
+
+    // Shown with the column it refers to, or by itself.
+    let schema = Schema::of(&desk.db.get().unwrap()).unwrap();
+    let admin = Admin::new(desk.db.clone(), schema);
+    let both = Desk::serving(desk.db.clone(), admin.clone().showing("links", "token"));
+    assert!(both.ask("GET", "sales/1", "").await.2.contains("value=\"planted\""));
+    let own = Desk::serving(desk.db, admin.showing("clicks", "link"));
+    assert!(own.ask("GET", "clicks/7", "").await.2.contains("value=\"planted\""));
+    assert!(!own.ask("GET", "links", "").await.2.contains("planted"));
+}
+
+// SQLite gives a row's id to another row after a deletion or a `VACUUM`.
+#[tokio::test]
+async fn an_old_form_never_changes_the_row_that_took_its_rows_place() {
+    // The two rows differ in what the page does not show alone.
+    for (name, model, next) in [
+        (
+            "admin-place-hidden",
+            "CREATE TABLE rows (token TEXT PRIMARY KEY, note TEXT);",
+            "INSERT INTO rows VALUES ('t2', 'same')",
+        ),
+        (
+            "admin-place-number",
+            "CREATE TABLE rows (id INTEGER PRIMARY KEY, token TEXT, note TEXT);",
+            "INSERT INTO rows (token, note) VALUES ('t2', 'same')",
+        ),
+    ] {
+        let desk = Desk::new(name, model);
+        let change = |sql: &str| desk.db.writer().unwrap().execute_batch(sql).unwrap();
+        change("INSERT INTO rows (token, note) VALUES ('t1', 'same')");
+        let (_, _, form) = desk.ask("GET", "rows/1", "").await;
+        let sent = format!("note=mine&_shown={}", digest(&form));
+
+        change(&format!("DELETE FROM rows; {next}"));
+        for path in ["rows/1", "rows/1/delete"] {
+            let (status, _, page) = desk.ask("POST", path, &sent).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{name} {path}: {page}");
+        }
+        let kept: (String, String) = desk
+            .db
+            .get()
+            .unwrap()
+            .query_row("SELECT token, note FROM rows", [], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        assert_eq!(kept, ("t2".to_owned(), "same".to_owned()), "{name}");
+
+        // The row's own form does both; the one that deletes has the digest too.
+        let form = desk.ask("GET", "rows/1", "").await.2;
+        assert_eq!(digest(form.split("/delete\"").nth(1).unwrap()), digest(&form));
+        let sent = format!("note=mine&_shown={}", digest(&form));
+        assert_eq!(desk.ask("POST", "rows/1", &sent).await.0, StatusCode::SEE_OTHER, "{name}");
+        let sent = format!("_shown={}", digest(&desk.ask("GET", "rows/1", "").await.2));
+        assert_eq!(desk.ask("POST", "rows/1/delete", &sent).await.0, StatusCode::SEE_OTHER);
+        assert_eq!(desk.ask("GET", "rows/1", "").await.0, StatusCode::NOT_FOUND, "{name}");
+    }
+}
+
+/// The notes of both tables, those of `one` first.
+fn notes(desk: &Desk) -> Vec<String> {
+    let connection = desk.db.get().unwrap();
+    let mut all = connection
+        .prepare("SELECT note FROM one UNION ALL SELECT '|' UNION ALL SELECT note FROM two")
+        .unwrap();
+    all.query_map([], |row| row.get(0)).unwrap().map(Result::unwrap).collect()
+}
+
+// A row's digest is of that row alone, and a change without it is refused:
+// `400` where there is none, `409` where it is any other.
+#[tokio::test]
+async fn a_change_is_refused_without_the_digest_of_that_very_row() {
+    // Named by their row ids, the rows are equal in every column.
+    let desk = Desk::new(
+        "admin-digest",
+        "CREATE TABLE one (note TEXT);
+         CREATE TABLE two (note TEXT);
+         INSERT INTO one VALUES ('same'), ('same');
+         INSERT INTO two VALUES ('same');",
+    );
+    let shown = digest(&desk.ask("GET", "one/1", "").await.2);
+    let refused = [
+        ("one/1", String::new(), StatusCode::BAD_REQUEST),
+        ("one/1", "&_shown=".to_owned(), StatusCode::CONFLICT),
+        ("one/1", "&_shown=%00".to_owned(), StatusCode::CONFLICT),
+        ("one/1", format!("&_shown={shown}0"), StatusCode::CONFLICT),
+        ("one/1", format!("&_shown={shown}&_shown=x"), StatusCode::CONFLICT),
+        ("one/2", format!("&_shown={shown}"), StatusCode::CONFLICT),
+        ("two/1", format!("&_shown={shown}"), StatusCode::CONFLICT),
+    ];
+    for (row, sent, status) in &refused {
+        for path in [(*row).to_owned(), format!("{row}/delete")] {
+            let (answered, _, page) = desk.ask("POST", &path, &format!("note=mine{sent}")).await;
+            assert_eq!(answered, *status, "{path} {sent:?}: {page}");
+            assert!(page.contains("nothing was changed"), "{path} {sent:?}: {page}");
+        }
+    }
+    assert_eq!(notes(&desk), ["same", "same", "|", "same"]);
+
+    let sent = format!("note=mine&_shown={shown}");
+    assert_eq!(desk.ask("POST", "one/1", &sent).await.0, StatusCode::SEE_OTHER);
+    assert_eq!(notes(&desk), ["mine", "same", "|", "same"]);
+    assert_eq!(desk.audit(), [record("update", "one", "1", "note")], "no refusal is recorded");
+}
+
+// Who is refused is told why, and does not lose what they typed.
+#[tokio::test]
+async fn a_refused_change_says_why_and_shows_what_was_typed() {
+    let desk = Desk::new(
+        "admin-typed",
+        "CREATE TABLE one (id INTEGER PRIMARY KEY, note TEXT, kept TEXT, token TEXT);
+         INSERT INTO one VALUES (1, 'old', 'as it was', 't1');",
+    );
+    let change = |sql: &str| desk.db.writer().unwrap().execute_batch(sql).unwrap();
+    let shown = digest(&desk.ask("GET", "one/1", "").await.2);
+    let sent = format!("note=%3Cb%3Emine&kept=as+it+was&token=sent-secret&_shown={shown}");
+
+    change("UPDATE one SET token = 't2'");
+    let (status, _, page) = desk.ask("POST", "one/1", &sent).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert!(page.contains("This row has changed since you opened it"), "{page}");
+    assert!(page.contains("href=\"/app/admin/one/1\""), "it leads to the row: {page}");
+    assert!(page.contains("<pre>&lt;b&gt;mine</pre>"), "what was typed, escaped: {page}");
+    assert!(!page.contains("as it was"), "what is the same is not repeated: {page}");
+    assert!(!page.contains("sent-secret") && !page.contains("t2"), "{page}");
+
+    change("DELETE FROM one");
+    let (status, _, page) = desk.ask("POST", "one/1", &sent).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(page.contains("no longer there"), "{page}");
+    assert!(page.contains("href=\"/app/admin/one\""), "it leads to the table: {page}");
+    assert!(page.contains("<pre>&lt;b&gt;mine</pre>"), "{page}");
+    assert!(!page.contains("sent-secret"), "{page}");
 }
 
 #[tokio::test]
@@ -1000,16 +1215,17 @@ async fn the_admin_surface_is_generated_and_guarded() {
     let edit = service.handle(send("GET", "/admin/notes/1", bearer(true), ""), None).await;
     let edit_page = String::from_utf8(edit.body().to_vec()).unwrap();
     assert!(edit_page.contains("name=\"_csrf\""), "{} {edit_page}", edit.status());
-    service
-        .handle(send("POST", "/admin/notes/1", bearer(true), "title=renamed&stars="), None)
-        .await;
+    let renamed = format!("title=renamed&stars=&_shown={}", digest(&edit_page));
+    service.handle(send("POST", "/admin/notes/1", bearer(true), &renamed), None).await;
     let title: String = db
         .get()
         .unwrap()
         .query_row("SELECT title FROM notes WHERE id = 1", [], |row| row.get(0))
         .unwrap();
     assert_eq!(title, "renamed");
-    service.handle(send("POST", "/admin/notes/1/delete", bearer(true), ""), None).await;
+    let edit = service.handle(send("GET", "/admin/notes/1", bearer(true), ""), None).await;
+    let shown = format!("_shown={}", digest(std::str::from_utf8(edit.body()).unwrap()));
+    service.handle(send("POST", "/admin/notes/1/delete", bearer(true), &shown), None).await;
     let count: i64 =
         db.get().unwrap().query_row("SELECT COUNT(*) FROM notes", [], |row| row.get(0)).unwrap();
     assert_eq!(count, 0);

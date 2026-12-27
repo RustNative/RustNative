@@ -567,6 +567,11 @@ impl DeferredStore for MemoryStore {
 #[derive(Clone)]
 pub(crate) struct OwnerKey(pub(crate) Secret<[u8; 32]>);
 
+/// The key the application has when neither sessions nor tokens give an
+/// [`OwnerKey`]: `ServerApp::owner_key`, or one made for this process.
+#[derive(Clone)]
+pub(crate) struct AppKey(pub(crate) Secret<[u8; 32]>);
+
 /// A principal a bearer token authenticated, as canonical JSON.
 #[derive(Clone)]
 pub(crate) struct TokenPrincipal(pub(crate) String);
