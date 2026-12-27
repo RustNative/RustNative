@@ -106,6 +106,10 @@ impl Component for Probe {
                 );
             }
             Event::TextInput { text, .. } if text == "P" => self.fault = Fault::Panic,
+            Event::TextInput { text, .. } if CAUGHT.contains(&text.as_str()) => {
+                give_back(&text);
+                self.text.push_str(&text);
+            }
             Event::TextInput { text, .. } if text == "D" => self.fault = Fault::Duplicate,
             Event::TextInput { text, .. } => self.text.push_str(&text),
             Event::Click { target } if target == NodeId::from_key("boom") => {
@@ -123,6 +127,28 @@ impl Component for Probe {
                 panic!("a component panicked on purpose");
             }
             _ => {}
+        }
+    }
+}
+
+/// Typed, each has the terminal given back under a run that goes on: a panic
+/// caught with `catch_unwind`, one caught by the guard of generated bindings,
+/// and the application's own [`rustnative_tui::guard::restore`].
+const CAUGHT: [&str; 3] = ["C", "G", "R"];
+
+fn give_back(how: &str) {
+    match how {
+        "C" => {
+            let caught = std::panic::catch_unwind(|| panic!("caught by the application"));
+            assert!(caught.is_err());
+        }
+        "G" => {
+            let status = rustnative_interop::runtime::guard(|| panic!("caught by the guard"));
+            assert_eq!(status, rustnative_interop::runtime::status::PANICKED);
+        }
+        _ => {
+            rustnative_tui::guard::restore();
+            println!("shown by another program");
         }
     }
 }
@@ -716,6 +742,52 @@ fn a_contained_panic_leaves_the_terminal_raw() {
     assert!(terminal.wait_for("RESULT ok", WAIT), "{}", terminal.screen.text());
     assert_restored(&terminal);
     assert_same_mode(&terminal);
+}
+
+// L6-F1, P1: the panic hook gave the terminal back for a panic the
+// application caught itself, and nothing took it again: the keys waited for
+// Enter and the frames were drawn on the shell's screen.
+#[test]
+fn a_terminal_given_back_under_a_run_that_goes_on_is_taken_again() {
+    let left = ["caught by the application", "caught by the guard", "shown by another program"];
+    let mut terminal = start(60, 16);
+    terminal.pump(Duration::from_millis(300));
+    let before = shown_mode(&terminal).expect("the mode is shown");
+    let mut typed = String::new();
+    for (how, left) in CAUGHT.iter().zip(left) {
+        terminal.send(how.as_bytes());
+        typed.push_str(how);
+        let shown = format!("text [{typed}]");
+        assert!(terminal.wait_for(&shown, WAIT), "{how}:\n{}", terminal.screen.text());
+        terminal.pump(Duration::from_millis(300));
+        // Without Enter, and drawn where the application draws.
+        terminal.send(b"x");
+        typed.push('x');
+        let shown = format!("text [{typed}]");
+        assert!(terminal.wait_for(&shown, WAIT), "{how}:\n{}", terminal.screen.text());
+        assert_eq!(shown_mode(&terminal), Some(before.clone()), "{how}: the mode is unchanged");
+        if cfg!(unix) {
+            let emulator = &terminal.screen.emulator;
+            assert!(emulator.on_alternate_screen(), "{how}: the application's own screen");
+            for mode in [1004, 1006, 2004] {
+                assert!(emulator.mode(mode), "{how}: mode {mode} is on again");
+            }
+            let screen = emulator.screen().text();
+            assert!(screen.contains("hello pty") && screen.contains(&shown), "{how}:\n{screen}");
+            assert!(!screen.contains(left), "{how}: drawn over:\n{screen}");
+            assert!(emulator.main_screen().text().contains(left), "{how}: kept for the shell");
+        }
+        #[cfg(unix)]
+        assert_eq!(terminal.local_flags() & (libc::ICANON | libc::ECHO), 0, "{how}: raw");
+    }
+    terminal.send(&[0x03]);
+    assert!(terminal.wait_exit(WAIT).is_some());
+    assert!(terminal.wait_for("RESULT ok", WAIT), "{}", terminal.screen.text());
+    assert!(terminal.screen.text().contains("caught by the guard"), "the report can be read");
+    assert_restored(&terminal);
+    assert_same_mode(&terminal);
+    #[cfg(unix)]
+    assert_cooked(&terminal);
 }
 
 #[test]

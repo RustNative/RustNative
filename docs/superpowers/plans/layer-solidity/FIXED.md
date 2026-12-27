@@ -1,4 +1,5 @@
 # Fixed findings
+- L6-F1, the terminal's P1 (tui-hosts) — Take the terminal again when a run goes on after it was given back — `a_turn_never_ends_on_a_terminal_that_was_given_back`, `a_terminal_given_back_under_a_run_that_goes_on_is_taken_again`
 - Found in Task 3.6 step 2 (tui-hosts) — read `C.UTF-8` as no locale, and `sr_RS@latin` as `sr-Latn-RS`, by one rule in the core that Linux and the terminal share: the terminal had rules of its own (same commit) — `a_name_that_asks_for_no_language_is_no_locale`, `posix_names_become_bcp47_tags`
 - Task 3.6 step 2, the terminal (tui-hosts) — Show that each environment key the terminal feeds reaches a component in a real session, and give a component on Windows the person's locale — `every_key_the_terminal_feeds_reaches_a_component`
 - Found in Task 3.10 step 2 (tui-hosts) — drop a clipboard answer that nothing waits for: it replaced what was copied since, and the next read gave it (same commit) — `a_read_ends_with_the_reply_or_the_local_copy`

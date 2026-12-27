@@ -638,6 +638,10 @@ impl Terminal for ProcessTerminal {
         crate::guard::restore();
     }
 
+    fn is_held(&self) -> bool {
+        super::is_taken()
+    }
+
     /// Raw mode and non-blocking input, with restoration armed first, so a
     /// failure from here on is restored.
     fn retake(&mut self) -> io::Result<()> {

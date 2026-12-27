@@ -30,6 +30,11 @@
 //! The session draws its next frame whole, over whatever the report
 //! printed. Under `panic = "abort"` every panic ends the process, so every
 //! panic restores.
+//!
+//! A panic the application catches itself, with `catch_unwind` or a
+//! foreign-function guard, looks to the hook like one that ends the run, so
+//! the terminal is given back. The run goes on, and takes it again before
+//! it draws or waits (`Session::reclaim`).
 
 use std::sync::{Mutex, Once, PoisonError};
 use std::thread::ThreadId;
@@ -69,8 +74,10 @@ fn ends_the_run() -> bool {
 }
 
 /// Restores the terminal now, if a session holds it — what an application
-/// calls before it hands the terminal to another program itself. Safe to
-/// call any number of times, from any thread. What the framework had to say
+/// calls before it hands the terminal to another program itself. A session
+/// that goes on takes it again once the handler that called this returns.
+/// Safe to call any number of times, from any thread. What the framework had
+/// to say
 /// meanwhile is written then ([`rustnative_core::log`]).
 pub fn restore() {
     // With the lock held: a line said meanwhile waits until the screen is

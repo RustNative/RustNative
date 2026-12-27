@@ -235,6 +235,10 @@ impl Terminal for SyntheticTerminal {
         }
     }
 
+    fn is_held(&self) -> bool {
+        !self.state.lock().given_back
+    }
+
     fn retake(&mut self) -> io::Result<()> {
         self.state.lock().given_back = false;
         Ok(())

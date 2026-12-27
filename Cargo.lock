@@ -2755,6 +2755,7 @@ dependencies = [
  "rustnative-core",
  "rustnative-drawlist",
  "rustnative-headless",
+ "rustnative-interop",
  "rustnative-style",
  "serde_json",
  "unicode-segmentation",

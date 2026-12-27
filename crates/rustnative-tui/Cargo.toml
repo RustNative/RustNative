@@ -35,6 +35,7 @@ windows-sys = { workspace = true, features = ["Win32_Globalization", "Win32_Syst
 [dev-dependencies]
 rustnative-conformance.workspace = true
 rustnative-headless.workspace = true
+rustnative-interop.workspace = true
 # A second reading of Unicode's widths, which `Width` is compared with.
 unicode-width = "0.2.3"
 # A second reading of escape sequences, which the emulator is compared with.

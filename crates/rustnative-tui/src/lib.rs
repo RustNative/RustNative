@@ -102,6 +102,10 @@
 //!   [`TuiPlatform::run`](rustnative_core::Platform::run) returns when the run otherwise succeeded, and is
 //!   `#[non_exhaustive]`: an exhaustive `match` on it needs a `_ =>` arm.
 //!
+//! Since `tui-hosts`, a host's own [`term::Terminal`] says whether it is
+//! taken, [`term::Terminal::is_held`], which has no default: a session that
+//! goes on after its terminal was given back takes it again by the answer.
+//!
 //! Since U20c, [`model::RealizedNode`]'s `scroll` and `scroll_range`, and
 //! what [`model::TuiModel::scroll_to`] takes, are
 //! [`rustnative_core::ScrollOffset`] and [`rustnative_core::ContentSize`]

@@ -268,6 +268,10 @@ pub trait Terminal {
     /// already.
     fn restore(&mut self);
 
+    /// Whether the terminal is taken: not before it was, nor since it was
+    /// given back, by [`Self::restore`] or by anything else in the process.
+    fn is_held(&self) -> bool;
+
     /// Takes the terminal again after [`Self::restore`]; the session then
     /// sets its modes again.
     ///

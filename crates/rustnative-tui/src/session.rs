@@ -711,6 +711,7 @@ impl<T: Terminal> Session<T> {
         }
         self.channel.expire_reads(Instant::now());
         self.pump();
+        self.reclaim();
         let outbox = self.channel.take_outbox();
         self.write(&outbox);
         if self.quit {
@@ -789,6 +790,25 @@ impl<T: Terminal> Session<T> {
         self.enter();
         self.resized();
         self.lifecycle(Lifecycle::Resuming);
+    }
+
+    /// Takes the terminal again if it was given back while the run goes on:
+    /// by the panic hook, which cannot know that the application catches a
+    /// panic itself (`catch_unwind`, a foreign-function guard), or by the
+    /// application ([`crate::guard::restore`]). Asked wherever the session is
+    /// about to write or to wait, so no caller has to say what it caught;
+    /// everything is drawn again, over what was written meanwhile.
+    fn reclaim(&mut self) {
+        if self.quit || !self.entered || self.terminal.is_held() {
+            return;
+        }
+        if let Err(error) = self.terminal.retake() {
+            self.fail(SessionError::Io(error));
+            return;
+        }
+        self.enter();
+        self.full_redraw = true;
+        self.dirty = true;
     }
 
     /// Reports `transition` to the application, which saves its state
@@ -1157,6 +1177,7 @@ impl<T: Terminal> Session<T> {
         }
         // It can ask for the end too.
         self.answer_quit();
+        self.reclaim();
     }
 
     /// The steps of a frame, each inside the panic boundary of the window
@@ -1172,6 +1193,8 @@ impl<T: Terminal> Session<T> {
     }
 
     fn draw(&mut self) {
+        // What was rendered for this frame may have panicked and caught it.
+        self.reclaim();
         let now = self.now();
         let (columns, rows) = self.terminal.size();
         if self.shown.columns() != columns || self.shown.rows() != rows {
@@ -2526,6 +2549,66 @@ mod tests {
         fn update(&mut self, _event: Event) {}
     }
 
+    /// Has the terminal given back, once, where `at` says, as the panic hook
+    /// does for a panic the application catches itself.
+    struct GivesBack {
+        terminal: SyntheticTerminal,
+        at: Option<Moment>,
+    }
+
+    /// Where an application's own code runs in the loop's turn.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Moment {
+        /// In answer to an event, before a frame.
+        Update,
+        /// In the render a frame begins with.
+        Render,
+        /// In the render that a frame's own layout asks for, after it.
+        LaidOut,
+        /// There too, and the render then panics: that frame is not drawn.
+        Failing,
+    }
+
+    impl GivesBack {
+        fn reached(&mut self, moment: Moment) {
+            if self.at == Some(moment) {
+                self.at = None;
+                self.terminal.restore();
+            }
+        }
+    }
+
+    impl Component for GivesBack {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self { terminal: SyntheticTerminal::new(1, 1, Answers::silent()), at: None }
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("kept", "it goes on")
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            self.reached(Moment::Render);
+            if context.container_classes("kept").is_some() {
+                self.reached(Moment::LaidOut);
+                if self.at == Some(Moment::Failing) {
+                    self.reached(Moment::Failing);
+                    panic!("the render failed");
+                }
+            }
+            self.view()
+        }
+        fn update(&mut self, event: Event) {
+            if matches!(event, Event::TextInput { .. }) {
+                self.reached(Moment::Update);
+            }
+        }
+    }
+
     /// The synthetic terminal, panicking at a write of `fuse`, once or (when
     /// `lasting`) each time: a panic at the far end of a frame, past layout
     /// and painting, where the application runs none of its code.
@@ -2572,6 +2655,9 @@ mod tests {
         }
         fn restore(&mut self) {
             self.inner.restore();
+        }
+        fn is_held(&self) -> bool {
+            self.inner.is_held()
         }
         fn retake(&mut self) -> io::Result<()> {
             self.inner.retake()
@@ -2629,6 +2715,35 @@ mod tests {
         }
         assert_eq!(session.stats().frames, frames, "the loop rests");
         assert_eq!(session.next_timeout(), None);
+    }
+
+    // L6-F1, P1: wherever the application's code runs, the turn that gave
+    // the terminal back ends with it taken again, and no frame was drawn on
+    // the screen it was given back to.
+    #[test]
+    fn a_turn_never_ends_on_a_terminal_that_was_given_back() {
+        for moment in [Moment::Update, Moment::Render, Moment::LaidOut, Moment::Failing] {
+            let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+            let store = Store::new(Write::Take);
+            let root = GivesBack { terminal: terminal.clone(), at: Some(moment) };
+            let mut session = session(terminal.clone(), root, &store, false);
+            session.application_mut().set_panic_policy(PanicPolicy::ReportAndContinue);
+            session.start();
+            for _ in 0..2 {
+                turn(&mut session);
+                assert!(!terminal.is_given_back(), "{moment:?}");
+                terminal.send(b"x");
+            }
+            turn(&mut session);
+            assert!(!terminal.is_given_back(), "{moment:?}");
+            terminal.with_emulator(|emulator| {
+                assert!(emulator.on_alternate_screen(), "{moment:?}");
+                assert!(emulator.screen().text().contains("it goes on"), "{moment:?}");
+                assert_eq!(emulator.main_screen().text().trim(), "", "{moment:?}");
+            });
+            session.finish().expect("the final save");
+            assert!(terminal.is_given_back(), "{moment:?}: given back at the end");
+        }
     }
 
     // `LANG=C.UTF-8`, a container's, was the locale `C`.
