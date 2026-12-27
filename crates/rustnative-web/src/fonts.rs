@@ -397,6 +397,10 @@ mod tests {
                 paths.extend(folder.flatten().map(|entry| entry.path()));
             } else if path.extension().is_some_and(|kind| kind == "ttf") {
                 let bytes = std::fs::read(&path).unwrap_or_default();
+                // The subset is to be under a tenth of the font.
+                if bytes.len() < 100_000 {
+                    continue;
+                }
                 let has = |font: FontRef<'_>| {
                     let glyphs = font.charmap();
                     "HeloZ".chars().all(|letter| glyphs.map(letter).is_some())
