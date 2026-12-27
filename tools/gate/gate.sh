@@ -225,6 +225,37 @@ quarantine() {
         "$PYTHON" -I tools/ratchets/quarantine.py --wallclock
 }
 
+# under_no_panic <folder>: each function there under the `no-panic` crate's
+# attribute, as `<file>:<name>`.
+under_no_panic() {
+    grep -rl --include='*.rs' 'no_panic::no_panic' "$1" | tr '\n' '\0' | xargs -0 awk '
+        /^[ \t]*#\[.*no_panic\)?\]/ { want = 1; next }
+        want && match($0, /fn [a-z_0-9]+/) { print FILENAME ":" substr($0, RSTART + 3, RLENGTH - 3); want = 0 }'
+}
+
+# The small readers under a decoder are linked, optimized, with proof that no
+# panic is in them (the `no-panic` crate; plan U3). A whole decoder allocates,
+# and so may panic: the fuzz targets and property tests hold those.
+never_panics() {
+    local crate file name found crates=""
+    found="$(under_no_panic tools/gate/canaries | wc -l)"
+    [ "$found" -eq 3 ] || { echo "not the 3 functions planted in tools/gate/canaries/under_no_panic.rs"; return 1; }
+    # What nothing calls is not linked, and would pass unproved: each has a
+    # `#[used]` static that names it.
+    while IFS=: read -r file name; do
+        crate="${file#crates/}"
+        crates+="${crate%%/*}"$'\n'
+        grep -A1 -F '#[used]' "$file" | grep -qE "= $name;" || {
+            echo "$file: \`$name\` is under \`no_panic\` and in no \`#[used]\` static"
+            return 1
+        }
+    done < <(under_no_panic crates)
+    [ -n "$crates" ] || { echo "no function is under \`no_panic\`"; return 1; }
+    for crate in $(sort -u <<< "$crates"); do
+        cargo rustc -p "$crate" --lib --profile=test -- --cfg never_panics -C opt-level=3 -C debug-assertions=off -C overflow-checks=off || return 1
+    done
+}
+
 ci_scripts() {
     "$PYTHON" -I tools/gate/targets.py --self-test &&
         "$PYTHON" -I tools/gate/targets.py --lint &&
@@ -265,6 +296,7 @@ step publishable publishable
 step pinned-actions workflows 6 pinned_actions
 step toolchains workflows 4 toolchains_agree
 step repeated workflows 5 no_step_repeated
+step never-panics never_panics
 step ci-scripts ci_scripts
 # Not in the gate that the self-test runs, whose cargo and Python are none.
 [ "$PYTHON" = true ] || step gate-self-test "$BASH" tools/gate/gate.sh --self-test

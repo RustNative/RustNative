@@ -78,6 +78,8 @@ os-random = ["dep:getrandom"]
 inspect-in-release = []
 
 [dev-dependencies]
+# A release-mode test build proves at link time that a decoder cannot panic.
+no-panic = "0.1"
 tokio = { workspace = true, features = ["macros", "test-util"] }
 proptest = "1"
 # The flexbox the layout engine is compared with (`tests/property_tests.rs`).

@@ -616,18 +616,11 @@ impl Packet {
         max_size: usize,
     ) -> Result<Self, MqttError> {
         let header = stream.read_u8().await?;
-        let mut length = 0usize;
-        let mut shift = 0;
-        loop {
-            let byte = stream.read_u8().await?;
-            length |= usize::from(byte & 0x7F) << shift;
-            if byte & 0x80 == 0 {
-                break;
-            }
-            shift += 7;
-            if shift > 21 {
-                return Err(MqttError::LengthTooLong);
-            }
+        let (mut length, mut last) = (0, false);
+        let mut index = 0;
+        while !last {
+            (length, last) = with_length_byte(length, index, stream.read_u8().await?)?;
+            index += 1;
         }
         if length > max_size {
             return Err(MqttError::TooLarge { length, limit: max_size });
@@ -637,6 +630,22 @@ impl Packet {
         Self::decode(header, &body)
     }
 }
+
+/// `length` with byte `index` of a packet's length added, and whether that
+/// was the last one: four bytes at the most.
+#[cfg_attr(never_panics, no_panic::no_panic)]
+fn with_length_byte(length: usize, index: u32, byte: u8) -> Result<(usize, bool), MqttError> {
+    let last = byte & 0x80 == 0;
+    if index > 3 || (index == 3 && !last) {
+        return Err(MqttError::LengthTooLong);
+    }
+    Ok((length | usize::from(byte & 0x7F) << (7 * index), last))
+}
+
+/// Links it for the proof: what nothing calls is left out, and proves nothing.
+#[cfg(never_panics)]
+#[used]
+static LINKED: fn(usize, u32, u8) -> Result<(usize, bool), MqttError> = with_length_byte;
 
 /// Who a connection is, and what it may do.
 pub trait Authority: Send + Sync + 'static {

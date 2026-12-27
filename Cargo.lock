@@ -1863,6 +1863,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "685a9ac4b61f4e728e1d2c6a7844609c16527aeb5e6c865915c08e619c16410f"
 
 [[package]]
+name = "no-panic"
+version = "0.1.38"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c47cd32132b920a84d97376dec83eb181c4f7893c7fbb426a6fd3fa0589e93d"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.4",
+]
+
+[[package]]
 name = "notes-shared"
 version = "0.1.0"
 dependencies = [
@@ -2555,6 +2566,7 @@ dependencies = [
  "futures-core",
  "getrandom 0.3.4",
  "loom",
+ "no-panic",
  "parking_lot",
  "proptest",
  "rustix",
@@ -2782,6 +2794,7 @@ dependencies = [
  "http",
  "hyper",
  "hyper-util",
+ "no-panic",
  "proptest",
  "rustnative-core",
  "rustnative-server",

@@ -170,6 +170,7 @@ fn put(out: &mut Vec<u8>, mut value: u64) {
     }
 }
 
+#[cfg_attr(never_panics, no_panic::no_panic)]
 fn take(bytes: &[u8], at: &mut usize) -> Result<u64, CompactError> {
     let mut value = 0u64;
     for shift in (0..64).step_by(7) {
@@ -181,6 +182,28 @@ fn take(bytes: &[u8], at: &mut usize) -> Result<u64, CompactError> {
         }
     }
     Err(CompactError::Truncated)
+}
+
+/// The bytes of a text: their number, then they themselves.
+#[cfg_attr(never_panics, no_panic::no_panic)]
+fn text<'a>(bytes: &'a [u8], at: &mut usize) -> Result<&'a [u8], CompactError> {
+    let length = usize::try_from(take(bytes, at)?).map_err(|_| CompactError::Truncated)?;
+    let end = at.checked_add(length).ok_or(CompactError::Truncated)?;
+    let text = bytes.get(*at..end).ok_or(CompactError::Truncated)?;
+    *at = end;
+    Ok(text)
+}
+
+/// Links them for the proof: what nothing calls is left out, and proves
+/// nothing.
+#[cfg(never_panics)]
+mod linked {
+    use super::{CompactError, take, text};
+
+    #[used]
+    static TAKE: fn(&[u8], &mut usize) -> Result<u64, CompactError> = take;
+    #[used]
+    static TEXT: for<'a> fn(&'a [u8], &mut usize) -> Result<&'a [u8], CompactError> = text;
 }
 
 /// Appends one frame: message `id` of `table` with `args`.
@@ -230,12 +253,8 @@ pub fn decode(bytes: &[u8], table: &FormatTable) -> Result<Vec<String>, CompactE
             args.push(match tag {
                 0 => Arg::Int(take(bytes, &mut at)?),
                 1 => {
-                    let length = usize::try_from(take(bytes, &mut at)?)
-                        .map_err(|_| CompactError::Truncated)?;
-                    let end = at.checked_add(length).ok_or(CompactError::Truncated)?;
-                    let text = bytes.get(at..end).ok_or(CompactError::Truncated)?;
-                    at = end;
-                    Arg::Text(String::from_utf8(text.to_vec()).map_err(|_| CompactError::BadText)?)
+                    let text = text(bytes, &mut at)?.to_vec();
+                    Arg::Text(String::from_utf8(text).map_err(|_| CompactError::BadText)?)
                 }
                 other => return Err(CompactError::BadTag(other)),
             });
