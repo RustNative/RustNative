@@ -37,7 +37,10 @@ pub enum QoS {
     AtMostOnce,
     /// At least once; duplicates possible.
     AtLeastOnce,
-    /// Exactly once.
+    /// Exactly once, to a client that remembers its packet ids across
+    /// connections. [`crate::mqtt::MqttClient`] does not: with it this holds
+    /// within one connection, and a command that must not run twice needs an
+    /// id of its own.
     ExactlyOnce,
 }
 
@@ -195,8 +198,9 @@ pub struct BrokerLimits {
     /// (default 7 days); then it is forgotten with its queue.
     pub session_expiry: Duration,
     /// Messages buffered for one session: its connection's buffer, and
-    /// separately its queue while it is away (default 1 000 each). See
-    /// the module docs for what happens past it.
+    /// separately its queue while it is away, with what it had not
+    /// acknowledged (default 1 000 each). See the module docs for what
+    /// happens past it.
     pub max_queued: usize,
     /// How long one publish waits for room in its subscribers' buffers,
     /// all of them together, before those still full are disconnected
@@ -243,7 +247,34 @@ struct Session {
     clean: bool,
     /// Exactly-once packet ids received and not yet released (`PUBREL`).
     awaiting_release: BTreeSet<u16>,
+    /// What was sent over MQTT and is not acknowledged. The session holds it
+    /// and not the connection: the next one repeats it under the same ids,
+    /// by which the client knows what it has already (MQTT 3.1.1 §4.4).
+    inflight: Inflight,
     dropped: u64,
+}
+
+/// The deliveries of a session that its client has not acknowledged.
+#[derive(Default)]
+struct Inflight {
+    /// By packet id: when it was sent, and the message, or `None` once the
+    /// client has it (`PUBREC`) and only the end of the exchange is open.
+    unacknowledged: BTreeMap<u16, (u64, Option<BusMessage>)>,
+    last_id: u16,
+    sent: u64,
+}
+
+impl Inflight {
+    /// Keeps `message`, or the end of its exchange, as the newest under `id`.
+    fn keep(&mut self, id: u16, message: Option<BusMessage>) {
+        self.sent += 1;
+        self.unacknowledged.insert(id, (self.sent, message));
+    }
+
+    /// How many messages the client may not have yet.
+    fn messages(&self) -> usize {
+        self.unacknowledged.values().filter(|(_, message)| message.is_some()).count()
+    }
 }
 
 /// A delivery that found its session's buffer full: the publisher waits
@@ -269,6 +300,7 @@ impl Session {
             will: None,
             clean: true,
             awaiting_release: BTreeSet::new(),
+            inflight: Inflight::default(),
             dropped: 0,
         }
     }
@@ -307,10 +339,16 @@ impl Session {
         None
     }
 
+    /// How many messages the session holds for its return: its queue, and
+    /// what was sent and not acknowledged.
+    fn held(&self) -> usize {
+        self.queued.len() + self.inflight.messages()
+    }
+
     /// Queues `message` for a persistent session's return, within bound.
     fn keep(&mut self, message: BusMessage, max_queued: usize) {
         if !self.clean && message.qos != QoS::AtMostOnce {
-            if self.queued.len() < max_queued {
+            if self.held() < max_queued {
                 self.queued.push_back(message);
                 return;
             }
@@ -506,11 +544,11 @@ impl Broker {
     /// the publisher one wait, not N.
     async fn wait_for(&self, blocked: Vec<Blocked>) {
         let deadline = tokio::time::Instant::now() + self.state().limits.max_delivery_wait;
-        for blocked in blocked {
-            let sent =
-                tokio::time::timeout_at(deadline, blocked.sender.send(blocked.message.clone()))
-                    .await;
-            if !matches!(sent, Ok(Ok(()))) {
+        let mut owed = Owed { broker: self, blocked: blocked.into() };
+        while let Some(blocked) = owed.blocked.front() {
+            let sending = blocked.sender.send(blocked.message.clone());
+            let sent = tokio::time::timeout_at(deadline, sending).await;
+            if let (Some(blocked), false) = (owed.blocked.pop_front(), matches!(sent, Ok(Ok(())))) {
                 self.state().give_up(blocked);
             }
         }
@@ -521,6 +559,26 @@ impl Broker {
     #[must_use]
     pub fn dropped(&self, client_id: &str) -> u64 {
         self.state().sessions.get(client_id).map_or(0, |session| session.dropped)
+    }
+}
+
+/// The deliveries a publish still waits for. One that is dropped as it waits
+/// ends as when the time is over: who has room by now gets the message, and
+/// the others are given up. The sender of an exactly-once
+/// message is never asked for it again, so nobody else would deliver them
+/// (L9-F37).
+struct Owed<'a> {
+    broker: &'a Broker,
+    blocked: VecDeque<Blocked>,
+}
+
+impl Drop for Owed<'_> {
+    fn drop(&mut self) {
+        for blocked in std::mem::take(&mut self.blocked) {
+            if blocked.sender.try_send(blocked.message.clone()).is_err() {
+                self.broker.state().give_up(blocked);
+            }
+        }
     }
 }
 
@@ -609,35 +667,115 @@ impl LocalBus {
 
     /// Publishes an exactly-once message the client sent with `packet_id`,
     /// as [`LocalBus::publish_waiting`]: a retransmission while the id is
-    /// unreleased is not delivered again.
-    pub(crate) async fn publish_exactly_once(&self, message: &BusMessage, packet_id: u16) {
+    /// unreleased is not delivered again. `false` when a newer attachment
+    /// holds the session: nothing was delivered, and the client must not be
+    /// told that it was (it sends the message again there).
+    #[must_use]
+    pub(crate) async fn publish_exactly_once(&self, message: &BusMessage, packet_id: u16) -> bool {
         let blocked = {
             let mut state = self.broker.state();
-            let Some(session) = state.owned(&self.client_id, self.generation) else { return };
+            let Some(session) = state.owned(&self.client_id, self.generation) else {
+                return false;
+            };
             if !session.awaiting_release.insert(packet_id) {
-                return;
+                return true;
             }
             state.route(message)
         };
         self.broker.wait_for(blocked).await;
+        true
+    }
+
+    /// Runs `work` on the session; `None` when a newer attachment holds it.
+    fn session<T>(&self, work: impl FnOnce(&mut Session) -> T) -> Option<T> {
+        self.broker.state().owned(&self.client_id, self.generation).map(work)
     }
 
     /// The client released `packet_id` (`PUBREL`): the id may carry a new
-    /// message now (L9-F37).
-    pub(crate) fn release(&self, packet_id: u16) {
-        if let Some(session) = self.broker.state().owned(&self.client_id, self.generation) {
-            session.awaiting_release.remove(&packet_id);
+    /// message now (L9-F37). `false` when a newer attachment holds the
+    /// session, where the id is still taken.
+    #[must_use]
+    pub(crate) fn release(&self, packet_id: u16) -> bool {
+        self.session(|session| session.awaiting_release.remove(&packet_id)).is_some()
+    }
+
+    /// What earlier attachments sent and the client has not acknowledged, in
+    /// the order to repeat it: a message, or `None` for the end (`PUBREL`)
+    /// of an exchange whose message the client has.
+    pub(crate) fn unacknowledged(&self) -> Vec<(u16, Option<BusMessage>)> {
+        let mut unacknowledged: Vec<_> = self
+            .session(|session| {
+                let held = &session.inflight.unacknowledged;
+                held.iter().map(|(id, (order, message))| (*order, *id, message.clone())).collect()
+            })
+            .unwrap_or_default();
+        unacknowledged.sort_by_key(|(order, ..)| *order);
+        unacknowledged.into_iter().map(|(_, id, message)| (id, message)).collect()
+    }
+
+    /// How many deliveries wait for an acknowledgement.
+    pub(crate) fn inflight(&self) -> usize {
+        self.session(|session| session.inflight.unacknowledged.len()).unwrap_or(0)
+    }
+
+    /// A packet id that no unacknowledged delivery has; `None` when a newer
+    /// attachment holds the session.
+    pub(crate) fn next_id(&self) -> Option<u16> {
+        self.session(|session| {
+            let inflight = &mut session.inflight;
+            loop {
+                inflight.last_id = inflight.last_id.wrapping_add(1).max(1);
+                if !inflight.unacknowledged.contains_key(&inflight.last_id) {
+                    break inflight.last_id;
+                }
+            }
+        })
+    }
+
+    /// Keeps `message`, about to be sent as `packet_id`, until the client
+    /// acknowledges it.
+    ///
+    /// # Errors
+    ///
+    /// The message, when a newer attachment holds the session: it must not
+    /// be sent here.
+    pub(crate) fn sending(&self, packet_id: u16, message: BusMessage) -> Result<(), BusMessage> {
+        let mut state = self.broker.state();
+        match state.owned(&self.client_id, self.generation) {
+            Some(session) => {
+                session.inflight.keep(packet_id, Some(message));
+                Ok(())
+            }
+            None => Err(message),
         }
     }
 
+    /// The client has the exactly-once message `packet_id` (`PUBREC`): it is
+    /// never sent again, only the end of its exchange is (`PUBREL`). `false`
+    /// when a newer attachment holds the session: that one repeats the
+    /// message, so the client must not be told to forget the id.
+    #[must_use]
+    pub(crate) fn received(&self, packet_id: u16) -> bool {
+        self.session(|session| {
+            if session.inflight.unacknowledged.contains_key(&packet_id) {
+                session.inflight.keep(packet_id, None);
+            }
+        })
+        .is_some()
+    }
+
+    /// The exchange of `packet_id` is over (`PUBACK`, `PUBCOMP`).
+    pub(crate) fn acknowledged(&self, packet_id: u16) {
+        self.session(|session| session.inflight.unacknowledged.remove(&packet_id));
+    }
+
     /// Ends this attachment's deliveries and puts back what it had not
-    /// delivered: `unacknowledged` (oldest first), then what was still
-    /// buffered. A persistent session gets them back, ahead of anything
-    /// queued since (or redelivered to its newer attachment); a clean
-    /// session gets nothing back.
-    pub(crate) fn hand_back(&mut self, unacknowledged: Vec<BusMessage>) {
+    /// sent: `unsent`, then what was still buffered. A persistent session
+    /// gets them back, ahead of anything queued since (or redelivered to its
+    /// newer attachment); a clean session gets nothing back.
+    pub(crate) fn hand_back(&mut self, unsent: Option<BusMessage>) {
         self.incoming.close();
-        let mut messages = unacknowledged;
+        let mut messages: Vec<BusMessage> = unsent.into_iter().collect();
         while let Ok(message) = self.incoming.try_recv() {
             messages.push(message);
         }
@@ -662,8 +800,7 @@ impl LocalBus {
         for message in messages.into_iter().rev() {
             session.queued.push_front(message);
         }
-        while session.queued.len() > max_queued {
-            session.queued.pop_back();
+        while session.held() > max_queued && session.queued.pop_back().is_some() {
             session.dropped += 1;
         }
     }

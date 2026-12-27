@@ -527,6 +527,14 @@ process. A member whose heartbeats stop is dropped after the timeout.
   (`AtMostOnce`, `AtLeastOnce`, or `ExactlyOnce`). The bus also supports
   retained values, a last will, and persistent sessions that queue while
   the device is away.
+  - **Exactly once** is kept by the broker across broken connections: a
+    persistent session repeats a message under its first packet id until the
+    client has said it has it, and never after. It takes a client that
+    remembers its ids too. `MqttClient` does not: with it, exactly once
+    holds within one connection, and after a break a message may arrive
+    again, or one it was publishing not at all. Give a command that must not
+    run twice an id of its own, and have the device pass over an id it has
+    seen.
   - `Broker` holds these semantics.
   - `LocalBus` is an in-process client.
   - `mqtt` carries the same broker over MQTT 3.1.1: a packet codec, a

@@ -4,6 +4,24 @@
 //! publish and subscribe at all three `QoS` levels (with acknowledgement
 //! and redelivery), retained messages, keep-alive, and disconnect.
 //!
+//! # Exactly once, and where it ends
+//!
+//! The broker keeps its side of an exactly-once exchange with the session,
+//! not the connection: whatever breaks in between, a persistent session's
+//! next connection repeats a message under its first packet id until the
+//! client says it has it (`PUBREC`), and after that only the end of the
+//! exchange (`PUBREL`). A client that remembers its ids across connections, as
+//! MQTT asks of it, gets each message once.
+//!
+//! [`MqttClient`] does not remember them: **with it, exactly once holds
+//! within one connection.** If a connection breaks before the broker has
+//! heard that a message arrived, the next one delivers it again. A message
+//! that this client was publishing when the connection broke may not have
+//! arrived, and in a persistent session a later one that gets its packet id
+//! may be taken for it: publish such messages from a clean session. Give a
+//! command that must not run twice an id of its own, and have the device pass
+//! over an id it has seen.
+//!
 //! # Access
 //!
 //! An [`MqttServer`] is made with an [`Authority`], which decides who a
@@ -895,37 +913,53 @@ impl MqttServer {
                 }
             }
         }));
-        let mut next_id: u16 = 0;
-        // Unacknowledged deliveries by packet id, with their send order.
-        let mut inflight: BTreeMap<u16, (u64, BusMessage)> = BTreeMap::new();
-        let mut sent: u64 = 0;
+        // What an earlier connection sent and the client did not acknowledge
+        // comes first, under the ids it had: by them the client knows what
+        // it has already.
+        let mut open = true;
+        for (id, message) in bus.unacknowledged() {
+            let packet = match message {
+                Some(message) => Packet::Publish { message, id: Some(id), duplicate: true },
+                None => Packet::PubRel(id),
+            };
+            open = send(&mut writer, &packet, idle).await;
+            if !open {
+                break;
+            }
+        }
+        // A delivery taken from the buffer that a newer connection has to send.
+        let mut unsent = None;
         let mut graceful = false;
         let kicked = bus.kicked();
-        loop {
+        while open {
+            let room = bus.inflight() < self.limits.max_inflight;
             tokio::select! {
                 // Taken over, or fallen behind: end even while waiting
                 // for acknowledgements.
                 () = kicked.notified() => break,
-                delivery = bus.incoming.recv(), if inflight.len() < self.limits.max_inflight => {
+                delivery = bus.incoming.recv(), if room => {
                     // `None`: the session dropped this connection.
                     let Some(message) = delivery else { break };
-                    let id = (message.qos != QoS::AtMostOnce).then(|| loop {
-                        next_id = next_id.wrapping_add(1).max(1);
-                        if !inflight.contains_key(&next_id) {
-                            break next_id;
-                        }
-                    });
+                    let id = if message.qos == QoS::AtMostOnce {
+                        None
+                    } else {
+                        let Some(id) = bus.next_id() else {
+                            unsent = Some(message);
+                            break;
+                        };
+                        Some(id)
+                    };
                     let packet = Packet::Publish { message, id, duplicate: false };
                     // A message MQTT cannot carry (a topic past 65 535
                     // bytes, published by the server) is not delivered.
                     let Ok(bytes) = packet.encode() else { continue };
                     if let (Some(id), Packet::Publish { message, .. }) = (id, packet) {
-                        sent += 1;
-                        inflight.insert(id, (sent, message));
+                        if let Err(message) = bus.sending(id, message) {
+                            unsent = Some(message);
+                            break;
+                        }
                     }
-                    if !write(&mut writer, &bytes, idle).await {
-                        break;
-                    }
+                    open = write(&mut writer, &bytes, idle).await;
                 }
                 packet = packets.recv() => {
                     let Some(packet) = packet else { break };
@@ -939,13 +973,31 @@ impl MqttServer {
                                 // Acknowledged only once every subscriber has
                                 // it or its persistent session keeps it.
                                 (QoS::AtLeastOnce, Some(id)) => { bus.publish_waiting(&message).await; Some(Packet::PubAck(id)) }
-                                (QoS::ExactlyOnce, Some(id)) => { bus.publish_exactly_once(&message, id).await; Some(Packet::PubRec(id)) }
+                                // A newer connection has the session: the
+                                // client goes on there, and an answer from
+                                // here would have it forget the exchange.
+                                (QoS::ExactlyOnce, Some(id)) => {
+                                    if !bus.publish_exactly_once(&message, id).await {
+                                        break;
+                                    }
+                                    Some(Packet::PubRec(id))
+                                }
                                 _ => None,
                             }
                         }
-                        Packet::PubRel(id) => { bus.release(id); Some(Packet::PubComp(id)) }
-                        Packet::PubAck(id) | Packet::PubComp(id) => { inflight.remove(&id); None }
-                        Packet::PubRec(id) => Some(Packet::PubRel(id)),
+                        Packet::PubRel(id) => {
+                            if !bus.release(id) {
+                                break;
+                            }
+                            Some(Packet::PubComp(id))
+                        }
+                        Packet::PubAck(id) | Packet::PubComp(id) => { bus.acknowledged(id); None }
+                        Packet::PubRec(id) => {
+                            if !bus.received(id) {
+                                break;
+                            }
+                            Some(Packet::PubRel(id))
+                        }
                         Packet::Subscribe { id, filters } => {
                             let granted = filters
                                 .iter()
@@ -964,19 +1016,15 @@ impl MqttServer {
                     };
                     if let Some(reply) = reply {
                         let Ok(bytes) = reply.encode() else { break };
-                        if !write(&mut writer, &bytes, idle).await {
-                            break;
-                        }
+                        open = write(&mut writer, &bytes, idle).await;
                     }
                 }
             }
         }
         reading.abort();
-        // Unacknowledged and still-buffered deliveries go back to a
-        // persistent session, oldest first.
-        let mut unacknowledged: Vec<(u64, BusMessage)> = inflight.into_values().collect();
-        unacknowledged.sort_by_key(|(order, _)| *order);
-        bus.hand_back(unacknowledged.into_iter().map(|(_, message)| message).collect());
+        // What was never sent goes back to a persistent session; it holds
+        // what was sent and not acknowledged already.
+        bus.hand_back(unsent);
         if graceful {
             bus.disconnect();
         } else {
@@ -1066,6 +1114,12 @@ const CLIENT_INCOMING: usize = 1024;
 const SUBACK_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// An MQTT client.
+///
+/// Each one begins without a memory of the packet ids before it. So **exactly
+/// once ([`QoS::ExactlyOnce`]) holds within one connection only**: after a
+/// break a message may be delivered again by the next, and one that was being
+/// published may be missing. Give a command that must not run twice an id of
+/// its own, and have the device pass over an id it has seen.
 pub struct MqttClient {
     writer: Writer,
     /// What arrives (acknowledged once it is in this buffer of
@@ -1225,7 +1279,9 @@ impl MqttClient {
     }
 
     /// Publishes. At `QoS` 1 and 2 it takes a packet id no unacknowledged
-    /// message holds, waiting if all 65 535 are in flight.
+    /// message holds, waiting if all 65 535 are in flight. It does not wait
+    /// for the acknowledgement: if the connection breaks, the message may not
+    /// have arrived, and no later connection sends it again.
     ///
     /// # Errors
     ///
