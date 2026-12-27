@@ -777,7 +777,7 @@ mod layout_laws {
         /// without panicking and without negative geometry.
         #[test]
         fn extreme_sizes_saturate(
-            pick in proptest::collection::vec(0usize..4, 6),
+            pick in proptest::collection::vec(0usize..4, 7),
             viewport in 0usize..3,
         ) {
             const EXTREMES: [i32; 4] = [0, 1, i32::MAX, i32::MAX - 1];
@@ -790,7 +790,8 @@ mod layout_laws {
                     Constraints::new()
                         .with_min_width(value(3))
                         .with_max_width(value(4))
-                        .with_min_height(value(5)),
+                        .with_min_height(value(5))
+                        .with_max_height(value(6)),
                 );
             let shapes = [
                 Shape::Leaf { text: 3, layout: layout_style },
