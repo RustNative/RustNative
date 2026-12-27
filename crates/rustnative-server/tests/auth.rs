@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use bytes::Bytes;
-use http::{Request, StatusCode};
+use http::{HeaderValue, Request, StatusCode};
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{DerSignature, SigningKey};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError};
@@ -114,6 +114,61 @@ async fn a_session_signs_in_and_policies_guard_routes() {
         get_with(&service, "/me", Some(("cookie", tampered))).await.status(),
         StatusCode::UNAUTHORIZED
     );
+}
+
+/// A person whose type is read from JSON and never written.
+#[derive(Clone, Deserialize)]
+struct ReadOnly {
+    #[expect(dead_code, reason = "read from the token, to tell two people apart")]
+    name: String,
+}
+
+impl Serialize for ReadOnly {
+    fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        Err(serde::ser::Error::custom("never written"))
+    }
+}
+
+// L8-F7 (sibling): both had the owner of everyone signed out, so a write one
+// of them queued was run as the other.
+#[tokio::test]
+async fn people_whose_principal_does_not_serialize_have_an_owner_each() {
+    let (before, after) =
+        Sessions::new(&Secret::new([7; 32]), Duration::from_secs(3600)).middleware();
+    let service = ServerApp::new()
+        .before(before)
+        .after(after)
+        .before(Authentication::<ReadOnly>::sessions().tokens(signer()).middleware())
+        .route("/write", post(admin).csrf_exempt().signed_in::<ReadOnly>())
+        .into_service();
+    // A write's answer names its owner; a page that may be shared does not.
+    let write = |name: &str, minutes: u64, owner: Option<HeaderValue>| {
+        let lifetime = Duration::from_secs(60 * minutes);
+        let token = signer().issue(format!(r#"{{"name":"{name}"}}"#), lifetime);
+        let mut request =
+            Request::post("/write").header("authorization", format!("Bearer {token}"));
+        if let Some(owner) = owner {
+            request = request.header("x-rn-owner", owner);
+        }
+        service.handle(request.body(Bytes::new()).unwrap(), None)
+    };
+    let mut owners = Vec::new();
+    for (name, minutes) in [("Ada", 1), ("Bob", 1), ("Ada", 2)] {
+        let answer = write(name, minutes, None).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        owners.push(answer.headers()["x-rn-owner"].clone());
+    }
+    assert_ne!(owners[0], owners[1]);
+    assert_eq!(owners[0], owners[2], "the same after her token was renewed");
+    // It reaches queues and pages: a keyed digest, not who she is.
+    let ada = owners[0].to_str().unwrap();
+    assert!(ada.len() == 32 && ada.bytes().all(|byte| byte.is_ascii_hexdigit()), "{ada}");
+
+    // What Ada queued runs for her, and not for Bob.
+    for (name, status) in [("Bob", StatusCode::FORBIDDEN), ("Ada", StatusCode::OK)] {
+        let answer = write(name, 1, Some(owners[0].clone())).await;
+        assert_eq!(answer.status(), status, "{name}");
+    }
 }
 
 #[tokio::test]
