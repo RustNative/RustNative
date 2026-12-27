@@ -40,7 +40,7 @@ getrandom = "0.2"
 base64 = "0.22"
 async-trait.workspace = true
 rustnative-server-macros.workspace = true
-rusqlite = { version = "0.40", default-features = false, features = ["bundled"], optional = true }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled"], optional = true }
 aes-gcm = "0.10"
 argon2 = { version = "0.5", features = ["std"] }
 p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }

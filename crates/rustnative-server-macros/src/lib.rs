@@ -333,7 +333,7 @@ fn columns(
     let may_add_nulls = may_add_nulls(connection, sql)?;
     let mut fields = HashSet::new();
     let mut columns = Vec::new();
-    for (column, origin) in statement.columns().iter().zip(statement.columns_with_metadata()) {
+    for (column, origin) in statement.columns().zip(statement.columns_with_metadata()) {
         let field = field(column.name());
         if !fields.insert(field.to_string()) {
             return Err(ColumnError::Twice(column.name().to_owned()));

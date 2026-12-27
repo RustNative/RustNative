@@ -4,16 +4,6 @@ yanked = "deny"
 # use is not exposed, and what lifts it (OWED.md, Task 1.6). `.cargo/audit.toml`
 # mirrors this list for `cargo audit`.
 ignore = [
-    # Bundled C SQLite before 3.54 returns stale page-cache bytes when it opens
-    # a database whose `-wal` file has a different page size. The fix is in
-    # libsqlite3-sys 0.39 / rusqlite 0.41, which declare Rust 1.88 / 1.89: within
-    # the MSRV (1.91), and the upgrade is owed. rusqlite opens the application's own database
-    # (rustnative-server `db`, which rustnative-durable `local` goes through),
-    # in-memory databases (the schema check and the server macros), and the
-    # file a developer names to `rustnative db`. None opens a database and
-    # `-wal` pair that a less trusted party wrote, which the advisory needs;
-    # a developer who runs `rustnative db` on a stranger's files is the residue.
-    { id = "RUSTSEC-2026-0459", reason = "the upgrade to rusqlite 0.41 is owed; only app-owned database files are opened" },
     # crypto-bigint 0.5 under p256 0.13 (the server's passkeys and Web Push).
     # The fix is in crypto-bigint 0.7.9, reached through p256 0.14 /
     # elliptic-curve 0.14, which declare Rust 1.87: within the MSRV (1.91), and

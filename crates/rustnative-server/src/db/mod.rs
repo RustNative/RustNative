@@ -532,9 +532,11 @@ impl Db {
     /// Runs `work` on the connection reserved beside the pool: how a queue
     /// renews a lease from inside the task that may hold every pooled
     /// connection, so a healthy worker always renews in time. Keep `work`
-    /// to one short statement; it never waits for the pool.
-    pub fn reserved<T>(&self, work: impl FnOnce(&Connection) -> T) -> T {
-        work(&self.pool.reserved.lock().unwrap_or_else(PoisonError::into_inner))
+    /// to one short statement; it never waits for the pool. (Migration,
+    /// 2026-12: it is given to `work` to change, as by [`Self::run`]:
+    /// `rusqlite` 0.41 sets a handler on no other.)
+    pub fn reserved<T>(&self, work: impl FnOnce(&mut Connection) -> T) -> T {
+        work(&mut self.pool.reserved.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
     /// Runs `work` with a connection to read with on the blocking pool, at

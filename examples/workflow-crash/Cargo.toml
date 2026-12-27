@@ -21,6 +21,6 @@ workspace = true
 rustnative-durable.workspace = true
 rustnative-server.workspace = true
 async-trait.workspace = true
-rusqlite = { version = "0.40", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.41", default-features = false, features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 tokio = { workspace = true, features = ["rt", "macros", "time"] }
