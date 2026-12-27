@@ -550,6 +550,8 @@ jobs:
     # pure logic, and the server's security-critical files. The scores are
     # in the run summary and the artifact; `docs/quality/mutation-scores.md`
     # is updated by hand when they are reviewed (no bot commits to master).
+    # The update channel and the server's files must reach 90 % (task 4.2);
+    # the others' scores are told only.
     name: mutants (${{ matrix.package }})
     if: github.event.schedule == '0 3 * * 0' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -561,11 +563,13 @@ jobs:
         include:
           - package: rustnative-types
           - package: rustnative-update
+            bar: --least 90
           - package: rustnative-i18n
           - package: rustnative-markup
           - package: rustnative-style
           - package: rustnative-server
             files: --file 'crates/rustnative-server/src/auth/**' --file crates/rustnative-server/src/security.rs --file crates/rustnative-server/src/cache.rs
+            bar: --least 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -580,12 +584,16 @@ jobs:
       - name: GTK 4 and libsoup 3 (the workspace builds the Linux backend)
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
       - name: cargo mutants -p ${{ matrix.package }}
-        run: cargo mutants -p ${{ matrix.package }} ${{ matrix.files }} --no-shuffle --output mutants
-      - name: score
-        if: always()
+        # 2 is a mutant missed and 3 one that ran out of time: the score's to
+        # judge. Anything else is a run that did not work.
         run: |
-          count() { if [ -f "mutants/mutants.out/$1.txt" ]; then wc -l < "mutants/mutants.out/$1.txt"; else echo 0; fi; }
-          echo "| ${{ matrix.package }} | $(count caught) caught | $(count missed) missed | $(count timeout) timeout | $(count unviable) unviable |" | tee -a "$GITHUB_STEP_SUMMARY"
+          code=0
+          cargo mutants -p ${{ matrix.package }} ${{ matrix.files }} --no-shuffle --output mutants || code=$?
+          case $code in 0 | 2 | 3) ;; *) exit $code ;; esac
+      - name: the score
+        if: always()
+        shell: bash
+        run: python3 -I tools/gate/mutants.py ${{ matrix.package }} mutants/mutants.out ${{ matrix.bar }} | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

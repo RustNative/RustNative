@@ -143,7 +143,7 @@ workflow = "nightly.yml"
 job = "mutants-weekly"
 owner = "omar"
 expires = 2027-03-31
-reason = "new (task 1.8): report only until scores are reviewed into docs/quality/mutation-scores.md"
+reason = "new (tasks 1.8, 4.2): fails under 90 % for the update channel and the server's critical files, and has never run; blocking after its first green run"
 
 [[gate]]
 workflow = "ci.yml"
