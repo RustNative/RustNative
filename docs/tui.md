@@ -137,7 +137,10 @@ whether its content overflows or not: content is laid out beside the bar,
 never under it, and does not reflow as it grows past the container
 (`IntrinsicMeasurer::scroll_gutter`). A row with `Overflow::Scroll` scrolls
 sideways, with no bar; it gives up the column and draws the bar only while
-its content is also higher than it. A widget draws only on the cells that
+its content is also higher than it. The outermost container scrolls
+whatever its overflow when its content is longer than the window, which a
+person cannot always make larger; any other scrolls only when it is asked
+to, as on every host. A widget draws only on the cells that
 show of it, and only a shown cell takes a click.
 
 **Editing** moves by grapheme cluster, by word with Ctrl, to line or text

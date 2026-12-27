@@ -7,8 +7,8 @@ use std::rc::Rc;
 
 use rustnative_conformance::host::HeadlessHost;
 use rustnative_conformance::suites;
-use rustnative_conformance::walk::{Step, Walk, steps};
-use rustnative_core::{Component, LayoutDirection, Locale, Rect, Size, Window};
+use rustnative_conformance::walk::{Step, Walk, steps, turns};
+use rustnative_core::{Axis, Component, LayoutDirection, Locale, Rect, Size, Window};
 use rustnative_headless::{HeadlessApp, Query, QueryError};
 
 #[test]
@@ -126,8 +126,10 @@ fn reduced_motion_ends_what_is_moving() {
 type Lies = (&'static str, [Rect; 3], LayoutDirection);
 
 /// Where each node of `walk` lies, what is seen of it and of its content, and
-/// how it reads, in one window that shows its trees in turn.
-fn walked(walk: &[Step]) -> Result<Vec<Vec<Lies>>, QueryError> {
+/// how it reads, in one window that shows its trees in turn and is scrolled in
+/// between; or, of the one `alone`, in a window scrolled to where the other
+/// must still be.
+fn walked(walk: &[Step], alone: bool) -> Result<Vec<Vec<Lies>>, QueryError> {
     let shown = Rc::new(RefCell::new(walk[0].view.clone()));
     let own = Rc::clone(&shown);
     let window = Window::new("walk", Size::new(400, 700));
@@ -137,13 +139,37 @@ fn walked(walk: &[Step]) -> Result<Vec<Vec<Lies>>, QueryError> {
         *shown.borrow_mut() = step.view.clone();
         app.application_mut().set_locale(Locale::new(step.locale));
         app.click(&Query::key("next"))?;
+        if alone {
+            scroll_to(&mut app, &step.kept)?;
+        }
         let lies = |(key, _): &(&'static str, &'static str)| {
             let node = app.find(&Query::key(*key))?;
             Ok((*key, [node.window_rect, node.visible_rect, node.clip], node.direction))
         };
         seen.push(step.nodes.iter().map(lies).collect::<Result<_, _>>()?);
+        scroll_to(&mut app, &step.scrolled)?;
     }
     Ok(seen)
+}
+
+/// Scrolls each container to as far from its start.
+fn scroll_to(
+    app: &mut HeadlessApp,
+    places: &[(&'static str, Axis, u32)],
+) -> Result<(), QueryError> {
+    for (key, axis, to) in places {
+        let query = Query::key(*key);
+        let at = app.find(&query)?.scroll;
+        let by = |at: u64| i32::try_from(i128::from(*to) - i128::from(at)).unwrap_or_default();
+        let (dx, dy) = match axis {
+            Axis::Horizontal => (by(at.x), 0),
+            Axis::Vertical => (0, by(at.y)),
+        };
+        if (dx, dy) != (0, 0) {
+            app.scroll_by(&query, dx, dy)?;
+        }
+    }
+    Ok(())
 }
 
 /// What a render changes is all it may leave another way than a window that
@@ -151,11 +177,26 @@ fn walked(walk: &[Step]) -> Result<Vec<Vec<Lies>>, QueryError> {
 #[test]
 fn a_tree_lies_and_reads_the_same_whatever_was_shown_before() -> Result<(), QueryError> {
     for seed in 0..40 {
-        let walk = steps(seed, 8);
-        for (at, (step, seen)) in walk.iter().zip(walked(&walk)?).enumerate() {
-            let fresh = walked(std::slice::from_ref(step))?.remove(0);
-            assert_eq!(seen, fresh, "seed {seed}, step {at}, in {}", step.locale);
-        }
+        leaves_nothing(&format!("seed {seed}"), &steps(seed, 8))?;
+    }
+    Ok(())
+}
+
+// Review of U20c, found on GTK.
+#[test]
+fn a_scrolled_row_that_turns_round_stays_as_far_from_its_start() -> Result<(), QueryError> {
+    for (by, walk) in ["itself", "its container", "the window"].iter().zip(turns()) {
+        leaves_nothing(by, &walk)?;
+    }
+    Ok(())
+}
+
+/// Each step of `walk` lies and reads in a window that showed the others
+/// before as in one that did not.
+fn leaves_nothing(name: &str, walk: &[Step]) -> Result<(), QueryError> {
+    for (at, (step, seen)) in walk.iter().zip(walked(walk, false)?).enumerate() {
+        let fresh = walked(std::slice::from_ref(step), true)?.remove(0);
+        assert_eq!(seen, fresh, "{name}, step {at}, in {}", step.locale);
     }
     Ok(())
 }

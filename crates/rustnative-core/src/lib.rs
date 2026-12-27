@@ -481,6 +481,14 @@
 //!   way it reads and [`VirtualLists::beyond`], and [`content_clip`] for what a
 //!   container's content is seen through: [`Overflow::Visible`] lets content
 //!   past the container's own edge, never past what clips the container.
+//! - **`LayoutResult::scroll_ranges`** is zero for a container that does not
+//!   scroll: every one but those with [`Overflow::Scroll`]. A host that keeps
+//!   an offset within it, and keeps what is left, has none where nothing
+//!   scrolls. A container that stops scrolling is at its start, and is there
+//!   when it scrolls again; it kept its offset, and drew its content over
+//!   what is above it. For how much longer than itself a container's content
+//!   is, whatever it does with it, ask [`ContentSize::beyond`] of
+//!   `LayoutResult::content_sizes`.
 //! - **A panic of [`scheduler::Background`] work on the UI thread** is a
 //!   failure of the component its handle came from, contained by that
 //!   component's boundary. It used to unwind the pump. After that component

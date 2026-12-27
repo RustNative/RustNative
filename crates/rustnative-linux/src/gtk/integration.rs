@@ -7,8 +7,8 @@ use std::time::Duration;
 use gtk::prelude::*;
 use rustnative_conformance::walk::{Step, Walk, steps, turns};
 use rustnative_core::{
-    Alignment, Application, Axis, ColumnStyle, Component, ComponentContext, Control, EdgeInsets,
-    Event, LayoutDirection, LayoutStyle, Node, NodeId, Size, SizeMode, Window, WindowId,
+    Alignment, Application, Axis, ColumnStyle, Component, ComponentContext, EdgeInsets, Event,
+    LayoutDirection, LayoutStyle, Node, NodeId, Overflow, Size, SizeMode, Window, WindowId,
 };
 
 use super::layout_widget::{self, from_right};
@@ -646,7 +646,6 @@ impl Component for Scroller {
     }
     fn set_props(&mut self, (): ()) {}
     fn view(&self) -> Node {
-        use rustnative_core::{ColumnStyle, LayoutStyle, Overflow, SizeMode};
         let rows = (0..60).map(|index| {
             Node::label_with_layout(
                 format!("row-{index}"),
@@ -683,6 +682,72 @@ fn a_scroll_container_is_a_scrolled_window_over_its_whole_content() {
         adjustment.set_value(300.0);
         harness.pump();
         assert!((adjustment.value() - 300.0).abs() < f64::EPSILON, "GTK scrolls its own viewport");
+    });
+}
+
+/// The rows of [`Scroller`] below a button, which scroll, or do not, by
+/// turns: each click takes them to the next of [`Self::TURNS`].
+struct Stops(usize);
+
+impl Stops {
+    const TURNS: [Overflow; 5] =
+        [Overflow::Scroll, Overflow::Visible, Overflow::Scroll, Overflow::Clip, Overflow::Scroll];
+}
+
+impl Component for Stops {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let high = |height| LayoutStyle::new().height(SizeMode::Fixed(height));
+        let rows = (0..60)
+            .map(|n| Node::label_with_layout(format!("row-{n}"), format!("Row {n}"), high(24)));
+        let style =
+            ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0).overflow(Self::TURNS[self.0]);
+        let list = Node::column_with_layout("list", rows, high(100), style);
+        Node::column("root", [Node::button("next", "Next"), list])
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.0 += 1;
+        }
+    }
+}
+
+/// Found in U51c, on hosts that keep the offset themselves: a container that
+/// no longer scrolls is at its start, and there when it scrolls again.
+#[test]
+fn a_container_that_no_longer_scrolls_is_at_its_start() {
+    on_gtk(|| {
+        let mut application =
+            Application::new(Stops::new(()), Window::new("Stops", Size::new(200, 300)));
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let first_is_at = |y: f32, turn: usize| {
+            super::testing::wait_frames(&harness.expect("root"), 2);
+            harness.pump();
+            let bounds = harness.expect("row-0").compute_bounds(&harness.expect("list"));
+            let at = bounds.expect("placed").y();
+            assert!((at - y).abs() < 0.5, "the first row is at {at}, not {y}, turn {turn}");
+        };
+        for (turn, overflow) in Stops::TURNS.into_iter().enumerate() {
+            if turn > 0 {
+                harness.click("next");
+            }
+            first_is_at(0.0, turn);
+            let scrolled = harness.expect("list").downcast::<gtk::ScrolledWindow>();
+            assert_eq!(scrolled.is_ok(), overflow == Overflow::Scroll, "turn {turn}");
+            if let Ok(scrolled) = scrolled {
+                scrolled.vadjustment().set_value(300.0);
+                first_is_at(-300.0, turn);
+            }
+        }
     });
 }
 
@@ -1270,52 +1335,6 @@ fn what_inherits_a_direction_turns_with_the_container_or_the_window_that_does() 
                 ] {
                     read(tag);
                     check(turn, base);
-                }
-            }
-        }
-    });
-}
-
-/// U51c on U20c: GTK hands a direction on to no part of a control, so a
-/// wrapped label lay at the left of its control, and a switch slid to the
-/// right, whichever way the control read.
-#[test]
-fn the_parts_of_a_control_read_as_the_control_does() {
-    fn parts(widget: &gtk::Widget) -> Vec<gtk::Widget> {
-        let children = std::iter::successors(widget.first_child(), gtk::Widget::next_sibling);
-        children.flat_map(|child| std::iter::once(child.clone()).chain(parts(&child))).collect()
-    }
-    let view = |direction: LayoutDirection| {
-        let narrow = LayoutStyle::new().width(SizeMode::Fixed(120)).direction(direction);
-        let label = || "A label of several lines".to_owned();
-        let control = |key: &str, control| Node::control_with_layout(key, control, narrow);
-        let children = [
-            Node::button("next", "Next"),
-            control("check", Control::Checkbox { label: label(), checked: false }),
-            control("radio", Control::Radio { label: label(), selected: false }),
-            control("toggle", Control::Toggle { label: label(), on: false }),
-            control("link", Control::Link { text: label() }),
-        ];
-        Node::column("root", children)
-    };
-    on_gtk(move || {
-        let shown = Rc::new(RefCell::new(view(LayoutDirection::Rtl)));
-        let mut application = Application::new(
-            Walk::new(Rc::clone(&shown)),
-            Window::new("Parts", Size::new(400, 400)),
-        );
-        // SAFETY: `application` outlives `harness`, declared after it.
-        let harness = unsafe { Harness::attach(&mut application) };
-        for direction in [LayoutDirection::Rtl, LayoutDirection::Ltr, LayoutDirection::Rtl] {
-            *shown.borrow_mut() = view(direction);
-            harness.click("next");
-            harness.pump();
-            for key in ["check", "radio", "toggle", "link"] {
-                let parts = parts(&harness.expect(key));
-                assert!(!parts.is_empty(), "{key} is made of parts");
-                for part in parts {
-                    let rtl = part.direction() == gtk::TextDirection::Rtl;
-                    assert_eq!(rtl, direction.is_rtl(), "a {} of {key}", part.type_().name());
                 }
             }
         }

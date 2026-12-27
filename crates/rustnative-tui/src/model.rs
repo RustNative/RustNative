@@ -585,7 +585,14 @@ impl TuiModel {
             .column_style
             .map(|style| style.padding)
             .or(node.row_style.map(|style| style.padding));
-        let scroll_range = layout.scroll_ranges.get(&id).copied().unwrap_or_default();
+        // A terminal is as large as the person has it: what is longer than
+        // the window is reached all the same, whatever the outermost
+        // container does with it. Nothing is above that one to be drawn over.
+        let scroll_range = if node.parent.is_none() {
+            layout.content_sizes.get(&id).copied().unwrap_or_default().beyond(rect.size())
+        } else {
+            layout.scroll_ranges.get(&id).copied().unwrap_or_default()
+        };
         let origin = layout.origin(id);
         // The cells layout kept clear at the end edge
         // (`TuiMeasurer::scroll_gutter`).
@@ -596,7 +603,13 @@ impl TuiModel {
         };
         let Place { window_rect, visible_rect, viewport, clip, cells, visible_cells } =
             Place::of(rect, bar, overflow, node_direction, parent, mapping);
-        let scroll = self.scroll.get(&id).copied().unwrap_or_default().within(scroll_range);
+        // What it holds is kept: content that grows back, and a container
+        // that scrolls again, start from where they are seen now.
+        let held = self.scroll.get(&id).copied().unwrap_or_default();
+        let scroll = held.within(scroll_range);
+        if scroll != held {
+            self.scroll.insert(id, scroll);
+        }
         let text = if rendered_value(node.kind, node.text.as_ref(), node.control.as_ref()).is_some()
         {
             let value = self.native_values.0.get(&id);
@@ -1023,8 +1036,6 @@ impl TuiModel {
         let Some(target) = self.nodes.get(&id).map(|node| node.window_rect) else {
             return false;
         };
-        // On a terminal each container whose content is longer than it
-        // scrolls, whatever its overflow: a window cannot be made larger.
         let path = self.ancestry(id);
         let around: Vec<(NodeId, ScrollPort)> = path
             .iter()

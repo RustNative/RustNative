@@ -172,6 +172,10 @@ const TESTS: &[(&str, Test)] = &[
         "made_anew::a_view_of_any_kind_made_anew_is_as_in_a_fresh_window",
         made_anew::a_view_of_any_kind_made_anew_is_as_in_a_fresh_window,
     ),
+    (
+        "styling::a_container_that_no_longer_scrolls_is_at_its_start",
+        styling::a_container_that_no_longer_scrolls_is_at_its_start,
+    ),
     ("styling::the_safe_area_is_the_windows_insets", styling::the_safe_area_is_the_windows_insets),
     (
         "accessibility::the_tree_carries_the_portable_model",

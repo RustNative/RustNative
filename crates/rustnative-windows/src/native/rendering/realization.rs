@@ -32,9 +32,9 @@
 use std::collections::{BTreeSet, HashMap};
 
 use rustnative_core::{
-    AnimatedProperty, AnimatedValue, ContentSize, ControlState, Frame, LayoutCache, LayoutEngine,
-    LayoutResult, NodeId, NodeKind, Overflow, Point, Rect, Scalar, ScrollPort, Size, StyleOverride,
-    Theme, Transition, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualRange, VisualStyle,
+    AnimatedProperty, AnimatedValue, ControlState, Frame, LayoutCache, LayoutEngine, LayoutResult,
+    NodeId, NodeKind, Overflow, Point, Rect, Scalar, ScrollPort, Size, StyleOverride, Theme,
+    Transition, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualRange, VisualStyle,
     scroll_into_view,
 };
 use windows_sys::Win32::Foundation::{HWND, WPARAM};
@@ -381,9 +381,7 @@ impl Renderer {
         }
         let snapshot = &self.snapshot;
         // Only a container this pass laid out can have a new range.
-        self.scroll.adopt_changes(result, &changed, |id| {
-            snapshot.get(id).map(|node| overflow(node) == Some(Overflow::Scroll))
-        });
+        self.scroll.adopt_changes(result, &changed, |id| snapshot.contains(id));
         if !self.virtual_lists.is_empty() {
             // Placed below, with what this pass laid out.
             changed.extend(self.resolve_anchors());
@@ -612,11 +610,7 @@ impl Renderer {
             let overflow = self.overflow_of(id).unwrap_or_default();
             let direction = LayoutResult::direction_of(&self.snapshot, base, id);
             let (offset, from) = (self.scroll.offset(id), self.scroll.origin(id));
-            // Only a container asked to scroll does.
-            let range = match overflow {
-                Overflow::Scroll => self.scroll.range(id),
-                Overflow::Visible | Overflow::Clip => ContentSize::default(),
-            };
+            let range = self.scroll.range(id);
             let beyond = path
                 .get(depth + 1)
                 .and_then(|child| index_of(&self.snapshot, *child))

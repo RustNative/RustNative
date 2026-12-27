@@ -432,6 +432,100 @@ fn a_container_scrolled_out_of_view_is_not_seen() -> Result<(), QueryError> {
     Ok(())
 }
 
+/// A box of 80 around ten rows of 32, below something else: each click on
+/// `next` shows it the next of the ways it is given.
+struct Ways {
+    ways: &'static [Way],
+    at: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Way {
+    Down(Overflow),
+    Across(Overflow),
+    List,
+}
+
+impl Component for Ways {
+    type Props = &'static [Way];
+    type Message = ();
+    fn new(ways: &'static [Way]) -> Self {
+        Self { ways, at: 0 }
+    }
+    fn props(&self) -> &&'static [Way] {
+        &self.ways
+    }
+    fn set_props(&mut self, ways: &'static [Way]) {
+        self.ways = ways;
+    }
+    fn view(&self) -> Node {
+        let row =
+            |n: usize| Node::button_with_layout(format!("row-{n}"), format!("Row {n}"), high(32));
+        let none = rustnative_core::EdgeInsets::all(0);
+        let layout = high(80).width(SizeMode::Fixed(200));
+        let shown = match self.ways[self.at] {
+            Way::Down(overflow) => {
+                let style = ColumnStyle::new().gap(0).padding(none).overflow(overflow);
+                Node::column_with_layout("box", (0..10).map(row), layout, style)
+            }
+            Way::Across(overflow) => {
+                let style = RowStyle::new().gap(0).padding(none).overflow(overflow);
+                Node::row_with_layout("box", (0..10).map(row), layout, style)
+            }
+            Way::List => {
+                let style = VirtualListStyle::new(10, ItemExtent::Fixed(32));
+                Node::virtual_list_with_layout("box", style, layout, (0..10).map(row))
+            }
+        };
+        Node::column("root", [Node::button("next", "Next"), shown])
+    }
+    fn update(&mut self, event: Event) {
+        if event == (Event::Click { target: NodeId::from_key("next") }) {
+            self.at += 1;
+        }
+    }
+}
+
+// Found in U51c: a container kept its offset when it no longer scrolled, and
+// drew its content over what is above it.
+#[test]
+fn a_container_that_no_longer_scrolls_is_at_its_start() -> Result<(), QueryError> {
+    const DOWN: Way = Way::Down(Overflow::Scroll);
+    const WAYS: &[Way] = &[
+        DOWN,
+        Way::Down(Overflow::Visible),
+        DOWN,
+        Way::Down(Overflow::Clip),
+        DOWN,
+        Way::Across(Overflow::Scroll),
+        DOWN,
+        Way::Across(Overflow::Visible),
+        Way::List,
+        Way::Down(Overflow::Visible),
+        Way::List,
+        Way::Down(Overflow::Clip),
+        Way::List,
+    ];
+    let window = Window::new("ways", Size::new(400, 300));
+    let mut app = HeadlessApp::launch(window, || Ways { ways: WAYS, at: 0 });
+    for (at, way) in WAYS.iter().enumerate() {
+        let (shown, first) = (node(&app, "box")?, node(&app, "row-0")?);
+        assert_eq!(shown.scroll, ScrollOffset::default(), "way {at}");
+        assert_eq!(first.window_rect.y, shown.window_rect.y, "way {at}");
+        if matches!(way, Way::Down(Overflow::Scroll) | Way::List) {
+            app.scroll(&Query::key("box"), 100)?;
+            assert_eq!(scrolled(&app, "box")?.y, 100, "way {at}");
+            assert_eq!(node(&app, "row-0")?.window_rect.y, node(&app, "box")?.window_rect.y - 100);
+        } else {
+            assert_eq!(shown.scroll_range.height, 0, "way {at}");
+        }
+        if at + 1 < WAYS.len() {
+            app.click(&Query::key("next"))?;
+        }
+    }
+    Ok(())
+}
+
 /// Items twice as high as the list guesses, and as many `newer` ones before
 /// item 0 as were asked for.
 struct Feed {

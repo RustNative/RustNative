@@ -694,26 +694,12 @@ impl Renderer {
             let direction = LayoutResult::direction_of(&self.snapshot, self.direction, node.id);
             let text =
                 if direction.is_rtl() { gtk::TextDirection::Rtl } else { gtk::TextDirection::Ltr };
-            // GTK hands a direction on to no child: what scrolls the content
-            // is told too, for it decides at which end the content starts.
-            let content =
-                object.content.clone().map(gtk::glib::object::Cast::upcast::<gtk::Widget>);
-            // Its adjustment counts from the left all the same: how far it is
-            // scrolled from its start is said again once it has turned.
-            let kept = (content.is_some() && object.widget.direction() != text)
+            // An adjustment counts from the left whichever way its container
+            // reads: how far it is scrolled from its start is read before the
+            // container turns, and said again once it has.
+            let kept = (object.content.is_some() && object.widget.direction() != text)
                 .then(|| scroll_offset(&self.registry, node.id));
-            let inside = std::iter::successors(content, gtk::Widget::parent)
-                .take_while(|inside| *inside != object.widget);
-            for widget in inside.chain([object.widget.clone()]) {
-                if widget.direction() != text {
-                    widget.set_direction(text);
-                }
-            }
-            // So are the parts of a control whose text wraps: its lines begin
-            // on the side its mark is on, and a switch slides that way.
-            if node.control.as_ref().is_some_and(|control| control.wrapping_text().is_some()) {
-                turn_parts(&object.widget, text);
-            }
+            controls::turn(object, text);
             let Some(rect) = physical.get(&node.id).copied() else { continue };
             let container = self.content_of(node.parent, window_root);
             // Whatever animates the node's geometry wins until it ends.
@@ -846,16 +832,6 @@ fn is_virtual_item(snapshot: &TreeSnapshot, node: &TreeNode) -> bool {
         parent = ancestor.parent;
     }
     false
-}
-
-/// Has everything a control is made of read as `text` says.
-fn turn_parts(widget: &gtk::Widget, text: gtk::TextDirection) {
-    for part in std::iter::successors(widget.first_child(), gtk::Widget::next_sibling) {
-        if part.direction() != text {
-            part.set_direction(text);
-        }
-        turn_parts(&part, text);
-    }
 }
 
 /// Where the container realizing `id` is scrolled to.

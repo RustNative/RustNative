@@ -444,6 +444,7 @@ fn create_control(
                 }
             ));
             signals.push((dropdown.clone().upcast(), handler));
+            turn_rows(&dropdown);
             dropdown.upcast()
         }
         Control::ListBox { .. } => {
@@ -546,6 +547,72 @@ fn create_control(
         }
         _ => gtk::Separator::new(gtk::Orientation::Horizontal).upcast(),
     }
+}
+
+/// Has `object` read as `text` says, with everything it is made of, which
+/// GTK tells nothing: the text in a field, a switch beside its label, what
+/// scrolls the content, a popover and what is in it. A control that changed
+/// is laid out again, and so told again: an update may make a part anew (the
+/// text of a menu button, the rows of a list box).
+///
+/// Not the children of its content: they are nodes, each with a direction of
+/// its own. Nor what a foreign widget is made of, which is the application's.
+pub(crate) fn turn(object: &HostObject, text: gtk::TextDirection) {
+    let content = object.content.as_ref().map(gtk::glib::object::Cast::upcast_ref::<gtk::Widget>);
+    let whole =
+        if matches!(object.shape, Shape::Foreign(_)) { Some(&object.widget) } else { content };
+    turn_within(&object.widget, text, whole);
+}
+
+/// Has `widget` read as `text` says, with everything in it but what is in
+/// `whole`.
+fn turn_within(widget: &gtk::Widget, text: gtk::TextDirection, whole: Option<&gtk::Widget>) {
+    if widget.direction() != text {
+        widget.set_direction(text);
+    }
+    if whole == Some(widget) {
+        return;
+    }
+    for part in std::iter::successors(widget.first_child(), gtk::Widget::next_sibling) {
+        turn_within(&part, text, whole);
+    }
+}
+
+/// Has each row `dropdown` lists read as it does. GTK makes them when they
+/// are needed: its options changed, a long list scrolled.
+fn turn_rows(dropdown: &gtk::DropDown) {
+    let Some(rows) = dropdown.factory().and_downcast::<gtk::SignalListItemFactory>() else {
+        return;
+    };
+    let dropdown = dropdown.downgrade();
+    // Not one of the object's signals, which are held while it is updated.
+    rows.connect_setup(crate::gtk::callbacks::callback!(
+        "drop-down row made",
+        None,
+        || (),
+        move |_, item| {
+            let child = item.downcast_ref::<gtk::ListItem>().and_then(gtk::ListItem::child);
+            let Some(child) = child else { return };
+            let dropdown = dropdown.clone();
+            // The row around it is told once it is in the list, neither here
+            // nor as it is bound. Until then the one reference to it floats:
+            // `parent` would take that for its own and free the row as it
+            // lets go, under GTK's hands.
+            child.connect_root_notify(crate::gtk::callbacks::callback!(
+                "drop-down row listed",
+                None,
+                || (),
+                move |child| {
+                    if child.root().is_none() {
+                        return;
+                    }
+                    if let (Some(dropdown), Some(row)) = (dropdown.upgrade(), child.parent()) {
+                        turn_within(&row, dropdown.direction(), None);
+                    }
+                }
+            ));
+        }
+    ));
 }
 
 /// From one pulse of an unknown progress bar to the next (GTK moves the

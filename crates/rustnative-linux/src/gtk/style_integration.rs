@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 use gtk::glib;
 use gtk::prelude::*;
 use rustnative_core::{
-    Application, CalendarDate, ColorScheme, Component, Control, Event, ImageData, Node, NodeId,
-    Size, Window, WindowId, keys,
+    Application, CalendarDate, ColorScheme, ColumnStyle, Component, Control, Event, ImageData,
+    LayoutDirection, LayoutStyle, Node, NodeId, Overflow, Size, SizeMode, Window, WindowId, keys,
 };
 
 use super::atspi_reader::{Answer, Request};
@@ -137,6 +137,24 @@ fn events_of(log: &Log, key: &str) -> Vec<Event> {
         .collect()
 }
 
+/// Every control of [`Controls`], and the widget it is.
+const KINDS: [(&str, &str); 14] = [
+    ("check", "GtkCheckButton"),
+    ("radio-a", "GtkCheckButton"),
+    ("radio-b", "GtkCheckButton"),
+    ("toggle", "GtkBox"),
+    ("slider", "GtkScale"),
+    ("progress", "GtkProgressBar"),
+    ("select", "GtkDropDown"),
+    ("list", "GtkListBox"),
+    ("date", "GtkMenuButton"),
+    ("spinner", "GtkSpinButton"),
+    ("separator", "GtkSeparator"),
+    ("link", "GtkButton"),
+    ("notes", "GtkScrolledWindow"),
+    ("picture", "GtkPicture"),
+];
+
 #[test]
 fn every_control_kind_is_its_gtk_widget_and_reports_once() {
     on_gtk(|| {
@@ -147,21 +165,7 @@ fn every_control_kind_is_its_gtk_widget_and_reports_once() {
         );
         // SAFETY: `application` outlives `harness`.
         let harness = unsafe { Harness::attach(&mut application) };
-        for (key, type_name) in [
-            ("check", "GtkCheckButton"),
-            ("radio-a", "GtkCheckButton"),
-            ("toggle", "GtkBox"),
-            ("slider", "GtkScale"),
-            ("progress", "GtkProgressBar"),
-            ("select", "GtkDropDown"),
-            ("list", "GtkListBox"),
-            ("date", "GtkMenuButton"),
-            ("spinner", "GtkSpinButton"),
-            ("separator", "GtkSeparator"),
-            ("link", "GtkButton"),
-            ("notes", "GtkScrolledWindow"),
-            ("picture", "GtkPicture"),
-        ] {
+        for (key, type_name) in KINDS {
             assert_eq!(harness.expect(key).type_().name(), type_name, "{key}");
         }
         assert_eq!(harness.expect("link").accessible_role(), gtk::AccessibleRole::Link);
@@ -252,6 +256,208 @@ fn every_control_kind_is_its_gtk_widget_and_reports_once() {
         let progress = harness.expect_as::<gtk::ProgressBar>("progress");
         assert!((progress.fraction() - 0.4).abs() < 1e-9);
     });
+}
+
+/// Every control, and what changes from step to step, in a page that reads
+/// as told; `apart` in it always reads from the left.
+struct Reading {
+    controls: Controls,
+    step: usize,
+}
+
+impl Reading {
+    /// Which way the page reads, how many options `many` has, and the day.
+    /// The last two make parts anew and turn nothing.
+    const STEPS: [(LayoutDirection, usize, u8); 5] = [
+        (LayoutDirection::Rtl, 3, 1),
+        (LayoutDirection::Ltr, 3, 1),
+        (LayoutDirection::Rtl, 3, 1),
+        (LayoutDirection::Rtl, 3, 2),
+        (LayoutDirection::Rtl, 300, 2),
+    ];
+}
+
+impl Component for Reading {
+    type Props = Log;
+    type Message = ();
+    fn new(log: Log) -> Self {
+        Self { controls: Controls::new(log), step: 0 }
+    }
+    fn props(&self) -> &Log {
+        self.controls.props()
+    }
+    fn set_props(&mut self, log: Log) {
+        self.controls.set_props(log);
+    }
+    fn view(&self) -> Node {
+        let (direction, options, day) = Self::STEPS[self.step];
+        let select = |key: &str| {
+            let options = (0..options).map(|n| format!("Option {n}")).collect();
+            Node::control(key, Control::Select { options, selected: Some(0) })
+        };
+        let date = CalendarDate::new(2026, 10, day).expect("a date");
+        // Another control with each step: its widget is made anew.
+        let changing = if self.step % 2 == 0 {
+            Control::Spinner { value: 1, min: 0, max: 9 }
+        } else {
+            Control::Toggle { label: "On".into(), on: false }
+        };
+        let left = LayoutStyle::new().direction(LayoutDirection::Ltr);
+        let page =
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fill).direction(direction);
+        let children = [
+            Node::button("next", "Next"),
+            self.controls.view(),
+            Node::text_input("field", "Text"),
+            Node::text_input("secret", "Text").masked(true),
+            Node::tab_bar("tabs", ["One", "Two"], 0, LayoutStyle::new()),
+            Node::label("label", "Text"),
+            select("many"),
+            Node::control("day", Control::DatePicker { date }),
+            Node::control("changing", changing),
+            Node::column_with_layout("apart", [select("left")], left, ColumnStyle::new()),
+        ];
+        let style = ColumnStyle::new().overflow(Overflow::Scroll);
+        Node::column_with_layout("page", children, page, style)
+    }
+    fn update(&mut self, event: Event) {
+        if event == (Event::Click { target: NodeId::from_key("next") }) {
+            self.step += 1;
+        }
+    }
+}
+
+/// `widget`, and all it is made of.
+fn parts(widget: &gtk::Widget) -> Vec<gtk::Widget> {
+    let children = std::iter::successors(widget.first_child(), gtk::Widget::next_sibling);
+    std::iter::once(widget.clone()).chain(children.flat_map(|child| parts(&child))).collect()
+}
+
+/// The first part of `widget` that is a `W`.
+fn part<W: IsA<gtk::Widget>>(widget: &gtk::Widget) -> W {
+    let found = parts(widget).into_iter().find_map(|part| part.downcast::<W>().ok());
+    found.unwrap_or_else(|| panic!("a {} has such a part", widget.type_().name()))
+}
+
+/// The options `select` lists, once it lists `option`.
+fn listed(select: &gtk::Widget, option: &str) {
+    super::testing::pump_until(option, std::time::Duration::from_secs(10), || {
+        parts(part::<gtk::ListView>(select).upcast_ref())
+            .iter()
+            .filter_map(|part| part.downcast_ref::<gtk::Label>())
+            .any(|label| label.text() == option)
+    });
+}
+
+/// GTK hands a direction on to no child: the text of a field, the rows a
+/// drop-down lists, a switch beside its label read from the left whichever
+/// way the control read (U51c on U20c, for controls whose text wraps).
+#[test]
+fn every_part_of_every_control_reads_as_the_control_does() {
+    on_gtk(|| {
+        let mut application = Application::new(
+            Reading::new(Rc::default()),
+            Window::new("Reading", Size::new(420, 900)),
+        );
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let others =
+            ["next", "field", "secret", "tabs", "label", "many", "day", "changing"].into_iter();
+        let keys: Vec<&str> = KINDS.iter().map(|(key, _)| *key).chain(others).collect();
+        let check = |step: usize| {
+            let (direction, ..) = Reading::STEPS[step];
+            let as_told = |key: &str, rtl: bool| {
+                for part in parts(&harness.expect(key)) {
+                    let reads = part.direction() == gtk::TextDirection::Rtl;
+                    assert_eq!(reads, rtl, "a {} of {key}, step {step}", part.type_().name());
+                }
+            };
+            for key in &keys {
+                as_told(key, direction.is_rtl());
+            }
+            as_told("left", false);
+            // Down to the content of the page, and no further.
+            let page = harness.expect_as::<gtk::ScrolledWindow>("page");
+            for part in [page.hscrollbar(), page.vscrollbar(), page.child().expect("a viewport")] {
+                assert_eq!(part.direction(), page.direction(), "step {step}");
+            }
+        };
+        for step in 0..Reading::STEPS.len() {
+            if step > 0 {
+                harness.click("next");
+            }
+            check(step);
+            // The rows are made when they are to show.
+            for key in ["many", "left"] {
+                let select = harness.expect(key);
+                let popover = part::<gtk::Popover>(&select);
+                popover.set_autohide(false);
+                popover.popup();
+                listed(&select, "Option 2");
+                check(step);
+                let list = part::<gtk::ListView>(&select);
+                let options = Reading::STEPS[step].1;
+                // The list is as long as its options once it is laid out.
+                super::testing::wait_frames(&select, 2);
+                let down = list.vadjustment().expect("a list that scrolls");
+                down.set_value(down.upper());
+                listed(&select, &format!("Option {}", options - 1));
+                check(step);
+                popover.popdown();
+            }
+        }
+    });
+}
+
+/// Set in the child below.
+const MORE_OPTIONS: &str = "RUSTNATIVE_TEST_MORE_OPTIONS";
+
+/// Only does something as the child of the test below: lists the options of
+/// `many`, and again once there are more of them than fit.
+#[test]
+fn child_lists_more_options_than_it_had() {
+    if std::env::var_os(MORE_OPTIONS).is_none() {
+        return;
+    }
+    on_gtk(|| {
+        let window = Window::new("More options", Size::new(420, 900));
+        let mut application = Application::new(Reading::new(Rc::default()), window);
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        for steps in [0, Reading::STEPS.len() - 1] {
+            for _ in 0..steps {
+                harness.click("next");
+            }
+            let select = harness.expect("many");
+            let popover = part::<gtk::Popover>(&select);
+            popover.set_autohide(false);
+            popover.popup();
+            listed(&select, "Option 2");
+            super::testing::wait_frames(&select, 2);
+            popover.popdown();
+        }
+    });
+}
+
+// Found in U51c, on its first run here: asking a row for its parent as it was
+// bound freed it, and GTK went on with it until it aborted. In a process of
+// its own, which such a fault ends.
+#[test]
+fn a_drop_down_keeps_its_rows_when_its_options_grow() {
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["gtk::style_integration::child_lists_more_options_than_it_had", "--exact"])
+        .arg("--nocapture")
+        .env(MORE_OPTIONS, "1")
+        .output()
+        .expect("the child runs");
+    let [said, complained] =
+        [&output.stdout, &output.stderr].map(|bytes| String::from_utf8_lossy(bytes));
+    assert!(
+        output.status.success() && said.contains("1 passed") && !complained.contains("CRITICAL"),
+        "{}\n{said}\n{}",
+        output.status,
+        complained.lines().take(20).collect::<Vec<_>>().join("\n")
+    );
 }
 
 /// A fake Settings portal answering `values` (shared, so a test can change

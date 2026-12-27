@@ -16,8 +16,8 @@ use std::collections::HashSet;
 use proptest::prelude::*;
 
 use rustnative_core::{
-    Alignment, ColumnStyle, Constraints, DefaultIntrinsicMeasurer, LayoutEngine, LayoutStyle, Node,
-    NodeId, RowStyle, Size, SizeMode, TreeDiff, TreeOp, TreeSnapshot,
+    Alignment, ColumnStyle, Constraints, ContentSize, DefaultIntrinsicMeasurer, LayoutEngine,
+    LayoutStyle, Node, NodeId, Overflow, RowStyle, Size, SizeMode, TreeDiff, TreeOp, TreeSnapshot,
 };
 
 // ---------------------------------------------------------------------
@@ -191,22 +191,23 @@ fn arbitrary_layout_tree() -> impl Strategy<Value = Node> {
                 Just(Alignment::End),
                 Just(Alignment::Stretch),
             ],
+            prop_oneof![Just(Overflow::Visible), Just(Overflow::Clip), Just(Overflow::Scroll)],
             any::<bool>(),
         )
-            .prop_map(|(children, gap, align, is_row)| {
+            .prop_map(|(children, gap, align, overflow, is_row)| {
                 if is_row {
                     Node::row_with_layout(
                         "container",
                         children,
                         LayoutStyle::new(),
-                        RowStyle::new().gap(gap).align_items(align),
+                        RowStyle::new().gap(gap).align_items(align).overflow(overflow),
                     )
                 } else {
                     Node::column_with_layout(
                         "container",
                         children,
                         LayoutStyle::new(),
-                        ColumnStyle::new().gap(gap).align_items(align),
+                        ColumnStyle::new().gap(gap).align_items(align).overflow(overflow),
                     )
                 }
             })
@@ -315,8 +316,8 @@ proptest! {
         );
     }
 
-    /// A node only reports a scroll range where its content genuinely
-    /// overflows its own rectangle.
+    /// A node only reports a scroll range where it scrolls and its content
+    /// genuinely overflows its own rectangle.
     ///
     /// A backend clamps a scroll offset into `0..=range` (see
     /// `rustnative-windows`'s `native::rendering::scrolling`). A range
@@ -339,6 +340,13 @@ proptest! {
             &std::collections::HashMap::new(),
         );
         for (id, range) in &output.scroll_ranges {
+            let overflow = snapshot.get(*id).and_then(rustnative_core::TreeNode::overflow);
+            prop_assert!(
+                overflow == Some(Overflow::Scroll) || *range == ContentSize::default(),
+                "node {:?} does not scroll and reports a range of {:?}",
+                id,
+                range
+            );
             let content = output.content_sizes.get(id).copied().unwrap_or_default();
             // A scroll range for a node with no rectangle would itself be
             // a bug, but this property is about the range/content

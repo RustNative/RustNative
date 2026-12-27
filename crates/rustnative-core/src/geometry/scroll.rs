@@ -164,6 +164,15 @@ impl ContentSize {
     pub const fn new(width: u64, height: u64) -> Self {
         Self { width, height }
     }
+
+    /// How much longer than `viewport` it is, along each axis.
+    #[must_use]
+    pub fn beyond(self, viewport: Size) -> Self {
+        Self {
+            width: self.width.saturating_sub(viewport.width.into()),
+            height: self.height.saturating_sub(viewport.height.into()),
+        }
+    }
 }
 
 impl From<Size> for ContentSize {

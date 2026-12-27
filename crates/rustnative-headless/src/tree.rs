@@ -11,8 +11,8 @@ use std::fmt::Write as _;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibilityTree, AnimatedProperty, AnimatedValue,
     ContentSize, FocusPlace, LayoutCache, LayoutDirection, LayoutEngine, Node, NodeId, NodeKind,
-    Overflow, Point, Rect, ResolvedStyle, ScrollOffset, ScrollPort, Size, Tabs, Theme, TreeDiff,
-    TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange, content_clip, scroll_into_view,
+    Point, Rect, ResolvedStyle, ScrollOffset, ScrollPort, Size, Tabs, Theme, TreeDiff, TreeNode,
+    TreeOp, TreeSnapshot, VirtualLists, VirtualRange, content_clip, scroll_into_view,
     virtualization::{index_of, item_at},
 };
 
@@ -862,11 +862,6 @@ impl HeadlessTree {
         while let Some(node) = parent.and_then(|parent| self.nodes.get(&parent)) {
             let overflow =
                 self.objects.get(&node.id).and_then(TreeNode::overflow).unwrap_or_default();
-            // Only a container asked to scroll does, as on a native host.
-            let range = match overflow {
-                Overflow::Scroll => node.scroll_range,
-                Overflow::Visible | Overflow::Clip => ContentSize::default(),
-            };
             let beyond = index_of(&self.snapshot, within)
                 .map_or((0, 0), |index| self.lists.beyond(node.id, index, node.origin));
             let port = ScrollPort {
@@ -874,7 +869,7 @@ impl HeadlessTree {
                 direction: node.direction,
                 offset: node.scroll,
                 beyond,
-                range,
+                range: node.scroll_range,
                 overflow,
             };
             around.push((node.id, port));

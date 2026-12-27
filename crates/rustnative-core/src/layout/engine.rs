@@ -90,8 +90,11 @@ pub struct LayoutResult {
     /// affected by the container's current scroll offset, or scrolling
     /// would feed back into its own available range.
     pub content_sizes: HashMap<NodeId, ContentSize>,
-    /// `content_size - viewport_size` (floored at zero) for every
-    /// container, i.e. how far it can scroll along each axis.
+    /// How far each container scrolls along each axis: what its content is
+    /// longer by than itself. Nothing for one that does not scroll
+    /// ([`Overflow::Scroll`]), however long its content: a host that keeps
+    /// each offset [within](ScrollOffset::within) this has none where nothing
+    /// scrolls, and starts from the start when it scrolls again.
     pub scroll_ranges: HashMap<NodeId, ContentSize>,
     /// Where each virtual list's items are placed from (see
     /// [`Self::origin`]).
@@ -891,13 +894,11 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             result.clips.insert(node.id, Rect::new(0, 0, rect.width, rect.height));
         }
         result.content_sizes.insert(node.id, content_size);
-        result.scroll_ranges.insert(
-            node.id,
-            ContentSize::new(
-                content_size.width.saturating_sub(rect.size().width.into()),
-                content_size.height.saturating_sub(rect.size().height.into()),
-            ),
-        );
+        let range = match overflow {
+            Overflow::Scroll => content_size.beyond(rect.size()),
+            Overflow::Visible | Overflow::Clip => ContentSize::default(),
+        };
+        result.scroll_ranges.insert(node.id, range);
     }
 
     /// What a column always gives up at its end edge for the host's scroll
@@ -2089,6 +2090,29 @@ mod tests {
             "nothing to scroll to"
         );
         assert_eq!(laid_out(500, &Barred(0)), (300, ContentSize::new(0, 100)), "no bar");
+    }
+
+    // Found in U51c: a host kept the offset of a container that no longer
+    // scrolled, for it had a range all the same.
+    #[test]
+    fn only_a_container_that_scrolls_has_a_range() {
+        let ranges = [Overflow::Scroll, Overflow::Visible, Overflow::Clip].map(|overflow| {
+            let size = LayoutStyle::new().width(SizeMode::Fixed(90)).height(SizeMode::Fixed(90));
+            let tall = Node::label_with_layout("tall", "", size);
+            let style = ColumnStyle::new().padding(EdgeInsets::all(0)).overflow(overflow);
+            let root = Node::column_with_layout("root", [tall], LayoutStyle::new(), style);
+            let output = LayoutEngine::new().layout_result_with(
+                &snapshot_of(&root),
+                Size::new(50, 60),
+                &DefaultIntrinsicMeasurer,
+                &HashMap::new(),
+            );
+            let root = NodeId::from_key("root");
+            assert_eq!(output.content_sizes[&root].height, 90, "{overflow:?}");
+            output.scroll_ranges[&root]
+        });
+        let none = ContentSize::default();
+        assert_eq!(ranges, [ContentSize::new(ranges[0].width, 30), none, none]);
     }
 
     /// A row that scrolls down, around `children`, at least `height` high.

@@ -461,6 +461,93 @@ fn rows_of_a_plain_column_past_the_reach_of_a_window_are_where_they_are_scrolled
     }
 }
 
+/// Rows past the reach of a window, few and high as each is one, which
+/// scroll, or do not, by turns: each click on `next` takes them to the next
+/// of [`Self::TURNS`].
+struct Stops(usize);
+
+impl Stops {
+    const COUNT: usize = 40;
+    const HEIGHT: u32 = 1_000;
+    /// What the container does with its rows; `None` is a virtual list.
+    const TURNS: [Option<Overflow>; 7] = [
+        Some(Overflow::Scroll),
+        Some(Overflow::Visible),
+        Some(Overflow::Scroll),
+        Some(Overflow::Clip),
+        None,
+        Some(Overflow::Visible),
+        Some(Overflow::Scroll),
+    ];
+
+    fn scrolls(turn: usize) -> bool {
+        matches!(Self::TURNS[turn], None | Some(Overflow::Scroll))
+    }
+}
+
+impl Component for Stops {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn update(&mut self, event: Event) {
+        if event == (Event::Click { target: NodeId::from_key("next") }) {
+            self.0 += 1;
+        }
+    }
+    fn view(&self) -> Node {
+        let size = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(Self::HEIGHT));
+        let rows = (0..Self::COUNT).map(|index| {
+            Node::column_with_layout(format!("row-{index}"), [], size, ColumnStyle::new())
+                .with_item_index(index)
+        });
+        let layout = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(210));
+        let list = if let Some(overflow) = Self::TURNS[self.0] {
+            let style = ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0).overflow(overflow);
+            Node::column_with_layout("list", rows, layout, style)
+        } else {
+            let style = VirtualListStyle::new(Self::COUNT, ItemExtent::Fixed(Self::HEIGHT));
+            Node::virtual_list_with_layout("list", style, layout, rows)
+        };
+        Node::column("root", [Node::button("next", "Next"), list])
+    }
+}
+
+/// Found in U51c: a container kept its offset when it no longer scrolled, and
+/// here the place its content host began at too. It is at its start, and
+/// there when it scrolls again.
+#[test]
+fn a_container_that_no_longer_scrolls_is_at_its_start() {
+    let window = Window::new("stops", Size::new(320, 400));
+    let mut application = Application::new(Stops::new(()), window);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let lie = |harness: &NativeHarness, offset: i32, turn: usize| {
+        let top = |key: &str| rect(harness.expect_control(WindowId::PRIMARY, key)).top;
+        let (viewport, first) = (top("list"), offset / 1_000);
+        for index in [first, first + 1] {
+            let row = top(&format!("row-{index}"));
+            let place = index * 1_000 - offset;
+            assert_eq!(row - viewport, place, "row {index} at {offset}, turn {turn}");
+        }
+    };
+    for turn in 0..Stops::TURNS.len() {
+        if turn > 0 {
+            harness.click(WindowId::PRIMARY, "next");
+        }
+        lie(&harness, 0, turn);
+        harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+            runtime.renderer.scroll_container(list(), 0, 38_000);
+        });
+        lie(&harness, if Stops::scrolls(turn) { 38_000 } else { 0 }, turn);
+    }
+}
+
 /// The end of a list longer than 2^31 pixels is reached, and its rows are
 /// where the wheel puts them there (L3-F43: they were all at `i32::MAX`).
 #[test]

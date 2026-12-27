@@ -105,6 +105,12 @@
 //! it goes on from are `rustnative_core::FocusPlace` and
 //! `TreeSnapshot::next_focus`. What the framework writes to its error log
 //! while a session holds the terminal is written once it is given back.
+//!
+//! Since U51c, a container inside another scrolls only with
+//! `Overflow::Scroll`, as on every host: one with any other overflow
+//! scrolled too where its content was longer than it. The outermost one
+//! still does, whatever its overflow, for a person cannot always make a
+//! terminal larger.
 #![deny(missing_docs)]
 
 pub mod color;

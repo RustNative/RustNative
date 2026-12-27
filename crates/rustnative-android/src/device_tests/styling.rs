@@ -708,3 +708,63 @@ pub(super) fn a_view_made_anew_lies_and_reads_as_in_a_fresh_window(_: &Instrumen
         }
     });
 }
+
+/// Twenty rows in a box of 100, which scroll, or do not, by turns.
+struct Stops(usize);
+
+impl Component for Stops {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let overflow =
+            [Overflow::Scroll, Overflow::Visible, Overflow::Scroll, Overflow::Clip][self.0 % 4];
+        let high = |height| LayoutStyle::new().height(SizeMode::Fixed(height));
+        let rows = (0..20)
+            .map(|n| Node::label_with_layout(format!("row-{n}"), format!("Row {n}"), high(40)));
+        let style = ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0).overflow(overflow);
+        let list = Node::column_with_layout("list", rows, high(100), style);
+        Node::column("root", [Node::button("next", "Next"), list])
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.0 += 1;
+        }
+    }
+}
+
+/// Found in U51c, on hosts that keep the offset themselves: a container that
+/// no longer scrolls is at its start, and there when it scrolls again.
+pub(super) fn a_container_that_no_longer_scrolls_is_at_its_start(_: &Instrumentation) {
+    on_main(|| {
+        let window = Window::new("Stops", Size::new(360, 400));
+        let harness = Harness::launch(Application::new(Stops::new(()), window));
+        let offset = || {
+            let list = harness.expect("list");
+            let args = [Arg::Obj(&list)];
+            java(Class::Views, "scrollOffset", "(Landroid/view/View;)[I", &args).ints()
+        };
+        for turn in 0..6 {
+            if turn > 0 {
+                harness.click("next");
+            }
+            assert_eq!(harness.frame("row-0")[1], 0, "turn {turn}");
+            assert_eq!(offset(), [0, 0], "turn {turn}");
+            let scrolls = turn % 2 == 0;
+            assert_eq!(harness.class_of("list") == "android.widget.ScrollView", scrolls);
+            if scrolls {
+                let list = harness.expect("list");
+                let args = [Arg::Obj(&list), Arg::Int(0), Arg::Int(90)];
+                java(Class::Views, "scrollTo", "(Landroid/view/View;II)V", &args);
+                harness.pump();
+                assert_eq!(offset(), [0, 90], "turn {turn}");
+            }
+        }
+    });
+}

@@ -120,14 +120,14 @@ impl ScrollState {
 
     /// Adopts a layout pass's ranges, as `adopt_layout` does, and its
     /// content hosts, for the containers `ids` names alone — those a layout
-    /// pass laid out or removed (L3-F30). `scrolls` says whether a node does,
-    /// if it is there: one that no longer does is back at its start, for
-    /// nobody could scroll it there.
+    /// pass laid out or removed (L3-F30). One that no longer scrolls has no
+    /// range ([`rustnative_core::LayoutResult::scroll_ranges`]) and is back at
+    /// its start, for nobody could scroll it there.
     pub(crate) fn adopt_changes<'a>(
         &mut self,
         result: &rustnative_core::LayoutResult,
         ids: impl IntoIterator<Item = &'a NodeId>,
-        scrolls: impl Fn(NodeId) -> Option<bool>,
+        still_present: impl Fn(NodeId) -> bool,
     ) {
         for id in ids {
             match result.scroll_ranges.get(id) {
@@ -145,12 +145,12 @@ impl ScrollState {
             } else {
                 self.host_sizes.remove(id);
             }
-            let Some(scrolls) = scrolls(*id) else {
+            if !still_present(*id) {
                 self.offsets.remove(id);
                 self.bases.remove(id);
                 continue;
-            };
-            let range = self.ranges.get(id).copied().filter(|_| scrolls).unwrap_or_default();
+            }
+            let range = self.range(*id);
             if let Some(offset) = self.offsets.get_mut(id) {
                 *offset = offset.within(range);
             }

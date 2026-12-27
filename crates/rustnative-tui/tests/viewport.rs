@@ -283,6 +283,55 @@ fn a_press_scrolls_nothing() {
     assert_eq!(rows_scrolled(&terminal, "list"), 8, "Tab scrolls to all of the next one");
 }
 
+/// Ten rows in a box of three below a field, which says how the box lets
+/// them past its edge.
+fn told(text: &str) -> Node {
+    let overflow = match text {
+        "" | "sc" => Overflow::Scroll,
+        "s" | "scv" => Overflow::Visible,
+        _ => Overflow::Clip,
+    };
+    common::dense(
+        "root",
+        [Node::text_input("field", text), column("list", 3, overflow, buttons("b", 10))],
+    )
+}
+
+// Found in U51c: a container kept its offset when it no longer scrolled, and
+// drew its content over what is above it.
+#[test]
+fn a_container_that_no_longer_scrolls_is_at_its_start() {
+    let (_, mut terminal) = launch(20, 8, told);
+    terminal.click_key("field");
+    for (typed, scrolls) in [("s", false), ("c", true), ("v", false), ("x", false)] {
+        terminal.wheel(3, 2, true);
+        terminal.type_text(typed);
+        assert_eq!(rows_scrolled(&terminal, "list"), 0, "{typed}: {}", terminal.text());
+        assert!(row(&terminal, 1).contains("b 0"), "{typed}: {}", terminal.text());
+        assert!(!row(&terminal, 0).contains("b "), "{typed}: {}", terminal.text());
+        terminal.wheel(3, 2, true);
+        assert_eq!(rows_scrolled(&terminal, "list") > 0, scrolls, "{typed}: {}", terminal.text());
+    }
+}
+
+// A window cannot be made larger here: what is longer than it is reached all
+// the same, whatever the outermost container does with it.
+#[test]
+fn what_is_longer_than_the_window_is_reached() {
+    let (_, mut terminal) = launch(20, 4, |_| {
+        let rows = column("rows", 0, Overflow::Visible, buttons("b", 9));
+        column("root", 0, Overflow::Visible, [rows])
+    });
+    assert!(!terminal.text().contains("b 8"));
+    terminal.press(KeyCode::Tab, SHIFT);
+    assert_eq!(terminal.focused_key().as_deref(), Some("b-8"));
+    assert!(row(&terminal, 3).contains("b 8"), "{}", terminal.text());
+    for _ in 0..3 {
+        terminal.wheel(3, 2, false);
+    }
+    assert!(row(&terminal, 0).contains("b 0"), "{}", terminal.text());
+}
+
 // U51c review 9: with one stop, Tab goes to where the focus is, and moves
 // nothing.
 #[test]
