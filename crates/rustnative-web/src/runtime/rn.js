@@ -1173,7 +1173,7 @@ function visualDeclarations(style) {
   if (style.bg) out += `background-color:${style.bg};`;
   if (style.border) out += `border:1px solid ${style.border};`;
   if (style.radius != null) out += `border-radius:${style.radius}px;`;
-  if (style.font) out += `font-family:${fontFamilies(style.font.family)};font-size:${style.font.size}px;font-weight:${style.font.weight};`;
+  if (style.font) out += `font-family:${fontFamilies(style.font.family)};font-size:max(var(--rn-least,0px),${style.font.size}px);font-weight:${style.font.weight};`;
   if (style.padding) out += insetCss("padding", style.padding);
   if (style.shadow) out += `box-shadow:${style.shadow};`;
   return out;

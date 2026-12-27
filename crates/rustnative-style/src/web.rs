@@ -158,6 +158,14 @@ pub fn is_inert_value(value: &str) -> bool {
         && value.matches('(').count() == value.matches(')').count()
 }
 
+/// A font size as CSS text, and what each one is written with: no smaller than
+/// what the element asks for (`--rn-least`), which only a page's base rules
+/// for the text controls of an iPhone do.
+#[must_use]
+pub fn font_size(size: &str) -> String {
+    format!("max(var(--rn-least,0px),{size})")
+}
+
 /// A value as CSS text: tokens stay `var(--…)` references for the
 /// browser to resolve, so a theme change is one re-resolution here too.
 /// What holds text stays one value (`StyleValue`'s `Display`, `L1-F17`).
@@ -168,6 +176,7 @@ pub fn value_css(property: StyleProperty, value: &StyleValue) -> String {
         // "reachable by scrolling"; the typed mapping writes `auto`.
         (StyleProperty::Overflow, StyleValue::Keyword(Keyword::Scroll)) => "auto".to_owned(),
         (StyleProperty::FontWeight, StyleValue::Number(weight)) => weight.to_string(),
+        (StyleProperty::FontSize, size) => font_size(&size.to_string()),
         _ => value.to_string(),
     }
 }

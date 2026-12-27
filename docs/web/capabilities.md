@@ -23,8 +23,8 @@ island's root:
 An input method composes in the browser's own text controls, which own
 their input: a component hears `TextChanged`, and no `Composition` or
 `TextInput`. Safari on an iPhone zooms the page to such a control whose text is
-under 16 px, so there the theme's smaller sizes are 16 px for them; a size a
-control has from a class or a style of its own stays.
+under 16 px, so there every smaller size is 16 px for them, be it the theme's
+or one a class or a style gives the control itself.
 
 A node that takes raw text itself (a canvas editor) is composed in too, if
 its accessibility role is `TextInput` and it is focusable. While it has the

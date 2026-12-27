@@ -12,7 +12,7 @@ use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, CalendarDate, EdgeInsets, LayoutDirection, LayoutStyle,
     Node, RowStyle, SizeMode, Theme, classes,
 };
-use rustnative_web_testing::{Response, StaticServer, browser_with_or_skip};
+use rustnative_web_testing::{Response, StaticServer, browser_or_skip, browser_with_or_skip};
 
 const CSP: &str = "default-src 'self'; script-src 'self' 'nonce-t3st'; style-src 'self' 'nonce-t3st'; \
                    img-src 'self' data:; object-src 'none'; base-uri 'none'";
@@ -76,6 +76,60 @@ fn gallery() -> Node {
             Node::label("styled", "Styled").with_class(classes!("p-4 text-[#ff0000] md:p-8")),
         ],
     )
+}
+
+// Safari's first run: an iPhone zooms the page to a text control under 16 px.
+// The theme's sizes were raised there, and a control's own were not.
+#[test]
+fn no_text_control_of_an_iphone_has_a_text_that_the_page_zooms_to() {
+    use rustnative_core::{Typography, VisualStyle};
+    let Some(browser) =
+        browser_or_skip("no_text_control_of_an_iphone_has_a_text_that_the_page_zooms_to")
+    else {
+        return;
+    };
+    let with_size =
+        |size| VisualStyle::new().typography(Typography { size, ..Typography::default() });
+    let small = || classes!("text-[12px] hover:text-[11px]");
+    let view = Node::column(
+        "root",
+        vec![
+            Node::text_input("theme", ""),
+            Node::text_input("class", "").with_class(small()),
+            Node::text_input("token", "").with_class(classes!("text-sm")),
+            Node::text_input("style", "").with_style(with_size(13)),
+            Node::multiline_text("notes", "").with_style(with_size(13)),
+            Node::select("select", ["S", "M"], Some(1)).with_class(small()),
+            Node::spinner("count", 2, 0, 9).with_style(with_size(13)),
+            Node::text_input("large", "").with_class(classes!("text-[20px]")),
+            Node::button("button", "Add").with_class(small()),
+            Node::label("label", "Text").with_style(with_size(13)),
+        ],
+    );
+    let on_iphone = "@supports (-webkit-touch-callout:none)";
+    let elsewhere = document(&view);
+    assert_eq!(elsewhere.matches(on_iphone).count(), 1, "{elsewhere}");
+    // This browser has no such property: one it has, in its place.
+    let iphone = elsewhere.replace(on_iphone, "@supports (display:block)");
+    let server = StaticServer::start().unwrap();
+    server.set("/", Response::ok("text/html; charset=utf-8", elsewhere));
+    server.set("/iphone", Response::ok("text/html; charset=utf-8", iphone));
+    let page = browser.page().unwrap();
+    let sizes = |path: &str| {
+        page.goto(&server.url(path)).unwrap();
+        let sizes = page
+            .eval(
+                "['theme', 'class', 'token', 'style', 'notes', 'select', 'count', 'large', 'button', 'label'] \
+                   .map((id) => parseFloat(getComputedStyle(document.getElementById(id)).fontSize))",
+            )
+            .unwrap();
+        sizes.as_array().unwrap().iter().map(|size| size.as_f64().unwrap()).collect::<Vec<_>>()
+    };
+    let theme = f64::from(Typography::default().size);
+    let own = [theme, 12.0, 14.0, 13.0, 13.0, 12.0, 13.0, 20.0, 12.0, 13.0];
+    assert_eq!(sizes("/"), own);
+    let raised = [16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 16.0, 20.0, 12.0, 13.0];
+    assert_eq!(sizes("/iphone"), raised);
 }
 
 #[test]
