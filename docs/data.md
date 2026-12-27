@@ -257,10 +257,15 @@ client.mutate(
 - **When the store loses the queue** (its file is deleted, or damaged and an
   older one read), a running client puts back what its process made, or found
   there when it started. The log says so.
-  - What a sign-out dropped is not put back, even if it was in another process:
-    it is noted under a key of its own.
-  - A mutation that another process has sent, or that was given up there, since
-    this one last looked can then be sent again, under the same key.
+  - What a sign-out dropped, or the person gave up, is not put back, even if it
+    was in another process: it is noted under a key of its own.
+  - A mutation that another process has sent since this one last looked can then
+    be sent again, under the same key.
+  - A loss cannot always be told from sending, and its mutations are then gone,
+    unsent: if the store went back to an older queue and others wrote more than
+    16 times before this client looked, or if an older version of the
+    application, which names no writes, wrote in between. The log then says how
+    many mutations are not there any more, and that it cannot tell why.
 - **To wipe the queue,** call `set_owner` with another owner
   (`Owner::SignedOut`, say), or `discard` each of `queued_mutations`, in each
   window and each process. Removing `OFFLINE_QUEUE_KEY` from the store does not

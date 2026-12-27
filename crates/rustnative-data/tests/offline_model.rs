@@ -240,6 +240,15 @@ impl Disk {
         }
     }
 
+    /// An older version writes the queue it reads: it keeps no names of writes.
+    fn write_as_older(&self) {
+        let Some(before) = self.files.load(QUEUE).unwrap() else { return };
+        let mut queue: serde_json::Value = serde_json::from_slice(&before).unwrap();
+        queue.as_object_mut().unwrap().remove("written");
+        self.files.save(QUEUE, &serde_json::to_vec(&queue).unwrap()).unwrap();
+        *self.previous.lock() = Some(before);
+    }
+
     /// The store loses the queue, or, going `back`, its last write.
     fn lose(&self, back: bool) {
         let previous = self.previous.lock().take().filter(|_| back);
@@ -364,7 +373,8 @@ struct Server {
     stolen: Vec<Id>,
     /// The mutations that were stored twice in one queue.
     doubled: Vec<Id>,
-    /// What a sign-out that was stored has dropped, and what was sent of it.
+    /// What a sign-out dropped, or the person gave up, while the stores worked,
+    /// and what was begun of it after that.
     dropped: BTreeSet<Id>,
     raised: Vec<Id>,
 }
@@ -399,6 +409,9 @@ impl Running {
         }) {
             running.twice.push(one.id);
         }
+        if running.dropped.contains(&one.id) {
+            running.raised.push(one.id);
+        }
         if !claimed {
             running.unclaimed.push(one.id);
         }
@@ -423,9 +436,6 @@ fn item(request: &MutationRequest) -> (Id, Kind) {
 impl Server {
     fn answer(&mut self, request: &MutationRequest) -> Result<(), MutationError> {
         let (id, kind) = item(request);
-        if self.dropped.contains(&id) {
-            self.raised.push(id);
-        }
         self.keys.entry((id, request.force)).or_default().insert(request.key.clone());
         self.owners.entry(id).or_default().insert(request.owner.clone());
         if let Some(answer) = self.answers.get(&request.key) {
@@ -576,6 +586,10 @@ impl Process {
         }
     }
 
+    fn works(&self) -> bool {
+        self.disks.iter().all(|disk| *disk.fault.lock() == Fault::None)
+    }
+
     /// Up to a minute passes with the processes awake; more, as while the
     /// computer sleeps.
     fn wait(&mut self, seconds: u64) {
@@ -585,8 +599,7 @@ impl Process {
         }
         for _ in 0..seconds.div_ceil(step) {
             if seconds <= 60 {
-                let works = self.disks.iter().all(|disk| *disk.fault.lock() == Fault::None);
-                if !works {
+                if !self.works() {
                     self.clock.leap();
                 }
                 self.clock.pass(step);
@@ -599,20 +612,13 @@ impl Process {
     }
 
     /// What is said to hold a client's queue up is the one the others wait
-    /// for (U46 re-review 2 P2). Those in `given_up`, expired ones among them,
-    /// wait for nothing.
-    fn check_held_up(&self, given_up: &BTreeSet<Id>) {
+    /// for (U46 re-review 2 P2).
+    fn check_held_up(&self) {
         let first_key = |key: &str| key.trim_end_matches("-forced").to_owned();
         for client in &self.clients {
             let held_up = client.store().read(|cache| cache.held_up().map(|held| held.key.clone()));
             let Some(held_up) = held_up else { continue };
-            let mut queued = client.queued_mutations();
-            if client.store().read(|cache| cache.mutations().unsaved) {
-                // Not taken out yet.
-                queued.retain(|queued| {
-                    queued.key == held_up || !given_up.contains(&id_of(&queued.payload))
-                });
-            }
+            let queued = client.queued_mutations();
             let first = queued.first().map(|queued| first_key(&queued.key));
             assert_eq!(first, Some(first_key(&held_up)), "the rest waits for the one held up");
         }
@@ -644,6 +650,8 @@ enum Op {
     Store(usize, Fault),
     /// The stored queue is gone, or, going back, the last write to it.
     Lose(bool),
+    /// An older version of the application writes the queue it reads.
+    Older,
 }
 
 /// Runs `ops` in a process, or with each client in one of its own (`apart`),
@@ -663,8 +671,7 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
     // neither given up nor expired since.
     let mut kept = BTreeMap::<Id, (Kind, i64)>::new();
     // One given up may still be sent, by a process that did not know: too late.
-    // So may one that a sign-out dropped, where the store lost that write and
-    // the process ended, and one that had expired, where the clock is set back.
+    // So may one that had expired, where the clock is set back.
     let mut given_up = BTreeSet::new();
     let mut made_at = BTreeMap::<Id, i64>::new();
     let mut process = Process::start(&files, &server, &fuse, &clock, owner, apart);
@@ -705,13 +712,11 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
                     owner = person_index;
                     // What the one before had not sent is dropped.
                     kept.clear();
-                    given_up.extend(makers.keys());
                 }
                 for client in &process.clients {
                     client.set_owner(person(owner));
                 }
-                let mut disks = process.disks.iter();
-                if disks.all(|disk| *disk.fault.lock() == Fault::None) && !fuse.crashed() {
+                if process.works() && !fuse.crashed() {
                     let before = makers.iter().filter(|(_, by)| **by != owner);
                     server.lock().dropped.extend(before.map(|(id, _)| *id));
                 }
@@ -728,12 +733,16 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
                     kept.remove(&id_of(&oldest.payload));
                     given_up.insert(id_of(&oldest.payload));
                     assert!(client.discard(&oldest.key), "it was shown");
+                    if process.works() && !fuse.crashed() {
+                        server.lock().dropped.insert(id_of(&oldest.payload));
+                    }
                 }
             }
             Op::Store(client, fault) => {
                 *process.disks[client].fault.lock() = fault;
                 clock.leap();
             }
+            Op::Older => process.disks[0].write_as_older(),
             Op::Lose(back) => {
                 process.disks[0].lose(back);
                 clock.leap();
@@ -752,7 +761,7 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
             });
         }
         if !fuse.crashed() {
-            process.check_held_up(&given_up);
+            process.check_held_up();
         }
     }
     let survived = !fuse.crashed();
@@ -781,7 +790,7 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
     assert_eq!(left, [], "everything left is sent (step {steps})");
     let server = server.lock();
     assert_eq!(server.unclaimed, [], "a request begins on a claim to it (step {steps})");
-    assert_eq!(server.raised, [], "a sign-out is for good (step {steps})");
+    assert_eq!(server.raised, [], "what was given up is not begun again (step {steps})");
     assert_eq!(server.doubled, [], "each is stored once (step {steps})");
     assert_eq!(server.stolen, [], "nobody takes over a live claim (step {steps})");
     assert_eq!(server.twice, [], "each is sent by one client at a time (step {steps})");
@@ -996,6 +1005,19 @@ fn a_mutation_given_up_in_one_process_is_not_begun_in_the_other() {
 }
 
 #[test]
+fn a_mutation_given_up_before_the_store_goes_back_is_not_begun_on_its_old_claim() {
+    // Seed 502 of the long run: the queue the store went back to still had
+    // the claim, and the request, not begun yet, asked only that.
+    crash_everywhere(&[
+        Op::Mutate(1, Kind::Fine),
+        Op::Mutate(0, Kind::Fine),
+        Op::Step,
+        Op::Discard(0),
+        Op::Lose(true),
+    ]);
+}
+
+#[test]
 fn a_mutation_taken_over_before_its_request_began_is_left_to_who_has_it() {
     // The process was suspended after it claimed the mutation: before it
     // turned to it, or once the request was its executor's to run.
@@ -1152,6 +1174,49 @@ fn a_mutation_the_store_may_have_is_not_sent_while_it_cannot_be_asked() {
     ]);
 }
 
+#[test]
+fn an_expired_mutation_that_the_clock_brings_back_has_lost_its_place() {
+    // Taken out by a write that was reported as failed, so it is owed still.
+    crash_everywhere(&[
+        Op::Network(Network::Down),
+        Op::Mutate(0, Kind::Fine),
+        Op::SetClock(-SET_BY),
+        Op::Store(0, Fault::Late),
+        Op::Mutate(0, Kind::Fine),
+        Op::Wait(DAY),
+        Op::Mutate(0, Kind::Fine),
+        Op::SetClock(-SET_BY),
+    ]);
+}
+
+#[test]
+fn who_took_a_mutation_over_may_repeat_it_beside_the_first_ones_request() {
+    // The first one's still hangs, its claim lost when the clock was set.
+    crash_everywhere(&[
+        Op::Mutate(0, Kind::Fine),
+        Op::Network(Network::Hangs),
+        Op::Settle,
+        Op::SetClock(-SET_BY),
+        Op::Mutate(1, Kind::Fine),
+        Op::Network(Network::Down),
+        Op::Wait(20),
+    ]);
+}
+
+#[test]
+fn a_claim_renewed_by_a_process_that_is_awake_is_not_lost_to_a_small_leap() {
+    // It has ten seconds left, which are enough where its tasks run in time.
+    crash_everywhere(&[
+        Op::Network(Network::Hangs),
+        Op::Mutate(1, Kind::Fine),
+        Op::Mutate(0, Kind::Fine),
+        Op::Wait(60),
+        Op::Mutate(1, Kind::Fine),
+        Op::SetClock(20),
+        Op::Wait(60),
+    ]);
+}
+
 fn op() -> impl Strategy<Value = Op> {
     let client = || 0..2_usize;
     let kind = prop::sample::select(vec![Kind::Fine, Kind::Fine, Kind::Refused, Kind::Conflicting]);
@@ -1183,6 +1248,10 @@ fn op_or_fault() -> impl Strategy<Value = Op> {
     ]
 }
 
+fn op_or_older() -> impl Strategy<Value = Op> {
+    prop_oneof![6 => op(), 1 => Just(Op::Older)]
+}
+
 /// Apart from [`op`], whose seeds would stand for other operations.
 fn op_or_set_clock() -> impl Strategy<Value = Op> {
     prop_oneof![
@@ -1203,6 +1272,13 @@ proptest! {
     #[test]
     fn no_setting_of_the_clock_loses_or_repeats_a_mutation(
         ops in prop::collection::vec(op_or_set_clock(), 1..12)
+    ) {
+        crash_everywhere(&ops);
+    }
+
+    #[test]
+    fn no_write_of_an_older_version_loses_or_repeats_a_mutation(
+        ops in prop::collection::vec(op_or_older(), 1..14)
     ) {
         crash_everywhere(&ops);
     }

@@ -8,9 +8,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use rustnative_core::services::FileStateStore;
 use rustnative_core::{
-    Background, Component, ComponentContext, ComponentTree, Event, ManualExecutor, Node, Scheduler,
-    Services, Theme,
+    Background, Component, ComponentContext, ComponentTree, Event, ManualExecutor,
+    MemoryStateStore, Node, Scheduler, Services, StateStore, Theme,
 };
+use rustnative_data::mutation::{OFFLINE_QUEUE_KEY, Process};
 use rustnative_data::{ConflictPolicy, Mutation, Owner, QueryClient};
 
 static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -74,9 +75,50 @@ fn a_stored_queue_that_was_damaged_is_told_of_and_put_back() {
     }
     assert_eq!(client.queued_mutations(), []);
     std::fs::remove_dir_all(&directory).ok();
-    let lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
     assert_eq!(lines.len(), 2, "{lines:?}");
     assert!(lines[0].contains("was damaged; it was moved to"), "{lines:?}");
     assert!(lines[1].contains("1 of this process's mutations are put back"), "{lines:?}");
     assert!(!lines.iter().any(|line| line.contains("secret")), "{lines:?}");
+    lines.clear();
+    drop(lines);
+    a_loss_that_cannot_be_told_from_sending_is_told_of();
+}
+
+/// The review of dafe2165: after more writes than the queue names, or one of
+/// an earlier version, a mutation that was lost was gone without a word.
+fn a_loss_that_cannot_be_told_from_sending_is_told_of() {
+    for (writes, older, told) in [(1, false, "put back"), (20, false, "tell"), (1, true, "tell")] {
+        let store = Arc::new(MemoryStateStore::new());
+        let on = |owner: Owner| {
+            let client = QueryClient::new()
+                .in_process(Process::another())
+                .with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+            client.set_owner(owner);
+            client
+        };
+        let here = on(Owner::SignedOut);
+        here.mutate(Mutation::new("add", "stays"));
+        let mut before = store.load(OFFLINE_QUEUE_KEY).unwrap().unwrap();
+        here.mutate(Mutation::new("add", "a secret"));
+        if older {
+            let mut queue: serde_json::Value = serde_json::from_slice(&before).unwrap();
+            queue.as_object_mut().unwrap().remove("written").unwrap();
+            before = serde_json::to_vec(&queue).unwrap();
+        }
+        store.save(OFFLINE_QUEUE_KEY, &before).unwrap();
+        let there = on(Owner::Principal("bob".into()));
+        for _ in 0..writes {
+            there.mutate(Mutation::new("add", "bob's"));
+        }
+        for _ in 0..2 {
+            here.set_online(false);
+            here.set_online(true); // looks; what it found it does not repeat
+        }
+        let mut lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(lines.len(), 1, "{writes} {older}: {lines:?}");
+        assert!(lines[0].contains("1 of this process's mutations"), "{lines:?}");
+        assert!(lines[0].contains(told) && !lines[0].contains("secret"), "{lines:?}");
+        lines.clear();
+    }
 }

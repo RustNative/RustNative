@@ -778,7 +778,7 @@ fn stored_queue(version: &str) -> Vec<u8> {
 #[test]
 fn the_frozen_offline_queue_formats_still_load() {
     let key = rustnative_data::mutation::OFFLINE_QUEUE_KEY;
-    for version in ["1", "2", "2-claimed", "2-written"] {
+    for version in ["1", "2", "2-claimed", "2-written", "2-renamed"] {
         let memory = MemoryStateStore::new();
         memory.save(key, &stored_queue(version)).unwrap();
         let client = QueryClient::new()
@@ -1189,11 +1189,11 @@ fn status(client: &QueryClient) -> rustnative_data::MutationStatus {
 
 #[test]
 fn the_frozen_note_of_a_sign_out_still_loads() {
-    use rustnative_data::mutation::{OFFLINE_QUEUE_KEY, SIGNED_OUT_KEY};
+    use rustnative_data::mutation::{DROPPED_KEY, OFFLINE_QUEUE_KEY};
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-    let note = std::fs::read(fixtures.join("offline-queue/signed-out-v1.json")).unwrap();
+    let note = std::fs::read(fixtures.join("offline-queue/dropped-v1.json")).unwrap();
     let store = Arc::new(MemoryStateStore::new());
-    store.save(SIGNED_OUT_KEY, &note).unwrap();
+    store.save(DROPPED_KEY, &note).unwrap();
     store.save(OFFLINE_QUEUE_KEY, &stored_queue("2-written")).unwrap();
     let client = QueryClient::new().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
     client.set_owner(Owner::Principal("alice".into()));
@@ -3326,6 +3326,146 @@ fn what_another_process_signed_out_is_not_shown_while_the_store_is_full() {
     assert_eq!(queued.collect::<Vec<_>>(), ["after it"]);
 }
 
+/// What a version before `written` makes of the stored queue.
+fn an_older_version_writes(store: &MemoryStateStore, keep: impl Fn(&serde_json::Value) -> bool) {
+    let mut queue: serde_json::Value = serde_json::from_str(&stored(store)).unwrap();
+    queue.as_object_mut().unwrap().remove("written").expect("this version names its writes");
+    queue["mutations"].as_array_mut().unwrap().retain(keep);
+    let queue = serde_json::to_vec(&queue).unwrap();
+    store.save(rustnative_data::mutation::OFFLINE_QUEUE_KEY, &queue).unwrap();
+}
+
+/// `client`, offline, in `process` on `store`, where Alice is signed in; it
+/// says in `sent` what it sends.
+fn alices(
+    client: QueryClient,
+    process: &Arc<rustnative_data::mutation::Process>,
+    store: &Arc<MemoryStateStore>,
+    sent: &Sent,
+) -> QueryClient {
+    let client = client
+        .in_process(Arc::clone(process))
+        .with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    let log = Arc::clone(sent);
+    client.register_mutation("add", move |request| {
+        log.lock().push(request.payload);
+        async { Ok(()) }
+    });
+    client.set_owner(Owner::Principal("alice".into()));
+    client.set_online(false);
+    client
+}
+
+type Sent = Arc<Mutex<Vec<serde_json::Value>>>;
+
+#[test]
+fn an_older_version_that_writes_beside_a_new_one_loses_nothing() {
+    // The review of dafe2165: it keeps no names of writes, so the next new
+    // write began a queue of another name, which looked like a loss.
+    for how in ["given up", "signed out", "signed out by the older one"] {
+        let store = Arc::new(MemoryStateStore::new());
+        let mut app = Harness::new(&["a"], &["milk"]);
+        let (process, sent) = (rustnative_data::mutation::Process::another, Sent::default());
+        let here = alices(client(), &process(), &store, &sent);
+        here.mutate(Mutation::new("add", "over"));
+        let there = alices(QueryClient::new(), &process(), &store, &sent);
+        match how {
+            "given up" => assert!(there.discard(&there.queued_mutations()[0].key)),
+            "signed out" => there.set_owner(Owner::SignedOut),
+            _ => {}
+        }
+        // Without the note, as if the older one had done it.
+        store.remove(rustnative_data::mutation::DROPPED_KEY).unwrap();
+        assert_eq!(stored(&store).contains("over"), how == "signed out by the older one");
+        an_older_version_writes(&store, |_| false);
+        there.mutate(Mutation::new("add", "written by the new one"));
+        here.set_online(true);
+        app.settle();
+        assert!(!sent.lock().contains(&"over".into()), "{how}: {:?}", sent.lock());
+    }
+}
+
+#[test]
+fn a_queue_named_anew_after_an_older_version_still_shows_a_loss() {
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let sent = Sent::default();
+    let here = alices(client(), &rustnative_data::mutation::Process::another(), &store, &sent);
+    here.mutate(Mutation::new("add", "first"));
+    an_older_version_writes(&store, |_| true);
+    here.mutate(Mutation::new("add", "second"));
+    store.remove(rustnative_data::mutation::OFFLINE_QUEUE_KEY).unwrap();
+    here.set_online(true);
+    app.settle();
+    assert_eq!(*sent.lock(), ["first", "second"]);
+}
+
+#[test]
+fn what_was_given_up_stays_given_up_for_every_window_and_the_next_run() {
+    // The review of dafe2165: the store goes back one write, and another
+    // window, or the next run, looks before the one that gave it up.
+    use rustnative_data::mutation::Process;
+    for who in ["another window", "another process", "the next run"] {
+        let store = Arc::new(MemoryStateStore::new());
+        let mut app = Harness::new(&["a"], &["milk"]);
+        let (process, sent) = (Process::another(), Sent::default());
+        let gives_up = alices(QueryClient::new(), &process, &store, &sent);
+        gives_up.mutate(Mutation::new("add", "given up"));
+        let process = if who == "another window" { process } else { Process::another() };
+        let look = || alices(client(), &process, &store, &sent);
+        let mut looks = Some(who).filter(|who| *who != "the next run").map(|_| look());
+        let before = stored(&store);
+        assert!(gives_up.discard(&gives_up.queued_mutations()[0].key));
+        store.save(rustnative_data::mutation::OFFLINE_QUEUE_KEY, before.as_bytes()).unwrap();
+        if looks.is_none() {
+            std::mem::forget(gives_up); // it ends without another look
+        }
+        looks.get_or_insert_with(look).set_online(true);
+        app.settle();
+        assert_eq!(*sent.lock(), Vec::<serde_json::Value>::new(), "{who}");
+        assert!(!stored(&store).contains("given up"), "{who}");
+    }
+}
+
+#[test]
+fn a_mutation_sent_in_the_write_the_store_lost_is_not_sent_again_here() {
+    let store = Arc::new(MemoryStateStore::new());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let sent = Sent::default();
+    let here = alices(client(), &rustnative_data::mutation::Process::another(), &store, &sent);
+    here.mutate(Mutation::new("add", "sent"));
+    let before = stored(&store);
+    here.set_online(true);
+    app.settle();
+    store.save(rustnative_data::mutation::OFFLINE_QUEUE_KEY, before.as_bytes()).unwrap();
+    here.mutate(Mutation::new("add", "next"));
+    app.settle();
+    assert_eq!(*sent.lock(), ["sent", "next"]);
+}
+
+#[test]
+fn an_expired_mutation_is_not_shown_while_the_store_is_full() {
+    let store = Arc::new(Faulty::default());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let process = rustnative_data::mutation::Process::another();
+    let client = client()
+        .in_process(Arc::clone(&process))
+        .with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    client.set_owner(Owner::SignedOut);
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "old"));
+    store.full.store(true, Ordering::SeqCst);
+    process.set_clock_ahead(25 * 60 * 60);
+    client.mutate(Mutation::new("add", "new"));
+    let listed = || client.queued_mutations().into_iter().map(|queued| queued.payload);
+    assert_eq!(listed().collect::<Vec<_>>(), ["new"]);
+    assert_eq!(status(&client).dropped, 0, "it is still stored");
+    store.full.store(false, Ordering::SeqCst);
+    app.advance(Duration::from_secs(31));
+    assert_eq!(listed().collect::<Vec<_>>(), ["new"]);
+    assert_eq!(status(&client).dropped, 1);
+}
+
 #[test]
 fn the_note_of_a_sign_out_goes_when_what_it_dropped_would_have_expired() {
     let store = Arc::new(MemoryStateStore::new());
@@ -3340,7 +3480,7 @@ fn the_note_of_a_sign_out_goes_when_what_it_dropped_would_have_expired() {
         client.set_owner(Owner::Principal("alice".into()));
         client.mutate(Mutation::new("add", day));
         client.set_owner(Owner::SignedOut);
-        let note = store.load(rustnative_data::mutation::SIGNED_OUT_KEY).unwrap().unwrap();
+        let note = store.load(rustnative_data::mutation::DROPPED_KEY).unwrap().unwrap();
         let note: serde_json::Value = serde_json::from_slice(&note).unwrap();
         assert_eq!(note["dropped"].as_object().unwrap().len(), 1, "day {day}");
     }
