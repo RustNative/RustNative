@@ -7,12 +7,16 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rustnative_server::db::Db;
-use rustnative_sync::replica::{Access, Operation};
+use rustnative_sync::replica::{
+    Access, Operation, PAGE, Pull, PullReply, Push, PushReply, SyncTransport,
+};
 use rustnative_sync::{
-    ConflictPolicy, HlcClock, InMemory, Record, SyncError, SyncServer, SyncedCollection, Wait,
+    Conflict, ConflictPolicy, HlcClock, InMemory, Record, SyncError, SyncServer, SyncedCollection,
+    Wait, Wrote,
 };
 use serde::{Deserialize, Serialize};
 
@@ -41,6 +45,11 @@ fn replica(id: u64) -> SyncedCollection<Note> {
 fn start(db: &Db, policy: ConflictPolicy, access: Access) -> Arc<Mutex<SyncServer>> {
     let server = SyncServer::new().collection::<Note>(policy, 1, access);
     Arc::new(Mutex::new(server.with_database(db.clone()).unwrap()))
+}
+
+/// A server that keeps nothing: each one has an epoch of its own.
+fn start_in_memory(policy: ConflictPolicy) -> Arc<Mutex<SyncServer>> {
+    Arc::new(Mutex::new(SyncServer::new().collection::<Note>(policy, 1, Access::Owner)))
 }
 
 // L9-F28
@@ -101,6 +110,7 @@ async fn a_write_sent_again_after_a_restart_keeps_its_first_owner() {
     ada.restore(unsent).unwrap();
     ada.sync(&link).await.unwrap();
     assert_eq!((ada.pending(), ada.get("n1").unwrap().text.as_str()), (0, "ada's"));
+    assert_eq!(ada.conflicts(), Vec::new(), "the server has just what she wrote");
     ada.put(&note("n1", "still ada's")).unwrap();
     assert_eq!(ada.sync(&link).await.unwrap().sent, 1);
 }
@@ -248,4 +258,277 @@ async fn records_are_not_served_under_an_access_that_would_mix_them() {
     let late = InMemory::new(Arc::new(Mutex::new(late)), "ada");
     let error = replica(1).sync(&late).await.unwrap_err();
     assert!(error.to_string().contains("with_database"), "{error}");
+}
+
+/// A line that breaks after `pulls` more pages.
+struct Breaking {
+    link: InMemory,
+    pulls: AtomicUsize,
+    /// Whether a push is passed on and answered.
+    answers: bool,
+}
+
+impl Breaking {
+    fn after(link: InMemory, pulls: usize) -> Self {
+        Self { link, pulls: AtomicUsize::new(pulls), answers: true }
+    }
+}
+
+#[async_trait::async_trait]
+impl SyncTransport for Breaking {
+    async fn push(&self, push: Push) -> Result<PushReply, SyncError> {
+        if !self.answers {
+            return Ok(PushReply { accepted: Vec::new(), refused: Vec::new() });
+        }
+        self.link.push(push).await
+    }
+
+    async fn pull(&self, pull: Pull) -> Result<PullReply, SyncError> {
+        let left = self.pulls.load(Ordering::Relaxed);
+        self.pulls.store(left.saturating_sub(1), Ordering::Relaxed);
+        if left == 0 {
+            return Err(SyncError::Unreachable("the line broke".to_owned()));
+        }
+        self.link.pull(pull).await
+    }
+}
+
+/// The replica as the next start of its app finds it.
+fn started_again(closed: &SyncedCollection<Note>, id: u64) -> SyncedCollection<Note> {
+    let mut again = replica(id);
+    again.restore(closed.snapshot().unwrap()).unwrap();
+    again
+}
+
+/// `count` notes, `n0000` and on, sent by a replica of their own.
+async fn fill(link: &InMemory, count: usize, text: &str) {
+    let mut writer = replica(9);
+    for index in 0..count {
+        writer.put(&note(&format!("n{index:04}"), text)).unwrap();
+    }
+    assert_eq!(writer.sync(link).await.unwrap().sent, count);
+}
+
+// L9-F28: the first page of the new server's records moved the replica to its
+// epoch. Cut off there, it kept what the server lacks for ever, and the edit
+// of an old record was taken for one of the new record with that number.
+#[tokio::test]
+async fn a_reading_that_is_cut_off_goes_on_from_there_and_leaves_no_mix() {
+    for restarted in [false, true] {
+        let new_server = || start_in_memory(ConflictPolicy::ServerAuthority);
+        let old = InMemory::new(new_server(), "ada");
+        fill(&old, PAGE + 200, "old").await;
+        let mut laptop = replica(1);
+        laptop.put(&note("z-gone", "old")).unwrap();
+        laptop.sync(&old).await.unwrap();
+        let before = laptop.list();
+        assert_eq!(before.len(), PAGE + 201);
+
+        let link = InMemory::new(new_server(), "ada");
+        fill(&link, PAGE + 100, "new").await;
+        let breaking = Breaking::after(link, 1);
+        assert!(laptop.sync(&breaking).await.is_err(), "the second page does not come");
+        assert_eq!(laptop.list(), before, "it shows what it had, not some of each");
+        assert!(!laptop.is_complete());
+        if restarted {
+            laptop = started_again(&laptop, 1);
+            assert_eq!(laptop.list(), before);
+        }
+        // An edit of the old record; the new one has the same number.
+        let edited = format!("n{:04}", PAGE + 50);
+        laptop.put(&note(&edited, "edit of the old one")).unwrap();
+
+        breaking.pulls.store(1, Ordering::Relaxed);
+        let report =
+            laptop.sync(&breaking).await.expect("one page is left, the first is not read again");
+        assert_eq!((report.sent, report.refused), (0, 1), "its base is no record of this server's");
+        assert_eq!((report.received, laptop.is_complete()), (PAGE + 100, true));
+        let wrote = Wrote::Record(note(&edited, "edit of the old one"));
+        assert_eq!(laptop.conflicts(), [Conflict { id: edited.clone(), wrote }]);
+        assert_eq!(laptop.get("z-gone"), None, "the server lacks it");
+        let list = laptop.list();
+        assert_eq!(list.len(), PAGE + 100);
+        assert!(list.iter().all(|note| note.text == "new"));
+
+        // And it goes on as any other replica.
+        laptop.put(&note(&edited, "edit of the new one")).unwrap();
+        assert_eq!(laptop.sync(&breaking.link).await.unwrap().sent, 1);
+    }
+}
+
+// L9-F28: a first sync has nothing to mix the pages with.
+#[tokio::test]
+async fn a_first_sync_shows_each_page_as_it_arrives_and_says_that_more_are_missing() {
+    let link = InMemory::new(start_in_memory(ConflictPolicy::ServerAuthority), "ada");
+    fill(&link, PAGE + 1, "x").await;
+    let breaking = Breaking::after(link, 1);
+    let mut laptop = replica(1);
+    assert!(!laptop.is_complete(), "it has read nothing");
+    assert!(laptop.sync(&breaking).await.is_err());
+    assert_eq!((laptop.list().len(), laptop.is_complete()), (PAGE, false));
+
+    // An edit of a record that is there is no conflict.
+    laptop.put(&note("n0001", "mine")).unwrap();
+    laptop.put(&note("mine", "mine")).unwrap();
+    // The push arrives, the page after it does not.
+    assert!(laptop.sync(&breaking).await.is_err());
+    let mut laptop = started_again(&laptop, 1);
+    assert_eq!((laptop.pending(), laptop.list().len(), laptop.is_complete()), (0, PAGE + 1, false));
+    assert_eq!(laptop.conflicts(), Vec::new());
+    let report = laptop.sync(&breaking.link).await.unwrap();
+    assert_eq!((report.received, laptop.is_complete()), (3, true), "the last page only");
+    assert_eq!(laptop.list().len(), PAGE + 2);
+    assert_eq!(laptop.get("n0001").unwrap().text, "mine");
+}
+
+// L9-F28: the server that accepted its first write is gone before it read a
+// page of it.
+#[tokio::test]
+async fn a_first_sync_drops_what_only_an_earlier_server_had() {
+    let lost = InMemory::new(start_in_memory(ConflictPolicy::ServerAuthority), "ada");
+    let breaking = Breaking::after(lost, 0);
+    let mut laptop = replica(1);
+    laptop.put(&note("lost", "x")).unwrap();
+    assert!(laptop.sync(&breaking).await.is_err());
+    assert_eq!((laptop.pending(), laptop.list().len()), (0, 1), "accepted, and shown");
+
+    let link = InMemory::new(start_in_memory(ConflictPolicy::ServerAuthority), "ada");
+    fill(&link, PAGE + 1, "x").await;
+    let breaking = Breaking::after(link, 1);
+    assert!(laptop.sync(&breaking).await.is_err());
+    assert_eq!(laptop.list().len(), PAGE + 1, "it may be on a page to come");
+    laptop.sync(&breaking.link).await.unwrap();
+    assert_eq!((laptop.get("lost"), laptop.list().len()), (None, PAGE + 1));
+}
+
+// L9-F28: an edit made while everything is read again is refused, for its base
+// is of no known server, and only a count said so: the text was gone.
+#[tokio::test]
+async fn an_edit_refused_during_a_reading_is_a_conflict_with_its_text() {
+    let policy = ConflictPolicy::ServerAuthority;
+    let mut laptop = replica(1);
+    laptop.put(&note("old", "x")).unwrap();
+    laptop.sync(&InMemory::new(start_in_memory(policy.clone()), "ada")).await.unwrap();
+    let link = InMemory::new(start_in_memory(policy), "ada");
+    fill(&link, PAGE + 1, "x").await;
+    let breaking = Breaking::after(link, 1);
+    laptop.put(&note("letter", "first text")).unwrap();
+    assert!(laptop.sync(&breaking).await.is_err());
+    assert_eq!((laptop.pending(), laptop.is_complete()), (0, false), "accepted, and half read");
+
+    laptop.put(&note("letter", "second text")).unwrap();
+    let report = laptop.sync(&breaking.link).await.unwrap();
+    assert_eq!((report.sent, report.refused), (0, 1), "the application is told");
+    let mut laptop = started_again(&laptop, 1);
+    assert_eq!(laptop.get("letter").unwrap().text, "first text", "the server's copy");
+    let text = note("letter", "second text");
+    let wrote = Wrote::Record(text.clone());
+    assert_eq!(laptop.conflicts(), [Conflict { id: "letter".into(), wrote }]);
+
+    // The person keeps their text.
+    laptop.put(&text).unwrap();
+    laptop.dismiss_conflict("letter");
+    assert_eq!(laptop.sync(&breaking.link).await.unwrap().sent, 1);
+    assert_eq!(laptop.get("letter").unwrap().text, "second text");
+    assert_eq!(laptop.conflicts(), Vec::new());
+
+    // Refused as an ordinary conflict: a deletion of what someone changed.
+    let mut phone = replica(2);
+    phone.sync(&breaking.link).await.unwrap();
+    laptop.delete("letter");
+    phone.put(&note("letter", "third text")).unwrap();
+    phone.sync(&breaking.link).await.unwrap();
+    assert_eq!(laptop.sync(&breaking.link).await.unwrap().refused, 1);
+    assert_eq!(laptop.conflicts(), [Conflict { id: "letter".into(), wrote: Wrote::Deletion }]);
+    assert_eq!(laptop.get("letter").unwrap().text, "third text");
+}
+
+/// A [`Note`] of the next version of the application, which has forgotten how
+/// to read the earlier one's.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Titled {
+    id: String,
+    title: String,
+}
+
+impl Record for Titled {
+    const COLLECTION: &'static str = "notes";
+    const VERSION: u32 = 2;
+    fn id(&self) -> String {
+        self.id.clone()
+    }
+}
+
+// L9-F28: a text that an updated application cannot read was shown as a
+// deletion, and a deletion took the place of a text nobody had settled.
+#[tokio::test]
+async fn a_refused_text_is_never_taken_for_a_deletion() {
+    let link = InMemory::new(start_in_memory(ConflictPolicy::ServerAuthority), "ada");
+    fill(&link, 1, "theirs").await;
+    let mut laptop = replica(1);
+    let mine = note("n0000", "mine");
+    laptop.put(&mine).unwrap();
+    assert_eq!(laptop.sync(&link).await.unwrap().refused, 1);
+
+    // The deletion is based on what a third device changes meanwhile.
+    laptop.delete("n0000");
+    let mut phone = replica(2);
+    phone.sync(&link).await.unwrap();
+    phone.put(&note("n0000", "theirs again")).unwrap();
+    phone.sync(&link).await.unwrap();
+    assert_eq!(laptop.sync(&link).await.unwrap().refused, 1);
+    let wrote = Wrote::Record(mine.clone());
+    assert_eq!(laptop.conflicts(), [Conflict { id: "n0000".into(), wrote }]);
+
+    let mut updated = SyncedCollection::<Titled>::new(Arc::new(HlcClock::new(1)));
+    updated.restore(laptop.snapshot().unwrap()).unwrap();
+    let wrote = Wrote::Unreadable { value: serde_json::to_value(&mine).unwrap(), version: 1 };
+    assert_eq!(updated.conflicts(), [Conflict { id: "n0000".into(), wrote }]);
+}
+
+// L9-F28: the server had said nothing yet of a write as everything was read
+// again.
+#[tokio::test]
+async fn a_write_the_server_has_not_answered_stays_through_a_reading() {
+    let policy = ConflictPolicy::ServerAuthority;
+    let mut laptop = replica(1);
+    laptop.put(&note("n0000", "old")).unwrap();
+    laptop.sync(&InMemory::new(start_in_memory(policy.clone()), "ada")).await.unwrap();
+    let link = InMemory::new(start_in_memory(policy), "ada");
+    fill(&link, 2, "new").await;
+    laptop.put(&note("n0000", "mine")).unwrap();
+    let breaking = Breaking { answers: false, ..Breaking::after(link, 1) };
+    laptop.sync(&breaking).await.unwrap();
+    assert_eq!((laptop.pending(), laptop.list().len()), (1, 2));
+    assert_eq!(laptop.get("n0000").unwrap().text, "mine", "it is still to be settled");
+    // Its base is the number that the new server's record has too.
+    let report = laptop.sync(&breaking.link).await.unwrap();
+    assert_eq!((report.sent, report.refused, laptop.conflicts().len()), (0, 1, 1));
+    assert_eq!(laptop.get("n0000").unwrap().text, "new");
+}
+
+// L9-F28: an older copy put back has the old epoch, and a number of it may
+// have been given to another write since.
+#[tokio::test]
+async fn a_base_from_before_an_older_copy_was_put_back_is_not_trusted() {
+    let db = Db::memory("sync-older-pages", 2).unwrap();
+    let link = InMemory::new(start(&db, ConflictPolicy::ServerAuthority, Access::Owner), "ada");
+    fill(&link, PAGE + 100, "x").await;
+    let mut laptop = replica(1);
+    for id in ["z1", "z2"] {
+        laptop.put(&note(id, "laptop's")).unwrap();
+        laptop.sync(&link).await.unwrap();
+    }
+    db.writer().unwrap().execute("DELETE FROM _sync_records WHERE id LIKE 'z%'", []).unwrap();
+    let mut phone = replica(2);
+    phone.put(&note("z1", "phone's")).unwrap();
+    assert_eq!(phone.sync(&link).await.unwrap().sent, 1, "it has the number z1 had");
+
+    let breaking = Breaking::after(link, 1);
+    assert!(laptop.sync(&breaking).await.is_err(), "it is told to read again, and is cut off");
+    laptop.put(&note("z1", "edit of the laptop's")).unwrap();
+    let report = laptop.sync(&breaking.link).await.unwrap();
+    assert_eq!((report.sent, report.refused), (0, 1));
+    assert_eq!(laptop.get("z1").unwrap().text, "phone's");
+    assert_eq!((laptop.get("z2"), laptop.list()), (None, phone.list()));
 }

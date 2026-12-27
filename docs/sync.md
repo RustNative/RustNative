@@ -59,6 +59,13 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
 - **Every write is settled.** A write to an unknown collection, one the
   writer may not make, or one with no schema upgrade is refused, never
   left pending to be resent forever.
+  What was written is not lost with it: `SyncReport::refused` counts the
+  writes that the server refused, and `SyncedCollection::conflicts()` has each
+  with its text beside the server's copy (`get`), also after a restart, until
+  the application calls `dismiss_conflict(id)`. An application that shows
+  neither loses a person's text without a word. `Conflict::wrote` tells a
+  record from a deletion, and from a value that an updated application can no
+  longer read, which it hands over as it was written.
 - **Partial replication.** A `Filter` (a field equal to a value) limits
   what a replica pulls.
 - **Paged pulls.** A pull returns at most `PAGE` (1000) changes; `sync`
@@ -69,6 +76,12 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
   copies of what the new server lacks: those may be another principal's,
   older than what was lost, or deleted since, so sending them back would
   hand over ownership, roll back, or resurrect.
+  - Until the last page is read, the replica shows what it had. A reading that
+    is cut off goes on at the next sync from the page it had, also in an app
+    started again from a snapshot; nothing is dropped, and no write is held
+    against the old numbers, half-way. A first sync has nothing to show
+    meanwhile, so it shows the pages as they arrive.
+    `SyncedCollection::is_complete()` is `false` until the last page.
   - In memory (the default) each start is a new epoch, with no records.
   - `SyncServer::with_database(db)` (`server` feature, after the
     collections are declared) keeps records, owners, and the epoch in the

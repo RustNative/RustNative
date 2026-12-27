@@ -26,9 +26,12 @@
 //!   application's own in a value is not known to be one.
 //! - A write's `base` must be the sequence the server gave the record the
 //!   writer last saw; any other value is outdated.
+//! - A write that is refused is not lost: the replica keeps it as a
+//!   [`Conflict`] until the application settles it.
 //! - The server's records have an epoch. A replica that finds a new epoch
 //!   reads everything again; it keeps its own writes not yet accepted, and
-//!   drops its copies of everything the server lacks. A server that keeps
+//!   drops its copies of everything the server lacks, all at once when it has
+//!   read the last page. A server that keeps
 //!   its records in memory starts a new epoch each time, with nothing; one
 //!   given a database (`SyncServer::with_database`, `server` feature)
 //!   carries on with its records, their owners and its epoch.
@@ -63,8 +66,8 @@
 //! `POST` with a [`Wait`]: a client from before is refused there, and syncs
 //! as it does without it.
 
+use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::de::DeserializeOwned;
@@ -927,6 +930,66 @@ struct Local {
     /// The server epoch `cursor` and the records' sequences come from.
     #[serde(default)]
     epoch: u64,
+    /// The server's records as read again so far. Kept beside the old ones,
+    /// which stay what the replica holds until the last page is here: a sync
+    /// that is cut off, or an app that is closed, leaves no mix of the two,
+    /// and the next sync goes on from the page it had (L9-F28).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rebuild: Option<Rebuild>,
+    /// The server had more to send when a sync was cut off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    more: bool,
+    /// What the server refused, by record, for the application to settle.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    conflicts: BTreeMap<String, Change>,
+}
+
+/// Everything a server has, as far as it was read.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Rebuild {
+    records: BTreeMap<String, Change>,
+    cursor: u64,
+    epoch: u64,
+}
+
+impl Local {
+    /// Begins to read everything again. A replica that has read nothing from
+    /// a server has nothing to show meanwhile and nothing to mix, so it takes
+    /// the pages as they come. Its own writes that a server accepted lose
+    /// their numbers until a page has them: it may have been another server.
+    fn start_over(&mut self) {
+        if (self.epoch, self.cursor) != (0, 0) {
+            self.rebuild = Some(Rebuild::default());
+            return;
+        }
+        for change in self.records.values_mut() {
+            change.sequence = 0;
+        }
+        for change in self.pending.values_mut() {
+            change.base = 0;
+        }
+    }
+
+    /// Puts the records read again in the place of the old ones. A local
+    /// write not yet sent stays: it is settled at its push.
+    fn finish(&mut self, rebuild: Rebuild, report: &mut SyncReport) {
+        let Rebuild { mut records, cursor, epoch } = rebuild;
+        records.retain(|id, _| !self.pending.contains_key(id));
+        report.received += records.len();
+        for (id, change) in &mut self.pending {
+            // Its base is a sequence of the old records.
+            change.base = 0;
+            records.insert(id.clone(), change.clone());
+        }
+        (self.records, self.cursor, self.epoch) = (records, cursor, epoch);
+    }
+
+    /// Drops what no page of a first reading had: accepted by a server that
+    /// is gone (a record that was read has a number).
+    fn drop_unread(&mut self) {
+        let pending = &self.pending;
+        self.records.retain(|id, change| change.sequence > 0 || pending.contains_key(id));
+    }
 }
 
 /// A local-first replicated collection of `T`.
@@ -937,13 +1000,40 @@ pub struct SyncedCollection<T: Record> {
     _record: std::marker::PhantomData<fn() -> T>,
 }
 
+/// A local write that the server refused ([`SyncedCollection::conflicts`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conflict<T> {
+    /// The record.
+    pub id: String,
+    /// What was written here.
+    pub wrote: Wrote<T>,
+}
+
+/// What a [`Conflict`] is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Wrote<T> {
+    /// The record as it was written.
+    Record(T),
+    /// The record was deleted.
+    Deletion,
+    /// The record as it was written, by an earlier version of the
+    /// application, whose value this one cannot read
+    /// ([`Record::upgrade`] failed): a person's text may be in it.
+    Unreadable {
+        /// The value.
+        value: Value,
+        /// The schema version it was written at.
+        version: u32,
+    },
+}
+
 /// What one sync did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SyncReport {
     /// Local writes the server accepted.
     pub sent: usize,
     /// Local writes the server refused (its copy, or the record's absence,
-    /// is now local).
+    /// is now local; [`SyncedCollection::conflicts`] has what was written).
     pub refused: usize,
     /// Remote changes applied.
     pub received: usize,
@@ -1064,6 +1154,47 @@ impl<T: Record> SyncedCollection<T> {
         self.local.pending.len()
     }
 
+    /// The local writes that the server refused, each with what was written,
+    /// so that a person's text is not lost: put it again, show it beside the
+    /// server's copy ([`Self::get`]), or let it go. There is one for a record,
+    /// the newest, but a refused deletion does not take the place of a text.
+    /// Each stays, in a [`Self::snapshot`] too, until
+    /// [`Self::dismiss_conflict`]. A refused write that says what the server's
+    /// copy says is none. (One that was accepted, but whose answer was lost,
+    /// is sent again and refused: it may be here if the server changed its
+    /// value as it took it.)
+    #[must_use]
+    pub fn conflicts(&self) -> Vec<Conflict<T>> {
+        let conflicts = self.local.conflicts.iter();
+        conflicts
+            .map(|(id, change)| {
+                let wrote = match &change.value {
+                    None => Wrote::Deletion,
+                    Some(value) => match Self::decode(change) {
+                        Some(record) => Wrote::Record(record),
+                        None => Wrote::Unreadable { value: value.clone(), version: change.version },
+                    },
+                };
+                Conflict { id: id.clone(), wrote }
+            })
+            .collect()
+    }
+
+    /// Forgets the conflict of the record `id`: it is settled.
+    pub fn dismiss_conflict(&mut self, id: &str) {
+        self.local.conflicts.remove(id);
+    }
+
+    /// Whether the replica has everything the server had when a sync last
+    /// reached it. `false` before the first one, and after one that was cut off
+    /// between two pages: a first sync shows what has arrived so far, a later
+    /// one what the replica had. One that failed before its first page changes
+    /// nothing here.
+    #[must_use]
+    pub const fn is_complete(&self) -> bool {
+        self.local.epoch != 0 && !self.local.more && self.local.rebuild.is_none()
+    }
+
     /// The server sequence this replica has read up to.
     #[must_use]
     pub const fn cursor(&self) -> u64 {
@@ -1085,16 +1216,26 @@ impl<T: Record> SyncedCollection<T> {
     /// back copies of records the server lost: those may be someone
     /// else's, older than the lost ones, or deleted since.
     ///
+    /// Until the last page of such a reading is here, the replica goes on
+    /// showing what it had; a first sync, which had nothing, shows the pages
+    /// as they arrive. A sync that fails half-way goes on from there at the
+    /// next one, also after a restart of the app from a [`Self::snapshot`]
+    /// taken in between; [`Self::is_complete`] is `false` until then.
+    ///
     /// # Errors
     ///
-    /// The transport failed (the writes stay pending), or the server needs
-    /// a newer application.
+    /// The transport failed (the writes stay pending, the pages read are
+    /// kept), or the server needs a newer application.
     pub async fn sync(&mut self, transport: &dyn SyncTransport) -> Result<SyncReport, SyncError> {
         let mut report = SyncReport::default();
         if !self.local.pending.is_empty() {
             let changes: Vec<Change> = self.local.pending.values().cloned().collect();
             let versions = BTreeMap::from([(T::COLLECTION.to_owned(), T::VERSION)]);
-            let reply = transport.push(Push { changes, versions, epoch: self.local.epoch }).await?;
+            // While the records are read again, the bases are of the old ones,
+            // which may have the same epoch (an older copy was put back): no
+            // server has epoch 0, so none of them is taken for a match.
+            let epoch = if self.local.rebuild.is_some() { 0 } else { self.local.epoch };
+            let reply = transport.push(Push { changes, versions, epoch }).await?;
             for accepted in reply.accepted {
                 self.adopt(accepted.stamp, &mut report);
                 self.local.pending.remove(&accepted.id);
@@ -1103,56 +1244,65 @@ impl<T: Record> SyncedCollection<T> {
             }
             for refused in reply.refused {
                 self.adopt(refused.stamp, &mut report);
-                self.local.pending.remove(&refused.id);
+                if let Some(wrote) = self.local.pending.remove(&refused.id) {
+                    let conflicts = &mut self.local.conflicts;
+                    let text_waits = wrote.value.is_none() && conflicts.contains_key(&wrote.id);
+                    if wrote.value != refused.value && !text_waits {
+                        conflicts.insert(refused.id.clone(), wrote);
+                    }
+                }
                 self.local.records.insert(refused.id.clone(), refused);
                 report.refused += 1;
             }
         }
-        // The ids the server delivered since a reset: the rest it lacks.
-        let mut rebuilt: Option<BTreeSet<String>> = None;
         loop {
+            let (since, epoch) = match &self.local.rebuild {
+                Some(rebuild) => (rebuild.cursor, rebuild.epoch),
+                None => (self.local.cursor, self.local.epoch),
+            };
             let pull = Pull {
                 collection: T::COLLECTION.into(),
-                since: self.local.cursor,
+                since,
                 filter: self.filter.clone(),
                 version: T::VERSION,
-                epoch: self.local.epoch,
+                epoch,
             };
             match transport.pull(pull).await? {
                 PullReply::NeedsUpgrade { minimum } => {
                     return Err(SyncError::NeedsUpgrade(minimum));
                 }
                 PullReply::Changes { changes, cursor, epoch, reset, more } => {
-                    if reset {
-                        rebuilt = Some(BTreeSet::new());
-                    }
-                    for change in changes {
+                    for change in &changes {
                         self.adopt(change.stamp, &mut report);
-                        if let Some(held) = rebuilt.as_mut() {
-                            held.insert(change.id.clone());
-                        }
-                        // A local write not yet sent is settled at its push.
-                        if !self.local.pending.contains_key(&change.id) {
-                            self.local.records.insert(change.id.clone(), change);
-                            report.received += 1;
-                        }
                     }
-                    self.local.cursor = cursor;
-                    self.local.epoch = epoch;
+                    if reset {
+                        self.local.start_over();
+                    }
+                    let changes = changes.into_iter().map(|change| (change.id.clone(), change));
+                    if let Some(rebuild) = &mut self.local.rebuild {
+                        rebuild.records.extend(changes);
+                        (rebuild.cursor, rebuild.epoch) = (cursor, epoch);
+                    } else {
+                        for (id, change) in changes {
+                            // A local write not yet sent is settled at its push.
+                            if !self.local.pending.contains_key(&id) {
+                                self.local.records.insert(id, change);
+                                report.received += 1;
+                            }
+                        }
+                        (self.local.cursor, self.local.epoch) = (cursor, epoch);
+                    }
+                    self.local.more = more;
                     if !more {
                         break;
                     }
                 }
             }
         }
-        if let Some(held) = rebuilt {
-            let pending = &self.local.pending;
-            self.local.records.retain(|id, _| held.contains(id) || pending.contains_key(id));
-            // A pending write's base is a sequence of the old epoch.
-            for change in self.local.pending.values_mut() {
-                change.base = 0;
-            }
+        if let Some(rebuild) = self.local.rebuild.take() {
+            self.local.finish(rebuild, &mut report);
         }
+        self.local.drop_unread();
         Ok(report)
     }
 }

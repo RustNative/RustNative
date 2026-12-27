@@ -166,6 +166,7 @@ impl Component for Editor {
     fn message(&mut self, done: Done) {
         let Done::Synced(result) = done;
         self.status = match result {
+            Ok(report) if report.refused > 0 => "The server refused this note".into(),
             Ok(report) => format!("Synced: {} sent, {} received", report.sent, report.received),
             Err(error) => format!("Offline — edits are kept ({error})"),
         };
