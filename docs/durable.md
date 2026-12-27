@@ -42,7 +42,10 @@ engine.signal("order-42", "approve", &true)?;
     its journal entry.
   - `step` covers effects outside the database. It gives the work an
     idempotency key (`execution:position`) to pass to the system it calls,
-    so a retry after a crash repeats the same key.
+    so a retry after a crash repeats the same key. This stays true
+    whatever the engine does: a step whose work ran and whose result was not
+    recorded (a crash, a lost lease, a busy database) runs its work again.
+    The system it calls has to do the work of one key once.
   - A compensation gets such a key too (`execution:position:undo`), the
     same on every attempt and never a step's: pass it on, so that a refund
     whose runner died before the record is not made twice.
@@ -95,11 +98,14 @@ engine.signal("order-42", "approve", &true)?;
   before stored (`WorkflowError::Unreadable`). The execution is parked,
   nothing is compensated, and a signal is kept. Make the new type read the
   old text too (`#[serde(default)]`, an untagged `enum`), then resume it.
+  An answer that JSON cannot hold (a map whose keys are no text) parks it
+  the same way.
 - **What a workflow may handle.** Only `WorkflowError::Failed`, a step that
-  failed. After `Divergence`, `Unreadable`, or `Interrupted` the run is
-  over, even if the workflow turns the error into a failure or goes on
-  without the step: every later call answers the same error, nothing is
-  compensated, and the engine parks the execution or tries it again.
+  failed. After any other error the run is over, whatever the workflow makes
+  of it (a failure, a success without the step, a panic): every later call
+  answers the same error and runs nothing, nothing is compensated, and the
+  engine parks the execution (`Divergence`, `Unreadable`), tries it again
+  (`Interrupted`), or waits (`Suspended`).
 - **Retention.** A completed or failed execution and its journal are
   deleted 30 days after it finished (`LocalEngine::retain`). Starting the
   same id again within that window does nothing; after it, the id starts a

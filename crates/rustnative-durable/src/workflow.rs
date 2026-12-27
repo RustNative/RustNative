@@ -40,6 +40,11 @@
 //! workflow diverges when a step's name differs from the one recorded at
 //! its position. One whose stored input, step result or signal the code no
 //! longer reads ([`WorkflowError::Unreadable`]) is parked the same way.
+//!
+//! **What a workflow may handle** is a failed step, and nothing else. Any
+//! other error of the context ends the run: every later call answers it
+//! without doing anything, and the run is settled by it whatever the
+//! workflow returns, a success too, or a panic.
 //! `docs/durable.md` gives the `clippy.toml` that forbids the
 //! standard library's clock and randomness in workflow modules.
 //!
@@ -78,8 +83,9 @@ pub enum WorkflowError {
         requested: String,
     },
     /// The engine holds an input, a step's result or a signal for it that
-    /// this code cannot read, with which and why: its type changed while the
-    /// execution was under way. The execution is parked.
+    /// this code cannot read (its type changed while the execution was under
+    /// way), or this code answered one that JSON cannot hold. With which and
+    /// why. The execution is parked.
     Unreadable(String),
     /// It failed (after compensation).
     Failed(String),
@@ -97,7 +103,7 @@ impl std::fmt::Display for WorkflowError {
                 formatter,
                 "the workflow diverged from its journal at step {position}: recorded `{recorded}`, now `{requested}`"
             ),
-            Self::Unreadable(what) => write!(formatter, "this code cannot read {what}"),
+            Self::Unreadable(what) => formatter.write_str(what),
             Self::Failed(error) => write!(formatter, "failed: {error}"),
             Self::Interrupted(why) => write!(formatter, "interrupted: {why}"),
         }
@@ -217,7 +223,19 @@ fn decode<T: DeserializeOwned>(
 ) -> Result<T, WorkflowError> {
     serde_json::from_str(text).map_err(|error| {
         let why = rustnative_core::log::json_error(&error);
-        WorkflowError::Unreadable(format!("{}: {why}", what()))
+        WorkflowError::Unreadable(format!("this code cannot read {}: {why}", what()))
+    })
+}
+
+/// `value` as the engine stores it. That it cannot be stored is a fault of
+/// the code too: a step's work has run by then, so it did not fail.
+fn encode<T: Serialize>(value: &T, what: impl FnOnce() -> String) -> Result<String, WorkflowError> {
+    serde_json::to_string(value).map_err(|error| {
+        let why = rustnative_core::log::json_error(&error);
+        WorkflowError::Unreadable(format!(
+            "this code answered what cannot be stored for {}: {why}",
+            what()
+        ))
     })
 }
 
@@ -231,15 +249,14 @@ impl WorkflowContext {
     /// `result`, noting an error that ends the run. Only a failure is the
     /// workflow's to handle: one that took a journal it cannot follow, or
     /// could not read, for a failure of its own would be undone for a fault
-    /// of a deploy or of the database.
+    /// of a deploy or of the database, and one that took a wait for an
+    /// answer would complete without it.
     fn noted<T>(&mut self, result: Result<T, WorkflowError>) -> Result<T, WorkflowError> {
-        if let Err(
-            error @ (WorkflowError::Divergence { .. }
-            | WorkflowError::Unreadable(_)
-            | WorkflowError::Interrupted(_)),
-        ) = &result
-        {
-            self.over.get_or_insert_with(|| error.clone());
+        match &result {
+            Ok(_) | Err(WorkflowError::Failed(_)) => {}
+            Err(error) => {
+                self.over.get_or_insert_with(|| error.clone());
+            }
         }
         result
     }
@@ -277,23 +294,25 @@ impl WorkflowContext {
         }
     }
 
-    fn encode<T: Serialize>(value: &T) -> Result<String, WorkflowError> {
-        serde_json::to_string(value).map_err(|error| WorkflowError::Failed(error.to_string()))
-    }
-
     /// Runs `work` once and records its result. On replay, returns the
     /// recorded result instead — a recorded failure too, so a workflow that
     /// handles a failed step takes the same branch on every replay. `work`
     /// gets an idempotency key unique to this step of this execution, to
-    /// hand to whatever it calls. If the process dies after the call but
-    /// before the record, the retry repeats the key.
+    /// hand to whatever it calls.
+    ///
+    /// `work` runs again, with the same key, when it ran and its result was
+    /// not recorded: the process died in between, the lease was lost, the
+    /// database was busy, or the result cannot be stored. So whatever it
+    /// calls must do the work of one key once. Use
+    /// [`Self::transactional_step`] where the work is this database's.
     ///
     /// # Errors
     ///
     /// `work` failed (now or when it was recorded): the one error a
     /// workflow may handle. Or the journal disagrees, or was not readable
-    /// or writable: the run is over then, whatever the workflow answers,
-    /// and every later call says the same.
+    /// or writable: whether `work` was done is open then, so the run is over
+    /// whatever the workflow answers, and every later call says the same
+    /// without running anything.
     pub async fn step<T, F, Fut>(&mut self, name: &str, work: F) -> Result<T, WorkflowError>
     where
         T: Serialize + DeserializeOwned,
@@ -316,7 +335,7 @@ impl WorkflowContext {
         }
         match work(format!("{}:{position}", self.id)).await {
             Ok(value) => {
-                let text = Self::encode(&value)?;
+                let text = encode(&value, || format!("the result of step {position}, `{name}`"))?;
                 record(&*self.db.writer()?, self, position, name, &text, true)?;
                 Ok(value)
             }
@@ -360,7 +379,7 @@ impl WorkflowContext {
             connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         match work(&transaction) {
             Ok(value) => {
-                let text = Self::encode(&value)?;
+                let text = encode(&value, || format!("the result of step {position}, `{name}`"))?;
                 record(&transaction, self, position, name, &text, true)?;
                 transaction.commit()?;
                 Ok(value)
@@ -435,8 +454,8 @@ impl WorkflowContext {
     ///
     /// # Errors
     ///
-    /// [`WorkflowError::Suspended`] until the time has come. The engine
-    /// resumes the workflow then.
+    /// [`WorkflowError::Suspended`] until the time has come: the run is
+    /// over, as for [`Self::step`], and the engine starts the next one then.
     pub async fn sleep(&mut self, duration: Duration) -> Result<(), WorkflowError> {
         let result = self.run_sleep(duration).await;
         self.noted(result)
@@ -466,7 +485,8 @@ impl WorkflowContext {
     ///
     /// # Errors
     ///
-    /// [`WorkflowError::Suspended`] until it arrives. A payload that is not
+    /// [`WorkflowError::Suspended`] until it arrives: the run is over, as for
+    /// [`Self::step`], and the engine starts the next one then. A payload that is not
     /// a `T` is [`WorkflowError::Unreadable`]: the signal is kept, for the
     /// code that reads it.
     #[allow(unknown_lints, reason = "`unused_async_trait_impl` is newer than some clippy versions")]
@@ -594,8 +614,8 @@ pub enum Status {
     Failed(String),
     /// Stopped without an outcome and without compensation, until a person
     /// acts ([`LocalEngine::resume`]): it diverged from its journal, this
-    /// code cannot read what is stored for it, it crashed its runner on every attempt, or a compensation failed on
-    /// every attempt. With why.
+    /// code cannot read what is stored for it, it crashed its runner on every
+    /// attempt, or a compensation failed on every attempt. With why.
     Parked(String),
 }
 
@@ -742,13 +762,17 @@ impl LocalEngine {
         let erased: Erased = Arc::new(move |mut context, input| {
             let workflow = Arc::clone(&workflow);
             Box::pin(async move {
-                let result = match decode::<W::Input>(&input, || "its input".into()) {
-                    Ok(input) => workflow
-                        .run(&mut context, input)
-                        .await
-                        .and_then(|output| WorkflowContext::encode(&output)),
-                    Err(error) => Err(error),
-                };
+                // Here, where the context outlives a panic: it knows whether
+                // the run was over before.
+                let ran = catch_async(async {
+                    let input = decode::<W::Input>(&input, || "its input".into())?;
+                    let output = workflow.run(&mut context, input).await?;
+                    encode(&output, || "its output".into())
+                });
+                let result = ran.await.unwrap_or_else(|_| {
+                    // Stopped without an outcome.
+                    Err(WorkflowError::Interrupted("it panicked".into()))
+                });
                 (context, result)
             })
         });
@@ -762,7 +786,7 @@ impl LocalEngine {
     ///
     /// The engine refused.
     pub fn start<W: Workflow>(&self, id: &str, input: &W::Input) -> Result<(), WorkflowError> {
-        let input = WorkflowContext::encode(input)?;
+        let input = encode(input, || "the input".into())?;
         self.start_raw(W::KIND, id, &input)
     }
 
@@ -777,7 +801,7 @@ impl LocalEngine {
         name: &str,
         payload: &T,
     ) -> Result<(), WorkflowError> {
-        self.signal_raw(id, name, &WorkflowContext::encode(payload)?)
+        self.signal_raw(id, name, &encode(payload, || format!("the signal `{name}`"))?)
     }
 
     /// Runs a parked execution again (after its code is fixed): it replays
@@ -866,10 +890,7 @@ impl LocalEngine {
         };
         // The undo too: it calls out as the steps do, and may take as long.
         let run = async {
-            let Ok((mut context, result)) = catch_async(workflow(context, input)).await else {
-                // Stopped without an outcome.
-                return Ok(Some(Err(WorkflowError::Interrupted("it panicked".into()))));
-            };
+            let (mut context, result) = workflow(context, input).await;
             match context.over.take().map_or(result, Err) {
                 Err(WorkflowError::Failed(error)) => {
                     self.compensate(&mut context, &error, attempt).await.map(|()| None)

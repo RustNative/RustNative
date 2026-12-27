@@ -1173,3 +1173,203 @@ async fn a_version_that_cannot_be_read_is_not_guessed() {
         assert_eq!(*versions.lock().unwrap(), [None, Some(1)], "{table}: it ran the old code");
     }
 }
+
+/// Charges a card, once the journal is away, and answers whether it did.
+struct Charges {
+    db: Db,
+    keys: Arc<Mutex<Vec<String>>>,
+    handled: Handled<bool>,
+}
+
+#[async_trait::async_trait]
+impl Workflow for Charges {
+    const KIND: &'static str = "charges";
+    type Input = ();
+    type Output = bool;
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<bool, WorkflowError> {
+        let rename = |from: &str, to: &str| {
+            let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+            self.db.writer().unwrap().execute_batch(&sql).unwrap();
+        };
+        let charged = context
+            .step("charge", |key| async {
+                let mut keys = self.keys.lock().unwrap();
+                keys.push(key);
+                if keys.len() == 1 {
+                    rename("_workflow_steps", "away");
+                }
+                Ok(true)
+            })
+            .await;
+        if charged.is_err() {
+            rename("away", "_workflow_steps");
+        }
+        let charged = (self.handled)(charged)?;
+        // Nothing stops this one from having an answer.
+        drop(context.step("tell", |_| async { Ok(()) }).await);
+        Ok(charged)
+    }
+}
+
+// L9-F52: the card was charged and the record of it failed; a workflow that
+// handles a declined card completed as "not charged".
+#[tokio::test]
+async fn work_that_ran_and_was_not_recorded_was_not_declined() {
+    for (way, handled) in ways::<bool>().into_iter().enumerate() {
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let db = Db::memory(&format!("workflow-unrecorded-{way}"), 2).unwrap();
+        let keys = Arc::new(Mutex::new(Vec::new()));
+        let engine = LocalEngine::new(db.clone())
+            .unwrap()
+            .with_clock(Arc::clone(&clock))
+            .register(Charges { db, keys: Arc::clone(&keys), handled });
+        engine.start::<Charges>("p", &()).unwrap();
+        engine.run_until_idle().await;
+        assert_eq!(engine.status("p").unwrap(), Some(Status::Running), "way {way}");
+        clock.fetch_add(3_600_000, Ordering::SeqCst);
+        engine.run_until_idle().await;
+        let status = engine.status("p").unwrap();
+        assert_eq!(status, Some(Status::Completed("true".into())), "way {way}");
+        // It ran again, by the key its bank has seen.
+        assert_eq!(*keys.lock().unwrap(), ["p:1", "p:1"], "way {way}");
+    }
+}
+
+/// [`Priced`] with another second step, and a bug behind it.
+struct Stumbles;
+
+#[async_trait::async_trait]
+impl Workflow for Stumbles {
+    const KIND: &'static str = "priced";
+    type Input = u32;
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, _: u32) -> Result<(), WorkflowError> {
+        context.step("reserve", |_| async { Ok(()) }).await?;
+        let audited = context.step("audit", |_| async { Ok(1_u32) }).await;
+        assert_eq!(audited, Ok(1), "it cannot go on without");
+        Ok(())
+    }
+}
+
+// L9-F52: a panic after it hid the divergence, which was then tried again,
+// and parked at last as a crash.
+#[tokio::test]
+async fn a_divergence_that_a_workflow_panics_over_is_parked_as_one() {
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-divergence-panics", 2).unwrap();
+    let engine = |db| LocalEngine::new(db).unwrap().with_clock(Arc::clone(&clock));
+    let old =
+        engine(db.clone()).register(Priced::<u32> { released: Arc::default(), handled: ways()[0] });
+    old.start::<Priced<u32>>("p", &7).unwrap();
+    old.run_until_idle().await;
+    clock.fetch_add(3_600_000, Ordering::SeqCst);
+    let new = engine(db).register(Stumbles);
+    new.run_until_idle().await;
+    let status = new.status("p").unwrap();
+    assert!(
+        matches!(&status, Some(Status::Parked(why)) if why.contains("diverged") && why.contains("`audit`")),
+        "{status:?}"
+    );
+}
+
+/// Waits an hour, then for a decision, which it answers.
+struct Waits(Arc<AtomicU32>, Handled<()>, Handled<u32>);
+
+#[async_trait::async_trait]
+impl Workflow for Waits {
+    const KIND: &'static str = "waits";
+    type Input = ();
+    type Output = u32;
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<u32, WorkflowError> {
+        let undone = Arc::clone(&self.0);
+        context.compensate("undo", move |_| async move {
+            undone.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        (self.1)(context.sleep(Duration::from_secs(3600)).await)?;
+        (self.2)(context.signal("decide").await)
+    }
+}
+
+// L9-F52, one step beside: a workflow that handled "not yet" as a failure
+// was undone while it waited, or completed without the answer.
+#[tokio::test]
+async fn a_wait_is_not_the_workflows_to_handle() {
+    for (way, (slept, decided)) in ways::<()>().into_iter().zip(ways::<u32>()).enumerate() {
+        let undone = Arc::new(AtomicU32::new(0));
+        let clock = Arc::new(AtomicU64::new(1_000_000));
+        let db = Db::memory(&format!("workflow-swallowed-wait-{way}"), 2).unwrap();
+        let engine = LocalEngine::new(db).unwrap().with_clock(Arc::clone(&clock)).register(Waits(
+            Arc::clone(&undone),
+            slept,
+            decided,
+        ));
+        engine.start::<Waits>("p", &()).unwrap();
+        for wait in ["the hour", "the decision"] {
+            engine.run_until_idle().await;
+            let status = engine.status("p").unwrap();
+            assert_eq!(status, Some(Status::Running), "way {way}: {wait}");
+            clock.fetch_add(3_600_000, Ordering::SeqCst);
+        }
+        engine.signal("p", "decide", &7_u32).unwrap();
+        engine.run_until_idle().await;
+        assert_eq!(engine.status("p").unwrap(), Some(Status::Completed("7".into())), "way {way}");
+        assert_eq!(undone.load(Ordering::SeqCst), 0, "way {way}");
+    }
+}
+
+/// What JSON cannot hold: a key that is no text.
+type Pairs = std::collections::HashMap<(u8, u8), u8>;
+
+/// Charges, and answers [`Pairs`]: from its step, or only at its end.
+struct Unstorable {
+    in_a_step: bool,
+    released: Arc<AtomicU32>,
+    handled: Handled<Pairs>,
+}
+
+#[async_trait::async_trait]
+impl Workflow for Unstorable {
+    const KIND: &'static str = "unstorable";
+    type Input = ();
+    type Output = Pairs;
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<Pairs, WorkflowError> {
+        let released = Arc::clone(&self.released);
+        context.compensate("release", move |_| async move {
+            released.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        });
+        let pairs = || Pairs::from([((1, 2), 3)]);
+        if self.in_a_step {
+            (self.handled)(context.step("charge", |_| async { Ok(pairs()) }).await)
+        } else {
+            Ok(pairs())
+        }
+    }
+}
+
+// L9-F52, one step beside: the work of such a step ran, and the workflow was
+// told that it failed, which no journal said.
+#[tokio::test]
+async fn an_answer_that_cannot_be_stored_parks_the_execution() {
+    for (way, handled) in ways::<Pairs>().into_iter().enumerate() {
+        for (in_a_step, what) in [(true, "`charge`"), (false, "its output")] {
+            let released = Arc::new(AtomicU32::new(0));
+            let db = Db::memory(&format!("workflow-unstorable-{way}-{in_a_step}"), 2).unwrap();
+            let workflow = Unstorable { in_a_step, released: Arc::clone(&released), handled };
+            let engine = LocalEngine::new(db).unwrap().register(workflow);
+            engine.start::<Unstorable>("p", &()).unwrap();
+            engine.run_until_idle().await;
+            let status = engine.status("p").unwrap();
+            assert!(
+                matches!(&status, Some(Status::Parked(why)) if why.contains(what)),
+                "way {way}, {what}: {status:?}"
+            );
+            assert_eq!(released.load(Ordering::SeqCst), 0, "way {way}, {what}: undone");
+        }
+    }
+}
