@@ -362,6 +362,16 @@ impl NativeSurfaces {
     pub(crate) fn release(&mut self) {
         self.retain(|_| false);
     }
+
+    /// The Wayland globals of each surface; none on X11, which has none.
+    #[cfg(test)]
+    pub(crate) fn bindings(&self) -> Vec<*const ()> {
+        let of = |placed: &Placed| match &placed.place {
+            Place::Wayland { binding, .. } => Some(Rc::as_ptr(binding).cast()),
+            Place::X11 => None,
+        };
+        self.surfaces.values().filter_map(of).collect()
+    }
 }
 
 /// Makes `request` on the X connection `display`, unless GDK has closed it.

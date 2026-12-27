@@ -248,6 +248,59 @@ fn a_native_surface_lasts_as_long_as_a_handle_to_it() {
     });
 }
 
+/// Two surfaces side by side.
+struct Two;
+
+impl Component for Two {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let size = LayoutStyle::new().width(SizeMode::Fixed(40)).height(SizeMode::Fixed(40));
+        Node::row("root", ["one", "two"].map(|key| Node::native_surface(key, size)))
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+// L6-F42: each surface asked the compositor for a registry of its own, which
+// the connection keeps until the process ends.
+#[test]
+fn all_surfaces_of_a_display_share_its_globals() {
+    if std::env::var("GDK_BACKEND").as_deref() != Ok("wayland") {
+        crate::skip::skip("X11 has no registry (tools/linux-session.sh wayland)");
+        return;
+    }
+    on_gtk(|| {
+        let mut held: Vec<*const ()> = Vec::new();
+        // The second window's too: it is the display they share, not a window.
+        let mut applications =
+            [(); 2].map(|()| Application::new(Two, Window::new("Two", Size::new(240, 200))));
+        let harnesses = applications.each_mut().map(|application| {
+            // SAFETY: `applications` outlives the harnesses, declared after it.
+            unsafe { Harness::attach(application) }
+        });
+        for harness in &harnesses {
+            let bindings = || {
+                harness.with_registry(|registry| {
+                    registry.windows[&rustnative_core::WindowId::PRIMARY].surfaces.bindings()
+                })
+            };
+            pump_until("both surfaces", Duration::from_secs(5), || {
+                harness.pump();
+                bindings().len() == 2
+            });
+            held.extend(bindings());
+        }
+        assert!(held.iter().all(|binding| *binding == held[0]), "{held:?}");
+    });
+}
+
 // U43 review B8: the X server destroys a toplevel's children with it, and a
 // request about a window that is gone ends the process unless GDK is told to
 // expect it. Here the child goes first, by itself.
