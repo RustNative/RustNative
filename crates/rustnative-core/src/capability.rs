@@ -10,9 +10,12 @@ pub enum Capability {
     Clipboard,
     /// Posting system notifications.
     Notifications,
-    /// Capturing photos/video from a camera, and showing its preview
-    /// ([`crate::HostContent::Camera`]).
+    /// Capturing photos/video from a camera. Its live preview on the screen
+    /// is [`Self::CameraPreview`].
     Camera,
+    /// Showing a camera's live preview ([`crate::HostContent::Camera`]).
+    /// (Migration, 2026-12: it was a part of [`Self::Camera`].)
+    CameraPreview,
     /// Embedded web content ([`crate::HostContent::Web`]).
     WebContent,
     /// Audio and video playback with the host's controls
@@ -140,6 +143,7 @@ impl Capability {
         Self::Clipboard,
         Self::Notifications,
         Self::Camera,
+        Self::CameraPreview,
         Self::WebContent,
         Self::MediaPlayback,
         Self::Bluetooth,

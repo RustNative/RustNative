@@ -8,8 +8,8 @@
 )]
 
 use rustnative_core::{
-    Capability, Component, ComponentContext, Event, HostContent, LayoutStyle, Node, host_content,
-    keys,
+    Capability, Component, ComponentContext, DrawList, Event, HostContent, LayoutStyle, Node,
+    NodeKind, host_content, keys,
 };
 use rustnative_web::page::{Page, PageContext, render};
 use rustnative_web::{Head, capabilities};
@@ -77,43 +77,123 @@ fn every_advertised_capability_has_a_test_that_shows_it_or_a_reason() {
     }
 }
 
-/// Shows a page of another site, or says what is there instead.
-struct Embeds;
+/// The content after `content`, from none to the last. No arm for the rest:
+/// a new kind has to be put in here.
+fn next(content: Option<&HostContent>) -> Option<HostContent> {
+    match content {
+        None => Some(HostContent::Web { url: "https://example.com/map".into() }),
+        Some(HostContent::Web { .. }) => Some(HostContent::Media { source: "clip.mp4".into() }),
+        Some(HostContent::Media { .. }) => Some(HostContent::Camera { device: 0 }),
+        Some(HostContent::Camera { .. }) => None,
+    }
+}
+
+/// The capability that drawing a node of `kind` stands on. No arm for the
+/// rest here either.
+const fn stands_on(kind: NodeKind) -> Option<Capability> {
+    match kind {
+        NodeKind::Canvas => Some(Capability::CustomDrawing),
+        NodeKind::Surface => Some(Capability::NativeSurfaces),
+        NodeKind::Label
+        | NodeKind::Button
+        | NodeKind::TextInput
+        | NodeKind::TabBar
+        | NodeKind::Control
+        | NodeKind::Column
+        | NodeKind::Row => None,
+    }
+}
+
+/// Shows its content, or says what is there instead.
+struct Embeds(HostContent);
 
 impl Component for Embeds {
-    type Props = ();
+    type Props = HostContent;
     type Message = ();
 
-    fn new((): ()) -> Self {
-        Self
+    fn new(content: HostContent) -> Self {
+        Self(content)
     }
 
-    fn props(&self) -> &() {
-        &()
+    fn props(&self) -> &HostContent {
+        &self.0
     }
 
-    fn set_props(&mut self, (): ()) {}
+    fn set_props(&mut self, content: HostContent) {
+        self.0 = content;
+    }
 
     fn view(&self) -> Node {
-        Node::label("map", "")
+        Node::label("content", "")
     }
 
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-        let map = HostContent::Web { url: "https://example.com/map".into() };
         let can = context.env(&keys::CAPABILITIES);
-        host_content("map", &map, LayoutStyle::new(), &can, || {
-            Node::label("map", "Open the map in its own page")
+        host_content("content", &self.0, LayoutStyle::new(), &can, || {
+            Node::label("content", "What stands in its place")
         })
     }
 
     fn update(&mut self, _: Event) {}
 }
 
-// Found by the map above: `WebContent` was advertised, and a page showed an
-// empty box in the place of the component's fallback.
+/// A drawing, and a surface for a renderer of the application's own.
+struct Draws(NodeKind);
+
+impl Component for Draws {
+    type Props = NodeKind;
+    type Message = ();
+
+    fn new(kind: NodeKind) -> Self {
+        Self(kind)
+    }
+
+    fn props(&self) -> &NodeKind {
+        &self.0
+    }
+
+    fn set_props(&mut self, kind: NodeKind) {
+        self.0 = kind;
+    }
+
+    fn view(&self) -> Node {
+        Node::label("drawn", "")
+    }
+
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let can = context.env(&keys::CAPABILITIES);
+        if stands_on(self.0).is_some_and(|capability| !can.supports(capability)) {
+            return Node::label("drawn", "What stands in its place");
+        }
+        match self.0 {
+            NodeKind::Canvas => Node::canvas("drawn", DrawList::new(), LayoutStyle::new()),
+            _ => Node::native_surface("drawn", LayoutStyle::new()),
+        }
+    }
+
+    fn update(&mut self, _: Event) {}
+}
+
+// Found by the map above: `WebContent` was advertised, and `Camera`, which a
+// browser has, stood for its preview too. For both a page showed an empty box
+// in the place of the component's fallback.
 #[test]
-fn a_page_shows_the_fallback_of_embedded_web_content() {
-    let page = Page::new::<Embeds>(Head::new("Map", "A page with a map."), ());
-    let html = render(page, &PageContext::new(None)).html;
-    assert!(html.contains("Open the map in its own page"), "{html}");
+fn a_node_that_stands_on_a_capability_is_drawn_or_its_fallback_is_shown() {
+    let shown = |page: Page, what: &str, drawn: &[&str]| {
+        let html = render(page, &PageContext::new(None)).html;
+        let body = html.split("<body>").nth(1).unwrap();
+        let fallback = body.contains("What stands in its place");
+        assert!(fallback || drawn.iter().any(|tag| body.contains(tag)), "{what}: {body}");
+    };
+    let head = || Head::new("Shows", "A page that shows what a host does.");
+    let mut content = next(None);
+    while let Some(now) = content {
+        content = next(Some(&now));
+        let page = Page::new::<Embeds>(head(), now.clone());
+        shown(page, &format!("{now:?}"), &["<iframe", "<video", "<audio"]);
+    }
+    for kind in [NodeKind::Canvas, NodeKind::Surface] {
+        assert!(stands_on(kind).is_some());
+        shown(Page::new::<Draws>(head(), kind), &format!("{kind:?}"), &["<svg"]);
+    }
 }

@@ -13,9 +13,9 @@
 //!
 //! Surfaces beyond the page — a tray, a jump list, taskbar progress, widgets,
 //! tiles, live activities, extensions, instant apps, companion devices — have
-//! no browser equivalent and are answered no. So is embedded web content
-//! ([`Capability::WebContent`]): a page writes no frame, and shows the
-//! component's fallback.
+//! no browser equivalent and are answered no. So is what a host's own control
+//! shows ([`rustnative_core::HostContent`]: web content, a player, a camera's
+//! preview): a page writes none, and shows the component's fallback.
 
 use rustnative_core::{Capability, PlatformCapabilities};
 

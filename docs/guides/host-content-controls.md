@@ -41,7 +41,7 @@ rsx! { <Foreign key="intro" kind={video.kind()} /> }
 | Content | Capability | Realized as |
 |---|---|---|
 | `Media` | `MediaPlayback`, always | an `MCIWnd` window (`msvfw32`): the system media control, with its own play bar, seeking, and volume |
-| `Camera` | `Camera`, when a capture driver is installed | an `avicap32` capture window, connected to the driver and previewing |
+| `Camera` | `CameraPreview`, when a capture driver is installed | an `avicap32` capture window, connected to the driver and previewing |
 | `Web` | not offered | the application's fallback |
 
 - **Web content.** Web content needs WebView2. Its loader is not part of

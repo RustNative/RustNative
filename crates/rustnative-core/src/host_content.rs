@@ -72,7 +72,7 @@ impl HostContent {
         match self {
             Self::Web { .. } => Capability::WebContent,
             Self::Media { .. } => Capability::MediaPlayback,
-            Self::Camera { .. } => Capability::Camera,
+            Self::Camera { .. } => Capability::CameraPreview,
         }
     }
 

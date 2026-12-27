@@ -818,8 +818,9 @@ pub(super) fn an_allowed_camera_is_previewed(instrumentation: &Instrumentation) 
     instrumentation.shell(&format!("pm grant {package} android.permission.CAMERA"));
     let has = instrumentation.shell("pm list features").contains("android.hardware.camera");
     // The context the answer comes from is the main thread's.
-    let claimed =
-        on_main(|| crate::capabilities::current().supports(rustnative_core::Capability::Camera));
+    let claimed = on_main(|| {
+        crate::capabilities::current().supports(rustnative_core::Capability::CameraPreview)
+    });
     assert_eq!(claimed, has, "claimed exactly where the device has one it may use");
     if has {
         assert_eq!(show(HostContent::Camera { device: 0 }), "android.view.TextureView");

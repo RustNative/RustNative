@@ -261,6 +261,17 @@
 //!   `family: "\"A, B\"".into()` instead of `family: "A, B".into()`, or
 //!   build it with `rustnative_style::family::FontFamily::Named("A, B".into()).css()`.
 //!
+//! # Migration notes (2026-12, `web-hosts`)
+//!
+//! - **A camera's preview is a capability of its own**,
+//!   `Capability::CameraPreview`: `Capability::Camera` said both that a
+//!   camera can be captured from and that `HostContent::Camera` is drawn, and
+//!   a web page, which has the first and not the second, showed an empty box.
+//!   `host_content` asks the right one by itself. Code that asked for
+//!   `Camera` before it built a preview asks for `CameraPreview`. Windows and
+//!   Android show a preview and capture nothing, so they answer
+//!   `CameraPreview` and no longer `Camera`; the Web answers `Camera`.
+//!
 //! # Migration notes (2026-12, `U48`)
 //!
 //! - **`TokioExecutor` runs Tokio's I/O driver** as well as its timer when

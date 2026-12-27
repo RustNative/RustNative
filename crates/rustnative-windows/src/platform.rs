@@ -228,7 +228,10 @@ impl Platform for WindowsPlatform {
             .chain(crate::native::accelerator::npu_available().then_some(Capability::Accelerator(
                 rustnative_core::capability::AcceleratorKind::Npu,
             )))
-            .chain(crate::native::host_content::camera_available().then_some(Capability::Camera)),
+            .chain(
+                crate::native::host_content::camera_available()
+                    .then_some(Capability::CameraPreview),
+            ),
         )
     }
 
@@ -422,7 +425,7 @@ mod tests {
             "native_host_content_is_the_hosts_player_or_the_stated_fallback",
         ),
         (
-            Capability::Camera,
+            Capability::CameraPreview,
             include_str!("native/controls_integration.rs"),
             "native_host_content_is_the_hosts_player_or_the_stated_fallback",
         ),
@@ -477,7 +480,7 @@ mod tests {
                 Capability::Accelerator(AcceleratorKind::Npu) => {
                     crate::native::accelerator::npu_available()
                 }
-                Capability::Camera => crate::native::host_content::camera_available(),
+                Capability::CameraPreview => crate::native::host_content::camera_available(),
                 capability => WITNESSES.iter().any(|(witnessed, ..)| witnessed == capability),
             };
             assert_eq!(capabilities.supports(*capability), expected, "{capability:?}");

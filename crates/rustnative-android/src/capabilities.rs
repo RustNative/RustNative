@@ -108,7 +108,7 @@ pub(crate) fn realized(facts: &DeviceFacts) -> Vec<Capability> {
     }
     if facts.camera_allowed {
         // A Camera2 preview, once the person allowed the camera.
-        capabilities.push(Capability::Camera);
+        capabilities.push(Capability::CameraPreview);
     }
     if facts.touch {
         capabilities.push(Capability::Touch);
@@ -241,7 +241,7 @@ mod tests {
         (Capability::Printing, SERVICES, "a_print_job_becomes_a_pdf"),
         (Capability::Gamepad, INPUT, "a_controller_button_reaches_the_node_that_wants_it"),
         (Capability::WebContent, GRAPHICS, "web_content_loads_in_a_web_view"),
-        (Capability::Camera, GRAPHICS, "an_allowed_camera_is_previewed"),
+        (Capability::CameraPreview, GRAPHICS, "an_allowed_camera_is_previewed"),
         (Capability::Touch, POINTER, "fingers_are_touch_contacts_numbered_from_sixteen"),
         (Capability::Pen, POINTER, "a_pen_reports_its_pressure_and_a_mouse_its_buttons"),
         (Capability::Hover, REALIZATION, SUITES),
