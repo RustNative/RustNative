@@ -6,9 +6,13 @@
 
 use std::sync::Arc;
 
-use rustnative_conformance::services::{Outcome, ServiceHost, http};
-use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError, Services};
+use rustnative_conformance::services::{Outcome, ServiceHost, clipboard, http, storage};
+use rustnative_core::{
+    ClipboardService, HttpRequest, HttpResponse, HttpService, ServiceError, Services,
+    StorageService,
+};
 use rustnative_web::css::{BASE_CSS, LAYER_ORDER};
+use rustnative_web::wasm;
 use rustnative_web_testing::{
     Browser, Page, Response, StaticServer, WAIT, browser_with_or_skip, find_browser,
 };
@@ -2218,19 +2222,48 @@ fn a_live_page_with_a_full_queue_drops_no_text_and_says_what_it_refused() {
     );
 }
 
-/// The HTTP service of a WebAssembly subtree, but that the page is asked
-/// from outside it.
+/// The services of a WebAssembly subtree, but that the page is asked from
+/// outside it.
 struct Bridge(Page);
+
+impl Bridge {
+    fn ask(&self, asked: &Value) -> Result<Value, ServiceError> {
+        self.0
+            .eval(&format!("Promise.all([import('/rn.js'), import('/rn-wasm.js')]).then(([rn, wasm]) => wasm.default(rn).serviceRequest({asked}))"))
+            .map_err(|error| ServiceError::new(error.to_string()))
+    }
+}
 
 #[async_trait::async_trait]
 impl HttpService for Bridge {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
-        let asked = rustnative_web::wasm::fetch(&request);
-        let answer = self
-            .0
-            .eval(&format!("Promise.all([import('/rn.js'), import('/rn-wasm.js')]).then(([rn, wasm]) => wasm.default(rn).serviceRequest({asked}))"))
-            .map_err(|error| ServiceError::new(error.to_string()))?;
-        rustnative_web::wasm::fetched(&request, &answer)
+        wasm::fetched(&request, &self.ask(&wasm::fetch(&request))?)
+    }
+}
+
+#[async_trait::async_trait]
+impl StorageService for Bridge {
+    async fn get(&self, key: String) -> Result<Option<Vec<u8>>, ServiceError> {
+        wasm::stored(&self.ask(&wasm::load(&key))?)
+    }
+
+    async fn set(&self, key: String, value: Vec<u8>) -> Result<(), ServiceError> {
+        wasm::done(&self.ask(&wasm::store(&key, &value))?)
+    }
+
+    async fn remove(&self, key: String) -> Result<(), ServiceError> {
+        wasm::done(&self.ask(&wasm::forget(&key))?)
+    }
+}
+
+#[async_trait::async_trait]
+impl ClipboardService for Bridge {
+    async fn read_text(&self) -> Result<Option<String>, ServiceError> {
+        wasm::pasted(&self.ask(&wasm::paste())?)
+    }
+
+    async fn write_text(&self, value: String) -> Result<(), ServiceError> {
+        wasm::done(&self.ask(&wasm::copy(&value))?)
     }
 }
 
@@ -2360,4 +2393,41 @@ fn a_subtree_whose_runtime_part_does_not_load_fails_alone() {
     assert_eq!(page.eval(failed).unwrap(), "0,1", "as an island whose module is missing");
     page.eval("document.getElementById('i2-add').click()").unwrap();
     page.wait_until("document.getElementById('i2-count').textContent === '1'", WAIT).unwrap();
+}
+
+/// A clipboard of the page's own, which may refuse: never the browser's,
+/// which is the person's.
+const OWN_CLIPBOARD: &str = "Object.defineProperty(navigator, 'clipboard', { value: { \
+       held: null, refuses: false, \
+       async readText() { if (this.refuses) throw new Error('not allowed'); return this.held; }, \
+       async writeText(text) { if (this.refuses) throw new Error('not allowed'); this.held = `${text}`; }, \
+     } }), 0";
+
+// Plan Task 3.10 step 2: storage and the clipboard of a subtree ran no suite.
+#[test]
+fn a_subtrees_storage_and_clipboard_keep_the_conformance_suites_promises() {
+    let test = "a_subtrees_storage_and_clipboard_keep_the_conformance_suites_promises";
+    let Some(site) = Site::start(test) else { return };
+    site.server.set("/", Response::ok("text/html", "<!doctype html><title>t</title>"));
+    let page = site.browser.page().unwrap();
+    page.goto(&site.server.url("/")).unwrap();
+    page.eval(OWN_CLIPBOARD).unwrap();
+    let bridge = Arc::new(Bridge(page));
+    let services = Services::default().with_storage(bridge.clone()).with_clipboard(bridge.clone());
+    let host = Bridged { services, origin: site.server.origin() };
+    assert_eq!(storage(&host), Outcome::Passed);
+    assert_eq!(clipboard(&host), Outcome::Passed);
+
+    // A value outlives the page; what the browser refuses is an error.
+    host.block_on(bridge.set("kept".into(), (0..=u8::MAX).collect())).unwrap();
+    bridge.0.goto(&site.server.url("/")).unwrap();
+    let kept = host.block_on(bridge.get("kept".into())).unwrap();
+    assert_eq!(kept, Some((0..=u8::MAX).collect()));
+    let full = host.block_on(bridge.set("full".into(), vec![0; 11 << 20]));
+    assert!(full.is_err(), "more than any browser keeps");
+    bridge.0.eval(OWN_CLIPBOARD).unwrap();
+    bridge.0.eval("navigator.clipboard.refuses = true").unwrap();
+    let refused = host.block_on(bridge.read_text()).unwrap_err().to_string();
+    assert!(refused.contains("not allowed"), "{refused}");
+    assert!(host.block_on(bridge.write_text("a".into())).is_err());
 }

@@ -205,17 +205,85 @@ fn text_bytes(text: &str) -> Option<Vec<u8>> {
     text.chars().map(|character| u8::try_from(character).ok()).collect()
 }
 
-/// The error the runtime answered a request with, if it did.
-fn error(answer: &Value) -> Option<ServiceError> {
-    answer.get("error").and_then(Value::as_str).map(ServiceError::new)
-}
-
 /// The bytes `answer` has at `field`, if any.
 fn answered_bytes(answer: &Value, field: &str) -> Result<Option<Vec<u8>>, ServiceError> {
     let Some(text) = answer.get(field).and_then(Value::as_str) else { return Ok(None) };
     text_bytes(text).map(Some).ok_or_else(|| {
         ServiceError::new(format!("the runtime answered a {field} that is not bytes"))
     })
+}
+
+/// What the runtime is asked for the value stored under `key`, which
+/// [`stored`] reads in its answer.
+#[doc(hidden)]
+#[must_use]
+pub fn load(key: &str) -> Value {
+    json!({ "kind": "storage_get", "key": key })
+}
+
+/// The value in the runtime's `answer` to [`load`], if one is stored.
+///
+/// # Errors
+///
+/// The browser refused, or what is stored was not written by [`store`].
+#[doc(hidden)]
+pub fn stored(answer: &Value) -> Result<Option<Vec<u8>>, ServiceError> {
+    done(answer)?;
+    answered_bytes(answer, "value")
+}
+
+/// What the runtime is asked, to store `value` under `key`.
+#[doc(hidden)]
+#[must_use]
+pub fn store(key: &str, value: &[u8]) -> Value {
+    json!({ "kind": "storage_set", "key": key, "value": bytes_text(value) })
+}
+
+/// What the runtime is asked, to remove what is stored under `key`.
+#[doc(hidden)]
+#[must_use]
+pub fn forget(key: &str) -> Value {
+    json!({ "kind": "storage_remove", "key": key })
+}
+
+/// What the runtime is asked for the clipboard's text, which [`pasted`]
+/// reads in its answer.
+#[doc(hidden)]
+#[must_use]
+pub fn paste() -> Value {
+    json!({ "kind": "clipboard_read" })
+}
+
+/// The text in the runtime's `answer` to [`paste`], if there is any.
+///
+/// # Errors
+///
+/// The browser refused.
+#[doc(hidden)]
+pub fn pasted(answer: &Value) -> Result<Option<String>, ServiceError> {
+    done(answer)?;
+    Ok(answer.get("text").and_then(Value::as_str).map(str::to_owned))
+}
+
+/// What the runtime is asked, to copy `text` to the clipboard.
+#[doc(hidden)]
+#[must_use]
+pub fn copy(text: &str) -> Value {
+    json!({ "kind": "clipboard_write", "text": text })
+}
+
+/// Whether the runtime did what it was asked ([`store`], [`forget`],
+/// [`copy`]).
+///
+/// # Errors
+///
+/// It did not, and `answer` says why.
+#[doc(hidden)]
+pub fn done(answer: &Value) -> Result<(), ServiceError> {
+    match answer.get("error").and_then(Value::as_str) {
+        Some(error) => Err(ServiceError::new(error)),
+        None => Ok(()),
+    }
 }
 
 /// `request` as the runtime reads it (`serviceRequest`).
@@ -243,9 +311,7 @@ pub fn fetch(request: &HttpRequest) -> Value {
 /// redirects.
 #[doc(hidden)]
 pub fn fetched(request: &HttpRequest, answer: &Value) -> Result<HttpResponse, ServiceError> {
-    if let Some(error) = error(answer) {
-        return Err(error);
-    }
+    done(answer)?;
     let status = answer
         .get("status")
         .and_then(Value::as_u64)
@@ -304,7 +370,7 @@ pub mod host {
     use serde::de::DeserializeOwned;
     use serde_json::{Value, json};
 
-    use super::{answered_bytes, bytes_text, error, fetch, fetched};
+    use super::{fetch, fetched};
 
     #[link(wasm_import_module = "rn")]
     unsafe extern "C" {
@@ -603,39 +669,26 @@ pub mod host {
     #[async_trait::async_trait]
     impl StorageService for Bridge {
         async fn get(&self, key: String) -> Result<Option<Vec<u8>>, ServiceError> {
-            let answer = request(&json!({ "kind": "storage_get", "key": key })).await;
-            if let Some(error) = error(&answer) {
-                return Err(error);
-            }
-            answered_bytes(&answer, "value")
+            super::stored(&request(&super::load(&key)).await)
         }
 
         async fn set(&self, key: String, value: Vec<u8>) -> Result<(), ServiceError> {
-            let value = bytes_text(&value);
-            let answer =
-                request(&json!({ "kind": "storage_set", "key": key, "value": value })).await;
-            error(&answer).map_or(Ok(()), Err)
+            super::done(&request(&super::store(&key, &value)).await)
         }
 
         async fn remove(&self, key: String) -> Result<(), ServiceError> {
-            let answer = request(&json!({ "kind": "storage_remove", "key": key })).await;
-            error(&answer).map_or(Ok(()), Err)
+            super::done(&request(&super::forget(&key)).await)
         }
     }
 
     #[async_trait::async_trait]
     impl ClipboardService for Bridge {
         async fn read_text(&self) -> Result<Option<String>, ServiceError> {
-            let answer = request(&json!({ "kind": "clipboard_read" })).await;
-            if let Some(error) = error(&answer) {
-                return Err(error);
-            }
-            Ok(answer.get("text").and_then(Value::as_str).map(str::to_owned))
+            super::pasted(&request(&super::paste()).await)
         }
 
         async fn write_text(&self, value: String) -> Result<(), ServiceError> {
-            let answer = request(&json!({ "kind": "clipboard_write", "text": value })).await;
-            error(&answer).map_or(Ok(()), Err)
+            super::done(&request(&super::copy(&value)).await)
         }
     }
 }
