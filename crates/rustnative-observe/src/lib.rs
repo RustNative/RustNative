@@ -86,7 +86,9 @@
 //!   when the span ends. Call `flush` before `std::process::exit`.
 //! - **[`OtlpExporter`]** loses the records of a tracer that was given
 //!   another [`Telemetry`] than it was.
-//! - **A second `FileExporter`** on a file that one has open is an error.
+//! - **A second `FileExporter`** on a file that one has open is an error,
+//!   whichever process has it open. Give each process that runs at the same
+//!   time a file of its own. An empty file stays beside a log, `<log>.lock`.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

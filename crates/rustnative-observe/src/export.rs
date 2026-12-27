@@ -343,11 +343,14 @@ impl Exporter for StdoutExporter {
 /// - **When the file beside it cannot be replaced**, a full file takes no
 ///   more lines, and they are lost: the limit holds.
 /// - **One exporter to a file**: a second one is refused while the first
-///   lives, for they would replace it under each other. Between processes
-///   only Windows refuses it. Elsewhere give each process a file of its own;
-///   two would lose lines without counting them. An exporter dropped while
-///   its disk is stuck keeps the file after those five seconds, and a new one
-///   is refused until the disk answers.
+///   lives, in this process and in any other, for they would replace it
+///   under each other. It is known by a lock on an empty file beside it,
+///   named with `.lock` after it, which stays behind: removed, it could be
+///   the one another process has just locked. Processes that write at the
+///   same time each need a file of their own. On a disk without locks (some
+///   network disks) only this process's are refused. An exporter dropped
+///   while its disk is stuck keeps the file after those five seconds, and a
+///   new one is refused until the disk answers.
 pub struct FileExporter {
     writer: Writer,
 }
@@ -356,21 +359,70 @@ pub struct FileExporter {
 static CLAIMED: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
 /// One of them, for as long as this lives.
-// ponytail: this process's only. `rustnative_core::fs::try_lock` on a file
-// beside it would tell other processes, on Unix too; it is not public yet.
 struct Claim(PathBuf);
 
 impl Claim {
-    fn new(path: &Path) -> io::Result<Self> {
-        let path = path.canonicalize()?;
+    fn new(path: PathBuf) -> io::Result<Self> {
         if CLAIMED.lock().unwrap_or_else(PoisonError::into_inner).insert(path.clone()) {
             Ok(Self(path))
         } else {
-            Err(io::Error::new(
-                io::ErrorKind::ResourceBusy,
-                "another exporter of this process writes to this file",
-            ))
+            Err(busy("another exporter of this process writes to this file"))
         }
+    }
+}
+
+fn busy(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::ResourceBusy, message)
+}
+
+/// Tells every other process that `path` is written to, for as long as the
+/// file it gives lives; none where there are no locks.
+fn lock_beside(path: &Path) -> io::Result<Option<File>> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".lock");
+    let beside = PathBuf::from(beside);
+    match rustnative_core::fs::try_lock(&beside) {
+        Ok(Some(lock)) => Ok(Some(lock)),
+        Ok(None) => Err(busy("another process writes to this file")),
+        Err(error) if error.kind() == io::ErrorKind::Unsupported => Ok(None),
+        // This directory takes no other file, so nobody replaces the log. A
+        // full disk or a name too long says nothing of the kind.
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+            ) && beside.symlink_metadata().is_err() =>
+        {
+            Ok(None)
+        }
+        Err(error) => {
+            let advice = if error.kind() == io::ErrorKind::PermissionDenied {
+                "; another user left it: remove it when no process writes to the log"
+            } else {
+                ""
+            };
+            let message = format!("the log's lock {}: {error}{advice}", beside.display());
+            Err(io::Error::new(error.kind(), message))
+        }
+    }
+}
+
+/// Where the file at `path` is, or would be made: through links, those too
+/// that name no file yet.
+fn place(path: &Path) -> io::Result<PathBuf> {
+    let mut path = path.to_path_buf();
+    loop {
+        match path.canonicalize() {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            found => return found,
+        }
+        let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty());
+        let parent = parent.unwrap_or_else(|| Path::new(".")).canonicalize()?;
+        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        let there = parent.join(name);
+        // A link that goes in a circle is no `NotFound` above.
+        let Ok(target) = there.read_link() else { return Ok(there) };
+        path = parent.join(target);
     }
 }
 
@@ -398,7 +450,7 @@ fn appending() -> OpenOptions {
 struct LogFile {
     file: File,
     /// None for what is not a regular file: a terminal has many writers.
-    _claim: Option<Claim>,
+    _claim: Option<(Option<File>, Claim)>,
     path: PathBuf,
     max_bytes: u64,
     lines: Lines,
@@ -550,9 +602,18 @@ impl FileExporter {
     /// no thread.
     pub fn open(path: impl AsRef<Path>, max_bytes: u64) -> io::Result<Self> {
         let path = path.as_ref().to_path_buf();
+        // Claimed before it is opened, which makes it: another process may be
+        // about to put an empty file here in the place of a full one, and an
+        // empty one of ours would be moved over that.
+        let claim = if std::fs::metadata(&path).is_ok_and(|entry| !entry.is_file()) {
+            None
+        } else {
+            let place = place(&path)?;
+            let claim = Claim::new(place.clone())?;
+            Some((lock_beside(&place)?, claim))
+        };
         let file = appending().create(true).open(&path)?;
         let entry = file.metadata()?;
-        let claim = entry.is_file().then(|| Claim::new(&path)).transpose()?;
         let written = entry.len();
         // An earlier process may have stopped inside a line.
         let torn = entry.is_file() && written > 0 && !ends_a_line(path.as_path()).unwrap_or(false);

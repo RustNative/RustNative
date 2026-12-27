@@ -66,10 +66,12 @@ it writes nothing, not even to standard output.
     one before as `<path>.1`; `lost()` counts what it could not write. Only
     a regular file is replaced: a link or `/dev/stdout` grows without a
     limit. The new file has the old one's permissions. A
-    second exporter on a file is refused, by the process that has it open
-    and on Windows by every other one; on Linux give each process a file of
-    its own. One dropped while its disk is stuck keeps the file after those
-    five seconds, until the disk answers.
+    second exporter on a file is refused, whichever process has it open:
+    give each a file of its own. An empty `<path>.lock` beside the file says
+    that it is in use, and stays there. It belongs to the user who ran the
+    first process: after one run as root, a service of another user is
+    refused, with that file's name in the error, until it is removed. One dropped while its disk is stuck
+    keeps the file after those five seconds, until the disk answers.
   - `OtlpExporter` sends spans and logs to an OpenTelemetry collector over
     OTLP/HTTP from one task on the executor it is given
     (`TokioExecutor::shared()` in an application or a server): a full batch

@@ -522,8 +522,11 @@ type Held = std::os::unix::net::UnixListener;
 #[cfg(not(target_os = "linux"))]
 type Held = Option<std::fs::File>;
 
-/// Takes `folder` for one export. The standard library locks files only from
-/// Rust 1.89 on, so each system's own way of opening something once is used.
+/// Takes `folder` for one export, by each system's own way of opening
+/// something once. Not by the standard library's `File::try_lock` (Rust
+/// 1.89), which locks a file that is open already: on Linux this leaves no
+/// file in the folder, and elsewhere the opening and the lock are one step
+/// that goes through no link.
 fn lock(folder: &Path) -> std::io::Result<Held> {
     std::fs::create_dir_all(folder.join(ASSETS.trim_matches('/')))?;
     let held = held(folder);

@@ -112,6 +112,11 @@ pub fn write_atomic_private(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<
 /// Opens and locks the file at `path`, until it is closed; `None` while
 /// another writer has it. For the framework's own crates.
 ///
+/// The standard library's `File::try_lock` (Rust 1.89) would take the place of
+/// one line of it, and of none of what it is for: it opens the file itself, and
+/// so through no link and readable by its owner alone, and it says apart that
+/// a disk has no locks.
+///
 /// # Errors
 ///
 /// The file could not be opened, or ([`io::ErrorKind::Unsupported`]) its file

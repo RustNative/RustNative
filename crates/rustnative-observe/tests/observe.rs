@@ -578,6 +578,12 @@ impl Exporter for Untouchable {
     }
 }
 
+/// Removes the log at `path`, and what stays beside it.
+fn remove_log(path: &std::path::Path) {
+    std::fs::remove_file(path).unwrap();
+    std::fs::remove_file(path.with_extension("log.lock")).unwrap();
+}
+
 // Task 8.6, L9d.1
 #[tokio::test]
 async fn no_exporter_is_reached_without_consent() {
@@ -585,7 +591,7 @@ async fn no_exporter_is_reached_without_consent() {
     let executor = ManualExecutor::new();
     let clock = Arc::new(executor.clone());
     let otlp = OtlpExporter::new(Arc::new(Forbidden), "https://no.test", &telemetry, clock, 1);
-    let path = std::env::temp_dir().join(format!("rn-observe-consent-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rn-observe-consent-{}.log", std::process::id()));
     let file = Arc::new(FileExporter::open(&path, 1 << 20).unwrap());
     let exporters: Vec<Box<dyn Exporter>> =
         vec![Box::new(Untouchable), Box::new(otlp.clone()), Box::new(Arc::clone(&file))];
@@ -614,7 +620,7 @@ async fn no_exporter_is_reached_without_consent() {
 
     drop((tracer, file));
     let written = std::fs::metadata(&path).unwrap().len();
-    std::fs::remove_file(&path).unwrap();
+    remove_log(&path);
     assert_eq!(written, 0, "no file write either");
 }
 
@@ -665,7 +671,7 @@ fn a_log_file_is_replaced_when_full_and_counts_what_it_could_not_write() {
 // U48 re-review R8
 #[test]
 fn a_line_an_earlier_process_did_not_finish_spoils_no_other() {
-    let path = std::env::temp_dir().join(format!("rn-observe-torn-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("rn-observe-torn-{}.log", std::process::id()));
     std::fs::write(&path, "{\"service\":\"app\"}\n{\"service\":").unwrap();
     for body in ["first", "second"] {
         let telemetry = Telemetry::granted();
@@ -674,7 +680,7 @@ fn a_line_an_earlier_process_did_not_finish_spoils_no_other() {
         tracer.log(Level::Info, body, &[], None);
     }
     let text = std::fs::read_to_string(&path).unwrap();
-    std::fs::remove_file(&path).unwrap();
+    remove_log(&path);
     let whole = |line: &&str| serde_json::from_str::<serde_json::Value>(line).is_ok();
     let count = text.lines().filter(whole).count();
     assert_eq!((count, text.lines().count()), (3, 4), "one line is not whole: {text}");
@@ -683,16 +689,130 @@ fn a_line_an_earlier_process_did_not_finish_spoils_no_other() {
 // U48 review L3: the two replaced the file under each other.
 #[test]
 fn a_file_another_exporter_writes_to_is_refused() {
-    let name = format!("rn-observe-claimed-{}", std::process::id());
+    let name = format!("rn-observe-claimed-{}.log", std::process::id());
     let path = std::env::temp_dir().join(&name);
     let first = FileExporter::open(&path, 1 << 20).unwrap();
     // By another way to it, too.
     let around = std::env::temp_dir().join(".").join(&name);
     let refused = [&path, &around].map(|path| FileExporter::open(path, 1 << 20).is_err());
     drop(first);
+    // By a link to it, before there is a file.
+    #[cfg(unix)]
+    {
+        let link = path.with_extension("link");
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let through = FileExporter::open(&link, 1 << 20);
+        let refused = FileExporter::open(&path, 1 << 20).is_err();
+        std::fs::remove_file(&link).unwrap();
+        assert!(through.is_ok() && refused, "{:?}", through.err());
+    }
     let after = FileExporter::open(&path, 1 << 20).is_ok();
-    std::fs::remove_file(&path).unwrap();
+    remove_log(&path);
     assert_eq!((refused, after), ([true, true], true), "until the first is gone");
+}
+
+/// Where this test's program, started by itself, writes its log.
+const LOG_OF_ANOTHER: &str = "RN_OBSERVE_LOG_OF_ANOTHER";
+
+// U48 review L3, between processes: on Linux and macOS each of the two
+// replaced the file the other was writing to.
+#[test]
+fn a_file_another_process_writes_to_is_refused_until_that_process_is_gone() {
+    use std::io::{BufRead as _, Read as _};
+    use std::process::{Command, Stdio};
+    if let Some(path) = std::env::var_os(LOG_OF_ANOTHER) {
+        let file = FileExporter::open(path, 300).unwrap();
+        println!("writing");
+        // Until its parent is done, or gone.
+        std::io::stdin().read_to_end(&mut Vec::new()).unwrap();
+        return drop(file);
+    }
+    let directory = std::env::temp_dir().join(format!("rn-observe-other-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("app.log");
+    for killed in [false, true] {
+        let mut other = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg("a_file_another_process_writes_to_is_refused_until_that_process_is_gone")
+            .env(LOG_OF_ANOTHER, &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut said = std::io::BufReader::new(other.stdout.take().unwrap()).lines();
+        assert!(said.any(|line| line.unwrap().ends_with("writing")), "it opened the file");
+        let refused = FileExporter::open(&path, 300).err().map(|error| error.kind());
+        // While that process has moved the full log away and not made the new
+        // one yet, there is no file, and this one makes none.
+        let full = directory.join("app.log.1");
+        std::fs::rename(&path, &full).unwrap();
+        let between = FileExporter::open(&path, 300).is_err() && !path.exists();
+        std::fs::rename(&full, &path).unwrap();
+        if killed {
+            other.kill().unwrap();
+        }
+        drop(other.stdin.take());
+        // Read to its end, so that it never writes to a closed pipe.
+        assert_eq!(said.last().is_some(), !killed);
+        assert_eq!(other.wait().unwrap().success(), !killed);
+        assert!(refused.is_some(), "the file was opened by two processes");
+        assert!(between, "nothing is made in the place of a log being replaced");
+        FileExporter::open(&path, 300).unwrap();
+    }
+    std::fs::remove_dir_all(&directory).unwrap();
+}
+
+// Nobody can replace a file where none can be made, so none is asked for.
+#[cfg(unix)]
+#[test]
+fn a_log_in_a_directory_that_takes_no_other_file_is_written_to() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let directory = std::env::temp_dir().join(format!("rn-observe-closed-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("app.log");
+    std::fs::write(&path, "").unwrap();
+    let mode = |mode| {
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o500);
+    // Root may write anywhere, and has no such directory.
+    let closed = std::fs::write(directory.join("other"), "").is_err();
+    let opened = FileExporter::open(&path, 300).err();
+    mode(0o700);
+    // What is at the lock's name and cannot be locked is no such directory.
+    std::fs::write(directory.join("elsewhere"), "").unwrap();
+    std::fs::remove_file(directory.join("app.log.lock")).ok();
+    std::os::unix::fs::symlink(directory.join("elsewhere"), directory.join("app.log.lock"))
+        .unwrap();
+    let through_a_link = FileExporter::open(&path, 300).is_err();
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert!(opened.is_none(), "{opened:?}, closed: {closed}");
+    assert!(through_a_link, "no link is followed");
+}
+
+// Only a directory that takes no other file is one: whatever else is wrong
+// with the lock is said, and which file it is.
+#[cfg(unix)]
+#[test]
+fn a_log_whose_lock_cannot_be_made_or_opened_is_refused_and_says_so() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let directory = std::env::temp_dir().join(format!("rn-observe-locks-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let refused = |name: &str| {
+        let error = FileExporter::open(directory.join(name), 300).err();
+        error.is_some_and(|error| error.to_string().contains(&format!("{name}.lock")))
+    };
+    // As long as a name may be, `.1` and all: `.lock` is longer.
+    let long = refused(&"a".repeat(252));
+    // Another user's, left behind. Root opens it all the same.
+    let lock = directory.join("app.log.lock");
+    std::fs::write(&lock, "").unwrap();
+    std::fs::set_permissions(&lock, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let root = std::fs::OpenOptions::new().write(true).open(&lock).is_ok();
+    let another = root || refused("app.log");
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!((long, another), (true, true));
 }
 
 // U48 review L1, L2: a rotated log stays as private as it was, and what is
