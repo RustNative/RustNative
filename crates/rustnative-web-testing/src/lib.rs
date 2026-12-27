@@ -60,7 +60,10 @@ use std::time::{Duration, Instant};
 use serde_json::{Value, json};
 use tungstenite::{Message, WebSocket};
 
+mod link;
 mod webdriver;
+
+use link::Link;
 
 /// Why a browser step failed.
 #[derive(Debug)]
@@ -196,7 +199,7 @@ fn push_bounded(events: &mut VecDeque<Value>, dropped: &mut u64, event: Value, m
 
 /// How the browser is spoken to.
 enum Transport {
-    DevTools(Box<WebSocket<TcpStream>>),
+    DevTools(Box<WebSocket<Link>>),
     WebDriver(webdriver::Driver),
 }
 
@@ -551,7 +554,7 @@ impl Browser {
     }
 
     /// Waits for the browser's `DevTools` endpoint and connects to it.
-    fn connect(expired: &AtomicBool, port_file: &Path) -> Result<WebSocket<TcpStream>> {
+    fn connect(expired: &AtomicBool, port_file: &Path) -> Result<WebSocket<Link>> {
         let deadline = Instant::now() + Duration::from_secs(30);
         let (port, path) = loop {
             if expired.load(Ordering::Acquire) {
@@ -572,9 +575,9 @@ impl Browser {
         };
         let stream = TcpStream::connect(("127.0.0.1", port))?;
         let url = format!("ws://127.0.0.1:{port}{path}");
-        let (socket, _) = tungstenite::client(url.as_str(), stream)
+        let (mut socket, _) = tungstenite::client(url.as_str(), Link::new(stream)?)
             .map_err(|error| Error::Socket(error.to_string()))?;
-        socket.get_ref().set_read_timeout(Some(Duration::from_millis(50)))?;
+        socket.get_mut().patience = Some(Duration::from_millis(50));
         Ok(socket)
     }
 

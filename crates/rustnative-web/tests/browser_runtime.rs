@@ -16,6 +16,10 @@ use rustnative_web_testing::{
 use serde_json::{Value, json};
 
 const WAIT: Duration = Duration::from_secs(10);
+/// For a service worker to be in control of the page that registered it:
+/// 0.23 to 0.28 s alone, 13, 20 and 28 s beside the other tests of this
+/// file (24 browsers at once on a PC with other work, 27 December 2026).
+const CONTROLLED: Duration = Duration::from_secs(60);
 
 /// An island that shows a check box in a row, a choice, tabs, a text field,
 /// and its count, and records the events it gets.
@@ -1373,7 +1377,8 @@ fn a_new_build_never_shows_its_page_in_the_old_builds_runtime() {
     deploy("one");
     let page = site.browser.page().unwrap();
     page.goto(&site.server.url("/")).unwrap();
-    page.wait_until("navigator.serviceWorker.controller !== null", WAIT).unwrap();
+    page.wait_until("navigator.serviceWorker.controller !== null", CONTROLLED)
+        .unwrap_or_else(|error| panic!("no worker in control after {CONTROLLED:?}: {error}"));
     page.goto(&site.server.url("/")).unwrap();
     shows(&page, "/", "one");
 
