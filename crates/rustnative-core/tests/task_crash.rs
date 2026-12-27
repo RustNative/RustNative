@@ -54,7 +54,7 @@ fn a_task_panic_that_ends_the_run_leaves_one_report() {
         reason = "best-effort cleanup: the path may already be gone"
     )]
     let _ = std::fs::remove_dir_all(&folder);
-    crash::install_in(folder.clone(), "1.0.0");
+    crash::install_in(folder.clone(), "1.0.0").unwrap();
 
     let executor = ManualExecutor::new();
     let mut tree = ComponentTree::with_scheduler(

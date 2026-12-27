@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Wake, Waker};
 
 use super::ExecutorHandle;
-use super::lock::{Lock, call_out};
+use crate::lock::{Lock, call_out};
 
 /// The callback that tells a host to call the executor again.
 pub(super) type HostWake = Arc<dyn Fn() + Send + Sync>;

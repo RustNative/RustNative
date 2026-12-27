@@ -82,14 +82,13 @@ fn stage(stage: u8) {
 
 /// Turns crash capture on for application `id` at `version`: the portable
 /// panic report, a minidump beside each report of a panic that ends the
-/// application, and unhandled exceptions reported. Nothing, when there is
-/// no crash directory for `id` ([`directory`]).
+/// application, and unhandled exceptions reported. Nothing but a line in the
+/// error log, when there is no crash directory for `id` ([`directory`]) or
+/// it cannot be used.
 pub fn install(id: &str, version: &str) {
     rustnative_core::log::set_error_log(log);
-    if !rustnative_core::crash::install(id, version) {
-        rustnative_core::log::error(&format!(
-            "rustnative: crash capture is off: no private crash directory for {id:?}"
-        ));
+    if let Err(error) = rustnative_core::crash::install(id, version) {
+        rustnative_core::log::error(&format!("rustnative: crash capture is off: {error}"));
         return;
     }
     rustnative_core::crash::set_dump_writer(|path| write_dump(path, None));

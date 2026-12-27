@@ -369,6 +369,7 @@ fn key_down(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
     let key = key_code(message.wParam as u32);
     if key == rustnative_core::KeyCode::Tab {
         focus_next(runtime, modifiers().shift);
+        // Scrolls to where the focus went, if it went anywhere.
         sync_focus(runtime);
         // Tab is framework-level focus traversal; forwarding it would let
         // Win32's own dialog-manager-style handling move focus a second

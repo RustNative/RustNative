@@ -86,7 +86,7 @@ fn reports_keep_no_typed_text_and_say_whether_the_panic_was_contained() {
         reason = "best-effort cleanup: the path may already be gone"
     )]
     let _ = std::fs::remove_dir_all(&folder);
-    crash::install_in(folder.clone(), "1.0.0");
+    crash::install_in(folder.clone(), "1.0.0").unwrap();
 
     // A marker typed into a text input never reaches a report.
     let mut application = Application::new(Form::new(()), Window::new("Form", Size::new(0, 0)));

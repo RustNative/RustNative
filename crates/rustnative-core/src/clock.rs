@@ -31,9 +31,10 @@
 //! assert_eq!(services.clock().now() - start, Duration::from_millis(1_500));
 //! ```
 
-use std::sync::Mutex;
-use std::sync::{Arc, OnceLock, PoisonError};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
+
+use crate::lock::Lock;
 
 /// A source of monotonic time.
 pub trait Clock: Send + Sync + 'static {
@@ -60,7 +61,7 @@ impl Clock for SystemClock {
 /// A clock that moves only when told to — for tests.
 #[derive(Debug, Clone, Default)]
 pub struct ManualClock {
-    now: Arc<Mutex<Duration>>,
+    now: Arc<Lock<Duration>>,
 }
 
 impl ManualClock {
@@ -72,20 +73,20 @@ impl ManualClock {
 
     /// Moves the clock forward by `duration`.
     pub fn advance(&self, duration: Duration) {
-        let mut now = self.now.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut now = self.now.lock();
         *now = now.saturating_add(duration);
     }
 
     /// Sets the clock to `now`, which may be earlier than the current value
     /// — a test of how code copes with a clock that was reset.
     pub fn set(&self, now: Duration) {
-        *self.now.lock().unwrap_or_else(PoisonError::into_inner) = now;
+        *self.now.lock() = now;
     }
 }
 
 impl Clock for ManualClock {
     fn now(&self) -> Duration {
-        *self.now.lock().unwrap_or_else(PoisonError::into_inner)
+        *self.now.lock()
     }
 }
 

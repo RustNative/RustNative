@@ -709,6 +709,11 @@ impl Renderer {
                     widget.set_direction(text);
                 }
             }
+            // So are the parts of a control whose text wraps: its lines begin
+            // on the side its mark is on, and a switch slides that way.
+            if node.control.as_ref().is_some_and(|control| control.wrapping_text().is_some()) {
+                turn_parts(&object.widget, text);
+            }
             let Some(rect) = physical.get(&node.id).copied() else { continue };
             let container = self.content_of(node.parent, window_root);
             // Whatever animates the node's geometry wins until it ends.
@@ -841,6 +846,16 @@ fn is_virtual_item(snapshot: &TreeSnapshot, node: &TreeNode) -> bool {
         parent = ancestor.parent;
     }
     false
+}
+
+/// Has everything a control is made of read as `text` says.
+fn turn_parts(widget: &gtk::Widget, text: gtk::TextDirection) {
+    for part in std::iter::successors(widget.first_child(), gtk::Widget::next_sibling) {
+        if part.direction() != text {
+            part.set_direction(text);
+        }
+        turn_parts(&part, text);
+    }
 }
 
 /// Where the container realizing `id` is scrolled to.

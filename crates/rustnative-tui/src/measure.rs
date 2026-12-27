@@ -10,7 +10,8 @@
 //! | button | `[ text ]`: the text and four cells of chrome, one row |
 //! | text field | 20 cells of text and two of chrome (a field does not grow as it is typed into), one row |
 //! | tab bar | each label with a cell either side, a cell between tabs, as [`tab_spans`] places them |
-//! | check box, radio, switch | the label and four (`[x] `, `(*) `) or six (`[on] `) cells |
+//! | check box, radio, switch | the label, wrapped as a label is, and four (`[x] `, `(*) `) or six (`[on] `) cells |
+//! | link | its text, wrapped as a label is |
 //! | slider, progress | 20 cells (progress: and 5 for its percentage), one row |
 //! | select | the widest option and three cells (` ▾`), at least 10 |
 //! | list box | the widest item and two cells, 3 to 8 rows |
@@ -24,7 +25,7 @@ use rustnative_core::style::Typography;
 use rustnative_core::{Control, IntrinsicMeasurer, NodeKind, Size};
 use rustnative_drawlist::GridMapping;
 
-use crate::paint::tab_spans;
+use crate::paint::{mark_columns, tab_spans};
 use crate::width::Width;
 
 /// Measures in cells, reporting logical pixels.
@@ -59,6 +60,17 @@ impl TuiMeasurer {
     fn text(&self, text: &str) -> usize {
         self.width.of(text)
     }
+
+    /// `text` on as many lines as it takes within `available` cells, of
+    /// which `beside` are taken on every line.
+    fn wrapped(&self, text: &str, beside: usize, available: Option<usize>) -> Size {
+        let lines = match available {
+            Some(columns) => self.width.wrap(text, columns.saturating_sub(beside).max(1)),
+            None => text.split('\n').map(str::to_owned).collect(),
+        };
+        let widest = lines.iter().map(|line| self.text(line)).max().unwrap_or(0);
+        self.size(widest + beside, lines.len().max(1))
+    }
 }
 
 impl IntrinsicMeasurer for TuiMeasurer {
@@ -74,14 +86,7 @@ impl IntrinsicMeasurer for TuiMeasurer {
         let text = text.unwrap_or("");
         let available = self.available(max_width);
         match kind {
-            NodeKind::Label => {
-                let lines = match available {
-                    Some(columns) => self.width.wrap(text, columns.max(1)),
-                    None => text.split('\n').map(str::to_owned).collect(),
-                };
-                let widest = lines.iter().map(|line| self.text(line)).max().unwrap_or(0);
-                self.size(widest, lines.len().max(1))
-            }
+            NodeKind::Label => self.wrapped(text, 0, available),
             NodeKind::Button => {
                 let columns = self.text(text) + 4;
                 self.size(available.map_or(columns, |limit| columns.min(limit.max(1))), 1)
@@ -111,12 +116,17 @@ impl IntrinsicMeasurer for TuiMeasurer {
         i32::try_from(self.mapping.unit_width()).unwrap_or(0)
     }
 
-    fn measure_control(&self, control: &Control) -> Size {
+    /// A terminal has one font.
+    fn measure_control(
+        &self,
+        control: &Control,
+        max_width: Option<i32>,
+        _: Option<&Typography>,
+    ) -> Size {
+        if let Some(text) = control.wrapping_text() {
+            return self.wrapped(text, mark_columns(control), self.available(max_width));
+        }
         match control {
-            Control::Checkbox { label, .. } | Control::Radio { label, .. } => {
-                self.size(self.text(label) + 4, 1)
-            }
-            Control::Toggle { label, .. } => self.size(self.text(label) + 6, 1),
             Control::Slider { min, max, .. } => {
                 let digits = min.to_string().len().max(max.to_string().len());
                 self.size(20 + digits + 1, 1)
@@ -136,7 +146,6 @@ impl IntrinsicMeasurer for TuiMeasurer {
                 self.size(digits + 4, 1)
             }
             Control::Separator => self.size(0, 1),
-            Control::Link { text } => self.size(self.text(text), 1),
             Control::MultilineText { .. } => self.size(30, 5),
             Control::Image { image } => Size::new(image.width(), image.height()),
             _ => self.size(1, 1),
@@ -171,12 +180,36 @@ mod tests {
         assert_eq!(tabs(&["a     b"]), Size::new(9 * 8, 16));
         assert_eq!(tabs(&[]), Size::new(0, 16));
         assert_eq!(
-            measure
-                .measure_control(&Control::Checkbox { label: "Remember".into(), checked: false }),
+            measure.measure_control(
+                &Control::Checkbox { label: "Remember".into(), checked: false },
+                None,
+                None
+            ),
             Size::new(12 * 8, 16)
         );
+        // A2 (U38): a long one wraps beside its mark.
         assert_eq!(
-            measure.measure_control(&Control::ListBox { items: vec!["a".into()], selected: None }),
+            measure.measure_control(
+                &Control::Checkbox { label: "one two three".into(), checked: false },
+                Some(11 * 8),
+                None
+            ),
+            Size::new(11 * 8, 32)
+        );
+        assert_eq!(
+            measure.measure_control(
+                &Control::Link { text: "one two three".into() },
+                Some(7 * 8),
+                None
+            ),
+            Size::new(7 * 8, 32)
+        );
+        assert_eq!(
+            measure.measure_control(
+                &Control::ListBox { items: vec!["a".into()], selected: None },
+                None,
+                None
+            ),
             Size::new(12 * 8, 3 * 16)
         );
     }

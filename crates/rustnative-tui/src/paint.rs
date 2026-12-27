@@ -655,6 +655,54 @@ fn draw_field_line(
     }
 }
 
+/// The columns `control`'s mark and the space after it take before its text.
+pub(crate) const fn mark_columns(control: &Control) -> usize {
+    match control {
+        Control::Checkbox { .. } | Control::Radio { .. } => 4,
+        Control::Toggle { .. } => 6,
+        _ => 0,
+    }
+}
+
+/// A control that is its text, wrapped as it was measured, with its mark, if
+/// it has one, before the first line. The mark shows the focus, or else the
+/// text does.
+fn paint_marked(
+    to: &mut Painter<'_>,
+    rect: GridRect,
+    control: &Control,
+    text: &str,
+    style: CellStyle,
+    focused: bool,
+    context: &PaintContext<'_>,
+) -> CursorSpot {
+    let mark = match control {
+        Control::Checkbox { checked: true, .. } => "[x]",
+        Control::Checkbox { .. } => "[ ]",
+        Control::Radio { selected: true, .. } => "(*)",
+        Control::Radio { .. } => "( )",
+        Control::Toggle { on: true, .. } => "[on] ",
+        Control::Toggle { .. } => "[off]",
+        _ => "",
+    };
+    let beside = i32::try_from(mark_columns(control)).unwrap_or(0);
+    let columns = usize::try_from((rect.width - beside).max(1)).unwrap_or(1);
+    let lines = context.width.wrap(text, columns);
+    let high = i32::try_from(lines.len()).unwrap_or(i32::MAX);
+    let first = rect.y + (rect.height - high).max(0) / 2;
+    let focus = |look: CellStyle| if focused { look.attrs(Attrs::REVERSE) } else { look };
+    for (y, line) in (first..).zip(&lines) {
+        let base = to.over(rect.x, y, style);
+        let look = if mark.is_empty() { focus(base.attrs(Attrs::UNDERLINE)) } else { base };
+        to.print(rect.x + beside, y, line, look);
+    }
+    if !mark.is_empty() {
+        let base = to.over(rect.x, first, style);
+        to.print(rect.x, first, mark, focus(base));
+    }
+    CursorSpot { x: rect.x + i32::from(!mark.is_empty()), y: first, visible: false }
+}
+
 #[allow(clippy::too_many_lines, reason = "one arm per control")]
 fn paint_control(
     model: &mut TuiModel,
@@ -666,29 +714,14 @@ fn paint_control(
     context: &PaintContext<'_>,
 ) -> Option<CursorSpot> {
     let rect = node.cells;
+    if let Some(text) = control.wrapping_text() {
+        return Some(paint_marked(to, rect, control, text, style, focused, context));
+    }
     let y = rect.y + (rect.height - 1) / 2;
     let base = to.over(rect.x, y, style);
     let focus = |look: CellStyle| if focused { look.attrs(Attrs::REVERSE) } else { look };
     let spot = |x: i32| Some(CursorSpot { x, y, visible: false });
     match control {
-        Control::Checkbox { label, checked } => {
-            let mark = if *checked { "[x]" } else { "[ ]" };
-            to.print(rect.x, y, mark, focus(base));
-            to.print(rect.x + 4, y, label, base);
-            spot(rect.x + 1)
-        }
-        Control::Radio { label, selected } => {
-            let mark = if *selected { "(*)" } else { "( )" };
-            to.print(rect.x, y, mark, focus(base));
-            to.print(rect.x + 4, y, label, base);
-            spot(rect.x + 1)
-        }
-        Control::Toggle { label, on } => {
-            let mark = if *on { "[on] " } else { "[off]" };
-            to.print(rect.x, y, mark, focus(base));
-            to.print(rect.x + 6, y, label, base);
-            spot(rect.x + 1)
-        }
         Control::Slider { value, min, max } => {
             let (_, length) = slider_track(node, *min, *max);
             let span = (max - min).max(1);
@@ -829,11 +862,6 @@ fn paint_control(
                 to.print(rect.x + column, y, "─", base.attrs(Attrs::DIM));
             }
             None
-        }
-        Control::Link { text } => {
-            let look = focus(base.attrs(Attrs::UNDERLINE));
-            to.print(rect.x, y, text, look);
-            spot(rect.x)
         }
         Control::MultilineText { .. } => {
             let value = model.value(node.id);

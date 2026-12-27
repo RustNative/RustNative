@@ -292,9 +292,10 @@ fn bench_layout_scaling(c: &mut Criterion) {
 fn bench_deep_tree_scaling(c: &mut Criterion) {
     // Depth rather than width: `TreeSnapshot`'s depth index and the diff's
     // deepest-first removal ordering are both depth-sensitive, and a chain
-    // is the shape that isolates them from sibling-count effects.
+    // is the shape that isolates them from sibling-count effects. The last
+    // is the deepest a tree may be: the columns and the leaf in them.
     let mut group = c.benchmark_group("scaling/deep_chain_snapshot");
-    for depth in [10usize, 100, 1_000] {
+    for depth in [10usize, 100, Node::MAX_DEPTH - 1] {
         let mut node = Node::label("leaf", "leaf");
         for level in 0..depth {
             node = Node::column(format!("level-{level}"), [node]);

@@ -55,7 +55,7 @@ fn child_scenario() {
         let mut file = std::fs::OpenOptions::new().create(true).append(true).open(&marker).unwrap();
         writeln!(file, "ran").unwrap();
     }));
-    crash::install_in(scratch.join("crashes"), "1.0.0");
+    crash::install_in(scratch.join("crashes"), "1.0.0").unwrap();
     let worker = std::thread::spawn(|| {
         let give_up = true;
         assert!(!give_up, "the worker gave up");

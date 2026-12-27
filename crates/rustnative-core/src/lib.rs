@@ -9,10 +9,8 @@
 //! UI binding; `parking_lot`; `async-trait`; `serde`), except `rustix` on
 //! Unix for owner-only files and the state store's lock. The only
 //! host-conditional code is the filesystem's permission and replace
-//! semantics, in [`fs`], [`secret`], and [`crash`];
-//! `crates/rustnative-conformance/tests/architecture.rs` holds the core to
-//! that, and gathering it into one module is owed (Task 1.11 in
-//! `docs/superpowers/plans/layer-solidity/OWED.md`).
+//! semantics, in [`fs`]; `crates/rustnative-conformance/tests/architecture.rs`
+//! holds the core to that.
 //!
 //! # Getting started
 //!
@@ -106,6 +104,8 @@
 //! |---|---|
 //! | `env` | The environment variables the core reads, and the one release rule for them |
 //! | [`mod@log`] | Where the framework writes what went wrong, and what a line leaves out |
+//! | `lock` | The core's one lock, counted so that no callback runs under it |
+//! | [`fs`] | The files the framework keeps: written whole, and private where they must be |
 //! | [`identity`] | [`NodeId`]/[`ComponentId`]/[`WindowId`] allocation and the collision-free key interner |
 //! | [`perf`] | The startup phases and costs the budgets measure |
 //! | [`capability`] | What a host advertises it supports |
@@ -140,21 +140,21 @@
 //! | [`dev`] | What a development run adds |
 //! | [`environment`] | Typed values flowing down the tree, and preferences flowing up |
 //! | [`localization`] | Pseudo-localization |
-//! | [`secret`] | Secrets on the local machine, in owner-only files |
-//! | [`fs`] | Writing a file atomically, the one way the framework replaces a file |
-//! | [`grant`] | Scoped grants: which services a part of the application may reach |
-//! | [`package`] | Third-party capability packages |
+//! | [`secret`] | Secrets on the local machine: how a token is compared, and the private files it is kept in |
 //! | [`surfaces`] | Surfaces beyond the main window: tray, jump list, taskbar progress |
 //! | [`state`] | Shared stores read by slice |
 //! | [`i18n`] | Typed message catalogues and locale selection |
-//! | [`services`] | Platform-independent service contracts (HTTP, storage, clipboard, ...) |
+//! | `contracts` | What every service speaks: its error, and HTTP; public in [`services`] |
 //! | [`industrial`] | Industrial service contracts: printing and serial ports |
 //! | [`permission`] | Permission states as hosts report them, and the request flow |
 //! | [`persistence`] | Component state kept across runs, buffered and flushed at lifecycle points |
 //! | [`product`] | Product service contracts: secure storage, feature flags, remote push, commerce |
-//! | [`application`] | Multi-window orchestration |
-//! | [`component`] | [`Component`], [`ComponentContext`], and the framework-managed [`ComponentTree`] |
+//! | [`services`] | Platform-independent service contracts (HTTP, storage, clipboard, ...) |
+//! | [`grant`] | Scoped grants: which services a part of the application may reach |
+//! | [`package`] | Third-party capability packages |
 //! | [`inspect`] | The inspection protocol, overlays, traces, and recordings |
+//! | [`component`] | [`Component`], [`ComponentContext`], and the framework-managed [`ComponentTree`] |
+//! | [`application`] | Multi-window orchestration |
 //! | [`preview`] | Previews and the catalogue |
 //! | [`handle`] | The escape-hatch contract |
 //! | `host_content` | Host content controls: embedded web content, media playback, camera preview |
@@ -170,15 +170,10 @@
 //! and that every module is listed). What a node carries is defined above
 //! [`node`], and what reads a whole tree is below [`reconcile`]: a module
 //! that has both halves keeps its name for the lower one and re-exports the
-//! upper, a private module. Where today's code refers *down* the table, the
-//! modules form a cycle — the services, the contracts that name them, the
-//! application, the component tree, and inspection — and each such reference
-//! is a layering bug recorded in `docs/superpowers/plans/layer-solidity/OWED.md` (Task
-//! 1.11) rather than an allowed exception. The test holds them to the list
-//! in `tools/ratchets/core-layering.txt`: a new one fails it, and so does a
-//! listed one that is gone, so the list only shrinks. (The structure
-//! answers the standards audit's P1.21/P2.22 findings on module
-//! boundaries.)
+//! upper, a private module. `tools/ratchets/core-layering.txt` lists the
+//! references that point down the table: there are none, and the test fails
+//! on a new one. (The structure answers the standards audit's P1.21/P2.22
+//! findings on module boundaries.)
 //!
 //! The public API re-exported below is intentionally flat
 //! (`rustnative_core::NodeId`, `rustnative_core::Component`, ...) even though
@@ -452,6 +447,55 @@
 //! what `ComponentTree::take_input_requests` answers:
 //! [`InputRequest::caret_areas`] keeps what the peer is to be told of it.
 //!
+//! # Migration notes (2026-12, `U51c`)
+//!
+//! - **`IntrinsicMeasurer::measure_control`** takes the width the control may
+//!   have and the font its style names, as `measure_styled` does: the text of
+//!   a check box, a radio button, a switch and a link
+//!   ([`Control::wrapping_text`]) wraps in that width, and every control is
+//!   measured in the font it is drawn in. A measurer of your own takes both
+//!   arguments and passes them on. The default one makes a select, a list
+//!   box, a date picker, a spinner and a field of several lines as high as
+//!   their lines in that font, and a date picker and a spinner as wide as
+//!   the longest they can show; they had one size for every font.
+//! - **`IntrinsicMeasurer::measure`** starts a new line at a line break and
+//!   answers with the width of the widest line, as
+//!   [`DefaultIntrinsicMeasurer`] does now too. A measurer of your own that
+//!   takes a text for one line keeps a row's text wider than it need be.
+//!   One for a host that cuts off a word wider than its line, where others
+//!   break it, says so with `breaks_inside_words`.
+//! - **A row too narrow for its children** takes the shortage from those with
+//!   text that wraps, the longest first and none below its widest word, and
+//!   a column too low for its children takes it from those that scroll. Both
+//!   used to overflow. A row or a column with [`Overflow::Scroll`] still
+//!   gives its children their natural size and scrolls. A virtual list gives
+//!   up its least height too, in a parent lower than that. Only what scrolls
+//!   along an axis gives way along it: a row that scrolls sideways keeps its
+//!   height.
+//! - **A move of the focus scrolls the control into view**, in every
+//!   container around it in its own window, whatever moved it: Tab, the
+//!   application, an accessibility client. A press scrolls nothing, and so
+//!   does a Tab that leaves the focus where it is. (GTK and Android scroll to
+//!   the focus themselves, after a press too.) A backend that draws or scrolls
+//!   by hand asks [`scroll_into_view`], which takes from each container the
+//!   way it reads and [`VirtualLists::beyond`], and [`content_clip`] for what a
+//!   container's content is seen through: [`Overflow::Visible`] lets content
+//!   past the container's own edge, never past what clips the container.
+//! - **A panic of [`scheduler::Background`] work on the UI thread** is a
+//!   failure of the component its handle came from, contained by that
+//!   component's boundary. It used to unwind the pump. After that component
+//!   is gone it goes to the application's panic policy, unless the component
+//!   went in a pass in which a boundary above it contained a failure: then
+//!   it is a part of that failure, and contained.
+//! - **A contained panic that fails nothing more** is a line in the error log
+//!   ([`log`]): that of a cleanup or an `unmounted` while its component is
+//!   taken down for another failure, and that of a task already cancelled.
+//! - **Crash reports need a private directory**: where the one given to
+//!   [`crash::install_in`] exists and another user owns it or can reach it
+//!   (mode `0755`, say), capture is not installed. Let the framework create
+//!   it, or give it mode `0700`. [`crash::install`] and `install_in` return a
+//!   `Result` that says why capture is off; `install` returned a `bool`.
+//!
 //! # Migration note (2026-12, `U46`)
 //!
 //! [`StateStore::update`] is a new required method: see [`persistence`].
@@ -705,6 +749,7 @@ pub mod capability;
 pub mod clock;
 pub mod command;
 pub mod component;
+mod contracts;
 pub mod control;
 pub mod crash;
 pub mod dev;
@@ -729,6 +774,7 @@ pub mod lifecycle;
 #[cfg(feature = "listen")]
 pub mod listen;
 pub mod localization;
+mod lock;
 pub mod log;
 pub mod menu;
 mod motion;
@@ -774,6 +820,10 @@ pub use component::{
     ComponentTree, Deferred, EffectCleanup, EffectContext, Failure, InputRequest, InputRequests,
     Pure, PureComponent, RenderCause, RenderError, RenderRecord, WindowRequests,
 };
+pub use contracts::{
+    CertificatePins, HostPins, HttpRequest, HttpResponse, HttpService, Method, Redirects,
+    ServiceError,
+};
 pub use control::{CalendarDate, Control};
 pub use environment::{
     Breakpoint, ColorScheme, Contrast, EnvKey, EnvValue, Environment, Locale, PointerPrecision,
@@ -783,8 +833,8 @@ pub use event::{BackEdge, BackPhase, Event, SharedContent, SharedItem};
 pub use extents::{Axis, ExtentCache, ItemExtent, ScrollAnchor, VirtualListStyle, VirtualRange};
 pub use geometry::{
     Alignment, ColumnStyle, Constraints, ContentSize, EdgeInsets, GridPlacement, GridStyle,
-    LayoutDirection, LayoutStyle, Overflow, Point, Rect, RowStyle, ScrollOffset, Size, SizeMode,
-    Track,
+    LayoutDirection, LayoutStyle, Overflow, Point, Rect, RowStyle, ScrollOffset, ScrollPort, Size,
+    SizeMode, Track, content_clip, scroll_into_view,
 };
 pub use grant::{Grant, GrantSet, Granted, ScopedServices};
 pub use graphics::{
@@ -837,9 +887,8 @@ pub use semantics::{
     CheckedState, LiveRegion, RelationTarget, VirtualElement,
 };
 pub use services::{
-    CertificatePins, ClipboardService, FileDialogKind, FileDialogRequest, FileDialogService,
-    HostPins, HttpRequest, HttpResponse, HttpService, MemoryClipboard, MemoryStorage, Method,
-    Redirects, ServiceError, Services, StorageService, SystemService, UrlPolicy,
+    ClipboardService, FileDialogKind, FileDialogRequest, FileDialogService, MemoryClipboard,
+    MemoryStorage, Services, StorageService, SystemService, UrlPolicy,
 };
 pub use state::{Derived, Store, StoreSnapshot};
 pub use style::{

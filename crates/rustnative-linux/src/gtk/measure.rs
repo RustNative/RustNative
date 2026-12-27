@@ -58,12 +58,20 @@ pub(crate) struct Prototypes {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum MeasureKey {
     /// A text-carrying node: its kind, its text, the width it may take, and
-    /// its font (family, size, weight).
-    Text { kind: NodeKind, text: String, max_width: Option<i32>, font: Option<(String, u16, u16)> },
+    /// its font.
+    Text { kind: NodeKind, text: String, max_width: Option<i32>, font: Option<Font> },
     /// A picture, whose natural size is its pixels' width and height.
     Image { width: u32, height: u32 },
-    /// Any other control.
-    Control(ControlKey),
+    /// Any other control, the width it may take where that matters, and its
+    /// font.
+    Control(ControlKey, Option<i32>, Option<Font>),
+}
+
+/// A font as a measurement key: its family, size and weight.
+type Font = (String, u16, u16);
+
+fn font_key(typography: Option<&Typography>) -> Option<Font> {
+    typography.map(|typography| (typography.family.clone(), typography.size, typography.weight))
 }
 
 /// A control as a measurement key. `Control` has no `Hash`: this reads
@@ -93,7 +101,7 @@ impl Hash for ControlKey {
 }
 
 impl MeasureKey {
-    fn control(control: &Control) -> Self {
+    fn control(control: &Control, max_width: Option<i32>, font: Option<Font>) -> Self {
         match control {
             Control::Image { image } => {
                 Self::Image { width: image.width(), height: image.height() }
@@ -101,17 +109,23 @@ impl MeasureKey {
             // A scrolled field is as large as its scroller asks for, however
             // long its text, which would otherwise be kept once per edit.
             Control::MultilineText { .. } => {
-                Self::Control(ControlKey(Control::MultilineText { value: String::new() }))
+                let empty = Control::MultilineText { value: String::new() };
+                Self::Control(ControlKey(empty), None, font)
             }
             // GTK makes room for the ends of the range, whatever the value,
             // which a person types or drags through.
             Control::Spinner { min, max, .. } => {
-                Self::Control(ControlKey(Control::Spinner { value: *min, min: *min, max: *max }))
+                let ends = Control::Spinner { value: *min, min: *min, max: *max };
+                Self::Control(ControlKey(ends), None, font)
             }
             Control::Slider { min, max, .. } => {
-                Self::Control(ControlKey(Control::Slider { value: *min, min: *min, max: *max }))
+                let ends = Control::Slider { value: *min, min: *min, max: *max };
+                Self::Control(ControlKey(ends), None, font)
             }
-            other => Self::Control(ControlKey(other.clone())),
+            other => {
+                let within = other.wrapping_text().and(max_width);
+                Self::Control(ControlKey(other.clone()), within, font)
+            }
         }
     }
 }
@@ -207,8 +221,18 @@ impl GtkMeasurer<'_> {
     }
 
     fn widget(&self, widget: &impl IsA<gtk::Widget>, typography: Option<&Typography>) -> Size {
+        self.widget_within(widget, None, typography)
+    }
+
+    fn widget_within(
+        &self,
+        widget: &impl IsA<gtk::Widget>,
+        max_width: Option<i32>,
+        typography: Option<&Typography>,
+    ) -> Size {
         self.dress(widget, typography);
-        let (_, width) = measure(widget, gtk::Orientation::Horizontal, -1);
+        let (least, natural) = measure(widget, gtk::Orientation::Horizontal, -1);
+        let width = max_width.map_or(natural, |limit| natural.min(limit.max(least)));
         let (_, height) = measure(widget, gtk::Orientation::Vertical, width);
         to_size(width, height)
     }
@@ -246,13 +270,8 @@ impl IntrinsicMeasurer for GtkMeasurer<'_> {
         ) {
             return Size::new(0, 0);
         }
-        let key = MeasureKey::Text {
-            kind,
-            text: text.to_owned(),
-            max_width,
-            font: typography
-                .map(|typography| (typography.family.clone(), typography.size, typography.weight)),
-        };
+        let key =
+            MeasureKey::Text { kind, text: text.to_owned(), max_width, font: font_key(typography) };
         self.prototypes.remembered(key, || self.measure_uncached(kind, text, max_width, typography))
     }
 
@@ -260,11 +279,18 @@ impl IntrinsicMeasurer for GtkMeasurer<'_> {
         super::foreign::preferred_size(kind).unwrap_or(Size::new(0, 0))
     }
 
-    fn measure_control(&self, control: &Control) -> Size {
-        self.prototypes.remembered(MeasureKey::control(control), || {
+    fn measure_control(
+        &self,
+        control: &Control,
+        max_width: Option<i32>,
+        typography: Option<&Typography>,
+    ) -> Size {
+        let key = MeasureKey::control(control, max_width, font_key(typography));
+        self.prototypes.remembered(key, || {
             // Measured on a real widget of the kind that realizes it.
             let widget = controls::prototype(control);
-            self.widget(&widget, None)
+            let within = control.wrapping_text().and(max_width);
+            self.widget_within(&widget, within, typography)
         })
     }
 }
@@ -310,9 +336,10 @@ mod tests {
     // L6-F37
     #[test]
     fn a_pictures_key_is_its_size_not_its_pixels() {
-        assert_eq!(MeasureKey::control(&image(8, 1)), MeasureKey::control(&image(8, 2)));
-        assert_ne!(MeasureKey::control(&image(8, 1)), MeasureKey::control(&image(9, 1)));
-        let key = format!("{:?}", MeasureKey::control(&image(64, 1)));
+        let key = |image: &Control| MeasureKey::control(image, None, None);
+        assert_eq!(key(&image(8, 1)), key(&image(8, 2)));
+        assert_ne!(key(&image(8, 1)), key(&image(9, 1)));
+        let key = format!("{:?}", key(&image(64, 1)));
         assert!(key.len() < 100, "a key of {} bytes", key.len());
     }
 
@@ -324,10 +351,9 @@ mod tests {
             let styles = RefCell::new(StyleSheet::install());
             let measurer = GtkMeasurer::new(&prototypes, &styles);
             let field = |text: &str| measurer.measure(NodeKind::TextInput, Some(text), Some(300));
-            let spinner =
-                |value| measurer.measure_control(&Control::Spinner { value, min: 0, max: 99_999 });
-            let slider =
-                |value| measurer.measure_control(&Control::Slider { value, min: 0, max: 99_999 });
+            let of = |control| measurer.measure_control(&control, None, None);
+            let spinner = |value| of(Control::Spinner { value, min: 0, max: 99_999 });
+            let slider = |value| of(Control::Slider { value, min: 0, max: 99_999 });
             let empty = (field(""), spinner(0), slider(0));
             for typed in 1..50 {
                 let text = format!("hunter{typed}");
@@ -347,7 +373,7 @@ mod tests {
                 Control::Spinner { value: 99_999, min: 0, max: 99_999 },
                 Control::Slider { value: 99_999, min: 0, max: 99_999 },
             ] {
-                let size = measurer.measure_control(&control);
+                let size = measurer.measure_control(&control, None, None);
                 assert_eq!(measurer.widget(&controls::prototype(&control), None), size);
             }
         });
@@ -366,17 +392,34 @@ mod tests {
             let styles = RefCell::new(StyleSheet::install());
             let measurer = GtkMeasurer::new(&prototypes, &styles);
             let field = |lines: usize| Control::MultilineText { value: "line\n".repeat(lines) };
-            let empty = measurer.measure_control(&field(0));
+            let empty = measurer.measure_control(&field(0), None, None);
             for lines in 1..50 {
-                assert_eq!(measurer.measure_control(&field(lines)), empty);
+                assert_eq!(measurer.measure_control(&field(lines), None, None), empty);
             }
             assert_eq!(prototypes.measured.borrow().len(), 1);
             // The key says the size does not depend on the text: GTK agrees.
             let long = measurer.widget(&controls::prototype(&field(400)), None);
             assert_eq!(long, empty);
-            let of = |control| measurer.measure_control(&control);
+            let of = |control| measurer.measure_control(&control, None, None);
             let check = |label: &str| Control::Checkbox { label: label.into(), checked: false };
             assert!(of(check("A much longer label")).width > of(check("A")).width);
+            // A2 (U38): the text of these wraps in a width that is too small.
+            for control in [
+                check("A much longer label"),
+                Control::Radio { label: "A much longer label".into(), selected: false },
+                Control::Toggle { label: "A much longer label".into(), on: false },
+                Control::Link { text: "A much longer label".into() },
+            ] {
+                let whole = measurer.measure_control(&control, None, None);
+                let half = i32::try_from(whole.width * 2 / 3).expect("a small width");
+                let wrapped = measurer.measure_control(&control, Some(half), None);
+                assert!(wrapped.width <= whole.width * 2 / 3, "{control:?}: {wrapped:?}");
+                assert!(wrapped.height > whole.height, "{control:?}: {wrapped:?}, {whole:?}");
+                // U51c review 7: and in the font it is drawn in.
+                let large = Typography { size: 40, ..Typography::default() };
+                let large = measurer.measure_control(&control, None, Some(&large));
+                assert!(large.width > whole.width, "{control:?}: {large:?}, {whole:?}");
+            }
         });
     }
 }

@@ -20,7 +20,9 @@
 //! root component, as a menu choice does.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
+
+use crate::lock::Lock;
 
 /// The action a click on the tray icon itself arrives with.
 pub const ACTIVATE: &str = "activate";
@@ -163,7 +165,7 @@ pub struct OngoingActivity {
 /// ([`crate::Services::surfaces`]); cloning shares it.
 #[derive(Debug, Clone, Default)]
 pub struct Surfaces {
-    queue: Arc<Mutex<VecDeque<SurfaceCommand>>>,
+    queue: Arc<Lock<VecDeque<SurfaceCommand>>>,
 }
 
 /// How many requests [`Surfaces`] holds for a backend that has not taken
@@ -174,7 +176,7 @@ pub const QUEUE_LIMIT: usize = 256;
 
 impl Surfaces {
     fn push(&self, command: SurfaceCommand) {
-        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut queue = self.queue.lock();
         if queue.len() >= QUEUE_LIMIT {
             queue.pop_front();
         }
@@ -246,7 +248,7 @@ impl Surfaces {
     /// Everything asked for since the last call — what a backend applies.
     #[must_use]
     pub fn take(&self) -> Vec<SurfaceCommand> {
-        self.queue.lock().unwrap_or_else(PoisonError::into_inner).drain(..).collect()
+        self.queue.lock().drain(..).collect()
     }
 }
 

@@ -163,17 +163,28 @@ impl IntrinsicMeasurer for AndroidMeasurer<'_> {
         crate::foreign::preferred_size(kind, self.density).unwrap_or(Size::new(0, 0))
     }
 
-    fn measure_control(&self, control: &Control) -> Size {
+    fn measure_control(
+        &self,
+        control: &Control,
+        max_width: Option<i32>,
+        typography: Option<&Typography>,
+    ) -> Size {
         let kind = crate::rendering::controls::control_kind(control);
         match control {
-            Control::Select { options, .. } => self.measure_kind(kind, None, options, None, None),
+            Control::Select { options, .. } => {
+                self.measure_kind(kind, None, options, None, typography)
+            }
             Control::ListBox { items, .. } => {
                 // A list shows its items; it is measured at its first few rows.
                 let shown: Vec<String> = items.iter().take(6).cloned().collect();
-                self.measure_kind(kind, None, &shown, None, None)
+                self.measure_kind(kind, None, &shown, None, typography)
             }
             Control::Image { image } => Size::new(image.width(), image.height()),
-            _ => self.measure_kind(kind, control.text().as_deref(), &[], None, None),
+            _ => {
+                // Of the others only these are lower the wider they are.
+                let within = control.wrapping_text().and(max_width);
+                self.measure_kind(kind, control.text().as_deref(), &[], within, typography)
+            }
         }
     }
 }

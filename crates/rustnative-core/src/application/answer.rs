@@ -8,30 +8,22 @@ use std::sync::Arc;
 
 use rustnative_style::{SetKind, StyleProperty, StyleSupport};
 
-use super::record::Recorder;
-use super::server::InspectServer;
-use super::trace::{PassInfo, TraceKind};
-use super::{
-    CapabilityReport, Endpoint, Hello, HttpTape, InspectBackend, LayoutExplanation, NodeInfo,
-    Origin, OverlayMode, Recording, RecordingPolicy, Refusal, Reply, Request, StyleExplanation,
-    StyleSource, TaskInfo, TraceEntry, node_name,
-};
-use crate::application::Application;
+use super::Application;
 use crate::component::ComponentTree;
 use crate::event::Event;
 use crate::graphics::DrawList;
 use crate::identity::{NodeId, WindowId};
+use crate::inspect::{
+    CapabilityReport, Endpoint, Hello, HttpTape, INSPECT_VARIABLE, InspectBackend, InspectServer,
+    LayoutExplanation, NodeInfo, Origin, OverlayMode, PROTOCOL_VERSION, PassInfo, Recorder,
+    Recording, RecordingPolicy, Refusal, Reply, Request, StyleExplanation, StyleSource, TaskInfo,
+    TraceEntry, TraceKind, draw_overlay, node_name,
+};
 use crate::layout::{LayoutEngine, Rect, SizeMode};
 use crate::node::Node;
 use crate::reconcile::{TreeNode, TreeSnapshot};
 use crate::scheduler::Scheduler;
 use crate::style::{ControlState, StyleOverride, VisualStyle};
-
-/// The environment variable that turns inspection on for a backend's run
-/// — in a debug build; a release build ignores it unless the application
-/// enables the core's `inspect-in-release` feature, and then binds
-/// loopback only (`L3-F20`; `docs/env-vars.md`).
-pub const INSPECT_VARIABLE: &str = crate::env::INSPECT.name();
 
 /// Whether `value` (of [`INSPECT_VARIABLE`]) leaves inspection off.
 fn inspect_off(value: &str) -> bool {
@@ -199,7 +191,7 @@ impl Application {
         let width = self.window_state(id).map_or(0, |state| state.size().width);
         let trace: Vec<&TraceEntry> =
             self.inspection.trace.iter().filter(|entry| entry.window == id.get()).collect();
-        Some(super::overlay::draw(mode, rects, &trace, width))
+        Some(draw_overlay(mode, rects, &trace, width))
     }
 
     /// The trace so far, oldest first. Empty until inspection is on.
@@ -227,7 +219,7 @@ impl Application {
     }
 
     /// Has recordings include the exchanges on `tape` — the tape of the
-    /// [`super::RecordingHttp`] installed as this application's HTTP
+    /// [`crate::inspect::RecordingHttp`] installed as this application's HTTP
     /// service.
     pub fn record_http(&mut self, tape: HttpTape) {
         self.inspection.http = Some(tape);
@@ -283,7 +275,7 @@ impl Application {
         };
         match request {
             Request::Hello => Reply::of(&Hello {
-                version: super::PROTOCOL_VERSION,
+                version: PROTOCOL_VERSION,
                 backend: backend.name().to_owned(),
                 windows: self.window_ids().iter().map(|id| id.get()).collect(),
             }),

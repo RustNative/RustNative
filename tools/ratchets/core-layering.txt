@@ -1,14 +1,4 @@
 # The core's references down its module map (Task 1.11), one `from -> to`
 # per line: tests/architecture.rs fails on an edge not listed here and on a
 # listed edge that no longer occurs, so this list only shrinks.
-
-# The services/application/inspection cycle (owed to U37).
-application -> component
-application -> inspect
-component -> inspect
-grant -> persistence
-grant -> services
-services -> industrial
-services -> permission
-services -> persistence
-services -> product
+# There are none.

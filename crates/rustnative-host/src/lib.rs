@@ -353,6 +353,12 @@ pub fn conditions() -> Arc<dyn rustnative_data::Conditions> {
 /// It is off — `false`, with the reason on standard error — when there is
 /// no crash directory: no state home on a desktop, or on Android before the
 /// activity has started (call it again from the activity's start).
+///
+/// It is off too when other users can reach the crash directory that is
+/// there, as a report may hold what a person typed. Only development
+/// builds of 14 to 22 October 2026 made one like that (mode `0755`). The line
+/// on standard error names it: remove it, with the reports of those builds, or
+/// give it mode 700 (`chmod 700`), and capture is on at the next start.
 #[must_use]
 pub fn install_crash_capture(app: &AppIdentity, version: &str) -> bool {
     host::install_crash_capture(app, version)
@@ -458,13 +464,10 @@ mod host {
     pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) -> bool {
         // `$XDG_STATE_HOME/<id>/crashes`.
         let on = rustnative_core::crash::install(&app.id, version);
-        if !on {
-            rustnative_core::log::error(&format!(
-                "rustnative: crash capture is off: no private crash directory for {:?}",
-                app.id
-            ));
+        if let Err(error) = &on {
+            rustnative_core::log::error(&format!("rustnative: crash capture is off: {error}"));
         }
-        on
+        on.is_ok()
     }
 
     pub(super) fn run_catalogue(
@@ -563,13 +566,10 @@ mod host {
 
     pub(super) fn install_crash_capture(app: &super::AppIdentity, version: &str) -> bool {
         let on = rustnative_core::crash::install(&app.id, version);
-        if !on {
-            rustnative_core::log::error(&format!(
-                "rustnative: crash capture is off: no private crash directory for {:?}",
-                app.id
-            ));
+        if let Err(error) = &on {
+            rustnative_core::log::error(&format!("rustnative: crash capture is off: {error}"));
         }
-        on
+        on.is_ok()
     }
 
     pub(super) fn run_catalogue(

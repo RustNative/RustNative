@@ -1313,21 +1313,31 @@ impl<T: Terminal> Session<T> {
         Some((id, self.models.get(&id).and_then(TuiModel::focused)))
     }
 
-    fn move_focus(&mut self, window: WindowId, next: Option<NodeId>) {
+    /// Moves `window`'s focus to `next`, and scrolls what it is in, in that
+    /// window, until it is seen. Not for what is `pressed`: that is seen
+    /// already, and must not move from under the pointer.
+    fn move_focus(&mut self, window: WindowId, next: Option<NodeId>, pressed: bool) {
         let Some(model) = self.models.get_mut(&window) else { return };
         let previous = model.focused();
         if previous == next {
             return;
         }
         model.set_focused(next);
-        if let Some(next) = next {
-            model.reveal(next);
-        }
         if let Some(previous) = previous {
             self.dispatch(window, Event::FocusLost { target: previous });
         }
         if let Some(next) = next {
             self.dispatch(window, Event::FocusGained { target: next });
+        }
+        if pressed {
+            return;
+        }
+        if let Some(model) = self.models.get_mut(&window) {
+            // After the events, which may have moved the focus back.
+            let moved = model.focused() != previous;
+            if moved && model.focused().is_some_and(|focused| model.reveal(focused)) {
+                self.dirty = true;
+            }
         }
     }
 
@@ -1357,7 +1367,7 @@ impl<T: Terminal> Session<T> {
         let modifiers = key.modifiers;
         if key.code == KeyCode::Tab && !modifiers.ctrl && !modifiers.alt {
             let next = self.models.get(&window).and_then(|model| model.next_focus(modifiers.shift));
-            self.move_focus(window, next);
+            self.move_focus(window, next, false);
             return;
         }
         if self.app.handle_shortcut(window, key.code, modifiers, focused) {
@@ -1851,7 +1861,7 @@ impl<T: Terminal> Session<T> {
                 });
                 if pressed == MouseButton::Left {
                     if let Some(focus) = focus {
-                        self.move_focus(window, Some(focus));
+                        self.move_focus(window, Some(focus), true);
                     }
                 }
                 self.press = Some(Press { window, node: target, button: pressed });
@@ -2516,7 +2526,7 @@ mod tests {
         let mut session = session(terminal.clone(), LaidOut::new(()), &store, false);
         session.start();
         session.realize(WindowId::PRIMARY).expect("a tree that can be realized");
-        session.move_focus(WindowId::PRIMARY, Some(NodeId::from_key("editor")));
+        session.move_focus(WindowId::PRIMARY, Some(NodeId::from_key("editor")), false);
         turn(&mut session);
         assert_eq!(terminal.with_emulator(|emulator| emulator.cursor()), (3, 0));
         let frames = session.stats().frames;

@@ -1,0 +1,172 @@
+//! What a recording ([`crate::inspect::Recording`]) needs of a running
+//! application: naming the node an event is for, and replaying what was
+//! recorded into a window's tree.
+
+use std::time::Duration;
+
+use super::Application;
+use crate::component::ComponentTree;
+use crate::event::Event;
+use crate::identity::{NodeId, WindowId};
+use crate::inspect::{
+    MAX_RECORDED_INPUTS, NodeRef, REDACTED, RecordedEvent, RecordedInput, Recorder, Recording,
+    ReplayError, event_name,
+};
+use crate::layout::Size;
+
+impl NodeRef {
+    fn of(tree: &ComponentTree, id: NodeId) -> Option<Self> {
+        let path = tree.node_component_path(id)?;
+        let component = path.strip_prefix(tree.root_path()).unwrap_or(&path).to_owned();
+        Some(Self { component, key: id.local_key()? })
+    }
+
+    fn resolve(&self, tree: &ComponentTree) -> Result<NodeId, ReplayError> {
+        tree.find_node(Some(&format!("{}{}", tree.root_path(), self.component)), &self.key)
+            .ok_or_else(|| ReplayError::MissingNode(self.clone()))
+    }
+}
+
+impl Recording {
+    /// Replays the input into `window` of `app`, calling `between` with the
+    /// time that passed before each input (a headless host advances its
+    /// executor; a native one pumps). Unreplayable inputs are skipped.
+    /// Returns how many inputs were replayed.
+    ///
+    /// # Errors
+    ///
+    /// The first input whose target is missing, or whose text was
+    /// redacted.
+    pub fn replay(
+        &self,
+        app: &mut Application,
+        window: WindowId,
+        mut between: impl FnMut(&mut Application, Duration),
+    ) -> Result<usize, ReplayError> {
+        let mut replayed = 0;
+        let mut previous = 0;
+        for input in &self.inputs {
+            between(app, Duration::from_millis(input.at_ms.saturating_sub(previous)));
+            previous = input.at_ms;
+            let tree = app.components_for(window).ok_or(ReplayError::MissingWindow(window))?;
+            let Some(event) = self.event(tree, window, &input.event)? else { continue };
+            app.dispatch_to_window(window, event);
+            replayed += 1;
+        }
+        between(app, Duration::ZERO);
+        Ok(replayed)
+    }
+
+    /// The event `event` stands for in `window`, whose tree is `tree`, or
+    /// `None` for an input this format does not replay — for a host that
+    /// drives replay itself.
+    ///
+    /// # Errors
+    ///
+    /// The target is missing, or its text was redacted.
+    pub fn event(
+        &self,
+        tree: &ComponentTree,
+        window: WindowId,
+        event: &RecordedEvent,
+    ) -> Result<Option<Event>, ReplayError> {
+        let optional =
+            |node: &Option<NodeRef>| node.as_ref().map(|node| node.resolve(tree)).transpose();
+        let text = |node: Option<&NodeRef>, text: &str| {
+            if text == REDACTED && node.is_some_and(|node| self.is_redacted(&node.key)) {
+                Err(ReplayError::Redacted(
+                    node.cloned()
+                        .unwrap_or(NodeRef { component: String::new(), key: String::new() }),
+                ))
+            } else {
+                Ok(text.to_owned())
+            }
+        };
+        Ok(Some(match event {
+            RecordedEvent::Click { node } => Event::Click { target: node.resolve(tree)? },
+            RecordedEvent::FocusGained { node } => {
+                Event::FocusGained { target: node.resolve(tree)? }
+            }
+            RecordedEvent::FocusLost { node } => Event::FocusLost { target: node.resolve(tree)? },
+            RecordedEvent::TextChanged { node, value } => {
+                Event::TextChanged { target: node.resolve(tree)?, value: text(Some(node), value)? }
+            }
+            RecordedEvent::TextInput { node, text: typed } => {
+                Event::TextInput { target: optional(node)?, text: text(node.as_ref(), typed)? }
+            }
+            RecordedEvent::KeyDown { node, key, modifiers } => {
+                Event::KeyDown { target: optional(node)?, key: *key, modifiers: *modifiers }
+            }
+            RecordedEvent::KeyUp { node, key, modifiers } => {
+                Event::KeyUp { target: optional(node)?, key: *key, modifiers: *modifiers }
+            }
+            RecordedEvent::Resized { width, height } => {
+                Event::WindowResized { window, size: Size::new(*width, *height) }
+            }
+            RecordedEvent::Unreplayable { .. } => return Ok(None),
+            RecordedEvent::Withheld { node, .. } => {
+                return Err(ReplayError::Redacted(
+                    node.clone()
+                        .unwrap_or(NodeRef { component: String::new(), key: String::new() }),
+                ));
+            }
+        }))
+    }
+}
+
+impl Recorder {
+    /// Records `event`, dispatched to a window whose tree is `tree`.
+    pub(crate) fn record(&mut self, now: Duration, tree: &ComponentTree, event: &Event) {
+        if self.inputs.len() >= MAX_RECORDED_INPUTS {
+            self.dropped = self.dropped.saturating_add(1);
+            return;
+        }
+        let node = |id: &NodeId| NodeRef::of(tree, *id);
+        let optional = |id: &Option<NodeId>| id.as_ref().and_then(node);
+        let unreplayable = || RecordedEvent::Unreplayable { description: event_name(event) };
+        // Asked only of what can carry text: it looks through the tree.
+        let masked = match event {
+            Event::TextChanged { target, .. } => tree.is_masked(*target),
+            Event::TextInput { target, .. }
+            | Event::KeyDown { target, .. }
+            | Event::KeyUp { target, .. } => target.is_some_and(|target| tree.is_masked(target)),
+            _ => false,
+        };
+        let withheld = |node| RecordedEvent::Withheld { node, kind: event_name(event) };
+        let recorded = match event {
+            Event::TextChanged { target, .. } if masked => Some(withheld(node(target))),
+            Event::TextInput { target, .. } if masked => Some(withheld(optional(target))),
+            Event::Click { target } => node(target).map(|node| RecordedEvent::Click { node }),
+            Event::FocusGained { target } => {
+                node(target).map(|node| RecordedEvent::FocusGained { node })
+            }
+            Event::FocusLost { target } => {
+                node(target).map(|node| RecordedEvent::FocusLost { node })
+            }
+            Event::TextChanged { target, value } => node(target).map(|node| {
+                let value = self.redacted(Some(&node), value);
+                RecordedEvent::TextChanged { node, value }
+            }),
+            Event::TextInput { target, text } => {
+                let node = optional(target);
+                let text = self.redacted(node.as_ref(), text);
+                Some(RecordedEvent::TextInput { node, text })
+            }
+            Event::KeyDown { target, key, modifiers } => {
+                Some(self.key(optional(target), *key, *modifiers, false, masked))
+            }
+            Event::KeyUp { target, key, modifiers } => {
+                Some(self.key(optional(target), *key, *modifiers, true, masked))
+            }
+            Event::WindowResized { size, .. } => {
+                Some(RecordedEvent::Resized { width: size.width, height: size.height })
+            }
+            // A text field's native value is text: a password field's
+            // pointer and gesture events carry none.
+            _ => None,
+        }
+        .unwrap_or_else(unreplayable);
+        let at_ms = u64::try_from(now.saturating_sub(self.started).as_millis()).unwrap_or(u64::MAX);
+        self.inputs.push(RecordedInput { at_ms, event: recorded });
+    }
+}

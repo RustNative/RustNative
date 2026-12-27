@@ -19,8 +19,8 @@ mod measure;
 
 pub use crate::geometry::{
     Alignment, ColumnStyle, Constraints, ContentSize, EdgeInsets, GridPlacement, GridStyle,
-    LayoutDirection, LayoutStyle, Overflow, Point, Rect, RowStyle, ScrollOffset, Size, SizeMode,
-    Track,
+    LayoutDirection, LayoutStyle, Overflow, Point, Rect, RowStyle, ScrollOffset, ScrollPort, Size,
+    SizeMode, Track, content_clip, scroll_into_view,
 };
 pub use directions::Directions;
 pub use engine::{LayoutCache, LayoutEngine, LayoutInvalidation, LayoutResult, MeasuredItem};

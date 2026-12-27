@@ -20,7 +20,7 @@
 //! [`TaskScope::collect`] stops pulling a stream while a window of results
 //! waits for the UI thread. Synchronous work belongs on
 //! [`Background::compute`] (or [`Executor::spawn_blocking`]), never on the
-//! async workers that drive timers. No scheduler lock is held while a
+//! async workers that drive timers. No lock of the core's is held while a
 //! waker, a host callback or a task runs.
 //!
 //! # How a host continues (L3-F22)
@@ -77,7 +77,6 @@
 mod executor;
 mod host;
 mod local;
-mod lock;
 mod queue;
 pub mod supervise;
 pub mod suspend;
@@ -105,7 +104,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use crate::identity::ComponentId;
-use lock::{Lock, call_out};
+use crate::lock::{Lock, call_out};
 use supervise::{CatchUnwind, CreditToken};
 
 /// Stable identity for one spawned task.
@@ -386,9 +385,35 @@ pub(crate) struct CompletedTask {
     /// task's panic is its component's, raised on the component's thread.
     pub(crate) message: std::thread::Result<Box<dyn Any + Send>>,
     cancelled: Arc<AtomicBool>,
+    /// Whether the work may outlive `target` ([`Background`]): its panic
+    /// matters to whoever waits for it even when the component is gone.
+    pub(crate) outlives_target: bool,
+    /// The failure `target` was removed for, if a boundary removed it: a
+    /// panic of such work is a part of it. `None` for work that ends with
+    /// its component.
+    contained: Option<suspend::Contained>,
     /// A collected stream item's place in its collection's window
     /// (L3-F24), given back when this result is delivered or dropped.
     _credit: Option<CreditToken>,
+}
+
+impl CompletedTask {
+    /// Whether the task was cancelled, also after it ended: by a result
+    /// delivered before its own, say.
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    /// Whether there is nothing left to do with it. The panic of a cancelled
+    /// task is no such thing: whoever pumps has it written to the error log.
+    fn is_moot(&self) -> bool {
+        self.is_cancelled() && self.message.is_ok()
+    }
+
+    /// The failure `target` was removed for, if a boundary removed it.
+    pub(crate) fn contained_in(&self) -> Option<&suspend::Removal> {
+        self.contained.as_ref()?.get()
+    }
 }
 
 fn boxed<M: Send + 'static>(message: M) -> Box<dyn Any + Send> {
@@ -405,15 +430,40 @@ impl SchedulerInner {
         cancelled: &Arc<AtomicBool>,
         credit: Option<CreditToken>,
     ) {
-        if cancelled.load(Ordering::Acquire) {
-            return;
-        }
-        self.completed.lock().push_back(CompletedTask {
+        self.push_completed(CompletedTask {
             target,
             message,
             cancelled: Arc::clone(cancelled),
+            outlives_target: false,
+            contained: None,
             _credit: credit,
         });
+    }
+
+    /// Delivers the panic that ended [`Background`] work as a failure of
+    /// `owner`, the component its handle came from.
+    fn fail_background(
+        &self,
+        owner: ComponentId,
+        payload: Box<dyn Any + Send>,
+        cancelled: &Arc<AtomicBool>,
+        contained: suspend::Contained,
+    ) {
+        self.push_completed(CompletedTask {
+            target: owner,
+            message: Err(payload),
+            cancelled: Arc::clone(cancelled),
+            outlives_target: true,
+            contained: Some(contained),
+            _credit: None,
+        });
+    }
+
+    fn push_completed(&self, completed: CompletedTask) {
+        if completed.is_moot() {
+            return;
+        }
+        self.completed.lock().push_back(completed);
         self.wake_host();
     }
 
@@ -937,10 +987,7 @@ impl Scheduler {
         // Taken whole, then filtered with no lock held: a cancelled result
         // dropped here gives back a collection's credit, which wakes it.
         let completed = std::mem::take(&mut *self.inner.completed.lock());
-        completed
-            .into_iter()
-            .filter(|completed| !completed.cancelled.load(Ordering::Acquire))
-            .collect()
+        completed.into_iter().filter(|completed| !completed.is_moot()).collect()
     }
 
     /// Returns a cancellable delay measured by *this* scheduler's own
@@ -1046,9 +1093,8 @@ mod tests {
         assert_eq!(settled, 1, "the awaiting task settled once");
     }
 
-    // V1 (U35 re-review 4): `Background::spawn_local` has no task catch, so
-    // dropped offloaded work unwound the pump into the host's panic policy.
-    // It ends that task quietly instead.
+    // V1 (U35 re-review 4): dropped offloaded work unwound the pump into the
+    // host's panic policy. It ends that task quietly instead.
     #[test]
     fn background_local_work_awaiting_refused_work_ends_quietly() {
         let scheduler = Scheduler::with_executor(Arc::new(ManualExecutor::new()));
@@ -1071,11 +1117,13 @@ mod tests {
         let pass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.run_ready()));
         assert!(pass.is_ok(), "the pass did not unwind");
         assert!(handle.is_finished(), "the task ended");
+        assert!(scheduler.drain().is_empty(), "and nothing is delivered");
     }
 
-    // V1: any other panic in such a task still unwinds the pass, as raised.
+    // H4 remainder (U51c): any other panic in such a task is delivered to
+    // the component its handle came from, and the pass goes on.
     #[test]
-    fn background_local_work_that_panics_still_unwinds_the_pass() {
+    fn a_panic_in_background_local_work_is_delivered_and_the_pass_goes_on() {
         let scheduler = Scheduler::with_executor(Arc::new(ManualExecutor::new()));
         let pool = Rc::new(LocalPool::new(scheduler.host_waker()));
         let scope = TaskScope::new(
@@ -1083,10 +1131,19 @@ mod tests {
             Rc::clone(&pool) as Rc<dyn LocalExecutor>,
             ComponentId::next(&mut 1),
         );
-        let _handle = scope.background().spawn_local(async { panic!("local work's own failure") });
+        let background = scope.background();
+        let _handle = background.spawn_local(async { panic!("local work's own failure") });
+        let next = Rc::new(std::cell::Cell::new(false));
+        let ran = Rc::clone(&next);
+        let _next = background.spawn_local(async move { ran.set(true) });
         let pass = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pool.run_ready()));
-        let text = pass.err().map(|payload| panic_message(&*payload));
-        assert_eq!(text.as_deref(), Some("local work's own failure"), "the panic went on");
+        assert!(pass.is_ok(), "the pass did not unwind");
+        assert!(next.get(), "the task after it ran in the same pass");
+        let delivered = scheduler.drain();
+        assert_eq!(delivered.len(), 1);
+        assert_eq!(delivered[0].target, scope.inner.target);
+        let text = delivered[0].message.as_ref().err().map(|payload| panic_message(&**payload));
+        assert_eq!(text.as_deref(), Some("local work's own failure"));
     }
 
     // T7: an awaiter nothing catches reads what happened from the payload,

@@ -29,9 +29,9 @@ use windows_sys::Win32::UI::Controls::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BM_GETCHECK, BM_SETCHECK, BS_CHECKBOX, BS_RADIOBUTTON, CB_ADDSTRING, CB_GETCURSEL,
-    CB_RESETCONTENT, CB_SETCURSEL, CBS_DROPDOWNLIST, CreateWindowExW, ES_AUTOVSCROLL, ES_LEFT,
-    ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT,
+    BM_GETCHECK, BM_SETCHECK, BS_CHECKBOX, BS_MULTILINE, BS_RADIOBUTTON, CB_ADDSTRING,
+    CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBS_DROPDOWNLIST, CreateWindowExW, ES_AUTOVSCROLL,
+    ES_LEFT, ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT,
     LB_SETCURSEL, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, SendMessageW, SetWindowTextW, WS_BORDER,
     WS_CHILD, WS_VISIBLE, WS_VSCROLL,
 };
@@ -93,9 +93,13 @@ fn style(value: i32) -> u32 {
 fn class_of(control: &Control) -> (&'static str, String, u32) {
     match control {
         Control::Checkbox { label, .. } | Control::Toggle { label, .. } => {
-            ("BUTTON", literal(label), style(BS_CHECKBOX))
+            // On several lines where layout gave it several, as measured
+            // (`IntrinsicMeasurer::measure_control`).
+            ("BUTTON", literal(label), style(BS_CHECKBOX | BS_MULTILINE))
         }
-        Control::Radio { label, .. } => ("BUTTON", literal(label), style(BS_RADIOBUTTON)),
+        Control::Radio { label, .. } => {
+            ("BUTTON", literal(label), style(BS_RADIOBUTTON | BS_MULTILINE))
+        }
         Control::Slider { .. } => ("msctls_trackbar32", String::new(), TBS_HORZ | TBS_NOTICKS),
         Control::Progress { percent } => (
             "msctls_progress32",
@@ -498,6 +502,21 @@ pub(crate) fn date(hwnd: HWND) -> Option<CalendarDate> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A2 (U38): layout gives a long label several lines, which a button draws
+    // only when it is told to.
+    #[test]
+    fn a_control_whose_text_wraps_is_drawn_on_several_lines() {
+        let label = String::from("Remember");
+        for control in [
+            Control::Checkbox { label: label.clone(), checked: false },
+            Control::Radio { label: label.clone(), selected: false },
+            Control::Toggle { label, on: false },
+        ] {
+            assert!(control.wrapping_text().is_some());
+            assert_ne!(class_of(&control).2 & style(BS_MULTILINE), 0, "{control:?}");
+        }
+    }
 
     // L6-F29: `i64` bounds were cut to the trackbar's 32 bits.
     #[test]

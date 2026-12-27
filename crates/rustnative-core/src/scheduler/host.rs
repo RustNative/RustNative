@@ -26,10 +26,10 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use super::executor::{BoxedSleep, BoxedTask, Executor, ExecutorHandle};
-use super::lock::{Lock, call_out};
 use super::queue::RunQueue;
 use super::timer::{TimerKey, Timers};
 use crate::clock::Clock;
+use crate::lock::{Lock, call_out};
 
 struct Inner {
     clock: Arc<dyn Clock>,

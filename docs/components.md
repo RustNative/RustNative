@@ -258,8 +258,8 @@ renders every script (`TextProfile::full()`).
 - `ListView`, `SectionedView`, and `DataTable` fill the height their parent
   has to give. In a parent that sizes to its content, where they used to be
   0 high, they are as high as their items, up to ten rows or three sections.
-  They are never lower than that: in a lower parent, set the height, or the
-  end of the list is cut off.
+  In a parent lower than that, they are as high as it leaves them, and
+  scroll.
   Their props have a new field, `height`: `Some(height)` replaces both.
   A `DataTable`'s rows have no padding above and below their cells, which it
   used to squeeze to 0 high.

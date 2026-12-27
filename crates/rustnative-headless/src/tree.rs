@@ -11,8 +11,9 @@ use std::fmt::Write as _;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibilityTree, AnimatedProperty, AnimatedValue,
     ContentSize, FocusPlace, LayoutCache, LayoutDirection, LayoutEngine, Node, NodeId, NodeKind,
-    Overflow, Point, Rect, ResolvedStyle, ScrollOffset, Size, Tabs, Theme, TreeDiff, TreeNode,
-    TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
+    Overflow, Point, Rect, ResolvedStyle, ScrollOffset, ScrollPort, Size, Tabs, Theme, TreeDiff,
+    TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange, content_clip, scroll_into_view,
+    virtualization::{index_of, item_at},
 };
 
 use crate::animation::Change;
@@ -45,6 +46,9 @@ pub struct RealizedNode {
     /// The portion of [`Self::window_rect`] actually visible through every
     /// clipping ancestor; empty when scrolled or clipped out of view.
     pub visible_rect: Rect,
+    /// What its children are seen through, in window coordinates
+    /// ([`rustnative_core::content_clip`]).
+    pub clip: Rect,
     /// Its accessibility metadata.
     pub accessibility: AccessibilityInfo,
     /// Its accessible name, as assistive technology would announce it.
@@ -198,6 +202,13 @@ impl HeadlessTree {
         direction: rustnative_core::LayoutDirection,
         safe_area: rustnative_core::EdgeInsets,
     ) {
+        // The item at the top of each virtual list, of the tree still on
+        // screen: items inserted or measured above it must not move it.
+        let Self { lists, nodes, snapshot, .. } = self;
+        lists.capture_anchors(
+            |id| nodes.get(&id).map(|node| node.scroll).unwrap_or_default(),
+            |list, index| item_at(snapshot, list, index),
+        );
         // A tree no backend can realize fails the test, rather than leaving
         // the previous realization on screen as if it were this one (L4-F6).
         let diff = match self.snapshot.update(view, Some(theme)) {
@@ -252,6 +263,12 @@ impl HeadlessTree {
             // The tree has not changed since the pass above: no diff.
             engine.relayout(&mut self.cache, &self.snapshot, inner, &measurer, extents, None);
             moved.extend(self.cache.changed().iter().copied());
+        }
+        let snapshot = &self.snapshot;
+        for (list, offset) in self.lists.resolve_anchors(|node| index_of(snapshot, node)) {
+            if self.scroll.insert(list, offset) != Some(offset) {
+                moved.insert(list);
+            }
         }
         self.accessibility.update(&self.snapshot, &diff);
 
@@ -363,7 +380,7 @@ impl HeadlessTree {
             rect.y += safe_area.top;
         }
         let parent = node.parent.and_then(|parent| self.nodes.get(&parent));
-        let (parent_origin, parent_visible, parent_hidden) = parent.map_or(
+        let (parent_origin, around, parent_hidden) = parent.map_or(
             (Point::new(0, 0), Rect::new(0, 0, i32::MAX, i32::MAX), false),
             |parent: &RealizedNode| {
                 let shift = parent.scroll.physical_shift(parent.origin, parent.direction);
@@ -372,7 +389,7 @@ impl HeadlessTree {
                         parent.window_rect.x.saturating_add(shift.x),
                         parent.window_rect.y.saturating_add(shift.y),
                     ),
-                    parent.visible_rect,
+                    parent.clip,
                     parent.hidden,
                 )
             },
@@ -383,15 +400,8 @@ impl HeadlessTree {
             rect.width,
             rect.height,
         );
-        let visible_rect = intersect(window_rect, parent_visible);
-        let visible_rect = match node
-            .column_style
-            .map(|style| style.overflow)
-            .or(node.row_style.map(|style| style.overflow))
-        {
-            Some(Overflow::Visible) => window_rect,
-            _ => visible_rect,
-        };
+        let visible_rect = window_rect.intersection(around);
+        let clip = content_clip(node.overflow().unwrap_or_default(), window_rect, around);
         let scroll_range = layout.scroll_ranges.get(&id).copied().unwrap_or_default();
         let origin = layout.origin(id);
         let own_direction = node
@@ -428,6 +438,7 @@ impl HeadlessTree {
             rect,
             window_rect,
             visible_rect,
+            clip,
             accessibility: node.accessibility.clone(),
             name: self.accessibility.name_of(id),
             disabled: node.disabled,
@@ -444,7 +455,7 @@ impl HeadlessTree {
             item_index: node.item_index,
         };
         let inherited = |node: &RealizedNode| {
-            let shown = (node.window_rect, node.visible_rect, node.hidden);
+            let shown = (node.window_rect, node.clip, node.hidden);
             (shown, node.scroll, node.origin, node.direction)
         };
         let old = self.nodes.get(&id);
@@ -841,6 +852,45 @@ impl HeadlessTree {
         clamped
     }
 
+    /// Scrolls the containers around `id` so that it is seen, as a host does
+    /// when the focus moves to it by anything but the pointer
+    /// ([`rustnative_core::scroll_into_view`]). Returns whether one moved.
+    pub(crate) fn reveal(&mut self, id: NodeId) -> bool {
+        let Some(node) = self.nodes.get(&id) else { return false };
+        let (target, mut within, mut parent) = (node.window_rect, id, node.parent);
+        let mut around = Vec::new();
+        while let Some(node) = parent.and_then(|parent| self.nodes.get(&parent)) {
+            let overflow =
+                self.objects.get(&node.id).and_then(TreeNode::overflow).unwrap_or_default();
+            // Only a container asked to scroll does, as on a native host.
+            let range = match overflow {
+                Overflow::Scroll => node.scroll_range,
+                Overflow::Visible | Overflow::Clip => ContentSize::default(),
+            };
+            let beyond = index_of(&self.snapshot, within)
+                .map_or((0, 0), |index| self.lists.beyond(node.id, index, node.origin));
+            let port = ScrollPort {
+                viewport: node.window_rect,
+                direction: node.direction,
+                offset: node.scroll,
+                beyond,
+                range,
+                overflow,
+            };
+            around.push((node.id, port));
+            (within, parent) = (node.id, node.parent);
+        }
+        let offsets = scroll_into_view(target, around.iter().map(|(_, port)| *port));
+        let mut moved = false;
+        for ((id, port), offset) in around.into_iter().zip(offsets) {
+            if offset != port.offset {
+                self.scroll_to(id, offset);
+                moved = true;
+            }
+        }
+        moved
+    }
+
     /// The keyboard traversal order: focusable, enabled, shown nodes in tree
     /// order — the order Tab visits on every host this framework targets.
     #[must_use]
@@ -959,18 +1009,6 @@ fn default_role(kind: NodeKind) -> AccessibilityRole {
         NodeKind::Canvas => AccessibilityRole::Canvas,
         NodeKind::TabBar => AccessibilityRole::TabList,
         _ => AccessibilityRole::Group,
-    }
-}
-
-fn intersect(a: Rect, b: Rect) -> Rect {
-    let left = a.x.max(b.x);
-    let top = a.y.max(b.y);
-    let right = a.x.saturating_add(a.width).min(b.x.saturating_add(b.width));
-    let bottom = a.y.saturating_add(a.height).min(b.y.saturating_add(b.height));
-    if right <= left || bottom <= top {
-        Rect::new(left, top, 0, 0)
-    } else {
-        Rect::new(left, top, right - left, bottom - top)
     }
 }
 

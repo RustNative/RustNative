@@ -74,6 +74,22 @@ pub(crate) fn sync_focus(runtime: &mut Runtime) {
         } else {
             runtime.renderer.set_control_state(current, interaction_state(runtime, current));
         }
+        let moved = runtime.input.last_focused.replace(current) != Some(current);
+        // What is pressed is seen already, and must not move from under the
+        // pointer.
+        if moved && runtime.pressed.is_none() {
+            reveal_focused(runtime);
+        }
+    }
+}
+
+/// Scrolls the containers around the focused node so that it is seen: Win32
+/// moves the focus without looking whether the control shows.
+fn reveal_focused(runtime: &mut Runtime) {
+    if let Some(focused) = runtime.focused {
+        runtime.renderer.reveal(focused);
+        // It may have reached rows of a virtual list not realized yet.
+        super::super::virtual_list::after_render(runtime);
     }
 }
 

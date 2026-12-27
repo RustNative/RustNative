@@ -201,6 +201,34 @@ pub fn version_matches(requirement: &str, version: &str) -> bool {
     })
 }
 
+impl crate::services::Services {
+    /// Installs a capability package (Milestone 52): checks it supports
+    /// `backend` and this framework version, builds its service from a
+    /// scope holding only the grants it declares, and keeps the service
+    /// under the package's name in these services — nowhere global.
+    ///
+    /// # Errors
+    ///
+    /// The package does not support `backend` or this framework version,
+    /// or declined to build here.
+    pub fn install<P: CapabilityPackage>(
+        self,
+        package: &P,
+        backend: &str,
+    ) -> Result<Self, PackageError> {
+        let manifest = package.manifest();
+        manifest.check(backend)?;
+        let scope = self.scoped(manifest.grants.clone());
+        let service = package
+            .build(scope, backend)
+            .ok_or_else(|| PackageError::Declined { package: manifest.name.clone() })?;
+        let mut services = self;
+        std::sync::Arc::make_mut(&mut services.packages)
+            .insert(manifest.name, std::sync::Arc::new(service));
+        Ok(services)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::version_matches;

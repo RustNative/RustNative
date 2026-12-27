@@ -42,6 +42,11 @@ impl DirectionState {
         std::mem::replace(&mut self.base, base) != base
     }
 
+    /// The window's base direction.
+    pub(crate) const fn base(&self) -> LayoutDirection {
+        self.base
+    }
+
     /// Records which nodes `diff` may have given a new direction.
     pub(crate) fn note(&mut self, diff: &TreeDiff) {
         self.directions.note(diff);

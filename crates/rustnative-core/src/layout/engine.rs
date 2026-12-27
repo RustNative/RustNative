@@ -44,8 +44,8 @@ use std::collections::{HashMap, HashSet};
 use super::measure::{DefaultIntrinsicMeasurer, IntrinsicMeasurer};
 use crate::extents::{Axis, ExtentCache, ItemExtent, VirtualListStyle};
 use crate::geometry::{
-    Alignment, Constraints, ContentSize, EdgeInsets, HOST_LENGTH, Overflow, Rect,
-    ResolvedContainerStyle, ScrollOffset, Size, SizeMode, origin_near, place_from,
+    Alignment, ContentSize, EdgeInsets, HOST_LENGTH, Overflow, Rect, ResolvedContainerStyle,
+    ScrollOffset, Size, SizeMode, origin_near, place_from,
 };
 use crate::identity::NodeId;
 use crate::node::NodeKind;
@@ -508,8 +508,7 @@ impl LayoutEngine {
             snapshot,
             measurer,
             extents,
-            widths: RefCell::new(std::mem::take(&mut cache.widths)),
-            heights: RefCell::new(std::mem::take(&mut cache.heights)),
+            sizes: RefCell::new(std::mem::take(&mut cache.sizes)),
             parents: RefCell::new(std::mem::take(&mut cache.parents)),
             lists: RefCell::new(std::mem::take(&mut cache.lists)),
             visited: RefCell::new(std::mem::take(&mut cache.visited)),
@@ -531,15 +530,13 @@ impl LayoutEngine {
                     break;
                 }
                 if at != id {
-                    pass.widths.borrow_mut().remove(&at);
-                    pass.heights.borrow_mut().remove(&at);
+                    pass.sizes.borrow_mut().take(at);
                 }
                 current = snapshot.get(at).and_then(|node| node.parent);
             }
         }
         pass.layout_node(root, root_rect, &mut cache.result);
-        cache.widths = pass.widths.into_inner();
-        cache.heights = pass.heights.into_inner();
+        cache.sizes = pass.sizes.into_inner();
         cache.parents = pass.parents.into_inner();
         cache.lists = pass.lists.into_inner();
         cache.visited = pass.visited.into_inner();
@@ -547,21 +544,68 @@ impl LayoutEngine {
     }
 }
 
-/// Each node's natural box heights at the last few box widths asked about
-/// (newest first): a pass asks a node at one or two widths, so a few
-/// slots answer a pass, and a cache kept across a window resized through
-/// hundreds of widths stays bounded.
-type Heights = HashMap<NodeId, [Option<(Option<i32>, i32)>; 3]>;
+/// A node's box heights at the last few box widths asked about (newest
+/// first): a pass asks a node at one or two widths, so a few slots answer a
+/// pass, and a cache kept across a window resized through hundreds of widths
+/// stays bounded.
+#[derive(Debug, Clone, Copy, Default)]
+struct Heights([Option<(Option<i32>, i32)>; 3]);
+
+impl Heights {
+    fn at(&self, width: Option<i32>) -> Option<i32> {
+        self.0.iter().flatten().find(|(asked, _)| *asked == width).map(|(_, height)| *height)
+    }
+
+    fn remember(&mut self, width: Option<i32>, height: i32) {
+        self.0 = [Some((width, height)), self.0[0], self.0[1]];
+    }
+
+    /// Whether `height` still says each of these, asked at every width.
+    fn hold(&self, height: impl Fn(Option<i32>) -> i32) -> bool {
+        // Each its own question: all are asked, so all are cached again.
+        self.0.iter().flatten().filter(|(asked, was)| height(*asked) != *was).count() == 0
+    }
+}
+
+/// What one node measures, which only it and what is in it decide.
+#[derive(Debug, Clone, Copy, Default)]
+struct NodeSizes {
+    /// Its natural box width.
+    width: Option<i32>,
+    /// Its natural box heights, by the box width asked about.
+    heights: Heights,
+    /// The least box width it can do with ([`Pass::least_width`]).
+    least_width: Option<i32>,
+    /// The least box heights it can do with ([`Pass::least_height`]).
+    least_heights: Heights,
+}
+
+/// Each node's sizes. They are kept and forgotten together: a pass that kept
+/// the natural ones alone measured the least ones of a whole window again.
+#[derive(Debug, Clone, Default)]
+struct Sizes(HashMap<NodeId, NodeSizes>);
+
+impl Sizes {
+    fn of(&self, id: NodeId) -> NodeSizes {
+        self.0.get(&id).copied().unwrap_or_default()
+    }
+
+    fn entry(&mut self, id: NodeId) -> &mut NodeSizes {
+        self.0.entry(id).or_default()
+    }
+
+    /// Forgets `id`'s sizes: it, or something in it, changed.
+    fn take(&mut self, id: NodeId) -> NodeSizes {
+        self.0.remove(&id).unwrap_or_default()
+    }
+}
 
 /// What a layout keeps between passes so the next one redoes only what
 /// changed (see [`LayoutEngine::relayout`]).
 #[derive(Debug, Clone, Default)]
 pub struct LayoutCache {
     result: LayoutResult,
-    /// Each node's natural box width.
-    widths: HashMap<NodeId, i32>,
-    /// Each node's natural box heights, by the box width asked about.
-    heights: Heights,
+    sizes: Sizes,
     /// Each laid-out node's parent, for forgetting what sits above a node
     /// that moved or went.
     parents: HashMap<NodeId, Option<NodeId>>,
@@ -670,8 +714,7 @@ impl LayoutCache {
                         touched.push(parent);
                     }
                     self.lists.remove(&node.id);
-                    self.widths.remove(&node.id);
-                    self.heights.remove(&node.id);
+                    self.sizes.take(node.id);
                     self.parents.remove(&node.id);
                     self.result.rects.remove(&node.id);
                     self.result.clips.remove(&node.id);
@@ -692,8 +735,7 @@ impl LayoutCache {
                 if !path.insert(at) {
                     break;
                 }
-                self.widths.remove(&at);
-                self.heights.remove(&at);
+                self.sizes.take(at);
                 current = match snapshot.get(at) {
                     Some(node) => node.parent,
                     None => self.parents.get(&at).copied().flatten(),
@@ -727,10 +769,7 @@ struct Pass<'a, M> {
     snapshot: &'a TreeSnapshot,
     measurer: &'a M,
     extents: &'a HashMap<NodeId, ExtentCache>,
-    /// Each node's natural box width.
-    widths: RefCell<HashMap<NodeId, i32>>,
-    /// Each node's natural box heights, by the box width asked about.
-    heights: RefCell<Heights>,
+    sizes: RefCell<Sizes>,
     /// Each node's parent, recorded as it is laid out.
     parents: RefCell<HashMap<NodeId, Option<NodeId>>>,
     /// The virtual lists met.
@@ -1004,12 +1043,21 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 track_span(&heights, gap, placement.row, placement.row_span),
             );
             let inner = inner_rect(cell, child.layout.margin);
-            let constraints = child.layout.constraints;
             let child_rect = Rect::new(
                 inner.x,
                 inner.y,
-                constraints.clamp_width(grid_box(child.layout.width, inner.width)),
-                constraints.clamp_height(grid_box(child.layout.height, inner.height)),
+                constrained(
+                    child,
+                    Axis::Horizontal,
+                    grid_box(child.layout.width, inner.width),
+                    inner.width,
+                ),
+                constrained(
+                    child,
+                    Axis::Vertical,
+                    grid_box(child.layout.height, inner.height),
+                    inner.height,
+                ),
             );
             self.layout_node(child, child_rect, result);
         }
@@ -1052,10 +1100,19 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 .zip(&plan)
                 .map(|(child, (_, height))| height.saturating_add(child.layout.margin.vertical()))
                 .fold(gaps(style.gap, children.len()), i32::saturating_add);
+            let free = height.saturating_sub(used);
+            if free < 0 && !style.scrolls {
+                let leasts = children
+                    .iter()
+                    .zip(&plan)
+                    .map(|(child, (width, _))| self.least_height(child, *width))
+                    .collect::<Vec<_>>();
+                give_way(plan.iter_mut().map(|(_, height)| height), &leasts, free.saturating_neg());
+            }
             share(
                 children,
                 plan.iter_mut().map(|(_, height)| height),
-                height.saturating_sub(used),
+                free,
                 |child| child.layout.height,
                 |child, size| child.layout.constraints.clamp_height(size),
             );
@@ -1076,10 +1133,15 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             .zip(&widths)
             .map(|(child, width)| width.saturating_add(child.layout.margin.horizontal()))
             .fold(gaps(style.gap, children.len()), i32::saturating_add);
+        let free = width.saturating_sub(used);
+        if free < 0 && !style.scrolls {
+            let leasts = children.iter().map(|child| self.least_width(child)).collect::<Vec<_>>();
+            give_way(widths.iter_mut(), &leasts, free.saturating_neg());
+        }
         share(
             children,
             widths.iter_mut(),
-            width.saturating_sub(used),
+            free,
             |child| child.layout.width,
             |child, size| child.layout.constraints.clamp_width(size),
         );
@@ -1104,7 +1166,8 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
     /// A child's box size across its container's axis: what `Stretch`,
     /// `Fill`, `Auto`, or `Fixed` gives it within `available`, capped there
     /// before the constraints apply (so a declared minimum survives a
-    /// parent too small to hold it, and the container overflows instead).
+    /// parent too small to hold it, and the container overflows instead; a
+    /// virtual list's does not, see [`Self::least_height`]).
     fn cross_size(
         child: &TreeNode,
         axis: Axis,
@@ -1112,16 +1175,17 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         available: i32,
         natural: impl FnOnce() -> i32,
     ) -> i32 {
-        let (mode, clamp): (_, fn(Constraints, i32) -> i32) = match axis {
-            Axis::Horizontal => (child.layout.width, Constraints::clamp_width),
-            Axis::Vertical => (child.layout.height, Constraints::clamp_height),
+        let mode = match axis {
+            Axis::Horizontal => child.layout.width,
+            Axis::Vertical => child.layout.height,
         };
         let size = match (alignment, mode) {
             (Alignment::Stretch, SizeMode::Auto) | (_, SizeMode::Fill) => available,
             (_, SizeMode::Auto) => natural(),
             (_, SizeMode::Fixed(value)) => SizeMode::px(value),
         };
-        clamp(child.layout.constraints, size.max(0).min(available.max(0)))
+        let available = available.max(0);
+        constrained(child, axis, size.max(0).min(available), available)
     }
 
     fn layout_column(
@@ -1131,7 +1195,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         style: ResolvedContainerStyle,
         result: &mut LayoutResult,
     ) -> Size {
-        let ResolvedContainerStyle { padding, gap, align_items } = style;
+        let ResolvedContainerStyle { padding, gap, align_items, .. } = style;
         let content = inner_rect(rect, padding);
         if children.is_empty() {
             return Size::new(padding.horizontal().max(0) as u32, padding.vertical().max(0) as u32);
@@ -1198,7 +1262,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         children: &[&TreeNode],
         style: ResolvedContainerStyle,
     ) -> Vec<Rect> {
-        let ResolvedContainerStyle { padding, gap, align_items } = style;
+        let ResolvedContainerStyle { padding, gap, align_items, .. } = style;
         let content = inner_rect(rect, padding);
         let mut x = content.x;
         self.row_plan(children, content.width, style)
@@ -1378,25 +1442,19 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
     /// asked about (its cached sizes replaced by the new ones). One never
     /// measured placed nothing by its size.
     fn measures_as_before(&self, node: &TreeNode) -> bool {
-        let width = self.widths.borrow_mut().remove(&node.id);
-        let heights = self.heights.borrow_mut().remove(&node.id);
-        let same_width = width.is_none_or(|width| self.natural_width(node) == width);
-        // Each its own question: all are asked, so all are cached again.
-        let same_heights = heights
-            .iter()
-            .flatten()
-            .flatten()
-            .map(|(asked, height)| self.natural_height(node, *asked) == *height)
-            .filter(|same| !same)
-            .count()
-            == 0;
-        same_width && same_heights
+        let was = self.sizes.borrow_mut().take(node.id);
+        let same_width = was.width.is_none_or(|width| self.natural_width(node) == width);
+        let same_heights = was.heights.hold(|width| self.natural_height(node, width));
+        // Text as wide as it was can have a longer word. (A leaf's least
+        // height is its natural one.)
+        let same_least = was.least_width.is_none_or(|least| self.least_width(node) == least);
+        same_width && same_heights && same_least
     }
 
     /// A node's natural box width: its `Fixed` width if it states one,
     /// else what its content measures, within its constraints.
     fn natural_width(&self, node: &TreeNode) -> i32 {
-        if let Some(&width) = self.widths.borrow().get(&node.id) {
+        if let Some(width) = self.sizes.borrow().of(node.id).width {
             return width;
         }
         tally(1);
@@ -1405,7 +1463,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             SizeMode::Auto | SizeMode::Fill => self.content_width(node),
         };
         let width = node.layout.constraints.clamp_width(width);
-        self.widths.borrow_mut().insert(node.id, width);
+        self.sizes.borrow_mut().entry(node.id).width = Some(width);
         width
     }
 
@@ -1413,10 +1471,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
     /// as wide as it likes): its `Fixed` height if it states one, else what
     /// its content measures, within its constraints.
     fn natural_height(&self, node: &TreeNode, width: Option<i32>) -> i32 {
-        let known = self.heights.borrow().get(&node.id).and_then(|known| {
-            known.iter().flatten().find(|(asked, _)| *asked == width).map(|(_, height)| *height)
-        });
-        if let Some(height) = known {
+        if let Some(height) = self.sizes.borrow().of(node.id).heights.at(width) {
             return height;
         }
         tally(1);
@@ -1425,10 +1480,132 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             SizeMode::Auto | SizeMode::Fill => self.content_height(node, width),
         };
         let height = node.layout.constraints.clamp_height(height);
-        let mut heights = self.heights.borrow_mut();
-        let slots = heights.entry(node.id).or_default();
-        *slots = [Some((width, height)), slots[0], slots[1]];
+        self.sizes.borrow_mut().entry(node.id).heights.remember(width, height);
         height
+    }
+
+    /// The least box width `node` can do with in a row too narrow for its
+    /// children: that of its widest word where its text wraps, nothing for
+    /// a container that scrolls sideways, what its children can do with for
+    /// any other row or column, and its natural width otherwise.
+    fn least_width(&self, node: &TreeNode) -> i32 {
+        let natural = self.natural_width(node);
+        if matches!(node.layout.width, SizeMode::Fixed(_)) {
+            return natural;
+        }
+        if is_list_along(node, Axis::Horizontal) {
+            return 0;
+        }
+        if let Some(least) = self.sizes.borrow().of(node.id).least_width {
+            return least;
+        }
+        tally(1);
+        let sum = |style: ResolvedContainerStyle, along: bool| {
+            let children = self.visible_children(node.id);
+            let widths = children.iter().map(|child| {
+                self.least_width(child).saturating_add(child.layout.margin.horizontal())
+            });
+            let content = if along {
+                widths.fold(gaps(style.gap, children.len()), i32::saturating_add)
+            } else {
+                widths.max().unwrap_or(0).saturating_add(self.scroll_gutter(node))
+            };
+            content.saturating_add(style.padding.horizontal())
+        };
+        let least = match node.kind {
+            NodeKind::Label => {
+                let text = node.shown_text();
+                self.widest_word(node, text.as_deref().unwrap_or_default()).map_or(
+                    natural,
+                    // Not from `natural`, which the node's own limits cut.
+                    |word| word.saturating_add(leaf_padding(node).horizontal()),
+                )
+            }
+            NodeKind::Control => {
+                let text = node.control.as_ref().and_then(crate::Control::wrapping_text);
+                let text = text.unwrap_or_default();
+                self.widest_word(node, text).map_or(natural, |word| {
+                    let mark = self.content_width(node).saturating_sub(self.text_width(node, text));
+                    word.saturating_add(mark.max(0))
+                })
+            }
+            NodeKind::Row => {
+                let style = ResolvedContainerStyle::from(node.row_style.unwrap_or_default());
+                if style.scrolls { 0 } else { sum(style, true) }
+            }
+            NodeKind::Column if node.grid.is_none() && node.virtualization.is_none() => {
+                sum(node.column_style.unwrap_or_default().into(), false)
+            }
+            _ => natural,
+        };
+        let least = node.layout.constraints.clamp_width(least).min(natural);
+        self.sizes.borrow_mut().entry(node.id).least_width = Some(least);
+        least
+    }
+
+    /// How wide the widest word of `text` is in `node`'s font, or `None`
+    /// where it has no word. One call to the measurer, however many words:
+    /// they are measured a word to a line.
+    fn widest_word(&self, node: &TreeNode, text: &str) -> Option<i32> {
+        let words = one_word_a_line(text, self.measurer.breaks_inside_words());
+        (!words.is_empty()).then(|| self.text_width(node, &words))
+    }
+
+    /// How wide `text` is where nothing but its own line breaks breaks it, in
+    /// `node`'s font.
+    fn text_width(&self, node: &TreeNode, text: &str) -> i32 {
+        let typography = node.visual_style.properties().typography_override();
+        self.measurer.measure_styled(NodeKind::Label, Some(text), None, typography).width as i32
+    }
+
+    /// The natural size of `node`'s control within `max_width`, in the
+    /// node's font.
+    fn control_size(&self, node: &TreeNode, max_width: Option<i32>) -> Size {
+        let typography = node.visual_style.properties().typography_override();
+        node.control.as_ref().map_or(Size::new(0, 0), |control| {
+            self.measurer.measure_control(control, max_width, typography)
+        })
+    }
+
+    /// The least box height `node` can do with, `width` wide, in a column
+    /// too low for its children: nothing for one that scrolls down, what its
+    /// children can do with for a row or column that does not scroll, and its
+    /// natural height otherwise. Only what scrolls along an axis gives way
+    /// along it: a row that scrolls sideways keeps its height.
+    ///
+    /// A virtual list gives up a least height too. It states one to be seen
+    /// at all in a parent as high as its content; held to it in a lower
+    /// parent, its last items could be scrolled to by nobody.
+    fn least_height(&self, node: &TreeNode, width: i32) -> i32 {
+        let natural = self.natural_height(node, Some(width));
+        if is_leaf(node.kind) || matches!(node.layout.height, SizeMode::Fixed(_)) {
+            return natural;
+        }
+        if is_list_along(node, Axis::Vertical) {
+            return 0;
+        }
+        if let Some(least) = self.sizes.borrow().of(node.id).least_heights.at(Some(width)) {
+            return least;
+        }
+        tally(1);
+        let least = match node.kind {
+            // A list, a column, or a grid.
+            NodeKind::Column if node.scrolls_down() => 0,
+            NodeKind::Row
+                if node.row_style.is_some_and(|style| style.overflow == Overflow::Scroll) =>
+            {
+                natural
+            }
+            NodeKind::Column | NodeKind::Row
+                if node.grid.is_none() && node.virtualization.is_none() =>
+            {
+                self.flow_height(node, width, |child, width| self.least_height(child, width))
+            }
+            _ => natural,
+        };
+        let least = node.layout.constraints.clamp_height(least).min(natural);
+        self.sizes.borrow_mut().entry(node.id).least_heights.remember(Some(width), least);
+        least
     }
 
     fn content_width(&self, node: &TreeNode) -> i32 {
@@ -1451,10 +1628,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 .width
                 as i32)
                 .saturating_add(leaf_padding(node).horizontal()),
-            NodeKind::Control => node
-                .control
-                .as_ref()
-                .map_or(0, |control| self.measurer.measure_control(control).width as i32),
+            NodeKind::Control => self.control_size(node, None).width as i32,
             // A foreign object has the size its factory reports.
             NodeKind::Surface if node.foreign.is_some() => {
                 self.measurer.measure_foreign(node.foreign.as_deref().unwrap_or_default()).width
@@ -1532,10 +1706,7 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                     .height as i32)
                     .saturating_add(padding.vertical())
             }
-            NodeKind::Control => node
-                .control
-                .as_ref()
-                .map_or(0, |control| self.measurer.measure_control(control).height as i32),
+            NodeKind::Control => self.control_size(node, width).height as i32,
             NodeKind::Surface if node.foreign.is_some() => {
                 self.measurer.measure_foreign(node.foreign.as_deref().unwrap_or_default()).height
                     as i32
@@ -1546,48 +1717,161 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 self.grid_natural(node, width.map(|width| width.saturating_sub(gutter).max(0))).1
             }
             NodeKind::Column | NodeKind::Row => {
-                // Measured with the very plan placement will use, at the
-                // width this container will have.
                 let width = width.unwrap_or_else(|| self.natural_width(node));
-                let (style, is_row): (ResolvedContainerStyle, bool) = match node.kind {
-                    NodeKind::Row => (node.row_style.unwrap_or_default().into(), true),
-                    _ => (node.column_style.unwrap_or_default().into(), false),
-                };
-                let children = self.visible_children(node.id);
-                let inner = width
-                    .saturating_sub(style.padding.horizontal())
-                    .saturating_sub(self.scroll_gutter(node))
-                    .max(0);
-                let content = if is_row {
-                    self.row_plan(&children, inner, style)
-                        .into_iter()
-                        .zip(&children)
-                        .map(|(width, child)| {
-                            self.row_child_height(child, width, None, style.align_items)
-                                .saturating_add(child.layout.margin.vertical())
-                        })
-                        .max()
-                        .unwrap_or(0)
-                } else {
-                    self.column_plan(&children, inner, None, style)
-                        .into_iter()
-                        .zip(&children)
-                        .map(|((_, height), child)| {
-                            height.saturating_add(child.layout.margin.vertical())
-                        })
-                        .fold(gaps(style.gap, children.len()), i32::saturating_add)
-                };
-                content.saturating_add(style.padding.vertical())
+                self.flow_height(node, width, |child, width| {
+                    self.natural_height(child, Some(width))
+                })
             }
         }
+    }
+
+    /// How high a row or a column `width` wide is around children each as
+    /// high as `height` says at its width: the one the very plan placement
+    /// will use gives it.
+    fn flow_height(
+        &self,
+        node: &TreeNode,
+        width: i32,
+        height: impl Fn(&TreeNode, i32) -> i32,
+    ) -> i32 {
+        let (style, is_row): (ResolvedContainerStyle, bool) = match node.kind {
+            NodeKind::Row => (node.row_style.unwrap_or_default().into(), true),
+            _ => (node.column_style.unwrap_or_default().into(), false),
+        };
+        let children = self.visible_children(node.id);
+        let inner = width
+            .saturating_sub(style.padding.horizontal())
+            .saturating_sub(self.scroll_gutter(node))
+            .max(0);
+        let outer = |child: &TreeNode, width: i32| {
+            height(child, width).saturating_add(child.layout.margin.vertical())
+        };
+        let content = if is_row {
+            let widths = self.row_plan(&children, inner, style);
+            children.iter().zip(widths).map(|(child, width)| outer(child, width)).max().unwrap_or(0)
+        } else {
+            let plan = self.column_plan(&children, inner, None, style);
+            children
+                .iter()
+                .zip(plan)
+                .map(|(child, (width, _))| outer(child, width))
+                .fold(gaps(style.gap, children.len()), i32::saturating_add)
+        };
+        content.saturating_add(style.padding.vertical())
+    }
+}
+
+/// The most characters without a space between them that text is kept wide
+/// enough for, where its host can break it between any two.
+const LONGEST_RUN: usize = 12;
+
+/// The words of `text`, a word to a line: what cannot be broken when it
+/// wraps, on a host that breaks inside words or on one that does not
+/// ([`IntrinsicMeasurer::breaks_inside_words`]). Of what can, as much as
+/// text is kept wide enough for.
+fn one_word_a_line(text: &str, breaks_inside_words: bool) -> String {
+    let mut lines = String::with_capacity(text.len());
+    // How many characters the line has, and whether it can be broken.
+    let (mut run, mut breakable) = (0, breaks_inside_words);
+    for character in text.chars() {
+        // A no-break space is part of the word it is in.
+        let space =
+            character.is_whitespace() && !matches!(character, '\u{a0}' | '\u{2007}' | '\u{202f}');
+        let may_break = breaks_inside_words || is_written_without_spaces(character);
+        if space || may_break != breakable {
+            run = 0;
+        }
+        breakable = may_break;
+        if space {
+            continue;
+        }
+        if run == 0 && !lines.is_empty() {
+            lines.push('\n');
+        }
+        run += 1;
+        if !may_break || run <= LONGEST_RUN {
+            lines.push(character);
+        }
+    }
+    lines
+}
+
+/// Whether `character` is of a script that puts no spaces between its
+/// words and that a host which breaks no word breaks all the same: Chinese
+/// and Japanese, Thai and Burmese. Windows is that host, and `DrawTextW`
+/// draws Lao, Khmer, Tibetan, half-width katakana and full-width letters in
+/// one line however narrow it is: they are words like any other, or their
+/// end is cut off.
+const fn is_written_without_spaces(character: char) -> bool {
+    matches!(
+        character,
+        '\u{e00}'..='\u{e7f}'
+            | '\u{1000}'..='\u{109f}'
+            | '\u{2e80}'..='\u{9fff}'
+            | '\u{f900}'..='\u{faff}'
+            | '\u{20000}'..='\u{3ffff}'
+    )
+}
+
+/// Whether `node` is a virtual list of no fixed length that runs along
+/// `axis`.
+fn is_list_along(node: &TreeNode, axis: Axis) -> bool {
+    let length = match axis {
+        Axis::Horizontal => node.layout.width,
+        Axis::Vertical => node.layout.height,
+    };
+    node.virtualization.is_some_and(|list| list.axis == axis)
+        && !matches!(length, SizeMode::Fixed(_))
+}
+
+/// `size` along `axis` as `child`'s constraints have it: within `available`
+/// for a virtual list along it, whatever least length it states.
+fn constrained(child: &TreeNode, axis: Axis, size: i32, available: i32) -> i32 {
+    let constraints = child.layout.constraints;
+    let size = match axis {
+        Axis::Horizontal => constraints.clamp_width(size),
+        Axis::Vertical => constraints.clamp_height(size),
+    };
+    if is_list_along(child, axis) { size.min(available) } else { size }
+}
+
+/// Takes `over` from `sizes`, the largest first, none to less than its own
+/// of `leasts`: the small ones stay whole, and those that are cut end as
+/// large as each other. What nobody can give is left, and overflows.
+fn give_way<'s>(sizes: impl Iterator<Item = &'s mut i32>, leasts: &[i32], over: i32) {
+    let sizes = sizes.zip(leasts).collect::<Vec<_>>();
+    let cut = |size: i32, least: i32, level: i32| size.min(level.max(least));
+    let total = |level: i32| -> i64 {
+        sizes.iter().map(|(size, least)| i64::from(cut(**size, **least, level))).sum()
+    };
+    let target = total(i32::MAX) - i64::from(over);
+    // The highest level at which they fit.
+    let (mut level, mut above) = (0, i32::MAX);
+    while level < above {
+        let middle = level + (above - level) / 2 + 1;
+        if total(middle) <= target {
+            level = middle;
+        } else {
+            above = middle - 1;
+        }
+    }
+    // Fewer pixels than there are sizes to cut: one more each would not fit.
+    let mut left = target - total(level);
+    for (size, least) in sizes {
+        let mut given = cut(*size, *least, level);
+        if left > 0 && given == level && given < *size {
+            given += 1;
+            left -= 1;
+        }
+        *size = given;
     }
 }
 
 /// Hands `free` space out to the `Fill` children among `children` — an
 /// equal share each, the remainder to the first — on top of the sizes
 /// `sizes` already holds for every child, `Fixed` ones included. Nothing is
-/// taken away when `free` is negative: a container whose children do not
-/// fit overflows, which is what its scroll range is for.
+/// taken away when `free` is negative: that is for [`give_way`], and in a
+/// container that scrolls its scroll range is for it.
 fn share<'s>(
     children: &[&TreeNode],
     sizes: impl Iterator<Item = &'s mut i32>,
@@ -2267,6 +2551,334 @@ mod tests {
             self.0.set(self.0.get() + 1);
             DefaultIntrinsicMeasurer.measure(kind, text, max_width)
         }
+    }
+
+    fn rects_of(node: &Node, width: u32, height: u32) -> HashMap<NodeId, Rect> {
+        LayoutEngine::new().layout(&snapshot_of(node), Size::new(width, height))
+    }
+
+    fn bare_row(key: &str, children: Vec<Node>, overflow: Overflow) -> Node {
+        let style = crate::layout::RowStyle::new().padding(EdgeInsets::all(0)).gap(0);
+        Node::row_with_layout(key, children, LayoutStyle::new(), style.overflow(overflow))
+    }
+
+    // A2: what a node can do with is part of what it measures. Text as wide
+    // as it was, with a longer word, kept the row around it as it was.
+    #[test]
+    fn a_longer_word_in_text_as_wide_as_it_was_lays_its_row_out_again() {
+        let row = |note: &str| {
+            let children = vec![Node::label("note", note), Node::button("open", "Open")];
+            bare_row("row", children, Overflow::Clip)
+        };
+        let engine = LayoutEngine::new();
+        let mut cache = LayoutCache::default();
+        let mut snapshot = snapshot_of(&row("one two six"));
+        let (size, none) = (Size::new(80, 400), HashMap::new());
+        let measurer = &DefaultIntrinsicMeasurer;
+        engine.relayout(&mut cache, &snapshot, size, measurer, &none, None);
+        let before = cache.result().rects[&NodeId::from_key("note")];
+        let diff = snapshot.update(&row("one twosix!"), None).unwrap();
+        let after = engine.relayout(&mut cache, &snapshot, size, measurer, &none, Some(&diff));
+        assert_ne!(after.rects[&NodeId::from_key("note")], before);
+        assert_eq!(*after, engine.layout_result_with(&snapshot, size, measurer, &none));
+    }
+
+    // A2: the least sizes of a whole window were measured again on every
+    // pass over a column too low for it.
+    #[test]
+    fn an_edit_in_a_column_too_low_for_it_measures_nothing_beside_it() {
+        let view = |more: bool| {
+            let group = |n: usize| {
+                let labels = (0..10).map(|i| Node::label(format!("{n}-{i}"), "text"));
+                let extra = (more && n == 0).then(|| Node::label("extra", "extra"));
+                Node::column(format!("group-{n}"), labels.chain(extra))
+            };
+            Node::column("root", (0..100).map(group))
+        };
+        let engine = LayoutEngine::new();
+        let mut cache = LayoutCache::default();
+        let mut snapshot = snapshot_of(&view(false));
+        let (size, none) = (Size::new(400, 300), HashMap::new());
+        let measurer = &DefaultIntrinsicMeasurer;
+        engine.relayout(&mut cache, &snapshot, size, measurer, &none, None);
+        let diff = snapshot.update(&view(true), None).unwrap();
+        cache.absorb(&snapshot, &diff);
+        let known = cache.sizes.0.values().filter(|sizes| sizes.least_heights.0[0].is_some());
+        assert_eq!(known.count(), 99, "of every group but the one edited");
+    }
+
+    // A2 (U38): a row's children kept their natural widths whatever the row
+    // had, and the last of them was past its end.
+    #[test]
+    fn text_in_a_row_too_narrow_for_it_gives_way_the_longest_first() {
+        let row = |overflow| {
+            let children = vec![
+                Node::label("name", "Name"),                    // 32
+                Node::label("note", "one two three four five"), // 184
+                Node::checkbox("done", "one two three", false), // 128
+                Node::button("open", "Open"),                   // 56
+            ];
+            bare_row("row", children, overflow)
+        };
+        let widths = |width: u32, overflow| {
+            let rects = rects_of(&row(overflow), width, 400);
+            ["name", "note", "done", "open"].map(|key| rects[&NodeId::from_key(key)].width)
+        };
+        assert_eq!(widths(400, Overflow::Clip), [32, 184, 128, 56], "all fit");
+        assert_eq!(widths(360, Overflow::Clip), [32, 144, 128, 56]);
+        assert_eq!(widths(301, Overflow::Clip), [32, 107, 106, 56], "to the last pixel");
+        // No word is broken: `three` is 40, and 64 beside its box.
+        assert_eq!(widths(100, Overflow::Clip), [32, 40, 64, 56]);
+        assert_eq!(widths(100, Overflow::Scroll), [32, 184, 128, 56], "scrolled to instead");
+        let rects = rects_of(&row(Overflow::Clip), 301, 400);
+        assert!(rects[&NodeId::from_key("open")].x + 56 <= 301);
+    }
+
+    // A2: nor does it matter how deep the text is.
+    #[test]
+    fn a_column_of_text_in_a_row_gives_way_to_no_less_than_its_button() {
+        let column = Node::column_with_layout(
+            "column",
+            [Node::label("text", "a b ".repeat(50)), Node::button("wide", "twelve chars")],
+            LayoutStyle::new(),
+            ColumnStyle::new().padding(EdgeInsets::all(0)),
+        );
+        let row = bare_row("row", vec![column, Node::button("open", "Open")], Overflow::Clip);
+        let width = |of: u32| rects_of(&row, of, 400)[&NodeId::from_key("column")].width;
+        assert_eq!(width(300), 244);
+        assert_eq!(width(100), 120, "twelve characters and the button's own 24");
+    }
+
+    // U51c review 1: the least was taken from a width that `max_width` had
+    // cut, and was nothing: one letter a line.
+    #[test]
+    fn text_with_limits_of_its_own_gives_way_to_no_less_than_its_longest_word() {
+        let text = ["word"; 20].join(" ");
+        let limits = Constraints::new();
+        let widths = |limits, first: &dyn Fn(LayoutStyle) -> Node| {
+            let button = LayoutStyle::new().width(SizeMode::Fixed(150));
+            let children = vec![
+                first(LayoutStyle::new().constraints(limits)),
+                Node::button_with_layout("open", "Open", button),
+            ];
+            let rects = rects_of(&bare_row("row", children, Overflow::Clip), 150, 4_000);
+            ["text", "open"].map(|key| rects[&NodeId::from_key(key)].width)
+        };
+        let label = |layout| Node::label_with_layout("text", text.clone(), layout);
+        assert_eq!(widths(limits, &label), [32, 150]);
+        assert_eq!(widths(limits.with_max_width(100), &label), [32, 150]);
+        assert_eq!(widths(limits.with_max_width(20), &label), [20, 150], "it states less");
+        assert_eq!(widths(limits.with_min_width(60), &label), [60, 150]);
+        assert_eq!(widths(limits.with_min_width(900), &label), [900, 150], "wider than its text");
+        let mark = |layout| {
+            let control = crate::Control::Checkbox { label: text.clone(), checked: false };
+            Node::control_with_layout("text", control, layout)
+        };
+        assert_eq!(widths(limits.with_max_width(100), &mark), [24 + 32, 150], "and its box");
+    }
+
+    /// A Chinese character and a `W` are 16 wide, and any other 8; twice
+    /// that in a font of 20 or more. Text fills each line of 32, words or not.
+    #[derive(Default)]
+    struct Glyphs {
+        /// Says it breaks no word, as Windows does.
+        whole_words: bool,
+        calls: std::cell::Cell<usize>,
+    }
+
+    impl IntrinsicMeasurer for Glyphs {
+        fn measure(&self, _: NodeKind, text: Option<&str>, max_width: Option<i32>) -> Size {
+            self.calls.set(self.calls.get() + 1);
+            let wide = |c: char| if c > '\u{2e7f}' || c == 'W' { 16 } else { 8 };
+            let lines = text.unwrap_or_default().split('\n');
+            let widths = lines.map(|line| line.chars().map(wide).sum::<u32>().max(1));
+            let widths = widths.collect::<Vec<_>>();
+            let natural = widths.iter().copied().max().unwrap_or(1);
+            let within = max_width.map_or(natural, |width| natural.min(width.max(1) as u32));
+            Size::new(within, widths.iter().map(|width| width.div_ceil(within) * 32).sum())
+        }
+
+        fn breaks_inside_words(&self) -> bool {
+            !self.whole_words
+        }
+
+        fn measure_styled(
+            &self,
+            kind: NodeKind,
+            text: Option<&str>,
+            max_width: Option<i32>,
+            typography: Option<&crate::Typography>,
+        ) -> Size {
+            let size = self.measure(kind, text, max_width);
+            Size::new(
+                size.width * if typography.is_some_and(|font| font.size >= 20) { 2 } else { 1 },
+                size.height,
+            )
+        }
+    }
+
+    fn rects_in_glyphs(node: &Node, width: u32, glyphs: &Glyphs) -> HashMap<NodeId, Rect> {
+        let measured = HashMap::new();
+        let size = Size::new(width, 400);
+        // With a theme, which is what gives a node the font it names.
+        let snapshot = TreeSnapshot::from_node_with_theme(node, &crate::Theme::default()).unwrap();
+        LayoutEngine::new().layout_result_with(&snapshot, size, glyphs, &measured).rects
+    }
+
+    /// How wide `text` is in a row with no room for it, beside a button, and
+    /// how many calls to `glyphs` the row took.
+    fn squeezed(text: &str, glyphs: &Glyphs) -> [i32; 2] {
+        let bare = ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0);
+        let label = Node::label("text", text);
+        let mark = Node::checkbox("text", text, false);
+        let [label, mark] = [label, mark].map(|text| {
+            let open = Node::button("open", "a long enough caption");
+            let row = bare_row("row", vec![text, open], Overflow::Clip);
+            // In a column, as the root is as high as the window.
+            let root = Node::column_with_layout("root", [row], LayoutStyle::new(), bare);
+            rects_in_glyphs(&root, 40, glyphs)[&NodeId::from_key("text")].width
+        });
+        [label, mark - 24]
+    }
+
+    // U51c second review 3: the word of the most characters was taken for the
+    // widest, and a longer one was cut off where the host breaks no word.
+    #[test]
+    fn text_that_wraps_is_kept_as_wide_as_its_widest_word() {
+        let (breaks, whole) =
+            (Glyphs::default(), Glyphs { whole_words: true, ..Glyphs::default() });
+        for (text, broken, unbroken) in [
+            ("漢字漢字漢字 abcdefg", 6 * 16, 6 * 16),
+            ("WWWWWWWW iiiiiiiiii", 8 * 16, 8 * 16),
+            ("Donaudampfschifffahrt ahoi", 12 * 8, 21 * 8),
+            // A word goes on over a no-break space.
+            ("10\u{a0}000\u{a0}km away", 9 * 8, 9 * 8),
+            ("1\u{202f}000\u{2007}km\tis\nfar", 8 * 8, 8 * 8),
+            // Every host breaks these scripts, written without spaces,
+            (&"漢字".repeat(20), 12 * 16, 12 * 16),
+            (&"สวัสดี".repeat(20), 12 * 8, 12 * 8),
+            (&format!("{}abc", "漢字".repeat(20)), 12 * 16, 12 * 16),
+            (&"မြန်မာ".repeat(20), 12 * 8, 12 * 8),
+            // and Windows none of these.
+            (&"ລາວ".repeat(20), 12 * 8, 60 * 8),
+            (&"ខ្មែរ".repeat(20), 12 * 8, 100 * 8),
+            (&"བོད".repeat(20), 12 * 8, 60 * 8),
+            (&"ｶﾅ".repeat(20), 12 * 16, 40 * 16),
+            (&"ＡＢ".repeat(20), 12 * 16, 40 * 16),
+            (&"！￥".repeat(20), 12 * 16, 40 * 16),
+        ] {
+            assert_eq!(squeezed(text, &breaks), [broken; 2], "{text}, where words are broken");
+            assert_eq!(squeezed(text, &whole), [unbroken; 2], "{text}, where they are not");
+        }
+        // And it costs no more for a text of many words.
+        let calls = |words: usize| {
+            let glyphs = Glyphs::default();
+            squeezed(&"word ".repeat(words), &glyphs);
+            glyphs.calls.get()
+        };
+        assert_eq!(calls(500), calls(2));
+    }
+
+    // U51c review 7: a control was measured in the default font and drawn in
+    // its own.
+    #[test]
+    fn a_control_is_measured_in_the_font_it_is_drawn_in() {
+        let large = crate::Typography { size: 28, ..crate::Typography::default() };
+        let font = crate::VisualStyle::new().typography(large);
+        let plain = Node::checkbox("mark", "one two", false);
+        let width = |mark: &Node| {
+            let row = bare_row("row", vec![mark.clone()], Overflow::Scroll);
+            // Narrower than either, as a control fills what there is.
+            rects_in_glyphs(&row, 40, &Glyphs::default())[&NodeId::from_key("mark")].width
+        };
+        assert_eq!(width(&plain), 24 + 7 * 8);
+        assert_eq!(width(&plain.with_style(font)), 24 + 2 * 7 * 8);
+    }
+
+    // A2: a control's text is as high as it is at the control's width.
+    #[test]
+    fn a_checkbox_narrower_than_its_label_is_higher() {
+        let tree = Node::column_with_layout(
+            "root",
+            [
+                Node::checkbox("agree", "I agree to every one of the terms", false),
+                Node::label("next", "next"),
+            ],
+            LayoutStyle::new(),
+            ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0),
+        );
+        let next = |width| rects_of(&tree, width, 400)[&NodeId::from_key("next")].y;
+        assert_eq!(next(24 + 33 * 8), 32);
+        assert_eq!(next(24 + 17 * 8), 64);
+    }
+
+    // A3 (U46): a list with a least height was that high in a parent lower
+    // than it, and its end was past the parent's.
+    #[test]
+    fn what_scrolls_is_no_higher_than_what_its_parents_leave_it() {
+        let least = Constraints::new().with_min_height(260);
+        let style = VirtualListStyle::new(100, ItemExtent::Fixed(26));
+        let layout = LayoutStyle::new().height(SizeMode::Fill).constraints(least);
+        let list = Node::virtual_list_with_layout("inner", style, layout, []);
+        let labels = (0..20).map(|index| Node::label(format!("label-{index}"), "text"));
+        let scrolling = Node::column_with_layout(
+            "inner",
+            labels,
+            LayoutStyle::new(),
+            ColumnStyle::new().overflow(Overflow::Scroll),
+        );
+        let bare = ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0);
+        for (inner, natural) in [(list, 260), (scrolling, 20 * 32 + 19 * 12 + 48)] {
+            let page = |overflow| {
+                let header = Node::label("header", "Header");
+                let table = Node::column_with_layout(
+                    "table",
+                    [header, inner.clone()],
+                    LayoutStyle::new(),
+                    bare,
+                );
+                let footer = Node::button("footer", "Footer");
+                let style = bare.overflow(overflow);
+                Node::column_with_layout("root", [table, footer], LayoutStyle::new(), style)
+            };
+            let heights = |overflow| {
+                let rects = rects_of(&page(overflow), 300, 200);
+                let footer = rects[&NodeId::from_key("footer")];
+                (rects[&NodeId::from_key("inner")].height, footer.y + footer.height)
+            };
+            assert_eq!(heights(Overflow::Clip), (200 - 64, 200));
+            assert_eq!(heights(Overflow::Scroll), (natural, natural + 64), "the page scrolls");
+            // Beside something, in a row.
+            let row = bare_row("root", vec![inner.clone()], Overflow::Clip);
+            assert_eq!(rects_of(&row, 300, 200)[&NodeId::from_key("inner")].height, 200);
+        }
+    }
+
+    // U51c review 8: a row that scrolls sideways gave up its height, which it
+    // does not scroll along; a grid that scrolls down gives way as a list does.
+    #[test]
+    fn only_what_scrolls_along_an_axis_gives_way_along_it() {
+        let bare = ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0);
+        let heights = |inner: Node| {
+            let footer = Node::button("footer", "Footer");
+            let page = Node::column_with_layout("root", [inner, footer], LayoutStyle::new(), bare);
+            let rects = rects_of(&page, 300, 200);
+            ["inner", "footer"].map(|key| rects[&NodeId::from_key(key)].height)
+        };
+        let labels = || (0..20).map(|index| Node::label(format!("label-{index}"), "text"));
+        let scrolling = bare.overflow(Overflow::Scroll);
+        let list = Node::column_with_layout("list", labels(), LayoutStyle::new(), scrolling);
+        // The row holds a list that could be lower, and is not made so.
+        assert_eq!(heights(bare_row("inner", vec![list.clone()], Overflow::Scroll)), [640, 32]);
+        assert_eq!(heights(bare_row("inner", vec![list], Overflow::Clip)), [168, 32]);
+        let grid = |overflow| {
+            let tracks = crate::GridStyle::new([crate::Track::Fixed(80)]);
+            let mut grid = Node::grid("inner", tracks, LayoutStyle::new(), labels());
+            grid.with_container_fields(|_, _, _, of| *of = overflow);
+            grid
+        };
+        assert_eq!(heights(grid(Overflow::Scroll)), [168, 32]);
+        assert!(heights(grid(Overflow::Clip))[0] >= 640, "it cannot be scrolled to its end");
     }
 
     // L3-F27: a leaf is measured a bounded number of times per pass, however

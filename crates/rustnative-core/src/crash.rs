@@ -22,17 +22,21 @@
 //!
 //! [`directory`] and [`directory_in`] return `Option<PathBuf>` (`None`
 //! when there is no private directory, or the id is not a plain name);
-//! [`install`] returns whether capture is on; [`CrashReport`] has a
+//! [`install`] and [`install_in`] return why capture is not on, if it is
+//! not; [`CrashReport`] has a
 //! `contained` field (absent in older reports, which read as `false`).
 
 use std::cell::RefCell;
 use std::ffi::OsString;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+use crate::lock::Lock;
 
 /// A crash report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,7 +79,7 @@ struct Capture {
     directory: PathBuf,
     version: String,
     sequence: AtomicU32,
-    last_contained: Mutex<Option<Instant>>,
+    last_contained: Lock<Option<Instant>>,
 }
 
 static SETTINGS: OnceLock<Capture> = OnceLock::new();
@@ -95,8 +99,8 @@ struct Deferred {
 /// settles it (a cancelled task's) is dropped oldest first.
 const DEFERRED_KEPT: usize = 16;
 
-static DEFERRED: Mutex<std::collections::VecDeque<Deferred>> =
-    Mutex::new(std::collections::VecDeque::new());
+static DEFERRED: Lock<std::collections::VecDeque<Deferred>> =
+    Lock::new(std::collections::VecDeque::new());
 
 thread_local! {
     static LAST_TREE: RefCell<Option<String>> = const { RefCell::new(None) };
@@ -151,17 +155,21 @@ pub fn is_device_name(name: &str) -> bool {
 }
 
 /// Turns crash capture on for application `id` at `version`, reporting to
-/// [`directory`]`(id)`. Returns whether capture is on: it stays off when
-/// there is no such directory.
-#[must_use]
-pub fn install(id: &str, version: &str) -> bool {
-    match directory(id) {
-        Some(directory) => {
-            install_in(directory, version);
-            true
-        }
-        None => installed(),
+/// [`directory`]`(id)`.
+///
+/// # Errors
+///
+/// As [`install_in`], and ([`std::io::ErrorKind::NotFound`]) there is no
+/// such directory for `id`.
+pub fn install(id: &str, version: &str) -> std::io::Result<()> {
+    if installed() {
+        return Ok(());
     }
+    let directory = directory(id).ok_or_else(|| {
+        let why = format!("no private crash directory for {id:?}");
+        std::io::Error::new(std::io::ErrorKind::NotFound, why)
+    })?;
+    install_in(directory, version)
 }
 
 /// Turns crash capture on, reporting to `directory`. The first call wins;
@@ -172,9 +180,24 @@ pub fn install(id: &str, version: &str) -> bool {
 /// ([`crate::panic::is_contained`]) is reported as such, at most once per
 /// [`CONTAINED_REPORT_INTERVAL`] and without a dump; the directory keeps
 /// the newest [`KEPT_REPORTS`].
-pub fn install_in(directory: PathBuf, version: &str) {
+///
+/// The directory is made here, readable by its owner alone. It is checked
+/// again for each report: if it is no longer private then, no report is
+/// written, and the error log says so.
+///
+/// # Errors
+///
+/// Capture is off: the directory cannot be made, or it is there and another
+/// user owns it or can reach it ([`crate::fs::private_directory`]). The
+/// rights of a directory that is there are left as they are. Never an error
+/// once capture is on.
+pub fn install_in(directory: PathBuf, version: &str) -> std::io::Result<()> {
+    if installed() {
+        return Ok(());
+    }
+    crate::fs::private_directory(&directory)?;
     if SETTINGS.set(Capture::new(directory, version)).is_err() {
-        return;
+        return Ok(());
     }
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -190,7 +213,7 @@ pub fn install_in(directory: PathBuf, version: &str) {
                 payload,
                 backtrace: std::backtrace::Backtrace::force_capture().to_string(),
             };
-            let mut waiting = DEFERRED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut waiting = DEFERRED.lock();
             if waiting.len() == DEFERRED_KEPT {
                 waiting.pop_front();
             }
@@ -205,6 +228,7 @@ pub fn install_in(directory: PathBuf, version: &str) {
         }
         previous(info);
     }));
+    Ok(())
 }
 
 /// Whether crash capture is on.
@@ -299,7 +323,7 @@ pub fn write_report(message: &str, dump: Option<impl FnOnce(&Path) -> bool>) -> 
 /// each be written with the other's backtrace.
 pub(crate) fn settle_deferred(payload: &str, contained: bool) {
     let deferred = {
-        let mut waiting = DEFERRED.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut waiting = DEFERRED.lock();
         let found = waiting.iter().position(|deferred| deferred.payload == payload);
         found.and_then(|index| waiting.remove(index))
     };
@@ -315,7 +339,7 @@ impl Capture {
             directory,
             version: version.to_owned(),
             sequence: AtomicU32::new(0),
-            last_contained: Mutex::new(None),
+            last_contained: Lock::new(None),
         }
     }
 
@@ -327,15 +351,19 @@ impl Capture {
         backtrace: Option<String>,
     ) -> Option<PathBuf> {
         if contained {
-            let mut last =
-                self.last_contained.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut last = self.last_contained.lock();
             let now = Instant::now();
             if last.is_some_and(|last| now.duration_since(last) < CONTAINED_REPORT_INTERVAL) {
                 return None;
             }
             *last = Some(now);
         }
-        private_directory(&self.directory).ok()?;
+        // One another user can reach would show them the report, and one they
+        // own could plant what is written.
+        if let Err(error) = crate::fs::private_directory(&self.directory) {
+            crate::log::error(&format!("rustnative: a crash report was not written: {error}"));
+            return None;
+        }
         // A report that cannot be removed is logged by `prune` and kept
         // outside the limit.
         prune(&self.directory, KEPT_REPORTS - 1);
@@ -364,7 +392,13 @@ impl Capture {
             contained,
         };
         let path = self.directory.join(format!("{id}.json"));
-        private_file(&path, serde_json::to_string_pretty(&report).ok()?.as_bytes()).ok()?;
+        let contents = serde_json::to_string_pretty(&report).ok()?;
+        let written = crate::fs::create_private_file(&path)
+            .and_then(|mut file| file.write_all(contents.as_bytes()));
+        if let Err(error) = written {
+            crate::log::error(&format!("rustnative: a crash report was not written: {error}"));
+            return None;
+        }
         Some(path)
     }
 }
@@ -422,25 +456,6 @@ fn remove_if_present(path: &Path) -> std::io::Result<()> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
         _ => Ok(()),
     }
-}
-
-/// Creates `directory` readable by this user alone where the host has
-/// permission bits; on Windows, `%LOCALAPPDATA%` is the user's already.
-fn private_directory(directory: &Path) -> std::io::Result<()> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(directory)
-}
-
-fn private_file(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    options.open(path)?.write_all(contents)
 }
 
 /// The reports in `directory`, newest first.
@@ -590,12 +605,58 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder.parent().unwrap());
     }
 
+    // Task 1.11 (U51c): the directory is checked as every private one is.
+    #[cfg(unix)]
+    #[test]
+    fn a_report_is_not_written_where_another_user_can_reach() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = scratch("open");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let capture = Capture::new(folder.clone(), "1");
+        assert!(capture.write("fatal", false, no_dump(), None).is_none());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0, "nothing was left there");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(capture.write("fatal", false, no_dump(), None).is_some(), "made private, it is");
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+
+    // U51c review 5: capture said it was on, and refused every report.
+    #[cfg(unix)]
+    #[test]
+    fn capture_is_not_installed_where_another_user_can_reach() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let folder = scratch("install-open");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let refused = install_in(folder.clone(), "1").expect_err("others can read it");
+        assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(refused.to_string().contains(&*folder.to_string_lossy()), "{refused}");
+        // Any other error is named as what it is.
+        let file = folder.join("file");
+        std::fs::write(&file, "").unwrap();
+        let blocked = install_in(file.join("crashes"), "1").expect_err("no directory fits there");
+        assert_ne!(blocked.kind(), std::io::ErrorKind::PermissionDenied, "{blocked}");
+        assert!(!installed(), "capture is off");
+        let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o755, "the rights of the application's directory are its own");
+        std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+
+    // U51c review 5
+    #[test]
+    fn an_id_without_a_directory_is_named_in_the_error() {
+        let refused = install("../escape", "1").expect_err("it is no plain name");
+        assert_eq!(refused.kind(), std::io::ErrorKind::NotFound);
+        assert!(refused.to_string().contains("../escape"), "{refused}");
+    }
+
     // L3-F6 review: reports from before the padded ids do not make every
     // new report the "oldest".
     #[test]
     fn pruning_keeps_new_reports_beside_older_named_ones() {
         let folder = scratch("old-names");
-        std::fs::create_dir_all(&folder).unwrap();
+        crate::fs::private_directory(&folder).unwrap();
         for time in 0..KEPT_REPORTS as u64 {
             // The old `{time}-{pid}` name, unpadded and from 2025.
             std::fs::write(folder.join(format!("{}-77.json", 1_740_000_000 + time)), "{}").unwrap();

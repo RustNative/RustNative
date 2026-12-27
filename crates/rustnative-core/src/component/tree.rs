@@ -222,8 +222,8 @@ pub struct ComponentTree {
     last_render_error: Option<RenderError>,
     /// Every error since [`Self::take_render_errors`] was last called.
     render_errors: Vec<RenderError>,
-    /// The distinct errors written to the error log so far.
-    logged_errors: Vec<RenderError>,
+    /// The distinct lines [`Self::log_once`] wrote so far.
+    logged_lines: Vec<String>,
     /// How many renders in a row ended before the tree settled.
     unsettled: u32,
     services: Services,
@@ -236,6 +236,24 @@ pub struct ComponentTree {
     state: Rc<RefCell<crate::persistence::StateCache>>,
     /// Each non-root component's parent — what environment lookup walks.
     parents: HashMap<ComponentId, ComponentId>,
+    /// The components taken out of the tree in the pass in progress.
+    ///
+    /// This is what decides whose a panic is that comes from work whose
+    /// component is gone ([`crate::Background`] outlives it). The rule: **it
+    /// belongs to the failure its component went with.** That is the failure
+    /// contained in the same pass by a boundary above the component. The
+    /// boundary takes everything below it away, so it makes no difference
+    /// whether the component went before that failure, in it or by it, nor
+    /// when the work panics: the panic is contained too, and reported as
+    /// that boundary's. It is nobody's, and goes to the panic policy, when
+    /// the component went without such a failure: none in that pass, one of
+    /// a boundary the component was not below, or one that went to the
+    /// policy itself, which every boundary on its way passed on.
+    ///
+    /// So each removal is noted here, `contain` settles what was below its
+    /// boundary, and the rest is forgotten when the pass ends, returning or
+    /// unwinding ([`Self::render_pass`]).
+    removed: HashMap<ComponentId, Removed>,
     /// Components that must render in the next pass, and why.
     dirty: HashMap<ComponentId, RenderCause>,
     /// Ancestors of dirty components in the pass in progress: reused, but
@@ -382,7 +400,7 @@ impl ComponentTree {
             pending_render_errors: Vec::new(),
             last_render_error: None,
             render_errors: Vec::new(),
-            logged_errors: Vec::new(),
+            logged_lines: Vec::new(),
             unsettled: 0,
             services,
             theme,
@@ -393,6 +411,7 @@ impl ComponentTree {
             paths: HashMap::from([(ComponentId::ROOT, state_root)]),
             state: Rc::new(RefCell::new(state)),
             parents: HashMap::new(),
+            removed: HashMap::new(),
             dirty: HashMap::new(),
             on_path: HashSet::new(),
             path_children: HashMap::new(),
@@ -485,12 +504,22 @@ impl ComponentTree {
     /// components, and readers of changed environment values — reusing
     /// every other component's previous output. With `force`, renders
     /// everything.
+    fn render_pass(&mut self, force: bool) -> Result<(), RenderError> {
+        let outcome =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.render_settled(force)));
+        // Whatever a boundary contained in this pass has what went with it;
+        // a panic that comes out here goes to the policy.
+        self.removed.clear();
+        outcome.unwrap_or_else(|payload| std::panic::resume_unwind(payload))
+    }
+
+    /// [`Self::render_pass`]'s own work.
     #[allow(
         clippy::expect_used,
         reason = "the standards audit's P1.20 finding requires an identity allocator to fail loudly on \
     /// exhaustion rather than silently wrap and reuse a live id"
     )]
-    fn render_pass(&mut self, force: bool) -> Result<(), RenderError> {
+    fn render_settled(&mut self, force: bool) -> Result<(), RenderError> {
         self.render_log.clear();
         let mut force = force || self.root_view.is_none();
         // A provided value can change while its provider renders, after a
@@ -896,20 +925,25 @@ impl ComponentTree {
     /// time it is found.
     fn keep_errors(&mut self, errors: Vec<RenderError>) {
         for error in &errors {
-            if self.logged_errors.contains(error) {
-                continue;
-            }
-            crate::log::error(&format!("rustnative-core: {error}"));
-            // ponytail: starts over at 256 distinct errors, so one may be
-            // written again; a run with that many has them in its log.
-            if self.logged_errors.len() == 256 {
-                self.logged_errors.clear();
-            }
-            self.logged_errors.push(error.clone());
+            self.log_once(format!("rustnative-core: {error}"));
         }
         self.render_errors.extend(errors);
         let extra = self.render_errors.len().saturating_sub(64);
         self.render_errors.drain(..extra);
+    }
+
+    /// Writes `line` to the error log, the first time.
+    fn log_once(&mut self, line: String) {
+        if self.logged_lines.contains(&line) {
+            return;
+        }
+        crate::log::error(&line);
+        // ponytail: starts over at 256 distinct lines, so one may be
+        // written again; a run with that many has them in its log.
+        if self.logged_lines.len() == 256 {
+            self.logged_lines.clear();
+        }
+        self.logged_lines.push(line);
     }
 
     /// Every error found since the last call, oldest first, where
@@ -1787,15 +1821,36 @@ impl ComponentTree {
         let mut changed = false;
         let mut completed = completed.into_iter();
         while let Some(completed_task) = completed.next() {
-            let CompletedTask { target, message, .. } = completed_task;
-            if !self.components.contains_key(&target) {
-                // A task that outlived its component: its panic hurt
-                // nothing still running.
+            // It went with a failure ([`Self::removed`]): this is more of
+            // it, cancelled or not.
+            if let (Some(removal), Err(payload)) =
+                (completed_task.contained_in(), &completed_task.message)
+            {
+                let message = crate::scheduler::panic_message(&**payload);
+                crate::crash::settle_deferred(&message, true);
+                self.record_failure(crate::Failure {
+                    component: removal.boundary.clone(),
+                    message,
+                    attempt: removal.attempt,
+                });
+                continue;
+            }
+            // Cancelled since the results were taken: by one delivered here,
+            // or by the boundary that contained one.
+            let cancelled = completed_task.is_cancelled();
+            let CompletedTask { target, message, outlives_target, .. } = completed_task;
+            let mounted = self.components.contains_key(&target);
+            if cancelled || (!mounted && !outlives_target) {
+                // Nobody waits for it, so its panic hurt nothing still
+                // running; it is only said.
                 if let Err(payload) = &message {
-                    crate::crash::settle_deferred(
-                        &crate::scheduler::panic_message(&**payload),
-                        true,
-                    );
+                    let text = crate::scheduler::panic_message(&**payload);
+                    crate::crash::settle_deferred(&text, true);
+                    let owner =
+                        self.paths.get(&target).map_or("a component that is gone", |path| path);
+                    self.log_once(format!(
+                        "rustnative-core: a cancelled task of {owner} had failed: {text}"
+                    ));
                 }
                 continue;
             }
@@ -1807,7 +1862,7 @@ impl ComponentTree {
                     // Its report waited for this (`catch_deferred`): written
                     // once, as contained or as the crash it is (L3-F6).
                     let text = crate::scheduler::panic_message(&*payload);
-                    if self.containing_boundary(target).is_none() {
+                    if !mounted || self.containing_boundary(target).is_none() {
                         // Going on to the panic policy: the other results
                         // wait for the next pump. Whoever pumps decided
                         // whether it contains a panic before calling.
@@ -2286,12 +2341,13 @@ impl ComponentTree {
             .collect::<Vec<_>>();
         self.components.insert(id, entry);
         self.dirty.entry(id).or_insert(RenderCause::Failure);
-        // The render's own panic is the one that continues; a second, from
-        // a cleanup of what it half-built, has already been reported.
-        let mut failure = None;
+        // The render's own panic is the one that continues.
+        let path = self.path_of(id);
+        let mut failures = Failures::new();
         for child in fresh {
-            self.teardown(child, &mut failure, true);
+            self.teardown(child, &mut failures, true);
         }
+        self.log_teardown(&path, failures);
     }
 
     fn commit_effects(&mut self) {
@@ -2362,15 +2418,15 @@ impl ComponentTree {
         effect.task_scope.cancel_all();
     }
 
-    /// Ends `entry`'s effects, each whatever the others do: a cleanup that
-    /// panics is kept in `failure` (the first one) and the rest still run,
-    /// so one bad callback cannot leave the others in place (L3-F3).
-    fn dispose_effects(entry: &mut ComponentEntry, failure: &mut Failed, contains: bool) {
+    /// Ends `entry`'s effects, each whatever the others do: the panic of a
+    /// cleanup is kept in `failures` and the rest still run, so one bad
+    /// callback cannot leave the others in place (L3-F3).
+    fn dispose_effects(entry: &mut ComponentEntry, failures: &mut Failures, contains: bool) {
         let mut effects = entry.effects.drain().collect::<Vec<_>>();
         effects.sort_unstable_by(|(one, _), (other, _)| one.cmp(other));
         for (_, mut effect) in effects {
             if let Some(cleanup) = effect.cleanup.take() {
-                keep_first(failure, crate::panic::catch(contains, cleanup));
+                failures.extend(crate::panic::catch(contains, cleanup).err());
             }
             effect.task_scope.cancel_all();
         }
@@ -2457,33 +2513,65 @@ impl ComponentTree {
         if id == ComponentId::ROOT {
             return;
         }
-        let mut failure = None;
-        self.teardown(id, &mut failure, false);
-        if let Some(payload) = failure {
+        let path = self.path_of(id);
+        let mut failures = Failures::new();
+        self.teardown(id, &mut failures, false);
+        if let Some(payload) = self.first_of_teardown(&path, failures) {
             std::panic::resume_unwind(payload);
         }
+    }
+
+    /// The panic that goes on out of the teardown of `path`, the first one;
+    /// the others are only said.
+    fn first_of_teardown(
+        &mut self,
+        path: &str,
+        mut failures: Failures,
+    ) -> Option<Box<dyn Any + Send>> {
+        let first = (!failures.is_empty()).then(|| failures.remove(0));
+        self.log_teardown(path, failures);
+        first
+    }
+
+    /// Says which cleanups failed while `path` was taken down for a failure
+    /// that is reported already.
+    fn log_teardown(&mut self, path: &str, failures: Failures) {
+        for payload in failures {
+            let message = crate::scheduler::panic_message(&*payload);
+            self.log_once(format!(
+                "rustnative-core: a cleanup failed as {path} was taken down: {message}"
+            ));
+        }
+    }
+
+    /// Notes in [`Self::removed`] that `entry`, component `id`'s, is out of
+    /// the tree. Before [`Self::forget`], which forgets its parent.
+    fn note_removed(&mut self, id: ComponentId, entry: &ComponentEntry) {
+        let contained = Arc::clone(&entry.task_scope.suspension().contained);
+        self.removed.insert(id, Removed { parent: self.parents.get(&id).copied(), contained });
     }
 
     /// Removes component `id` and its subtree. Structured ownership ends
     /// with the component lifetime: its tasks are cancelled here, and its
     /// animations are queued for the backend to stop for the same reason —
     /// neither may outlive its owner. A callback that panics does not stop
-    /// the rest; the first panic is left in `failure`.
-    fn teardown(&mut self, id: ComponentId, failure: &mut Failed, contains: bool) {
+    /// the rest; the panics are left in `failures`.
+    fn teardown(&mut self, id: ComponentId, failures: &mut Failures, contains: bool) {
         let Some(mut entry) = self.components.remove(&id) else {
             return;
         };
+        self.note_removed(id, &entry);
         self.paths.remove(&id);
         self.forget(id);
         self.animation_requests.borrow_mut().push_back(AnimationRequest::CancelOwner(id));
         entry.task_scope.cancel_all();
-        Self::dispose_effects(&mut entry, failure, contains);
+        Self::dispose_effects(&mut entry, failures, contains);
         let mut children = entry.children.values().copied().collect::<Vec<_>>();
         children.sort_unstable();
         for child in children {
-            self.teardown(child, failure, contains);
+            self.teardown(child, failures, contains);
         }
-        keep_first(failure, crate::panic::catch(contains, || entry.component.unmounted()));
+        failures.extend(crate::panic::catch(contains, || entry.component.unmounted()).err());
     }
 
     /// Drops the invalidation and environment bookkeeping of a removed
@@ -2547,12 +2635,13 @@ const RENDER_PASSES: usize = Node::MAX_DEPTH;
 
 impl Drop for ComponentTree {
     fn drop(&mut self) {
-        let mut failure = None;
-        self.teardown(ComponentId::ROOT, &mut failure, false);
+        let path = self.path_of(ComponentId::ROOT);
+        let mut failures = Failures::new();
+        self.teardown(ComponentId::ROOT, &mut failures, false);
         // A task still in the pool can hold the pool itself (a `deferred`
         // keeps its `Background`), so nothing else would ever drop it (M7).
         self.local.shutdown();
-        if let Some(payload) = failure {
+        if let Some(payload) = self.first_of_teardown(&path, failures) {
             if !std::thread::panicking() {
                 std::panic::resume_unwind(payload);
             }
@@ -2560,18 +2649,20 @@ impl Drop for ComponentTree {
     }
 }
 
-/// The first panic a teardown caught, to resume once it has finished.
-type Failed = Option<Box<dyn Any + Send>>;
+/// The panics a teardown caught, in order: it finishes whatever fails.
+type Failures = Vec<Box<dyn Any + Send>>;
+
+/// A component taken out of the tree ([`ComponentTree::removed`]).
+struct Removed {
+    /// The parent it had, which may have been taken out too.
+    parent: Option<ComponentId>,
+    /// Where its background work looks for the failure it went with.
+    contained: crate::scheduler::suspend::Contained,
+}
 
 /// A child whose output its parent handed to another child, with the root
 /// it had then: id, and hidden and item index as it set them itself.
 type Handed = (ComponentId, NodeId, (bool, Option<usize>));
-
-fn keep_first(failure: &mut Failed, outcome: std::thread::Result<()>) {
-    if let Err(payload) = outcome {
-        failure.get_or_insert(payload);
-    }
-}
 
 /// Rewrites every node an authored view directly contributed (i.e., every
 /// node id with no owner yet; one that has an owner came from a

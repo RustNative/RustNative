@@ -108,6 +108,8 @@ pub enum Mutation {
     LeakPerClick,
     /// Tab moves focus backwards and Shift+Tab forwards.
     TabBackwards,
+    /// Tab leaves the list it moves in scrolled to its start.
+    TabUnseen,
     /// A key with a modifier goes to the focused field, never to a
     /// command's shortcut.
     ShortcutToField,
@@ -214,6 +216,12 @@ pub const ALL: &[Case] = &[
         suites::tab_moves_focus_in_order,
         || MutantHost::new(Mutation::TabBackwards),
         "Tab follows the order",
+    ),
+    (
+        "tab_scrolls_the_focused_control_into_view",
+        suites::tab_scrolls_the_focused_control_into_view,
+        || MutantHost::new(Mutation::TabUnseen),
+        "the list was scrolled to the last control",
     ),
     (
         "a_shortcut_reaches_its_command_before_the_focused_field",
@@ -463,6 +471,11 @@ impl Driver for MutantDriver {
             Mutation::TabBackwards if key == KeyCode::Tab => {
                 let modifiers = KeyModifiers { shift: !modifiers.shift, ..modifiers };
                 self.inner.press(key, modifiers)
+            }
+            Mutation::TabUnseen if key == KeyCode::Tab => {
+                self.inner.press(key, modifiers)?;
+                self.inner.scroll("list", -10_000);
+                Ok(())
             }
             Mutation::ShortcutToField if modifiers.ctrl || modifiers.alt || modifiers.meta => {
                 let focused = self.inner.0.realized().focused();

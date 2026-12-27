@@ -8,8 +8,8 @@ use std::time::Duration;
 use rustnative_core::environment::keys;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibleAction, ColumnStyle, Command, CommandId,
-    Component, ComponentContext, Composition, Event, InputInterest, KeyCode, KeyModifiers,
-    LayoutStyle, Lifecycle, Node, Shortcut, Size, SizeMode,
+    Component, ComponentContext, Composition, EdgeInsets, Event, InputInterest, KeyCode,
+    KeyModifiers, LayoutStyle, Lifecycle, Node, Overflow, Shortcut, Size, SizeMode,
 };
 
 use super::{Probe, is, run, window};
@@ -23,6 +23,9 @@ const SAVE: CommandId = CommandId::new("conformance.save");
 pub(crate) enum Scene {
     /// Three focusable controls in a column.
     Focus,
+    /// Eight buttons in a list lower than they are, at the end of a page
+    /// lower than what it holds.
+    Lists,
     /// A field, and a Ctrl+S command.
     Shortcut,
     /// The window's width, read from the environment.
@@ -73,6 +76,26 @@ impl Component for Recorder {
                     Node::button("third", "Third"),
                 ],
             ),
+            Scene::Lists => {
+                let scrolls = ColumnStyle::new().overflow(Overflow::Scroll);
+                let high = |height| LayoutStyle::new().height(SizeMode::Fixed(height));
+                let rows = (0..8).map(|n| {
+                    Node::button_with_layout(format!("row-{n}"), format!("Row {n}"), high(32))
+                });
+                // Of its own height: a terminal's window may be higher than
+                // everything here.
+                let page = Node::column_with_layout(
+                    "page",
+                    [
+                        Node::label_with_layout("above", "Above", high(96)),
+                        Node::column_with_layout("list", rows, high(160), scrolls),
+                    ],
+                    high(200),
+                    scrolls,
+                );
+                let bare = ColumnStyle::new().padding(EdgeInsets::all(0));
+                Node::column_with_layout("root", [page], LayoutStyle::new(), bare)
+            }
             Scene::Shortcut => {
                 context.command(
                     Command::new(SAVE, "Save").shortcut(Shortcut::ctrl(KeyCode::Character('s'))),
@@ -193,6 +216,43 @@ pub fn tab_moves_focus_in_order(host: &mut impl ConformanceHost) {
         assert_eq!(seen, ["first", "second", "third"], "{name}: Tab follows the order");
         driver.press(KeyCode::Tab, KeyModifiers { shift: true, ..KeyModifiers::default() })?;
         assert_eq!(driver.focused()?.as_deref(), Some("second"), "{name}: Shift+Tab goes back");
+        Ok(())
+    });
+}
+
+/// Tab scrolls the control it moves to into view, in every container around
+/// it, and leaves alone what is seen already.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot press
+/// keys there and the gap is not declared.
+pub fn tab_scrolls_the_focused_control_into_view(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "tab_scrolls_the_focused_control_into_view", Scene::Lists, |driver, _| {
+        // Some hosts scroll to the focus over a few frames.
+        let settle = Duration::from_secs(1);
+        let offsets =
+            |driver: &dyn Driver| (driver.scroll_offset("list"), driver.scroll_offset("page"));
+        let start = offsets(driver);
+        driver.press(KeyCode::Tab, KeyModifiers::default())?;
+        driver.advance(settle);
+        assert_eq!(offsets(driver), start, "{name}: the first control was seen already");
+        for _ in 0..7 {
+            driver.press(KeyCode::Tab, KeyModifiers::default())?;
+        }
+        driver.advance(settle);
+        assert_eq!(driver.focused()?.as_deref(), Some("row-7"), "{name}: the last control");
+        let end = offsets(driver);
+        assert!(end.0 > start.0, "{name}: the list was scrolled to the last control");
+        assert!(end.1 > start.1, "{name}: the page was scrolled to the last control");
+        let back = KeyModifiers { shift: true, ..KeyModifiers::default() };
+        for _ in 0..7 {
+            driver.press(KeyCode::Tab, back)?;
+        }
+        driver.advance(settle);
+        assert_eq!(driver.focused()?.as_deref(), Some("row-0"), "{name}: the first control");
+        assert!(offsets(driver).0 < end.0, "{name}: the list was scrolled back to the first");
         Ok(())
     });
 }

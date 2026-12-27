@@ -7,7 +7,8 @@
 //! request flow over it. Each backend documents its mapping in
 //! `docs/conformance/permissions.md`.
 
-use crate::services::ServiceError;
+use crate::contracts::ServiceError;
+use crate::lock::Lock;
 
 /// A protected resource an application must be allowed to use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -88,7 +89,7 @@ pub trait PermissionService: Send + Sync {
 /// backend. `request` moves `NotAsked` to the configured answer.
 #[derive(Debug, Default)]
 pub struct FixedPermissions {
-    states: parking_lot::Mutex<std::collections::HashMap<Permission, PermissionState>>,
+    states: Lock<std::collections::HashMap<Permission, PermissionState>>,
     answers: std::collections::HashMap<Permission, PermissionState>,
 }
 

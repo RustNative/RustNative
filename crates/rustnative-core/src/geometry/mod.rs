@@ -9,6 +9,7 @@
 mod constraints;
 mod grid;
 mod scroll;
+mod viewport;
 
 pub(crate) use constraints::ResolvedContainerStyle;
 pub use constraints::{ColumnStyle, Constraints, LayoutStyle, RowStyle};
@@ -19,3 +20,4 @@ pub use rustnative_types::geometry::{
 };
 pub use scroll::{ContentSize, ScrollOffset};
 pub(crate) use scroll::{HOST_LENGTH, MAX_LENGTH, beyond_place, origin_near, place_from};
+pub use viewport::{ScrollPort, content_clip, scroll_into_view};

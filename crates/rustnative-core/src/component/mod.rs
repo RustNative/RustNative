@@ -30,7 +30,7 @@ pub use invalidation::{RenderCause, RenderRecord};
 pub use pure::{Pure, PureComponent};
 pub use tree::{ComponentTree, Deferred};
 
-pub(crate) use context::WindowCommand;
+pub(crate) use context::{RootTree, WindowCommand};
 
 use crate::event::Event;
 use crate::node::Node;

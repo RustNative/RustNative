@@ -42,10 +42,8 @@ fn store<T: 'static>(name: &str, value: T) -> Store<T> {
 /// height its parent has to give; where the parent sizes to its content
 /// (which asks a virtual list for its height and gets 0, as it does not
 /// measure its items), it is as high as its items, up to `most` of them.
-/// A given `height` replaces both.
-// ponytail: that is a least height, so a parent lower than it does not make
-// the list lower and clips its end. Only the layout engine knows both
-// heights; a list there needs `height`.
+/// That is a least height, which layout takes back from a virtual list in a
+/// parent lower than it. A given `height` replaces both.
 fn list(
     key: &str,
     count: usize,
@@ -860,8 +858,7 @@ pub struct ListViewProps {
     /// The bound selection.
     pub selected: Store<Option<usize>>,
     /// Its height; `None` fills the parent, or, where the parent sizes to
-    /// its content, is as high as the rows, up to ten. It is never lower than
-    /// that: in a parent that is, give the height, or its end is cut off.
+    /// its content, is as high as the rows, up to ten.
     pub height: Option<u32>,
 }
 
@@ -1020,8 +1017,6 @@ pub struct SectionedViewProps {
     pub sections: Vec<Section>,
     /// Its height; `None` fills the parent, or, where the parent sizes to
     /// its content, is as high as the sections (by estimate), up to three.
-    /// It is never lower than that: in a parent that is, give the height, or
-    /// its end is cut off.
     pub height: Option<u32>,
 }
 
@@ -1124,8 +1119,7 @@ pub struct DataTableProps {
     pub sort: Store<Sort>,
     /// The height of the rows' list, under the headers; `None` fills the
     /// parent, or, where the parent sizes to its content, is as high as the
-    /// rows, up to ten. It is never lower than that: in a parent that is, give
-    /// the height, or its end is cut off.
+    /// rows, up to ten.
     pub height: Option<u32>,
 }
 

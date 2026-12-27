@@ -53,8 +53,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
-
+use crate::lock::Lock;
 use crate::persistence::{WRITER_WAIT, Writing, busy};
 use crate::{ServiceError, StateChange, StateStore};
 
@@ -82,7 +81,7 @@ pub struct FileStateStore {
     directory: PathBuf,
     /// The writers of this process that share this store wait here, in turn,
     /// rather than ask for the file over and over.
-    writer: Arc<Mutex<()>>,
+    writer: Arc<Lock<()>>,
 }
 
 impl FileStateStore {
@@ -137,8 +136,9 @@ impl FileStateStore {
         write: impl FnOnce() -> Result<T, ServiceError>,
     ) -> Result<T, ServiceError> {
         let _writing = Writing::enter()?;
+        // Of both waits together. A system with files to lock has a clock.
         let deadline = Instant::now() + WRITER_WAIT;
-        let _turn = self.writer.try_lock_until(deadline).ok_or_else(busy)?;
+        let _turn = self.writer.try_lock_for(WRITER_WAIT).ok_or_else(busy)?;
         let path = self.directory.join(LOCK);
         let _locked = loop {
             match crate::fs::try_lock(&path) {

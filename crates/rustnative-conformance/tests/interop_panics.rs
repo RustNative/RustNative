@@ -17,7 +17,7 @@ fn a_panic_that_an_exported_function_answers_is_reported_as_contained() {
     let folder = std::env::temp_dir()
         .join(format!("rustnative-interop-panics-{}", std::process::id()))
         .join("crashes");
-    crash::install_in(folder.clone(), "1.0.0");
+    crash::install_in(folder.clone(), "1.0.0").unwrap();
 
     assert_eq!(guard(|| panic!("answered on purpose")), status::PANICKED);
     // U51 review 1: it decides for itself alone. A window's callback inside it

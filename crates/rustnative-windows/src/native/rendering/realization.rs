@@ -32,9 +32,10 @@
 use std::collections::{BTreeSet, HashMap};
 
 use rustnative_core::{
-    AnimatedProperty, AnimatedValue, ControlState, Frame, LayoutCache, LayoutEngine, NodeId,
-    NodeKind, Overflow, Point, Rect, Scalar, Size, StyleOverride, Theme, Transition, TreeDiff,
-    TreeNode, TreeOp, TreeSnapshot, VirtualRange, VisualStyle,
+    AnimatedProperty, AnimatedValue, ContentSize, ControlState, Frame, LayoutCache, LayoutEngine,
+    LayoutResult, NodeId, NodeKind, Overflow, Point, Rect, Scalar, ScrollPort, Size, StyleOverride,
+    Theme, Transition, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualRange, VisualStyle,
+    scroll_into_view,
 };
 use windows_sys::Win32::Foundation::{HWND, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::HFONT;
@@ -585,6 +586,55 @@ impl Renderer {
             if !self.virtual_lists.is_empty() {
                 self.update_visible_ranges();
             }
+        }
+    }
+
+    /// Scrolls the containers around `id` so that it is seen
+    /// ([`scroll_into_view`]), without rerendering.
+    pub(crate) fn reveal(&mut self, id: NodeId) {
+        // From the window's root down to the node: where each is drawn on the
+        // screen, mirrored where Windows mirrors it, and what the node is
+        // seen through.
+        let mut path = vec![id];
+        while let Some(parent) =
+            path.last().and_then(|id| self.snapshot.get(*id)).and_then(|node| node.parent)
+        {
+            path.push(parent);
+        }
+        path.reverse();
+        let result = self.layout_cache.result();
+        let base = self.direction.base();
+        let mut origin = Point::new(0, 0);
+        let mut around = Vec::new();
+        for (depth, &id) in path.iter().enumerate() {
+            let Some(rect) = result.physical_rect(&self.snapshot, base, id) else { return };
+            let at = origin.moved_by(Point::new(rect.x, rect.y));
+            let overflow = self.overflow_of(id).unwrap_or_default();
+            let direction = LayoutResult::direction_of(&self.snapshot, base, id);
+            let (offset, from) = (self.scroll.offset(id), self.scroll.origin(id));
+            // Only a container asked to scroll does.
+            let range = match overflow {
+                Overflow::Scroll => self.scroll.range(id),
+                Overflow::Visible | Overflow::Clip => ContentSize::default(),
+            };
+            let beyond = path
+                .get(depth + 1)
+                .and_then(|child| index_of(&self.snapshot, *child))
+                .map_or((0, 0), |index| self.virtual_lists.beyond(id, index, from));
+            let viewport = Rect::new(at.x, at.y, rect.width, rect.height);
+            around.push((id, ScrollPort { viewport, direction, offset, beyond, range, overflow }));
+            origin = at.moved_by(offset.physical_shift(from, direction));
+        }
+        let Some((_, target)) = around.pop() else { return };
+        around.reverse();
+        let offsets = scroll_into_view(target.viewport, around.iter().map(|(_, port)| *port));
+        for ((id, port), offset) in around.into_iter().zip(offsets) {
+            if offset != port.offset && self.scroll.scroll_to(id, offset) {
+                self.place_content(id, port.viewport);
+            }
+        }
+        if !self.virtual_lists.is_empty() {
+            self.update_visible_ranges();
         }
     }
 

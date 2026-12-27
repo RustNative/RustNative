@@ -257,6 +257,66 @@ fn focus_in_nested_containers_scrolls_each_only_as_far_as_it_must() {
     assert!(row(&terminal, 5).contains("b 9"), "{}", terminal.text());
 }
 
+// A4: a press moved the focus to what was pressed, and that out from under
+// the pointer when a part of it was scrolled away.
+#[test]
+fn a_press_scrolls_nothing() {
+    let (_, mut terminal) = launch(20, 6, |_| {
+        let panels = (0..4).map(|n| {
+            let info = AccessibilityInfo::new(AccessibilityRole::Group);
+            column(
+                &format!("panel-{n}"),
+                3,
+                Overflow::Clip,
+                [Node::label(format!("text-{n}"), "text")],
+            )
+            .with_accessibility(info.name("panel").focusable(true))
+        });
+        common::dense("root", [column("list", 4, Overflow::Scroll, panels)])
+    });
+    terminal.wheel(3, 2, true);
+    assert_eq!(rows_scrolled(&terminal, "list"), 3);
+    terminal.click(2, 3);
+    assert_eq!(terminal.focused_key().as_deref(), Some("panel-2"), "its first row is pressed");
+    assert_eq!(rows_scrolled(&terminal, "list"), 3, "{}", terminal.text());
+    terminal.press_tab();
+    assert_eq!(rows_scrolled(&terminal, "list"), 8, "Tab scrolls to all of the next one");
+}
+
+// U51c review 9: with one stop, Tab goes to where the focus is, and moves
+// nothing.
+#[test]
+fn a_tab_that_leaves_the_focus_where_it_is_scrolls_nothing() {
+    let (_, mut terminal) = launch(20, 6, |_| {
+        let labels = (0..20).map(|n| Node::label(format!("text-{n}"), "text"));
+        let children = std::iter::once(Node::button("only", "Only")).chain(labels);
+        common::dense("root", [column("list", 4, Overflow::Scroll, children)])
+    });
+    terminal.press_tab();
+    assert_eq!(terminal.focused_key().as_deref(), Some("only"));
+    terminal.wheel(3, 2, true);
+    let before = rows_scrolled(&terminal, "list");
+    assert!(before > 0);
+    terminal.press_tab();
+    assert_eq!(terminal.focused_key().as_deref(), Some("only"));
+    assert_eq!(rows_scrolled(&terminal, "list"), before, "{}", terminal.text());
+}
+
+// A2 (U38): the label beside a mark, and a link, were on one line whatever
+// the width, and the rest of the text was cut off.
+#[test]
+fn a_label_beside_a_mark_goes_on_under_itself() {
+    let (_, terminal) = launch(20, 6, |_| {
+        common::dense(
+            "root",
+            [Node::checkbox("agree", "one two three four", false), Node::label("after", "after")],
+        )
+    });
+    assert_eq!(row(&terminal, 0).trim_end(), "[ ] one two three");
+    assert_eq!(row(&terminal, 1).trim_end(), "    four");
+    assert_eq!(row(&terminal, 2).trim_end(), "after");
+}
+
 fn forty(_: &str) -> Node {
     common::dense("root", [column("list", 5, Overflow::Scroll, buttons("b", 40))])
 }

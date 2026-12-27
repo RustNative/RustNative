@@ -260,6 +260,19 @@ impl Control {
         !matches!(self, Self::Progress { .. } | Self::Separator | Self::Image { .. })
     }
 
+    /// The text it shows on as many lines as its width takes: the label
+    /// beside a check box, a radio button or a switch, and a link's text.
+    #[must_use]
+    pub fn wrapping_text(&self) -> Option<&str> {
+        match self {
+            Self::Checkbox { label: text, .. }
+            | Self::Radio { label: text, .. }
+            | Self::Toggle { label: text, .. }
+            | Self::Link { text } => Some(text),
+            _ => None,
+        }
+    }
+
     /// Its text as it reads — a label, a link's text, the chosen option, a
     /// date — or `None` when it has none.
     #[must_use]

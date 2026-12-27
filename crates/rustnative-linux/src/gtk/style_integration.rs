@@ -150,7 +150,7 @@ fn every_control_kind_is_its_gtk_widget_and_reports_once() {
         for (key, type_name) in [
             ("check", "GtkCheckButton"),
             ("radio-a", "GtkCheckButton"),
-            ("toggle", "RnLayout"),
+            ("toggle", "GtkBox"),
             ("slider", "GtkScale"),
             ("progress", "GtkProgressBar"),
             ("select", "GtkDropDown"),

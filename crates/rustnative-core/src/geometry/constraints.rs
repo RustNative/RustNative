@@ -343,17 +343,21 @@ pub(crate) struct ResolvedContainerStyle {
     pub(crate) padding: EdgeInsets,
     pub(crate) gap: i32,
     pub(crate) align_items: Alignment,
+    /// Whether what does not fit is scrolled to.
+    pub(crate) scrolls: bool,
 }
 
 impl From<ColumnStyle> for ResolvedContainerStyle {
     fn from(style: ColumnStyle) -> Self {
-        Self { padding: style.padding, gap: style.gap, align_items: style.align_items }
+        let ColumnStyle { padding, gap, align_items, overflow } = style;
+        Self { padding, gap, align_items, scrolls: overflow == Overflow::Scroll }
     }
 }
 
 impl From<RowStyle> for ResolvedContainerStyle {
     fn from(style: RowStyle) -> Self {
-        Self { padding: style.padding, gap: style.gap, align_items: style.align_items }
+        let RowStyle { padding, gap, align_items, overflow } = style;
+        Self { padding, gap, align_items, scrolls: overflow == Overflow::Scroll }
     }
 }
 

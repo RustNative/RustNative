@@ -169,12 +169,6 @@ pub(crate) fn resume(payload: Box<dyn std::any::Any + Send>) -> ! {
     resume_unwind(payload)
 }
 
-/// The cancellation this thread unwound with was caught, by something other
-/// than [`catch`].
-pub(crate) fn cancelled() {
-    panicking::set_cancelling(false);
-}
-
 /// Whether this thread unwinds because offloaded work was dropped before it
 /// ran to completion ([`Offloaded`](crate::scheduler::Offloaded)): a
 /// cancellation, which a destructor that reports panics leaves out.

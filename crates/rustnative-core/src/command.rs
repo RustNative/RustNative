@@ -58,22 +58,19 @@
 //! assert_eq!(save.shortcut_label().as_deref(), Some(label));
 //! ```
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::identity::ComponentId;
 use crate::input::{KeyCode, KeyModifiers};
+use crate::lock::{Guard, Lock};
 
 /// The command names this process accepts off a wire, each kept once for
 /// the life of the process: the commands its components have declared and
 /// the ones [`crate::wire::accept_commands`] named. A bounded set — the
 /// commands an application has — never names a peer sent (`L3-RP3`).
-fn accepted() -> std::sync::MutexGuard<'static, std::collections::HashSet<&'static str>> {
-    static NAMES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<&'static str>>> =
-        std::sync::OnceLock::new();
-    NAMES
-        .get_or_init(std::sync::Mutex::default)
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn accepted() -> Guard<'static, HashSet<&'static str>> {
+    static NAMES: std::sync::OnceLock<Lock<HashSet<&'static str>>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(Lock::default).lock()
 }
 
 /// Accepts `commands` as names a tree read off a wire may bind to.

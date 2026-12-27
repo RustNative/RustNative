@@ -96,6 +96,13 @@ impl IntrinsicMeasurer for WindowsIntrinsicMeasurer {
         (u64::from(self.dpi) << 32) | u64::from(self.text_scale.to_bits())
     }
 
+    /// `DrawTextW`, which draws every label and button here, breaks between
+    /// words and between full-width characters, and cuts off the end of a
+    /// word wider than its line.
+    fn breaks_inside_words(&self) -> bool {
+        false
+    }
+
     fn measure_foreign(&self, kind: &str) -> Size {
         super::foreign::preferred_size(kind).unwrap_or(Size::new(0, 0))
     }
@@ -308,6 +315,130 @@ mod tests {
         let size = measurer.measure(NodeKind::Label, Some(&huge), None);
         assert!(size.width > 0, "an enormous single line still measures to a usable width");
         assert!(size.height > 0);
+    }
+
+    // U51c second review 3: layout learns how narrow a text can be from its
+    // words, a word to a line, and that no word is broken here.
+    #[test]
+    fn words_a_line_each_measure_as_wide_as_the_widest() {
+        let window = TestWindow::new();
+        let measurer = WindowsIntrinsicMeasurer { window: window.hwnd, text_scale: 1.0, dpi: 96 };
+        let width = |text: &str, max| measurer.measure(NodeKind::Label, Some(text), max).width;
+        let widest = width("WWWWWWWW", None);
+        assert!(widest > width("iiiiiiiiii", None));
+        assert_eq!(width("iiiiiiiiii\nWWWWWWWW\nll", None), widest);
+        assert!(!measurer.breaks_inside_words());
+        assert_eq!(width("ll iiiiiiiiii WWWWWWWW", Some(1)), widest, "the word is not broken");
+    }
+
+    // U51c third review 2 and its run on Windows: layout keeps text without
+    // spaces as wide as 12 of its characters, which cuts it off where
+    // `DrawTextW` does not break it.
+    #[test]
+    fn text_without_spaces_is_never_narrower_than_it_is_drawn() {
+        use rustnative_core::{LayoutEngine, Node, NodeId, TreeSnapshot};
+
+        let window = TestWindow::new();
+        let measurer = WindowsIntrinsicMeasurer { window: window.hwnd, text_scale: 1.0, dpi: 96 };
+        let width = |text: &str, max| measurer.measure(NodeKind::Label, Some(text), max).width;
+        let (mut cut, mut whole) = (Vec::new(), Vec::new());
+        for (script, text) in [
+            ("Chinese", "漢字"),
+            ("Japanese", "ひらがなカタカナ"),
+            ("half-width katakana", "ｶﾀｶﾅﾓｼﾞ"),
+            ("full-width Latin", "ＡＢＣＤ"),
+            ("full-width signs", "￠￡￥"),
+            ("Thai", "ภาษาไทยง่ายมาก"),
+            ("Lao", "ພາສາລາວງ່າຍຫຼາຍ"),
+            ("Khmer", "ភាសាខ្មែរងាយស្រួល"),
+            ("Burmese", "မြန်မာစာလွယ်ကူသည်"),
+            ("Tibetan", "བོད་ཡིག་ནི་ལས་སླ་པོ་"),
+        ] {
+            let text = text.repeat(12);
+            // In a row with no room for it, it is as narrow as it ever is.
+            let children = [Node::label("text", &text), Node::button("open", "Open")];
+            let snapshot = TreeSnapshot::from_node(&Node::row("row", children)).unwrap();
+            let rects = LayoutEngine::new().layout_with(&snapshot, Size::new(40, 400), &measurer);
+            let given = rects[&NodeId::from_key("text")].width;
+            let drawn = width(&text, Some(given));
+            if i64::from(drawn) > i64::from(given) {
+                cut.push(format!("{script}: {drawn} wide in {given}"));
+            }
+            if i64::from(given) >= i64::from(width(&text, None)) {
+                whole.push(script);
+            }
+        }
+        assert!(
+            cut.is_empty(),
+            "`DrawTextW` cuts these off; `is_written_without_spaces` (layout/engine.rs) must \
+             count them as whole words: {cut:#?}"
+        );
+        // And what it does break makes room for what is beside it.
+        for script in ["Chinese", "Japanese", "Thai", "Burmese"] {
+            assert!(!whole.contains(&script), "{script} is kept in one line");
+        }
+    }
+
+    // U51c third review 2: a closed combo box takes the height of its font
+    // and its own frame, whatever height it is given.
+    #[test]
+    fn a_select_is_given_the_height_the_combo_box_takes() {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{MoveWindow, SendMessageW, WM_SETFONT};
+
+        use rustnative_core::Control;
+        let window = TestWindow::new();
+        let measurer = WindowsIntrinsicMeasurer { window: window.hwnd, text_scale: 1.0, dpi: 96 };
+        let items = vec!["one".to_owned(), "two".to_owned()];
+        let select = Control::Select { options: items, selected: Some(0) };
+        let mut wrong = Vec::new();
+        for size in [Typography::default().size, 20, 40] {
+            let typography = Typography { size, ..Typography::default() };
+            let line = measurer.measure_styled(NodeKind::Label, Some("0"), None, Some(&typography));
+            let given = measurer.measure_control(&select, None, Some(&typography));
+            let (combo, _) = super::super::rendering::native_controls::create(&select, window.hwnd)
+                .expect("a combo box");
+            let font = measuring_font(&typography, 1.0);
+            let (width, height) = (given.width.cast_signed(), given.height.cast_signed());
+            // SAFETY: a live window of this thread, and a font the cache of
+            // this module keeps.
+            let moved = unsafe {
+                SendMessageW(combo, WM_SETFONT, font as usize, 1);
+                MoveWindow(combo, 0, 0, width, height, 1)
+            };
+            assert_ne!(moved, 0, "the combo box took its place");
+            let rect = crate::native::util::window_rect(combo).expect("its rectangle");
+            let real = rect.bottom - rect.top;
+            // Never over what is below it, nor with a gap to it.
+            if !(height - 2..=height).contains(&real) {
+                wrong.push(format!(
+                    "font {size}: given {height}, takes {real}, its line is {}",
+                    line.height
+                ));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    // U51c second review 4: these were as high in every font.
+    #[test]
+    fn a_control_of_lines_is_as_high_as_they_are_in_its_font() {
+        use rustnative_core::Control;
+        let window = TestWindow::new();
+        let measurer = WindowsIntrinsicMeasurer { window: window.hwnd, text_scale: 1.0, dpi: 96 };
+        let large = Typography { size: 40, ..Typography::default() };
+        let line = |font| measurer.measure_styled(NodeKind::Label, Some("0"), None, font).height;
+        let items = || vec!["one".to_owned(), "two".to_owned(), "three".to_owned()];
+        for (control, lines) in [
+            (Control::Select { options: items(), selected: None }, 1),
+            (Control::ListBox { items: items(), selected: None }, 3),
+            (Control::Spinner { value: 1, min: 0, max: 9 }, 1),
+            (Control::MultilineText { value: String::new() }, 4),
+        ] {
+            let height = |font| measurer.measure_control(&control, None, font).height;
+            assert!(height(Some(&large)) >= lines * line(Some(&large)), "{control:?}");
+            assert!(height(None) >= lines * line(None), "{control:?}");
+            assert!(height(Some(&large)) > height(None), "{control:?}");
+        }
     }
 
     // L6-F29: `&` was measured as the mark of a shortcut, so not at all.

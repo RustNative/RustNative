@@ -17,7 +17,7 @@ pub use input::{
     a_lifecycle_change_reaches_the_root, a_paste_inserts_into_the_field,
     a_resize_reaches_the_window_width, a_shortcut_reaches_its_command_before_the_focused_field,
     an_accessibility_invoke_reaches_the_node, composed_text_arrives_once, hovering_enters_the_node,
-    tab_moves_focus_in_order,
+    tab_moves_focus_in_order, tab_scrolls_the_focused_control_into_view,
 };
 
 use std::cell::{Cell, RefCell};
@@ -847,6 +847,7 @@ pub fn all(host: &mut impl ConformanceHost) {
     no_message_after_unmount(host);
     mount_unmount_returns_to_baseline(host);
     tab_moves_focus_in_order(host);
+    tab_scrolls_the_focused_control_into_view(host);
     a_shortcut_reaches_its_command_before_the_focused_field(host);
     a_resize_reaches_the_window_width(host);
     a_lifecycle_change_reaches_the_root(host);
@@ -872,6 +873,7 @@ pub const NAMES: &[&str] = &[
     "no_message_after_unmount",
     "mount_unmount_returns_to_baseline",
     "tab_moves_focus_in_order",
+    "tab_scrolls_the_focused_control_into_view",
     "a_shortcut_reaches_its_command_before_the_focused_field",
     "a_resize_reaches_the_window_width",
     "a_lifecycle_change_reaches_the_root",

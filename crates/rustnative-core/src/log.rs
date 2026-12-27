@@ -17,12 +17,17 @@
 //! entered is then in the log: key a node by an identifier instead. A URL
 //! in a line loses its credentials, query and fragment, and the person's home
 //! directory is `~`. What an application says itself is otherwise written as
-//! it is: the message of a panic that a boundary contained, the error of a
-//! page that did not load or of a store that did not save. Keep what a person
-//! typed out of those.
+//! it is: the message of a panic that a boundary contained, and of one in a
+//! cleanup, in an `unmounted` or in a cancelled task, the error of a page that
+//! did not load or of a store that did not save. Keep what a person typed out
+//! of those.
 //!
-//! A mistake is written once for each window it is made in, so a server that
-//! holds its visitors' trees (Live) writes it once for each session.
+//! A mistake is written once for each window it is made in, and so is the
+//! panic of a cleanup or of a cancelled task that fails nothing more: once
+//! for each distinct line, so one whose text changes each time is written
+//! each time. A window remembers 256 lines and then starts over, and writes
+//! again what still happens. A server that holds its visitors' trees (Live)
+//! writes a line once for each session.
 
 use std::io::Write;
 use std::path::PathBuf;

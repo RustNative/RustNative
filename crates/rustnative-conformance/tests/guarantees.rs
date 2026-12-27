@@ -2,8 +2,14 @@
 //! (`docs/guarantees.md`); Windows runs the same suites in
 //! `rustnative-windows`'s `native::guarantees_integration`.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use rustnative_conformance::host::HeadlessHost;
 use rustnative_conformance::suites;
+use rustnative_conformance::walk::{Step, Walk, steps};
+use rustnative_core::{Component, LayoutDirection, Locale, Rect, Size, Window};
+use rustnative_headless::{HeadlessApp, Query, QueryError};
 
 #[test]
 fn typing_renders_only_the_owning_component() {
@@ -35,6 +41,11 @@ fn mount_unmount_returns_to_baseline() {
 #[test]
 fn tab_moves_focus_in_order() {
     suites::tab_moves_focus_in_order(&mut HeadlessHost);
+}
+
+#[test]
+fn tab_scrolls_the_focused_control_into_view() {
+    suites::tab_scrolls_the_focused_control_into_view(&mut HeadlessHost);
 }
 
 #[test]
@@ -110,4 +121,41 @@ fn reduced_motion_arrives_at_once() {
 #[test]
 fn reduced_motion_ends_what_is_moving() {
     suites::reduced_motion_ends_what_is_moving(&mut HeadlessHost);
+}
+
+type Lies = (&'static str, [Rect; 3], LayoutDirection);
+
+/// Where each node of `walk` lies, what is seen of it and of its content, and
+/// how it reads, in one window that shows its trees in turn.
+fn walked(walk: &[Step]) -> Result<Vec<Vec<Lies>>, QueryError> {
+    let shown = Rc::new(RefCell::new(walk[0].view.clone()));
+    let own = Rc::clone(&shown);
+    let window = Window::new("walk", Size::new(400, 700));
+    let mut app = HeadlessApp::launch(window, move || Walk::new(Rc::clone(&own)));
+    let mut seen = Vec::new();
+    for step in walk {
+        *shown.borrow_mut() = step.view.clone();
+        app.application_mut().set_locale(Locale::new(step.locale));
+        app.click(&Query::key("next"))?;
+        let lies = |(key, _): &(&'static str, &'static str)| {
+            let node = app.find(&Query::key(*key))?;
+            Ok((*key, [node.window_rect, node.visible_rect, node.clip], node.direction))
+        };
+        seen.push(step.nodes.iter().map(lies).collect::<Result<_, _>>()?);
+    }
+    Ok(seen)
+}
+
+/// What a render changes is all it may leave another way than a window that
+/// shows the last tree alone, as on Windows and GTK.
+#[test]
+fn a_tree_lies_and_reads_the_same_whatever_was_shown_before() -> Result<(), QueryError> {
+    for seed in 0..40 {
+        let walk = steps(seed, 8);
+        for (at, (step, seen)) in walk.iter().zip(walked(&walk)?).enumerate() {
+            let fresh = walked(std::slice::from_ref(step))?.remove(0);
+            assert_eq!(seen, fresh, "seed {seed}, step {at}, in {}", step.locale);
+        }
+    }
+    Ok(())
 }

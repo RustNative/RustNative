@@ -2,10 +2,11 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 use std::time::Duration;
 
-use crate::services::ServiceError;
+use crate::contracts::ServiceError;
+use crate::lock::Lock;
 
 /// The longest a store here waits for another writer before it gives up with
 /// an error. A write holds the lock for milliseconds: only a process stopped
@@ -167,11 +168,11 @@ pub trait StateStore: Send + Sync {
 /// ```
 #[derive(Debug, Clone, Default)]
 pub struct MemoryStateStore {
-    values: Arc<Mutex<HashMap<String, Vec<u8>>>>,
-    quarantined: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    values: Arc<Lock<HashMap<String, Vec<u8>>>>,
+    quarantined: Arc<Lock<HashMap<String, Vec<u8>>>>,
     /// Held by whoever writes, for the whole of an update.
     // ponytail: one for every key; one a key if writers ever wait on it.
-    writer: Arc<parking_lot::Mutex<()>>,
+    writer: Arc<Lock<()>>,
 }
 
 impl MemoryStateStore {
@@ -189,32 +190,23 @@ impl MemoryStateStore {
     }
 
     fn put(&self, key: &str, value: Vec<u8>) {
-        self.values.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_owned(), value);
+        self.values.lock().insert(key.to_owned(), value);
     }
 
     fn take(&self, key: &str) -> Option<Vec<u8>> {
-        self.values.lock().unwrap_or_else(PoisonError::into_inner).remove(key)
+        self.values.lock().remove(key)
     }
 
     fn put_aside(&self, key: &str) {
         if let Some(value) = self.take(key) {
-            self.quarantined
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .insert(key.to_owned(), value);
+            self.quarantined.lock().insert(key.to_owned(), value);
         }
     }
 
     /// Every stored key, sorted — for tests asserting what was written.
     #[must_use]
     pub fn keys(&self) -> Vec<String> {
-        let mut keys = self
-            .values
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .keys()
-            .cloned()
-            .collect::<Vec<_>>();
+        let mut keys = self.values.lock().keys().cloned().collect::<Vec<_>>();
         keys.sort();
         keys
     }
@@ -222,13 +214,13 @@ impl MemoryStateStore {
     /// The value last set aside under `key` ([`StateStore::quarantine`]).
     #[must_use]
     pub fn quarantined(&self, key: &str) -> Option<Vec<u8>> {
-        self.quarantined.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned()
+        self.quarantined.lock().get(key).cloned()
     }
 }
 
 impl StateStore for MemoryStateStore {
     fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
-        Ok(self.values.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned())
+        Ok(self.values.lock().get(key).cloned())
     }
 
     fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
@@ -246,8 +238,7 @@ impl StateStore for MemoryStateStore {
     ) -> Result<(), ServiceError> {
         self.writing(|| {
             // Its own statement: `change` may load, which locks the values.
-            let stored =
-                self.values.lock().unwrap_or_else(PoisonError::into_inner).get(key).cloned();
+            let stored = self.values.lock().get(key).cloned();
             match change(stored.as_deref()) {
                 StateChange::Keep => {}
                 StateChange::Save(value) => self.put(key, value),
@@ -259,5 +250,26 @@ impl StateStore for MemoryStateStore {
 
     fn quarantine(&self, key: &str) -> Result<(), ServiceError> {
         self.writing(|| self.put_aside(key))
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+mod tests {
+    use super::*;
+    use crate::lock::call_out;
+
+    // E.2 beyond the scheduler (U35 fix round 1, review L2)
+    #[test]
+    fn a_wake_sent_while_a_state_store_is_written_is_caught() {
+        let store = MemoryStateStore::new();
+        let mut caught = false;
+        store
+            .update("key", &mut |_| {
+                caught = std::panic::catch_unwind(|| call_out("a wake")).is_err();
+                StateChange::Keep
+            })
+            .unwrap();
+        assert!(caught, "the store's lock is one `call_out` sees");
+        call_out("the store let go");
     }
 }

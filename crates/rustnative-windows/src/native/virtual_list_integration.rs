@@ -12,8 +12,8 @@ use std::rc::Rc;
 
 use rustnative_core::{
     Application, ColumnStyle, Component, ComponentContext, EdgeInsets, Event, ItemExtent,
-    LayoutStyle, Node, NodeId, Overflow, Size, SizeMode, VirtualListStyle, VirtualRange, Window,
-    WindowId,
+    LayoutDirection, LayoutStyle, Node, NodeId, Overflow, RowStyle, Size, SizeMode,
+    VirtualListStyle, VirtualRange, Window, WindowId,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowRect, WM_MOUSEWHEEL};
@@ -488,6 +488,137 @@ fn rows_past_two_to_the_31_pixels_are_where_they_are_scrolled_to() {
     far(&mut harness);
     assert_eq!(fixture.last_range().last_exclusive, 200_000_000, "the end is reached");
     in_place(&harness, 200_000_000 * u64::from(ROW) - height);
+}
+
+/// How many rows [`Ends`] has: more than 2^31 pixels of them, twice over.
+const FAR: usize = 250_000_000;
+
+/// A list that keeps its first and its last row rendered, wherever it is
+/// scrolled.
+struct Ends(VirtualRange);
+
+impl Component for Ends {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(VirtualRange { first: 0, last_exclusive: 0 })
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let between = self.0.indices().filter(|index| (1..FAR - 1).contains(index));
+        let rows = std::iter::once(0)
+            .chain(between)
+            .chain([FAR - 1])
+            .map(|index| Node::column(format!("row-{index}"), []).with_item_index(index));
+        Node::virtual_list("list", VirtualListStyle::new(FAR, ItemExtent::Fixed(ROW)), rows)
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::VisibleRangeChanged { range, .. } = event {
+            self.0 = range;
+        }
+    }
+}
+
+/// Scrolls to `key` as a move of the focus does, and says where it is then
+/// and where `around` shows its content: left, top, right, bottom.
+fn revealed(harness: &mut NativeHarness, key: &str, around: &str) -> [[i32; 4]; 2] {
+    harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+        runtime.renderer.reveal(NodeId::from_key(key));
+        super::virtual_list::after_render(runtime);
+    });
+    harness.pump();
+    [key, around].map(|key| {
+        let at = rect(harness.expect_control(WindowId::PRIMARY, key));
+        [at.left, at.top, at.right, at.bottom]
+    })
+}
+
+/// U51c on U20c: a row that no coordinate reaches from where the list is
+/// scrolled is held nearer than it lies, and the focus scrolled to where it
+/// is held.
+#[test]
+fn the_focus_scrolls_to_a_row_no_coordinate_reaches() {
+    let window = Window::new("both ends of a list", Size::new(320, 400));
+    let mut application = Application::new(Ends::new(()), window);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let end = format!("row-{}", FAR - 1);
+    let [row, list] = revealed(&mut harness, &end, "list");
+    // The end of the list may be a rounded device pixel from the row's.
+    assert!((row[3] - list[3]).abs() <= 1, "the last row, {row:?}, is at the end of {list:?}");
+    let [row, list] = revealed(&mut harness, "row-0", "list");
+    assert_eq!(row[1], list[1], "the first row is at the top");
+}
+
+/// The same of a column that is no virtual list, whose content host begins
+/// elsewhere once it is scrolled that far: its rows are placed again.
+#[test]
+fn the_focus_scrolls_to_a_row_past_the_reach_of_a_window() {
+    let mut application = Application::new(Plain, Window::new("rows", Size::new(320, 400)));
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let [row, list] = revealed(&mut harness, "row-1950", "list");
+    assert!((row[3] - list[3]).abs() <= 1, "the row, {row:?}, is at the end of {list:?}");
+    let [row, list] = revealed(&mut harness, "row-0", "list");
+    assert_eq!(row[1], list[1], "the first row is at the top");
+}
+
+/// Two rows that scroll sideways, one in the other, each reading as told.
+struct Sideways([LayoutDirection; 2]);
+
+impl Component for Sideways {
+    type Props = [LayoutDirection; 2];
+    type Message = ();
+    fn new(directions: [LayoutDirection; 2]) -> Self {
+        Self(directions)
+    }
+    fn props(&self) -> &[LayoutDirection; 2] {
+        &self.0
+    }
+    fn set_props(&mut self, directions: [LayoutDirection; 2]) {
+        self.0 = directions;
+    }
+    fn view(&self) -> Node {
+        let [around, inside] = self.0;
+        let scrolls = RowStyle::new().gap(0).padding(EdgeInsets::all(0)).overflow(Overflow::Scroll);
+        let wide =
+            |width| LayoutStyle::new().width(SizeMode::Fixed(width)).height(SizeMode::Fixed(20));
+        let cell =
+            |key: String, width| Node::column_with_layout(key, [], wide(width), ColumnStyle::new());
+        let cells = (0..6).map(|n| cell(format!("cell-{n}"), 80));
+        let inner = Node::row_with_layout("inner", cells, wide(150).direction(inside), scrolls);
+        let children = [cell("before".into(), 400), inner, cell("after".into(), 400)];
+        let layout = wide(0).width(SizeMode::Fill).direction(around);
+        Node::column("root", [Node::row_with_layout("outer", children, layout, scrolls)])
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+/// U51c on U20c: an offset counts from the content's start, which is at the
+/// right of a row that reads from there, and a row need not read as the one
+/// around it does.
+#[test]
+fn the_focus_scrolls_sideways_whichever_way_each_row_reads() {
+    let (ltr, rtl) = (LayoutDirection::Ltr, LayoutDirection::Rtl);
+    for directions in [[ltr, ltr], [rtl, rtl], [ltr, rtl], [rtl, ltr]] {
+        let window = Window::new("sideways", Size::new(320, 400));
+        let mut application = Application::new(Sideways::new(directions), window);
+        // SAFETY: `application` is declared first, so it outlives the harness.
+        let mut harness = unsafe { NativeHarness::attach(&mut application) };
+        for n in (0..6).chain((0..5).rev()) {
+            for around in ["inner", "outer"] {
+                let [cell, seen] = revealed(&mut harness, &format!("cell-{n}"), around);
+                // Two lengths are rounded to device pixels, one after another.
+                assert!(
+                    cell[0] >= seen[0] - 1 && cell[2] <= seen[2] + 1,
+                    "{directions:?}: cell {n}, {cell:?}, is seen in `{around}`, {seen:?}"
+                );
+            }
+        }
+    }
 }
 
 /// A list whose items are estimated measures the ones it realizes, and the

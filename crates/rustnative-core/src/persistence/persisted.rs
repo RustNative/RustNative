@@ -11,7 +11,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::store::{StateChange, StateStore, busy};
-use crate::services::ServiceError;
+use crate::contracts::ServiceError;
 
 /// One window's buffered view of the state store: what has been read (so a
 /// key is loaded from the medium once per run), and what has been written

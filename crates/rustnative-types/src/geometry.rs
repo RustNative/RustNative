@@ -89,6 +89,21 @@ impl Rect {
         }
         Size::new(extent(self.width), extent(self.height))
     }
+
+    /// The part of this rectangle inside `other`: an empty one, at the
+    /// nearest place inside both starts, when they do not meet.
+    #[must_use]
+    pub fn intersection(self, other: Self) -> Self {
+        let (x, y) = (self.x.max(other.x), self.y.max(other.y));
+        let end = |at: i32, length: i32| at.saturating_add(length);
+        let right = end(self.x, self.width).min(end(other.x, other.width));
+        let bottom = end(self.y, self.height).min(end(other.y, other.height));
+        if right <= x || bottom <= y {
+            Self::new(x, y, 0, 0)
+        } else {
+            Self::new(x, y, right.saturating_sub(x), bottom.saturating_sub(y))
+        }
+    }
 }
 
 /// How a node's width or height along one axis is determined.
@@ -306,5 +321,15 @@ mod tests {
         let insets = EdgeInsets::all(i32::MAX);
         assert_eq!(insets.horizontal(), i32::MAX);
         assert_eq!(insets.vertical(), i32::MAX);
+    }
+
+    #[test]
+    fn what_two_rectangles_share_is_empty_where_they_do_not_meet() {
+        let page = Rect::new(0, 0, 100, 50);
+        assert_eq!(page.intersection(Rect::new(80, 40, 40, 40)), Rect::new(80, 40, 20, 10));
+        assert_eq!(page.intersection(Rect::new(0, 50, 100, 10)), Rect::new(0, 50, 0, 0), "touch");
+        assert_eq!(page.intersection(Rect::new(20, -30, 10, 20)), Rect::new(20, 0, 0, 0), "above");
+        let far = Rect::new(i32::MAX - 5, 0, 10, 10);
+        assert_eq!(far.intersection(far).width, 5, "held at the last coordinate");
     }
 }

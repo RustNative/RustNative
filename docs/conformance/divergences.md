@@ -73,6 +73,16 @@ What the suites accept from more than one backend, and why:
   the component receives `Event::AccessibilityAction`; a native host whose
   control implements Invoke itself raises the control's click instead. The
   suite accepts either, exactly once.
+- **On GTK and Android a press scrolls to the focus too.** Everywhere a move
+  of the focus by the keyboard, the application or an accessibility client
+  scrolls the control into view (`tab_scrolls_the_focused_control_into_view`).
+  A press on a control that is partly out of view scrolls nothing on headless,
+  the terminal and Windows, where the framework does the scrolling; the
+  toolkit does it on GTK and Android, and does not ask what moved the focus.
+  No suite presses such a control: `Driver::click` activates a control
+  without a pointer on GTK, Windows and Android, so only headless
+  (`a_click_scrolls_nothing`) and the terminal (`a_press_scrolls_nothing`)
+  have a test of it, their own. That is owed work, with a line in OWED.md.
 - **A paste or a composition is one change on a native field.** The
   component receives the field's whole new value in `Event::TextChanged`,
   not one change per character.

@@ -50,8 +50,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use super::lock::{Lock, call_out};
 use super::{ExecutorHandle, LocalExecutor, Scheduler, TaskHandle, TaskId, TaskScope};
+use crate::lock::{Lock, call_out};
 use crate::panic::{WorkDropped, resume};
 
 /// How many items of one [`TaskScope::collect`] may wait undelivered before
@@ -333,7 +333,12 @@ impl TaskScope {
     /// data layer uses to fetch and cache on behalf of many components.
     #[must_use]
     pub fn background(&self) -> Background {
-        Background { scheduler: self.scheduler().clone(), local: Rc::clone(&self.inner.local) }
+        Background {
+            scheduler: self.scheduler().clone(),
+            local: Rc::clone(&self.inner.local),
+            owner: self.inner.target,
+            contained: Arc::clone(&self.inner.suspension.contained),
+        }
     }
 }
 
@@ -417,11 +422,22 @@ impl Scheduler {
 /// [`ComponentContext::background`](crate::ComponentContext::background).
 ///
 /// Work spawned here is owned by its [`TaskHandle`], not by a component:
-/// whoever spawns it decides when to cancel it.
+/// whoever spawns it decides when to cancel it. Its panic is a failure of
+/// the component the handle was obtained from, contained where that
+/// component's own would be. The work may outlive that component; a panic
+/// after it is gone goes to the application's panic policy, as whoever
+/// waits for the work is still there and would not learn of it. Where the
+/// component went in a pass in which a boundary above it contained a
+/// failure, the panic is a part of that failure, whichever of the two came
+/// first: contained, and reported as that boundary's.
 #[derive(Clone)]
 pub struct Background {
     scheduler: Scheduler,
     local: Rc<dyn LocalExecutor>,
+    /// The component a panic of the work is a failure of.
+    owner: crate::identity::ComponentId,
+    /// Whether a boundary has removed `owner`.
+    contained: super::suspend::Contained,
 }
 
 /// Equal when both run their UI-thread work on the same live component tree:
@@ -522,28 +538,6 @@ impl<T> Drop for Offloaded<T> {
     }
 }
 
-/// Polls a [`Background::spawn_local`] future, which has no task catch:
-/// it ends quietly when the future unwinds with [`WorkDropped`] (a
-/// cancellation, V1), and every other panic goes on as it was raised, its
-/// hook already run, so its crash report stands.
-struct EndOnDropped<F>(Pin<Box<F>>);
-
-impl<F: Future<Output = ()>> Future for EndOnDropped<F> {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        let future = self.0.as_mut();
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || future.poll(cx))) {
-            Ok(poll) => poll,
-            Err(payload) if payload.is::<WorkDropped>() => {
-                crate::panic::cancelled();
-                Poll::Ready(())
-            }
-            Err(payload) => resume(payload),
-        }
-    }
-}
-
 struct Detached;
 
 impl ExecutorHandle for Detached {
@@ -554,14 +548,26 @@ impl ExecutorHandle for Detached {
 }
 
 impl Background {
-    /// Runs `future` on the UI thread, delivering nothing.
+    /// Runs `future` on the UI thread, delivering nothing unless it
+    /// panics: that is delivered as any task's panic is.
     pub fn spawn_local(&self, future: impl Future<Output = ()> + 'static) -> TaskHandle {
         let id = TaskId::next(&self.scheduler.inner.next_id);
         let cancelled = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&cancelled);
+        let inner = Arc::clone(&self.scheduler.inner);
+        let owner = self.owner;
+        let contained = Arc::clone(&self.contained);
         let handle = self.local.spawn_local(Box::pin(async move {
-            if !flag.load(Ordering::Acquire) {
-                EndOnDropped(Box::pin(future)).await;
+            if flag.load(Ordering::Acquire) {
+                return;
+            }
+            let outcome = CatchUnwind::delivered(future).await;
+            // Offloaded work it awaited was dropped: cancelled (V1).
+            if dropped_work(&outcome) {
+                return;
+            }
+            if let Err(payload) = outcome {
+                inner.fail_background(owner, payload, &flag, contained);
             }
         }));
         TaskHandle { id, abort: Arc::from(handle), cancelled, settled: Arc::new(|_| {}) }

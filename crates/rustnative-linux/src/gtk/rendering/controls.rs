@@ -362,10 +362,16 @@ fn create_control(
             check.upcast()
         }
         Control::Toggle { .. } => {
-            let row = RnLayout::with_role(gtk::AccessibleRole::Generic);
+            // GTK's own row: its label wraps in the width layout gives it.
+            let row: gtk::Box = glib::Object::builder()
+                .property("accessible-role", gtk::AccessibleRole::Generic)
+                .property("spacing", 8)
+                .build();
             let switch = gtk::Switch::new();
+            switch.set_valign(gtk::Align::Center);
             let label = gtk::Label::new(None);
             label.set_xalign(0.0);
+            wrap(&label);
             switch.update_relation(&[gtk::accessible::Relation::LabelledBy(&[label.upcast_ref()])]);
             row.append(&switch);
             row.append(&label);
@@ -715,7 +721,7 @@ fn update_control(widget: &gtk::Widget, control: &Control) {
             }
         }
         Control::Toggle { label, on } => {
-            if let Some(row) = widget.downcast_ref::<RnLayout>() {
+            if let Some(row) = widget.downcast_ref::<gtk::Box>() {
                 let switch =
                     row.first_child().and_then(|child| child.downcast::<gtk::Switch>().ok());
                 let text = switch
@@ -732,7 +738,6 @@ fn update_control(widget: &gtk::Widget, control: &Control) {
                         switch.set_active(*on);
                     }
                 }
-                place_toggle(row);
             }
         }
         Control::Slider { value, min, max } => {
@@ -838,6 +843,9 @@ fn update_control(widget: &gtk::Widget, control: &Control) {
             if let Some(link) = widget.downcast_ref::<gtk::Button>() {
                 if link.label().as_deref() != Some(text.as_str()) {
                     link.set_label(text);
+                    if let Some(label) = link.child().and_downcast::<gtk::Label>() {
+                        wrap(&label);
+                    }
                 }
             }
         }
@@ -863,25 +871,20 @@ fn update_control(widget: &gtk::Widget, control: &Control) {
     }
 }
 
-/// Lays a toggle's switch and label side by side inside its row: the one
-/// container here GTK sizes, because its contents are one control.
-fn place_toggle(row: &RnLayout) {
-    let Some(switch) = row.first_child() else { return };
-    let (_, switch_width, _, _) = switch.measure(gtk::Orientation::Horizontal, -1);
-    let (_, switch_height, _, _) = switch.measure(gtk::Orientation::Vertical, -1);
-    row.place(&switch, rustnative_core::Rect::new(0, 0, switch_width, switch_height));
-    if let Some(label) = switch.next_sibling() {
-        let (_, width, _, _) = label.measure(gtk::Orientation::Horizontal, -1);
-        let (_, height, _, _) = label.measure(gtk::Orientation::Vertical, -1);
-        let y = (switch_height - height).max(0) / 2;
-        row.place(&label, rustnative_core::Rect::new(switch_width + 8, y, width, height));
-        row.set_content_size(Some((switch_width + 8 + width, switch_height.max(height))));
-    }
+/// Shows a control's text on as many lines as its width takes, broken where
+/// a label's is.
+fn wrap(label: &gtk::Label) {
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
 }
 
 fn set_label(check: &gtk::CheckButton, label: &str) {
     if check.label().as_deref() != Some(label) {
         check.set_label(Some(label));
+        // The label is the button's own, after its indicator.
+        if let Some(label) = check.last_child().and_downcast::<gtk::Label>() {
+            wrap(&label);
+        }
     }
 }
 

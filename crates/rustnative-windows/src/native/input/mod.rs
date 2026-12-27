@@ -37,6 +37,9 @@ pub(crate) struct InputState {
     pub(crate) gamepad: gamepad::GamepadInputState,
     /// Where the next Tab goes on from, also when the focused node is gone.
     pub(crate) focus_place: rustnative_core::FocusPlace,
+    /// The last node that had focus. A window that is activated again gives
+    /// it back, which is no move and scrolls nothing.
+    pub(crate) last_focused: Option<rustnative_core::NodeId>,
     /// The first half of a surrogate pair `WM_CHAR` delivered, waiting for
     /// the second, with the node it was typed into (L6-F22). Dropped when
     /// focus moves.

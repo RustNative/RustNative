@@ -49,7 +49,6 @@
 //! assert_eq!(app.view(), rustnative_core::rsx! { <Label key="count" text="7" /> });
 //! ```
 
-mod answer;
 pub mod compact;
 mod overlay;
 mod record;
@@ -65,20 +64,26 @@ use crate::capability::PlatformCapabilities;
 use crate::identity::{NodeId, WindowId};
 use crate::layout::Rect;
 
-pub use answer::INSPECT_VARIABLE;
 pub use overlay::OverlayMode;
-pub(crate) use record::REDACTED;
+pub(crate) use overlay::draw as draw_overlay;
 pub use record::{
     HttpTape, MAX_RECORDED_EXCHANGES, MAX_RECORDED_INPUTS, NodeRef, RecordedEvent, RecordedHttp,
     RecordedInput, Recording, RecordingHttp, RecordingPolicy, ReplayError,
 };
+pub(crate) use record::{REDACTED, Recorder};
 pub use server::{
     AUTH_TIMEOUT, Endpoint, InspectServer, MAX_CONNECTIONS, MAX_FIRST_LINE, MAX_LINE,
     endpoint_directory, new_token, published_endpoint, published_endpoints,
     request as send_request,
 };
-pub(crate) use trace::{Inspection, describe as describe_event};
+pub(crate) use trace::{Inspection, describe as describe_event, event_name};
 pub use trace::{PassInfo, RenderInfo, TraceEntry, TraceKind};
+
+/// The environment variable that turns inspection on for a backend's run
+/// — in a debug build; a release build ignores it unless the application
+/// enables the core's `inspect-in-release` feature, and then binds
+/// loopback only (`L3-F20`; `docs/env-vars.md`).
+pub const INSPECT_VARIABLE: &str = crate::env::INSPECT.name();
 
 /// The protocol's version. A client sends it with every request; a server
 /// refuses a version it does not speak rather than answering it wrongly.
@@ -235,7 +240,7 @@ pub enum Reply {
 }
 
 impl Reply {
-    fn of(value: &impl Serialize) -> Self {
+    pub(crate) fn of(value: &impl Serialize) -> Self {
         serde_json::to_value(value).map_or_else(|error| Self::Error(error.to_string()), Self::Ok)
     }
 }

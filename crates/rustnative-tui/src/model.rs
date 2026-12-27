@@ -16,8 +16,9 @@ use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
     AccessibilityInfo, AccessibilityTree, ContentSize, Control, DrawList, EdgeInsets, FocusPlace,
     InputInterest, LayoutCache, LayoutDirection, LayoutEngine, Node, NodeId, NodeKind, Overflow,
-    Point, Rect, ScrollOffset, Size, StyleOverride, Tabs, Theme, TreeError, TreeNode, TreeOp,
-    TreeSnapshot, VirtualListStyle, VirtualLists, VirtualRange,
+    Point, Rect, ScrollOffset, ScrollPort, Size, StyleOverride, Tabs, Theme, TreeError, TreeNode,
+    TreeOp, TreeSnapshot, VirtualListStyle, VirtualLists, VirtualRange, content_clip,
+    scroll_into_view,
 };
 use rustnative_drawlist::{GridMapping, GridRect};
 
@@ -228,18 +229,6 @@ pub struct TuiModel {
     removed: HashSet<NodeId>,
 }
 
-fn intersect(a: Rect, b: Rect) -> Rect {
-    let left = a.x.max(b.x);
-    let top = a.y.max(b.y);
-    let right = a.x.saturating_add(a.width).min(b.x.saturating_add(b.width));
-    let bottom = a.y.saturating_add(a.height).min(b.y.saturating_add(b.height));
-    if right <= left || bottom <= top {
-        Rect::new(left, top, 0, 0)
-    } else {
-        Rect::new(left, top, right - left, bottom - top)
-    }
-}
-
 /// Where a node is on the window: what follows from its parent's place and
 /// scroll, and so changes with every scroll above it.
 struct Place {
@@ -279,17 +268,13 @@ impl Place {
             rect.width,
             rect.height,
         );
-        let visible_rect = intersect(window_rect, inherited_clip);
+        let visible_rect = window_rect.intersection(inherited_clip);
         let mut viewport = window_rect;
         viewport.width -= bar;
         if direction == LayoutDirection::Rtl {
             viewport.x += bar;
         }
-        let clip = if overflow == Some(Overflow::Visible) {
-            inherited_clip
-        } else {
-            intersect(viewport, inherited_clip)
-        };
+        let clip = content_clip(overflow.unwrap_or_default(), viewport, inherited_clip);
         let cells = mapping.rect(window_rect);
         let visible_cells = if visible_rect.width > 0 && visible_rect.height > 0 {
             mapping.rect(visible_rect).intersect(&cells)
@@ -317,14 +302,6 @@ fn mark(set: &mut HashSet<NodeId>, id: NodeId, member: bool) {
     } else {
         set.remove(&id);
     }
-}
-
-/// How far a viewport of `length` at `start` scrolls to show the span of
-/// `size` at `at`: not at all when it does, and to the span's start when it
-/// is longer than the viewport.
-fn toward(at: i32, size: i32, start: i32, length: i32) -> i32 {
-    let (before, after) = (at - start, (at + size) - (start + length));
-    if before < 0 { before } else { after.clamp(0, before) }
 }
 
 /// The first item a list of `count` shows in `rows` rows, scrolled from
@@ -603,10 +580,7 @@ impl TuiModel {
             .layout
             .direction
             .unwrap_or_else(|| parent.map_or(direction, |parent| parent.direction));
-        let overflow = node
-            .column_style
-            .map(|style| style.overflow)
-            .or(node.row_style.map(|style| style.overflow));
+        let overflow = node.overflow();
         let padding = node
             .column_style
             .map(|style| style.padding)
@@ -1043,40 +1017,38 @@ impl TuiModel {
         }
     }
 
-    /// Scrolls every ancestor of `id` so its rectangle is visible. Returns
-    /// whether anything moved.
+    /// Scrolls every ancestor of `id` so its rectangle is visible
+    /// ([`scroll_into_view`]). Returns whether anything moved.
     pub fn reveal(&mut self, id: NodeId) -> bool {
-        let mut moved = false;
-        let Some(mut target) = self.nodes.get(&id).map(|node| node.window_rect) else {
+        let Some(target) = self.nodes.get(&id).map(|node| node.window_rect) else {
             return false;
         };
+        // On a terminal each container whose content is longer than it
+        // scrolls, whatever its overflow: a window cannot be made larger.
         let path = self.ancestry(id);
-        for (&within, &ancestor) in path.iter().zip(path.iter().skip(1)) {
-            let Some(node) = self.nodes.get(&ancestor) else { continue };
-            let (viewport, direction) = (node.viewport, node.direction);
-            // From where an item kept realized far off is as far as its
-            // rectangle says.
-            let (dx, dy) = index_of(&self.snapshot, within)
-                .map_or((0, 0), |index| self.lists.beyond(ancestor, index, node.origin));
-            let before = node.scroll.scrolled_by(dx, dy);
-            let visible = node.overflow == Some(Overflow::Visible);
-            if node.scroll_range != ContentSize::default() {
-                let by = Point::new(
-                    -toward(target.x, target.width, viewport.x, viewport.width),
-                    -toward(target.y, target.height, viewport.y, viewport.height),
-                );
-                let offset = before.dragged_by(by, direction);
+        let around: Vec<(NodeId, ScrollPort)> = path
+            .iter()
+            .zip(path.iter().skip(1))
+            .filter_map(|(&within, &ancestor)| {
+                let node = self.nodes.get(&ancestor)?;
+                let beyond = index_of(&self.snapshot, within)
+                    .map_or((0, 0), |index| self.lists.beyond(ancestor, index, node.origin));
+                let port = ScrollPort {
+                    viewport: node.viewport,
+                    direction: node.direction,
+                    offset: node.scroll,
+                    beyond,
+                    range: node.scroll_range,
+                    overflow: node.overflow.unwrap_or_default(),
+                };
+                Some((ancestor, port))
+            })
+            .collect();
+        let offsets = scroll_into_view(target, around.iter().map(|(_, port)| *port));
+        let mut moved = false;
+        for ((ancestor, port), offset) in around.into_iter().zip(offsets) {
+            if offset != port.offset {
                 moved |= self.scroll_to(ancestor, offset);
-                // The target moved with the content: by what the container
-                // did scroll, not by what was asked.
-                let after = self.nodes.get(&ancestor).map_or(before, |node| node.scroll);
-                let went = after.physical_shift(before, direction);
-                target.x += went.x;
-                target.y += went.y;
-            }
-            // Further out, only what this container shows of it can show.
-            if !visible {
-                target = intersect(target, viewport);
             }
         }
         moved

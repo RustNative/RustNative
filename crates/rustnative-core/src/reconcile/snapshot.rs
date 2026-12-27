@@ -210,6 +210,15 @@ impl TreeNode {
         if self.masked { None } else { self.text.as_deref() }
     }
 
+    /// What it does with content past its edge; `None` for a node that is
+    /// not a container.
+    #[must_use]
+    pub fn overflow(&self) -> Option<Overflow> {
+        self.column_style
+            .map(|style| style.overflow)
+            .or_else(|| self.row_style.map(|style| style.overflow))
+    }
+
     /// Whether it is a column whose content is reached by scrolling down: a
     /// vertical virtual list, or [`Overflow::Scroll`](crate::Overflow). What
     /// layout reserves [`scroll_gutter`](crate::IntrinsicMeasurer::scroll_gutter)

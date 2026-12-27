@@ -162,6 +162,11 @@ impl ScrollState {
         self.offsets.get(&id).copied().unwrap_or_default()
     }
 
+    /// How far this container scrolls.
+    pub(crate) fn range(&self, id: NodeId) -> ContentSize {
+        self.ranges.get(&id).copied().unwrap_or_default()
+    }
+
     /// The place in this container's content its children count from.
     pub(crate) fn origin(&self, id: NodeId) -> ScrollOffset {
         self.origins.get(&id).copied().unwrap_or_default()
@@ -180,7 +185,7 @@ impl ScrollState {
     /// for the item a person is looking at to stay where it is (see
     /// `rendering::virtual_list`).
     pub(crate) fn scroll_to(&mut self, id: NodeId, offset: ScrollOffset) -> bool {
-        let next = offset.within(self.ranges.get(&id).copied().unwrap_or_default());
+        let next = offset.within(self.range(id));
         if next == self.offset(id) {
             return false;
         }

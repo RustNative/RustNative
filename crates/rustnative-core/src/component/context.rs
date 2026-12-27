@@ -17,7 +17,8 @@ use crate::identity::{ComponentId, NodeId, WindowId};
 use crate::input::DropEffect;
 use crate::layout::Rect;
 use crate::node::Node;
-use crate::scheduler::{SleepFuture, TaskHandle, TaskScope};
+use crate::persistence::StateCache;
+use crate::scheduler::{Scheduler, SleepFuture, TaskHandle, TaskScope};
 use crate::services::Services;
 use crate::style::Theme;
 use crate::window::Window;
@@ -28,15 +29,40 @@ pub(crate) struct QueuedMessage {
     pub(crate) priority: crate::scheduler::Priority,
 }
 
+/// A window's root component, its type erased, until the application makes
+/// its tree with what the window shares with the others.
+pub(crate) struct RootTree(MakeTree);
+
+type MakeTree = Box<dyn FnOnce(Services, Theme, Scheduler, String, StateCache) -> ComponentTree>;
+
+impl RootTree {
+    pub(crate) fn new<C: Component>(component: C) -> Self {
+        Self(Box::new(move |services, theme, scheduler, state_root, state| {
+            ComponentTree::with_state(component, services, theme, scheduler, state_root, state)
+        }))
+    }
+
+    /// The tree, its root rendered (see [`ComponentTree::with_state`]).
+    pub(crate) fn make(
+        self,
+        services: Services,
+        theme: Theme,
+        scheduler: Scheduler,
+        state_root: String,
+        state: StateCache,
+    ) -> ComponentTree {
+        (self.0)(services, theme, scheduler, state_root, state)
+    }
+}
+
 /// A deferred request to open or close a sibling window, queued by a
 /// component through [`ComponentContext::windows`] and applied by
-/// [`crate::application::Application`] right after the requesting window's
-/// dispatch/task-pump finishes. Opening is boxed as a constructor so
-/// [`WindowRequests`] stays generic-free while still being able to build a
-/// strongly typed `ComponentTree` once it reaches the `Application` that
-/// owns the window registry.
+/// [`crate::Application`] right after the requesting window's
+/// dispatch/task-pump finishes. A window to open carries its root as a
+/// [`RootTree`], so [`WindowRequests`] stays generic-free and nothing here
+/// knows the application.
 pub(crate) enum WindowCommand {
-    Open(Box<dyn FnOnce(&mut crate::application::Application) -> WindowId>),
+    Open { root: RootTree, window: Window, modal_parent: Option<WindowId> },
     Close(WindowId),
     KeepOpen(WindowId),
     Quit,
@@ -61,11 +87,11 @@ impl WindowRequests {
     /// `modal_parent` is `Some`, the platform backend disables that window's
     /// native input while this one remains open.
     pub fn open<C: Component>(&self, component: C, window: Window, modal_parent: Option<WindowId>) {
-        self.sink.borrow_mut().push_back(WindowCommand::Open(Box::new(
-            move |application: &mut crate::application::Application| {
-                application.add_window(component, window, modal_parent)
-            },
-        )));
+        self.sink.borrow_mut().push_back(WindowCommand::Open {
+            root: RootTree::new(component),
+            window,
+            modal_parent,
+        });
     }
 
     /// Requests that `id` be closed. Requesting the primary window's own id

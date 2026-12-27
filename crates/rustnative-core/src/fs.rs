@@ -1,3 +1,8 @@
+//! The files the framework keeps: written whole, and private where they
+//! must be. This is the one module of the core that branches on the host.
+//!
+//! # Atomic writes
+//!
 //! Writing a file so that a crash, a power loss, or a second writer never
 //! leaves it empty, half written, or mixed: the one primitive every file
 //! the framework writes goes through.
@@ -21,7 +26,37 @@
 //! contents are never readable by more people than the final file allows.
 //! [`write_atomic_private`] keeps the result owner-only whatever the old
 //! file allowed.
+//!
+//! # Private files
+//!
+//! A token, an executable about to be run, or a crash report does not belong
+//! in the shared temporary directory, where another local user can read a
+//! file left at its default mode, pre-create the directory, or plant a
+//! symbolic link at the name about to be written. [`user_directory`] names a
+//! per-user location instead, [`private_directory`] creates it readable by
+//! its owner alone (and refuses one that another user owns or can reach),
+//! and [`create_private_file`] creates a file in it that did not exist
+//! before, without following a link.
+//!
+//! | Platform | Base directory |
+//! |---|---|
+//! | Linux and other Unix | `$XDG_RUNTIME_DIR` when it is usable, else `$XDG_CACHE_HOME`, else `$HOME/.cache` |
+//! | macOS | `$TMPDIR` (the per-user `/var/folders/…` directory) |
+//! | Windows | `%LOCALAPPDATA%` |
+//!
+//! Where none of these is set, the shared temporary directory is used with
+//! the user's id in the name, and [`private_directory`]'s checks are what
+//! keep another user out.
+//!
+//! `$XDG_RUNTIME_DIR` is usable when it is a directory this user owns that
+//! no other user can reach, as the XDG Base Directory specification
+//! requires of it. One that is set but missing, or open to others (a
+//! non-login shell under WSL sets it to a directory that does not exist),
+//! is passed over for the next base with a warning on standard error, as
+//! the specification asks of an application whose runtime directory is
+//! unusable.
 
+use std::fs::File;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -75,14 +110,15 @@ pub fn write_atomic_private(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<
 }
 
 /// Opens and locks the file at `path`, until it is closed; `None` while
-/// another writer has it.
+/// another writer has it. For the framework's own crates.
 ///
 /// # Errors
 ///
 /// The file could not be opened, or ([`io::ErrorKind::Unsupported`]) its file
 /// system has no locks.
 #[cfg(windows)]
-pub(crate) fn try_lock(path: &Path) -> io::Result<Option<std::fs::File>> {
+#[doc(hidden)]
+pub fn try_lock(path: &Path) -> io::Result<Option<File>> {
     use std::os::windows::fs::OpenOptionsExt as _;
     const ERROR_SHARING_VIOLATION: i32 = 32;
     match std::fs::OpenOptions::new()
@@ -99,7 +135,8 @@ pub(crate) fn try_lock(path: &Path) -> io::Result<Option<std::fs::File>> {
 }
 
 #[cfg(unix)]
-pub(crate) fn try_lock(path: &Path) -> io::Result<Option<std::fs::File>> {
+#[doc(hidden)]
+pub fn try_lock(path: &Path) -> io::Result<Option<File>> {
     use rustix::fs::{FlockOperation, flock};
     use std::os::unix::fs::OpenOptionsExt as _;
     let file = std::fs::OpenOptions::new()
@@ -107,6 +144,7 @@ pub(crate) fn try_lock(path: &Path) -> io::Result<Option<std::fs::File>> {
         .create(true)
         .truncate(false)
         .mode(0o600)
+        .custom_flags(no_follow()?)
         .open(path)?;
     let Err(error) = flock(&file, FlockOperation::NonBlockingLockExclusive) else {
         return Ok(Some(file));
@@ -119,7 +157,8 @@ pub(crate) fn try_lock(path: &Path) -> io::Result<Option<std::fs::File>> {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(crate) fn try_lock(_: &Path) -> io::Result<Option<std::fs::File>> {
+#[doc(hidden)]
+pub fn try_lock(_: &Path) -> io::Result<Option<File>> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
@@ -128,11 +167,7 @@ pub(crate) fn try_lock(_: &Path) -> io::Result<Option<std::fs::File>> {
 /// flushes it. It owns the file, so the file is closed when it returns,
 /// before the rename (a `drop` is no call at all where `File` holds
 /// nothing, the browser's, and clippy refuses one there).
-fn fill(
-    mut file: std::fs::File,
-    bytes: &[u8],
-    permissions: Option<std::fs::Permissions>,
-) -> io::Result<()> {
+fn fill(mut file: File, bytes: &[u8], permissions: Option<std::fs::Permissions>) -> io::Result<()> {
     file.write_all(bytes)?;
     if let Some(permissions) = permissions {
         file.set_permissions(permissions)?;
@@ -239,11 +274,7 @@ fn create_temporary(
         file_name.push(name);
         file_name.push(format!(".{process}-{count}.{TEMPORARY_EXTENSION}"));
         let temporary = directory.join(file_name);
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        match options.open(&temporary) {
+        match create_private_file(&temporary) {
             Ok(file) => return Ok((temporary, file)),
             // A leftover of a crashed run with the same process id.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -330,6 +361,189 @@ fn sync_rename(directory: &Path, path: &Path) -> io::Result<()> {
     }
 }
 
+/// The per-user directory `name` lives in (see the module's table). It is
+/// only a location: [`private_directory`] creates and checks it.
+#[must_use]
+pub fn user_directory(name: &str) -> PathBuf {
+    match user_base(&crate::env::platform_os) {
+        Some(base) => base.join(name),
+        None => shared_fallback(name),
+    }
+}
+
+/// Reads a platform directory variable (see [`crate::env`]).
+type Lookup<'a> = &'a dyn Fn(&'static str) -> Option<std::ffi::OsString>;
+
+/// An absolute directory from the environment variable `variable`; a
+/// relative one is ignored, as the XDG specification requires.
+#[cfg_attr(
+    not(any(unix, windows)),
+    allow(
+        dead_code,
+        reason = "only the Unix and Windows lookups read a directory from the environment"
+    )
+)]
+fn variable_directory(lookup: Lookup<'_>, variable: &'static str) -> Option<PathBuf> {
+    lookup(variable).map(PathBuf::from).filter(|path| path.is_absolute())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn user_base(lookup: Lookup<'_>) -> Option<PathBuf> {
+    let runtime = variable_directory(lookup, "XDG_RUNTIME_DIR").filter(|runtime| {
+        let usable = check_private_directory(runtime);
+        if let Err(error) = &usable {
+            warn_once(&format!(
+                "XDG_RUNTIME_DIR is not usable ({error}); using a private directory under the cache directory instead"
+            ));
+        }
+        usable.is_ok()
+    });
+    runtime
+        .or_else(|| variable_directory(lookup, "XDG_CACHE_HOME"))
+        .or_else(|| variable_directory(lookup, "HOME").map(|home| home.join(".cache")))
+}
+
+/// Says `message` on standard error, the first time only.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn warn_once(message: &str) {
+    static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if !SAID.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        crate::log::error(&format!("rustnative: {message}"));
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn user_base(lookup: Lookup<'_>) -> Option<PathBuf> {
+    variable_directory(lookup, "TMPDIR")
+}
+
+#[cfg(windows)]
+fn user_base(lookup: Lookup<'_>) -> Option<PathBuf> {
+    variable_directory(lookup, "LOCALAPPDATA")
+}
+
+#[cfg(not(any(unix, windows)))]
+fn user_base(_lookup: Lookup<'_>) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(unix)]
+fn shared_fallback(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("{name}-{}", effective_user_id()))
+}
+
+#[cfg(not(unix))]
+fn shared_fallback(name: &str) -> PathBuf {
+    std::env::temp_dir().join(name)
+}
+
+#[cfg(unix)]
+fn effective_user_id() -> u32 {
+    rustix::process::geteuid().as_raw()
+}
+
+/// Creates `path` (and any missing parents) readable by its owner alone —
+/// mode `0700` on Unix — or, when it exists, checks it is still that:
+/// see [`check_private_directory`].
+///
+/// # Errors
+///
+/// The directory cannot be created, or the one there is not private.
+pub fn private_directory(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt as _;
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)?;
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(path)?;
+    check_private_directory(path)
+}
+
+/// Checks `path` is a directory itself — not a symbolic link to one — and,
+/// on Unix, that it belongs to this process's user and that no other user
+/// has any access to it. A reader calls this before trusting what it finds
+/// there.
+///
+/// # Errors
+///
+/// `path` cannot be read (`NotFound` when it does not exist), or it fails
+/// a check (`PermissionDenied`, naming which).
+pub fn check_private_directory(path: &Path) -> io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    let refuse = |why: String| {
+        Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{} {why}; remove it and try again", path.display()),
+        ))
+    };
+    if !metadata.file_type().is_dir() {
+        return refuse("is not a directory (or is a symbolic link)".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let user = effective_user_id();
+        if metadata.uid() != user {
+            return refuse(format!("belongs to user {}, not {user}", metadata.uid()));
+        }
+        let mode = metadata.mode() & 0o777;
+        if mode & 0o077 != 0 {
+            return refuse(format!("is open to other users (mode {mode:03o}, not 700)"));
+        }
+    }
+    Ok(())
+}
+
+/// Creates `path` for writing, readable and writable by its owner alone
+/// (mode `0600` on Unix). It must not exist: nothing already there — a
+/// file, or a symbolic link planted at the name — is opened or followed.
+///
+/// # Errors
+///
+/// Something is already at `path` (`AlreadyExists`), or it cannot be
+/// created.
+pub fn create_private_file(path: &Path) -> io::Result<File> {
+    create_new(path, 0o600)
+}
+
+/// [`create_private_file`] for an executable: mode `0700` on Unix, so its
+/// owner can run it and nobody else can read, write, or run it.
+///
+/// # Errors
+///
+/// As [`create_private_file`].
+pub fn create_private_executable(path: &Path) -> io::Result<File> {
+    create_new(path, 0o700)
+}
+
+/// The open flag that refuses a link where the file should be.
+#[cfg(unix)]
+fn no_follow() -> io::Result<i32> {
+    i32::try_from(rustix::fs::OFlags::NOFOLLOW.bits()).map_err(io::Error::other)
+}
+
+#[cfg(unix)]
+fn create_new(path: &Path, mode: u32) -> io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt as _;
+    // `create_new` is `O_CREAT | O_EXCL`, which already refuses a link at
+    // the final component; `O_NOFOLLOW` says so explicitly. (std adds
+    // `O_CLOEXEC` itself.)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .custom_flags(no_follow()?)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn create_new(path: &Path, _mode: u32) -> io::Result<File> {
+    // `CREATE_NEW` on Windows: fails on anything already at the name,
+    // links included. The file inherits the per-user directory's ACL.
+    std::fs::OpenOptions::new().write(true).create_new(true).open(path)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a failed expectation in a test is the test failing")]
 mod tests {
@@ -344,6 +558,13 @@ mod tests {
         )]
         let _ = std::fs::remove_dir_all(&directory);
         std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
+    /// [`scratch`]'s path, with nothing there.
+    fn unmade(name: &str) -> PathBuf {
+        let directory = scratch(name);
+        std::fs::remove_dir(&directory).unwrap();
         directory
     }
 
@@ -370,6 +591,20 @@ mod tests {
         assert!(write_atomic(&blocked, b"no").is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"kept");
         assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2, "no temporary file");
+    }
+
+    // U51c review 5: opened through a link, the lock was a file of someone
+    // else's choosing, made where it was not there.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_where_the_lock_should_be_is_refused() {
+        let directory = scratch("lock-link");
+        let (elsewhere, lock) = (directory.join("elsewhere"), directory.join("store.lock"));
+        std::os::unix::fs::symlink(&elsewhere, &lock).unwrap();
+        assert!(try_lock(&lock).is_err());
+        assert!(!elsewhere.exists(), "nothing was made through the link");
+        std::fs::remove_file(&lock).unwrap();
+        assert!(try_lock(&lock).unwrap().is_some(), "a file of its own is locked");
     }
 
     #[cfg(unix)]
@@ -430,5 +665,88 @@ mod tests {
             Err::<(), _>(io::Error::from_raw_os_error(33))
         });
         assert_eq!(attempts, 20, "a lock violation is retried too, then reported");
+    }
+
+    #[test]
+    fn a_private_file_is_new_and_never_followed() {
+        let directory = unmade("file");
+        private_directory(&directory).unwrap();
+        let path = directory.join("endpoint.json");
+        drop(create_private_file(&path).unwrap());
+        assert_eq!(
+            create_private_file(&path).unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists,
+            "an existing file is not reused"
+        );
+        #[cfg(unix)]
+        {
+            let target = directory.join("target");
+            let link = directory.join("link");
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            assert!(create_private_file(&link).is_err(), "a planted link is not followed");
+            assert!(!target.exists());
+        }
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn modes_are_owner_only_and_an_open_directory_is_refused() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+
+        let directory = unmade("private-modes");
+        private_directory(&directory).unwrap();
+        assert_eq!(mode(&directory), 0o700);
+        let file = directory.join("file");
+        drop(create_private_file(&file).unwrap());
+        assert_eq!(mode(&file), 0o600);
+        let executable = directory.join("executable");
+        drop(create_private_executable(&executable).unwrap());
+        assert_eq!(mode(&executable), 0o700);
+
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let refused = private_directory(&directory).unwrap_err();
+        assert_eq!(refused.kind(), io::ErrorKind::PermissionDenied, "{refused}");
+
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = unmade("private-modes-link");
+        std::os::unix::fs::symlink(&directory, &link).unwrap();
+        assert!(private_directory(&link).is_err(), "a link to a directory is not one");
+
+        std::fs::remove_file(&link).unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    // U37 (from U20b round 3): a runtime directory that is set but missing.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn an_unusable_runtime_directory_falls_back_to_the_cache_directory() {
+        let cache = unmade("cache");
+        let open = unmade("open-runtime");
+        std::fs::create_dir_all(&open).unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let missing = unmade("missing-runtime");
+        for runtime in [&missing, &open] {
+            let lookup = |name: &'static str| match name {
+                "XDG_RUNTIME_DIR" => Some(runtime.clone().into_os_string()),
+                "XDG_CACHE_HOME" => Some(cache.clone().into_os_string()),
+                _ => None,
+            };
+            assert_eq!(user_base(&lookup), Some(cache.clone()), "{}", runtime.display());
+        }
+        let usable = unmade("usable-runtime");
+        private_directory(&usable).unwrap();
+        let lookup = |name: &'static str| match name {
+            "XDG_RUNTIME_DIR" => Some(usable.clone().into_os_string()),
+            "XDG_CACHE_HOME" => Some(cache.clone().into_os_string()),
+            _ => None,
+        };
+        assert_eq!(user_base(&lookup), Some(usable.clone()), "a usable one is used");
+        std::fs::remove_dir_all(&open).unwrap();
+        std::fs::remove_dir_all(&usable).unwrap();
     }
 }

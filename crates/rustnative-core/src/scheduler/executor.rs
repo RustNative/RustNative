@@ -40,9 +40,9 @@ use std::sync::OnceLock;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use super::lock::{Lock, call_out};
 use super::queue::RunQueue;
 use super::timer::{TimerKey, Timers};
+use crate::lock::{Lock, call_out};
 
 /// A boxed, type-erased unit-returning future — what [`Executor::spawn`]
 /// accepts. Callers (see `Scheduler::spawn_with_settlement`) box their own

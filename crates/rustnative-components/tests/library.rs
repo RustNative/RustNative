@@ -281,6 +281,31 @@ fn a_given_height_replaces_a_lists_own() {
     assert_eq!(height, 50, "less than the three rows' 78, and less than the window has");
 }
 
+// A3 (U46): the list was ten rows high whatever its parent, and the rows
+// past the parent's end could be scrolled to by nobody.
+#[test]
+fn a_table_in_a_window_lower_than_ten_rows_scrolls_to_its_last_row() {
+    let window = Size::new(300, 150);
+    let mut app = HeadlessApp::launch_with(
+        Window::new("Table", window),
+        Services::default(),
+        with_roles(rustnative_core::Theme::default()),
+        || {
+            DataTable::new(DataTableProps {
+                columns: vec!["Name".into()],
+                rows: (0..100).map(|row| vec![format!("Person {row}")]).collect(),
+                ..DataTableProps::default()
+            })
+        },
+    );
+    let list = app.find(&Query::key("rows")).unwrap().window_rect;
+    assert!(list.height > 0 && list.y + list.height <= 150, "{list:?}");
+    app.scroll(&Query::key("rows"), 10_000).unwrap();
+    let person = app.find(&Query::key("row-99")).unwrap();
+    assert!(person.visible_rect.height > 0, "{person:?}");
+    assert_eq!(person.window_rect.y + person.window_rect.height, list.y + list.height, "its end");
+}
+
 #[test]
 fn a_dialog_follows_the_hosts_button_order() {
     let app = launch();

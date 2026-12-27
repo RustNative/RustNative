@@ -398,3 +398,13 @@ impl ScopedServices {
         self.services.clock()
     }
 }
+
+impl crate::services::Services {
+    /// These services as seen through `grants`: only what the grants cover
+    /// is obtainable (see [`crate::grant`]). How a third-party package is
+    /// handed services.
+    #[must_use]
+    pub fn scoped(&self, grants: GrantSet) -> ScopedServices {
+        ScopedServices::new(self.clone(), grants)
+    }
+}

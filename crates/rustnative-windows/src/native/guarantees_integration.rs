@@ -315,8 +315,8 @@ use std::rc::Rc;
 
 use rustnative_core::environment::keys;
 use rustnative_core::{
-    AnimatedProperty, AnimatedValue, Animation, AnimationRequests, ComponentContext, Contrast,
-    Event, Node, NodeId, Transition, classes,
+    AnimatedProperty, AnimatedValue, Animation, AnimationRequests, ColumnStyle, ComponentContext,
+    Contrast, Event, LayoutStyle, Node, NodeId, Overflow, SizeMode, Transition, classes,
 };
 use windows_sys::Win32::Graphics::Gdi::{
     COLOR_WINDOW, COLOR_WINDOWTEXT, CreateCompatibleDC, DeleteDC, GetBkColor, GetObjectW,
@@ -658,6 +658,52 @@ fn keyboard_traversal_shows_focus_cues() {
         0,
         "focus cues are shown after Tab"
     );
+}
+
+/// One button above more text than the window shows.
+struct OneStop;
+
+impl Component for OneStop {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let high = LayoutStyle::new().height(SizeMode::Fixed(2_000));
+        Node::column_with_layout(
+            "page",
+            [Node::button("only", "Only"), Node::label_with_layout("rest", "Rest", high)],
+            LayoutStyle::new().height(SizeMode::Fill),
+            ColumnStyle::new().overflow(Overflow::Scroll),
+        )
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+/// With one stop, Tab goes to where the focus is, and moves nothing (U51c
+/// review 9).
+#[test]
+fn a_tab_that_leaves_the_focus_where_it_is_scrolls_nothing() {
+    let mut application = Application::new(OneStop, window());
+    // SAFETY: `application` outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let mut driver = WindowsDriver { harness: &mut harness };
+    let tab = |driver: &mut WindowsDriver<'_>| {
+        assert!(driver.press(KeyCode::Tab, KeyModifiers::default()).is_ok());
+        driver.focused().ok().flatten()
+    };
+    assert_eq!(tab(&mut driver).as_deref(), Some("only"));
+    let start = driver.scroll_offset("page");
+    driver.scroll("page", 400);
+    let before = driver.scroll_offset("page");
+    assert!(before > start, "the button was scrolled away");
+    assert_eq!(tab(&mut driver).as_deref(), Some("only"));
+    assert_eq!(driver.scroll_offset("page"), before);
 }
 
 /// High contrast gives every control the system's colours — over the

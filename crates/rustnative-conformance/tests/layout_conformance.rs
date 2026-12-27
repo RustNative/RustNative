@@ -26,8 +26,9 @@ use std::collections::BTreeSet;
 use rustnative_conformance::reference::{ReferenceScreen, Variant};
 use rustnative_core::layout::LayoutDirection;
 use rustnative_core::{
-    Alignment, CalendarDate, ColumnStyle, Component, Control, EdgeInsets, Event, IntrinsicMeasurer,
-    LayoutStyle, Node, NodeId, NodeKind, Overflow, Rect, RowStyle, Size, SizeMode, Window,
+    Alignment, CalendarDate, ColumnStyle, Component, Constraints, Control, EdgeInsets, Event,
+    IntrinsicMeasurer, LayoutStyle, Node, NodeId, NodeKind, Overflow, Rect, RowStyle, Size,
+    SizeMode, Window,
 };
 use rustnative_headless::{HeadlessApp, HeadlessMeasurer, Query, RealizedNode};
 
@@ -97,7 +98,7 @@ fn clipped(measurer: HeadlessMeasurer, node: &RealizedNode) -> Option<String> {
             (0, px(measurer.measure(node.kind, text.as_deref(), None).height))
         }
         (_, Some(control), _) => {
-            let needed = measurer.measure_control(control);
+            let needed = measurer.measure_control(control, Some(rect.width), None);
             (px(needed.width), px(needed.height))
         }
         _ => return None,
@@ -202,9 +203,8 @@ fn check_app(
         }
     }
 
-    // Every focusable control is reachable by Tab, in reading order. (That
-    // focus moving out of view scrolls nothing into view is owed: OWED.md,
-    // U38.)
+    // Every focusable control is reachable by Tab, in reading order, and
+    // seen whole when it is reached (A4).
     let focusable: BTreeSet<NodeId> = nodes
         .iter()
         .filter(|node| node.accessibility.is_focusable() && !node.disabled && !node.hidden)
@@ -218,6 +218,14 @@ fn check_app(
         let Some(node) = realized.nodes().find(|node| node.focused) else { continue };
         if !reached.insert(node.id) {
             break;
+        }
+        if node.visible_rect != node.window_rect {
+            problems.push(format!(
+                "{context}: Tab goes to `{}` at {:?}, of which {:?} is seen",
+                key(node),
+                node.window_rect,
+                node.visible_rect
+            ));
         }
         stops.push((key(node), laid_out(&nodes, node)));
     }
@@ -344,32 +352,9 @@ fn the_reference_screen_holds_at_every_scale_language_and_direction() {
     assert!(problems.is_empty(), "layout conformance:\n  {}", problems.join("\n  "));
 }
 
-/// What the controls screen still gets wrong, found by this check and owed
-/// to layout (OWED.md, U38): at twice the text size, pseudo-localized, a
-/// checkbox's and a link's label does not wrap, and a row of a label and a
-/// button overflows instead of wrapping or shrinking its label. Each must
-/// still occur — the list shrinks as layout is fixed.
-///
-/// The row's fault is matched exactly (U38 fix round 1, review L4): a
-/// row's trailing child, its `Open` button, outside that row's content box,
-/// at the right or right to left at the left, and nothing else in any row.
-const KNOWN: &[(&str, Fault)] = &[
-    ("scale 2, Variant { pseudo: true", |problem| problem.contains("`remember` clips")),
-    ("scale 2, Variant { pseudo: true", |problem| problem.contains("`help` clips")),
-    ("scale 2, Variant { pseudo: true", row_overflows),
-];
-
-/// Whether a problem is a known fault.
-type Fault = fn(&str) -> bool;
-
-/// Whether `problem` is row N's trailing child lying outside `item-N`.
-fn row_overflows(problem: &str) -> bool {
-    (0..12).any(|row| {
-        problem.contains(&format!(": `item-{row}-open` at "))
-            && problem.ends_with(&format!(" lies outside `item-{row}`'s content box"))
-    })
-}
-
+// A2 (U38): at twice the text size, pseudo-localized, a checkbox's and a
+// link's text was clipped, and a row of a label and a button was wider than
+// its list.
 #[test]
 fn every_control_and_a_scrolled_list_hold_at_every_scale_language_and_direction() {
     let mut problems = Vec::new();
@@ -382,16 +367,6 @@ fn every_control_and_a_scrolled_list_hold_at_every_scale_language_and_direction(
             assert!(first.window_rect.y < list.window_rect.y, "{first:?}");
         }));
     }
-    let known = |problem: &String| {
-        KNOWN.iter().any(|(context, fault)| problem.starts_with(context) && fault(problem))
-    };
-    for (index, (context, fault)) in KNOWN.iter().enumerate() {
-        assert!(
-            problems.iter().any(|problem| problem.starts_with(context) && fault(problem)),
-            "fixed now; remove KNOWN[{index}] (and its OWED.md line)"
-        );
-    }
-    problems.retain(|problem| !known(problem));
     assert!(problems.is_empty(), "layout conformance:\n  {}", problems.join("\n  "));
 }
 
@@ -457,26 +432,26 @@ fn a_child_a_sideways_row_scrolls_to_is_inside_its_content() {
 // breaks it — the checker must name the fault.
 #[test]
 fn the_checker_catches_each_fault() {
-    // A checkbox narrower than its label (clipping was checked for labels,
-    // tab strips and buttons only).
+    // A checkbox lower than its wrapped label (clipping was checked for
+    // labels, tab strips and buttons only).
     let clipped = faults_in(|| {
         Node::column_with_layout(
             "root",
-            [Node::row_with_layout(
-                "narrow",
-                [Node::checkbox("agree", "I agree to every one of the terms", false)],
-                LayoutStyle::new().width(SizeMode::Fixed(60)),
-                RowStyle::new().padding(EdgeInsets::all(0)),
+            [Node::control_with_layout(
+                "agree",
+                Control::Checkbox {
+                    label: "I agree to every one of the terms".into(),
+                    checked: false,
+                },
+                LayoutStyle::new().width(SizeMode::Fixed(160)).height(SizeMode::Fixed(32)),
             )],
             LayoutStyle::new().height(SizeMode::Fill),
             ColumnStyle::new().padding(EdgeInsets::all(16)),
         )
     });
-    // Layout gives the checkbox its natural width, past its row's: it
-    // overflows rather than shrinks, and either is a fault.
-    assert!(clipped.iter().any(|problem| problem.contains("`agree`")), "{clipped:?}");
+    assert!(clipped.iter().any(|problem| problem.contains("`agree` clips")), "{clipped:?}");
 
-    // A child over its parent's padding: the checkbox's natural width is
+    // A child over its parent's padding: the checkbox insists on a width of
     // 288, its box 308 wide with 16 of padding a side — inside the box,
     // over the padding (the old check used the box's whole width, and did
     // not check checkboxes at all).
@@ -485,7 +460,14 @@ fn the_checker_catches_each_fault() {
             "root",
             [Node::column_with_layout(
                 "box",
-                [Node::checkbox("agree", "I agree to every one of the terms", false)],
+                [Node::control_with_layout(
+                    "agree",
+                    Control::Checkbox {
+                        label: "I agree to every one of the terms".into(),
+                        checked: false,
+                    },
+                    LayoutStyle::new().constraints(Constraints::new().with_min_width(288)),
+                )],
                 LayoutStyle::new().width(SizeMode::Fixed(308)),
                 ColumnStyle::new().padding(EdgeInsets::all(16)).align_items(Alignment::Start),
             )],

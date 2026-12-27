@@ -6,10 +6,11 @@ use std::cell::RefCell;
 use std::panic::resume_unwind;
 use std::rc::Rc;
 
-use super::{ComponentEntry, ComponentTree, RenderCause};
+use super::{ComponentEntry, ComponentTree, Failures, RenderCause};
 use crate::component::boundary::{BoundaryState, Failure};
 use crate::component::context::AnimationRequest;
 use crate::identity::ComponentId;
+use crate::scheduler::suspend::Removal;
 use crate::scheduler::{SupervisionPolicy, panic_message};
 use crate::state::{Selection, Store};
 
@@ -28,19 +29,21 @@ impl ComponentTree {
         self.boundaries.insert(id, state);
     }
 
+    /// Whether `id` is below `ancestor`, or was when it was taken out in
+    /// this pass.
     fn is_descendant(&self, id: ComponentId, ancestor: ComponentId) -> bool {
-        let mut current = self.parents.get(&id).copied();
-        while let Some(parent) = current {
-            if parent == ancestor {
-                return true;
-            }
-            current = self.parents.get(&parent).copied();
-        }
-        false
+        let above = |id: &ComponentId| match self.parents.get(id) {
+            Some(parent) => Some(*parent),
+            None => self.removed.get(id)?.parent,
+        };
+        std::iter::successors(above(&id), above).any(|parent| parent == ancestor)
     }
 
     /// Removes every component below `boundary`, records the failure on
-    /// it, and returns its policy.
+    /// it, and returns its policy. Background work of theirs, and of those
+    /// that went from below it earlier in this pass, fails as a part of
+    /// this failure from here on ([`Self::removed`]); not where the policy is
+    /// to pass the failure on, to whoever contains it above.
     pub(crate) fn contain(&mut self, boundary: ComponentId, message: String) -> SupervisionPolicy {
         let mut doomed = self
             .parents
@@ -51,20 +54,17 @@ impl ComponentTree {
         // Children after their parents, oldest first, whatever order the
         // map gives them in.
         doomed.sort_unstable();
+        let mut failures = Failures::new();
         for id in doomed {
             // Every component is still in the map, the ones rendering when
             // the panic unwound included (`abandon_render`), so each is torn
             // down as if unmounted. A panic in that teardown is a second
             // failure of a subtree already being discarded: contained too.
             if let Some(mut entry) = self.components.remove(&id) {
-                let mut failure = None;
+                self.note_removed(id, &entry);
                 entry.task_scope.cancel_all();
-                Self::dispose_effects(&mut entry, &mut failure, true);
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a panic in the teardown of a subtree already being discarded is contained and has nothing left to fail"
-                )]
-                let _ = crate::panic::catch(true, || entry.component.unmounted());
+                Self::dispose_effects(&mut entry, &mut failures, true);
+                failures.extend(crate::panic::catch(true, || entry.component.unmounted()).err());
             }
             self.paths.remove(&id);
             self.forget(id);
@@ -81,15 +81,8 @@ impl ComponentTree {
         }
         // What stands in for the failed subtree may use its keys.
         self.composed.remove(&boundary);
-        // The panic hook recorded this panic for a development run's error
-        // dialog; it was contained, so there is nothing to show.
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the contained panic was handled here; taking it only clears the development error dialog"
-        )]
-        let _ = crate::dev::take_panic();
-
-        let component = self.paths.get(&boundary).cloned().unwrap_or_default();
+        let component = self.path_of(boundary);
+        self.log_teardown(&component, failures);
         let Some(state) = self.boundaries.get(&boundary).cloned() else {
             return SupervisionPolicy::Escalate;
         };
@@ -97,18 +90,41 @@ impl ComponentTree {
         state.failures = state.failures.saturating_add(1);
         state.retry = state.policy.restart_delay(state.failures);
         let failure = Failure { component, message, attempt: state.failures };
+        if state.policy != SupervisionPolicy::Escalate {
+            let went = self.removed.keys().copied();
+            let went = went.filter(|id| self.is_descendant(*id, boundary)).collect::<Vec<_>>();
+            for gone in went.iter().filter_map(|id| self.removed.remove(id)) {
+                gone.contained.get_or_init(|| Removal {
+                    boundary: failure.component.clone(),
+                    attempt: failure.attempt,
+                });
+            }
+        }
+        state.failure = Some(failure.clone());
+        self.record_failure(failure);
+        state.policy
+    }
+
+    /// Logs `failure`, which a boundary contained, and keeps it for whoever
+    /// asks ([`crate::Application::take_failures`]).
+    pub(super) fn record_failure(&mut self, failure: Failure) {
+        // The panic hook recorded this panic for a development run's error
+        // dialog; it was contained, so there is nothing to show.
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the contained panic was handled here; taking it only clears the development error dialog"
+        )]
+        let _ = crate::dev::take_panic();
         crate::log::error(&format!(
             "rustnative-core: contained a failure in {}: {}",
             failure.component, failure.message
         ));
-        state.failure = Some(failure.clone());
-        // Kept for whoever reads them, but bounded: an application that
-        // never asks must not accumulate every failure of a long run.
+        // Bounded: an application that never asks must not accumulate every
+        // failure of a long run.
         if self.failures.len() == 64 {
             self.failures.remove(0);
         }
         self.failures.push(failure);
-        state.policy
     }
 
     /// Contains a panic raised by component `id` outside rendering, at the

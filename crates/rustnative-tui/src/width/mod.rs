@@ -181,7 +181,8 @@ impl Width {
     /// `text` broken into lines of at most `columns` cells: at line breaks
     /// first, then at spaces, then between wide characters (which CJK text
     /// breaks between), and only then inside a word, at a cluster boundary.
-    /// Spaces where a line breaks are not carried to the next line.
+    /// Spaces where a line breaks are not carried to the next line. A
+    /// no-break space is no place to break: it is a character of its word.
     #[must_use]
     pub fn wrap(&self, text: &str, columns: usize) -> Vec<String> {
         let columns = columns.max(1);
@@ -196,7 +197,7 @@ impl Width {
             let mut used = 0;
             for word in split_breakable(paragraph, *self) {
                 let width = self.of(&word);
-                let is_space = word.chars().all(char::is_whitespace);
+                let is_space = word.chars().all(breaks_a_line);
                 if used + width <= columns {
                     line.push_str(&word);
                     used += width;
@@ -209,7 +210,8 @@ impl Width {
                     continue;
                 }
                 if !line.is_empty() {
-                    lines.push(std::mem::take(&mut line).trim_end().to_owned());
+                    let whole = std::mem::take(&mut line);
+                    lines.push(whole.trim_end_matches(breaks_a_line).to_owned());
                     used = 0;
                 }
                 // A word longer than a line breaks between clusters.
@@ -223,21 +225,46 @@ impl Width {
                     used += width;
                 }
             }
-            lines.push(line.trim_end().to_owned());
+            lines.push(line.trim_end_matches(breaks_a_line).to_owned());
         }
         lines
     }
 }
 
+/// Whether `character` is a space a line may break at.
+fn breaks_a_line(character: char) -> bool {
+    character.is_whitespace() && !matches!(character, '\u{a0}' | '\u{2007}' | '\u{202f}')
+}
+
 /// Splits a paragraph into breakable pieces: runs of spaces, words, and
-/// each wide character on its own.
+/// each wide character on its own, but for one beside a no-break space, which
+/// is in one piece with what is on both its sides.
 fn split_breakable(paragraph: &str, width: Width) -> Vec<String> {
     let mut pieces: Vec<String> = Vec::new();
     let mut current = String::new();
     let mut current_space = false;
+    let mut held = false;
     for grapheme in paragraph.graphemes(true) {
-        let space = grapheme.chars().all(char::is_whitespace);
+        let space = grapheme.chars().all(breaks_a_line);
         let wide = width.of_grapheme(grapheme) == 2;
+        if !space && grapheme.chars().all(char::is_whitespace) {
+            if current.is_empty() {
+                // A wide character is a piece already.
+                current = pieces.pop().unwrap_or_default();
+            } else if current_space {
+                pieces.push(std::mem::take(&mut current));
+            }
+            current.push_str(grapheme);
+            (current_space, held) = (false, true);
+            continue;
+        }
+        if std::mem::take(&mut held) && !space {
+            current.push_str(grapheme);
+            if wide {
+                pieces.push(std::mem::take(&mut current));
+            }
+            continue;
+        }
         if wide {
             if !current.is_empty() {
                 pieces.push(std::mem::take(&mut current));
@@ -315,6 +342,24 @@ mod tests {
         assert_eq!(width.wrap("", 10), [""]);
         for line in width.wrap("mixed 日本 text with a verylongword", 6) {
             assert!(width.of(&line) <= 6, "{line:?}");
+        }
+    }
+
+    // U51c third review 4: a line broke at a no-break space.
+    #[test]
+    fn a_line_never_breaks_at_a_no_break_space() {
+        let width = Width::default();
+        for space in ['\u{a0}', '\u{2007}', '\u{202f}'] {
+            let wrap = |text: &str, columns| {
+                let lines = width.wrap(&text.replace('_', &space.to_string()), columns);
+                lines.iter().map(|line| line.replace(space, "_")).collect::<Vec<_>>()
+            };
+            assert_eq!(wrap("about 10_000 km", 9), ["about", "10_000 km"]);
+            assert_eq!(wrap("about 10_000_km", 9), ["about", "10_000_km"]);
+            assert_eq!(wrap("日本_語の", 5), ["日", "本_語", "の"]);
+            assert_eq!(wrap("12_円高 _x", 5), ["12_円", "高 _x"]);
+            assert_eq!(wrap("a _ b_", 3), ["a _", "b_"]);
+            assert_eq!(wrap("10_000", 4), ["10_0", "00"], "a word longer than its line");
         }
     }
 

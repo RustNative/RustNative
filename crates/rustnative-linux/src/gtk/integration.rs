@@ -7,8 +7,8 @@ use std::time::Duration;
 use gtk::prelude::*;
 use rustnative_conformance::walk::{Step, Walk, steps, turns};
 use rustnative_core::{
-    Alignment, Application, Axis, ColumnStyle, Component, ComponentContext, EdgeInsets, Event,
-    LayoutDirection, LayoutStyle, Node, NodeId, Size, SizeMode, Window, WindowId,
+    Alignment, Application, Axis, ColumnStyle, Component, ComponentContext, Control, EdgeInsets,
+    Event, LayoutDirection, LayoutStyle, Node, NodeId, Size, SizeMode, Window, WindowId,
 };
 
 use super::layout_widget::{self, from_right};
@@ -919,7 +919,8 @@ const CRASH_DIRECTORY: &str = "RUSTNATIVE_GTK_CRASH_DIRECTORY";
 /// click, and a virtual function's body panics once.
 fn panic_in_callbacks_under(policy: rustnative_core::PanicPolicy) {
     let Some(directory) = std::env::var_os(CRASH_DIRECTORY) else { return };
-    rustnative_core::crash::install_in(directory.into(), "1.0.0");
+    rustnative_core::crash::install_in(directory.into(), "1.0.0")
+        .expect("the parent names a private directory");
     on_gtk(move || {
         let mut application =
             Application::new(Exploder::new(()), Window::new("Panic", Size::new(200, 100)));
@@ -1269,6 +1270,52 @@ fn what_inherits_a_direction_turns_with_the_container_or_the_window_that_does() 
                 ] {
                     read(tag);
                     check(turn, base);
+                }
+            }
+        }
+    });
+}
+
+/// U51c on U20c: GTK hands a direction on to no part of a control, so a
+/// wrapped label lay at the left of its control, and a switch slid to the
+/// right, whichever way the control read.
+#[test]
+fn the_parts_of_a_control_read_as_the_control_does() {
+    fn parts(widget: &gtk::Widget) -> Vec<gtk::Widget> {
+        let children = std::iter::successors(widget.first_child(), gtk::Widget::next_sibling);
+        children.flat_map(|child| std::iter::once(child.clone()).chain(parts(&child))).collect()
+    }
+    let view = |direction: LayoutDirection| {
+        let narrow = LayoutStyle::new().width(SizeMode::Fixed(120)).direction(direction);
+        let label = || "A label of several lines".to_owned();
+        let control = |key: &str, control| Node::control_with_layout(key, control, narrow);
+        let children = [
+            Node::button("next", "Next"),
+            control("check", Control::Checkbox { label: label(), checked: false }),
+            control("radio", Control::Radio { label: label(), selected: false }),
+            control("toggle", Control::Toggle { label: label(), on: false }),
+            control("link", Control::Link { text: label() }),
+        ];
+        Node::column("root", children)
+    };
+    on_gtk(move || {
+        let shown = Rc::new(RefCell::new(view(LayoutDirection::Rtl)));
+        let mut application = Application::new(
+            Walk::new(Rc::clone(&shown)),
+            Window::new("Parts", Size::new(400, 400)),
+        );
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        for direction in [LayoutDirection::Rtl, LayoutDirection::Ltr, LayoutDirection::Rtl] {
+            *shown.borrow_mut() = view(direction);
+            harness.click("next");
+            harness.pump();
+            for key in ["check", "radio", "toggle", "link"] {
+                let parts = parts(&harness.expect(key));
+                assert!(!parts.is_empty(), "{key} is made of parts");
+                for part in parts {
+                    let rtl = part.direction() == gtk::TextDirection::Rtl;
+                    assert_eq!(rtl, direction.is_rtl(), "a {} of {key}", part.type_().name());
                 }
             }
         }

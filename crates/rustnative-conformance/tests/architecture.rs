@@ -16,7 +16,7 @@
 #![allow(clippy::unwrap_used, reason = "a failed expectation in a test is the test failing")]
 #![allow(clippy::expect_used, reason = "a failed expectation in a test is the test failing")]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -455,8 +455,8 @@ fn core_dependency_violations(meta: &Value) -> Vec<String> {
         if CORE_FORBIDDEN.contains(&name.as_str()) {
             bad.push(format!("2.4: rustnative-core must not depend on {name}"));
         }
-        // `secret`'s owner check and `O_NOFOLLOW`, and the state store's
-        // lock (OWED, Task 1.11), through `rustix`: Unix only.
+        // `fs`'s owner check, `O_NOFOLLOW` and lock, through `rustix`: Unix
+        // only.
         if ["libc", "rustix"].contains(&name.as_str()) && target.as_deref() != Some("cfg(unix)") {
             bad.push(format!("2.4: rustnative-core depends on {name} beyond Unix ({target:?})"));
         }
@@ -494,9 +494,9 @@ fn no_backend_depends_on_another_backend() {
 // ---- 2.4 in the source: no platform conditionals in the core -------------
 
 /// The core's files that may branch on the host: the filesystem's
-/// permission and replace semantics, through `std` (OWED, Task 1.11: one
-/// module should own them; `crash` repeats `secret`'s private files).
-const CORE_OS_FILES: [&str; 3] = ["fs.rs", "secret.rs", "crash.rs"];
+/// permission and replace semantics, through `std`, which one module owns
+/// (Task 1.11).
+const CORE_OS_FILES: [&str; 1] = ["fs.rs"];
 const PLATFORM_CFGS: [&str; 4] = ["target_os", "target_family", "windows", "unix"];
 
 fn names_platform(stream: &TokenStream) -> bool {
@@ -583,6 +583,101 @@ fn the_core_source_has_no_platform_conditionals() {
     let (scanned, bad) = core_cfg_violations(&repository());
     assert!(scanned > 100, "only {scanned} files found: the walk is looking in the wrong place");
     assert!(bad.is_empty(), "{bad:#?}");
+}
+
+// ---- Every lock of the core is one it counts --------------------------------
+
+/// The types a lock can be taken through; the core's own is `lock::Lock`,
+/// whose count is what `lock::call_out` asserts on.
+const PLAIN_LOCKS: [&str; 7] =
+    ["Mutex", "RwLock", "FairMutex", "ReentrantMutex", "ReentrantLock", "Condvar", "parking_lot"];
+
+fn plain_locks(stream: &TokenStream) -> Vec<usize> {
+    let mut lines = Vec::new();
+    each_token(stream.clone(), &mut |tokens, at| {
+        if let TokenTree::Ident(ident) = &tokens[at] {
+            if PLAIN_LOCKS.iter().any(|name| ident == name) {
+                lines.push(ident.span().start().line);
+            }
+        }
+    });
+    lines.dedup();
+    lines
+}
+
+// E.2 beyond the scheduler (U35 fix round 1, review L2)
+#[test]
+fn the_core_takes_no_lock_its_callbacks_check_cannot_see() {
+    let probe: TokenStream = "struct A { b: std::sync::Mutex<u8> }".parse().unwrap();
+    assert_eq!(plain_locks(&probe), [1], "the check sees a plain lock");
+    let root = repository();
+    let src = root.join("crates/rustnative-core/src");
+    let mut bad = Vec::new();
+    for source in sources(&src) {
+        if source.path == src.join("lock.rs") {
+            continue;
+        }
+        for line in plain_locks(&source.tokens) {
+            let at = located(&root, &source.path, line);
+            bad.push(format!("use `crate::lock::Lock` at {at}: {}", source.line(line)));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+// ---- The core reads no clock a browser does not have -----------------------
+
+/// The core's files that read the standard library's clock, which is a panic
+/// on `wasm32-unknown-unknown`: [`Clock`](rustnative_core::Clock)'s own, which
+/// a browser's host replaces, and what only a native host reaches (its frames
+/// and startup, crash reports, the inspector's socket, a server's sockets,
+/// state in files).
+const CLOCK_FILES: [&str; 6] = [
+    "clock.rs",
+    "crash.rs",
+    "inspect/server.rs",
+    "listen/deadline.rs",
+    "perf.rs",
+    "services/file_state.rs",
+];
+
+fn clock_reads(stream: &TokenStream) -> Vec<usize> {
+    let mut lines = Vec::new();
+    each_token(stream.clone(), &mut |tokens, at| {
+        let clock = ident_is(tokens.get(at), "Instant") || ident_is(tokens.get(at), "SystemTime");
+        if clock && path_follows(tokens, at) && ident_is(tokens.get(at + 3), "now") {
+            lines.extend(tokens.get(at).map(|token| token.span().start().line));
+        }
+    });
+    lines.sort_unstable();
+    lines.dedup();
+    lines
+}
+
+// U51c review 3: every write to a store in memory read it for its deadline.
+#[test]
+fn the_core_reads_the_systems_clock_only_where_a_browser_does_not_come() {
+    let probe: TokenStream = "map.or_insert_with(std::time::Instant::now)".parse().unwrap();
+    assert_eq!(clock_reads(&probe), [1], "the check sees a read");
+    let root = repository();
+    let src = root.join("crates/rustnative-core/src");
+    let (mut bad, mut seen) = (Vec::new(), HashSet::new());
+    for source in sources(&src) {
+        let relative = source.path.strip_prefix(&src).unwrap().to_string_lossy().replace('\\', "/");
+        let known = CLOCK_FILES.iter().find(|file| **file == relative);
+        for line in clock_reads(&source.tokens) {
+            match known {
+                Some(file) => drop(seen.insert(*file)),
+                None => bad.push(format!(
+                    "use the scheduler's or the services' clock at {}: {}",
+                    located(&root, &source.path, line),
+                    source.line(line)
+                )),
+            }
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+    assert_eq!(seen.len(), CLOCK_FILES.len(), "a file that reads it no more leaves the list");
 }
 
 // ---- The core's module map is its layering --------------------------------
@@ -746,7 +841,7 @@ fn layering_violations(root: &Path) -> Vec<String> {
 }
 
 /// The references down the module map that stand today, one `from -> to`
-/// per line: a cycle owed to U37 (OWED.md, Task 1.11).
+/// per line. There are none since U51c.
 const LAYERING_RATCHET: &str = "tools/ratchets/core-layering.txt";
 
 /// The layering as a ratchet: a module the map does not list, an edge down

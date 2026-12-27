@@ -3,13 +3,14 @@
 //! with what the host cannot do stated rather than faked.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::services::ServiceError;
+use crate::contracts::ServiceError;
+use crate::lock::Lock;
 
 // --- Secure storage -------------------------------------------------------
 
@@ -60,24 +61,21 @@ pub trait SecureStorage: Send + Sync {
 
 /// A secure store in memory, for tests.
 #[derive(Debug, Clone, Default)]
-pub struct MemorySecureStorage(Arc<Mutex<BTreeMap<String, Vec<u8>>>>);
+pub struct MemorySecureStorage(Arc<Lock<BTreeMap<String, Vec<u8>>>>);
 
 impl SecureStorage for MemorySecureStorage {
     fn traits(&self) -> SecureStorageTraits {
         SecureStorageTraits::default()
     }
     fn put(&self, name: &str, secret: &[u8]) -> Result<(), ServiceError> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(name.to_owned(), secret.to_vec());
+        self.0.lock().insert(name.to_owned(), secret.to_vec());
         Ok(())
     }
     fn get(&self, name: &str) -> Result<Option<Vec<u8>>, ServiceError> {
-        Ok(self.0.lock().unwrap_or_else(PoisonError::into_inner).get(name).cloned())
+        Ok(self.0.lock().get(name).cloned())
     }
     fn delete(&self, name: &str) -> Result<(), ServiceError> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(name);
+        self.0.lock().remove(name);
         Ok(())
     }
 }
@@ -120,8 +118,8 @@ impl<T: 'static> Flag<T> {
 /// `version` changes whenever a value may have.
 #[derive(Debug, Clone, Default)]
 pub struct Flags {
-    remote: Arc<Mutex<BTreeMap<String, Value>>>,
-    overrides: Arc<Mutex<BTreeMap<String, Value>>>,
+    remote: Arc<Lock<BTreeMap<String, Value>>>,
+    overrides: Arc<Lock<BTreeMap<String, Value>>>,
     version: Arc<std::sync::atomic::AtomicU64>,
 }
 
@@ -146,12 +144,8 @@ impl Flags {
 
     /// A flag's value.
     pub fn get<T: Clone + DeserializeOwned>(&self, flag: &Flag<T>) -> T {
-        let pick = |map: &Arc<Mutex<BTreeMap<String, Value>>>| {
-            map.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(flag.key)
-                .cloned()
-                .and_then(|value| serde_json::from_value(value).ok())
+        let pick = |map: &Arc<Lock<BTreeMap<String, Value>>>| {
+            map.lock().get(flag.key).cloned().and_then(|value| serde_json::from_value(value).ok())
         };
         pick(&self.overrides).or_else(|| pick(&self.remote)).unwrap_or_else(|| flag.default.clone())
     }
@@ -162,7 +156,7 @@ impl Flags {
     /// way to undo a rollout. Anything but an object changes nothing.
     pub fn apply_remote(&self, configuration: &Value) {
         if let Some(object) = configuration.as_object() {
-            *self.remote.lock().unwrap_or_else(PoisonError::into_inner) =
+            *self.remote.lock() =
                 object.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
             self.version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
@@ -170,7 +164,7 @@ impl Flags {
 
     /// Overrides a flag locally.
     pub fn set_override(&self, key: &str, value: Value) {
-        self.overrides.lock().unwrap_or_else(PoisonError::into_inner).insert(key.to_owned(), value);
+        self.overrides.lock().insert(key.to_owned(), value);
         self.version.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 
@@ -178,14 +172,7 @@ impl Flags {
     /// applied at start).
     #[must_use]
     pub fn to_cache(&self) -> Value {
-        Value::Object(
-            self.remote
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .clone()
-                .into_iter()
-                .collect(),
-        )
+        Value::Object(self.remote.lock().clone().into_iter().collect())
     }
 
     /// Bumps whenever a value may have changed.
@@ -204,10 +191,10 @@ impl Flags {
     /// the body is not a JSON object; the current values stay.
     pub async fn refresh(
         &self,
-        http: &dyn crate::services::HttpService,
+        http: &dyn crate::contracts::HttpService,
         url: &str,
     ) -> Result<(), ServiceError> {
-        let response = http.execute(crate::services::HttpRequest::get(url)).await?;
+        let response = http.execute(crate::contracts::HttpRequest::get(url)).await?;
         if !(200..300).contains(&response.status()) {
             return Err(ServiceError::new(format!(
                 "the flag configuration answered with status {}",
@@ -299,7 +286,7 @@ pub trait CommerceService: Send + Sync {
 #[derive(Debug, Clone, Default)]
 pub struct FakeStore {
     catalogue: Vec<Product>,
-    owned: Arc<Mutex<Vec<Receipt>>>,
+    owned: Arc<Lock<Vec<Receipt>>>,
 }
 
 impl FakeStore {
@@ -327,7 +314,7 @@ impl CommerceService for FakeStore {
         if !self.catalogue.iter().any(|candidate| candidate.id == product) {
             return Err(Unavailable { reason: format!("no product {product}") });
         }
-        let mut owned = self.owned.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut owned = self.owned.lock();
         let transaction = format!("t{}", owned.len() + 1);
         let receipt = Receipt {
             product: product.to_owned(),
@@ -339,15 +326,15 @@ impl CommerceService for FakeStore {
     }
 
     async fn entitlements(&self) -> Result<Vec<Receipt>, Unavailable> {
-        Ok(self.owned.lock().unwrap_or_else(PoisonError::into_inner).clone())
+        Ok(self.owned.lock().clone())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::contracts::{HttpRequest, HttpResponse, HttpService};
     use crate::scheduler::block_on_for_test;
-    use crate::services::{HttpRequest, HttpResponse, HttpService};
 
     const NEW_EDITOR: Flag<bool> = Flag::new("new-editor", false);
 

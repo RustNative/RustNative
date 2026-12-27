@@ -25,10 +25,10 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 
 use super::{PROTOCOL_VERSION, Reply, Request};
+use crate::lock::Lock;
 use crate::secret;
 
 /// How long a connection waits for the UI thread to answer.
@@ -192,7 +192,7 @@ impl InspectServer {
         let (sender, requests) = mpsc::channel();
         let token = endpoint.token.clone();
         std::thread::Builder::new().name("rustnative-inspect".into()).spawn(move || {
-            let connections = Arc::new(Mutex::new(Connections::default()));
+            let connections = Arc::new(Lock::new(Connections::default()));
             while let Some(stream) = accept(&listener) {
                 // Without a second handle to close it by, it cannot be served.
                 let Ok(handle) = stream.try_clone() else { continue };
@@ -382,7 +382,7 @@ impl Connections {
 /// A connection's slot, given back when its thread ends.
 struct Slot {
     id: u64,
-    connections: Arc<Mutex<Connections>>,
+    connections: Arc<Lock<Connections>>,
 }
 
 impl Slot {

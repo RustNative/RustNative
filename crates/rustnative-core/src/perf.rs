@@ -18,10 +18,11 @@
 //! ```
 
 use std::fmt;
-use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
+
+use crate::lock::Lock;
 
 /// A phase of starting up, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -107,11 +108,11 @@ struct State {
     realized: Option<Instant>,
 }
 
-static STATE: Mutex<State> =
-    Mutex::new(State { origin: None, marks: Vec::new(), frames: None, realized: None });
+static STATE: Lock<State> =
+    Lock::new(State { origin: None, marks: Vec::new(), frames: None, realized: None });
 
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
-    let mut state = STATE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut state = STATE.lock();
     if state.origin.is_none() {
         state.origin = Some((Instant::now(), Duration::ZERO));
     }

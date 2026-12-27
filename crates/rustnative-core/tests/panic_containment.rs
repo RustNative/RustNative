@@ -676,6 +676,641 @@ fn a_panic_in_a_local_task_reaches_its_components_boundary() {
 }
 
 // ---------------------------------------------------------------------
+// Review H4: a panic of background work is its component's
+// ---------------------------------------------------------------------
+
+/// Starts background work that fails once [`RELEASED`] is set.
+#[derive(Default)]
+struct Fetcher {
+    started: bool,
+}
+
+thread_local! {
+    static RELEASED: Cell<bool> = const { Cell::new(false) };
+}
+
+impl Component for Fetcher {
+    type Props = ();
+    type Message = ();
+    unit_component!(Fetcher);
+    fn view(&self) -> Node {
+        Node::label("content", "content")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if !std::mem::replace(&mut self.started, true) {
+            let _handle = context.background().spawn_local(std::future::poll_fn(|cx| {
+                assert!(!RELEASED.with(Cell::get), "a fetch failed on purpose");
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }));
+        }
+        self.view()
+    }
+}
+
+/// A guarded [`Fetcher`], taken away by a click.
+#[derive(Default)]
+struct FetchScreen {
+    closed: bool,
+}
+
+impl Component for FetchScreen {
+    type Props = ();
+    type Message = ();
+    unit_component!(FetchScreen);
+    fn view(&self) -> Node {
+        Node::column("screen", [])
+    }
+    fn update(&mut self, event: Event) {
+        self.closed |= matches!(event, Event::Click { .. });
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let close = Node::button("close", "Close");
+        if self.closed {
+            return Node::column("screen", [close]);
+        }
+        let fetcher = guarded::<Fetcher>(context);
+        Node::column("screen", [close, fetcher])
+    }
+}
+
+// Review H4 (U35 fix round 1)
+#[test]
+fn a_panic_in_background_work_reaches_the_boundary_of_the_component_that_started_it() {
+    quiet();
+    RELEASED.with(|released| released.set(true));
+    let executor = ManualExecutor::new();
+    let mut tree = manual_tree(FetchScreen::default(), &executor);
+    let pumped = catch_unwind(AssertUnwindSafe(|| tree.pump_tasks()));
+    assert!(pumped.is_ok(), "the panic did not escape the pump");
+    assert!(labels(&tree).contains(&"failed: a fetch failed on purpose".to_owned()));
+    let _ = seen();
+}
+
+// Review H4 (U35 fix round 1): whoever awaits the work outlives the
+// component too, so its panic is not dropped with the component.
+#[test]
+fn a_panic_in_background_work_after_its_component_is_gone_goes_to_the_panic_policy() {
+    quiet();
+    RELEASED.with(|released| released.set(false));
+    let executor = ManualExecutor::new();
+    let mut tree = manual_tree(FetchScreen::default(), &executor);
+    tree.pump_tasks();
+    assert!(click(&mut tree, "close"));
+    RELEASED.with(|released| released.set(true));
+    let pumped = catch_unwind(AssertUnwindSafe(|| tree.pump_tasks()));
+    let text = pumped.err().map(|panic| rustnative_core::scheduler::panic_message(&*panic));
+    assert_eq!(text.as_deref(), Some("a fetch failed on purpose"));
+    let _ = seen();
+}
+
+thread_local! {
+    /// How many of [`Fetches`]' three fetches have failed by now.
+    static FAILING: Cell<u8> = const { Cell::new(0) };
+}
+
+/// Fails as [`Fetches`]' number `nth` once so many are to fail.
+async fn failing_fetch(nth: u8, message: &'static str) {
+    std::future::poll_fn(|cx| {
+        assert!(FAILING.with(Cell::get) < nth, "{message}");
+        cx.waker().wake_by_ref();
+        std::task::Poll::<()>::Pending
+    })
+    .await;
+}
+
+/// Three pieces of background work of one component, the last of them
+/// started by its effect.
+#[derive(Default)]
+struct Fetches {
+    started: bool,
+}
+
+impl Component for Fetches {
+    type Props = ();
+    type Message = ();
+    unit_component!(Fetches);
+    fn view(&self) -> Node {
+        Node::label("content", "content")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if !std::mem::replace(&mut self.started, true) {
+            let background = context.background();
+            let _one = background.spawn_local(failing_fetch(1, "a fetch failed on purpose"));
+            let _two = background.spawn_local(failing_fetch(2, "a second failed on purpose"));
+        }
+        context.effect("fetch", (), |effect| {
+            let background = effect.task_scope().background();
+            let _three = background.spawn_local(failing_fetch(3, "a third failed on purpose"));
+            Box::new(|| {})
+        });
+        self.view()
+    }
+}
+
+/// A guarded [`Fetches`].
+#[derive(Default)]
+struct FetchesScreen;
+
+impl Component for FetchesScreen {
+    type Props = ();
+    type Message = ();
+    unit_component!(FetchesScreen);
+    fn view(&self) -> Node {
+        Node::column("screen", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        guarded::<Fetches>(context)
+    }
+}
+
+/// What `tree` says it contained, after a pump with `failing` fetches
+/// failing by now.
+fn contained_by_a_pump(tree: &mut ComponentTree, failing: u8) -> Vec<(String, u32)> {
+    FAILING.with(|count| count.set(failing));
+    let pumped = catch_unwind(AssertUnwindSafe(|| tree.pump_tasks()));
+    let escaped = pumped.err().map(|panic| rustnative_core::scheduler::panic_message(&*panic));
+    assert_eq!(escaped, None, "nothing ends the application");
+    assert_eq!(labels(tree), ["failed: a fetch failed on purpose"], "the first failure is shown");
+    let failures = tree.take_failures();
+    let boundary = failures.first().map(|failure| failure.component.clone());
+    assert!(
+        failures.iter().all(|failure| Some(&failure.component) == boundary.as_ref()),
+        "each names the boundary: {failures:?}"
+    );
+    let _ = seen();
+    failures.into_iter().map(|failure| (failure.message, failure.attempt)).collect()
+}
+
+// U51c review 2: the first removed the component; the others were taken for
+// failures of one that had gone without a boundary, and ended the program.
+#[test]
+fn every_background_panic_of_a_contained_component_is_contained_in_one_pump() {
+    quiet();
+    FAILING.with(|failing| failing.set(0));
+    let mut tree = manual_tree(FetchesScreen, &ManualExecutor::new());
+    assert_eq!(
+        contained_by_a_pump(&mut tree, 3),
+        [
+            ("a fetch failed on purpose".to_owned(), 1),
+            ("a second failed on purpose".to_owned(), 1),
+            ("a third failed on purpose".to_owned(), 1),
+        ]
+    );
+}
+
+/// Two pieces of background work that fail in one pump; it cancels the
+/// second as it is unmounted.
+#[derive(Default)]
+struct Cancels {
+    second: Option<rustnative_core::TaskHandle>,
+}
+
+impl Component for Cancels {
+    type Props = ();
+    type Message = ();
+    unit_component!(Cancels);
+    fn view(&self) -> Node {
+        Node::label("content", "content")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if self.second.is_none() {
+            let background = context.background();
+            let _one = background.spawn_local(failing_fetch(1, "a fetch failed on purpose"));
+            let two = background.spawn_local(failing_fetch(1, "a cancelled one failed on purpose"));
+            self.second = Some(two);
+        }
+        self.view()
+    }
+    fn unmounted(&mut self) {
+        if let Some(second) = &self.second {
+            second.cancel();
+        }
+    }
+}
+
+#[derive(Default)]
+struct CancelsScreen;
+
+impl Component for CancelsScreen {
+    type Props = ();
+    type Message = ();
+    unit_component!(CancelsScreen);
+    fn view(&self) -> Node {
+        Node::column("screen", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        guarded::<Cancels>(context)
+    }
+}
+
+// U51c second review 2: the failure was dropped without a trace.
+#[test]
+fn a_background_panic_is_a_part_of_the_failure_though_it_was_cancelled_since() {
+    quiet();
+    FAILING.with(|failing| failing.set(0));
+    let mut tree = manual_tree(CancelsScreen, &ManualExecutor::new());
+    assert_eq!(
+        contained_by_a_pump(&mut tree, 1),
+        [
+            ("a fetch failed on purpose".to_owned(), 1),
+            ("a cancelled one failed on purpose".to_owned(), 1),
+        ]
+    );
+}
+
+// U51c review 2
+#[test]
+fn every_background_panic_of_a_contained_component_is_contained_across_pumps() {
+    quiet();
+    FAILING.with(|failing| failing.set(0));
+    let mut tree = manual_tree(FetchesScreen, &ManualExecutor::new());
+    let one = |message: &str| [(message.to_owned(), 1)];
+    assert_eq!(contained_by_a_pump(&mut tree, 1), one("a fetch failed on purpose"));
+    assert_eq!(contained_by_a_pump(&mut tree, 2), one("a second failed on purpose"));
+    assert_eq!(contained_by_a_pump(&mut tree, 3), one("a third failed on purpose"));
+}
+
+// ---------------------------------------------------------------------
+// U51c second review: whose is a panic of work whose component is gone
+// ---------------------------------------------------------------------
+
+/// What [`Kids`] and [`KidsScreen`] do in their next render. A kid's key is
+/// its own for good: another one is another component.
+#[derive(Default)]
+struct Plan {
+    /// The kids in the boundary.
+    inside: Vec<u32>,
+    /// The kid rendered before the boundary and the one after it, in none.
+    beside: [Option<u32>; 2],
+    /// The kids whose `unmounted` panics.
+    bad: Vec<u32>,
+    /// Whether the kids' parent panics once it has rendered them.
+    fails: bool,
+    /// The kid whose background work panics when it is polled next.
+    late: Option<u32>,
+    /// Every kid whose work has started, and every kid unmounted, since
+    /// these were last emptied.
+    made: Vec<u32>,
+    gone: Vec<u32>,
+}
+
+thread_local! {
+    static PLAN: RefCell<Plan> = RefCell::default();
+}
+
+fn plan<R>(change: impl FnOnce(&mut Plan) -> R) -> R {
+    PLAN.with(|plan| change(&mut plan.borrow_mut()))
+}
+
+/// Starts background work when it is first rendered, which goes on when it
+/// is gone.
+struct Kid {
+    key: u32,
+    started: bool,
+}
+
+impl Component for Kid {
+    type Props = u32;
+    type Message = ();
+    fn new(key: u32) -> Self {
+        Self { key, started: false }
+    }
+    fn props(&self) -> &u32 {
+        &self.key
+    }
+    fn set_props(&mut self, _: u32) {}
+    fn view(&self) -> Node {
+        Node::label("kid", "kid")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let key = self.key;
+        if !std::mem::replace(&mut self.started, true) {
+            plan(|plan| plan.made.push(key));
+            let _work = context.background().spawn_local(std::future::poll_fn(move |cx| {
+                let late = plan(|plan| plan.late.take_if(|late| *late == key));
+                assert!(late.is_none(), "a kid's work failed on purpose");
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }));
+        }
+        self.view()
+    }
+    fn unmounted(&mut self) {
+        let bad = plan(|plan| {
+            plan.gone.push(self.key);
+            plan.bad.contains(&self.key)
+        });
+        assert!(!bad, "a kid's unmount failed on purpose");
+    }
+}
+
+#[derive(Default)]
+struct Kids;
+
+impl Component for Kids {
+    type Props = ();
+    type Message = ();
+    unit_component!(Kids);
+    fn view(&self) -> Node {
+        Node::column("kids", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let kids = plan(|plan| plan.inside.clone());
+        let kids = kids
+            .into_iter()
+            .map(|key| context.child_with_props(format!("kid-{key}"), key, Kid::new))
+            .collect::<Vec<_>>();
+        assert!(!plan(|plan| plan.fails), "a parent failed on purpose");
+        Node::column("kids", kids)
+    }
+}
+
+/// The parent of one of the kids beside the boundary, so that a kid goes as
+/// this has rendered: before the boundary, or after it.
+struct BesideParent(usize);
+
+impl Component for BesideParent {
+    type Props = usize;
+    type Message = ();
+    fn new(place: usize) -> Self {
+        Self(place)
+    }
+    fn props(&self) -> &usize {
+        &self.0
+    }
+    fn set_props(&mut self, _: usize) {}
+    fn view(&self) -> Node {
+        Node::column("beside", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let kid = plan(|plan| plan.beside[self.0]);
+        let kid = kid.map(|key| context.child_with_props(format!("kid-{key}"), key, Kid::new));
+        Node::column("beside", kid)
+    }
+}
+
+#[derive(Default)]
+struct KidsScreen;
+
+impl Component for KidsScreen {
+    type Props = ();
+    type Message = ();
+    unit_component!(KidsScreen);
+    fn view(&self) -> Node {
+        Node::column("screen", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let before = context.child_with_props("before", 0, BesideParent::new);
+        let inside = context.boundary::<Kids>("guarded", (), SupervisionPolicy::Isolate, |_| {
+            Node::button("retry", "Retry")
+        });
+        let after = context.child_with_props("after", 1, BesideParent::new);
+        Node::column("screen", [before, inside, after])
+    }
+}
+
+/// [`Kids`] in a boundary that passes each failure on.
+#[derive(Default)]
+struct Passing;
+
+impl Component for Passing {
+    type Props = ();
+    type Message = ();
+    unit_component!(Passing);
+    fn view(&self) -> Node {
+        Node::column("passing", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.boundary::<Kids>("passing", (), SupervisionPolicy::Escalate, |_| {
+            Node::label("passed", "passed on")
+        })
+    }
+}
+
+#[derive(Default)]
+struct PassingScreen;
+
+impl Component for PassingScreen {
+    type Props = ();
+    type Message = ();
+    unit_component!(PassingScreen);
+    fn view(&self) -> Node {
+        Node::column("screen", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        guarded::<Passing>(context)
+    }
+}
+
+/// `root` with `first` as its plan.
+fn kids_tree<C: Component>(root: C, first: Plan) -> ComponentTree {
+    quiet();
+    plan(|plan| *plan = first);
+    manual_tree(root, &ManualExecutor::new())
+}
+
+/// Renders `tree` by the plan as `change` left it, a failed boundary again.
+/// Whether the pass ended in a panic, and how many failures it contained.
+fn render_kids(tree: &mut ComponentTree, change: impl FnOnce(&mut Plan)) -> (bool, usize) {
+    plan(change);
+    let rendered = catch_unwind(AssertUnwindSafe(|| {
+        if !click(tree, "retry") {
+            tree.render().unwrap();
+        }
+    }));
+    (rendered.is_err(), tree.take_failures().len())
+}
+
+/// Whether the panic of `key`'s background work is contained now, as a part
+/// of a boundary's failure, or goes to the panic policy.
+fn late_is_contained(tree: &mut ComponentTree, key: u32) -> bool {
+    plan(|plan| plan.late = Some(key));
+    let pumped = catch_unwind(AssertUnwindSafe(|| tree.pump_tasks()));
+    assert_eq!(plan(|plan| plan.late), None, "the work of {key} ran");
+    let _ = seen();
+    let failures = tree.take_failures().into_iter().map(|failure| failure.message);
+    let failures = failures.collect::<Vec<_>>();
+    let expected = "a kid's work failed on purpose";
+    match pumped {
+        Ok(_) => assert_eq!(failures, [expected]),
+        Err(panic) => {
+            assert_eq!(rustnative_core::scheduler::panic_message(&*panic), expected);
+            assert!(failures.is_empty(), "one or the other: {failures:?}");
+            return false;
+        }
+    }
+    true
+}
+
+// A9: only the components still in the tree were the failure's.
+#[test]
+fn work_of_a_component_that_went_before_the_failure_fails_as_a_part_of_it() {
+    // It was made by the very render that failed.
+    let mut tree = kids_tree(KidsScreen, Plan { inside: vec![1], fails: true, ..Plan::default() });
+    assert_eq!(tree.take_failures().len(), 1);
+    assert!(late_is_contained(&mut tree, 1), "made by the render that failed");
+    // Its own unmounting was the failure.
+    let mut tree = kids_tree(KidsScreen, Plan { inside: vec![1, 2], ..Plan::default() });
+    let went = render_kids(&mut tree, |plan| {
+        plan.inside = vec![2];
+        plan.bad = vec![1];
+    });
+    assert_eq!(went, (false, 1));
+    assert!(late_is_contained(&mut tree, 1), "its unmounting was the failure");
+    assert!(late_is_contained(&mut tree, 2), "taken away by it");
+}
+
+// A9: and what went without a failure of a boundary above it is nobody's.
+#[test]
+fn work_of_a_component_that_went_without_the_failure_goes_to_the_panic_policy() {
+    // One pass before the failure.
+    let mut tree = kids_tree(KidsScreen, Plan { inside: vec![1, 2], ..Plan::default() });
+    assert_eq!(render_kids(&mut tree, |plan| plan.inside = vec![2]), (false, 0));
+    assert_eq!(render_kids(&mut tree, |plan| plan.fails = true), (false, 1));
+    assert!(!late_is_contained(&mut tree, 1), "it had gone before");
+    assert!(late_is_contained(&mut tree, 2));
+    // In the pass of a failure, not below its boundary.
+    let first = Plan { inside: vec![1], beside: [Some(2), Some(3)], ..Plan::default() };
+    let mut tree = kids_tree(KidsScreen, first);
+    let went = render_kids(&mut tree, |plan| {
+        plan.fails = true;
+        plan.beside = [None; 2];
+    });
+    assert_eq!(went, (false, 1));
+    assert!(!late_is_contained(&mut tree, 2), "beside the boundary, gone before the failure");
+    assert!(!late_is_contained(&mut tree, 3), "beside the boundary, gone after it");
+    assert!(late_is_contained(&mut tree, 1));
+    // In a pass whose failure went to the policy, and then another failed.
+    let first =
+        Plan { inside: vec![1, 2], beside: [None, Some(3)], bad: vec![3], ..Plan::default() };
+    let mut tree = kids_tree(KidsScreen, first);
+    let went = render_kids(&mut tree, |plan| {
+        plan.inside = vec![2];
+        plan.beside = [None; 2];
+    });
+    assert_eq!(went, (true, 0));
+    assert!(late_is_contained(&mut tree, 2), "a failure of its own, below the boundary");
+    assert!(!late_is_contained(&mut tree, 1), "not a part of that one");
+}
+
+// A9: a boundary that passes a failure on is not whose it is.
+#[test]
+fn work_that_went_with_a_failure_passed_on_belongs_to_whoever_contains_it() {
+    let first = || Plan { inside: vec![1, 2], ..Plan::default() };
+    let fail = |plan: &mut Plan| {
+        plan.inside = vec![2];
+        plan.fails = true;
+    };
+    let mut tree = kids_tree(PassingScreen, first());
+    assert!(!render_kids(&mut tree, fail).0);
+    assert!(late_is_contained(&mut tree, 1), "by the boundary above");
+    assert!(late_is_contained(&mut tree, 2), "by the boundary above");
+    let mut tree = kids_tree(Passing, first());
+    assert!(render_kids(&mut tree, fail).0);
+    assert!(!late_is_contained(&mut tree, 1), "there is none");
+    assert!(!late_is_contained(&mut tree, 2), "there is none");
+}
+
+/// A kid's work that still runs, and what is known of the kid.
+struct Running {
+    key: u32,
+    inside: bool,
+    /// Whether its panic is a boundary's now: of a kid in the boundary while
+    /// it is there, and after that if it went in a pass that contained a
+    /// failure.
+    contained: bool,
+}
+
+/// Brings `running` up to date with a pass, or a pump, that contained a
+/// failure or did not.
+fn note_kids(running: &mut Vec<Running>, contained: bool) {
+    let (made, gone) =
+        plan(|plan| (std::mem::take(&mut plan.made), std::mem::take(&mut plan.gone)));
+    running.extend(made.into_iter().map(|key| {
+        let inside = plan(|plan| !plan.beside.contains(&Some(key)));
+        Running { key, inside, contained: inside }
+    }));
+    // A failed boundary is tried again with other kids.
+    plan(|plan| plan.inside.retain(|key| !gone.contains(key)));
+    for kid in running.iter_mut().filter(|kid| gone.contains(&kid.key)) {
+        kid.contained = kid.inside && contained;
+    }
+}
+
+// A9, the rule (`ComponentTree::removed`), in whatever order kids come, go
+// and fail, their parent fails, and their work does.
+#[test]
+fn a_late_panic_belongs_to_the_failure_its_component_went_with_in_any_order() {
+    let mut seen = [0, 0];
+    for seed in 1..=100_u64 {
+        let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut below = |limit: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state >> 40).unwrap() % limit
+        };
+        let mut tree = kids_tree(KidsScreen, Plan::default());
+        let mut running = Vec::new();
+        let mut next = 0;
+        for step in 0..12 {
+            let mut kids = plan(|plan| std::mem::take(&mut plan.inside));
+            kids.retain(|_| below(2) == 0);
+            for _ in 0..below(3) {
+                next += 1;
+                kids.push(next);
+            }
+            let mut beside = plan(|plan| plan.beside);
+            for kid in &mut beside {
+                match below(3) {
+                    0 => {}
+                    1 => *kid = None,
+                    _ => {
+                        next += 1;
+                        *kid = Some(next);
+                    }
+                }
+            }
+            let bad = (0..next).filter(|_| below(8) == 0).collect();
+            let fails = below(5) == 0;
+            let change = |plan: &mut Plan| {
+                *plan = Plan { inside: kids, beside, bad, fails, ..Plan::default() }
+            };
+            let (escaped, failures) = render_kids(&mut tree, change);
+            note_kids(&mut running, failures > 0);
+            if escaped {
+                // The host goes on, and renders what the panic left due.
+                let (escaped, failures) = render_kids(&mut tree, |plan| plan.bad.clear());
+                assert!(!escaped);
+                note_kids(&mut running, failures > 0);
+            }
+            for _ in 0..below(3).min(running.len()) {
+                let kid = running.swap_remove(below(running.len()));
+                let contained = late_is_contained(&mut tree, kid.key);
+                assert_eq!(contained, kid.contained, "seed {seed}, step {step}, kid {}", kid.key);
+                note_kids(&mut running, contained);
+                seen[usize::from(contained)] += 1;
+            }
+        }
+        // Dropping the tree unmounts the rest.
+        plan(|plan| plan.bad.clear());
+    }
+    assert!(seen.iter().all(|count| *count > 100), "both happened often: {seen:?}");
+}
+
+// ---------------------------------------------------------------------
 // L3-F40: a store survives a panic in its update
 // ---------------------------------------------------------------------
 

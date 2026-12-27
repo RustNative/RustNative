@@ -3,14 +3,13 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use parking_lot::Mutex;
-
 use super::{ClipboardService, ServiceError, StorageService};
+use crate::lock::Lock;
 
 /// An in-process, non-persistent [`StorageService`].
 #[derive(Debug, Default)]
 pub struct MemoryStorage {
-    values: Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    values: Arc<Lock<HashMap<String, Vec<u8>>>>,
 }
 
 #[async_trait::async_trait]
@@ -31,7 +30,7 @@ impl StorageService for MemoryStorage {
 /// An in-process, non-persistent [`ClipboardService`].
 #[derive(Debug, Default)]
 pub struct MemoryClipboard {
-    value: Arc<Mutex<Option<String>>>,
+    value: Arc<Lock<Option<String>>>,
 }
 
 #[async_trait::async_trait]

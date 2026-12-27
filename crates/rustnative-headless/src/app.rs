@@ -527,7 +527,7 @@ impl HeadlessApp {
             }
         };
         if node.accessibility.is_focusable() || is_text_field(&node) {
-            self.move_focus(Some(target));
+            self.move_focus(Some(target), true);
         }
         if let Some(event) = event {
             self.dispatch(event);
@@ -559,14 +559,17 @@ impl HeadlessApp {
         if index >= tabs.labels().len() || !node.is_interactable() {
             return Err(not_interactable(&node, "no such tab, or the tab bar is disabled"));
         }
-        self.move_focus(Some(node.id));
+        self.move_focus(Some(node.id), true);
         self.dispatch(Event::TabSelected { target: node.id, index });
         Ok(())
     }
 
+    /// The control matching `query`, focused: by a press (`pressed`), or as
+    /// the keyboard would.
     fn control_node(
         &mut self,
         query: &Query,
+        pressed: bool,
     ) -> Result<(rustnative_core::Control, NodeId), QueryError> {
         let node = self.find(query)?.clone();
         let Some(control) = node.control.clone() else {
@@ -575,7 +578,7 @@ impl HeadlessApp {
         if !node.is_interactable() {
             return Err(not_interactable(&node, "it is disabled"));
         }
-        self.move_focus(Some(node.id));
+        self.move_focus(Some(node.id), pressed);
         Ok((control, node.id))
     }
 
@@ -586,7 +589,7 @@ impl HeadlessApp {
     ///
     /// The query failed, or the node is not an enabled toggle.
     pub fn toggle(&mut self, query: &Query) -> Result<(), QueryError> {
-        let (control, id) = self.control_node(query)?;
+        let (control, id) = self.control_node(query, true)?;
         let Some(on) = toggled(&control) else {
             return Err(not_interactable(self.find(query)?, "it is not a toggle"));
         };
@@ -602,7 +605,7 @@ impl HeadlessApp {
     /// The query failed, or the node is not an enabled slider or spinner.
     pub fn set_value(&mut self, query: &Query, value: i64) -> Result<(), QueryError> {
         use rustnative_core::Control;
-        let (control, id) = self.control_node(query)?;
+        let (control, id) = self.control_node(query, false)?;
         let value = match control {
             Control::Slider { min, max, .. } | Control::Spinner { min, max, .. } => {
                 value.clamp(min, max)
@@ -621,7 +624,7 @@ impl HeadlessApp {
     /// it has no such item.
     pub fn choose(&mut self, query: &Query, index: usize) -> Result<(), QueryError> {
         use rustnative_core::Control;
-        let (control, id) = self.control_node(query)?;
+        let (control, id) = self.control_node(query, false)?;
         let count = match &control {
             Control::Select { options, .. } => options.len(),
             Control::ListBox { items, .. } => items.len(),
@@ -644,7 +647,7 @@ impl HeadlessApp {
         query: &Query,
         date: rustnative_core::CalendarDate,
     ) -> Result<(), QueryError> {
-        let (control, id) = self.control_node(query)?;
+        let (control, id) = self.control_node(query, false)?;
         if !matches!(control, rustnative_core::Control::DatePicker { .. }) {
             return Err(not_interactable(self.find(query)?, "it is not a date picker"));
         }
@@ -663,7 +666,7 @@ impl HeadlessApp {
         if !is_text_field(&node) || !node.is_interactable() {
             return Err(not_interactable(&node, "it is not an enabled text field"));
         }
-        self.move_focus(Some(node.id));
+        self.move_focus(Some(node.id), false);
         for character in text.chars() {
             let tree = self.realized();
             let mut value = tree
@@ -694,7 +697,7 @@ impl HeadlessApp {
         if !is_text_field(&node) || !node.is_interactable() {
             return Err(not_interactable(&node, "it is not an enabled text field"));
         }
-        self.move_focus(Some(node.id));
+        self.move_focus(Some(node.id), false);
         self.set_native_value(node.id, text.to_owned());
         self.dispatch(Event::TextChanged { target: node.id, value: text.to_owned() });
         Ok(())
@@ -717,7 +720,7 @@ impl HeadlessApp {
         let focused = self.realized().focused();
         if key == KeyCode::Tab && !modifiers.ctrl && !modifiers.alt {
             if let Some(next) = self.realized().next_focus(modifiers.shift) {
-                self.move_focus(Some(next));
+                self.move_focus(Some(next), false);
             }
             return;
         }
@@ -800,7 +803,10 @@ impl HeadlessApp {
         changes
     }
 
-    fn move_focus(&mut self, next: Option<NodeId>) {
+    /// Moves the focus to `next`, and scrolls what it is in, in this window,
+    /// until it is seen. Not for what is `pressed`: that is seen already, and
+    /// must not move from under the pointer.
+    fn move_focus(&mut self, next: Option<NodeId>, pressed: bool) {
         let previous = self.realized().focused();
         if previous == next {
             return;
@@ -813,6 +819,15 @@ impl HeadlessApp {
         }
         if let Some(next) = next {
             self.dispatch(Event::FocusGained { target: next });
+        }
+        // After the events, whose render may have moved it, or the focus.
+        let focused = self.realized().focused();
+        if pressed || focused == previous {
+            return;
+        }
+        let tree = self.trees.get_mut(&self.window);
+        if tree.zip(focused).is_some_and(|(tree, focused)| tree.reveal(focused)) {
+            self.settle();
         }
     }
 

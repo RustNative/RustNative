@@ -10,10 +10,13 @@
 //! its own concern — see the standards audit's P1.21 finding on module
 //! boundaries for why this split exists.
 
+mod answer;
+mod recording;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
-use crate::component::{Component, ComponentTree, RenderError, WindowCommand};
+use crate::component::{Component, ComponentTree, RenderError, RootTree, WindowCommand};
 use crate::event::Event;
 use crate::identity::WindowId;
 use crate::node::Node;
@@ -128,7 +131,7 @@ pub struct Application {
     environment: crate::environment::Environment,
     /// Tracing, history, recording, the overlay, and the inspection
     /// server (`crate::inspect`).
-    pub(crate) inspection: crate::inspect::Inspection,
+    inspection: crate::inspect::Inspection,
     /// The host's colors, once a backend has read them.
     host_palette: Option<crate::style::HostPalette>,
     /// Persisted-state buffers of closed windows whose last flush failed:
@@ -826,7 +829,7 @@ impl Application {
         window: Window,
         modal_parent: Option<WindowId>,
     ) -> WindowId {
-        let id = self.add_window(component, window, modal_parent);
+        let id = self.add_window(RootTree::new(component), window, modal_parent);
         // The new root has already rendered and may itself have queued
         // follow-up requests. Apply them now so initial rendering is a
         // complete lifecycle transaction, including nested requests.
@@ -836,9 +839,9 @@ impl Application {
 
     /// [`Self::open_window`] without what the new window asked for in its
     /// first render, which waits for [`Self::apply_queued_window_commands`].
-    pub(crate) fn add_window<C: Component>(
+    fn add_window(
         &mut self,
-        component: C,
+        root: RootTree,
         window: Window,
         modal_parent: Option<WindowId>,
     ) -> WindowId {
@@ -869,8 +872,7 @@ impl Application {
             id,
             WindowEntry {
                 state: WindowState::new(window.size()).with_modal_parent(modal_parent),
-                components: ComponentTree::with_state(
-                    component,
+                components: root.make(
                     self.services.clone(),
                     self.theme.clone(),
                     Self::scheduler_for_new_window(self.schedulers.as_ref(), id),
@@ -1283,11 +1285,13 @@ impl Application {
             }
             for (from, command) in commands {
                 match command {
-                    WindowCommand::Open(open) if opened < WINDOWS_AT_ONCE => {
+                    WindowCommand::Open { root, window, modal_parent }
+                        if opened < WINDOWS_AT_ONCE =>
+                    {
                         opened += 1;
-                        open(self);
+                        self.add_window(root, window, modal_parent);
                     }
-                    WindowCommand::Open(_) => {
+                    WindowCommand::Open { .. } => {
                         if let Some(entry) = self.windows.get_mut(&from) {
                             entry
                                 .components

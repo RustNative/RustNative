@@ -33,12 +33,12 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::task::{Context, Poll, Waker};
 
-use super::lock::{Lock, call_out};
 use super::{TaskHandle, TaskScope};
+use crate::lock::{Lock, call_out};
 
 /// What happens to a task while its scope is suspended; see the [module
 /// documentation](crate::scheduler::suspend).
@@ -67,9 +67,24 @@ pub enum Priority {
     Deferrable,
 }
 
+/// The failure a boundary removed a component for: what goes wrong in the
+/// component's work after that is a part of it.
+#[derive(Debug, Clone)]
+pub(crate) struct Removal {
+    /// The boundary's key path.
+    pub(crate) boundary: String,
+    /// How many failures it had contained, with this one.
+    pub(crate) attempt: u32,
+}
+
+/// Set once a boundary has removed the component.
+pub(crate) type Contained = Arc<OnceLock<Removal>>;
+
 /// The suspension state a component's scope shares with its effects'.
 #[derive(Default)]
 pub(crate) struct Suspension {
+    /// Shared with the work that may outlive the component.
+    pub(crate) contained: Contained,
     suspended: AtomicBool,
     /// One waker per paused task, by its key (L3-F28: a waker per poll
     /// used to pile up while a paused task was woken again and again).

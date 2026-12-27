@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 
-use crate::services::ServiceError;
+use crate::contracts::ServiceError;
 
 /// A document to print: pages of lines of text.
 #[derive(Debug, Clone, PartialEq, Eq)]
