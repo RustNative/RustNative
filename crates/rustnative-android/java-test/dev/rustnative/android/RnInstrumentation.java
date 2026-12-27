@@ -655,8 +655,17 @@ public class RnInstrumentation extends Instrumentation {
 
     /** Keeps the share sheet from opening, and counts it ({@link #choosers}). */
     void watchChoosers() {
-        chooser = new ActivityMonitor(
-            new android.content.IntentFilter(Intent.ACTION_CHOOSER), null, true);
+        offered = null;
+        chooser = new ActivityMonitor() {
+            @Override
+            public ActivityResult onStartActivity(Intent intent) {
+                if (!Intent.ACTION_CHOOSER.equals(intent.getAction())) {
+                    return null;
+                }
+                offered = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                return new ActivityResult(Activity.RESULT_CANCELED, null);
+            }
+        };
         addMonitor(chooser);
     }
 
@@ -665,6 +674,20 @@ public class RnInstrumentation extends Instrumentation {
         waitForIdleSync();
         removeMonitor(chooser);
         return chooser.getHits();
+    }
+
+    private volatile Intent offered;
+
+    /**
+     * What the share sheet was asked to offer since {@link #watchChoosers}:
+     * the action, the type, the text, and the subject.
+     */
+    String[] offered() {
+        if (choosers() == 0 || offered == null) {
+            return new String[0];
+        }
+        return new String[] {offered.getAction(), offered.getType(),
+            offered.getStringExtra(Intent.EXTRA_TEXT), offered.getStringExtra(Intent.EXTRA_SUBJECT)};
     }
 
     /**

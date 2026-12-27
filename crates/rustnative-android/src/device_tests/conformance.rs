@@ -433,6 +433,66 @@ pub(super) fn a_panicking_handler_ends_the_application_not_the_process(_: &Instr
     });
 }
 
+// L3-F6. Capture stays on for the rest of the process, and keeps the tree of
+// each render for its reports, so this test is the suite's last.
+pub(super) fn a_panic_in_a_callback_leaves_one_bounded_report(_: &Instrumentation) {
+    use rustnative_core::PanicPolicy;
+    crate::crash::install("1.0.0").expect("the application has a files directory");
+    let directory = crate::services::files_dir().expect("a files directory").join("crashes");
+    // Earlier runs left theirs: only what is new counts.
+    let ids = || -> std::collections::HashSet<String> {
+        crate::crash::reports(&directory).into_iter().map(|report| report.id).collect()
+    };
+    let new_since = |before: &std::collections::HashSet<String>| {
+        let mut reports = crate::crash::reports(&directory);
+        reports.retain(|report| !before.contains(&report.id));
+        reports
+    };
+    let launch_under = |policy| {
+        on_main(move || {
+            let mut application = application();
+            application.set_panic_policy(policy);
+            super::harness::keep(Harness::launch(application));
+        });
+    };
+    let click = || {
+        on_main(|| {
+            super::harness::with_kept(|harness| {
+                harness.click("boom");
+                harness.pump();
+                harness.ended()
+            })
+        })
+    };
+
+    let before = ids();
+    launch_under(PanicPolicy::ReportAndContinue);
+    // In the looper's own callback, with nothing of the suite around it.
+    crate::looper::post(|| panic!("a callback panicked on purpose"));
+    // And in a component's handler, twice.
+    for _ in 0..2 {
+        assert!(!click().0, "the policy keeps the application running");
+    }
+    let reports = new_since(&before);
+    assert_eq!(reports.len(), 1, "three panics within the interval, one report: {reports:#?}");
+    assert!(reports[0].contained, "the policy contained it: {:#?}", reports[0]);
+    let message = &reports[0].message;
+    assert!(
+        message.contains("panicked in looper task: a callback panicked on purpose"),
+        "the report names the callback: {message}"
+    );
+
+    let before = ids();
+    launch_under(PanicPolicy::Terminate);
+    assert!(click().0, "the policy ends the application");
+    let reports = new_since(&before);
+    assert_eq!(reports.len(), 1, "{reports:#?}");
+    assert!(!reports[0].contained, "a crash is no diagnostic: {:#?}", reports[0]);
+    let message = &reports[0].message;
+    assert!(message.contains("a deliberate panic in a handler"), "what happened: {message}");
+    assert!(reports[0].dump.is_none(), "Android writes no dump: {:#?}", reports[0]);
+}
+
 pub(super) fn the_inspector_reads_the_realized_views_over_its_socket(_: &Instrumentation) {
     use rustnative_core::inspect::{Reply, Request, send_request};
     let endpoint = on_main(|| {

@@ -270,6 +270,12 @@ const TESTS: &[(&str, Test)] = &[
         "services::the_client_keeps_the_conformance_suites_http_promises",
         services::the_client_keeps_the_conformance_suites_http_promises,
     ),
+    ("services::stored_values_and_secrets_keep_the_conformance_suites_promises", services::stored_values_and_secrets_keep_the_conformance_suites_promises),
+    ("services::a_document_keeps_the_conformance_suites_promises", services::a_document_keeps_the_conformance_suites_promises),
+    ("services::scheduled_work_keeps_the_conformance_suites_promises", services::scheduled_work_keeps_the_conformance_suites_promises),
+    ("services::notifications_keep_the_conformance_suites_promises", services::notifications_keep_the_conformance_suites_promises),
+    ("services::a_share_keeps_the_conformance_suites_promises", services::a_share_keeps_the_conformance_suites_promises),
+    ("services::the_clipboard_keeps_the_conformance_suites_promises", services::the_clipboard_keeps_the_conformance_suites_promises),
     ("services::icu_formats_collates_and_cases", services::icu_formats_collates_and_cases),
     ("services::images_decode_and_downscale", services::images_decode_and_downscale),
     ("services::a_print_job_becomes_a_pdf", services::a_print_job_becomes_a_pdf),
@@ -353,6 +359,8 @@ const TESTS: &[(&str, Test)] = &[
     ("documents::a_write_that_fails_half_way_leaves_the_old_document", documents::a_write_that_fails_half_way_leaves_the_old_document),
     ("documents::a_write_cut_off_with_its_process_is_finished_at_the_next_start", documents::a_write_cut_off_with_its_process_is_finished_at_the_next_start),
     ("documents::a_write_cut_off_without_a_grant_is_kept_until_there_is_one", documents::a_write_cut_off_without_a_grant_is_kept_until_there_is_one),
+    // Last: crash capture, once on, stays on and slows every render.
+    ("conformance::a_panic_in_a_callback_leaves_one_bounded_report", conformance::a_panic_in_a_callback_leaves_one_bounded_report),
 ];
 
 fn report(instrumentation: &JavaRef, name: &str, status: i32, message: Option<&str>) {

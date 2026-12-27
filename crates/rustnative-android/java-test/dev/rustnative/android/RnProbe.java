@@ -59,6 +59,54 @@ final class RnProbe {
         }
     }
 
+    /** The notifications shown on {@code channel}, oldest first: title, body, title, … */
+    static String[] notifications(String channel) {
+        android.app.NotificationManager manager =
+            RnServices.context().getSystemService(android.app.NotificationManager.class);
+        List<android.service.notification.StatusBarNotification> shown = new ArrayList<>();
+        for (android.service.notification.StatusBarNotification one : manager.getActiveNotifications()) {
+            if (channel.equals(one.getNotification().getChannelId())) {
+                shown.add(one);
+            }
+        }
+        shown.sort((a, b) -> Integer.compare(a.getId(), b.getId()));
+        List<String> said = new ArrayList<>();
+        for (android.service.notification.StatusBarNotification one : shown) {
+            android.os.Bundle extras = one.getNotification().extras;
+            said.add(String.valueOf(extras.getCharSequence(android.app.Notification.EXTRA_TITLE)));
+            said.add(String.valueOf(extras.getCharSequence(android.app.Notification.EXTRA_TEXT)));
+        }
+        return said.toArray(new String[0]);
+    }
+
+    /** Deletes {@code channel}, and with it the notifications on it. */
+    static void deleteChannel(String channel) {
+        RnServices.context().getSystemService(android.app.NotificationManager.class)
+            .deleteNotificationChannel(channel);
+    }
+
+    /**
+     * A new document that the system's media provider keeps for this
+     * application, or null before Android 10. It stays pending, so no other
+     * application is shown it.
+     */
+    static String newDocument() {
+        if (Build.VERSION.SDK_INT < 29) {
+            return null;
+        }
+        android.content.ContentValues values = new android.content.ContentValues();
+        values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, "rustnative-suite.txt");
+        values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "text/plain");
+        values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1);
+        return RnServices.context().getContentResolver()
+            .insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values).toString();
+    }
+
+    /** Deletes what {@link #newDocument} made. */
+    static void deleteDocument(String uri) {
+        RnServices.context().getContentResolver().delete(android.net.Uri.parse(uri), null, null);
+    }
+
     /**
      * The view's style: background colour (ARGB, 0 when the background is
      * not the framework's), text colour, text size (px), font weight, corner

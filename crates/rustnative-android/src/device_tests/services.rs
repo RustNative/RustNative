@@ -19,9 +19,9 @@ use rustnative_data::{Conditions, ImageDecoder};
 use super::harness::{Instrumentation, java};
 use crate::jni_host::{Arg, Class, call};
 use crate::services::{
-    AndroidClipboard, AndroidConditions, AndroidFileDialogs, AndroidHttp, AndroidLocale,
-    AndroidPermissions, AndroidPrinting, AndroidPush, AndroidSecureStorage, AndroidStore,
-    AndroidSystem, BitmapDecoder, FileStateStore, cache_dir,
+    AndroidClipboard, AndroidConditions, AndroidDocuments, AndroidFileDialogs, AndroidHttp,
+    AndroidLocale, AndroidPermissions, AndroidPrinting, AndroidPush, AndroidSecureStorage,
+    AndroidStore, AndroidSystem, AndroidWork, BitmapDecoder, FileStateStore, cache_dir,
 };
 
 fn block_on<T>(future: impl Future<Output = T>) -> T {
@@ -469,6 +469,213 @@ pub(super) fn the_client_keeps_the_conformance_suites_http_promises(_: &Instrume
     });
     assert_eq!(
         rustnative_conformance::services::http(&Loopback(port)),
+        rustnative_conformance::services::Outcome::Passed
+    );
+}
+
+/// The channel only the shared suites post on.
+const SUITES_CHANNEL: &str = "conformance";
+
+/// The device's own services as an application gets them, for the shared
+/// suites. It offers no clipboard: that is the person's, and has a test and
+/// a host of its own.
+#[derive(Default)]
+struct Device {
+    /// Where the documents suite writes.
+    document: Option<String>,
+    posted: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+/// Notifications on [`SUITES_CHANNEL`], and how many were posted: the system
+/// shows one a moment after it took it.
+struct Posting(AndroidSystem, std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+#[async_trait::async_trait]
+impl SystemService for Posting {
+    async fn open_url(&self, url: String) -> Result<(), rustnative_core::ServiceError> {
+        self.0.open_url(url).await
+    }
+
+    async fn notify(
+        &self,
+        title: String,
+        body: String,
+    ) -> Result<(), rustnative_core::ServiceError> {
+        self.0.notify(title, body).await?;
+        self.1.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+impl rustnative_conformance::services::ServiceHost for Device {
+    fn services(&self) -> rustnative_core::Services {
+        use std::sync::Arc;
+        let system = AndroidSystem::on_channel(SUITES_CHANNEL);
+        rustnative_core::Services::default()
+            .with_secure_storage(Arc::new(AndroidSecureStorage))
+            .with_state_store(Arc::new(FileStateStore::for_application().expect("a store")))
+            .with_documents(Arc::new(AndroidDocuments))
+            .with_work(Arc::new(AndroidWork))
+            .with_system(Arc::new(Posting(system, Arc::clone(&self.posted))))
+            .with_share(Arc::new(AndroidSystem::default()))
+    }
+
+    fn block_on<F: Future>(&self, future: F) -> F::Output {
+        block_on(future)
+    }
+
+    fn document_location(&self) -> Option<String> {
+        self.document.clone()
+    }
+
+    fn notifications_shown(&self) -> Option<Vec<(String, String)>> {
+        let posted = self.posted.load(std::sync::atomic::Ordering::SeqCst);
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let shown = java(
+                Class::Probe,
+                "notifications",
+                "(Ljava/lang/String;)[Ljava/lang/String;",
+                &[Arg::Str(SUITES_CHANNEL)],
+            )
+            .strings();
+            if shown.len() >= posted * 2 || std::time::Instant::now() > until {
+                return Some(
+                    shown
+                        .chunks_exact(2)
+                        .map(|shown| (shown[0].clone(), shown[1].clone()))
+                        .collect(),
+                );
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+pub(super) fn stored_values_and_secrets_keep_the_conformance_suites_promises(_: &Instrumentation) {
+    use rustnative_conformance::services::{Outcome, secure_storage, state_store, storage};
+    let device = Device::default();
+    assert_eq!(state_store(&device), Outcome::Passed);
+    assert_eq!(secure_storage(&device), Outcome::Passed);
+    // The backend has no `StorageService`: an application's values are in
+    // its state store. One that is added runs the suite here.
+    assert_eq!(storage(&device), Outcome::Unsupported);
+}
+
+/// A document of another application's, gone when this is.
+struct Document(String);
+
+impl Document {
+    /// None before Android 10, whose provider takes none without a
+    /// permission.
+    fn new() -> Option<Self> {
+        java(Class::Probe, "newDocument", "()Ljava/lang/String;", &[]).string().map(Self)
+    }
+}
+
+impl Drop for Document {
+    fn drop(&mut self) {
+        let uri = [Arg::Str(&self.0)];
+        java(Class::Probe, "deleteDocument", "(Ljava/lang/String;)V", &uri);
+    }
+}
+
+// The application's own provider is refused (L6-F58), so the document is
+// one the system's media provider keeps.
+pub(super) fn a_document_keeps_the_conformance_suites_promises(_: &Instrumentation) {
+    use rustnative_conformance::services::{Outcome, documents};
+    let Some(document) = Document::new() else { return };
+    let device = Device { document: Some(document.0.clone()), ..Device::default() };
+    assert_eq!(documents(&device), Outcome::Passed);
+}
+
+/// Whether the suites' job may end.
+static JOB_MAY_END: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn scheduled_work_keeps_the_conformance_suites_promises(_: &Instrumentation) {
+    use rustnative_conformance::services::{Outcome, work};
+    use std::sync::atomic::Ordering;
+    JOB_MAY_END.store(false, Ordering::SeqCst);
+    // Work without constraints may start at once. It is pending until it
+    // has ended, so it does not end before the suite has asked.
+    AndroidWork::register("rustnative.conformance.sync", || {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !JOB_MAY_END.load(Ordering::SeqCst) && std::time::Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    });
+    let outcome = work(&Device::default());
+    JOB_MAY_END.store(true, Ordering::SeqCst);
+    assert_eq!(outcome, Outcome::Passed);
+}
+
+/// Takes the channel away, and with it what was posted on it.
+struct Channel;
+
+impl Channel {
+    fn delete() {
+        let channel = [Arg::Str(SUITES_CHANNEL)];
+        java(Class::Probe, "deleteChannel", "(Ljava/lang/String;)V", &channel);
+    }
+}
+
+impl Drop for Channel {
+    fn drop(&mut self) {
+        Self::delete();
+    }
+}
+
+pub(super) fn notifications_keep_the_conformance_suites_promises(
+    instrumentation: &Instrumentation,
+) {
+    use rustnative_conformance::services::{Outcome, notifications};
+    let package = package();
+    instrumentation.shell(&format!("pm grant {package} android.permission.POST_NOTIFICATIONS"));
+    // One an earlier run left.
+    Channel::delete();
+    let _channel = Channel;
+    assert_eq!(notifications(&Device::default()), Outcome::Passed);
+}
+
+// The share sheet itself does not open: what it is asked to offer is read.
+pub(super) fn a_share_keeps_the_conformance_suites_promises(instrumentation: &Instrumentation) {
+    use rustnative_conformance::services::{Outcome, share};
+    call(&instrumentation.0, "watchChoosers", "()V", &[]).expect("watching");
+    let outcome = share(&Device::default());
+    let offered = call(&instrumentation.0, "offered", "()[Ljava/lang/String;", &[])
+        .expect("what was offered")
+        .strings();
+    assert_eq!(outcome, Outcome::Passed);
+    // Android's sheet has a text and a subject. The link follows the text;
+    // the node it came from is not told, as the sheet points at none.
+    assert_eq!(
+        offered,
+        [
+            "android.intent.action.SEND",
+            "text/plain",
+            "Look at this — ✓\nhttps://example.com/notes/7",
+            "A note"
+        ]
+    );
+}
+
+/// The clipboard alone: the suite writes to it.
+struct Clipboard;
+
+impl rustnative_conformance::services::ServiceHost for Clipboard {
+    fn services(&self) -> rustnative_core::Services {
+        rustnative_core::Services::default().with_clipboard(std::sync::Arc::new(AndroidClipboard))
+    }
+
+    fn block_on<F: Future>(&self, future: F) -> F::Output {
+        block_on(future)
+    }
+}
+
+pub(super) fn the_clipboard_keeps_the_conformance_suites_promises(_: &Instrumentation) {
+    assert_eq!(
+        rustnative_conformance::services::clipboard(&Clipboard),
         rustnative_conformance::services::Outcome::Passed
     );
 }
