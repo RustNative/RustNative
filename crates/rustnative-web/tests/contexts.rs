@@ -16,7 +16,9 @@
 
 use std::process::Command;
 
-use rustnative_core::{Component, ComponentContext, Event, Node, Typography, VisualStyle};
+use rustnative_core::{
+    Component, ComponentContext, Event, Node, StyleValue, Theme, Typography, VisualStyle,
+};
 use rustnative_web::css::StyleSheet;
 use rustnative_web::dom::{Element, Realizer};
 use rustnative_web::form::{form, link};
@@ -323,6 +325,39 @@ fn a_font_family_cannot_add_rules_to_the_stylesheet() {
     // A list of families stays a list, generic names unquoted.
     let css = sheet_for("Inter, Segoe UI, sans-serif");
     assert!(css.contains("font-family:\"Inter\",\"Segoe UI\",sans-serif;"), "{css}");
+}
+
+#[test]
+fn a_themes_token_cannot_add_rules_to_the_page() {
+    // L7-F2: a theme built from a customer's data. Its tokens are in the
+    // `:root` rule of every page that uses them.
+    let page = |name: &str, value: StyleValue| {
+        let mut sheet = StyleSheet::new();
+        sheet.note_token(name);
+        sheet.token_css(&Theme::default().with_token(name.to_owned(), value))
+    };
+    for hostile in [
+        "x;} * { background: url(//evil/?leak) } y {",
+        "x);} * { color: red } y { z: var(--a",
+        "Inter\"; } * { color: red } x { a:\"",
+        "a</style><script>",
+        "x\n} * {",
+        "a /*",
+    ] {
+        let text = || std::borrow::Cow::from(hostile.to_owned());
+        for css in [
+            page("font-x", StyleValue::Family(text())),
+            page("color-x", StyleValue::Token(text())),
+            page("color-x", StyleValue::Faded(text(), 50)),
+            page(hostile, StyleValue::Family("Inter".into())),
+        ] {
+            assert_eq!(rule_count(&css), 1, "{hostile:?}: {css}");
+            assert!(css.starts_with(":root{--") && css.ends_with(";}"), "{hostile:?}: {css}");
+            assert!(!css.contains("</"), "{hostile:?}: {css}");
+        }
+    }
+    let css = page("font-x", StyleValue::Family("Inter, sans-serif".into()));
+    assert_eq!(css, ":root{--font-x:\"Inter\",sans-serif;}");
 }
 
 fn node() -> Option<std::path::PathBuf> {

@@ -48,7 +48,9 @@ use rustnative_core::{
 };
 
 use crate::hash::class_name;
-use rustnative_style::web::{SizeValue, condition_css, conjunctions, size_value, wrap};
+use rustnative_style::web::{
+    SizeValue, condition_css, conjunctions, custom_property, size_value, wrap,
+};
 pub use rustnative_style::web::{
     condition_json, declaration_rules, implies, is_contextual, node_declaration_rules,
     set_descriptor,
@@ -824,7 +826,7 @@ impl StyleSheet {
         }
         let mut out = String::from(":root{");
         for (name, value) in values {
-            let _ = write!(out, "--{name}:{value};");
+            let _ = write!(out, "{}:{value};", custom_property(&name));
         }
         out.push('}');
         out

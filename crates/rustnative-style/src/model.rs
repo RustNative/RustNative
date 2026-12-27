@@ -12,6 +12,8 @@ use std::fmt;
 
 pub use rustnative_types::Color;
 
+use crate::web::{custom_property, font_families};
+
 /// A decimal number with three fractional digits, stored as thousandths.
 ///
 /// ```
@@ -262,6 +264,10 @@ impl StyleValue {
     }
 }
 
+/// As CSS that is one value wherever it is put (`L7-F2`): the kinds that hold
+/// text, a family list and the token references, are written by
+/// [`font_families`] and [`custom_property`], so a theme built from data adds
+/// no declaration and no rule.
 impl fmt::Display for StyleValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -269,16 +275,19 @@ impl fmt::Display for StyleValue {
             Self::Length(length) => write!(f, "{length}"),
             Self::Number(number) => write!(f, "{number}"),
             Self::Keyword(keyword) => f.write_str(keyword.css()),
-            Self::Family(family) => f.write_str(family),
+            Self::Family(family) => f.write_str(&font_families(family)),
             Self::Shadow(layers) if layers.is_empty() => f.write_str("none"),
             Self::Shadow(layers) => {
                 let layers: Vec<String> = layers.iter().map(ToString::to_string).collect();
                 f.write_str(&layers.join(", "))
             }
-            Self::Token(name) => write!(f, "var(--{name})"),
-            Self::Scaled(name, factor) => write!(f, "calc(var(--{name}) * {factor})"),
+            Self::Token(name) => write!(f, "var({})", custom_property(name)),
+            Self::Scaled(name, factor) => {
+                write!(f, "calc(var({}) * {factor})", custom_property(name))
+            }
             Self::Faded(name, percent) => {
-                write!(f, "color-mix(in oklab, var(--{name}) {percent}%, transparent)")
+                let name = custom_property(name);
+                write!(f, "color-mix(in oklab, var({name}) {percent}%, transparent)")
             }
         }
     }

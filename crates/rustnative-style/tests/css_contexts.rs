@@ -10,8 +10,8 @@
 )]
 
 use rustnative_style::design_tokens::{BEGIN, END, host_roles, import, replace_block};
-use rustnative_style::model::{StyleProperty, StyleValue};
-use rustnative_style::web::value_css;
+use rustnative_style::model::{Fixed, StyleProperty, StyleValue};
+use rustnative_style::web::{custom_property, value_css};
 
 /// Whether `css` holds a `;`, `{`, `}`, comment, or line break outside a
 /// quoted string: anything that could end a declaration or open a rule.
@@ -45,6 +45,57 @@ fn a_font_family_value_stays_one_value() {
     }
     let css = value_css(StyleProperty::FontFamily, &StyleValue::Family("Inter, sans-serif".into()));
     assert_eq!(css, "\"Inter\",sans-serif");
+}
+
+#[test]
+fn no_kind_of_value_ends_where_its_text_says() {
+    // L7-F2: whatever is a `StyleValue` is written by its `Display`.
+    for hostile in [
+        "x;}body{color:red",
+        "x);}body{color:red}y{z:var(--a",
+        "a\"; } x {",
+        "a\\",
+        "a /* b",
+        "a\n} b {",
+        "</style><script>",
+        "a\u{2028}b c",
+        "\u{0}&",
+        "",
+    ] {
+        let name = || std::borrow::Cow::from(hostile.to_owned());
+        for value in [
+            StyleValue::Family(name()),
+            StyleValue::Token(name()),
+            StyleValue::Scaled(name(), Fixed::from_int(2)),
+            StyleValue::Faded(name(), 50),
+        ] {
+            // The other kinds hold numbers and keywords. A new one is asked
+            // for here.
+            match &value {
+                StyleValue::Family(_)
+                | StyleValue::Token(_)
+                | StyleValue::Scaled(..)
+                | StyleValue::Faded(..)
+                | StyleValue::Color(_)
+                | StyleValue::Length(_)
+                | StyleValue::Number(_)
+                | StyleValue::Keyword(_)
+                | StyleValue::Shadow(_) => {}
+            }
+            let css = value.to_string();
+            assert!(!breaks_out(&css), "{value:?} became {css}");
+            let own = |c: char| css.matches(c).count();
+            if matches!(value, StyleValue::Family(_)) {
+                assert!(css.starts_with('"') && css.ends_with('"'), "{value:?} became {css}");
+            } else {
+                assert_eq!(own('('), own(')'), "{value:?} became {css}");
+                assert!(!css.contains('"'), "{value:?} became {css}");
+            }
+        }
+        assert!(!breaks_out(&custom_property(hostile)), "{hostile:?}");
+    }
+    assert_eq!(StyleValue::Token("color-blue-500".into()).to_string(), "var(--color-blue-500)");
+    assert_eq!(StyleValue::Family("Inter, serif".into()).to_string(), "\"Inter\",serif");
 }
 
 #[test]

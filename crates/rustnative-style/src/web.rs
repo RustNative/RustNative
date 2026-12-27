@@ -75,13 +75,7 @@ pub fn css_string(text: &str) -> String {
                 out.push('\\');
                 out.push(c);
             }
-            c if c.is_control() || matches!(c, '<' | '>' | '&') => {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "formatting into a `String` cannot fail"
-                )]
-                let _ = write!(out, "\\{:x} ", u32::from(c));
-            }
+            c if c.is_control() || matches!(c, '<' | '>' | '&') => push_escaped(&mut out, c),
             c => out.push(c),
         }
     }
@@ -116,6 +110,39 @@ pub fn font_families(list: &str) -> String {
     }
 }
 
+/// The custom property that holds token `name`, as CSS: `--` and the name,
+/// with every character that is no part of a CSS name escaped (as `\hex `),
+/// so that a name from data is one name.
+///
+/// ```
+/// use rustnative_style::web::custom_property;
+///
+/// assert_eq!(custom_property("color-blue-500"), "--color-blue-500");
+/// assert_eq!(custom_property("spacing-1.5"), r"--spacing-1\2e 5");
+/// assert_eq!(custom_property("a}b"), r"--a\7d b");
+/// ```
+#[must_use]
+pub fn custom_property(name: &str) -> String {
+    let mut out = String::from("--");
+    for c in name.chars() {
+        let part_of_a_name = c.is_ascii_alphanumeric()
+            || matches!(c, '-' | '_')
+            || !(c.is_ascii() || c.is_control() || c.is_whitespace());
+        if part_of_a_name {
+            out.push(c);
+        } else {
+            push_escaped(&mut out, c);
+        }
+    }
+    out
+}
+
+/// Appends `c` as a CSS escape: `\hex `, its space part of it.
+fn push_escaped(out: &mut String, c: char) {
+    #[expect(clippy::let_underscore_must_use, reason = "formatting into a `String` cannot fail")]
+    let _ = write!(out, "\\{:x} ", u32::from(c));
+}
+
 /// Whether `value` can be written as a declaration's value as it is
 /// (`L1-F16`): no control character, none of `;`, `{`, `}`, `<`, `>`, or
 /// `\`, no comment, and balanced quotes and parentheses — so it cannot end
@@ -133,11 +160,10 @@ pub fn is_inert_value(value: &str) -> bool {
 
 /// A value as CSS text: tokens stay `var(--…)` references for the
 /// browser to resolve, so a theme change is one re-resolution here too.
-/// A font family is written by [`font_families`] (`L1-F17`).
+/// What holds text stays one value (`StyleValue`'s `Display`, `L1-F17`).
 #[must_use]
 pub fn value_css(property: StyleProperty, value: &StyleValue) -> String {
     match (property, value) {
-        (_, StyleValue::Family(family)) => font_families(family),
         // The vocabulary's `overflow-scroll` and `overflow-auto` both mean
         // "reachable by scrolling"; the typed mapping writes `auto`.
         (StyleProperty::Overflow, StyleValue::Keyword(Keyword::Scroll)) => "auto".to_owned(),

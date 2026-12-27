@@ -88,7 +88,7 @@ fn arbitrary_font_values_and_underscores_say_what_they_are() {
         .iter()
         .map(ToString::to_string)
         .collect();
-    assert_eq!(lowered, ["font-family: My_Font", "font-family: Inter Display"]);
+    assert_eq!(lowered, ["font-family: \"My_Font\"", "font-family: \"Inter Display\""]);
     let message = refused("mx-auto");
     assert!(message.contains("automatic margin"), "{message}");
 }
