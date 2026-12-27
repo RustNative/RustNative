@@ -1,5 +1,5 @@
-//! What the data layer writes to the error log (one test: the log is the
-//! process's).
+//! What the data layer writes to the error log. The log is the process's, and
+//! each test keeps the lines written on its own thread.
 
 #![allow(
     clippy::unwrap_used,
@@ -7,20 +7,18 @@
 )]
 
 use std::cell::RefCell;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use rustnative_core::{
     Background, Component, ComponentContext, ComponentTree, Event, MemoryStateStore, Node,
     StateStore,
 };
 use rustnative_data::mutation::OFFLINE_QUEUE_KEY;
-use rustnative_data::{ConflictPolicy, LocalTable, QueryClient, Row};
+use rustnative_data::{ConflictPolicy, LocalTable, MachineState, QueryClient, Row, StateMachine};
 use serde::{Deserialize, Serialize};
 
-static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
-
 fn write(line: &str) {
-    LINES.lock().unwrap_or_else(PoisonError::into_inner).push(line.to_owned());
+    LINES.with_borrow_mut(|lines| lines.push(line.to_owned()));
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -36,6 +34,7 @@ impl Row for Note {
 }
 
 thread_local! {
+    static LINES: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static BACKGROUND: RefCell<Option<Background>> = const { RefCell::new(None) };
 }
 
@@ -80,11 +79,57 @@ fn the_error_log_keeps_no_stored_value_and_no_secret_of_a_url() {
         assert_eq!(client.queued_mutations(), []);
     }
     rustnative_core::log::error("could not cache https://ann:typed@host/a?sig=typed");
-    let lines = LINES.lock().unwrap_or_else(PoisonError::into_inner);
+    let lines = LINES.take();
     assert_eq!(lines.len(), 4, "{lines:?}");
     assert!(lines[0].contains("under notes does not decode"), "{lines:?}");
     assert!(lines[0].contains("Data error at line 1, column 30"), "where it is: {lines:?}");
     assert!(lines[1].contains("Data error at line 1"), "{lines:?}");
     assert!(lines[2].contains("a queue of version 3"), "{lines:?}");
     assert!(!lines.iter().any(|line| line.contains("typed")), "{lines:?}");
+}
+
+/// A machine that is in the named state, and goes where it is told.
+#[derive(Debug, Clone, PartialEq)]
+struct At(&'static str);
+
+impl MachineState for At {
+    type Event = &'static str;
+    fn next(&self, to: &&'static str) -> Option<Self> {
+        Some(Self(to))
+    }
+    fn name(&self) -> &'static str {
+        self.0
+    }
+    fn transitions() -> &'static [(&'static str, &'static str, &'static str)] {
+        &[("Idle", "start", "Busy"), ("Busy", "stop", "Idle"), ("Paused", "resume", "Busy")]
+    }
+}
+
+// L8.7: `check` finds these; a program that never calls it is told all the same.
+#[test]
+fn a_debug_build_is_told_what_is_wrong_with_a_machine_it_makes() {
+    rustnative_core::log::set_error_log(write);
+    let told = |expected: &[&str]| {
+        let lines = LINES.take();
+        // A release build is told nothing.
+        let expected = if cfg!(debug_assertions) { expected } else { &[] };
+        assert_eq!(lines.len(), expected.len(), "{lines:?}");
+        for (line, expected) in lines.iter().zip(expected) {
+            assert!(line.contains(expected) && line.contains("At"), "{expected}: {lines:?}");
+        }
+    };
+    let mut machine = StateMachine::new(At("Idle"), None);
+    let problems = StateMachine::check(&At("Idle"));
+    let [unreachable, dead] = &problems[..] else {
+        panic!("`Paused` is not reached, so it is not left either")
+    };
+    told(&[&format!("starting at Idle: {unreachable}"), &format!("starting at Idle: {dead}")]);
+    // From `Paused` every state is reached.
+    drop(StateMachine::new(At("Paused"), None));
+    told(&[]);
+
+    machine.send(&"Busy");
+    told(&[]);
+    machine.send(&"Paused");
+    told(&["went from Busy to Paused, which its transitions() does not declare"]);
 }
