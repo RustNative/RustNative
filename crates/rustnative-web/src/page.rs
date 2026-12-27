@@ -48,8 +48,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use rustnative_core::{
-    Clock, Component, ComponentId, ComponentTree, HostExecutor, Scheduler, Services, SystemClock,
-    Theme, wire,
+    Clock, Component, ComponentId, ComponentTree, HostExecutor, LayoutDirection, Locale, Scheduler,
+    Services, SystemClock, Theme, keys, wire,
 };
 use serde_json::{Map, Value, json};
 
@@ -87,7 +87,7 @@ type Build = Arc<dyn Fn(Services, Theme, Scheduler) -> ComponentTree + Send + Sy
 pub struct Page {
     head: Head,
     lang: Option<String>,
-    rtl: bool,
+    rtl: Option<bool>,
     strategy: Strategy,
     partial: bool,
     theme: Theme,
@@ -116,7 +116,7 @@ impl Page {
         Self {
             head,
             lang: None,
-            rtl: false,
+            rtl: None,
             strategy: Strategy::Server,
             partial: false,
             theme: Theme::default(),
@@ -128,20 +128,24 @@ impl Page {
         }
     }
 
-    /// The document's language (`<html lang>`), as a BCP 47 tag. Without
-    /// it, the locale the page's tree renders in (`keys::LOCALE`), which is
-    /// what its translations and number formats are in.
+    /// The page's language, as a BCP 47 tag: the locale its components
+    /// render in (`keys::LOCALE`: messages, and what a component does by
+    /// it), the document's language (`<html lang>`), and, unless
+    /// [`Self::rtl`] says otherwise, the direction its script is written in.
+    /// Without it, the framework's default locale. (Migration, 2026-12: it
+    /// was only `<html lang>`, and the components rendered in the default.)
     #[must_use]
     pub fn lang(mut self, lang: &str) -> Self {
         self.lang = Some(lang.to_owned());
         self
     }
 
-    /// A right-to-left document (`<html dir="rtl">`): layout mirrors with no
-    /// change to the application.
+    /// Whether the page is right-to-left (`<html dir="rtl">`, and
+    /// `keys::LAYOUT_DIRECTION`): layout mirrors with no change to the
+    /// application. Without it, as the page's language is written.
     #[must_use]
     pub const fn rtl(mut self, rtl: bool) -> Self {
-        self.rtl = rtl;
+        self.rtl = Some(rtl);
         self
     }
 
@@ -414,7 +418,8 @@ struct Realized {
 }
 
 impl Session {
-    fn start(build: &Build, theme: Theme, strategy: Strategy, cx: &PageContext) -> Self {
+    fn start(page: &Page, cx: &PageContext) -> Self {
+        let theme = page.theme.clone();
         let clock = Arc::clone(&cx.clock);
         let executor = HostExecutor::new(Arc::clone(&clock));
         let signal = Arc::new(Signal::default());
@@ -438,10 +443,21 @@ impl Session {
         if let Some(request) = &cx.request {
             services = services.with_extension(Arc::new(request.clone()));
         }
-        let mut tree = build(services, theme.clone(), scheduler);
+        let mut tree = (page.build)(services, theme.clone(), scheduler);
         // A component rendered for a page asks the Web backend's question:
         // what a browser realizes (`crate::answers`).
-        tree.set_environment(&rustnative_core::keys::CAPABILITIES, crate::answers::capabilities());
+        tree.set_environment(&keys::CAPABILITIES, crate::answers::capabilities());
+        // And in the page's language: set before the first render, so what
+        // is sent first is in it.
+        let lang = page.lang.as_deref().map(Locale::new);
+        let locale = lang.unwrap_or_else(|| tree.environment(&keys::LOCALE));
+        let direction = match page.rtl {
+            Some(true) => LayoutDirection::Rtl,
+            Some(false) => LayoutDirection::Ltr,
+            None => locale.direction(),
+        };
+        tree.set_environment(&keys::LOCALE, locale);
+        tree.set_environment(&keys::LAYOUT_DIRECTION, direction);
         #[expect(
             clippy::let_underscore_must_use,
             reason = "a render error is kept in the tree's `last_render_error` and the page serves what did render, as on every backend"
@@ -456,17 +472,17 @@ impl Session {
             clock,
             theme,
             csrf: cx.request.as_ref().map(|request| request.csrf.clone()).unwrap_or_default(),
-            strategy,
+            strategy: page.strategy,
             sheet: StyleSheet::new(),
             first_island: 0,
         }
     }
 
-    /// The document of a page declared with `head`, `lang`, and `rtl`.
-    fn document(&self, head: Head, lang: Option<String>, rtl: bool) -> Document {
-        let lang = lang.unwrap_or_else(|| {
-            self.tree.environment(&rustnative_core::keys::LOCALE).tag().to_owned()
-        });
+    /// The document of a page declared with `head`: in the language and
+    /// direction its tree renders in.
+    fn document(&self, head: Head) -> Document {
+        let lang = self.tree.environment(&keys::LOCALE).tag().to_owned();
+        let rtl = self.tree.environment(&keys::LAYOUT_DIRECTION).is_rtl();
         Document { head, lang, rtl }
     }
 
@@ -766,10 +782,10 @@ fn document_end(out: &mut String, cx: &PageContext, specs: &[Value]) {
 /// budget has run out).
 #[must_use]
 pub fn render(page: Page, cx: &PageContext) -> RenderedPage {
-    let Page { head, lang, rtl, build, theme, strategy, budget, status, .. } = page;
-    let mut session = Session::start(&build, theme, strategy, cx);
+    let mut session = Session::start(&page, cx);
+    let Page { head, budget, status, .. } = page;
     session.settle(budget);
-    let document = session.document(head, lang, rtl);
+    let document = session.document(head);
     let realized = session.realize(cx);
     let mut sent = Sent::default();
     sent.note(&realized.element, &realized);
@@ -852,11 +868,11 @@ fn find<'a>(element: &'a Element, id: &str) -> Option<&'a Element> {
 #[must_use]
 pub fn prerender_shell(page: &Page, cx: &PageContext) -> Shell {
     let mut cx = PageContext { request: None, shell: None, ..cx.clone() };
-    let mut session = Session::start(&page.build, page.theme.clone(), page.strategy, &cx);
+    let mut session = Session::start(page, &cx);
     // The shell is what renders without waiting: whatever a component
     // loads is a hole.
     session.pump_ready();
-    let document = session.document(page.head.clone(), page.lang.clone(), page.rtl);
+    let document = session.document(page.head.clone());
     let realized = session.realize(&cx);
     let mut sent = Sent::default();
     sent.note(&realized.element, &realized);
@@ -892,9 +908,9 @@ pub fn render_streamed(
     shell: Option<&Shell>,
     emit: &mut dyn FnMut(String) -> bool,
 ) -> RenderedPage {
-    let Page { head, lang, rtl, build, theme, strategy, budget, status, .. } = page;
     let nonce = cx.nonce().to_owned();
-    let mut session = Session::start(&build, theme, strategy, cx);
+    let mut session = Session::start(&page, cx);
+    let Page { head, budget, status, .. } = page;
     session.pump_ready();
     // What the browser has of each island: outside the boundaries nothing
     // changes once sent, so an island there keeps the state it was sent
@@ -919,7 +935,7 @@ pub fn render_streamed(
         let css = session.sheet.css(&session.theme);
         open = session.open_boundaries();
         let scrolls = may_scroll(&realized.element, &islands, !open.is_empty());
-        first = document_start(&session.document(head, lang, rtl), cx, &css, &[], scrolls);
+        first = document_start(&session.document(head), cx, &css, &[], scrolls);
         render_into(&mut first, &realized.element);
         sent = session.sheet.classes().map(str::to_owned).collect();
     }
@@ -1045,7 +1061,7 @@ impl Session {
 pub fn explain(page: &Page, cx: &PageContext) -> Value {
     let cx = PageContext { request: None, ..cx.clone() };
     let (strategy, partial) = (page.strategy, page.partial);
-    let mut session = Session::start(&page.build, page.theme.clone(), strategy, &cx);
+    let mut session = Session::start(page, &cx);
     session.pump_ready();
     let boundaries = session.render.boundaries(&session.tree).into_iter();
     let boundaries: Vec<Value> = boundaries

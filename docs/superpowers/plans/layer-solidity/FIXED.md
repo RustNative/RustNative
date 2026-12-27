@@ -1,4 +1,5 @@
 # Fixed findings
+- Found in Task 3.6 step 2, the Web (web-hosts) — Render a page in the language it is declared in: `Page::lang` set only `<html lang>`, and the components rendered in the default locale and left to right — `a_page_renders_in_the_language_it_is_declared_in`
 
 - Found by group 2's run of `examples/live-counter`, 4 of 1,000 runs (live-guard) — Give what a `LiveClient` shows and the wait for the next change in one step, `LiveClient::now` in place of `changed`: a frame between a render of `RemoteView` or `Subtree` and the first turn of its task was missed, and the old screen stood until the one after it — `a_frame_that_comes_before_a_renders_task_first_runs_is_shown`
 - Found by the test of the next line, in 1 of 25 runs (Android) — hide the keyboard also when Android serves no view of the window: one that had only just come when its text target went stayed up, as Android ignored the request (Android 11 and newer; older ones have no other way) — device `input::a_keyboard_goes_when_nothing_is_left_to_type_in`

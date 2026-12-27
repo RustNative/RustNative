@@ -865,6 +865,52 @@ fn a_page_with_no_language_declares_the_locale_it_renders_in() {
     assert!(html.starts_with("<!doctype html><html lang=\"pl\" data-rn-build="), "{html}");
 }
 
+/// Says the locale and the direction it is rendered in.
+struct Speaks;
+impl Component for Speaks {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("says", "")
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let locale = context.env(&rustnative_core::keys::LOCALE);
+        let direction = context.env(&rustnative_core::keys::LAYOUT_DIRECTION);
+        Node::label("says", format!("in {} {direction:?}", locale.tag()))
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+// Plan Task 3.6: `<html lang>` was the page's, and its text the default's.
+#[test]
+fn a_page_renders_in_the_language_it_is_declared_in() {
+    let page = || Page::new::<Speaks>(head(), ());
+    for (page, says, html) in [
+        (page(), "in en-US Ltr", "<html lang=\"en-US\" data-"),
+        (page().lang("de"), "in de Ltr", "<html lang=\"de\" data-"),
+        (page().lang("ar"), "in ar Rtl", "<html lang=\"ar\" dir=\"rtl\" data-"),
+        (page().lang("ar").rtl(false), "in ar Ltr", "<html lang=\"ar\" data-"),
+        (page().rtl(true), "in en-US Rtl", "<html lang=\"en-US\" dir=\"rtl\" data-"),
+    ] {
+        let (cx, mut streamed) = (cx("/"), String::new());
+        page::render_streamed(page.clone(), &cx, None, &mut |part| {
+            streamed.push_str(&part);
+            true
+        });
+        let shell = page::prerender_shell(&page, &cx).html("");
+        for sent in [render(page, &cx).html, streamed, shell] {
+            assert!(sent.contains(says) && sent.contains(html), "{says}: {sent}");
+        }
+    }
+}
+
 /// A form of an input, a check box, and a button.
 struct NewNote;
 impl Component for NewNote {
