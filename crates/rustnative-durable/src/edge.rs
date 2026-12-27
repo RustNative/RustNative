@@ -20,7 +20,7 @@
 //!   its one message, and ends — the instance lives as long as the request,
 //!   which is what an edge host guarantees. Storage that cannot be read is
 //!   `503`, never an empty state.
-//! - **Storage**: the host's key-value store (`KvBackend`, on `wasm32-wasip1`, through the
+//! - **Storage**: the host's key-value store ([`KvBackend`], on `wasm32-wasip1`, through the
 //!   `rn_kv` import): `actor/{id}/{key}` for values, `alarm/{id}` for the
 //!   alarm. On a provider, its per-object storage takes the same three
 //!   operations.
@@ -34,6 +34,7 @@
 
 use std::sync::Arc;
 
+use rustnative_server::serverless::kv;
 use rustnative_server::serverless::path::{self, ActorPath};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -168,14 +169,19 @@ pub trait AlarmClock: Backend {
     fn as_backend(self: Arc<Self>) -> Arc<dyn Backend>;
 }
 
-/// Actors' storage in the edge host's key-value store.
-#[cfg(target_os = "wasi")]
+/// Actors' storage in the edge host's key-value store. What the host could
+/// not read or write is an error, never an empty state.
 pub struct KvBackend;
 
-#[cfg(target_os = "wasi")]
+impl From<kv::KvError> for crate::StorageError {
+    fn from(error: kv::KvError) -> Self {
+        Self(error.to_string())
+    }
+}
+
 impl Backend for KvBackend {
     fn get(&self, actor: &str, key: &str) -> Result<Option<String>, crate::StorageError> {
-        rustnative_server::serverless::kv::get(&format!("actor/{actor}/{key}"))
+        kv::get(&format!("actor/{actor}/{key}"))?
             .map(|bytes| {
                 String::from_utf8(bytes)
                     .map_err(|_| crate::StorageError(format!("the value at {key:?} is not text")))
@@ -184,32 +190,17 @@ impl Backend for KvBackend {
     }
 
     fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), crate::StorageError> {
-        if rustnative_server::serverless::kv::set(&format!("actor/{actor}/{key}"), value.as_bytes())
-        {
-            Ok(())
-        } else {
-            Err(crate::StorageError("the host refused the write".into()))
-        }
+        Ok(kv::set(&format!("actor/{actor}/{key}"), value.as_bytes())?)
     }
 
     fn set_alarm(&self, actor: &str, at: i64) -> Result<(), crate::StorageError> {
-        if rustnative_server::serverless::kv::set(
-            &format!("alarm/{actor}"),
-            at.to_string().as_bytes(),
-        ) {
-            Ok(())
-        } else {
-            Err(crate::StorageError("the host refused the write".into()))
-        }
+        Ok(kv::set(&format!("alarm/{actor}"), at.to_string().as_bytes())?)
     }
 }
 
-#[cfg(target_os = "wasi")]
 impl AlarmClock for KvBackend {
     fn due_alarm(&self, actor: &str, now: i64) -> Result<Option<i64>, crate::StorageError> {
-        let Some(bytes) = rustnative_server::serverless::kv::get(&format!("alarm/{actor}")) else {
-            return Ok(None);
-        };
+        let Some(bytes) = kv::get(&format!("alarm/{actor}"))? else { return Ok(None) };
         let at = String::from_utf8(bytes)
             .ok()
             .and_then(|text| text.parse::<i64>().ok())
@@ -221,7 +212,7 @@ impl AlarmClock for KvBackend {
         // ponytail: a read then a delete; the host routes one request per
         // actor id at a time, so nothing sets the alarm in between.
         if self.due_alarm(actor, i64::MAX)? == Some(at) {
-            rustnative_server::serverless::kv::delete(&format!("alarm/{actor}"));
+            kv::delete(&format!("alarm/{actor}"))?;
         }
         Ok(())
     }
@@ -516,6 +507,22 @@ mod tests {
         let (status, body) =
             answer::<Counter>(&backend, "/actors/", &post("/actors/a/alarm", b""), &ada_only);
         assert_eq!(status, 503, "{body}");
+    }
+
+    // L9-F30: the same through the host's own store. A native build has no
+    // host, and answers as one that fails: -2 to every call.
+    #[test]
+    fn a_host_that_fails_to_read_starts_no_instance() {
+        let backend: Arc<dyn AlarmClock> = Arc::new(KvBackend);
+        for path in ["/actors/a", "/actors/a/alarm"] {
+            let (status, body) =
+                answer::<Counter>(&backend, "/actors/", &post(path, b"1"), &ada_only);
+            assert_eq!(status, 503, "{path}: {body}");
+            assert!(body.contains("key-value store"), "{path}: {body}");
+        }
+        assert!(KvBackend.put("a", "count", "1").is_err());
+        assert!(KvBackend.set_alarm("a", 0).is_err());
+        assert!(KvBackend.finish_alarm("a", 0).is_err());
     }
 
     // I2 (U14 review): an alarm the actor sets again while handling the

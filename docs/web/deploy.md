@@ -87,7 +87,10 @@ let limits = rustnative_web::request(context).map(|r| r.limits().clone());
   and only to hosts the operator allows (`--allow-http host:port`), as an
   edge platform's outbound allow-list works.
 - `serverless::kv` is the edge host's key-value store (`rn_kv`: `get`,
-  `set`, `delete`, `list`).
+  `set`, `delete`, `list`). A host answers `-1` for a key it does not have
+  and `-2` when it failed. The first is `None`, the second an error: an
+  actor whose state could not be read is `503`, and never begins empty and
+  writes over it. Migration, 2026-12: every call returns a `Result`.
 
 These two imports are this framework's own, and so is the emulator that
 provides them. A provider's WAGI executor offers neither; there, a module

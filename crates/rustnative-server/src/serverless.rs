@@ -1080,74 +1080,186 @@ pub mod outbound {
 }
 
 /// The edge host's key-value store (`rn_kv`), as a `wasm32-wasip1` module
-/// reaches it: the storage an edge actor keeps its state in.
-#[cfg(target_os = "wasi")]
+/// reaches it: the storage an edge actor keeps its state in. A host answers
+/// `-1` where there is nothing and any other negative number when it failed,
+/// and here that is an error: nothing there may be written over, and what
+/// could not be read may not. In a native build there is no host, so every
+/// call fails.
+///
+/// Migration, 2026-12: each call returns a `Result`; [`get`](kv::get) and
+/// [`list`](kv::list) answered a failure as if nothing were there.
 #[allow(unsafe_code, reason = "the edge host's `rn_kv` imports are foreign functions")]
 pub mod kv {
-    #[link(wasm_import_module = "rn_kv")]
-    unsafe extern "C" {
-        #[link_name = "get"]
-        fn rn_kv_get(key: *const u8, key_len: usize, buffer: *mut u8, capacity: usize) -> i64;
-        #[link_name = "set"]
-        fn rn_kv_set(key: *const u8, key_len: usize, value: *const u8, value_len: usize) -> i32;
-        #[link_name = "delete"]
-        fn rn_kv_delete(key: *const u8, key_len: usize) -> i32;
-        #[link_name = "list"]
-        fn rn_kv_list(
-            prefix: *const u8,
-            prefix_len: usize,
-            buffer: *mut u8,
-            capacity: usize,
-        ) -> i64;
-    }
+    #[cfg(target_os = "wasi")]
+    mod host {
+        #[link(wasm_import_module = "rn_kv")]
+        unsafe extern "C" {
+            #[link_name = "get"]
+            fn rn_kv_get(key: *const u8, key_len: usize, buffer: *mut u8, capacity: usize) -> i64;
+            #[link_name = "set"]
+            fn rn_kv_set(key: *const u8, key_len: usize, value: *const u8, value_len: usize)
+            -> i32;
+            #[link_name = "delete"]
+            fn rn_kv_delete(key: *const u8, key_len: usize) -> i32;
+            #[link_name = "list"]
+            fn rn_kv_list(
+                prefix: *const u8,
+                prefix_len: usize,
+                buffer: *mut u8,
+                capacity: usize,
+            ) -> i64;
+        }
 
-    /// The value at `key`.
-    #[must_use]
-    pub fn get(key: &str) -> Option<Vec<u8>> {
-        let mut buffer = vec![0u8; 256];
-        loop {
+        pub(super) fn get(key: &str, buffer: &mut [u8]) -> i64 {
             // SAFETY: the host reads `key` and writes at most `capacity`
             // bytes into `buffer`, both owned for the call.
-            let length =
-                unsafe { rn_kv_get(key.as_ptr(), key.len(), buffer.as_mut_ptr(), buffer.len()) };
-            let length = usize::try_from(length).ok()?;
+            unsafe { rn_kv_get(key.as_ptr(), key.len(), buffer.as_mut_ptr(), buffer.len()) }
+        }
+
+        pub(super) fn set(key: &str, value: &[u8]) -> i32 {
+            // SAFETY: the host reads both slices, owned for the call.
+            unsafe { rn_kv_set(key.as_ptr(), key.len(), value.as_ptr(), value.len()) }
+        }
+
+        pub(super) fn delete(key: &str) -> i32 {
+            // SAFETY: the host reads `key`, owned for the call.
+            unsafe { rn_kv_delete(key.as_ptr(), key.len()) }
+        }
+
+        pub(super) fn list(prefix: &str, buffer: &mut [u8]) -> i64 {
+            // SAFETY: as for `get`.
+            unsafe { rn_kv_list(prefix.as_ptr(), prefix.len(), buffer.as_mut_ptr(), buffer.len()) }
+        }
+    }
+
+    /// No host: it answers what a host that failed does.
+    #[cfg(not(target_os = "wasi"))]
+    mod host {
+        pub(super) const fn get(_: &str, _: &mut [u8]) -> i64 {
+            -2
+        }
+
+        pub(super) const fn set(_: &str, _: &[u8]) -> i32 {
+            -2
+        }
+
+        pub(super) const fn delete(_: &str) -> i32 {
+            -2
+        }
+
+        pub(super) const fn list(_: &str, _: &mut [u8]) -> i64 {
+            -2
+        }
+    }
+
+    /// The host did not do what it was asked.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub struct KvError(&'static str);
+
+    impl std::fmt::Display for KvError {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "the host's key-value store did not {}", self.0)
+        }
+    }
+
+    impl std::error::Error for KvError {}
+
+    /// What the host has to say, which `fill` writes into the buffer it is
+    /// given and answers the whole length of: asked again with room for it
+    /// when there was too little. `None` where the host has nothing.
+    fn whole(
+        room: usize,
+        mut fill: impl FnMut(&mut [u8]) -> i64,
+    ) -> Result<Option<Vec<u8>>, KvError> {
+        let mut buffer = vec![0u8; room];
+        loop {
+            let length = match fill(&mut buffer) {
+                -1 => return Ok(None),
+                length => usize::try_from(length).map_err(|_| KvError("answer a read"))?,
+            };
             if length <= buffer.len() {
                 buffer.truncate(length);
-                return Some(buffer);
+                return Ok(Some(buffer));
             }
             buffer.resize(length, 0);
         }
     }
 
-    /// Stores `value` at `key`; `false` if the host refused.
-    #[must_use]
-    pub fn set(key: &str, value: &[u8]) -> bool {
-        // SAFETY: the host reads both slices, owned for the call.
-        unsafe { rn_kv_set(key.as_ptr(), key.len(), value.as_ptr(), value.len()) == 0 }
+    const fn done(answer: i32, what: &'static str) -> Result<(), KvError> {
+        if answer == 0 { Ok(()) } else { Err(KvError(what)) }
+    }
+
+    /// The value at `key`, or `None` if there is none.
+    ///
+    /// # Errors
+    ///
+    /// The host could not read it: there may be one.
+    pub fn get(key: &str) -> Result<Option<Vec<u8>>, KvError> {
+        whole(256, |buffer| host::get(key, buffer))
+    }
+
+    /// Stores `value` at `key`.
+    ///
+    /// # Errors
+    ///
+    /// The host refused, or failed.
+    pub fn set(key: &str, value: &[u8]) -> Result<(), KvError> {
+        done(host::set(key, value), "take a write")
     }
 
     /// Removes `key`.
-    pub fn delete(key: &str) {
-        // SAFETY: the host reads `key`, owned for the call.
-        unsafe {
-            rn_kv_delete(key.as_ptr(), key.len());
-        }
+    ///
+    /// # Errors
+    ///
+    /// The host refused, or failed: it may still be there.
+    pub fn delete(key: &str) -> Result<(), KvError> {
+        done(host::delete(key), "remove a key")
     }
 
     /// The keys that start with `prefix`, in order.
-    #[must_use]
-    pub fn list(prefix: &str) -> Vec<String> {
-        let mut buffer = vec![0u8; 1024];
-        loop {
-            // SAFETY: as for `get`.
-            let length = unsafe {
-                rn_kv_list(prefix.as_ptr(), prefix.len(), buffer.as_mut_ptr(), buffer.len())
-            };
-            let Ok(length) = usize::try_from(length) else { return Vec::new() };
-            if length <= buffer.len() {
-                return serde_json::from_slice(&buffer[..length]).unwrap_or_default();
+    ///
+    /// # Errors
+    ///
+    /// The host could not list them, or not as a list.
+    pub fn list(prefix: &str) -> Result<Vec<String>, KvError> {
+        let failed = KvError("list its keys");
+        let listed = whole(1024, |buffer| host::list(prefix, buffer)).map_err(|_| failed)?;
+        serde_json::from_slice(&listed.ok_or(failed)?).map_err(|_| failed)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        // L9-F30: every negative answer was "nothing there", so an actor
+        // whose state could not be read began empty and wrote over it.
+        #[test]
+        fn a_host_that_failed_is_not_a_host_with_nothing() {
+            assert_eq!(whole(4, |_| -1), Ok(None));
+            for failed in [-2, -3, i64::MIN] {
+                assert!(whole(4, |_| failed).is_err(), "{failed}");
             }
-            buffer.resize(length, 0);
+            // It fails between saying how much there is and handing it over.
+            let mut answers = [9, -2].into_iter();
+            assert!(whole(4, |_| answers.next().unwrap()).is_err());
+            // Nothing written is a value, and one longer than the room is whole.
+            assert_eq!(whole(4, |_| 0), Ok(Some(Vec::new())));
+            let long = whole(4, |buffer| {
+                if let Some(room) = buffer.get_mut(..9) {
+                    room.copy_from_slice(b"the state");
+                }
+                9
+            });
+            assert_eq!(long, Ok(Some(b"the state".to_vec())));
+        }
+
+        // The other calls: what a host that answers -2 did not do is said.
+        #[test]
+        fn every_call_to_a_host_that_fails_is_an_error() {
+            assert!(get("k").is_err());
+            assert!(set("k", b"v").is_err());
+            assert!(delete("k").is_err());
+            assert!(list("k").is_err());
         }
     }
 }
