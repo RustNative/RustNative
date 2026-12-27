@@ -37,6 +37,7 @@ use rustnative_core::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::client::Note;
 use crate::css::{self, Container, Display, Flow, Layer, StyleSheet};
 use crate::image::ImageFiles;
 
@@ -262,10 +263,9 @@ fn is_focusable_tag(tag: &str) -> bool {
 pub struct Marks {
     /// Island owners, with each island's index.
     pub islands: HashMap<ComponentId, usize>,
-    /// Form nodes, with the path each posts to.
-    pub forms: HashMap<NodeId, crate::html::SafeUrl>,
-    /// Link nodes, with where each goes.
-    pub links: HashMap<NodeId, crate::html::SafeUrl>,
+    /// What the components said of their nodes: which is a form, and where
+    /// each link goes.
+    pub notes: HashMap<NodeId, Note>,
     /// The request-forgery token.
     pub csrf: String,
     /// Which of the islands are live: the server makes every tree of theirs.
@@ -583,7 +583,10 @@ impl<'a> Realizer<'a> {
             self.flows.push((index, flow, above));
             return element;
         }
-        let form = self.marks.forms.get(&node.id()).cloned();
+        let form = match self.marks.notes.get(&node.id()) {
+            Some(Note::Form(action)) => Some(action.clone()),
+            _ => None,
+        };
         let outer = self.form.clone();
         if form.is_some() {
             let owner = node.id().owner().unwrap_or(ComponentId::ROOT);
@@ -989,8 +992,10 @@ impl<'a> Realizer<'a> {
             Control::Link { text } => {
                 // A real address where the page gave one: it works with no
                 // JavaScript, opens in a new tab, and can be bookmarked.
-                let href =
-                    self.marks.links.get(&node.id()).map_or("#", crate::html::SafeUrl::as_str);
+                let href = match self.marks.notes.get(&node.id()) {
+                    Some(Note::Link(href)) => href.as_str(),
+                    _ => "#",
+                };
                 let element = Element::new("a").attr("href", href).text(text.clone());
                 self.decorate(
                     element,

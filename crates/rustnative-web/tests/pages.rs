@@ -325,6 +325,55 @@ fn a_streamed_page_sends_the_fallback_first_and_fills_it_in_place() {
     assert!(chunks.last().unwrap().ends_with("</body></html>"));
 }
 
+/// A page whose boundary is an ordinary column once its data has come.
+struct LoadsPlain {
+    loaded: bool,
+}
+impl Component for LoadsPlain {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { loaded: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn message(&mut self, (): ()) {
+        self.loaded = true;
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if self.loaded {
+            return Node::column("page", [Node::column("late", [Node::label("it", "Arrived")])]);
+        }
+        if context.task_scope().task_count() == 0 {
+            let delay = context.sleep(Duration::from_millis(20));
+            context.spawn(delay);
+        }
+        let late = pending(context, "late", None, || Node::label("loading", "Loading…"));
+        Node::column("page", [late])
+    }
+}
+
+// The same as an address of an earlier pass (L7-F1): a boundary that was one
+// stayed open, and its content was never sent.
+#[test]
+fn a_boundary_that_becomes_an_ordinary_node_is_filled() {
+    let mut chunks = Vec::new();
+    let page = Page::new::<LoadsPlain>(head(), ()).strategy(Strategy::Streamed);
+    render_streamed(page, &cx("/"), None, &mut |chunk| {
+        chunks.push(chunk);
+        true
+    });
+    assert!(chunks[0].contains("Loading…") && !chunks[0].contains("Arrived"), "{chunks:#?}");
+    let fill = &chunks[1];
+    assert!(fill.contains("<template id=\"rn-f-late\">") && fill.contains("Arrived"), "{fill}");
+}
+
 #[test]
 fn a_boundary_past_the_budget_stays_its_fallback() {
     let mut chunks = Vec::new();

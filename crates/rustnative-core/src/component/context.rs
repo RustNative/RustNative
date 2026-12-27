@@ -561,6 +561,7 @@ pub struct ComponentContext<'a, M: Send + 'static> {
     pub(super) tree: &'a mut ComponentTree,
     pub(super) parent: ComponentId,
     pub(super) generation: u64,
+    pub(super) render: u64,
     pub(super) task_scope: TaskScope,
     pub(super) _message: std::marker::PhantomData<fn(M)>,
 }
@@ -574,6 +575,13 @@ impl<M: Send + 'static> ComponentContext<'_, M> {
     #[must_use]
     pub const fn id(&self) -> ComponentId {
         self.parent
+    }
+
+    /// The number of this render: no two renders of a tree, of whichever
+    /// component, have the same ([`ComponentTree::render_of`]).
+    #[must_use]
+    pub const fn render_number(&self) -> u64 {
+        self.render
     }
 
     /// This component's node `key`, for a node of another component to be

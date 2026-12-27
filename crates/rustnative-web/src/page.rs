@@ -48,12 +48,12 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use rustnative_core::{
-    Clock, Component, ComponentId, ComponentTree, HostExecutor, NodeId, Scheduler, Services,
-    SystemClock, Theme,
+    Clock, Component, ComponentId, ComponentTree, HostExecutor, Scheduler, Services, SystemClock,
+    Theme, wire,
 };
 use serde_json::{Map, Value, json};
 
-use crate::client::{ClientModule, IslandKind, ServerRender};
+use crate::client::{ClientModule, IslandKind, Note, ServerRender};
 use crate::css::StyleSheet;
 use crate::dom::{Child, Element, Marks, Realizer};
 use crate::head::Head;
@@ -521,8 +521,7 @@ impl Session {
         let islands = self.render.islands();
         let mut marks = Marks {
             csrf: self.csrf.clone(),
-            forms: self.render.forms(),
-            links: self.render.links(),
+            notes: self.render.notes(&self.tree),
             images: cx.images.clone().map(|images| (images, cx.assets.clone())),
             client_only: self.strategy == Strategy::ClientOnly,
             ..Marks::default()
@@ -539,7 +538,7 @@ impl Session {
             .collect();
         let names = self.tree.subtree_names(roots.keys().copied());
         marks.names = names.into_iter().map(|(root, names)| (roots[&root], names)).collect();
-        if !marks.forms.is_empty() {
+        if marks.notes.values().any(|note| matches!(note, Note::Form(_))) {
             view.visit(&mut |node, _, _| {
                 let owner = node.id().owner().unwrap_or(ComponentId::ROOT);
                 if let Entry::Vacant(path) = marks.paths.entry(owner) {
@@ -848,11 +847,6 @@ fn find<'a>(element: &'a Element, id: &str) -> Option<&'a Element> {
     })
 }
 
-/// The pending boundaries' element ids, by node.
-fn boundary_ids(render: &ServerRender) -> Vec<(NodeId, String)> {
-    render.boundaries().into_iter().map(|(id, _)| (id, rustnative_core::wire::key_of(id))).collect()
-}
-
 /// Renders `page`'s shell with no request, for a partially prerendered
 /// route's cache.
 #[must_use]
@@ -869,11 +863,7 @@ pub fn prerender_shell(page: &Page, cx: &PageContext) -> Shell {
     let css = session.sheet.css(&session.theme);
     let mut body = String::new();
     render_into(&mut body, &realized.element);
-    let holes: Vec<String> = boundary_ids(&session.render)
-        .into_iter()
-        .filter(|(id, _)| session.render.unresolved().contains(id))
-        .map(|(_, key)| key)
-        .collect();
+    let holes = session.open_boundaries();
     let scrolls = may_scroll(&realized.element, &sent, !holes.is_empty());
     // Cut at a marker the page itself does not contain.
     let without = document_start(&document, &cx, &css, &[], scrolls);
@@ -927,12 +917,7 @@ pub fn render_streamed(
         let realized = session.realize(cx);
         islands.note(&realized.element, &realized);
         let css = session.sheet.css(&session.theme);
-        let unresolved = session.render.unresolved();
-        open = boundary_ids(&session.render)
-            .into_iter()
-            .filter(|(id, _)| unresolved.contains(id))
-            .map(|(_, key)| key)
-            .collect();
+        open = session.open_boundaries();
         let scrolls = may_scroll(&realized.element, &islands, !open.is_empty());
         first = document_start(&session.document(head, lang, rtl), cx, &css, &[], scrolls);
         render_into(&mut first, &realized.element);
@@ -959,8 +944,7 @@ pub fn render_streamed(
     // Each boundary, as it resolves.
     while !open.is_empty() {
         let step = session.settle_step(budget);
-        let unresolved: Vec<String> =
-            session.render.unresolved().into_iter().map(rustnative_core::wire::key_of).collect();
+        let unresolved = session.open_boundaries();
         let ready: Vec<String> =
             open.iter().filter(|id| !unresolved.contains(id)).cloned().collect();
         if !ready.is_empty() {
@@ -1020,18 +1004,25 @@ pub fn render_streamed(
 }
 
 impl Session {
+    /// The element ids of the boundaries that still show their fallback, in
+    /// the order first rendered.
+    fn open_boundaries(&self) -> Vec<String> {
+        let boundaries = self.render.boundaries(&self.tree).into_iter();
+        boundaries.filter(|(_, resolved)| !resolved).map(|(id, _)| wire::key_of(id)).collect()
+    }
+
     /// Waits for the next change, up to `budget` from the start: `None`
     /// when the budget ran out, `Some(true)` when no task is left.
     fn settle_step(&mut self, budget: Duration) -> Option<bool> {
         let deadline = self.started.saturating_add(budget);
         loop {
-            let before = self.render.revision();
+            let before = self.open_boundaries();
             self.pump();
             let idle = self.executor.pending_task_count() == 0 && !self.tree.has_ready_tasks();
             if idle {
                 return Some(true);
             }
-            if self.render.revision() != before {
+            if self.open_boundaries() != before {
                 return Some(false);
             }
             // Checked before another pump, as in `Self::settle`.
@@ -1056,10 +1047,9 @@ pub fn explain(page: &Page, cx: &PageContext) -> Value {
     let (strategy, partial) = (page.strategy, page.partial);
     let mut session = Session::start(&page.build, page.theme.clone(), strategy, &cx);
     session.pump_ready();
-    let unresolved = session.render.unresolved();
-    let boundaries: Vec<Value> = boundary_ids(&session.render)
-        .into_iter()
-        .map(|(id, key)| json!({ "boundary": key, "static": !unresolved.contains(&id) }))
+    let boundaries = session.render.boundaries(&session.tree).into_iter();
+    let boundaries: Vec<Value> = boundaries
+        .map(|(id, resolved)| json!({ "boundary": wire::key_of(id), "static": resolved }))
         .collect();
     json!({
         "strategy": format!("{strategy:?}"),

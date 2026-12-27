@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 use rustnative_core::environment::EnvKey;
 use rustnative_core::{
-    Component, ComponentContext, ComponentTree, Event, ManualExecutor, Node, NodeId, Scheduler,
-    Services, Store, SupervisionPolicy, Theme,
+    Component, ComponentContext, ComponentId, ComponentTree, Event, ManualExecutor, Node, NodeId,
+    Scheduler, Services, Store, SupervisionPolicy, Theme,
 };
 
 thread_local! {
@@ -212,6 +212,83 @@ fn the_tree_renders_again_after_a_render_panic_it_did_not_contain() {
     assert!(click(&mut tree, "more"));
     tree.render().unwrap();
     assert_eq!(labels(&tree), ["2"], "both clicks reached the root and the panel re-rendered");
+}
+
+thread_local! {
+    static NUMBERS: RefCell<Vec<(&'static str, u64)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Notes the number of each of its renders, and one that begins armed fails.
+#[derive(Default)]
+struct Numbered;
+
+impl Component for Numbered {
+    type Props = ();
+    type Message = ();
+    unit_component!(Numbered);
+    fn view(&self) -> Node {
+        Node::button("again", "Again")
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        NUMBERS.with_borrow_mut(|seen| seen.push(("inner", context.render_number())));
+        assert!(!ARMED.with(Cell::take), "a numbered render failed on purpose");
+        self.view()
+    }
+}
+
+#[derive(Default)]
+struct Around;
+
+impl Component for Around {
+    type Props = ();
+    type Message = ();
+    unit_component!(Around);
+    fn view(&self) -> Node {
+        Node::column("root", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let inner = context.child::<Numbered>("inner");
+        // Asked after the child has rendered: still this one's own.
+        NUMBERS.with_borrow_mut(|seen| seen.push(("around", context.render_number())));
+        Node::column("root", [inner])
+    }
+}
+
+// L7-F1: a host goes by what the shown render noted, not an earlier or a
+// failed one.
+#[test]
+fn the_render_a_component_shows_is_its_last_that_did_not_fail() {
+    quiet();
+    let numbers = || NUMBERS.with(|seen| std::mem::take(&mut *seen.borrow_mut()));
+    let mut tree = ComponentTree::new(Around);
+    let first = numbers();
+    let [("inner", inner), ("around", around)] = first[..] else { panic!("{first:?}") };
+    assert_ne!(inner, around);
+    let mut found = None;
+    tree.view().visit(&mut |node, _, _| {
+        if matches!(node, Node::Button(_)) {
+            found = Some((node.id(), node.id().owner().unwrap()));
+        }
+    });
+    let (button, id) = found.unwrap();
+    let shown = |tree: &ComponentTree| (tree.render_of(id), tree.render_of(ComponentId::ROOT));
+    assert_eq!(shown(&tree), (Some(inner), Some(around)));
+
+    // It renders alone: the other shows what it did.
+    assert!(tree.dispatch(Event::Click { target: button }));
+    let again = numbers();
+    let [("inner", again)] = again[..] else { panic!("{again:?}") };
+    assert!(again > around);
+    assert_eq!(shown(&tree), (Some(again), Some(around)));
+
+    ARMED.with(|armed| armed.set(true));
+    let click = Event::Click { target: button };
+    assert!(catch_unwind(AssertUnwindSafe(|| tree.dispatch(click))).is_err());
+    assert_eq!(numbers().len(), 1);
+    assert_eq!(shown(&tree), (Some(again), Some(around)), "the failed render shows nothing");
+    seen();
 }
 
 // L3-F2, L3-F3

@@ -56,8 +56,8 @@ use std::time::Duration;
 use rustnative_core::server_fn::{ServerFn, ServerFnError};
 use rustnative_core::wire::WireKeys;
 use rustnative_core::{
-    Component, ComponentContext, ComponentId, Event, HttpRequest, HttpResponse, Method, Node,
-    NodeId, Services,
+    Component, ComponentContext, ComponentId, ComponentTree, Event, HttpRequest, HttpResponse,
+    Method, Node, NodeId, Services,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -686,20 +686,32 @@ pub struct ServerRender {
 /// What a render's components noted besides islands.
 #[derive(Debug, Default)]
 struct RenderMarks {
-    /// Streamed boundaries, and whether each has its content.
-    boundaries: Vec<(NodeId, bool)>,
-    /// Forms, and where each posts.
-    forms: HashMap<NodeId, crate::html::SafeUrl>,
-    /// Links, and where each goes.
-    links: HashMap<NodeId, crate::html::SafeUrl>,
-    /// Components that read the request.
+    /// What each render of a component noted of its nodes, by the component
+    /// and the render's number.
+    notes: HashMap<(ComponentId, u64), HashMap<NodeId, Note>>,
+    /// The streamed boundaries there have been, in the order first rendered.
+    boundaries: Vec<NodeId>,
+    /// Components that read the request. One that did stays so: what it read
+    /// may be in its state.
     dynamic: HashSet<ComponentId>,
     /// The nodes whose address was refused, and what of it nobody was told
     /// yet: a render has several passes, and each notes them all.
     refused: HashSet<NodeId>,
     untold: Vec<String>,
-    /// Bumped whenever a boundary's content arrives.
-    revision: u64,
+}
+
+/// What a component's render says a page is to make of a node. A page goes by
+/// what the render said that the component shows, all of it: a node that one
+/// says nothing of is what it is in the tree, whatever an earlier one said
+/// (`L7-F1`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Note {
+    /// A form, and where it posts.
+    Form(crate::html::SafeUrl),
+    /// A link, and where it goes.
+    Link(crate::html::SafeUrl),
+    /// A streamed boundary, and whether it has its content.
+    Boundary(bool),
 }
 
 /// The identity the tree gives node `key` of component `owner` — the
@@ -786,46 +798,67 @@ impl ServerRender {
         self.marks.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Records what the component rendering makes of its node `key`.
+    fn note<M: Send + 'static>(&self, context: &ComponentContext<'_, M>, key: &str, note: Note) {
+        let (owner, render) = (context.id(), context.render_number());
+        let id = global_id(owner, key);
+        self.marks().notes.entry((owner, render)).or_default().insert(id, note);
+    }
+
     /// Records a streamed boundary and whether it has its content yet.
-    pub fn note_pending(&self, id: NodeId, resolved: bool) {
+    pub(crate) fn note_pending<M: Send + 'static>(
+        &self,
+        context: &ComponentContext<'_, M>,
+        key: &str,
+        resolved: bool,
+    ) {
+        let id = global_id(context.id(), key);
         let mut marks = self.marks();
-        match marks.boundaries.iter_mut().find(|(known, _)| *known == id) {
-            Some((_, state)) if *state == resolved => {}
-            Some((_, state)) => {
-                *state = resolved;
-                marks.revision += 1;
-            }
-            None => {
-                marks.boundaries.push((id, resolved));
-                marks.revision += 1;
-            }
+        if !marks.boundaries.contains(&id) {
+            marks.boundaries.push(id);
         }
+        drop(marks);
+        self.note(context, key, Note::Boundary(resolved));
     }
 
     /// Records a form that posts to `action`. An `action` that is not a
-    /// [`SafeUrl`](crate::html::SafeUrl) records nothing, and takes away what
-    /// an earlier pass recorded: the node stays a column that posts nowhere
-    /// (`L7-F1`), and the developer is told.
-    pub fn note_form(&self, id: NodeId, action: &str) {
+    /// [`SafeUrl`](crate::html::SafeUrl) records nothing: the node stays a
+    /// column that posts nowhere (`L7-F1`), and the developer is told.
+    pub(crate) fn note_form<M: Send + 'static>(
+        &self,
+        context: &ComponentContext<'_, M>,
+        key: &str,
+        action: &str,
+    ) {
         if let Some(action) = crate::html::SafeUrl::parse(action) {
-            self.marks().forms.insert(id, action);
+            self.note(context, key, Note::Form(action));
         } else {
-            self.marks().forms.remove(&id);
-            self.note_refused(id, "form", "posts nowhere", action);
+            self.note_refused(global_id(context.id(), key), "form", "posts nowhere", action);
         }
     }
 
     /// Records a link to `href`. An `href` that is not a
-    /// [`SafeUrl`](crate::html::SafeUrl) records nothing, and takes away what
-    /// an earlier pass recorded: the link goes to `#` (`L7-F1`), and the
-    /// developer is told.
-    pub fn note_link(&self, id: NodeId, href: &str) {
+    /// [`SafeUrl`](crate::html::SafeUrl) records nothing: the link goes to
+    /// `#` (`L7-F1`), and the developer is told.
+    pub(crate) fn note_link<M: Send + 'static>(
+        &self,
+        context: &ComponentContext<'_, M>,
+        key: &str,
+        href: &str,
+    ) {
         if let Some(href) = crate::html::SafeUrl::parse(href) {
-            self.marks().links.insert(id, href);
+            self.note(context, key, Note::Link(href));
         } else {
-            self.marks().links.remove(&id);
-            self.note_refused(id, "link", "goes to \"#\"", href);
+            self.note_refused(global_id(context.id(), key), "link", "goes to \"#\"", href);
         }
+    }
+
+    /// What `tree`, whose components these notes are of, shows now. The notes
+    /// of every other render are dropped.
+    pub(crate) fn notes(&self, tree: &ComponentTree) -> HashMap<NodeId, Note> {
+        let mut marks = self.marks();
+        marks.notes.retain(|(owner, render), _| tree.render_of(*owner) == Some(*render));
+        marks.notes.values().flatten().map(|(id, note)| (*id, note.clone())).collect()
     }
 
     fn note_refused(&self, id: NodeId, what: &str, instead: &str, address: &str) {
@@ -845,39 +878,20 @@ impl ServerRender {
         std::mem::take(&mut self.marks().untold)
     }
 
-    /// The links, with where each goes.
-    #[must_use]
-    pub fn links(&self) -> HashMap<NodeId, crate::html::SafeUrl> {
-        self.marks().links.clone()
-    }
-
     /// Records that `component` read the request.
     pub fn note_dynamic(&self, component: ComponentId) {
         self.marks().dynamic.insert(component);
     }
 
-    /// The streamed boundaries, in the order first rendered, with whether
-    /// each has its content.
-    #[must_use]
-    pub fn boundaries(&self) -> Vec<(NodeId, bool)> {
-        self.marks().boundaries.clone()
-    }
-
-    /// The boundaries still showing their fallback.
-    #[must_use]
-    pub fn unresolved(&self) -> HashSet<NodeId> {
-        self.marks()
-            .boundaries
-            .iter()
-            .filter(|(_, resolved)| !resolved)
-            .map(|(id, _)| *id)
-            .collect()
-    }
-
-    /// The forms, with where each posts.
-    #[must_use]
-    pub fn forms(&self) -> HashMap<NodeId, crate::html::SafeUrl> {
-        self.marks().forms.clone()
+    /// The streamed boundaries `tree` shows, in the order first rendered, with
+    /// whether each has its content.
+    pub(crate) fn boundaries(&self, tree: &ComponentTree) -> Vec<(NodeId, bool)> {
+        let notes = self.notes(tree);
+        let state = |id: &NodeId| match notes.get(id) {
+            Some(Note::Boundary(resolved)) => Some((*id, *resolved)),
+            _ => None,
+        };
+        self.marks().boundaries.iter().filter_map(state).collect()
     }
 
     /// Whether any component read the request.
@@ -890,12 +904,6 @@ impl ServerRender {
     #[must_use]
     pub fn dynamic_count(&self) -> usize {
         self.marks().dynamic.len()
-    }
-
-    /// Changes whenever a boundary's content arrives.
-    #[must_use]
-    pub fn revision(&self) -> u64 {
-        self.marks().revision
     }
 }
 

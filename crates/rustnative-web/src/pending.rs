@@ -46,7 +46,7 @@ pub fn pending<M: Send + 'static>(
 ) -> Node {
     let resolved = loaded.is_some();
     if let Some(render) = context.services().extension::<ServerRender>() {
-        render.note_pending(crate::client::global_id(context.id(), key), resolved);
+        render.note_pending(context, key, resolved);
     }
     let inner = loaded.unwrap_or_else(fallback);
     let boundary = Node::column(key, [inner]);

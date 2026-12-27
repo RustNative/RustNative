@@ -61,10 +61,12 @@ impl<C: Component> ManagedComponent for C {
         generation: u64,
         task_scope: TaskScope,
     ) -> Node {
+        let render = tree.renders;
         let mut context = ComponentContext::<C::Message> {
             tree,
             parent: id,
             generation,
+            render,
             task_scope,
             _message: std::marker::PhantomData,
         };
@@ -132,6 +134,8 @@ struct ComponentEntry {
     // their view.
     node_ids: HashMap<NodeId, NodeId>,
     used_generation: u64,
+    /// The number of the render that gave `view` ([`ComponentTree::render_of`]).
+    rendered: u64,
     task_scope: TaskScope,
     effects: HashMap<String, EffectEntry>,
     /// `view` with its declarations folded into typed properties, as of
@@ -203,6 +207,8 @@ pub struct ComponentTree {
     /// their commands were last put in tree order.
     placed_again: Vec<ComponentId>,
     generation: u64,
+    /// How many times a component of this tree has begun to render.
+    renders: u64,
     next_component_id: u64,
     root_view: Option<Node>,
     /// The last render's output before style resolution, kept while any
@@ -393,6 +399,7 @@ impl ComponentTree {
             own_breakpoints: HashMap::new(),
             placed_again: Vec::new(),
             generation: 0,
+            renders: 0,
             next_component_id: 1,
             root_view: None,
             unresolved_root: None,
@@ -458,6 +465,7 @@ impl ComponentTree {
                 view: None,
                 node_ids: HashMap::new(),
                 used_generation: 0,
+                rendered: 0,
                 task_scope: root_scope,
                 effects: HashMap::new(),
                 resolved: None,
@@ -630,6 +638,18 @@ impl ComponentTree {
     #[must_use]
     pub fn last_render_log(&self) -> &[RenderRecord] {
         &self.render_log
+    }
+
+    /// The number ([`ComponentContext::render_number`]) of the render whose
+    /// output `component` shows: its last that did not fail. `None` for a
+    /// component that is not in the tree or has shown nothing yet.
+    ///
+    /// A host that notes something of a component's nodes while it renders
+    /// goes by the notes of this render alone. Those of an earlier one may be
+    /// of nodes that are something else now.
+    #[must_use]
+    pub fn render_of(&self, component: ComponentId) -> Option<u64> {
+        self.components.get(&component).map(|entry| entry.rendered).filter(|render| *render > 0)
     }
 
     fn mark_dirty(&mut self, id: ComponentId, cause: RenderCause) {
@@ -2224,6 +2244,7 @@ impl ComponentTree {
                     view: None,
                     node_ids: HashMap::new(),
                     used_generation: generation,
+                    rendered: 0,
                     task_scope: TaskScope::new(self.scheduler.clone(), Rc::clone(&self.local), id),
                     effects: HashMap::new(),
                     resolved: None,
@@ -2277,6 +2298,8 @@ impl ComponentTree {
             self.components.remove(&id).expect("component tree entry must exist while rendering");
 
         entry.used_generation = generation;
+        self.renders += 1;
+        let render = self.renders;
         let task_scope = entry.task_scope.clone();
         self.pending_children.insert(id, entry.children.clone());
         self.composed.remove(&id);
@@ -2375,6 +2398,7 @@ impl ComponentTree {
             self.handed.insert(id, handed);
         }
         entry.view = Some(Box::new(node.clone()));
+        entry.rendered = render;
         entry.resolved = None;
         entry.node_ids = node_ids;
         entry.children = self.pending_children.remove(&id).unwrap_or_default();

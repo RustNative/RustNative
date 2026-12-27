@@ -60,7 +60,7 @@ pub fn form<M: Send + 'static>(
     children: impl IntoIterator<Item = Node>,
 ) -> Node {
     if let Some(render) = context.services().extension::<ServerRender>() {
-        render.note_form(crate::client::global_id(context.id(), key), action);
+        render.note_form(context, key, action);
     }
     Node::column(key, children)
 }
@@ -77,7 +77,7 @@ pub fn link<M: Send + 'static>(
     href: &str,
 ) -> Node {
     if let Some(render) = context.services().extension::<ServerRender>() {
-        render.note_link(crate::client::global_id(context.id(), key), href);
+        render.note_link(context, key, href);
     }
     Node::link(key, text)
 }

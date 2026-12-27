@@ -192,6 +192,74 @@ fn a_refused_address_leaves_none_of_an_earlier_pass() {
     }
 }
 
+/// A child with a link of its own.
+struct Beside;
+impl Component for Beside {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("beside", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        link(context, "kept", "Kept", "/kept")
+    }
+}
+
+/// A form and a link, which are a plain column and link once a message has
+/// come: the keys are the same.
+struct Plain {
+    plain: bool,
+}
+impl Component for Plain {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { plain: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn message(&mut self, (): ()) {
+        self.plain = true;
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let beside = context.child::<Beside>("beside");
+        let shown = if self.plain {
+            Node::column("f", [Node::link("l", "Again")])
+        } else {
+            context.callback().send(());
+            form(context, "f", "/first", [link(context, "l", "Go", "/first")])
+        };
+        Node::column("page", [shown, beside])
+    }
+}
+
+// L7-F1: what an earlier pass said of a node stayed until something else was
+// said of it, so a plain link led where the one before it did.
+#[test]
+fn a_node_keeps_nothing_that_an_earlier_pass_said_of_its_key() {
+    let head = Head::new("Contexts", "A page for the output-context tests.");
+    let request = RequestInfo::get("/");
+    let html = render(Page::new::<Plain>(head, ()), &PageContext::new(Some(request))).html;
+    assert!(html.contains("Again"), "the second pass is shown: {html}");
+    assert!(!html.contains("/first") && !html.contains("<form"), "{html}");
+    // Of a component that did not render again it holds.
+    assert!(html.contains("href=\"/kept\""), "{html}");
+}
+
 #[test]
 fn ordinary_addresses_stay_as_given() {
     for safe in SAFE {
