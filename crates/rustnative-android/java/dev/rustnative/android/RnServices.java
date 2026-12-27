@@ -240,13 +240,14 @@ final class RnServices {
     /**
      * The next notification's id. The count outlives the process, as the
      * notifications do: a new run's first one must not replace the last
-     * run's (L6-F72).
+     * run's (L6-F72). It is on the disk before the id is used: a process
+     * may end right after it posts.
      */
     static synchronized int nextNotification() {
         SharedPreferences store =
             context.getSharedPreferences("rustnative.notifications", Context.MODE_PRIVATE);
         int id = store.getInt("next", 1);
-        store.edit().putInt("next", id + 1 < NOTIFICATION_IDS ? id + 1 : 1).apply();
+        store.edit().putInt("next", id + 1 < NOTIFICATION_IDS ? id + 1 : 1).commit();
         return id;
     }
 

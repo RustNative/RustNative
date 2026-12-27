@@ -299,6 +299,8 @@ const TESTS: &[(&str, Test)] = &[
         "surfaces::only_the_application_itself_can_tap_its_surfaces",
         surfaces::only_the_application_itself_can_tap_its_surfaces,
     ),
+    ("surfaces::each_tap_has_a_pending_intent_of_its_own", surfaces::each_tap_has_a_pending_intent_of_its_own),
+    ("surfaces::a_new_run_takes_a_notification_id_of_its_own", surfaces::a_new_run_takes_a_notification_id_of_its_own),
     ("surfaces::a_tile_keeps_its_state", surfaces::a_tile_keeps_its_state),
     (
         "surfaces::an_ongoing_activity_shows_until_it_ends",

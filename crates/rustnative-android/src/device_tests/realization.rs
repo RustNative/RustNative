@@ -1111,10 +1111,31 @@ impl Component for TenThousand {
 }
 
 // Plan 6.6, appendix D8: 10,000 strings go to Java in one array without
-// 10,000 local references standing. CheckJNI (`tools/android-device-test.sh`
-// turns it on) ends the process when a table overflows, which since API 26
-// it no longer does at 512, so an older table alone would show it red.
-pub(super) fn a_list_of_ten_thousand_items_is_handed_over(_: &Instrumentation) {
+// 10,000 local references standing. Since API 26 the table grows and no
+// overflow ends the process, so the references are counted: while the array
+// is handed over, the runtime writes its reference tables to the log.
+pub(super) fn a_list_of_ten_thousand_items_is_handed_over(instrumentation: &Instrumentation) {
+    let mark = format!("rn-references-{}", std::process::id());
+    let handed = mark.clone();
+    on_main(move || {
+        let rows: Vec<String> = (0..10_000).map(|row| format!("{row}")).collect();
+        let args = [Arg::Str(&handed), Arg::Strs(&rows)];
+        java(Class::Probe, "references", "(Ljava/lang/String;[Ljava/lang/String;)V", &args);
+    });
+    let log = instrumentation.shell(&format!("logcat -d -v raw --pid={}", std::process::id()));
+    let dump = log.split(mark.as_str()).nth(1).expect("the tables are between the two marks");
+    // `local reference table dump:`, and in it `Last 10 entries (of 12):`.
+    let locals = dump.split("local reference table dump:").nth(1).expect("the local references");
+    let (_, standing) = locals.split_once("(of ").expect("how many there are");
+    let standing: usize = standing
+        .split(')')
+        .next()
+        .and_then(|count| count.parse().ok())
+        .expect("how many there are");
+    assert!(
+        standing < 100,
+        "{standing} local references stand while 10,000 strings are handed over"
+    );
     on_main(|| {
         let harness = Harness::launch(Application::new(
             TenThousand,

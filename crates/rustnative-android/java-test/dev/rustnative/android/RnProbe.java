@@ -11,6 +11,7 @@ import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.TextView;
+import java.io.File;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.List;
@@ -44,6 +45,31 @@ final class RnProbe {
     /** What becomes of the next {@code times} writes to the suite's document ({@link RnTestProvider}). */
     static void documentFault(String fault, int times, int after) {
         RnTestProvider.fault(fault, times, after);
+    }
+
+    /**
+     * Has another process take a notification's id, and ends it at once, as
+     * the system may. The process it was, and the id.
+     */
+    static int[] notificationOfAnotherRun() throws Exception {
+        Uri writer = Uri.parse("content://" + RnServices.packageName() + ".rn.writer");
+        try (android.content.ContentProviderClient client = RnServices.context()
+                 .getContentResolver().acquireUnstableContentProviderClient(writer)) {
+            android.os.Bundle taken = client.call("notification", null, null);
+            int process = taken.getInt("process");
+            android.os.Process.killProcess(process);
+            // Until it is gone, the next run would be the same one.
+            for (int waited = 0; waited < 10000 && new File("/proc/" + process).exists(); waited += 20) {
+                android.os.SystemClock.sleep(20);
+            }
+            return new int[] {process, taken.getInt("id")};
+        }
+    }
+
+    /** Whether two taps, each a surface and an action, share a pending intent. */
+    static boolean sharePending(String surface, String action, String other, String otherAction) {
+        return RnSurfaceActivity.pending(RnServices.context(), surface, action)
+            .equals(RnSurfaceActivity.pending(RnServices.context(), other, otherAction));
     }
 
     /** Writes the suite's document in another process, and says whether that one died of it. */
@@ -105,6 +131,16 @@ final class RnProbe {
     /** Deletes what {@link #newDocument} made. */
     static void deleteDocument(String uri) {
         RnServices.context().getContentResolver().delete(android.net.Uri.parse(uri), null, null);
+    }
+
+    /**
+     * Has the runtime write its reference tables to the log, between two
+     * lines that say {@code mark}, while {@code handed} is handed over.
+     */
+    static void references(String mark, String[] handed) throws ReflectiveOperationException {
+        android.util.Log.i("RnProbe", mark);
+        android.os.Debug.class.getMethod("dumpReferenceTables").invoke(null);
+        android.util.Log.i("RnProbe", mark);
     }
 
     /**

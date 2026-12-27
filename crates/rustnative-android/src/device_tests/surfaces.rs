@@ -153,6 +153,52 @@ pub(super) fn only_the_application_itself_can_tap_its_surfaces(instrumentation: 
     super::harness::on_main(super::harness::stop_running);
 }
 
+// L6-F72: the extras alone told two taps apart, which Android does not
+// compare, so the later one's stood in both; the request codes that were to
+// help were hashes, equal for `Aa` and `BB`, and of two names run together.
+pub(super) fn each_tap_has_a_pending_intent_of_its_own(_: &Instrumentation) {
+    let share = |a: (&str, &str), b: (&str, &str)| {
+        java(
+            Class::Probe,
+            "sharePending",
+            "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)Z",
+            &[Arg::Str(a.0), Arg::Str(a.1), Arg::Str(b.0), Arg::Str(b.1)],
+        )
+        .bool()
+    };
+    let taps = [
+        ("notification", "open"),
+        ("notification", "archive"),
+        ("widget", "open"),
+        ("tile", "Aa"),
+        ("tile", "BB"),
+        ("ab", "c"),
+        ("a", "bc"),
+        ("a", ""),
+        ("", "a"),
+        ("a&action=b", "c"),
+        ("a", "b&action=c"),
+    ];
+    for (at, a) in taps.into_iter().enumerate() {
+        assert!(share(a, a), "{a:?} is one tap");
+        for b in &taps[..at] {
+            assert!(!share(a, *b), "{a:?} and {b:?} are two");
+        }
+    }
+}
+
+// L6-F72: each process counted from 1, so a new run's first notification
+// replaced the last run's.
+pub(super) fn a_new_run_takes_a_notification_id_of_its_own(_: &Instrumentation) {
+    let runs: Vec<Vec<i32>> = (0..3)
+        .map(|_| java(Class::Probe, "notificationOfAnotherRun", "()[I", &[]).ints())
+        .collect();
+    for pair in runs.windows(2) {
+        assert_ne!(pair[0][0], pair[1][0], "each is a process of its own: {runs:?}");
+        assert_eq!(pair[1][1], pair[0][1] + 1, "it counts on from the last run's: {runs:?}");
+    }
+}
+
 pub(super) fn a_tile_keeps_its_state(_: &Instrumentation) {
     apply_one(SurfaceCommand::UpdateTile {
         id: "toggle".into(),

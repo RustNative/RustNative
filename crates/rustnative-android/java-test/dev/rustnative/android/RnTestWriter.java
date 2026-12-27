@@ -7,8 +7,9 @@ import android.net.Uri;
 import android.os.Bundle;
 
 /**
- * Writes the suite's document in a process of its own, which
- * {@link RnTestProvider} ends in the middle (L3-F37). Declared only in a build
+ * What the suite does in a process of its own: it writes the suite's
+ * document, and {@link RnTestProvider} ends it in the middle (L3-F37), or it
+ * takes a notification id, and the suite ends it right after (L6-F72). Declared only in a build
  * made with {@code --instrumentation}, as {@code <package>.rn.writer}.
  */
 public final class RnTestWriter extends ContentProvider {
@@ -20,6 +21,12 @@ public final class RnTestWriter extends ContentProvider {
 
     @Override
     public Bundle call(String method, String argument, Bundle extras) {
+        if (method.equals("notification")) {
+            Bundle taken = new Bundle();
+            taken.putInt("id", RnServices.nextNotification());
+            taken.putInt("process", android.os.Process.myPid());
+            return taken;
+        }
         RnBridge.nativeRunJob("rn.suite.write-document");
         return null;
     }
