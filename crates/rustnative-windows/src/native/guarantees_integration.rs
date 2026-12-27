@@ -20,7 +20,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOZORDER, SetWindowPos, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_POWERBROADCAST,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NULL, WM_POWERBROADCAST,
 };
 
 use super::dpi;
@@ -28,6 +28,7 @@ use super::harness::NativeHarness;
 use super::input_integration::client_point;
 use super::registry::NativeObject;
 use super::uia_integration::{element, with_client};
+use super::util::focus_window;
 
 /// The native harness as a conformance host.
 struct WindowsHost;
@@ -701,8 +702,38 @@ fn a_tab_that_leaves_the_focus_where_it_is_scrolls_nothing() {
     let start = driver.scroll_offset("page");
     driver.scroll("page", 400);
     let before = driver.scroll_offset("page");
-    assert!(before > start, "the button was scrolled away");
+    // Ten steps of the wheel, 40 pixels each or more on a scaled screen: a
+    // page brought back to its focus by every message is never as far.
+    assert!(before - start >= 400, "scrolled from {start} to {before} only");
     assert_eq!(tab(&mut driver).as_deref(), Some("only"));
+    assert_eq!(driver.scroll_offset("page"), before);
+}
+
+/// A control that is given the focus back, as when its window is activated
+/// again, is where it was: the page stays where it was scrolled to (U51c).
+#[test]
+fn a_control_given_the_focus_back_scrolls_nothing() {
+    let mut application = Application::new(OneStop, window());
+    // SAFETY: `application` outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let window = harness.hwnd(WindowId::PRIMARY);
+    let button = harness.expect_control(WindowId::PRIMARY, "only");
+    let mut driver = WindowsDriver { harness: &mut harness };
+    // The runtime looks where the focus is after each message.
+    let focus = |driver: &mut WindowsDriver<'_>, hwnd| {
+        focus_window(hwnd);
+        driver.harness.post(window, WM_NULL, 0, 0);
+        driver.harness.pump();
+        let known = driver.harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.focused);
+        known.and_then(NodeId::local_key)
+    };
+    assert_eq!(focus(&mut driver, button).as_deref(), Some("only"));
+    let start = driver.scroll_offset("page");
+    driver.scroll("page", 400);
+    let before = driver.scroll_offset("page");
+    assert!(before - start >= 400, "scrolled from {start} to {before} only");
+    assert_eq!(focus(&mut driver, std::ptr::null_mut()), None);
+    assert_eq!(focus(&mut driver, button).as_deref(), Some("only"));
     assert_eq!(driver.scroll_offset("page"), before);
 }
 
