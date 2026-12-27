@@ -144,6 +144,31 @@ fn rollback_to_a_name_not_applied_is_refused_and_reverses_nothing() {
     let _ = std::fs::remove_dir_all(project);
 }
 
+// L10-F9: without a word on how far, everything was reversed, with its data.
+#[test]
+fn a_rollback_says_how_far_it_goes() {
+    let (project, run) = project("rollback-all");
+    let database = project.join("app.db");
+    assert!(run(&["db", "migrate", "app.db", "--create"]).0);
+    for arguments in [
+        &["db", "rollback", "app.db"][..],
+        &["db", "rollback", "app.db", "--dry-run"],
+        &["db", "rollback", "app.db", "--all", "--to", "0001_users"],
+    ] {
+        let (ok, text) = run(arguments);
+        assert!(!ok && text.contains("--all") && text.contains("--to"), "{arguments:?}: {text}");
+        assert_eq!(applied(&database), ["0001_users", "0002_notes"], "{arguments:?}");
+    }
+    let (ok, text) = run(&["db", "rollback", "app.db", "--all"]);
+    assert!(ok && text.contains("0002_notes") && text.contains("0001_users"), "{text}");
+    assert_eq!(applied(&database), [] as [String; 0]);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
+    let _ = std::fs::remove_dir_all(project);
+}
+
 // L10.10: the plan is printed, newest first, and nothing of it is done; what
 // the rollback would refuse, its dry run does too.
 #[test]
@@ -152,7 +177,7 @@ fn a_rollback_can_be_looked_at_before_it_is_made() {
     let database = project.join("app.db");
     assert!(run(&["db", "migrate", "app.db", "--create"]).0);
     let before = std::fs::read(&database).unwrap();
-    let (ok, text) = run(&["db", "rollback", "app.db", "--dry-run"]);
+    let (ok, text) = run(&["db", "rollback", "app.db", "--all", "--dry-run"]);
     let at = |name: &str| text.find(&format!("would reverse {name}"));
     assert!(ok && at("0002_notes").is_some() && at("0002_notes") < at("0001_users"), "{text}");
     let (ok, text) = run(&["db", "rollback", "app.db", "--to", "0001_users", "--dry-run"]);
@@ -176,7 +201,7 @@ fn a_database_that_does_not_exist_is_refused_not_created() {
     for arguments in [
         &["db", "migrate", "prdo.db"][..],
         &["db", "migrate", "prdo.db", "--dry-run"],
-        &["db", "rollback", "prdo.db"],
+        &["db", "rollback", "prdo.db", "--all"],
         &["db", "grant-admin", "prdo.db", "ada"],
     ] {
         let (ok, text) = run(arguments);

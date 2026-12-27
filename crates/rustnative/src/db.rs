@@ -53,7 +53,9 @@ pub enum DbCommand {
         #[arg(long)]
         create: bool,
     },
-    /// Reverse migrations down to `to` (or all of them).
+    /// Reverse migrations, and lose what they hold: down to `--to`, or
+    /// `--all` of them.
+    #[command(group(clap::ArgGroup::new("how_far").required(true).args(["to", "all"])))]
     Rollback {
         /// The database file.
         database: PathBuf,
@@ -61,6 +63,9 @@ pub enum DbCommand {
         /// applied is refused, and nothing is reversed.
         #[arg(long)]
         to: Option<String>,
+        /// Reverse every migration: every table they made goes, with its rows.
+        #[arg(long)]
+        all: bool,
         /// List what would be reversed, and reverse nothing.
         #[arg(long)]
         dry_run: bool,
@@ -265,7 +270,8 @@ pub fn run(here: &Path, command: &DbCommand) -> Result<()> {
             }
             Ok(())
         }
-        DbCommand::Rollback { database, to, dry_run } => {
+        // `to` is `None` only with `--all`: the parser refuses neither.
+        DbCommand::Rollback { database, to, dry_run, .. } => {
             let migrations = Migrations::from_dir(&directory)
                 .map_err(io(format!("read {}", directory.display())))?;
             let mut connection = open(database, false, "")?;

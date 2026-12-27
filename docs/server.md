@@ -191,6 +191,7 @@ rustnative db migrate app.db --dry-run
 rustnative db migrate app.db
 rustnative db rollback app.db --to 0001_users --dry-run
 rustnative db rollback app.db --to 0001_users
+rustnative db rollback app.db --all     # every migration, and every row
 rustnative db squash
 rustnative db grant-admin app.db ada    # the auth kit's first administrator
 ```
@@ -200,10 +201,12 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   file is refused and left as it was, so a typo cannot create an empty
   database. A new database needs `migrate --create`, which still refuses
   an existing file that is not a database.
-- `rollback` runs as one transaction. `--to` with a name that is not an
-  applied migration, a migration missing from `migrations/`, or a `down`
-  that fails part-way all leave the database as it was. `--dry-run` prints
-  each `down` it would run, newest first, and changes nothing.
+- `rollback` takes `--to` or `--all`, never neither (breaking, 2026-12:
+  without `--to` it reversed everything). It runs as one transaction.
+  `--to` with a name that is not an applied migration, a migration missing
+  from `migrations/`, or a `down` that fails part-way all leave the
+  database as it was. `--dry-run` prints each `down` it would run, newest
+  first, and changes nothing.
 - `diff` never drops a column that looks renamed unless told to: answer
   the question, or pass `--rename table.from:to` or `--drop table.column`.
   With `--no-prompt` (or with no answer on standard input), an unanswered
