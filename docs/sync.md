@@ -161,6 +161,18 @@ Application::new(RemoteView::new(client), window)
   One client address holds at most 64 sessions
   (`set_max_sessions_per_client`); a connection sending more than 200
   frames a second is closed; a wire key over 1 KiB is dropped.
+- **A client that does not read, or is gone.** Each change is sent whole, so a
+  session keeps none back: while its connection has not taken the last one it
+  makes no other, and then sends what it shows by then. A client that takes
+  less than 4 KiB a second for 30 s of waiting is cut off
+  (`rustnative_core::listen::WriteDeadline`, the bound a `ServerApp` has; one
+  a server is mounted on uses its own `header_timeout` and `min_send_rate`).
+  A client that says nothing for 20 s is asked with a WebSocket ping, which a
+  browser and `LiveClient` answer by themselves, and cut off 40 s later if it
+  has not. A connection is cut off at once when its client has come back on
+  another. What a client sends waits for its session up to 4 MiB; then the
+  connection is not read until there is room. The session of a client that was
+  cut off stays for the grace period, as after any lost connection.
 - **Events are checked by the server.** The core refuses input at a node
   that is disabled, hidden (itself or through a container), or absent from
   the session's tree, in `ComponentTree::dispatch`: one place for every
@@ -340,6 +352,12 @@ Application::new(RemoteView::new(client), window)
     sent again to it is lost. And the next instance does not know the names of
     the one before: an event not yet taken when that one ended can reach the
     row that came under the same key.
+  - **Migration (layer-solidity L9-F4).** `LiveServer::accept` and
+    `accept_from` take the upgraded connection itself, and not a
+    `WebSocketStream` on it, so that a listener of your own has the same
+    bounds: pass what you gave `WebSocketStream::from_raw_socket`. A client
+    of your own has to answer a ping, which a WebSocket library does when it
+    is read from.
   - The browser client is built (Web milestone H): `LiveIsland` in the
     runtime, with reconnect and the automatic hand-over to the client
     module (`docs/web/wire-format.md`, `pages_in_a_browser`).

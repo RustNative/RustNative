@@ -35,6 +35,11 @@
 //! - One client address holds at most
 //!   [`DEFAULT_MAX_SESSIONS_PER_CLIENT`] sessions, and a connection sending
 //!   more than [`MAX_CLIENT_FRAMES_PER_SECOND`] frames is closed.
+//! - A client that does not read is sent the newest tree when it reads again,
+//!   not each one, and is cut off by the bound every listener here has
+//!   ([`rustnative_core::listen::WriteDeadline`]). One that says nothing is
+//!   asked after 20 s, and cut off when it has not answered in 40 s. Its
+//!   session waits for it, as after any lost connection.
 //!
 //! The transport is a WebSocket carrying JSON frames.
 
@@ -45,6 +50,7 @@ use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
+use rustnative_core::listen::{MIN_SEND_RATE, WRITE_WINDOW, WriteDeadline};
 use rustnative_core::panic::catch_async;
 use rustnative_core::wire::{ComponentNames, WireKeys, WireKind, WireNode};
 use rustnative_core::{
@@ -52,8 +58,10 @@ use rustnative_core::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::{Notify, mpsc as async_mpsc, oneshot, watch};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc as async_mpsc, oneshot, watch};
+use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::Role;
 
 /// An event, as it travels from the client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -607,7 +615,6 @@ impl<A: LiveApp> LiveServer<A> {
         path: &str,
     ) -> rustnative_server::ServerApp {
         use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
-        use tokio_tungstenite::tungstenite::protocol::Role;
 
         let server = Arc::clone(self);
         app.upgrade(
@@ -643,13 +650,9 @@ impl<A: LiveApp> LiveServer<A> {
                 tokio::spawn(catch_async(async move {
                     if let Ok(upgraded) = upgrading.await {
                         let io = hyper_util::rt::TokioIo::new(upgraded);
-                        let socket = tokio_tungstenite::WebSocketStream::from_raw_socket(
-                            io,
-                            Role::Server,
-                            Some(websocket_config()),
-                        )
-                        .await;
-                        server.converse(socket, client, images).await;
+                        // The application's listener has the deadline of
+                        // its writes already.
+                        server.converse(websocket(io).await, client, images).await;
                     }
                 }));
                 let mut response = refuse(101);
@@ -693,6 +696,24 @@ pub const MAX_WIRE_KEY: usize = 1024;
 /// its hello.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// How long a client may say nothing before it is asked whether it is there,
+/// with a ping, which a browser and [`LiveClient`] answer by themselves.
+const PING_AFTER: Duration = Duration::from_secs(20);
+
+/// How long it has to say anything then. A phone without network never does,
+/// and nothing else tells: its connection would stay open for good (`L9-F4`).
+const ANSWER_WITHIN: Duration = Duration::from_secs(40);
+
+/// What may wait for a connection that is writing: one batch of frames, and
+/// the last word of a drain. While a batch waits its session makes no other:
+/// the next one has what the session shows by then (`L9-F4`).
+const BATCHES: usize = 2;
+
+/// The bytes of a client's messages that may wait for its session: past them
+/// the connection is not read, so a session slower than its client holds that
+/// one up and nothing grows (`L9-F4`).
+const MAX_WAITING: usize = 4 * MAX_CLIENT_MESSAGE;
+
 /// What a live connection reads: the client's messages and frames bounded
 /// by [`MAX_CLIENT_MESSAGE`] and [`MAX_CLIENT_FRAME`], from the first byte
 /// on.
@@ -702,6 +723,14 @@ fn websocket_config() -> tokio_tungstenite::tungstenite::protocol::WebSocketConf
         max_frame_size: Some(MAX_CLIENT_FRAME),
         ..Default::default()
     }
+}
+
+/// The server's end of the WebSocket on `io`, which has been upgraded to one.
+async fn websocket<S>(io: S) -> WebSocketStream<S>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    WebSocketStream::from_raw_socket(io, Role::Server, Some(websocket_config())).await
 }
 
 /// Whether a WebSocket handshake may go on: a browser's (one that sends
@@ -767,13 +796,20 @@ impl Browser {
     }
 }
 
+/// A client's message as it waits for its session: its part of
+/// [`MAX_WAITING`], given back once it is dealt with.
+type Weight = Option<OwnedSemaphorePermit>;
+
+/// Where a session's frames go, a batch for each change ([`BATCHES`]).
+type Outbound = async_mpsc::Sender<Vec<ServerFrame>>;
+
 enum Command {
     /// An event and its number; none where it could not be read.
-    Event(Option<WireEvent>, u64),
-    Host(HostFacts),
+    Event(Option<WireEvent>, u64, Weight),
+    Host(HostFacts, Weight),
     /// A connection attaches, numbered so a later detach can tell whether
     /// it is still the one attached.
-    Attach(u64, async_mpsc::UnboundedSender<ServerFrame>, Option<Box<Browser>>),
+    Attach(u64, Outbound, Option<Box<Browser>>),
     /// The numbered connection went away (`None`: whichever is attached).
     Detach(Option<u64>),
     Snapshot(oneshot::Sender<Option<Value>>),
@@ -791,8 +827,12 @@ struct SessionHandle {
     /// When the seal it was resumed from expires, in seconds since the Unix
     /// epoch (0: it was not).
     expires: u64,
-    /// The connection attached last.
+    /// The connection attached last, and what cuts it off.
     attachment: u64,
+    cut: Arc<Notify>,
+    /// The room for its clients' messages ([`MAX_WAITING`]), across every
+    /// connection attached to it.
+    room: Arc<Semaphore>,
     /// The version of the last state its thread sealed.
     issued: Arc<AtomicU64>,
     /// The version of the seal that followed its last event: the oldest one
@@ -803,11 +843,12 @@ struct SessionHandle {
     frames: FrameWindow,
 }
 
-/// A connection that is to attach to a session: its number, where the frames
-/// for it go, and how its browser gets the tree.
+/// A connection that is to attach to a session: its number, what cuts it off,
+/// where the frames for it go, and how its browser gets the tree.
 struct Arrival {
     attachment: u64,
-    outbound: async_mpsc::UnboundedSender<ServerFrame>,
+    cut: Arc<Notify>,
+    outbound: Outbound,
     browser: Option<Box<Browser>>,
 }
 
@@ -817,6 +858,7 @@ struct Joined {
     secret: String,
     commands: mpsc::Sender<Command>,
     frames: FrameWindow,
+    room: Arc<Semaphore>,
     /// Whether its thread still ran.
     alive: bool,
 }
@@ -825,8 +867,13 @@ impl SessionHandle {
     /// Attaches a connection, in place of the one before. The handle names it
     /// and its thread is told in one step, under the lock on `sessions`: of
     /// two that come at once both take the same one for the last.
+    ///
+    /// The one before is cut off there and then, whatever it is at: one whose
+    /// client does not read would keep its slot for as long as its write may
+    /// take, and a client could take them all with one session (`L9-F4`).
     fn attach(&mut self, id: &str, arrival: Arrival) -> Joined {
-        let Arrival { attachment, outbound, browser } = arrival;
+        let Arrival { attachment, cut, outbound, browser } = arrival;
+        std::mem::replace(&mut self.cut, cut).notify_one();
         self.attachment = attachment;
         self.detached_at = None;
         Joined {
@@ -835,6 +882,7 @@ impl SessionHandle {
             alive: self.commands.send(Command::Attach(attachment, outbound, browser)).is_ok(),
             commands: self.commands.clone(),
             frames: Arc::clone(&self.frames),
+            room: Arc::clone(&self.room),
         }
     }
 
@@ -1472,7 +1520,7 @@ fn run_session<A: LiveApp>(
     // first finds the page's elements by it. A native client has numbers.
     let mut names = ComponentNames::default();
     let mut keys = WireKeys::of(&keyed);
-    let mut outbound: Option<async_mpsc::UnboundedSender<ServerFrame>> = None;
+    let mut outbound: Option<Outbound> = None;
     let mut attached = 0;
     let mut browser: Option<Box<Browser>> = None;
     let mut acknowledged = 0;
@@ -1483,7 +1531,7 @@ fn run_session<A: LiveApp>(
     let mut watch_sent: Option<Vec<String>> = None;
     // Where the session's own editors draw the text being typed, and what
     // this connection knows of it.
-    let mut carets = BTreeMap::new();
+    let mut carets = BTreeMap::<String, _>::new();
     let mut carets_sent = carets.clone();
     // The sealed state the client has from this connection.
     let mut sealed_sent: Option<String> = None;
@@ -1499,11 +1547,11 @@ fn run_session<A: LiveApp>(
         match command {
             // No seal could name it, so it is not taken, nor any after it: the
             // connection is closed. No client counts that far.
-            Ok(Command::Event(_, sequence)) if sequence >= EVENTS => {
+            Ok(Command::Event(_, sequence, _)) if sequence >= EVENTS => {
                 (refused, outbound) = (true, None);
                 continue;
             }
-            Ok(Command::Event(event, sequence)) => {
+            Ok(Command::Event(event, sequence, _weight)) => {
                 // Events are resent after a reconnect; each is applied once.
                 if sequence > acknowledged && !refused {
                     // An event this side cannot read, or has no node or
@@ -1553,7 +1601,7 @@ fn run_session<A: LiveApp>(
                     acknowledged = sequence;
                 }
             }
-            Ok(Command::Host(facts)) => apply_host(&mut tree, &keys, facts),
+            Ok(Command::Host(facts, _weight)) => apply_host(&mut tree, &keys, facts),
             Ok(Command::Attach(attachment, sender, arrived)) => {
                 attached = attachment;
                 outbound = Some(sender);
@@ -1590,12 +1638,12 @@ fn run_session<A: LiveApp>(
                         clippy::let_underscore_must_use,
                         reason = "the session may already have detached; a drain then has no one to tell"
                     )]
-                    let _ = sender.send(ServerFrame::Drain {
+                    let _ = sender.try_send(vec![ServerFrame::Drain {
                         to,
                         after_ms,
                         sealed: Sealing::seal(sealing.as_mut(), root_snapshot(&tree), acknowledged),
                         acknowledged,
-                    });
+                    }]);
                 }
                 return;
             }
@@ -1611,72 +1659,65 @@ fn run_session<A: LiveApp>(
         // A browser resolves declarations itself: it gets the unresolved
         // view.
         let view = if browser.is_some() { tree.unresolved_view() } else { tree.view() };
+        // Nothing is made for a connection that has not taken the last batch
+        // yet: what changes meanwhile is still unsent once it has.
+        let room = outbound.as_ref().filter(|sender| sender.capacity() == BATCHES);
         // Only what a browser is sent changes what it calls a component.
-        let sent = browser.is_some() && outbound.is_some() && last.as_ref() != Some(&view);
+        let sent = browser.is_some() && room.is_some() && last.as_ref() != Some(&view);
         if sent {
             names = tree.component_names(ComponentId::ROOT).after(&names);
         }
         if sent || keyed != view {
-            keys = WireKeys::named(&view, &names);
+            let now = WireKeys::named(&view, &names);
+            // A caret told while nothing was sent is under its component's
+            // number, which has a name now.
+            carets = std::mem::take(&mut carets)
+                .into_iter()
+                .filter_map(|(key, area)| Some((now.key_of(keys.node(&key)?), area)))
+                .collect();
+            keys = now;
             keyed = view.clone();
         }
+        InputRequest::caret_areas(tree.take_input_requests(), &keys, &mut carets);
+        let Some(sender) = room else { continue };
+        let mut batch = Vec::new();
         let changed = last.as_ref() != Some(&view);
         if changed || acknowledged != acknowledged_sent {
-            if let Some(sender) = &outbound {
-                let state = root_snapshot(&tree);
-                let snapshot = state.as_ref().and_then(|state| app.handoff(state));
-                let sealed = Sealing::seal(sealing.as_mut(), state, acknowledged)
-                    .filter(|sealed| sealed_sent.as_ref() != Some(sealed));
-                if sealed.is_some() {
-                    sealed_sent.clone_from(&sealed);
-                }
-                let frame = match &mut browser {
-                    _ if !changed => ServerFrame::Acknowledged { acknowledged, snapshot, sealed },
-                    Some(browser) => {
-                        let (element, rules) = browser.shown(&view, &names);
-                        ServerFrame::Dom { element, rules, acknowledged, snapshot, sealed }
-                    }
-                    None => ServerFrame::Tree {
-                        tree: Box::new(WireNode::from_node(&view)),
-                        acknowledged,
-                        snapshot,
-                        sealed,
-                    },
-                };
-                if sender.send(frame).is_err() {
-                    outbound = None;
-                }
+            let state = root_snapshot(&tree);
+            let snapshot = state.as_ref().and_then(|state| app.handoff(state));
+            let sealed = Sealing::seal(sealing.as_mut(), state, acknowledged)
+                .filter(|sealed| sealed_sent.as_ref() != Some(sealed));
+            if sealed.is_some() {
+                sealed_sent.clone_from(&sealed);
             }
-            if outbound.is_some() {
-                last = Some(view);
-                acknowledged_sent = acknowledged;
+            batch.push(match &mut browser {
+                _ if !changed => ServerFrame::Acknowledged { acknowledged, snapshot, sealed },
+                Some(browser) => {
+                    let (element, rules) = browser.shown(&view, &names);
+                    ServerFrame::Dom { element, rules, acknowledged, snapshot, sealed }
+                }
+                None => ServerFrame::Tree {
+                    tree: Box::new(WireNode::from_node(&view)),
+                    acknowledged,
+                    snapshot,
+                    sealed,
+                },
+            });
+            last = Some(view);
+            acknowledged_sent = acknowledged;
+        }
+        for (target, area) in &carets {
+            if carets_sent.get(target) != Some(area) {
+                batch.push(ServerFrame::Caret { target: target.clone(), area: *area });
             }
         }
-        InputRequest::caret_areas(tree.take_input_requests(), &keys, &mut carets);
-        if carets_sent != carets {
-            if let Some(sender) = &outbound {
-                for (target, area) in &carets {
-                    if carets_sent.get(target) != Some(area) {
-                        #[expect(
-                            clippy::let_underscore_must_use,
-                            reason = "a connection that is gone is found as the next frame is sent"
-                        )]
-                        let _ =
-                            sender.send(ServerFrame::Caret { target: target.clone(), area: *area });
-                    }
-                }
-                carets_sent.clone_from(&carets);
-            }
-        }
+        carets_sent.clone_from(&carets);
         // The nodes a component reads the size of, when they change.
         let watched: Vec<String> =
             tree.watched_nodes().into_iter().map(|node| names.key_of(node)).collect();
         if watch_sent.as_ref() != Some(&watched) {
-            if let Some(sender) = &outbound {
-                if sender.send(ServerFrame::Watch { keys: watched.clone() }).is_ok() {
-                    watch_sent = Some(watched);
-                }
-            }
+            batch.push(ServerFrame::Watch { keys: watched.clone() });
+            watch_sent = Some(watched);
         }
         // The shortcuts a key press can invoke, when they change.
         let shortcuts: Vec<_> = tree
@@ -1685,11 +1726,12 @@ fn run_session<A: LiveApp>(
             .map(|shortcut| (shortcut.key, shortcut.modifiers))
             .collect();
         if shortcuts_sent.as_ref() != Some(&shortcuts) {
-            if let Some(sender) = &outbound {
-                if sender.send(ServerFrame::Shortcuts { keys: shortcuts.clone() }).is_ok() {
-                    shortcuts_sent = Some(shortcuts);
-                }
-            }
+            batch.push(ServerFrame::Shortcuts { keys: shortcuts.clone() });
+            shortcuts_sent = Some(shortcuts);
+        }
+        // There is room; the connection may be gone.
+        if !batch.is_empty() && sender.try_send(batch).is_err() {
+            outbound = None;
         }
     }
 }
@@ -1924,6 +1966,8 @@ impl<A: LiveApp> LiveServer<A> {
             client,
             expires,
             attachment: 0,
+            cut: Arc::default(),
+            room: Arc::new(Semaphore::new(MAX_WAITING)),
             issued: Arc::clone(&issued),
             settled: Arc::clone(&settled),
             frames,
@@ -1956,6 +2000,7 @@ impl<A: LiveApp> LiveServer<A> {
             return None;
         }
         if let Some(held) = sessions.insert(id, handle) {
+            held.cut.notify_one();
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the session thread may already have stopped, and then the command has nothing to act on"
@@ -2086,49 +2131,69 @@ impl<A: LiveApp> LiveServer<A> {
                     }
                 };
                 let handshake = tokio_tungstenite::accept_hdr_async_with_config(
-                    stream,
+                    WriteDeadline::new(stream, WRITE_WINDOW, MIN_SEND_RATE),
                     check,
                     Some(websocket_config()),
                 );
                 if let Ok(Ok(socket)) = tokio::time::timeout(HELLO_TIMEOUT, handshake).await {
-                    server.accept_from(socket, Some(peer.ip())).await;
+                    server.converse(socket, Some(peer.ip()), None).await;
                 }
             }));
         }
     }
 
-    /// Runs one connection that has already been upgraded to a WebSocket
-    /// (by this server's listener, or by an application's own, as
-    /// `rustnative-server` does), until it closes. It has ten seconds to say
-    /// hello, and past the connection ceiling it is closed at once. The
-    /// client's address is unknown, so the per-client session ceiling does
-    /// not count it: prefer [`Self::accept_from`].
-    pub async fn accept<S>(&self, socket: tokio_tungstenite::WebSocketStream<S>)
+    /// Runs one connection, `io`, that a listener of the application's own has
+    /// upgraded to a WebSocket (it has sent the answer to the handshake, and
+    /// read nothing after it), until it closes. The connection has ten seconds
+    /// to say hello, and past the connection ceiling it is closed at once. A
+    /// client that does not read, or says nothing, is cut off as on this
+    /// server's own listener. The client's address is unknown, so the
+    /// per-client session ceiling does not count it: prefer
+    /// [`Self::accept_from`].
+    pub async fn accept<S>(&self, io: S)
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
-        self.accept_from(socket, None).await;
+        let io = WriteDeadline::new(io, WRITE_WINDOW, MIN_SEND_RATE);
+        self.converse(websocket(io).await, None, None).await;
     }
 
     /// [`Self::accept`], for a connection from `client`, whose sessions
     /// count against its ceiling ([`Self::set_max_sessions_per_client`]).
-    pub async fn accept_from<S>(
+    pub async fn accept_from<S>(&self, io: S, client: IpAddr)
+    where
+        S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+    {
+        let io = WriteDeadline::new(io, WRITE_WINDOW, MIN_SEND_RATE);
+        self.converse(websocket(io).await, Some(client), None).await;
+    }
+
+    /// Runs one connection until it closes, or until another takes its
+    /// session. The writes of `socket` have a deadline: nothing else ends one
+    /// whose client does not read. `images` is where a browser gets its images
+    /// from, on a connection to an application.
+    async fn converse<S>(
         &self,
-        socket: tokio_tungstenite::WebSocketStream<S>,
+        socket: WebSocketStream<S>,
         client: Option<IpAddr>,
+        images: Option<LiveImages>,
     ) where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
-        self.converse(socket, client, None).await;
+        let cut = Arc::<Notify>::default();
+        tokio::select! {
+            () = self.serve_session(socket, client, images, &cut) => {}
+            // Its session is the other's, which has nothing to be told.
+            () = cut.notified() => {}
+        }
     }
 
-    /// [`Self::accept_from`], for a browser that gets its images from the
-    /// application it connected to.
-    async fn converse<S>(
+    async fn serve_session<S>(
         &self,
-        socket: tokio_tungstenite::WebSocketStream<S>,
+        socket: WebSocketStream<S>,
         client: Option<IpAddr>,
         images: Option<LiveImages>,
+        cut: &Arc<Notify>,
     ) where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
@@ -2188,8 +2253,8 @@ impl<A: LiveApp> LiveServer<A> {
             let encoding = self.encoding.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
             Some(Box::new(Browser { encoding, options, images }))
         });
-        let (outbound, mut frames) = async_mpsc::unbounded_channel();
-        let arrival = Arrival { attachment, outbound, browser };
+        let (outbound, mut frames) = async_mpsc::channel(BATCHES);
+        let arrival = Arrival { attachment, cut: Arc::clone(cut), outbound, browser };
         // Only state this deployment sealed for this very session and secret
         // becomes a session's state; anything else starts fresh.
         let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -2211,7 +2276,7 @@ impl<A: LiveApp> LiveServer<A> {
             Ok(joined) => joined,
             Err(arrival) => self.start_session(opened, client, arrival).await,
         };
-        let Some(Joined { id, secret, commands, frames: rate, alive }) = joined else {
+        let Some(Joined { id, secret, commands, frames: rate, room, alive }) = joined else {
             // The drain began after this hello was read. Or at a ceiling, while
             // its seal cannot be looked up, or behind a later connection: no
             // new thread. The page keeps its server-rendered content and
@@ -2240,15 +2305,18 @@ impl<A: LiveApp> LiveServer<A> {
             self.leave(&id, attachment, &commands);
             return;
         }
-        loop {
+        // Until when the client may say nothing, and whether it was asked.
+        let quiet = tokio::time::sleep(PING_AFTER);
+        tokio::pin!(quiet);
+        let mut asked = false;
+        'connection: loop {
             tokio::select! {
-                frame = frames.recv() => {
-                    let Some(frame) = frame else { break };
-                    if sink.send(send(&frame)).await.is_err() {
-                        break;
-                    }
-                }
+                // What has arrived first: a client is not silent whose word
+                // came while a long write went on.
+                biased;
                 message = stream.next() => {
+                    asked = false;
+                    quiet.as_mut().reset(tokio::time::Instant::now() + PING_AFTER);
                     // A client sending without pause is cut off; the count is
                     // the session's, so reconnecting does not reset it.
                     let flooding = {
@@ -2264,32 +2332,45 @@ impl<A: LiveApp> LiveServer<A> {
                         let _ = sink.send(Message::Close(None)).await;
                         break;
                     }
-                    match message {
-                        Some(Ok(Message::Text(text))) => {
-                            match serde_json::from_str(&text) {
-                                Ok(ClientFrame::Event { event, sequence }) => {
-                                    #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
-                                    let _ = commands.send(Command::Event(Some(event), sequence));
-                                }
-                                Ok(ClientFrame::Host(facts)) => {
-                                    #[expect(
-                                        clippy::let_underscore_must_use,
-                                        reason = "the session thread may already have stopped, and then the command has nothing to act on"
-                                    )]
-                                    let _ = commands.send(Command::Host(facts));
-                                }
-                                Err(_) => {
-                                    if let Some(sequence) = unreadable_event(&text) {
-                                        #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
-                                        let _ = commands.send(Command::Event(None, sequence));
-                                    }
-                                }
-                                Ok(ClientFrame::Hello { .. }) => {}
-                            }
-                        }
+                    let text = match message {
+                        Some(Ok(Message::Text(text))) => text,
                         Some(Ok(Message::Close(_)) | Err(_)) | None => break,
-                        Some(Ok(_)) => {}
+                        Some(Ok(_)) => continue,
+                    };
+                    // Nothing more is read while the session is behind.
+                    let weight = u32::try_from(text.len()).unwrap_or(u32::MAX);
+                    let weight = Arc::clone(&room).acquire_many_owned(weight).await.ok();
+                    let command = match serde_json::from_str(&text) {
+                        Ok(ClientFrame::Event { event, sequence }) => {
+                            Command::Event(Some(event), sequence, weight)
+                        }
+                        Ok(ClientFrame::Host(facts)) => Command::Host(facts, weight),
+                        Ok(ClientFrame::Hello { .. }) => continue,
+                        Err(_) => match unreadable_event(&text) {
+                            Some(sequence) => Command::Event(None, sequence, weight),
+                            None => continue,
+                        },
+                    };
+                    #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
+                    let _ = commands.send(command);
+                }
+                batch = frames.recv() => {
+                    for frame in batch.iter().flatten() {
+                        if sink.send(send(frame)).await.is_err() {
+                            break 'connection;
+                        }
                     }
+                    if batch.is_none() {
+                        break;
+                    }
+                }
+                () = &mut quiet => {
+                    // The network may be gone without a word of it.
+                    if asked || sink.send(Message::Ping(Vec::new())).await.is_err() {
+                        break;
+                    }
+                    asked = true;
+                    quiet.as_mut().reset(tokio::time::Instant::now() + ANSWER_WITHIN);
                 }
             }
         }
@@ -3200,18 +3281,169 @@ mod tests {
         drop(commands);
     }
 
+    fn arrival(attachment: u64, outbound: super::Outbound) -> super::Arrival {
+        super::Arrival { attachment, cut: Arc::default(), outbound, browser: None }
+    }
+
+    /// What a session shows, once it has done all it was told before.
+    fn settled(commands: &mpsc::Sender<Command>) {
+        let (reply, answer) = super::oneshot::channel();
+        commands.send(Command::Snapshot(reply)).unwrap();
+        answer.blocking_recv().unwrap();
+    }
+
+    // L9-F4: a tree for each change waited for a connection that did not take
+    // them, without end.
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_connection_that_takes_nothing_has_one_batch_waiting_and_then_the_newest() {
+        let (commands, taken) = mpsc::channel();
+        let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
+        let session = std::thread::spawn(move || run_session(&Tally(0), None, &mut None, taken));
+        commands.send(Command::Attach(1, outbound, None)).unwrap();
+        settled(&commands);
+        for sequence in 1..=50 {
+            commands.send(Command::Event(Some(click()), sequence, None)).unwrap();
+        }
+        settled(&commands);
+        let mut shown = Vec::new();
+        for _ in 0..2 {
+            for frame in frames.blocking_recv().unwrap() {
+                if let ServerFrame::Tree { tree, acknowledged, .. } = frame {
+                    let WireNode { content: super::WireKind::Button { text, .. }, .. } = *tree
+                    else {
+                        panic!("a button")
+                    };
+                    shown.push((text, acknowledged));
+                }
+            }
+        }
+        assert_eq!(shown, [("0".to_owned(), 0), ("50".to_owned(), 50)]);
+        // The last word of a drain has a place of its own, behind a batch
+        // that nobody takes.
+        commands.send(Command::Event(Some(click()), 51, None)).unwrap();
+        settled(&commands);
+        commands.send(Command::Drain("ws://new".into(), 5)).unwrap();
+        session.join().unwrap();
+        let last: Vec<ServerFrame> =
+            std::iter::from_fn(|| frames.blocking_recv()).flatten().collect();
+        assert!(
+            matches!(
+                &last[..],
+                [
+                    ServerFrame::Tree { acknowledged: 51, .. },
+                    ServerFrame::Drain { acknowledged: 51, .. }
+                ]
+            ),
+            "{last:?}"
+        );
+    }
+
+    /// Its root has a button that adds an editor, and takes it away again; the
+    /// editor says where its caret is as it comes.
+    struct Editors(bool);
+
+    impl Component for Editors {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self(false)
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::button("pay", "Toggle")
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let editor =
+                self.0.then(|| context.child_with_props::<Editor, _>("editor", (), Editor::new));
+            Node::column("editors", std::iter::once(self.view()).chain(editor).collect::<Vec<_>>())
+        }
+        fn update(&mut self, _: Event) {
+            self.0 = !self.0;
+        }
+    }
+
+    impl LiveApp for Editors {
+        type Root = Self;
+        fn root(&self, _: Option<Value>) -> Self {
+            Self(false)
+        }
+    }
+
+    struct Editor;
+
+    impl Component for Editor {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("text", "Text")
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let area = rustnative_core::Rect { x: 1, y: 2, width: 3, height: 4 };
+            context.input().set_caret_area("text", area);
+            self.view()
+        }
+        fn update(&mut self, _: Event) {}
+    }
+
+    // L9-F4 with L7-F17: while a browser is sent nothing, no component gets a
+    // name, so the one it is shown next has its own; and a caret told in
+    // between goes by it too.
+    #[test]
+    fn what_comes_while_a_browser_takes_nothing_has_its_name_when_it_is_sent() {
+        let encoding: super::BrowserEncoding = Arc::new(|view, names, _, _| {
+            let mut keys = Vec::new();
+            view.visit(&mut |node, _, _| keys.push(names.key_of(node.id())));
+            serde_json::json!({ "element": keys, "rules": [] })
+        });
+        let browser = super::Browser { encoding, options: Value::Null, images: None };
+        let (commands, taken) = mpsc::channel();
+        let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
+        std::thread::spawn(move || run_session(&Editors(false), None, &mut None, taken));
+        commands.send(Command::Attach(1, outbound, Some(Box::new(browser)))).unwrap();
+        settled(&commands);
+        // It comes, goes, and another comes.
+        for sequence in 1..=3 {
+            let click = WireEvent::Click { target: "pay".into() };
+            commands.send(Command::Event(Some(click), sequence, None)).unwrap();
+            settled(&commands);
+        }
+        let first = frames.blocking_recv().unwrap();
+        assert!(matches!(first[0], ServerFrame::Dom { acknowledged: 0, .. }), "{first:?}");
+        let then = frames.blocking_recv().unwrap();
+        let ServerFrame::Dom { element, .. } = &then[0] else { panic!("{then:?}") };
+        assert_eq!(*element, serde_json::json!(["editors", "pay", "/editor~text"]));
+        let caret = then.iter().find_map(|frame| match frame {
+            ServerFrame::Caret { target, area } => Some((target.as_str(), *area)),
+            _ => None,
+        });
+        assert_eq!(caret, Some(("/editor~text", (1, 2, 3, 4))));
+    }
+
     // U51 third review 3: one that attached as the drain began is told.
     #[tokio::test]
     async fn a_client_that_has_just_attached_is_told_of_the_drain() {
         let server = super::LiveServer::new(Plain, std::time::Duration::from_secs(30));
-        let (outbound, mut frames) = async_mpsc::unbounded_channel();
-        let arrival = super::Arrival { attachment: 1, outbound, browser: None };
+        let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
+        let arrival = arrival(1, outbound);
         server.start_session(None, None, arrival).await.unwrap();
         server.drain("ws://new", std::time::Duration::ZERO);
         let mut told = None;
-        while let Some(frame) = frames.recv().await {
-            if let ServerFrame::Drain { to, .. } = frame {
-                told = Some(to);
+        while let Some(batch) = frames.recv().await {
+            for frame in batch {
+                if let ServerFrame::Drain { to, .. } = frame {
+                    told = Some(to);
+                }
             }
         }
         assert_eq!(told.as_deref(), Some("ws://new"));
@@ -3233,9 +3465,7 @@ mod tests {
                 let hello = serde_json::json!({ "frame": "hello", "session": null, "dom": {} });
                 let hello = super::Message::Text(hello.to_string());
                 futures_util::SinkExt::send(&mut client, hello).await.unwrap();
-                server
-                    .accept(WebSocketStream::from_raw_socket(far, Role::Server, None).await)
-                    .await;
+                server.accept(far).await;
                 match futures_util::StreamExt::next(&mut client).await {
                     Some(Ok(super::Message::Text(told))) => told,
                     _ => String::new(),
@@ -3367,8 +3597,8 @@ mod tests {
     async fn a_hello_whose_session_another_has_just_started_joins_it() {
         use rustnative_server::db::Db;
         let arrival = |attachment| {
-            let (outbound, frames) = async_mpsc::unbounded_channel();
-            (super::Arrival { attachment, outbound, browser: None }, frames)
+            let (outbound, frames) = async_mpsc::channel(super::BATCHES);
+            (arrival(attachment, outbound), frames)
         };
         for db in [None, Some(Db::memory("live-seals-hellos", 2).unwrap())] {
             let server = super::LiveServer::new(Plain, std::time::Duration::from_secs(30));
@@ -3385,7 +3615,7 @@ mod tests {
             let second = server.start_session(opened("secret", 7), None, second).await.unwrap();
             assert_eq!((&*first.id, &*second.id), ("one", "one"), "the second starts afresh");
             assert_eq!(server.sessions(), 1);
-            assert!(matches!(frames.recv().await, Some(ServerFrame::Tree { .. })));
+            assert!(matches!(frames.recv().await.as_deref(), Some([ServerFrame::Tree { .. }, ..])));
             // Not one with another secret.
             let (other, _other) = arrival(3);
             let other = server.start_session(opened("another", 7), None, other).await.unwrap();
@@ -3412,16 +3642,16 @@ mod tests {
         for (attachment, joins) in [(2, true), (1, false), (3, true)] {
             let sealed = seal(None).seal("one", "secret", 7, Value::Null).unwrap();
             let opened = seal(None).open(&sealed, "one", "secret");
-            let (outbound, of_this_one) = async_mpsc::unbounded_channel();
+            let (outbound, of_this_one) = async_mpsc::channel(super::BATCHES);
             frames.push(of_this_one);
-            let arrival = super::Arrival { attachment, outbound, browser: None };
+            let arrival = arrival(attachment, outbound);
             let joined = server.start_session(opened, None, arrival).await;
             assert_eq!(joined.is_some(), joins, "connection {attachment}");
             let named = server.sessions.lock().unwrap()["one"].attachment;
             assert_eq!(named, attachment.max(2), "after connection {attachment}");
         }
         assert_eq!(server.sessions(), 1);
-        assert!(matches!(frames[2].recv().await, Some(ServerFrame::Tree { .. })));
+        assert!(matches!(frames[2].recv().await.as_deref(), Some([ServerFrame::Tree { .. }, ..])));
     }
 
     // U51 re-review 4: those left out after the last line were never told of.
@@ -3437,8 +3667,8 @@ mod tests {
         let db = Db::memory("live-seals-rest", 2).unwrap();
         *server.seal.lock().unwrap() = Some(seal(Some(super::Used::new(db).unwrap())));
         let sealed = seal(None).seal("one", "secret", 7, Value::Null).unwrap();
-        let (outbound, _frames) = async_mpsc::unbounded_channel();
-        let arrival = super::Arrival { attachment: 1, outbound, browser: None };
+        let (outbound, _frames) = async_mpsc::channel(super::BATCHES);
+        let arrival = arrival(1, outbound);
         let opened = seal(None).open(&sealed, "one", "secret");
         server.start_session(opened, None, arrival).await.unwrap();
         assert_eq!(logged("3 more clients were sent away before that"), 1);
@@ -3487,17 +3717,18 @@ mod tests {
     #[test]
     fn a_version_names_the_last_event_in_the_state() {
         let (commands, taken) = mpsc::channel();
-        let (before, _before) = async_mpsc::unbounded_channel();
-        let (after, mut frames) = async_mpsc::unbounded_channel();
+        let (before, _before) = async_mpsc::channel(super::BATCHES);
+        let (after, mut frames) = async_mpsc::channel(super::BATCHES);
         commands.send(Command::Attach(1, before, None)).unwrap();
         commands.send(Command::Detach(None)).unwrap();
         for sequence in [1, 5] {
-            commands.send(Command::Event(Some(click()), sequence)).unwrap();
+            commands.send(Command::Event(Some(click()), sequence, None)).unwrap();
         }
         commands.send(Command::Attach(2, after, None)).unwrap();
         commands.send(Command::Stop).unwrap();
         run_session(&Tally(0), None, &mut Some(sealing(0)), taken);
-        let Ok(ServerFrame::Tree { sealed: Some(sealed), .. }) = frames.try_recv() else {
+        let first = frames.try_recv().unwrap().into_iter().next();
+        let Some(ServerFrame::Tree { sealed: Some(sealed), .. }) = first else {
             panic!("no tree with a seal");
         };
         let opened = seal(None).open(&sealed, "one", "secret").unwrap();
@@ -3634,6 +3865,8 @@ mod tests {
             client: None,
             expires: 0,
             attachment: 0,
+            cut: Arc::default(),
+            room: Arc::new(super::Semaphore::new(super::MAX_WAITING)),
             issued: Arc::new(AtomicU64::new(0)),
             settled: Arc::new(AtomicU64::new(0)),
             frames: Arc::new(Mutex::new((std::time::Instant::now(), 0))),
@@ -3650,8 +3883,7 @@ mod tests {
                 let hello = super::Message::Text(hello.to_string());
                 futures_util::SinkExt::send(&mut client, hello).await.unwrap();
                 drop(client);
-                let socket = WebSocketStream::from_raw_socket(far, Role::Server, None).await;
-                server.accept(socket).await;
+                server.accept(far).await;
             });
         };
         for round in 0..100 {

@@ -40,6 +40,9 @@
 //!   node whether or not it is a declared shortcut.
 //!   `live::WireEvent::Composition` and `live::ServerFrame::Caret` are new
 //!   variants: an exhaustive `match` names them.
+//! - `live::LiveServer::accept` and `accept_from` take the upgraded connection
+//!   (`AsyncRead + AsyncWrite`), and not a `WebSocketStream` on it: the server
+//!   bounds its writes and what it reads itself (L9-F4).
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

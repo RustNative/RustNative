@@ -342,7 +342,7 @@ impl TrafficSplitter {
                 let _slot = slot;
                 let header_timeout = splitter.limits.header_timeout;
                 // A peer that stops reading its answer gives its slot back.
-                let io = hyper_util::rt::TokioIo::new(crate::stall::WriteDeadline::new(
+                let io = hyper_util::rt::TokioIo::new(crate::listen::WriteDeadline::new(
                     stream,
                     header_timeout,
                     splitter.limits.min_send_rate,

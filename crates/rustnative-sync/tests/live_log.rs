@@ -61,7 +61,6 @@ impl LiveApp for ButtonApp {
 async fn visit(server: &Arc<LiveServer<ButtonApp>>, hello: Value, click: bool) -> Vec<Value> {
     let (near, far) = tokio::io::duplex(1 << 16);
     let mut client = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
-    let far = WebSocketStream::from_raw_socket(far, Role::Server, None).await;
     let server = Arc::clone(server);
     let serving = tokio::spawn(async move { server.accept(far).await });
     client.send(Message::Text(hello.to_string())).await.unwrap();

@@ -211,7 +211,7 @@ impl Client {
         let mut socket = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
         let server = Arc::clone(&instance.server);
         tokio::spawn(async move {
-            server.accept(WebSocketStream::from_raw_socket(far, Role::Server, None).await).await;
+            server.accept(far).await;
         });
         let hello = json!({
             "frame": "hello", "session": self.session, "secret": self.secret,

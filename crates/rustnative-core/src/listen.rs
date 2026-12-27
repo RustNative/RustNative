@@ -4,7 +4,13 @@
 //! never returned, so a burst of connections cannot stop a server.
 //!
 //! The one accept loop of `rustnative-server`'s listener, the deploy proxy,
-//! and `rustnative-sync`'s live and MQTT servers (feature `listen`).
+//! and `rustnative-sync`'s live and MQTT servers (feature `listen`); and
+//! [`WriteDeadline`], which cuts off a peer that does not read what it is
+//! sent.
+
+mod deadline;
+
+pub use deadline::{MIN_SEND_RATE, WRITE_WINDOW, WriteDeadline};
 
 use std::io;
 use std::net::SocketAddr;

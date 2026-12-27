@@ -1,0 +1,274 @@
+//! What a Live connection may hold of its server (`L9-F4`): one whose client
+//! does not read, says nothing, or is replaced gives its place back.
+//!
+//! The clock is the test's own: it stands while anything runs, and goes on to
+//! the next deadline when all wait. (A session is a thread, for which it does
+//! not wait: a test that needs what one does stops the clock after that.)
+#![allow(clippy::unwrap_used, clippy::expect_used, reason = "tests")]
+
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use rustnative_core::{Component, Event, Node};
+use rustnative_server::ServerApp;
+use rustnative_sync::live::{LiveApp, LiveServer, MAX_CLIENT_FRAME};
+use serde_json::{Value, json};
+use tokio::io::{AsyncRead, AsyncWrite, DuplexStream};
+use tokio::net::TcpListener;
+use tokio::task::JoinHandle;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+/// More than what is between the two ends holds, so that a client that does
+/// not read stops the server's write: in memory, and with the system's own
+/// buffers.
+const LONG: usize = 1 << 20;
+const LONGER: usize = 1 << 24;
+
+/// A button that shows how often it was clicked, and a long text.
+struct Screen {
+    clicks: u32,
+    text: String,
+    /// A click waits here for the test, if it is to.
+    gate: Option<Arc<Mutex<mpsc::Receiver<()>>>>,
+}
+
+impl Component for Screen {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { clicks: 0, text: String::new(), gate: None }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let button = Node::button("press", self.clicks.to_string());
+        Node::column("screen", [button, Node::label("long", &self.text)])
+    }
+    fn update(&mut self, _: Event) {
+        self.clicks += 1;
+        if let Some(gate) = &self.gate {
+            // An error: the test let go of it, and nothing waits any more.
+            assert!(gate.lock().unwrap().recv().is_err());
+        }
+    }
+}
+
+struct ScreenApp(usize, Option<Arc<Mutex<mpsc::Receiver<()>>>>);
+
+impl LiveApp for ScreenApp {
+    type Root = Screen;
+    fn root(&self, _: Option<Value>) -> Screen {
+        Screen { clicks: 0, text: "x".repeat(self.0), gate: self.1.clone() }
+    }
+}
+
+type Socket = WebSocketStream<DuplexStream>;
+
+fn server(app: ScreenApp) -> Arc<LiveServer<ScreenApp>> {
+    LiveServer::new(app, Duration::from_secs(3600))
+}
+
+/// A connection to `server` that has said hello for the session `of` welcomed,
+/// or for a new one; and the server's end of it.
+async fn connect(server: &Arc<LiveServer<ScreenApp>>, of: &Value) -> (Socket, JoinHandle<()>) {
+    let (near, far) = tokio::io::duplex(1 << 14);
+    let server = Arc::clone(server);
+    let serving = tokio::spawn(async move { server.accept(far).await });
+    let mut client = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+    client.send(hello(of)).await.unwrap();
+    (client, serving)
+}
+
+fn hello(of: &Value) -> Message {
+    let hello = json!({ "frame": "hello", "session": of["session"], "secret": of["secret"] });
+    Message::Text(hello.to_string())
+}
+
+/// The next frame of `kind`; a client that reads answers a ping by itself.
+async fn next<S>(client: &mut WebSocketStream<S>, kind: &str) -> Value
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    loop {
+        if let Message::Text(text) = client.next().await.expect("it is open").unwrap() {
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            if frame["frame"] == kind {
+                return frame;
+            }
+        }
+    }
+}
+
+fn click(sequence: u64, padding: usize) -> Message {
+    let event = json!({ "event": "click", "target": "press" });
+    let pad = "x".repeat(padding);
+    let frame = json!({ "frame": "event", "sequence": sequence, "event": event, "pad": pad });
+    Message::Text(frame.to_string())
+}
+
+#[tokio::test]
+async fn a_client_that_does_not_read_gives_its_place_back() {
+    let server = server(ScreenApp(LONG, None));
+    let (mut client, serving) = connect(&server, &Value::Null).await;
+    next(&mut client, "welcome").await;
+    // The first of the tree is here, so its write waits. Only now: a clock
+    // that did not wait for the session would run into the unanswered ping.
+    client.get_mut().read_u8().await.unwrap();
+    tokio::time::pause();
+    let ended = tokio::time::timeout(Duration::from_secs(600), serving).await;
+    ended.expect("it holds its place for good").unwrap();
+    assert_eq!(server.sessions(), 1, "the session waits for it to come back");
+    drop(client);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_says_nothing_gives_its_place_back() {
+    let server = server(ScreenApp(LONG, None));
+    let (mut client, serving) = connect(&server, &Value::Null).await;
+    // It has read everything, so no write waits, and then its network is gone.
+    next(&mut client, "shortcuts").await;
+    let ended = tokio::time::timeout(Duration::from_secs(600), serving).await;
+    ended.expect("it holds its place for good").unwrap();
+    assert_eq!(server.sessions(), 1, "the session waits for it to come back");
+    drop(client);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_client_that_only_reads_keeps_its_place() {
+    let server = server(ScreenApp(LONG, None));
+    let (mut client, serving) = connect(&server, &Value::Null).await;
+    next(&mut client, "shortcuts").await;
+    let mut asked = 0;
+    while asked < 100 {
+        match client.next().await {
+            Some(Ok(Message::Ping(_))) => asked += 1,
+            other => panic!("after {asked} pings: {other:?}"),
+        }
+    }
+    client.send(click(1, 0)).await.unwrap();
+    assert_eq!(next(&mut client, "tree").await["acknowledged"], 1);
+    assert!(!serving.is_finished());
+}
+
+// Each took a place for as long as its write was let wait: with one session a
+// client could take them all.
+#[tokio::test]
+async fn a_connection_that_is_replaced_in_its_write_ends_at_once() {
+    let server = server(ScreenApp(LONG, None));
+    server.set_max_connections(2);
+    // Those whose clients never read the rest, and do not go either.
+    let mut gone = Vec::new();
+    let (mut before, mut held) = connect(&server, &Value::Null).await;
+    let welcome = next(&mut before, "welcome").await;
+    for round in 0..20 {
+        // The first of its tree is here, so its write waits.
+        before.get_mut().read_u8().await.unwrap();
+        tokio::time::pause();
+        let (mut client, serving) = connect(&server, &welcome).await;
+        let again = next(&mut client, "welcome").await;
+        assert_eq!(again["session"], welcome["session"], "round {round}");
+        let replaced = std::mem::replace(&mut held, serving);
+        let ended = tokio::time::timeout(Duration::from_secs(5), replaced).await;
+        ended.unwrap_or_else(|_| panic!("round {round}: it is still in its write")).unwrap();
+        gone.push(std::mem::replace(&mut before, client));
+        tokio::time::resume();
+    }
+    assert_eq!(server.sessions(), 1);
+}
+
+// What a client sends faster than its session deals with it waited for that
+// without end, too.
+#[tokio::test(start_paused = true)]
+async fn a_client_faster_than_its_session_is_held_up() {
+    let (open, gate) = mpsc::channel();
+    let server = server(ScreenApp(LONG, Some(Arc::new(Mutex::new(gate)))));
+    let (client, serving) = connect(&server, &Value::Null).await;
+    let (mut sink, mut stream) = client.split();
+    let events = 100;
+    let sending = tokio::spawn(async move {
+        for sequence in 1..=events {
+            sink.send(click(sequence, MAX_CLIENT_FRAME / 2)).await.unwrap();
+        }
+        sink
+    });
+    // It reads, so nothing else holds it up.
+    let (answered, mut last) = tokio::sync::watch::channel(0);
+    let reading = tokio::spawn(async move {
+        while let Some(Ok(message)) = stream.next().await {
+            let Message::Text(text) = message else { continue };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            if let Some(acknowledged) = frame["acknowledged"].as_u64() {
+                answered.send_replace(acknowledged);
+            }
+        }
+    });
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    assert!(!sending.is_finished(), "all of it waits in the server");
+    // The session goes on, and takes everything after all.
+    drop(open);
+    let _sink = sending.await.unwrap();
+    last.wait_for(|last| *last == events).await.unwrap();
+    assert!(!serving.is_finished());
+    reading.abort();
+}
+
+/// Whether the server cut a client off that read up to the first frame of
+/// `kind` and then did nothing for ten minutes, on a server's own listener or
+/// on that of an application.
+async fn is_cut_off_after(kind: &str, mounted: bool) -> bool {
+    let server = server(ScreenApp(LONGER, None));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/live", listener.local_addr().unwrap());
+    let serving = if mounted {
+        let service = server.mount(ServerApp::new(), "/live").into_service();
+        tokio::spawn(async move {
+            service.serve(listener, std::future::pending()).await.unwrap();
+        })
+    } else {
+        tokio::spawn(server.serve(listener))
+    };
+    // It takes a message of any size: one it refused would look like an end.
+    let any =
+        WebSocketConfig { max_message_size: None, max_frame_size: None, ..Default::default() };
+    let (mut client, _) =
+        tokio_tungstenite::connect_async_with_config(url, Some(any), false).await.unwrap();
+    client.send(hello(&Value::Null)).await.unwrap();
+    next(&mut client, kind).await;
+    if kind == "welcome" {
+        // The first of the tree is here, so its write waits.
+        let MaybeTlsStream::Plain(socket) = client.get_ref() else { unreachable!() };
+        socket.peek(&mut [0]).await.unwrap();
+    }
+    // Only now: a clock that runs on by itself waits for neither the system
+    // nor the session, and would run into the unanswered ping.
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let cut_off = loop {
+        match tokio::time::timeout(Duration::from_secs(10), client.next()).await {
+            // All of what it did not read was kept for it.
+            Ok(Some(Ok(Message::Text(_)))) | Err(_) => break false,
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(_)) | None) => break true,
+        }
+    };
+    tokio::time::resume();
+    serving.abort();
+    cut_off
+}
+
+#[tokio::test]
+async fn both_listeners_cut_a_client_off_that_does_not_read() {
+    assert!(is_cut_off_after("welcome", false).await, "on its own listener");
+    assert!(is_cut_off_after("welcome", true).await, "on an application's");
+}
+
+#[tokio::test]
+async fn both_listeners_cut_a_client_off_that_says_nothing() {
+    assert!(is_cut_off_after("shortcuts", false).await, "on its own listener");
+    assert!(is_cut_off_after("shortcuts", true).await, "on an application's");
+}

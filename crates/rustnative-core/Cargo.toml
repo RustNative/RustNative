@@ -66,8 +66,9 @@ markup = ["dep:rustnative-macros"]
 # milestones A and K).
 threads = ["dep:tokio"]
 # The accept loop servers share (`listen::accept`): `rustnative-server`'s
-# listener and `rustnative-sync`'s live and MQTT servers.
-listen = ["dep:tokio", "tokio/net"]
+# listener and `rustnative-sync`'s live and MQTT servers; and the deadline of
+# their writes (`listen::WriteDeadline`).
+listen = ["dep:tokio", "tokio/net", "tokio/time"]
 # The operating system's random source, for the inspection server's token.
 # Off where there is none (`wasm32-unknown-unknown`).
 os-random = ["dep:getrandom"]

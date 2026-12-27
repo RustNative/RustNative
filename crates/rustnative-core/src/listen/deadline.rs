@@ -1,10 +1,11 @@
 //! A socket whose writes must keep moving. hyper bounds how long a peer
 //! takes to send a request's head, but not how long it takes to read the
-//! answer: a client that asks for a large response and never reads it, or
-//! reads a few bytes now and then, would hold its connection slot forever
-//! (`L9-F43`). Wrapped in [`WriteDeadline`], the time writes spend waiting
+//! answer, and a WebSocket is bounded in neither: a client that asks for a
+//! large response, or for a live screen, and never reads it, or reads a few
+//! bytes now and then, would hold its connection slot forever (`L9-F43`,
+//! `L9-F4`). Wrapped in [`WriteDeadline`], the time writes spend waiting
 //! on the peer is counted in windows of `limit`; a window in which the peer
-//! took fewer than `floor` bytes fails the write, and hyper closes the
+//! took fewer than `floor` bytes fails the write, and the server closes the
 //! connection. Time with nothing to write (an idle kept-alive connection, a
 //! quiet event stream) never counts.
 
@@ -17,9 +18,18 @@ use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::time::Instant;
 
-/// `io`, with writes that fail once the peer takes less than `floor` bytes
-/// over `limit` of waiting.
-pub(crate) struct WriteDeadline<T> {
+/// The window a peer's reading is judged in, unless a server is told
+/// otherwise.
+pub const WRITE_WINDOW: Duration = Duration::from_secs(30);
+
+/// The fewest bytes a second a peer must take while the server waits on it,
+/// unless a server is told otherwise.
+pub const MIN_SEND_RATE: u64 = 4096;
+
+/// A socket, with writes that fail once the peer takes too little over a
+/// window of waiting. The one bound of every listener here on a peer that
+/// does not read.
+pub struct WriteDeadline<T> {
     io: T,
     limit: Duration,
     floor: u64,
@@ -32,8 +42,9 @@ pub(crate) struct WriteDeadline<T> {
 }
 
 impl<T> WriteDeadline<T> {
-    /// A window of `limit` of waiting must take `rate` bytes a second.
-    pub(crate) fn new(io: T, limit: Duration, rate: u64) -> Self {
+    /// `io`, whose peer must take `rate` bytes a second in each window of
+    /// `limit` that writes wait for it: at least one byte in all.
+    pub fn new(io: T, limit: Duration, rate: u64) -> Self {
         // At least one byte: a peer that takes nothing is always too slow.
         let floor =
             u64::try_from(u128::from(rate) * limit.as_millis() / 1000).unwrap_or(u64::MAX).max(1);

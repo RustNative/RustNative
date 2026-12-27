@@ -552,6 +552,16 @@ mod tests {
 
     use super::*;
 
+    // One bound on a peer that does not read, for both listeners. (Written out
+    // in `default`, which builds without `serve`.)
+    #[cfg(feature = "serve")]
+    #[test]
+    fn the_defaults_are_those_of_a_live_server() {
+        use crate::listen::{MIN_SEND_RATE, WRITE_WINDOW};
+        let Security { header_timeout, min_send_rate, .. } = Security::default();
+        assert_eq!((header_timeout, min_send_rate), (WRITE_WINDOW, MIN_SEND_RATE));
+    }
+
     fn forwarded(value: &'static str) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert("x-forwarded-for", HeaderValue::from_static(value));

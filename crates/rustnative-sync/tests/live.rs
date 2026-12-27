@@ -1798,7 +1798,7 @@ async fn a_client_gone_before_its_welcome_leaves_a_session_that_ends() {
     let hello = json!({ "frame": "hello", "session": null });
     client.send(Message::Text(hello.to_string())).await.unwrap();
     drop(client);
-    server.accept(WebSocketStream::from_raw_socket(far, Role::Server, None).await).await;
+    server.accept(far).await;
     until("the session's end", || server.sessions() == 0).await;
 }
 

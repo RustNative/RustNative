@@ -1202,7 +1202,7 @@ impl AppService {
                 let _slot = slot;
                 let deadline = service.0.app.security.body_timeout;
                 let header_timeout = service.0.app.security.header_timeout;
-                let io = hyper_util::rt::TokioIo::new(crate::stall::WriteDeadline::new(
+                let io = hyper_util::rt::TokioIo::new(crate::listen::WriteDeadline::new(
                     stream,
                     header_timeout,
                     service.0.app.security.min_send_rate,
