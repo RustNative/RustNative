@@ -449,6 +449,9 @@ impl Admin {
         connection
             .prepare(
                 // A foreign key that names no columns is to the table's key.
+                // One may write the names in other letters than their tables
+                // do, whose words are then others (`accesstoken`); what it
+                // names is not there at times, and then its own word counts.
                 "WITH RECURSIVE refers (own, seq, of, col) AS ( \
                      SELECT \"from\", seq, \"table\", \"to\" FROM pragma_foreign_key_list(?1) \
                      UNION \
@@ -457,8 +460,13 @@ impl Admin {
                      WHERE one.\"from\" = coalesce(refers.col, (SELECT name \
                          FROM pragma_table_info(refers.of) WHERE pk = refers.seq + 1)) \
                          COLLATE NOCASE) \
-                 SELECT own, of, coalesce(col, (SELECT name FROM pragma_table_info(of) \
-                     WHERE pk = seq + 1)) FROM refers",
+                 SELECT own, \
+                     coalesce((SELECT name FROM sqlite_schema \
+                         WHERE type = 'table' AND name = of COLLATE NOCASE), of), \
+                     coalesce((SELECT name FROM pragma_table_info(of) WHERE CASE \
+                         WHEN col IS NULL THEN pk = seq + 1 \
+                         ELSE name = col COLLATE NOCASE END), col) \
+                 FROM refers",
             )?
             .query_map([table], |row| {
                 let to: Option<String> = row.get(2)?;

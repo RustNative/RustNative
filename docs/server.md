@@ -391,12 +391,14 @@ removes or changes in other tables, and what a trigger writes.
   `passwd`, `pwd`, `passphrase`, `passcode`, `credential`, `secret`, `token`,
   `recovery`, `api_key`, `private_key`, `otp`, `totp`, `hash`, or the plural of
   one (`rustnative_server::admin::SECRET_NAMES`). It does not matter how the
-  words are joined: `password_hash`, `accessToken` and `"api-key"` are hidden,
-  `hashtag` is not. In a table with such a name (`api_keys`, `recovery_codes`)
+  words are joined, but something must tell them apart: `password_hash`,
+  `accessToken` and `"api-key"` are hidden, `hashtag` and `accesstoken` are not. In a table with such a name (`api_keys`, `recovery_codes`)
   a column that is called just `key`, `value` or `code` is hidden too.
 - A column with a foreign key to a hidden one holds the same value, so it is
-  hidden with it. A copy of a secret that no foreign key declares is not found:
-  name it so, or leave it out with `Admin::hiding`.
+  hidden with it. A copy of a secret that no foreign key declares is not found,
+  nor is the column with another name that a hidden one refers to (a `token_id`
+  hides itself, not the `id` it holds): name it so, or leave it out with
+  `Admin::hiding`.
 - `tokens_used`, a number, is hidden too: `Admin::showing("files", "hash")`
   shows a column that is no secret.
 - A row whose key is a hidden column is named by its row id. A table where that

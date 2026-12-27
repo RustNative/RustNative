@@ -1011,6 +1011,27 @@ async fn a_foreign_key_to_a_hidden_column_is_hidden_with_it() {
         assert!(page.contains(&format!(">{column} (hidden)<")), "{path}: {page}");
         assert!(!page.contains("planted"), "{path}: {page}");
     }
+    // The names of a reference in other letters than the column's own, and
+    // one to a table that is not there.
+    let other = Desk::new(
+        "admin-referring-letters",
+        "PRAGMA foreign_keys = OFF;
+         CREATE TABLE links (id INTEGER PRIMARY KEY, accessToken TEXT UNIQUE);
+         CREATE TABLE userTokens (key TEXT PRIMARY KEY);
+         CREATE TABLE one (id INTEGER PRIMARY KEY, link TEXT REFERENCES LINKS (accesstoken));
+         CREATE TABLE two (id INTEGER PRIMARY KEY, link TEXT REFERENCES usertokens (KEY));
+         CREATE TABLE three (id INTEGER PRIMARY KEY, link TEXT REFERENCES usertokens);
+         CREATE TABLE four (id INTEGER PRIMARY KEY, link TEXT REFERENCES gone (api_token));
+         INSERT INTO one VALUES (1, 'planted');
+         INSERT INTO two VALUES (1, 'planted');
+         INSERT INTO three VALUES (1, 'planted');
+         INSERT INTO four VALUES (1, 'planted');",
+    );
+    for table in ["one", "two", "three", "four"] {
+        let page = other.ask("GET", &format!("{table}/1"), "").await.2;
+        assert!(page.contains(">link (hidden)<"), "{table}: {page}");
+        assert!(!page.contains("planted"), "{table}: {page}");
+    }
     let sale = desk.ask("GET", "sales/1", "").await.2;
     assert!(sale.contains("name=\"click\" type=\"number\" value=\"7\""), "{sale}");
     assert_eq!(desk.save("clicks/7", "link=mine").await.0, StatusCode::BAD_REQUEST);
