@@ -54,16 +54,21 @@ impl Drop for Slot<'_> {
 
 /// Answers each connection to `listener` with `handle`, on a thread of its
 /// own: until the process is stopped or, with `requests`, after that many
-/// (once all of them are answered).
+/// (once all of them are answered); or until the listener itself is unusable,
+/// which is said.
 pub fn serve(listener: &TcpListener, requests: Option<usize>, handle: impl Fn(TcpStream) + Sync) {
     let (slots, handle) = (Slots::default(), &handle);
     std::thread::scope(|scope| {
         let mut served = 0;
         while requests.is_none_or(|limit| served < limit) {
-            let Ok((stream, _)) = listener.accept() else {
-                // Out of file handles, say: not a loop to spin in.
-                std::thread::sleep(Duration::from_millis(50));
-                continue;
+            let stream = match rustnative_core::listen::accept_blocking(listener) {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    rustnative_core::log::error(&format!(
+                        "error: no more connections are accepted: {error}"
+                    ));
+                    break;
+                }
             };
             served += 1;
             if stream.set_write_timeout(Some(WRITE_WITHIN)).is_err() {

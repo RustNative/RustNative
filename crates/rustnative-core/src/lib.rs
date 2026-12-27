@@ -887,7 +887,6 @@ pub mod inspect;
 mod kind;
 pub mod layout;
 pub mod lifecycle;
-#[cfg(feature = "listen")]
 pub mod listen;
 pub mod localization;
 mod lock;

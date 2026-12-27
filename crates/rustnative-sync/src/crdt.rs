@@ -29,6 +29,12 @@ pub trait Crdt: Clone {
 }
 
 /// A counter that only grows.
+///
+/// A replica counts on from its own earlier total, so it keeps its counter
+/// for as long as it uses its id: one that starts empty under an id it used
+/// before counts from nothing, and the increments up to the old total are
+/// lost in the merge. Restore the counter (merge a peer's copy into it)
+/// before the first increment, or take a new [`ReplicaId`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct GCounter(BTreeMap<ReplicaId, u64>);
 
@@ -56,6 +62,10 @@ impl Crdt for GCounter {
 }
 
 /// A counter that goes up and down.
+///
+/// Like a [`GCounter`], one that starts empty under a replica id used before
+/// loses what it counts, up to the old totals: restore it before the first
+/// change, or take a new [`ReplicaId`].
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct PnCounter {
     up: GCounter,

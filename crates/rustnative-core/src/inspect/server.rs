@@ -28,6 +28,7 @@ use std::time::{Duration, Instant, SystemTime};
 use serde::{Deserialize, Serialize};
 
 use super::{PROTOCOL_VERSION, Reply, Request};
+use crate::listen::accept_blocking;
 use crate::lock::Lock;
 use crate::secret;
 
@@ -255,7 +256,8 @@ impl InspectServer {
         let token = endpoint.token.clone();
         std::thread::Builder::new().name("rustnative-inspect".into()).spawn(move || {
             let connections = Arc::new(Lock::new(Connections::default()));
-            while let Some(stream) = accept(&listener) {
+            // Until the listener itself is unusable.
+            while let Ok((stream, _)) = accept_blocking(&listener) {
                 // Without a second handle to close it by, it cannot be served.
                 let Ok(handle) = stream.try_clone() else { continue };
                 let mut stream = Timed { stream, deadline: Instant::now().checked_add(handshake) };
@@ -408,30 +410,6 @@ fn endpoint_in(path: &Path) -> io::Result<Option<Endpoint>> {
         let delete = "if the application no longer runs, delete the file";
         io::Error::new(error.kind(), format!("{}: {error}: {delete}", path.display()))
     })
-}
-
-/// The next connection; `None` once the listener itself is unusable. An
-/// error a passing shortage caused (out of file descriptors) is waited out
-/// with a short backoff rather than spun on.
-fn accept(listener: &TcpListener) -> Option<TcpStream> {
-    let mut backoff = Duration::from_millis(10);
-    loop {
-        match listener.accept() {
-            Ok((stream, _)) => return Some(stream),
-            Err(error) if error.kind() == io::ErrorKind::InvalidInput => return None,
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::ConnectionAborted
-                        | io::ErrorKind::ConnectionReset
-                        | io::ErrorKind::Interrupted
-                ) => {}
-            Err(_) => {
-                std::thread::sleep(backoff);
-                backoff = (backoff * 2).min(Duration::from_millis(100));
-            }
-        }
-    }
 }
 
 /// The connections being served, oldest first.
