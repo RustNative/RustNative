@@ -28,7 +28,8 @@ crate.
 This command builds the application, runs it, and watches the project. For
 each save it does one of two things, and prints which:
 
-- **Only `@theme` token values changed in `app.css`:** the new values go to
+- **Only `@theme` token values changed in the style file** (`app.css`, or
+  the one `[style] file` names): the new values go to
   the running application, which re-resolves its style. Nothing is rebuilt.
   Tokens are references, so a colour or spacing change reaches the controls
   that exist, in place.
@@ -41,6 +42,9 @@ each save it does one of two things, and prints which:
     persisted state is flushed and its window's placement saved.
   - The new build starts, and the state is written back through each
     component's `Component::edit`. You stay where you were.
+
+  - If the new build does not start, nothing is running, and the loop says
+    so. The state is kept for the next save that starts.
 
   The loop prints how long the restart took and how many state fields were
   restored.
@@ -55,21 +59,33 @@ protocol (`docs/inspection.md`), so any component that implements
 On the machine that runs the application:
 
 ```sh
-rustnative dev-agent --listen 0.0.0.0:7878   # prints its token
+rustnative dev-agent   # listens on 127.0.0.1:7878, and prints its token
 ```
 
-On the development machine:
+On the development machine, forward that port over SSH, and use it:
 
 ```sh
-rustnative dev windows --remote 192.168.1.20:7878 --token <token>
+ssh -N -L 7878:127.0.0.1:7878 user@192.168.1.20
+RUSTNATIVE_DEV_TOKEN=<token> rustnative dev windows --remote 127.0.0.1:7878
 ```
 
-Each build is sent to the agent, which starts it and returns its inspection
-endpoint. State is read and restored over the network in the same way.
+Each build is sent to the agent, which starts it. State is read and restored
+in the same way as on one machine: the agent passes the inspection protocol
+on, over the same port.
+
+The agent's protocol is not encrypted. Whoever reads the token can run a
+program of their own on the agent's machine, so both commands refuse an
+address other machines can reach, and SSH protects the way between the two.
+The token is read from the environment (`--token-env` names another
+variable), because every program on a machine can read its command lines.
 
 The agent runs whatever a holder of its token sends it, so:
 
-- it listens on loopback unless you give it another address;
+- it listens on loopback only;
+- it passes connections on to the application it started, and to no other
+  port;
+- it gives up on a connection that does not say what it wants in ten
+  seconds, and serves the others meanwhile;
 - it answers a deployment's header before accepting any bytes, so a refused
   deployment sends nothing;
 - it writes only into its own folder.
@@ -102,6 +118,17 @@ the source map the build writes (`rustnative_core::dev`).
 
 `rustnative test --watch` runs the tests again on every save under `src/` or
 `tests/`.
+
+### What is watched
+
+A save under `src/` or `locales/`, or of `Cargo.toml`, `build.rs`,
+`rustnative.toml`, or the style file, is seen, in linked folders too. A
+second link to the same folder, and a link to a folder it is itself in, are
+not followed.
+
+When the application ends by itself, the loop says so and the next save
+starts it again. An application on a phone or behind an agent is looked at
+when a save arrives; one here, all the time.
 
 ## Previews and the catalogue
 
@@ -170,6 +197,38 @@ The language server gives markup the same help whether it is written in a
   `rustnative/removeElement`, and `rustnative/moveElement`. Each answers with
   a workspace edit that changes only the element it names. Formatting and
   comments elsewhere are kept.
+
+**What reaches the Rust language server.** In a `.rsx` file the server is
+given the lowered Rust, and the proxy moves positions both ways:
+
+- Moved: every position and range in a request, a notification, or an
+  answer, including folding ranges, semantic tokens, the arguments of a
+  command, and items sent back to be resolved or to ask for their callers.
+- Asked differently: a request for the change in semantic tokens is sent as
+  one for all of them, and partial results are not asked for.
+- Refused with `ContentModified`: a request about a `.rsx` text that does not
+  lower at the moment, and, while a `.rsx` file is open, a command whose
+  arguments hold a position but name no file.
+- Not touched: an item's `data`, and text meant for people, such as a path
+  written in a message.
+
+**What the proxy costs.** The first text of a `.rsx` file is lowered whole.
+After that, an edit lowers only the top-level items it is in. An item that is
+still being typed is read together with the item or items after it, up to one
+that ends with its line. While a quote or a comment is open, and after an
+element at the top level, the whole file is read again. That, and finding
+where the cursor is for a completion, cost time in proportion to the file.
+
+Opening a file does not wait for Cargo. The lowered file is first looked for
+in the nearest `target` folder while Cargo is asked where it builds. If that
+is somewhere else, the file is closed and opened again there for the Rust
+language server. The generated file's first name never reaches the editor:
+
+- Diagnostics reported under it are cleared, and later ones are dropped. The
+  server reports again for the file's new name.
+- A request about the file that was still waiting is answered
+  `ContentModified`, like one overtaken by an edit: editors drop it or ask
+  again.
 
 ## Toolchains
 

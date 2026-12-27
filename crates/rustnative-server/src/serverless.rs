@@ -17,6 +17,8 @@
 //! response size — is a [`HostLimits`] in the request's values, which pages
 //! read through `rustnative_web::request(&context).limits()`.
 
+pub mod path;
+
 use std::future::Future;
 use std::time::Duration;
 
@@ -697,20 +699,17 @@ pub mod wagi {
         let vars = std::env::vars_os().filter_map(|(name, value)| {
             Some((name.into_string().ok()?, value.into_string().ok()?))
         });
-        request_from(&vars.collect(), body)
+        request_from(&vars.collect(), super::path::requested(), body)
     }
 
-    /// [`request`], from the variables `vars`.
+    /// [`request`], from the variables `vars` and the path they give.
     fn request_from(
         vars: &BTreeMap<String, String>,
+        path: String,
         body: Vec<u8>,
     ) -> Option<http::Request<Bytes>> {
         let var = |name: &str| vars.get(name).filter(|value| !value.is_empty());
         let method = var("REQUEST_METHOD")?;
-        let path = var("PATH_INFO")
-            .cloned()
-            .or_else(|| var("X_RELATIVE_PATH").map(|path| format!("/{path}")))
-            .unwrap_or_else(|| "/".into());
         let uri = match var("QUERY_STRING") {
             Some(query) => format!("{path}?{query}"),
             None => path,
@@ -792,15 +791,17 @@ pub mod wagi {
         fn a_proxy_setting_is_not_a_request_header() {
             let vars = [
                 ("REQUEST_METHOD", "GET"),
-                ("PATH_INFO", "/notes"),
+                ("PATH_INFO", "/notes?"),
                 ("QUERY_STRING", "a=1"),
                 ("HTTP_ACCEPT_LANGUAGE", "ar"),
                 ("HTTP_PROXY", "http://user:secret@proxy.internal"),
                 ("REMOTE_ADDR", "192.0.2.7"),
             ];
-            let vars = vars.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
-            let request = super::request_from(&vars, Vec::new()).unwrap();
-            assert_eq!(request.uri(), "/notes?a=1");
+            let vars: super::BTreeMap<String, String> =
+                vars.map(|(name, value)| (name.to_owned(), value.to_owned())).into();
+            let path = crate::serverless::path::sent(|name| vars.get(name).map(Into::into));
+            let request = super::request_from(&vars, path, Vec::new()).unwrap();
+            assert_eq!(request.uri(), "/notes%3F?a=1", "the path's `?` starts no query");
             assert_eq!(request.headers()["accept-language"], "ar");
             assert_eq!(request.headers().len(), 1, "{:?}", request.headers());
             let peer = request.extensions().get::<crate::serverless::Peer>().unwrap();

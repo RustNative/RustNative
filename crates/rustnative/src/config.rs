@@ -317,10 +317,28 @@ impl Config {
         let path = directory.join(FILE_NAME);
         let text = std::fs::read_to_string(&path)
             .map_err(|cause| ConfigError::Unreadable { path: path.clone(), cause })?;
-        let config: Self =
+        let mut config: Self =
             toml::from_str(&text).map_err(|cause| ConfigError::Malformed { path, cause })?;
         config.validate()?;
+        for path in config.paths() {
+            *path = directory.join(&*path);
+        }
         Ok(config)
+    }
+
+    /// Every path the file can name. [`Config::load`] makes each one a path
+    /// from the project's folder, so whoever reads it uses it as it is.
+    /// (`[style] file` is not here: the build script reads it too, and
+    /// `rustnative_build::styles::style_path` is where both do.)
+    fn paths(&mut self) -> Vec<&mut PathBuf> {
+        let mut paths: Vec<&mut PathBuf> = self.app.icon.iter_mut().collect();
+        paths.extend(self.resources.values_mut().filter_map(|resource| resource.seed.as_mut()));
+        if let Some(android) = &mut self.android {
+            paths.extend(&mut android.java_sources);
+            paths.extend(android.asset_packs.iter_mut().map(|pack| &mut pack.path));
+            paths.extend(android.keystore.iter_mut().map(|keystore| &mut keystore.store));
+        }
+        paths
     }
 
     /// Checks every field's value.
@@ -361,6 +379,7 @@ impl Config {
             "app.version",
             "must be `major.minor.patch`, all numbers",
         )?;
+        self.refuse_control_characters()?;
         for scheme in &app.url_schemes {
             invalid_if(
                 scheme.is_empty()
@@ -373,6 +392,50 @@ impl Config {
             )?;
         }
         Ok(())
+    }
+
+    /// Refuses a line break, a tab, or any other control character in every
+    /// text the file holds. Each of them ends up as one line, field, or
+    /// attribute of some file `rustnative` generates (a Debian `control`, a
+    /// `.PKGINFO`, a desktop entry, a manifest), where a line break would
+    /// start another. `[web] pwa` is the application's own data, which
+    /// `rustnative` puts nowhere.
+    fn refuse_control_characters(&self) -> Result<(), ConfigError> {
+        fn found(value: &serde_json::Value, path: &str) -> Option<String> {
+            use serde_json::Value;
+            let join = |key: &str| {
+                if path.is_empty() { key.to_owned() } else { format!("{path}.{key}") }
+            };
+            match value {
+                Value::String(text) => text.contains(char::is_control).then(|| path.to_owned()),
+                Value::Array(values) => values.iter().find_map(|value| found(value, path)),
+                Value::Object(fields) => fields.iter().find_map(|(key, value)| {
+                    let path = join(key);
+                    if path == "web.pwa" {
+                        None
+                    } else if key.contains(char::is_control) {
+                        Some(path)
+                    } else {
+                        found(value, &path)
+                    }
+                }),
+                _ => None,
+            }
+        }
+        let fields = serde_json::to_value(self).map_err(|cause| ConfigError::Invalid {
+            field: FILE_NAME,
+            problem: cause.to_string(),
+        })?;
+        match found(&fields, "") {
+            None => Ok(()),
+            Some(field) => Err(ConfigError::Invalid {
+                field: FILE_NAME,
+                problem: format!(
+                    "`{}` holds a control character (a line break or a tab)",
+                    field.escape_debug()
+                ),
+            }),
+        }
     }
 
     /// A starting `rustnative.toml` for a new project called `name`.
@@ -456,6 +519,32 @@ url-schemes = ["demo"]
         }
     }
 
+    // L10-F8, L10-F16 (3): one check for every text, whatever it is
+    // written into.
+    #[test]
+    fn a_line_break_in_any_text_is_refused() {
+        for (extra, field) in [
+            ("publisher = \"CN=A\\nDepends: evil\"", "app.publisher"),
+            ("description = \"\"\"a\nb\"\"\"", "app.description"),
+            ("[package]\ncapabilities = [\"a\\tb\"]", "package.capabilities"),
+            ("[[android.widgets]]\nid = \"w\"\nlabel = \"a\\u0007\"", "android.widgets.label"),
+        ] {
+            let error = config(&format!("{GOOD}{extra}\n")).unwrap_err().to_string();
+            assert!(error.contains(field) && error.contains("control character"), "{error}");
+        }
+        let pwa = "[web]\npwa = { description = \"two\\nlines\" }";
+        assert!(config(&format!("{GOOD}{pwa}\n")).is_ok(), "the application's own data");
+    }
+
+    // Task 9.3: a name is one folder's, never a path.
+    #[test]
+    fn a_name_that_is_a_path_is_refused() {
+        for name in ["../../x", "a/b", "a\\\\b", "..", ".", "C:x", "/x", ""] {
+            let broken = GOOD.replace("name = \"demo\"\nid", &format!("name = \"{name}\"\nid"));
+            assert!(config(&broken).is_err(), "{name:?} was accepted");
+        }
+    }
+
     #[test]
     fn an_unknown_field_is_refused_rather_than_ignored() {
         let extra = format!("{GOOD}oops = true\n");
@@ -468,6 +557,63 @@ url-schemes = ["demo"]
         template.validate().expect("the template must be valid");
         let text = toml::to_string_pretty(&template).expect("serializable");
         assert_eq!(config(&text).expect("re-parses"), template);
+    }
+
+    // L10.14: every path, set to something other than its default, reaches
+    // each command that uses it as a path from the project's folder,
+    // wherever the command runs.
+    #[test]
+    fn every_configured_path_is_read_from_the_projects_folder() {
+        let root = std::env::temp_dir().join(format!("rn-paths-{}", std::process::id()));
+        crate::error::clear_directory(&root).unwrap();
+        for folder in ["src/deep", "art", "keys", "platform/java", "packs/maps", "seeds", "style"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        let toml = r#"
+[style]
+file = "style/brand.css"
+[resources.notes]
+kind = "file"
+seed = "seeds/notes.db"
+[android]
+java-sources = "platform/java"
+[[android.asset-packs]]
+name = "maps"
+delivery = "on-demand"
+path = "packs/maps"
+[android.keystore]
+store = "keys/upload.jks"
+alias = "upload"
+store-password-env = "A"
+key-password-env = "B"
+"#;
+        let app = GOOD.replace("version =", "icon = \"art/mark.png\"\nversion =");
+        std::fs::write(root.join(FILE_NAME), format!("{app}{toml}")).unwrap();
+        std::fs::write(root.join("seeds/notes.db"), "seed").unwrap();
+        std::fs::write(root.join("style/brand.css"), "").unwrap();
+
+        let project = crate::project::Project::find(&root.join("src/deep")).unwrap();
+        let mut config = project.config.clone();
+        let named = config.paths().into_iter().map(|path| path.clone()).collect::<Vec<_>>();
+        let wanted =
+            ["art/mark.png", "seeds/notes.db", "platform/java", "packs/maps", "keys/upload.jks"];
+        assert_eq!(named, wanted.map(|path| root.join(path)));
+        // A path field added to the file is one of `paths`.
+        let source = include_str!("config.rs").split("impl Config {").next().unwrap();
+        let fields = source
+            .lines()
+            .filter(|line| line.trim_start().starts_with("pub ") && line.contains("PathBuf"));
+        assert_eq!(fields.count(), wanted.len());
+
+        // Packaging, the development loop, and the style file's readers.
+        let options = crate::package::android::Options::default();
+        let android = crate::package::android::describe(&project.config, "demo", &options).unwrap();
+        assert_eq!(Path::new(&android.signing.unwrap().store), root.join("keys/upload.jks"));
+        let provisioned = crate::dev::provision(&project).unwrap();
+        assert_eq!(std::fs::read_to_string(&provisioned[0].1).unwrap(), "seed");
+        let style = rustnative_build::styles::style_path(&project.root).unwrap();
+        assert_eq!(style, root.join("style/brand.css"));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     // Selected by `-- property` (the nightly 100 000-case run).

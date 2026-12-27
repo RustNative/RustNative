@@ -50,6 +50,21 @@ fn the_agent_runs_what_a_token_holder_sends_and_nothing_else() {
     let words: Vec<&str> = first.split_whitespace().collect();
     let (addr, token) = (words[4], words[6]);
 
+    // L10-F13: a connection that says nothing holds up no deployment, and is
+    // not one.
+    let _silent = TcpStream::connect(addr).unwrap();
+    // A token holder reaches the running application through the agent, and
+    // no other port of the machine; nobody else reaches either.
+    let relay = |token: &str| {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        writeln!(stream, "{}", json!({ "token": token, "relay": 22 })).unwrap();
+        let mut line = String::new();
+        BufReader::new(stream).read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()["error"].clone()
+    };
+    assert_eq!(relay("nobody's"), json!("wrong token"));
+    assert_eq!(relay(token), json!("no application is running there"));
+
     let program = std::fs::read(env!("CARGO_BIN_EXE_rustnative")).unwrap();
     let refused = deploy(addr, &"0".repeat(token.len()), "app.exe", &program, &[]);
     assert_eq!(refused["error"], json!("wrong token"));
@@ -73,6 +88,33 @@ fn the_agent_runs_what_a_token_holder_sends_and_nothing_else() {
         let mode = std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o700);
     }
+}
+
+// L10-F13: the token and the executable travel as they are, so neither end
+// talks to an address another machine can listen in on.
+#[test]
+fn the_remote_loop_refuses_an_address_off_this_machine() {
+    for args in [
+        &["dev-agent", "--listen", "0.0.0.0:0"][..],
+        &["dev", "windows", "--remote", "192.0.2.1:7878"],
+        &["inspect", "--addr", "192.0.2.1:7878", "hello"],
+    ] {
+        let output = rustnative()
+            .args(args)
+            .env("RUSTNATIVE_DEV_TOKEN", "t")
+            .env("RUSTNATIVE_INSPECT_TOKEN", "t")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && text.contains("ssh -L"), "{args:?}: {text}");
+    }
+    // L10-F19: a token on the command line is readable by every program.
+    let output = rustnative()
+        .args(["inspect", "--addr", "127.0.0.1:1", "--token", "t", "hello"])
+        .output()
+        .unwrap();
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--token"), "refused");
+    assert!(!output.status.success());
 }
 
 #[test]

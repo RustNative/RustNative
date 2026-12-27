@@ -221,7 +221,9 @@ fn doctor_reports_this_machine_as_json() {
 fn doctor_without_json_is_a_readable_table() {
     let output = rustnative().arg("doctor").output().expect("rustnative runs");
     let text = stdout(&output);
-    assert!(text.contains("Toolchains"), "{text}");
+    // L10.15: how many checks ran is said, and it is not none.
+    let count = text.split("Toolchains (").nth(1).and_then(|rest| rest.split(' ').next());
+    assert!(count.is_some_and(|count| count.parse::<usize>().is_ok_and(|n| n > 0)), "{text}");
     assert!(text.contains("Platforms"), "{text}");
     assert!(text.contains("no backend yet — Milestone 33"), "{text}");
 }
@@ -361,12 +363,40 @@ fn expand_and_fmt_work_on_a_markup_project() {
     assert!(output.status.success(), "the template is formatted: {}", stderr(&output));
 }
 
+/// Sends one message as an editor does.
+#[expect(clippy::needless_pass_by_value, reason = "callers build the value in the call")]
+fn send(input: &mut std::process::ChildStdin, value: serde_json::Value) {
+    use std::io::Write;
+    let body = value.to_string();
+    write!(input, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+    input.flush().unwrap();
+}
+
+/// The next message an editor would read.
+fn receive(output: &mut impl std::io::BufRead) -> serde_json::Value {
+    let mut length = 0;
+    loop {
+        let mut header = String::new();
+        output.read_line(&mut header).unwrap();
+        let header = header.trim();
+        if header.is_empty() {
+            break;
+        }
+        if let Some(value) = header.strip_prefix("Content-Length:") {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    let mut body = vec![0; length];
+    output.read_exact(&mut body).unwrap();
+    serde_json::from_slice(&body).unwrap()
+}
+
 /// The editor proxy, end to end: a `.rsx` document opened through
 /// `rustnative lsp` reaches the language server as its lowered file, and
 /// the server's diagnostic comes back at the `.rsx` position.
 #[test]
 fn the_lsp_proxy_maps_documents_and_diagnostics() {
-    use std::io::{BufRead, BufReader, Read, Write};
+    use std::io::BufReader;
     let project = new_project_in("rsx-lsp", "markup");
     let app = project.join("src/app.rsx");
     let text = std::fs::read_to_string(&app)
@@ -381,28 +411,6 @@ fn the_lsp_proxy_maps_documents_and_diagnostics() {
         .expect("rustnative lsp starts");
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
-    let send = |input: &mut std::process::ChildStdin, value: serde_json::Value| {
-        let body = value.to_string();
-        write!(input, "Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-        input.flush().unwrap();
-    };
-    let receive = |output: &mut BufReader<std::process::ChildStdout>| -> serde_json::Value {
-        let mut length = 0;
-        loop {
-            let mut header = String::new();
-            output.read_line(&mut header).unwrap();
-            let header = header.trim();
-            if header.is_empty() {
-                break;
-            }
-            if let Some(value) = header.strip_prefix("Content-Length:") {
-                length = value.trim().parse().unwrap();
-            }
-        }
-        let mut body = vec![0; length];
-        output.read_exact(&mut body).unwrap();
-        serde_json::from_slice(&body).unwrap()
-    };
     let uri = format!("file:///{}", app.display().to_string().replace('\\', "/"));
     send(
         &mut input,
@@ -423,6 +431,59 @@ fn the_lsp_proxy_maps_documents_and_diagnostics() {
         reason = "only reaps the child; its exit status is not needed here"
     )]
     let _ = child.wait();
+}
+
+/// Task 9.3: where Cargo builds is asked beside the proxy's work, not in it.
+/// This Cargo answers nothing for as long as the test holds its connection.
+#[test]
+fn the_lsp_proxy_does_not_wait_for_cargo() {
+    let folder = std::env::temp_dir().join(format!("rn-lsp-cargo-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("src")).unwrap();
+    std::fs::write(folder.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+    let silent = r#"fn main() {
+        let held = std::net::TcpStream::connect(std::env::var("RN_TEST_HOLD").unwrap()).unwrap();
+        std::io::copy(&mut &held, &mut std::io::sink()).unwrap();
+        std::process::exit(1);
+    }"#;
+    std::fs::write(folder.join("silent.rs"), silent).unwrap();
+    let cargo = folder.join(format!("silent{}", std::env::consts::EXE_SUFFIX));
+    let built = std::process::Command::new("rustc")
+        .args([folder.join("silent.rs").as_os_str(), "-o".as_ref(), cargo.as_os_str()])
+        .status()
+        .unwrap();
+    assert!(built.success());
+
+    let hold = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let server = format!("{} __echo-lsp", env!("CARGO_BIN_EXE_rustnative"));
+    let mut child = rustnative()
+        .args(["lsp", "--server", &server])
+        .env("CARGO", &cargo)
+        .env("RN_TEST_HOLD", hold.local_addr().unwrap().to_string())
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("rustnative lsp starts");
+    let mut input = child.stdin.take().unwrap();
+    let mut output = std::io::BufReader::new(child.stdout.take().unwrap());
+    let path = folder.join("src/app.rsx").display().to_string().replace('\\', "/");
+    let uri = format!("file:///{}", path.trim_start_matches('/'));
+    send(
+        &mut input,
+        serde_json::json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": uri, "languageId": "rsx", "version": 1, "text": "fn gap() {}\n" } } }),
+    );
+    let diagnostic = receive(&mut output);
+    assert_eq!(diagnostic["params"]["uri"], serde_json::json!(uri), "{diagnostic}");
+    // It was asked, and has not answered: its connection is still held here.
+    let asked = hold.accept().unwrap();
+    send(&mut input, serde_json::json!({ "jsonrpc": "2.0", "method": "exit" }));
+    drop(input);
+    assert!(child.wait().unwrap().success());
+    drop(asked);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "Windows keeps the program's file until it has ended"
+    )]
+    let _ = std::fs::remove_dir_all(&folder);
 }
 
 #[test]
@@ -505,4 +566,51 @@ fn bindgen_writes_each_language_from_one_description() {
         .expect("rustnative runs");
     assert!(!output.status.success());
     assert!(stderr(&output).contains("broken.ril:3:"), "{}", stderr(&output));
+}
+
+// L10-F19: a pair that is not one is an error, never dropped, and a secret
+// is never taken from the command line.
+#[test]
+fn the_edge_emulator_refuses_what_it_cannot_read() {
+    for (args, wanted) in [
+        (["--route-fuel", "/reports"], "PREFIX=FUEL"),
+        (["--route-fuel", "/reports=lots"], "not an amount"),
+        (["--route-fuel", "reports=1"], "does not start with"),
+        (["--env", "KEY=secret"], "pass `--env KEY` alone"),
+        (["--env", "RUSTNATIVE_TEST_NEVER_SET"], "read from this command's environment"),
+    ] {
+        let output = rustnative()
+            .args(["serve", "wagi", "missing.wasm", "--address", "127.0.0.1:0"])
+            .args(args)
+            .output()
+            .expect("rustnative runs");
+        assert!(!output.status.success(), "{args:?}");
+        assert!(stderr(&output).contains(wanted), "{args:?}: {}", stderr(&output));
+    }
+}
+
+// U49 W4: a dry run says what it did not check, and refuses what the
+// command would find out before it writes.
+#[test]
+fn a_dry_run_is_no_more_hopeful_than_the_command() {
+    let soak = rustnative()
+        .args(["soak", "--scenario", "headless", "--dry-run"])
+        .current_dir(workspace())
+        .output()
+        .unwrap();
+    let text = stdout(&soak);
+    assert!(soak.status.success(), "{}", stderr(&soak));
+    assert!(text.contains("soak-headless.csv") && text.contains("not checked"), "{text}");
+
+    let folder = scratch("dry-run");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    let stop = rustnative()
+        .args(["inspect", "--addr", &port.to_string(), "stop", "--dry-run"])
+        .env("RUSTNATIVE_INSPECT_TOKEN", "none")
+        .current_dir(&folder)
+        .output()
+        .unwrap();
+    assert!(!stop.status.success(), "no application is there: {}", stdout(&stop));
+    assert!(stderr(&stop).contains("reach the application"), "{}", stderr(&stop));
+    std::fs::remove_dir_all(&folder).unwrap();
 }

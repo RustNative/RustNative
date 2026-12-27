@@ -37,6 +37,21 @@ fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
+/// `command` with the user's own directory (`rustnative_core::secret`) at
+/// `folder`, on every system.
+fn in_user_directory<'a>(command: &'a mut Command, folder: &std::path::Path) -> &'a mut Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        // The XDG specification's own condition on it.
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    ["XDG_RUNTIME_DIR", "TMPDIR", "LOCALAPPDATA"]
+        .into_iter()
+        .fold(command, |command, variable| command.env(variable, folder))
+}
+
 const APP: &str = "[app]\nname = \"notes\"\nid = \"dev.rustnative.notes\"\ndisplay-name = \"Notes\"\nversion = \"1.0.0\"\n";
 
 #[test]
@@ -63,6 +78,19 @@ fn export_writes_every_description() {
         !run(&project, &["deploy", "export", "helm"]).status.success(),
         "an unknown target is refused"
     );
+
+    // L10-F19 (2): what was edited is replaced only when asked.
+    let edited = "FROM scratch\n";
+    std::fs::write(project.join("deploy/Dockerfile"), edited).unwrap();
+    std::fs::remove_file(project.join("deploy/compose.yaml")).unwrap();
+    let refused = run(&project, &["deploy", "export", "all", "--port", "9000"]);
+    let why = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(!refused.status.success() && why.contains("Dockerfile"), "{why}");
+    assert!(!why.contains("kubernetes.yaml"), "one that is unchanged is no obstacle: {why}");
+    assert_eq!(std::fs::read_to_string(project.join("deploy/Dockerfile")).unwrap(), edited);
+    assert!(!project.join("deploy/compose.yaml").exists(), "nothing was written");
+    stdout(&run(&project, &["deploy", "export", "all", "--port", "9000", "--force"]));
+    assert_eq!(std::fs::read_to_string(project.join("deploy/Dockerfile")).unwrap(), dockerfile);
     #[expect(
         clippy::let_underscore_must_use,
         reason = "best-effort cleanup: the path may already be gone"
@@ -174,15 +202,14 @@ fn the_local_control_api_answers_only_this_user_s_cli() {
     let runtime = project("deploy-run");
     let (proxy, control) = (free_port(), free_port());
     let _deployment = Process(
-        Command::new(env!("CARGO_BIN_EXE_rustnative"))
+        in_user_directory(&mut Command::new(env!("CARGO_BIN_EXE_rustnative")), &runtime)
             .args(["deploy", "local", "start"])
             .args(["--port", &proxy.to_string(), "--control", &control.to_string()])
-            .env("XDG_RUNTIME_DIR", &runtime)
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
     );
-    let token_file = runtime.join("rustnative").join(format!("deploy-{control}.token"));
+    let token_file = runtime.join("rustnative-deploy").join(format!("deploy-{control}.token"));
     let started = Instant::now();
     while !token_file.is_file() || TcpStream::connect(("127.0.0.1", control)).is_err() {
         assert!(started.elapsed() < Duration::from_secs(60), "the deployment did not start");
@@ -191,18 +218,18 @@ fn the_local_control_api_answers_only_this_user_s_cli() {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let preview = runtime.join("rustnative").join(format!("deploy-{control}-preview.token"));
+        let preview =
+            runtime.join("rustnative-deploy").join(format!("deploy-{control}-preview.token"));
         for file in [&token_file, &preview] {
             let mode = std::fs::metadata(file).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600, "only this user reads {}", file.display());
         }
     }
     let cli = |arguments: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_rustnative"))
+        in_user_directory(&mut Command::new(env!("CARGO_BIN_EXE_rustnative")), &runtime)
             .args(["deploy", "local"])
             .args(arguments)
             .args(["--control", &control.to_string()])
-            .env("XDG_RUNTIME_DIR", &runtime)
             .output()
             .unwrap()
     };
@@ -223,13 +250,18 @@ fn the_local_control_api_answers_only_this_user_s_cli() {
     assert!(forged.contains(" 401 "), "{forged}");
     let elsewhere =
         std::env::temp_dir().join(format!("rustnative-elsewhere-{}", std::process::id()));
-    let other_user = Command::new(env!("CARGO_BIN_EXE_rustnative"))
-        .args(["deploy", "local", "rollback", "--control", &control.to_string()])
-        .env("XDG_RUNTIME_DIR", &elsewhere)
-        .output()
-        .unwrap();
+    let other_user =
+        in_user_directory(&mut Command::new(env!("CARGO_BIN_EXE_rustnative")), &elsewhere)
+            .args(["deploy", "local", "rollback", "--control", &control.to_string()])
+            .output()
+            .unwrap();
     assert!(!other_user.status.success(), "no token, no control");
     assert!(stdout(&cli(&["status"])).contains(r#""weights":{"r2":100}"#));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
+    let _ = std::fs::remove_dir_all(elsewhere);
     #[expect(
         clippy::let_underscore_must_use,
         reason = "best-effort cleanup: the path may already be gone"

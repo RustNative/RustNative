@@ -15,18 +15,26 @@ fails the build. CI runs it on every push (`.github/workflows/ci.yml`, job
 `budgets`).
 
 ```toml
+schema = 2
 target = "windows"
 
 [budget]
 cold_start_ms = { max = 450, tolerance = 0.75 }
-build_time_clean_s = { max = 300, tolerance = 0.5, optional = true }
+build_time_clean_s = { max = 300, tolerance = 0.5, optional = "only with --build-times" }
 ```
+
+`schema` is the version of this format. Version 2 (2026-12) added `schema`
+itself and made `optional` the reason, where it was `true`. A file of another
+version is refused, and so is a field that is not one of these. The files and
+the command that reads them are in one repository, so there is nothing to
+migrate.
 
 Each key has these fields:
 
 - `max`: the budget.
 - `tolerance`: the declared noise of that measurement, as a fraction of `max`.
-- `optional`: `true` marks a key that is measured only on request.
+- `optional`: why a run may leave the key unmeasured, such as `"only with
+  --build-times"`. The run prints the reason.
 - `display_paced`: `true` marks a key that times frames a display paces (the
   `frame_time_*` keys). Only a machine with a real display can measure it: a
   hosted CI runner's virtual display paces nothing (its Windows runners report
@@ -36,11 +44,12 @@ Each key has these fields:
 
 A measurement fails when it is above `max × (1 + tolerance)`.
 
-The run also fails in two other cases:
+The run also fails in three other cases:
 
 - **Unbudgeted.** A measurement has no key in the file, so the file cannot
   fall behind what is measured.
 - **Unmeasured.** A key is not measured and not `optional`.
+- **Nothing measured.** Every key was `optional` and missing.
 
 Each run writes `target/budget-report.json`.
 
@@ -65,7 +74,7 @@ labelled text fields, 125 native controls in all.
 | `first_content_ms` | the first window's first paint |
 | `interactive_ms`, `cold_start_ms` | the first idle after the first paint: the application answers input at once |
 | `resident_memory_mb` | the working set once interactive |
-| `artifact_size_kb` | `bench-app.exe`, release |
+| `artifact_size_kb` | `examples/reference-app`, release and stripped: an application as it ships |
 
 ### Frames and input (Windows)
 
@@ -98,7 +107,7 @@ are the backend's and no terminal emulator's rendering is in them.
 | `bytes_per_keystroke` | the bytes written per character typed into the field: the damage, not a screen |
 | `frame_time_full_ms`, `frame_time_full_max_ms` | a frame in which every row of the screen changes (median and worst of 30) |
 | `resident_memory_mb` | the process's resident set with the screen alive (working set on Windows, `VmRSS` on Linux) |
-| `artifact_size_kb` | `tui-bench`, release |
+| `artifact_size_kb` | `examples/tui-demo`, release and stripped |
 
 ### Shared core and compile steps (both targets)
 

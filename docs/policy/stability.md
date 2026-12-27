@@ -72,12 +72,18 @@ rustnative upgrade --from 0.0
 - **In place.** A codemod rewrites exactly the affected constructs. The
   rest of each file, including its formatting and comments, is left as it
   was.
+- **Whose type.** A name is the framework's when the file says so: by its
+  path, or by what it imports. A type of the same name defined in the
+  application is left alone.
+- **Macros and markup.** `.rsx` files, `rsx!`, and macros that take
+  expressions are rewritten too. A macro body that is not Rust is reported.
 - **Uncertain cases.** Where a codemod cannot be certain (a `.left` on a
   value of unknown type, say), it prints the position and the change to
   make, and does not guess.
 - **The corpus.** Each codemod is tested against a corpus in
   `crates/rustnative/tests/codemod-corpus/`. Each case holds the input,
-  the expected output, and the places that must be reported. Running a
+  the expected output, and the places that must be reported. An output
+  with nothing left to do by hand is compiled against the new type. Running a
   codemod twice changes nothing more.
 
 A breaking change without a codemod is a release blocker, unless no

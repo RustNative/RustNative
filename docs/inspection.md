@@ -77,7 +77,7 @@ line is a `Reply`.
 ```sh
 rustnative inspect tree                      # the most recently started inspectable app
 rustnative inspect --pid 4242 components
-rustnative inspect --addr 192.168.1.20:50111 --token … hello
+RUSTNATIVE_INSPECT_TOKEN=… rustnative inspect --addr 127.0.0.1:50111 hello
 rustnative inspect explain save              # why `save` is where it is
 rustnative inspect style heading             # where each style property came from
 rustnative inspect set my_app::Root/counter count 5
@@ -89,7 +89,9 @@ rustnative inspect stop --out session.json
 rustnative inspect to-test session.json --launch "my_app::Root::new(())" --out tests/session.rs
 ```
 
-Output is text by default. `--json` prints the protocol's JSON.
+Output is text by default. `--json` prints the protocol's JSON. `--addr`
+takes a loopback address, since the protocol is not encrypted: forward the
+port over SSH to reach another machine.
 
 ## The overlay
 

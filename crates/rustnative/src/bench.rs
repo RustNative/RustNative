@@ -6,7 +6,7 @@
 //! - the scenarios `examples/bench-app` runs, built in release;
 //!   (including the markup and style compile steps, against the same parser
 //!   and vocabulary the build uses);
-//! - the artifact's size;
+//! - the size of an application as it ships (`BenchTarget::shipped`);
 //! - with `--build-times`, a clean and an incremental build of
 //!   `examples/hello-label`, the development loop's restart on it, and the
 //!   first-run target (new project to running application).
@@ -14,7 +14,9 @@
 //! It writes `target/budget-report.json`. With `--check` it fails on any
 //! measurement over its budget, beyond the key's declared noise tolerance,
 //! and on any measurement the budget file does not declare, so the file
-//! cannot fall behind what is measured.
+//! cannot fall behind what is measured. So does a budgeted key that was not
+//! measured, unless the file says why it may be missing, and a run that
+//! measured nothing.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -25,6 +27,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::toolchain::cargo;
 
 /// The targets with a budget file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -70,6 +73,18 @@ impl BenchTarget {
         }
     }
 
+    /// The package whose size is this target's `artifact_size_kb`: an
+    /// application of the shape people ship, not the harness, which grows
+    /// with what it measures.
+    const fn shipped(self) -> Option<&'static str> {
+        match self {
+            Self::Windows | Self::Linux => Some("reference-app"),
+            Self::Tui => Some("tui-demo"),
+            // Measured with their own scenarios, or not an artifact.
+            Self::Headless | Self::Web | Self::Serverless | Self::Android => None,
+        }
+    }
+
     /// The bench-app scenarios this target runs, with how many times each.
     const fn scenarios(self) -> &'static [(&'static str, usize)] {
         match self {
@@ -91,7 +106,8 @@ impl BenchTarget {
 }
 
 /// One budgeted key.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Budget {
     /// The most it may measure.
     pub max: f64,
@@ -99,9 +115,10 @@ pub struct Budget {
     /// declared noise of this measurement on a shared runner.
     #[serde(default)]
     pub tolerance: f64,
-    /// Whether it is measured only on request (build times).
-    #[serde(default)]
-    pub optional: bool,
+    /// Why a run may leave it unmeasured. Without a reason, one that does
+    /// fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optional: Option<String>,
     /// Whether it times frames a display paces (frame intervals): a
     /// measurement only a machine with a real display can make. A hosted CI
     /// runner's virtual display paces nothing, so there it is reported but
@@ -110,13 +127,47 @@ pub struct Budget {
     pub display_paced: bool,
 }
 
+/// The version of the budget files' format this reads (`budgets/SCHEMA.md`).
+const SCHEMA: u32 = 2;
+
 /// A budget file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BudgetFile {
+    /// The version of its format.
+    pub schema: u32,
     /// The target it is for.
     pub target: String,
     /// Each key's budget.
     pub budget: BTreeMap<String, Budget>,
+}
+
+impl BudgetFile {
+    /// Reads a budget file's text.
+    ///
+    /// # Errors
+    ///
+    /// It is not TOML, is of another version, has a key this does not know,
+    /// or makes a measurement optional without saying why.
+    pub fn read(text: &str) -> std::result::Result<Self, String> {
+        let table: toml::Table = toml::from_str(text).map_err(|error| error.to_string())?;
+        // Asked first: another version's keys would be reported as mistakes.
+        let schema = table.get("schema").and_then(toml::Value::as_integer);
+        if schema != Some(i64::from(SCHEMA)) {
+            return Err(format!(
+                "it needs `schema = {SCHEMA}` (budgets/SCHEMA.md says what changed in it)"
+            ));
+        }
+        let file: Self = table.try_into().map_err(|error| error.to_string())?;
+        match file
+            .budget
+            .iter()
+            .find(|(_, budget)| budget.optional.as_deref().is_some_and(|why| why.trim().is_empty()))
+        {
+            Some((key, _)) => Err(format!("`{key}`: `optional` says why it may be missing")),
+            None => Ok(file),
+        }
+    }
 }
 
 /// One key's verdict.
@@ -151,13 +202,17 @@ pub struct Report {
     pub unbudgeted: Vec<String>,
     /// Budgeted keys that were not measured (and are not optional).
     pub unmeasured: Vec<String>,
+    /// Optional keys that were not measured, and why they may be missing.
+    pub skipped: BTreeMap<String, String>,
 }
 
 impl Report {
-    /// Whether everything is within budget and accounted for.
+    /// Whether something was measured, and everything is within budget and
+    /// accounted for.
     #[must_use]
     pub fn passes(&self) -> bool {
-        self.verdicts.values().all(|verdict| verdict.within || verdict.advisory)
+        !self.verdicts.is_empty()
+            && self.verdicts.values().all(|verdict| verdict.within || verdict.advisory)
             && self.unbudgeted.is_empty()
             && self.unmeasured.is_empty()
     }
@@ -192,12 +247,16 @@ pub fn judge(
             None => unbudgeted.push(key.clone()),
         }
     }
-    let unmeasured = budgets
-        .budget
-        .iter()
-        .filter(|(key, budget)| !budget.optional && !measured.contains_key(*key))
-        .map(|(key, _)| key.clone())
-        .collect();
+    let mut unmeasured = Vec::new();
+    let mut skipped = BTreeMap::new();
+    for (key, budget) in budgets.budget.iter().filter(|(key, _)| !measured.contains_key(*key)) {
+        match &budget.optional {
+            Some(why) => {
+                skipped.insert(key.clone(), why.clone());
+            }
+            None => unmeasured.push(key.clone()),
+        }
+    }
     Report {
         target: budgets.target.clone(),
         low_end,
@@ -205,6 +264,7 @@ pub fn judge(
         verdicts,
         unbudgeted,
         unmeasured,
+        skipped,
     }
 }
 
@@ -226,16 +286,10 @@ pub(crate) fn io(what: impl Into<String>) -> impl FnOnce(std::io::Error) -> Erro
     move |cause| Error::Io { what, cause }
 }
 
-pub(crate) fn cargo() -> Command {
-    Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-}
-
 pub(crate) fn checked(tool: &'static str, mut command: Command) -> Result<std::process::Output> {
-    let output = command.output().map_err(|cause| Error::ToolMissing {
-        tool,
-        hint: "install the Rust toolchain from https://rustup.rs".into(),
-        cause: Some(cause.to_string()),
-    })?;
+    let output = command
+        .output()
+        .map_err(|cause| crate::toolchain::start_error(tool, cargo::HINT, &command, cause))?;
     if output.status.success() {
         return Ok(output);
     }
@@ -276,7 +330,7 @@ fn build_times(root: &Path) -> Result<BTreeMap<String, f64>> {
     let target = root.join("target").join("bench-build");
     crate::error::clear_directory(&target)?;
     let build = || {
-        let mut command = cargo();
+        let mut command = cargo::command();
         command.current_dir(root).args(["build", "-p", "hello-label", "--target-dir"]).arg(&target);
         let started = Instant::now();
         checked("cargo", command).map(|_| started.elapsed().as_secs_f64())
@@ -286,7 +340,7 @@ fn build_times(root: &Path) -> Result<BTreeMap<String, f64>> {
     // which is what an editor's save does to the timestamp.
     let main = root.join("examples/hello-label/src/main.rs");
     let text = std::fs::read(&main).map_err(io("read hello-label's main.rs"))?;
-    std::fs::write(&main, text).map_err(io("touch hello-label's main.rs"))?;
+    crate::files::write(&main, text)?;
     let incremental = build()?;
     Ok(BTreeMap::from([
         ("build_time_clean_s".to_owned(), clean),
@@ -365,7 +419,7 @@ pub fn run(here: &Path, target: BenchTarget, options: Options) -> Result<()> {
     let budget_path = root.join("budgets").join(format!("{}.toml", target.name()));
     let text = std::fs::read_to_string(&budget_path)
         .map_err(io(format!("read {}", budget_path.display())))?;
-    let budgets: BudgetFile = toml::from_str(&text)
+    let budgets = BudgetFile::read(&text)
         .map_err(|error| Error::Usage(format!("{}: {error}", budget_path.display())))?;
 
     if target == BenchTarget::Serverless {
@@ -378,14 +432,10 @@ pub fn run(here: &Path, target: BenchTarget, options: Options) -> Result<()> {
     }
 
     println!("bench: building the scenarios (release)");
-    let mut command = cargo();
+    let mut command = cargo::command();
     command.current_dir(&root).args(["build", "--release", "-p", target.package()]);
     checked("cargo", command)?;
-    // `CARGO_TARGET_DIR` moves the build, as on a Linux host sharing a
-    // checkout with Windows.
-    let target_dir = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| root.join("target"), std::path::PathBuf::from);
-    let exe = target_dir.join("release").join(format!(
+    let exe = cargo::target_dir(&root)?.join("release").join(format!(
         "{}{}",
         target.package(),
         std::env::consts::EXE_SUFFIX
@@ -417,10 +467,18 @@ pub fn run(here: &Path, target: BenchTarget, options: Options) -> Result<()> {
         measured.extend(medians(&results));
     }
     measured.remove("frames");
-    if matches!(target, BenchTarget::Windows | BenchTarget::Linux | BenchTarget::Tui) {
-        let size = std::fs::metadata(&exe).map_err(io("read bench-app's size"))?.len();
-        #[allow(clippy::cast_precision_loss, reason = "kilobytes")]
-        measured.insert("artifact_size_kb".to_owned(), size as f64 / 1024.0);
+    if let Some(package) = target.shipped() {
+        println!("bench: building {package} as it ships (release, stripped)");
+        let mut command = cargo::command();
+        // Stripped as it is linked, so its dependencies are the ones built
+        // for the scenarios.
+        command.current_dir(&root).args(["rustc", "--release", "-p", package, "--bin", package]);
+        command.args(["--", "-C", "strip=symbols"]);
+        checked("cargo", command)?;
+        let exe = cargo::target_dir(&root)?
+            .join("release")
+            .join(format!("{package}{}", std::env::consts::EXE_SUFFIX));
+        measured.insert("artifact_size_kb".to_owned(), kilobytes(&exe)?);
     }
     if build {
         println!("bench: clean and incremental builds");
@@ -443,22 +501,24 @@ fn android(root: &Path) -> Result<BTreeMap<String, f64>> {
     let adb = |arguments: &[&str]| android::adb(&toolchain, arguments);
     let abi = adb(&["shell", "getprop", "ro.product.cpu.abi"])?.trim().to_owned();
     println!("bench: building hello-label for {abi} (optimized)");
-    // Optimized, but signed with the debug key so it installs: the release
-    // profile's settings on the debug build.
-    // SAFETY: single-threaded here; the variables reach the Cargo child.
-    unsafe {
-        std::env::set_var("CARGO_PROFILE_DEV_OPT_LEVEL", "3");
-        std::env::set_var("CARGO_PROFILE_DEV_DEBUG", "0");
-        std::env::set_var("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false");
-        std::env::set_var("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "false");
-    }
     let apk = android::build(
         &project,
         &config,
-        &android::Options { abis: vec![abi], ..android::Options::default() },
+        &android::Options {
+            abis: vec![abi],
+            // Optimized, but signed with the debug key so it installs: the
+            // release profile's settings on the debug build.
+            cargo_env: &[
+                ("CARGO_PROFILE_DEV_OPT_LEVEL", "3"),
+                ("CARGO_PROFILE_DEV_DEBUG", "0"),
+                ("CARGO_PROFILE_DEV_DEBUG_ASSERTIONS", "false"),
+                ("CARGO_PROFILE_DEV_OVERFLOW_CHECKS", "false"),
+            ],
+            ..android::Options::default()
+        },
     )?;
     android::install(&toolchain, &apk)?;
-    let package = android::application_id(&config);
+    let package = android::application_id(&config, false)?;
     let component = format!("{package}/dev.rustnative.android.RnActivity");
     let mut runs = Vec::new();
     for run in 0..5 {
@@ -530,8 +590,8 @@ fn finish(
 ) -> Result<()> {
     let report = judge(budgets, measured, low_end, unpaced_display);
     let report_path = root.join("target/budget-report.json");
-    std::fs::write(&report_path, serde_json::to_vec_pretty(&report).unwrap_or_default())
-        .map_err(io(format!("write {}", report_path.display())))?;
+    std::fs::create_dir_all(root.join("target")).map_err(io("create target"))?;
+    crate::files::write(&report_path, serde_json::to_vec_pretty(&report).unwrap_or_default())?;
     for (key, verdict) in &report.verdicts {
         println!(
             "{} {key:<28} {:>10.3}  (budget {}, limit {:.3})",
@@ -554,7 +614,15 @@ fn finish(
     for key in &report.unmeasured {
         println!("MISS {key:<28} (budgeted, not measured)");
     }
-    println!("bench: report in {}", report_path.display());
+    for (key, why) in &report.skipped {
+        println!("skip {key:<28} ({why})");
+    }
+    println!(
+        "bench: {} measured, {} skipped; report in {}",
+        measured.len(),
+        report.skipped.len(),
+        report_path.display()
+    );
     if check && !report.passes() {
         return Err(Error::Usage(format!(
             "over budget or unaccounted for (see {})",
@@ -801,7 +869,7 @@ fn serverless(root: &Path) -> Result<BTreeMap<String, f64>> {
         );
     }
     println!("bench: building the function and the edge module (release)");
-    let mut function = cargo();
+    let mut function = cargo::command();
     function.current_dir(root).args([
         "build",
         "--release",
@@ -811,7 +879,7 @@ fn serverless(root: &Path) -> Result<BTreeMap<String, f64>> {
         "web-notes-lambda",
     ]);
     checked("cargo", function)?;
-    let mut module = cargo();
+    let mut module = cargo::command();
     module.current_dir(root).args([
         "build",
         "--release",
@@ -824,10 +892,10 @@ fn serverless(root: &Path) -> Result<BTreeMap<String, f64>> {
         "--no-default-features",
     ]);
     checked("cargo", module)?;
-    let binary = root
-        .join("target/release")
-        .join(format!("web-notes-lambda{}", std::env::consts::EXE_SUFFIX));
-    let module_path = root.join("target/wasm32-wasip1/release/web-notes-edge.wasm");
+    let target = cargo::target_dir(root)?;
+    let binary =
+        target.join("release").join(format!("web-notes-lambda{}", std::env::consts::EXE_SUFFIX));
+    let module_path = target.join("wasm32-wasip1/release/web-notes-edge.wasm");
     let mut measured = BTreeMap::from([
         ("lambda_artifact_kb".to_owned(), kilobytes(&binary)?),
         ("edge_artifact_kb".to_owned(), kilobytes(&module_path)?),
@@ -946,7 +1014,7 @@ mod tests {
     #[test]
     fn the_web_budget_fails_an_inflated_route() {
         let text = include_str!("../../../budgets/web.toml");
-        let budgets: BudgetFile = toml::from_str(text).unwrap();
+        let budgets = BudgetFile::read(text).unwrap();
         let measured = |route: f64, growth: f64| {
             BTreeMap::from([
                 ("route_script_kb".to_owned(), route),
@@ -968,7 +1036,7 @@ mod tests {
     #[test]
     fn the_serverless_budget_fails_a_route_over_its_fuel() {
         let text = include_str!("../../../budgets/serverless.toml");
-        let budgets: BudgetFile = toml::from_str(text).unwrap();
+        let budgets = BudgetFile::read(text).unwrap();
         let measured = |fuel: f64| {
             let mut measured: BTreeMap<String, f64> =
                 budgets.budget.iter().map(|(key, budget)| (key.clone(), budget.max)).collect();
@@ -980,12 +1048,13 @@ mod tests {
     }
 
     fn budgets() -> BudgetFile {
-        toml::from_str(
+        BudgetFile::read(
             r#"
+            schema = 2
             target = "test"
             [budget]
             cold_start_ms = { max = 100, tolerance = 0.2 }
-            build_time_clean_s = { max = 60, optional = true }
+            build_time_clean_s = { max = 60, optional = "only with --build-times" }
             layout_us_1k_nodes = { max = 500 }
             "#,
         )
@@ -1008,8 +1077,9 @@ mod tests {
 
     #[test]
     fn a_display_paced_key_is_advisory_only_without_a_pacing_display() {
-        let budgets: BudgetFile = toml::from_str(
+        let budgets = BudgetFile::read(
             r#"
+            schema = 2
             target = "test"
             [budget]
             frame_time_p50_ms = { max = 17.5, display_paced = true }
@@ -1045,5 +1115,47 @@ mod tests {
         let missing = BTreeMap::from([("cold_start_ms".to_owned(), 50.0)]);
         // The optional build time is not required; the layout key is.
         assert_eq!(judge(&budgets(), &missing, false, false).unmeasured, ["layout_us_1k_nodes"]);
+    }
+
+    // Task 9.1, L10.15
+    #[test]
+    fn a_key_goes_unmeasured_only_for_a_stated_reason_and_never_every_key() {
+        let file = |key: &str| {
+            BudgetFile::read(&format!(
+                "schema = 2\ntarget = \"t\"\n[budget]\na = {{ max = 1{key} }}\n"
+            ))
+        };
+        let skipping = file(", optional = \"no display here\"").unwrap();
+        let report = judge(&skipping, &BTreeMap::new(), false, false);
+        assert_eq!(report.skipped["a"], "no display here");
+        assert_eq!(report.unmeasured, Vec::<String>::new());
+        assert!(!report.passes(), "nothing was measured");
+        for refused in [", optional = true", ", optional = \" \"", ", tolerence = 0.1"] {
+            assert!(file(refused).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_budget_file_of_another_version_is_refused_by_its_version() {
+        for text in [
+            "target = \"t\"\n[budget]\na = { max = 1, optional = true }\n",
+            "schema = 3\ntarget = \"t\"\n[other]\n",
+        ] {
+            let refused = BudgetFile::read(text).unwrap_err();
+            assert!(refused.contains("schema = 2"), "{refused}");
+        }
+    }
+
+    #[test]
+    fn every_budget_file_reads_and_names_its_target() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../budgets");
+        let mut read = 0;
+        for path in crate::files::with_extension(&folder, "toml").unwrap() {
+            let file = BudgetFile::read(&std::fs::read_to_string(&path).unwrap())
+                .unwrap_or_else(|why| panic!("{}: {why}", path.display()));
+            assert_eq!(path.file_stem().unwrap(), file.target.as_str());
+            read += 1;
+        }
+        assert!(read >= 8, "{read}");
     }
 }

@@ -3,6 +3,7 @@
 # serverless` (a release build of `rustnative`) on the reference machine:
 # `examples/web-notes`' sign-in page, as a function under `serve lambda` and
 # as an edge module under `serve wagi`.
+schema = 2
 target = "serverless"
 
 [budget]

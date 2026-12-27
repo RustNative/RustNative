@@ -69,6 +69,13 @@ fn a_token_file_becomes_the_theme_block() {
     assert!(run().status.success());
     let again = std::fs::read_to_string(project.join("app.css")).unwrap();
     assert_eq!(again.matches("tokens:begin").count(), 1, "replaced, not appended");
+
+    // L10-F11: a style file that cannot be read (one Latin-1 byte in a
+    // comment) is not an empty one.
+    let latin1 = b"/* caf\xe9 */\n@utility headline {\n  @apply font-bold;\n}\n";
+    std::fs::write(project.join("app.css"), latin1).unwrap();
+    assert!(!run().status.success());
+    assert_eq!(std::fs::read(project.join("app.css")).unwrap(), latin1, "kept byte for byte");
     #[expect(
         clippy::let_underscore_must_use,
         reason = "best-effort cleanup: the path may already be gone"

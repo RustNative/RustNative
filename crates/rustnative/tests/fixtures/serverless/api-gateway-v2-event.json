@@ -1,0 +1,41 @@
+{
+  "version": "2.0",
+  "routeKey": "POST /notes/{id}",
+  "rawPath": "/notes/7",
+  "rawQueryString": "tag=red&tag=blue&page=2",
+  "cookies": ["session=a", "theme=dark"],
+  "headers": { "x-once": "one", "x-twice": "one,two" },
+  "queryStringParameters": { "tag": "red,blue", "page": "2" },
+  "requestContext": {
+    "accountId": "111122223333",
+    "apiId": "example",
+    "authentication": {
+      "clientCert": {
+        "clientCertPem": "pem",
+        "subjectDN": "CN=client",
+        "issuerDN": "CN=issuer",
+        "serialNumber": "01",
+        "validity": { "notBefore": "from", "notAfter": "until" }
+      }
+    },
+    "authorizer": { "jwt": { "claims": { "sub": "ada" }, "scopes": ["notes"] } },
+    "domainName": "example.test",
+    "domainPrefix": "example",
+    "http": {
+      "method": "POST",
+      "path": "/notes/7",
+      "protocol": "HTTP/1.1",
+      "sourceIp": "192.0.2.1",
+      "userAgent": "test"
+    },
+    "requestId": "r1",
+    "routeKey": "POST /notes/{id}",
+    "stage": "live",
+    "time": "31/Dec/2024:23:59:58 +0000",
+    "timeEpoch": 1735689598000
+  },
+  "body": "text=milk",
+  "pathParameters": { "id": "7" },
+  "isBase64Encoded": false,
+  "stageVariables": { "color": "green" }
+}

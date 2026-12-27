@@ -23,20 +23,24 @@
 //!
 //!   The developer stays where they were. How long this took is printed.
 //!
-//! With `--remote <addr> --token <token>` the application runs on another
-//! machine, under `rustnative dev-agent`: each build is sent to the agent,
-//! which starts it; the state is read and restored over the same
-//! inspection protocol.
+//! With `--remote <addr>` the application runs on another machine, under
+//! `rustnative dev-agent`: each build is sent to the agent, which starts
+//! it; the state is read and restored over the same inspection protocol,
+//! which the agent passes on. The token and the executable are sent as they
+//! are, so both ends are loopback addresses, and the way between two
+//! machines is an SSH forwarding of that one port.
 //!
 //! The declared development resources (`[resources]`) are provisioned under
 //! `target/rustnative-dev/resources` when absent, and passed to the
 //! application.
 
-use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use rustnative_core::inspect::{Endpoint, Reply, Request, published_endpoint, send_request};
@@ -46,7 +50,9 @@ use serde_json::Value;
 
 use crate::config::ResourceKind;
 use crate::error::{Error, Result};
+use crate::net;
 use crate::project::Project;
+use crate::toolchain::cargo;
 
 /// How long a started application has to publish its inspection endpoint.
 const START_TIMEOUT: Duration = Duration::from_secs(60);
@@ -92,7 +98,7 @@ fn say(project: &Project, message: &str) {
 /// Where the application runs.
 #[derive(Debug, Clone)]
 pub struct Remote {
-    /// The agent's address.
+    /// The agent's address: a loopback one ([`net::loopback_only`]).
     pub addr: SocketAddr,
     /// The token the agent printed.
     pub token: String,
@@ -136,9 +142,15 @@ pub fn token_only(old: &str, new: &str) -> bool {
     old != new && matches!((shape(old), shape(new)), (Some(old), Some(new)) if old == new)
 }
 
-/// What the saves in `changed` need, given `app.css` before and after.
+/// What the saves in `changed` need, given the style file `style` before
+/// and after.
 #[must_use]
-pub fn classify(changed: &[PathBuf], old_css: Option<&str>, new_css: Option<&str>) -> Change {
+pub fn classify(
+    changed: &[PathBuf],
+    style: &Path,
+    old_css: Option<&str>,
+    new_css: Option<&str>,
+) -> Change {
     let catalogue = |path: &PathBuf| {
         path.extension().is_some_and(|extension| extension == "ftl")
             && path.parent().and_then(Path::file_name).is_some_and(|folder| folder == "locales")
@@ -146,25 +158,59 @@ pub fn classify(changed: &[PathBuf], old_css: Option<&str>, new_css: Option<&str
     if !changed.is_empty() && changed.iter().all(catalogue) {
         return Change::Catalogues;
     }
-    let only_css = !changed.is_empty()
-        && changed.iter().all(|path| path.file_name().is_some_and(|name| name == "app.css"));
+    let only_css = !changed.is_empty() && changed.iter().all(|path| path == style);
     match (only_css, old_css, new_css) {
         (true, Some(old), Some(new)) if token_only(old, new) => Change::Theme,
         _ => Change::Rebuild,
     }
 }
 
-/// The files the loop watches, with when each last changed.
+/// The project's style file, where its build reads it (`[style] file`). A
+/// `rustnative.toml` that does not parse is a save away from being mended,
+/// and the build says what is wrong with it.
+fn style_path(root: &Path) -> PathBuf {
+    rustnative_build::styles::style_path(root).unwrap_or_else(|_| root.join("app.css"))
+}
+
+/// The files the loop watches, with when each last changed: linked files
+/// and folders too.
 fn walk(directory: &Path, into: &mut BTreeMap<PathBuf, SystemTime>) {
+    walk_into(directory, into, &mut BTreeSet::new());
+}
+
+/// [`walk`], where `followed` is each folder a link has led to: a second
+/// link to it is not followed, nor is one to a folder it is itself in, so a
+/// circle of links ends.
+fn walk_into(
+    directory: &Path,
+    into: &mut BTreeMap<PathBuf, SystemTime>,
+    followed: &mut BTreeSet<PathBuf>,
+) {
     let Ok(entries) = std::fs::read_dir(directory) else { return };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
-            walk(&path, into);
-        } else if let Ok(modified) = entry.metadata().and_then(|meta| meta.modified()) {
-            into.insert(path, modified);
+        let linked = entry.file_type().is_ok_and(|kind| kind.is_symlink());
+        let found = if linked { std::fs::metadata(&path) } else { entry.metadata() };
+        let Ok(found) = found else { continue };
+        if !found.is_dir() {
+            if let Ok(modified) = found.modified() {
+                into.insert(path, modified);
+            }
+        } else if !linked || leads_elsewhere(directory, &path, followed) {
+            walk_into(&path, into, followed);
         }
     }
+}
+
+/// Whether the link `link` in `directory` leads to a folder that is not
+/// above it, and that no link has led to before.
+fn leads_elsewhere(directory: &Path, link: &Path, followed: &mut BTreeSet<PathBuf>) -> bool {
+    let (Ok(here), Ok(target)) =
+        (crate::files::canonical(directory), crate::files::canonical(link))
+    else {
+        return false;
+    };
+    !here.starts_with(&target) && followed.insert(target)
 }
 
 pub(crate) fn scan(root: &Path) -> BTreeMap<PathBuf, SystemTime> {
@@ -172,8 +218,8 @@ pub(crate) fn scan(root: &Path) -> BTreeMap<PathBuf, SystemTime> {
     for folder in ["src", "locales"] {
         walk(&root.join(folder), &mut files);
     }
-    for file in ["app.css", "Cargo.toml", "build.rs", crate::config::FILE_NAME] {
-        let path = root.join(file);
+    let named = ["Cargo.toml", "build.rs", crate::config::FILE_NAME].map(|file| root.join(file));
+    for path in named.into_iter().chain([style_path(root)]) {
         if let Ok(modified) = std::fs::metadata(&path).and_then(|meta| meta.modified()) {
             files.insert(path, modified);
         }
@@ -194,30 +240,20 @@ pub(crate) fn changed(
     paths
 }
 
-/// Where Cargo builds the project: `cargo metadata`'s answer, which knows
-/// about workspaces and `CARGO_TARGET_DIR`.
-pub(crate) fn target_dir(root: &Path) -> PathBuf {
-    let metadata = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .current_dir(root)
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .output()
-        .ok()
-        .and_then(|output| serde_json::from_slice::<Value>(&output.stdout).ok());
-    metadata
-        .and_then(|metadata| metadata.get("target_directory")?.as_str().map(PathBuf::from))
-        .unwrap_or_else(|| root.join("target"))
-}
-
-fn executable(project: &Project) -> PathBuf {
-    target_dir(&project.root).join("debug").join(format!(
+fn executable(project: &Project) -> Result<PathBuf> {
+    Ok(cargo::target_dir(&project.root)?.join("debug").join(format!(
         "{}{}",
         project.config.app.name,
         std::env::consts::EXE_SUFFIX
-    ))
+    )))
 }
 
 /// The resources the project declares, provisioned: `(name, path)`.
-fn provision(project: &Project) -> Result<Vec<(String, PathBuf)>> {
+///
+/// # Errors
+///
+/// A seed cannot be read, or its copy written.
+pub fn provision(project: &Project) -> Result<Vec<(String, PathBuf)>> {
     let base = project.root.join("target").join("rustnative-dev").join("resources");
     let mut provisioned = Vec::new();
     for (name, resource) in &project.config.resources {
@@ -227,15 +263,14 @@ fn provision(project: &Project) -> Result<Vec<(String, PathBuf)>> {
             match (resource.kind, &resource.seed) {
                 (ResourceKind::Directory, None) => std::fs::create_dir_all(&path).map_err(io)?,
                 (ResourceKind::Directory, Some(seed)) => {
-                    copy_tree(&project.root.join(seed), &path).map_err(io)?;
+                    crate::files::copy_tree(seed, &path)?;
                 }
                 (ResourceKind::File, seed) => {
                     std::fs::create_dir_all(&base).map_err(io)?;
                     match seed {
-                        Some(seed) => std::fs::copy(project.root.join(seed), &path).map(|_| ()),
-                        None => std::fs::write(&path, []),
+                        Some(seed) => crate::files::copy(seed, &path)?,
+                        None => crate::files::write(&path, [])?,
                     }
-                    .map_err(io)?;
                 }
             }
             println!("dev: provisioned resource `{name}` at {}", path.display());
@@ -243,20 +278,6 @@ fn provision(project: &Project) -> Result<Vec<(String, PathBuf)>> {
         provisioned.push((name.clone(), path));
     }
     Ok(provisioned)
-}
-
-fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(to)?;
-    for entry in std::fs::read_dir(from)? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        if entry.path().is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else {
-            std::fs::copy(entry.path(), target)?;
-        }
-    }
-    Ok(())
 }
 
 fn resource_env(resources: &[(String, PathBuf)]) -> Vec<(String, String)> {
@@ -305,6 +326,14 @@ fn ask(endpoint: &Endpoint, request: &Request) -> Result<Value> {
     }
 }
 
+/// Whether an application is there at `endpoint`. One that is only slow to
+/// answer is.
+fn answers(endpoint: &Endpoint) -> bool {
+    use std::io::ErrorKind::{TimedOut, WouldBlock};
+    send_request(endpoint, &Request::Hello)
+        .map_or_else(|error| matches!(error.kind(), TimedOut | WouldBlock), |_| true)
+}
+
 /// Every inspectable component's state, by key path.
 fn snapshot(endpoint: &Endpoint) -> BTreeMap<String, Value> {
     ask(endpoint, &Request::Components { window: None })
@@ -343,7 +372,12 @@ enum Host {
         child: Option<Child>,
         resources: Vec<(String, String)>,
     },
-    Remote(Remote),
+    Remote {
+        remote: Remote,
+        /// Where the application's inspection is reached here, once one has
+        /// been started.
+        relay: Option<Relay>,
+    },
     /// The attached Android device: the APK reinstalled and the activity
     /// restarted with the inspector attached.
     Android {
@@ -381,11 +415,8 @@ impl Host {
                     .join("rustnative-dev")
                     .join(executable.file_name().unwrap_or_default());
                 std::fs::create_dir_all(running.parent().unwrap_or(Path::new(".")))
-                    .and_then(|()| std::fs::copy(executable, &running))
-                    .map_err(|cause| Error::Io {
-                        what: format!("copy {} to run it", executable.display()),
-                        cause,
-                    })?;
+                    .map_err(|cause| Error::Io { what: "create rustnative-dev".into(), cause })?;
+                crate::files::copy(executable, &running)?;
                 let mut process = Command::new(&running)
                     .env(rustnative_core::inspect::INSPECT_VARIABLE, "1")
                     .env(rustnative_core::dev::DEV_VARIABLE, "1")
@@ -399,8 +430,18 @@ impl Host {
                 let endpoint = wait_for_endpoint(pid, || {
                     process.try_wait().ok().flatten().map(|status| status.to_string())
                 });
-                *child = Some(process);
-                endpoint
+                match endpoint {
+                    Ok(endpoint) => {
+                        *child = Some(process);
+                        Ok(endpoint)
+                    }
+                    // Not one the loop can talk to, so not one to leave
+                    // running beside the next.
+                    Err(error) => {
+                        end(&mut process);
+                        Err(error)
+                    }
+                }
             }
             Self::Android { apk } => {
                 let toolchain = crate::package::android::toolchain()?;
@@ -412,7 +453,7 @@ impl Host {
                 let project = Project::find(&here)?;
                 let component = format!(
                     "{}/dev.rustnative.android.RnActivity",
-                    crate::package::android::application_id(&project.config)
+                    crate::package::android::application_id(&project.config, false)?
                 );
                 crate::package::android::adb(
                     &toolchain,
@@ -445,9 +486,9 @@ impl Host {
                     std::thread::sleep(Duration::from_millis(200));
                 }
             }
-            Self::Remote(remote) => {
+            Self::Remote { remote, relay } => {
                 let reply = deploy(remote, executable, &[])?;
-                reply.endpoint.ok_or_else(|| {
+                let endpoint = reply.endpoint.ok_or_else(|| {
                     Error::Usage(format!(
                         "the application on {} exited before it started ({})",
                         remote.addr,
@@ -455,16 +496,26 @@ impl Host {
                             .exited
                             .map_or_else(|| "no status".to_owned(), |code| code.to_string())
                     ))
-                })
+                })?;
+                // The application listens on the agent's own loopback: the
+                // agent passes its inspection on, over the one port that
+                // reaches the agent.
+                let relay = match relay {
+                    Some(relay) => relay,
+                    None => relay.insert(Relay::open(remote.clone())?),
+                };
+                relay.port.store(endpoint.addr.port(), Ordering::Relaxed);
+                Ok(Endpoint { addr: relay.addr, ..endpoint })
             }
         }
     }
 
-    /// Whether a local application has exited by itself.
-    fn exited(&mut self) -> bool {
+    /// Whether the application inspected at `endpoint` is still running: a
+    /// local one by its process, one elsewhere by whether it answers.
+    fn is_running(&mut self, endpoint: &Endpoint) -> bool {
         match self {
-            Self::Local { child: Some(child), .. } => child.try_wait().ok().flatten().is_some(),
-            _ => false,
+            Self::Local { child: Some(child), .. } => matches!(child.try_wait(), Ok(None)),
+            _ => answers(endpoint),
         }
     }
 
@@ -483,7 +534,11 @@ impl Host {
                 (crate::package::android::toolchain(), std::env::current_dir())
             {
                 if let Ok(project) = Project::find(&here) {
-                    let package = crate::package::android::application_id(&project.config);
+                    let Ok(package) =
+                        crate::package::android::application_id(&project.config, false)
+                    else {
+                        return;
+                    };
                     #[expect(
                         clippy::let_underscore_must_use,
                         reason = "the application may not be running on the device"
@@ -499,22 +554,24 @@ impl Host {
             let started = Instant::now();
             while child.try_wait().ok().flatten().is_none() {
                 if started.elapsed() > Duration::from_secs(10) {
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "the child may already have exited"
-                    )]
-                    let _ = child.kill();
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "only reaps the child; its exit status is not needed here"
-                    )]
-                    let _ = child.wait();
+                    end(child);
                     break;
                 }
                 std::thread::sleep(Duration::from_millis(20));
             }
         }
     }
+}
+
+/// Ends `child` and reaps it.
+fn end(child: &mut Child) {
+    #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
+    let _ = child.kill();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "only reaps the child; its exit status is not needed here"
+    )]
+    let _ = child.wait();
 }
 
 /// How one restart went.
@@ -552,39 +609,90 @@ fn build(project: &Project) -> Result<Duration> {
             .map_err(|cause| Error::Io { what: format!("open {}", path.display()), cause })?;
         let error_log =
             log.try_clone().map_err(|cause| Error::Io { what: "share the log".into(), cause })?;
-        let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-            .current_dir(&project.root)
-            .args(["build", "--color", "never"])
-            .stdin(std::process::Stdio::null())
-            .stdout(log)
-            .stderr(error_log)
-            .status()
-            .map_err(|cause| Error::ToolMissing {
-                tool: "cargo",
-                hint: "install Rust from https://rustup.rs".to_owned(),
-                cause: Some(cause.to_string()),
-            })?;
-        if !status.success() {
-            return Err(Error::ToolFailed { tool: "cargo", code: status.code() });
-        }
+        cargo::status(
+            cargo::command()
+                .current_dir(&project.root)
+                .args(["build", "--color", "never"])
+                .stdin(std::process::Stdio::null())
+                .stdout(log)
+                .stderr(error_log),
+        )?;
         return Ok(started.elapsed());
     }
-    crate::diagnostics::run_cargo(&project.root, &["build".to_owned()])?;
+    crate::diagnostics::run_cargo(&project.root, &["build".to_owned()], &[])?;
     Ok(started.elapsed())
 }
 
+/// What the loop is running.
+///
+/// An application can end by itself at any moment, so nothing here says
+/// that one is running unless it has just been looked at
+/// ([`Self::has_ended`]).
+struct Live {
+    /// Where the last one that started is inspected; `None` once it has
+    /// been stopped or seen to have ended.
+    endpoint: Option<Endpoint>,
+    /// The state of the last one that ran, for the next that starts.
+    states: BTreeMap<String, Value>,
+}
+
+impl Live {
+    fn new(endpoint: Endpoint) -> Self {
+        Self { endpoint: Some(endpoint), states: BTreeMap::new() }
+    }
+
+    /// Stops what is running, keeping its state, and starts the new build.
+    /// If that fails nothing is running, and `self` says so.
+    fn replace(
+        &mut self,
+        stop: impl FnOnce(&Endpoint) -> BTreeMap<String, Value>,
+        start: impl FnOnce() -> Result<Endpoint>,
+    ) -> Result<&Endpoint> {
+        if let Some(old) = self.endpoint.take() {
+            self.states = stop(&old);
+        }
+        Ok(self.endpoint.insert(start()?))
+    }
+
+    /// Looks at the application with `is_running`; whether it has ended by
+    /// itself since the last look. Its state went with it, and that of the
+    /// one before is not its own.
+    fn has_ended(&mut self, is_running: impl FnOnce(&Endpoint) -> bool) -> bool {
+        let ended = self.endpoint.as_ref().is_some_and(|endpoint| !is_running(endpoint));
+        if ended {
+            self.endpoint = None;
+            self.states.clear();
+        }
+        ended
+    }
+
+    /// What is true of the application after something failed, by looking.
+    fn after_failure(&mut self, is_running: impl FnOnce(&Endpoint) -> bool) -> &'static str {
+        self.has_ended(is_running);
+        if self.endpoint.is_some() {
+            "the running application is unchanged"
+        } else {
+            "nothing is running until a save that starts"
+        }
+    }
+}
+
 /// One rebuild and restart, keeping state.
-fn restart(
-    project: &Project,
-    host: &mut Host,
-    endpoint: &mut Endpoint,
-    seen: Instant,
-) -> Result<Restart> {
+fn restart(project: &Project, host: &mut Host, live: &mut Live, seen: Instant) -> Result<Restart> {
     let build_time = host.build(project)?;
-    let states = snapshot(endpoint);
-    host.stop(endpoint);
-    *endpoint = host.start(&executable(project))?;
-    let (restored, refused) = restore(endpoint, &states);
+    let executable = executable(project)?;
+    let host = std::cell::RefCell::new(host);
+    let endpoint = live
+        .replace(
+            |old| {
+                let states = snapshot(old);
+                host.borrow_mut().stop(old);
+                states
+            },
+            || host.borrow_mut().start(&executable),
+        )?
+        .clone();
+    let (restored, refused) = restore(&endpoint, &live.states);
     let restart = Restart {
         total_ms: millis(seen.elapsed()),
         build_ms: millis(build_time),
@@ -596,15 +704,12 @@ fn restart(
         clippy::let_underscore_must_use,
         reason = "the restart record only informs the next run; a failure to keep it is not fatal"
     )]
-    let _ = std::fs::create_dir_all(&record);
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the restart record only informs the next run; a failure to keep it is not fatal"
-    )]
-    let _ = std::fs::write(
-        record.join("last-restart.json"),
-        serde_json::to_vec_pretty(&restart).unwrap_or_default(),
-    );
+    let _ = std::fs::create_dir_all(&record).map(|()| {
+        crate::files::write(
+            &record.join("last-restart.json"),
+            serde_json::to_vec_pretty(&restart).unwrap_or_default(),
+        )
+    });
     Ok(restart)
 }
 
@@ -622,7 +727,7 @@ pub fn run(
     let project = Project::find(here)?;
     let mut host = match remote {
         _ if android => Host::Android { apk: PathBuf::new() },
-        Some(remote) => Host::Remote(remote),
+        Some(remote) => Host::Remote { remote, relay: None },
         None => Host::Local { child: None, resources: resource_env(&provision(&project)?) },
     };
     println!("dev: building {}", project.config.app.display_name);
@@ -634,12 +739,12 @@ pub fn run(
         );
     }
     TERMINAL.store(terminal, std::sync::atomic::Ordering::Relaxed);
-    let mut endpoint = host.start(&executable(&project))?;
+    let mut live = Live::new(host.start(&executable(&project)?)?);
     say(&project, "dev: running; watching for changes (Ctrl+C to stop)");
 
-    let outcome = watch(&project, &mut host, &mut endpoint, once);
-    if outcome.is_err() || once {
-        host.stop(&endpoint);
+    let outcome = watch(&project, &mut host, &mut live, once);
+    if let (true, Some(endpoint)) = (outcome.is_err() || once, &live.endpoint) {
+        host.stop(endpoint);
     }
     if terminal {
         TERMINAL.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -651,31 +756,38 @@ pub fn run(
     outcome
 }
 
-fn watch(project: &Project, host: &mut Host, endpoint: &mut Endpoint, once: bool) -> Result<()> {
+fn watch(project: &Project, host: &mut Host, live: &mut Live, once: bool) -> Result<()> {
     if once {
         let main = ["src/lib.rs", "src/main.rs"]
             .iter()
             .map(|file| project.root.join(file))
             .find(|path| path.is_file())
             .ok_or_else(|| Error::Usage("the project has no src/lib.rs or src/main.rs".into()))?;
-        let text =
-            std::fs::read(&main).map_err(|cause| Error::Io { what: "read main".into(), cause })?;
-        std::fs::write(&main, text)
-            .map_err(|cause| Error::Io { what: "save main".into(), cause })?;
-        let outcome = restart(project, host, endpoint, Instant::now())?;
+        // As newly saved as Cargo can tell, and the file itself untouched.
+        std::fs::File::options()
+            .write(true)
+            .open(&main)
+            .and_then(|file| file.set_modified(SystemTime::now()))
+            .map_err(|cause| Error::Io { what: format!("touch {}", main.display()), cause })?;
+        let outcome = restart(project, host, live, Instant::now())?;
         println!("{}", serde_json::to_string(&outcome).unwrap_or_default());
         return Ok(());
     }
 
-    let css_path = project.root.join("app.css");
-    let mut css = std::fs::read_to_string(&css_path).ok();
+    let mut css = std::fs::read_to_string(style_path(&project.root)).ok();
     let mut files = scan(&project.root);
     loop {
         std::thread::sleep(POLL);
-        // A terminal application the person quit ends the loop: the
-        // terminal is theirs again.
-        if terminal_mode() && host.exited() {
-            return Ok(());
+        // A process here can be looked at each time; one elsewhere is asked
+        // over the network, so only when a save needs it.
+        let local = matches!(host, Host::Local { .. });
+        if local && live.has_ended(|endpoint| host.is_running(endpoint)) {
+            // A terminal application the person quit ends the loop: the
+            // terminal is theirs again.
+            if terminal_mode() {
+                return Ok(());
+            }
+            say(project, "dev: the application has ended; the next save starts it");
         }
         let now = scan(&project.root);
         let paths = changed(&files, &now);
@@ -683,12 +795,19 @@ fn watch(project: &Project, host: &mut Host, endpoint: &mut Endpoint, once: bool
             continue;
         }
         let seen = Instant::now();
+        if !local && live.has_ended(|endpoint| host.is_running(endpoint)) {
+            say(project, "dev: the application has ended");
+        }
         // An editor's save can arrive in pieces.
         std::thread::sleep(Duration::from_millis(100));
         files = scan(&project.root);
+        let css_path = style_path(&project.root);
         let new_css = std::fs::read_to_string(&css_path).ok();
-        match classify(&paths, css.as_deref(), new_css.as_deref()) {
-            Change::Theme => {
+        let shown =
+            |path: &Path| path.strip_prefix(&project.root).unwrap_or(path).display().to_string();
+        let change = classify(&paths, &css_path, css.as_deref(), new_css.as_deref());
+        match (change, live.endpoint.as_ref()) {
+            (Change::Theme, Some(endpoint)) => {
                 let applied = ask(
                     endpoint,
                     &Request::SetStyleFile { css: new_css.clone().unwrap_or_default() },
@@ -697,16 +816,22 @@ fn watch(project: &Project, host: &mut Host, endpoint: &mut Endpoint, once: bool
                     Ok(_) => say(
                         project,
                         &format!(
-                            "dev: app.css changed token values only — applied live in {:.0} ms, no rebuild",
+                            "dev: {} changed token values only — applied live in {:.0} ms, no rebuild",
+                            shown(&css_path),
                             millis(seen.elapsed())
                         ),
                     ),
                     Err(error) => {
-                        say(project, &format!("dev: the theme could not be applied: {error}"));
+                        let now = live.after_failure(|endpoint| host.is_running(endpoint));
+                        say(
+                            project,
+                            &format!("dev: the theme could not be applied: {error} — {now}"),
+                        );
                     }
                 }
             }
-            Change::Catalogues => {
+            (Change::Catalogues, Some(endpoint)) => {
+                let mut failed = false;
                 for path in &paths {
                     let locale = path.file_stem().map(|stem| stem.to_string_lossy().into_owned());
                     let (Some(locale), Ok(ftl)) = (locale, std::fs::read_to_string(path)) else {
@@ -720,19 +845,22 @@ fn watch(project: &Project, host: &mut Host, endpoint: &mut Endpoint, once: bool
                                 millis(seen.elapsed())
                             ),
                         ),
-                        Err(error) => say(project, &format!("dev: locales/{locale}.ftl: {error}")),
+                        Err(error) => {
+                            failed = true;
+                            say(project, &format!("dev: locales/{locale}.ftl: {error}"));
+                        }
                     }
                 }
+                if failed {
+                    let now = live.after_failure(|endpoint| host.is_running(endpoint));
+                    say(project, &format!("dev: {now}"));
+                }
             }
-            Change::Rebuild => {
-                let names: Vec<String> = paths
-                    .iter()
-                    .map(|path| {
-                        path.strip_prefix(&project.root).unwrap_or(path).display().to_string()
-                    })
-                    .collect();
+            // With nothing running there is nothing to change in place.
+            _ => {
+                let names: Vec<String> = paths.iter().map(|path| shown(path)).collect();
                 say(project, &format!("dev: {} changed — rebuilding", names.join(", ")));
-                match restart(project, host, endpoint, seen) {
+                match restart(project, host, live, seen) {
                     Ok(done) => say(
                         project,
                         &format!(
@@ -741,10 +869,8 @@ fn watch(project: &Project, host: &mut Host, endpoint: &mut Endpoint, once: bool
                         ),
                     ),
                     Err(error) => {
-                        say(
-                            project,
-                            &format!("dev: {error} — the running application is unchanged"),
-                        );
+                        let now = live.after_failure(|endpoint| host.is_running(endpoint));
+                        say(project, &format!("dev: {error} — {now}"));
                     }
                 }
             }
@@ -760,7 +886,7 @@ fn watch(project: &Project, host: &mut Host, endpoint: &mut Endpoint, once: bool
 /// # Errors
 ///
 /// Cargo cannot be run at all.
-pub fn watch_tests(project: &Project, command: &[String]) -> Result<()> {
+pub fn watch_tests(project: &Project, command: &[String], env: &[(&str, &str)]) -> Result<()> {
     let files = |root: &Path| {
         let mut files = scan(root);
         walk(&root.join("tests"), &mut files);
@@ -768,7 +894,7 @@ pub fn watch_tests(project: &Project, command: &[String]) -> Result<()> {
     };
     let mut seen = files(&project.root);
     loop {
-        match crate::diagnostics::run_cargo(&project.root, command) {
+        match crate::diagnostics::run_cargo(&project.root, command, env) {
             Ok(()) => println!("test: passed — watching for changes (Ctrl+C to stop)"),
             Err(error) => println!("test: {error} — watching for changes (Ctrl+C to stop)"),
         }
@@ -810,6 +936,66 @@ pub struct Deployed {
     pub error: Option<String>,
 }
 
+/// A connection to the running application's inspection endpoint, through
+/// the agent: after the agent's `{"ready":true}`, the bytes are passed on.
+#[derive(Serialize, Deserialize)]
+struct Relayed {
+    token: String,
+    /// The endpoint's port: the one the agent gave with the deployment.
+    relay: u16,
+}
+
+/// What a connection to the agent asks.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Asked {
+    Relay(Relayed),
+    Deploy(Deploy),
+}
+
+const READY: &str = r#"{"ready":true}"#;
+/// The longest line either end reads.
+const LINE_LIMIT: usize = 1 << 20;
+/// The largest executable the agent accepts.
+const EXECUTABLE_LIMIT: u64 = 4 << 30;
+/// How long an executable may take to arrive.
+const EXECUTABLE_WITHIN: Duration = Duration::from_secs(600);
+
+/// Connects to the agent and sends `header`: the connection, once the agent
+/// says it is ready for what follows.
+fn ask_agent(remote: &Remote, header: &impl Serialize) -> Result<TcpStream> {
+    let io = |cause| Error::Io { what: format!("reach the agent at {}", remote.addr), cause };
+    let stream = TcpStream::connect(remote.addr).map_err(io)?;
+    net::write_line(&stream, &serde_json::to_string(header).unwrap_or_default()).map_err(io)?;
+    // The agent answers the header first — ready, or why not — so a refused
+    // deployment is not sent at all.
+    let line = agent_line(&stream)?;
+    if line.trim() != READY {
+        return Err(refusal(&read_deployed(&line)?));
+    }
+    Ok(stream)
+}
+
+/// The agent's next line. Starting an application can take it
+/// [`START_TIMEOUT`].
+fn agent_line(stream: &TcpStream) -> Result<String> {
+    net::read_until(stream, b"\n", LINE_LIMIT, START_TIMEOUT * 2)
+        .map(|line| String::from_utf8_lossy(&line).into_owned())
+        .ok_or_else(|| Error::Usage("the agent closed the connection without an answer".into()))
+}
+
+fn read_deployed(line: &str) -> Result<Deployed> {
+    serde_json::from_str(line).map_err(|error| {
+        // It holds the endpoint's token, which serde may quote.
+        let why = rustnative_core::log::json_error(&error);
+        Error::Usage(format!("the agent's answer is not readable: {why}"))
+    })
+}
+
+fn refusal(answer: &Deployed) -> Error {
+    Error::Usage(format!("the agent says: {}", answer.error.as_deref().unwrap_or("no")))
+}
+
 /// Sends `executable` to the agent at `remote` and has it started with
 /// `args`.
 ///
@@ -819,8 +1005,6 @@ pub struct Deployed {
 pub fn deploy(remote: &Remote, executable: &Path, args: &[String]) -> Result<Deployed> {
     let bytes = std::fs::read(executable)
         .map_err(|cause| Error::Io { what: format!("read {}", executable.display()), cause })?;
-    let io = |cause| Error::Io { what: format!("deploy to {}", remote.addr), cause };
-    let mut stream = TcpStream::connect(remote.addr).map_err(io)?;
     let header = Deploy {
         token: remote.token.clone(),
         name: executable
@@ -829,39 +1013,55 @@ pub fn deploy(remote: &Remote, executable: &Path, args: &[String]) -> Result<Dep
         size: u64::try_from(bytes.len()).unwrap_or(u64::MAX),
         args: args.to_vec(),
     };
-    writeln!(stream, "{}", serde_json::to_string(&header).unwrap_or_default()).map_err(io)?;
-    // The agent answers the header first — ready, or why not — so a refused
-    // deployment is not sent at all.
-    let mut reader = BufReader::new(stream.try_clone().map_err(io)?);
-    let mut line = String::new();
-    reader.read_line(&mut line).map_err(io)?;
-    if !line.contains("\"ready\"") {
-        let refused: Deployed = serde_json::from_str(&line).map_err(|error| {
-            Error::Usage(format!("the agent's answer is not readable: {error}"))
-        })?;
-        return Err(Error::Usage(format!("the agent says: {}", refused.error.unwrap_or_default())));
-    }
-    stream.write_all(&bytes).map_err(io)?;
-    line.clear();
-    reader.read_line(&mut line).map_err(io)?;
-    let deployed: Deployed = serde_json::from_str(&line)
-        .map_err(|error| Error::Usage(format!("the agent's answer is not readable: {error}")))?;
-    match deployed.error {
-        Some(error) => Err(Error::Usage(format!("the agent says: {error}"))),
-        None => Ok(deployed),
+    let mut stream = ask_agent(remote, &header)?;
+    stream
+        .write_all(&bytes)
+        .map_err(|cause| Error::Io { what: format!("deploy to {}", remote.addr), cause })?;
+    let deployed = read_deployed(&agent_line(&stream)?)?;
+    if deployed.error.is_some() { Err(refusal(&deployed)) } else { Ok(deployed) }
+}
+
+/// The remote application's inspection endpoint, as an address on this
+/// machine: each connection to it is passed through the agent.
+struct Relay {
+    addr: SocketAddr,
+    /// The endpoint's port on the agent's machine, new with each start.
+    port: Arc<AtomicU16>,
+}
+
+impl Relay {
+    fn open(remote: Remote) -> Result<Self> {
+        let io = |cause| Error::Io { what: "listen for the remote application".into(), cause };
+        let listener = TcpListener::bind("127.0.0.1:0").map_err(io)?;
+        let addr = listener.local_addr().map_err(io)?;
+        let port = Arc::new(AtomicU16::new(0));
+        let current = Arc::clone(&port);
+        std::thread::spawn(move || {
+            net::serve(&listener, None, |client| {
+                let header =
+                    Relayed { token: remote.token.clone(), relay: current.load(Ordering::Relaxed) };
+                // Refused or gone: the client sees its connection close.
+                if let Ok(agent) = ask_agent(&remote, &header) {
+                    net::tunnel(&client, &agent);
+                }
+            });
+        });
+        Ok(Self { addr, port })
     }
 }
 
-/// Runs the agent on `listen`: receives builds, starts them, and hands back
-/// their inspection endpoints. It runs what a token holder sends it, so it
-/// binds loopback unless told otherwise, and prints the token once. Builds
-/// are written to `rustnative-dev-agent` in this user's own directory
-/// ([`secret::user_directory`]), never the shared temporary directory.
+/// Runs the agent on `listen`: receives builds, starts them, and passes on
+/// connections to their inspection endpoints. It runs what a token holder
+/// sends it, and the token is sent as it is, so it listens on loopback only
+/// and prints the token once. Builds are written to `rustnative-dev-agent`
+/// in this user's own directory ([`secret::user_directory`]), never the
+/// shared temporary directory.
 ///
 /// # Errors
 ///
-/// The address cannot be bound.
+/// The address is not a loopback one, or cannot be bound.
 pub fn agent(listen: SocketAddr, max_deployments: Option<usize>) -> Result<()> {
+    net::loopback_only(listen, "--listen")?;
     let listener = TcpListener::bind(listen)
         .map_err(|cause| Error::Io { what: format!("listen on {listen}"), cause })?;
     let addr = listener
@@ -875,25 +1075,31 @@ pub fn agent(listen: SocketAddr, max_deployments: Option<usize>) -> Result<()> {
         reason = "a prompt that cannot be flushed to the terminal is not worth failing the command for"
     )]
     let _ = std::io::stdout().flush();
-    let folder = secret::user_directory("rustnative-dev-agent");
-    let mut running: Option<Running> = None;
-    let mut served = 0;
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
-        let reply = serve_deployment(stream.try_clone().ok(), &token, &folder, addr, &mut running);
-        if let Ok(mut stream) = stream.try_clone() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
-            )]
-            let _ = writeln!(stream, "{}", serde_json::to_string(&reply).unwrap_or_default());
-        }
-        served += 1;
-        if max_deployments.is_some_and(|max| served >= max) {
-            break;
-        }
+    let agent = Arc::new(Agent {
+        token,
+        folder: secret::user_directory("rustnative-dev-agent"),
+        running: Mutex::new(None),
+    });
+    let (answered, deployments) = std::sync::mpsc::channel();
+    let serving = Arc::clone(&agent);
+    // Its own thread: this one returns after the last deployment, whatever
+    // connections are open.
+    std::thread::spawn(move || {
+        net::serve(&listener, None, |stream| {
+            if serving.answer(&stream) == Answered::Deployment {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "no one is counting once the agent is stopping"
+                )]
+                let _ = answered.send(());
+            }
+        });
+    });
+    match max_deployments {
+        Some(max) => deployments.iter().take(max).for_each(drop),
+        None => deployments.iter().for_each(drop),
     }
-    if let Some(running) = running {
+    if let Some(running) = agent.running().take() {
         running.stop();
     }
     Ok(())
@@ -903,153 +1109,304 @@ pub fn agent(listen: SocketAddr, max_deployments: Option<usize>) -> Result<()> {
 struct Running {
     child: Child,
     path: PathBuf,
+    /// Where it is inspected.
+    endpoint: Option<Endpoint>,
 }
 
 impl Running {
     fn stop(mut self) {
-        #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
-        let _ = self.child.kill();
+        end(&mut self.child);
         #[expect(
             clippy::let_underscore_must_use,
-            reason = "only reaps the child; its exit status is not needed here"
-        )]
-        let _ = self.child.wait();
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "`Drop` has no caller to tell; a copied executable left in the temporary folder is a stray, not a loss"
+            reason = "there is no caller to tell; a copied executable left in the user's own folder is a stray, not a loss"
         )]
         let _ = std::fs::remove_file(&self.path);
     }
 }
 
-fn serve_deployment(
-    stream: Option<TcpStream>,
-    token: &str,
-    folder: &Path,
-    listen: SocketAddr,
-    running: &mut Option<Running>,
-) -> Deployed {
-    let failed =
-        |error: String| Deployed { pid: 0, endpoint: None, exited: None, error: Some(error) };
-    let Some(stream) = stream else { return failed("no connection".into()) };
-    let local_ip = stream.local_addr().map(|addr| addr.ip()).ok();
-    let mut reader = BufReader::new(stream);
-    let mut line = String::new();
-    if reader.read_line(&mut line).is_err() {
-        return failed("no header".into());
+/// What a connection to the agent was.
+#[derive(Debug, PartialEq, Eq)]
+enum Answered {
+    /// A deployment, run or refused.
+    Deployment,
+    /// Anything else.
+    Other,
+}
+
+struct Agent {
+    token: String,
+    folder: PathBuf,
+    /// Held while a deployment is started, never while one is received.
+    running: Mutex<Option<Running>>,
+}
+
+impl Agent {
+    fn running(&self) -> std::sync::MutexGuard<'_, Option<Running>> {
+        self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
-    let Ok(header) = serde_json::from_str::<Deploy>(&line) else {
-        return failed("the header is not a deployment".into());
-    };
-    if !secret::constant_time_eq(header.token.as_bytes(), token.as_bytes()) {
-        return failed("wrong token".into());
-    }
-    let Ok(size) = usize::try_from(header.size) else { return failed("too large".into()) };
-    if writeln!(reader.get_mut(), "{{\"ready\":true}}").is_err() {
-        return failed("the connection closed".into());
-    }
-    let mut bytes = vec![0; size];
-    if reader.read_exact(&mut bytes).is_err() {
-        return failed("the executable was cut short".into());
-    }
-    // Only a file name: the agent writes nowhere but its own folder.
-    let Some(name) = Path::new(&header.name).file_name() else {
-        return failed("no executable name".into());
-    };
-    if let Some(previous) = running.take() {
-        previous.stop();
-    }
-    // The folder is this user's alone (refused otherwise), and the file is
-    // new under a name nobody can predict: created, never opened, so no
-    // file or link another user put there is written through or run.
-    if let Err(error) = secret::private_directory(folder) {
-        return failed(format!("cannot use {}: {error}", folder.display()));
-    }
-    let unique = match rustnative_core::inspect::new_token() {
-        Ok(unique) => unique,
-        Err(error) => return failed(format!("cannot name the executable: {error}")),
-    };
-    let path = folder.join(format!("{unique}-{}", name.to_string_lossy()));
-    // Owner-only and runnable where the file system has an execute bit;
-    // closed before it is started.
-    if let Err(error) =
-        secret::create_private_executable(&path).and_then(|mut file| file.write_all(&bytes))
-    {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the error being handled is returned; a partial copy left in the temporary folder is a stray, not a loss"
-        )]
-        let _ = std::fs::remove_file(&path);
-        return failed(format!("cannot write {}: {error}", path.display()));
-    }
-    let bind = SocketAddr::new(listen.ip(), 0);
-    let child = Command::new(&path)
-        .args(&header.args)
-        .env(rustnative_core::inspect::INSPECT_VARIABLE, bind.to_string())
-        .env(rustnative_core::dev::DEV_VARIABLE, "1")
-        .spawn();
-    let mut child = match child {
-        Ok(child) => child,
-        Err(error) => {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "the error being handled is returned; a partial copy left in the temporary folder is a stray, not a loss"
-            )]
-            let _ = std::fs::remove_file(&path);
-            return failed(format!("cannot start {}: {error}", path.display()));
-        }
-    };
-    let pid = child.id();
-    let mut exited = None;
-    let endpoint = wait_for_endpoint(pid, || {
-        child.try_wait().ok().flatten().map(|status| {
-            exited = status.code();
-            status.to_string()
-        })
-    })
-    .ok()
-    .map(|mut endpoint| {
-        // Bound to every interface: named by the one the developer reached.
-        if endpoint.addr.ip().is_unspecified() {
-            if let Some(ip) = local_ip {
-                endpoint.addr.set_ip(ip);
+
+    fn answer(&self, stream: &TcpStream) -> Answered {
+        let Some(line) = net::read_until(stream, b"\n", LINE_LIMIT, net::HEAD_WITHIN) else {
+            return Answered::Other;
+        };
+        let (kind, outcome) = match serde_json::from_slice::<Asked>(&line) {
+            Ok(Asked::Relay(asked)) => (Answered::Other, self.relay(stream, &asked)),
+            Ok(Asked::Deploy(header)) => {
+                (Answered::Deployment, self.deploy(stream, &header).map(Some))
             }
+            Err(_) => (Answered::Other, Err("the header is not a deployment".to_owned())),
+        };
+        let reply = match outcome {
+            Ok(None) => return kind,
+            Ok(Some(deployed)) => deployed,
+            Err(error) => Deployed { pid: 0, endpoint: None, exited: None, error: Some(error) },
+        };
+        if net::write_line(stream, &serde_json::to_string(&reply).unwrap_or_default()).is_err() {
+            rustnative_core::log::error("warning: the connection closed before it was answered");
         }
-        endpoint
-    });
-    *running = Some(Running { child, path });
-    Deployed { pid, endpoint, exited, error: None }
+        kind
+    }
+
+    fn knows(&self, token: &str) -> std::result::Result<(), String> {
+        if secret::constant_time_eq(token.as_bytes(), self.token.as_bytes()) {
+            Ok(())
+        } else {
+            Err("wrong token".into())
+        }
+    }
+
+    /// Passes `stream` on to the running application's inspection endpoint,
+    /// and to nothing else on this machine.
+    fn relay(
+        &self,
+        stream: &TcpStream,
+        asked: &Relayed,
+    ) -> std::result::Result<Option<Deployed>, String> {
+        self.knows(&asked.token)?;
+        let endpoint = self.running().as_ref().and_then(|running| running.endpoint.clone());
+        let addr = endpoint
+            .map(|endpoint| endpoint.addr)
+            .filter(|addr| addr.port() == asked.relay)
+            .ok_or("no application is running there")?;
+        let application = TcpStream::connect(addr)
+            .map_err(|error| format!("cannot reach the application: {error}"))?;
+        net::write_line(stream, READY).map_err(|error| error.to_string())?;
+        net::tunnel(stream, &application);
+        Ok(None)
+    }
+
+    fn deploy(&self, stream: &TcpStream, header: &Deploy) -> std::result::Result<Deployed, String> {
+        self.knows(&header.token)?;
+        if header.size > EXECUTABLE_LIMIT {
+            return Err("too large".into());
+        }
+        net::write_line(stream, READY).map_err(|_| "the connection closed")?;
+        let bytes = net::read_body(stream, header.size, EXECUTABLE_WITHIN)
+            .ok_or("the executable was cut short")?;
+        // Only a file name: the agent writes nowhere but its own folder.
+        let name = Path::new(&header.name).file_name().ok_or("no executable name")?;
+        let mut running = self.running();
+        if let Some(previous) = running.take() {
+            previous.stop();
+        }
+        // The folder is this user's alone (refused otherwise), and the file
+        // is new under a name nobody can predict: created, never opened, so
+        // no file or link another user put there is written through or run.
+        secret::private_directory(&self.folder)
+            .map_err(|error| format!("cannot use {}: {error}", self.folder.display()))?;
+        let unique = rustnative_core::inspect::new_token()
+            .map_err(|error| format!("cannot name the executable: {error}"))?;
+        let path = self.folder.join(format!("{unique}-{}", name.to_string_lossy()));
+        // Owner-only and runnable where the file system has an execute bit;
+        // closed before it is started.
+        let started = secret::create_private_executable(&path)
+            .and_then(|mut file| file.write_all(&bytes))
+            .map_err(|error| format!("cannot write {}: {error}", path.display()))
+            .and_then(|()| {
+                Command::new(&path)
+                    .args(&header.args)
+                    .env(rustnative_core::inspect::INSPECT_VARIABLE, "1")
+                    .env(rustnative_core::dev::DEV_VARIABLE, "1")
+                    .spawn()
+                    .map_err(|error| format!("cannot start {}: {error}", path.display()))
+            });
+        let mut child = match started {
+            Ok(child) => child,
+            Err(error) => {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "the error being handled is returned; a partial copy left in the user's own folder is a stray, not a loss"
+                )]
+                let _ = std::fs::remove_file(&path);
+                return Err(error);
+            }
+        };
+        let pid = child.id();
+        let mut exited = None;
+        let endpoint = wait_for_endpoint(pid, || {
+            child.try_wait().ok().flatten().map(|status| {
+                exited = status.code();
+                status.to_string()
+            })
+        })
+        .ok();
+        *running = Some(Running { child, path, endpoint: endpoint.clone() });
+        Ok(Deployed { pid, endpoint, exited, error: None })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    // U46's rule: what did not decode is not quoted.
+    #[test]
+    fn an_unreadable_answer_of_the_agent_is_not_quoted() {
+        let error = read_deployed(r#"{"pid":"throwaway token","endpoint":null}"#).unwrap_err();
+        let error = error.to_string();
+        assert!(!error.contains("throwaway"), "{error}");
+        assert!(error.contains("Data error at line 1"), "{error}");
+    }
+
     const CSS: &str = "@theme {\n  --color-accent: oklch(0.55 0.19 255);\n}\n\n@utility headline {\n  @apply text-lg font-semibold text-accent;\n}\n";
 
     #[test]
     fn a_token_value_is_live_and_a_utility_is_a_rebuild() {
+        let app = Path::new("app.css");
         let css = [PathBuf::from("app.css")];
         let token = CSS.replace("0.55", "0.65");
-        assert_eq!(classify(&css, Some(CSS), Some(&token)), Change::Theme);
+        assert_eq!(classify(&css, app, Some(CSS), Some(&token)), Change::Theme);
         let utility = format!("{CSS}\n@utility card {{\n  @apply p-4;\n}}\n");
-        assert_eq!(classify(&css, Some(CSS), Some(&utility)), Change::Rebuild);
+        assert_eq!(classify(&css, app, Some(CSS), Some(&utility)), Change::Rebuild);
         let renamed = CSS.replace("--color-accent", "--color-brand");
-        assert_eq!(classify(&css, Some(CSS), Some(&renamed)), Change::Rebuild, "a new token name");
+        assert_eq!(
+            classify(&css, app, Some(CSS), Some(&renamed)),
+            Change::Rebuild,
+            "a new token name"
+        );
         let inline = CSS.replace("@theme {", "@theme inline {");
         let inline_token = inline.replace("0.55", "0.65");
         assert_eq!(
-            classify(&css, Some(&inline), Some(&inline_token)),
+            classify(&css, app, Some(&inline), Some(&inline_token)),
             Change::Rebuild,
             "an inline theme is folded at build time"
         );
         let locales = [PathBuf::from("locales/pl.ftl"), PathBuf::from("locales/ar.ftl")];
-        assert_eq!(classify(&locales, None, None), Change::Catalogues, "translations are live");
+        assert_eq!(
+            classify(&locales, app, None, None),
+            Change::Catalogues,
+            "translations are live"
+        );
         let mixed = [PathBuf::from("locales/pl.ftl"), PathBuf::from("src/lib.rs")];
-        assert_eq!(classify(&mixed, None, None), Change::Rebuild);
+        assert_eq!(classify(&mixed, app, None, None), Change::Rebuild);
         let both = [PathBuf::from("app.css"), PathBuf::from("src/lib.rs")];
-        assert_eq!(classify(&both, Some(CSS), Some(&token)), Change::Rebuild);
-        assert_eq!(classify(&css, Some(CSS), Some("@theme {")), Change::Rebuild, "unparsable");
+        assert_eq!(classify(&both, app, Some(CSS), Some(&token)), Change::Rebuild);
+        assert_eq!(classify(&css, app, Some(CSS), Some("@theme {")), Change::Rebuild, "unparsable");
+    }
+
+    // L10-F29, L10.14: the loop reads the style file the build reads.
+    #[test]
+    fn the_configured_style_file_is_the_one_watched() {
+        let root = std::env::temp_dir().join(format!("rn-dev-style-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("style")).unwrap();
+        std::fs::write(root.join("app.css"), CSS).unwrap();
+        std::fs::write(root.join("style/brand.css"), CSS).unwrap();
+        assert!(scan(&root).contains_key(&root.join("app.css")));
+        std::fs::write(
+            root.join(crate::config::FILE_NAME),
+            "[style]\nfile = \"style/brand.css\"\n",
+        )
+        .unwrap();
+        let style = style_path(&root);
+        assert_eq!(style, root.join("style/brand.css"));
+        let files = scan(&root);
+        assert!(files.contains_key(&style) && !files.contains_key(&root.join("app.css")));
+        let token = CSS.replace("0.55", "0.65");
+        assert_eq!(
+            classify(std::slice::from_ref(&style), &style, Some(CSS), Some(&token)),
+            Change::Theme
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // L10-F18: a build that does not start leaves nothing running, and the
+    // loop says that; the state waits for the next that does.
+    #[test]
+    fn a_build_that_does_not_start_leaves_nothing_running() {
+        let endpoint = |port| Endpoint {
+            addr: SocketAddr::from(([127, 0, 0, 1], port)),
+            token: String::new(),
+            pid: 0,
+        };
+        let state = BTreeMap::from([("counter".to_owned(), Value::from(5))]);
+        let mut live = Live::new(endpoint(1));
+        assert!(
+            live.after_failure(|_| true).contains("unchanged"),
+            "a build failure stops nothing"
+        );
+        let failed = live.replace(|_| state.clone(), || Err(Error::Usage("no display".into())));
+        assert!(failed.is_err());
+        assert!(live.after_failure(|_| true).contains("nothing is running"));
+        let started = live.replace(|_| unreachable!("nothing to stop"), || Ok(endpoint(2)));
+        assert_eq!(started.unwrap().addr.port(), 2);
+        assert_eq!(live.states, state);
+        // L10-F18 (1): it was closed while the next one was being built,
+        // which failed.
+        assert!(live.after_failure(|_| false).contains("nothing is running"));
+        assert!(live.endpoint.is_none() && live.states.is_empty());
+        assert!(!live.has_ended(|_| unreachable!("nothing to look at")), "said once");
+    }
+
+    // L10-F18 (1): whether something runs is asked of it, wherever it is.
+    #[test]
+    fn an_application_that_has_ended_is_not_said_to_be_running() {
+        // No process is known: it is asked, and refuses.
+        let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let gone = Endpoint {
+            addr: SocketAddr::from(([127, 0, 0, 1], port)),
+            token: String::new(),
+            pid: 0,
+        };
+        let mut device = Host::Android { apk: PathBuf::new() };
+        assert!(!device.is_running(&gone));
+        // One that accepts and closes, as the agent's relay does for it.
+        let relay = TcpListener::bind("127.0.0.1:0").unwrap();
+        let relayed = Endpoint { addr: relay.local_addr().unwrap(), ..gone.clone() };
+        let closing = std::thread::spawn(move || drop(relay.accept().unwrap()));
+        assert!(!device.is_running(&relayed));
+        closing.join().unwrap();
+        // A local one is its process: this test's own binary, listing
+        // nothing and ending.
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--list", "no-such-test"])
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        child.wait().unwrap();
+        let mut local = Host::Local { child: Some(child), resources: Vec::new() };
+        assert!(!local.is_running(&gone));
+    }
+
+    // L10-F14: a linked folder is part of the source, and a circle of links
+    // ends.
+    #[cfg(unix)]
+    #[test]
+    fn a_linked_source_folder_is_watched_and_a_circle_ends() {
+        let root = std::env::temp_dir().join(format!("rn-dev-links-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir_all(root.join("shared")).unwrap();
+        std::fs::write(root.join("src/lib.rs"), "").unwrap();
+        std::fs::write(root.join("shared/a.rs"), "").unwrap();
+        let link = |to: &str, at: &str| {
+            std::os::unix::fs::symlink(root.join(to), root.join(at)).unwrap();
+        };
+        link("shared", "src/shared");
+        link("", "src/up");
+        link("src", "shared/back");
+        let files = scan(&root);
+        assert!(files.contains_key(&root.join("src/shared/a.rs")), "{files:?}");
+        assert!(files.len() < 8, "{files:?}");
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

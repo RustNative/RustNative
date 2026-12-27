@@ -8,13 +8,14 @@
 //! `cargo build` still works and reports the lowered file, whose map names
 //! its source; the CLI is the documented way to build a `.rsx` project.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead as _, BufReader, Write as _};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 
 use rustnative_markup::SourceMap;
 
 use crate::error::{Error, Result};
+use crate::toolchain::cargo;
 
 /// A lowered file's source map, found beside it (`<file>.map`).
 fn map_for(lowered: &Path) -> Option<SourceMap> {
@@ -127,15 +128,16 @@ fn parse_annotation(line: &str) -> Option<(String, String)> {
     markers.trim_start().starts_with(['^', '-']).then(|| (head.to_owned(), markers.to_owned()))
 }
 
-/// Runs `cargo <arguments>` in `directory` with structured diagnostics,
-/// printing each one remapped, and passing through everything else (test
-/// output, Cargo's own progress on stderr).
+/// Runs `cargo <arguments>` in `directory` with structured diagnostics and
+/// the extra environment `env`, printing each diagnostic remapped, and
+/// passing through everything else (test output, the program `cargo run`
+/// started, Cargo's own progress on stderr).
 ///
 /// # Errors
 ///
 /// [`Error::ToolMissing`] if Cargo is missing, [`Error::ToolFailed`] if it
 /// fails.
-pub fn run_cargo(directory: &Path, arguments: &[String]) -> Result<()> {
+pub fn run_cargo(directory: &Path, arguments: &[String], env: &[(&str, &str)]) -> Result<()> {
     // `--message-format` goes before any `--` separating test arguments.
     let mut with_format = Vec::new();
     let mut inserted = false;
@@ -149,20 +151,30 @@ pub fn run_cargo(directory: &Path, arguments: &[String]) -> Result<()> {
     if !inserted {
         with_format.push("--message-format=json".to_owned());
     }
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let mut child = Command::new(cargo)
+    let mut command = cargo::command();
+    command
         .current_dir(directory)
         .args(&with_format)
-        .stdout(Stdio::piped())
-        .spawn()
-        .map_err(|cause| Error::ToolMissing {
-            tool: "cargo",
-            hint: "install Rust from https://rustup.rs".to_owned(),
-            cause: Some(cause.to_string()),
-        })?;
+        .envs(env.iter().copied())
+        .stdout(Stdio::piped());
+    let mut child = command.spawn().map_err(|cause| cargo::start_error(&command, cause))?;
     if let Some(stdout) = child.stdout.take() {
-        for line in BufReader::new(stdout).lines().map_while(std::result::Result::ok) {
-            handle_line(&line, directory);
+        let mut output = CargoOutput::default();
+        let mut reader = BufReader::new(stdout);
+        let mut line = Vec::new();
+        // Bytes, not text: a program may print anything, and a line that is
+        // not UTF-8 must neither end the output nor be dropped.
+        while reader
+            .read_until(b'\n', &mut line)
+            .map_err(|cause| Error::Io { what: "read cargo's output".to_owned(), cause })?
+            > 0
+        {
+            match output.classify(&line) {
+                Line::Diagnostic(rendered) => eprint!("{}", remap_rendered(&rendered, directory)),
+                Line::CargoOnly => {}
+                Line::Program => pass_through(&line),
+            }
+            line.clear();
         }
     }
     let status =
@@ -174,18 +186,63 @@ pub fn run_cargo(directory: &Path, arguments: &[String]) -> Result<()> {
     }
 }
 
-fn handle_line(line: &str, directory: &Path) {
-    let Ok(message) = serde_json::from_str::<serde_json::Value>(line) else {
-        // Not Cargo's JSON: a test's own output.
-        println!("{line}");
-        return;
-    };
-    if message.get("reason").and_then(serde_json::Value::as_str) != Some("compiler-message") {
-        return;
-    }
-    if let Some(rendered) = message.pointer("/message/rendered").and_then(serde_json::Value::as_str)
-    {
-        eprint!("{}", remap_rendered(rendered, directory));
+/// Writes a program's own bytes to standard output, as they came.
+fn pass_through(line: &[u8]) {
+    let mut out = std::io::stdout().lock();
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "a reader that went away (`| head`) does not stop the build; cargo's exit code still counts"
+    )]
+    let _ = out.write_all(line).and_then(|()| out.flush());
+}
+
+/// What one line of Cargo's standard output is.
+#[derive(Debug, PartialEq, Eq)]
+enum Line {
+    /// A compiler message, rendered.
+    Diagnostic(String),
+    /// Cargo's own report about the build, which nobody asked to see.
+    CargoOnly,
+    /// Anything else: what a test or the application printed.
+    Program,
+}
+
+/// Reads Cargo's standard output, which with `--message-format=json` is
+/// Cargo's messages, then, once it says the build finished, whatever the
+/// program it runs prints. A program's output may be JSON too, so only a
+/// message in Cargo's own shape, before that point, is Cargo's.
+#[derive(Debug, Default)]
+struct CargoOutput {
+    finished: bool,
+}
+
+impl CargoOutput {
+    fn classify(&mut self, line: &[u8]) -> Line {
+        if self.finished {
+            return Line::Program;
+        }
+        let Ok(message) = serde_json::from_slice::<serde_json::Value>(line) else {
+            return Line::Program;
+        };
+        let from_a_package = message.get("package_id").is_some_and(serde_json::Value::is_string);
+        match message.get("reason").and_then(serde_json::Value::as_str) {
+            Some("build-finished")
+                if message.get("success").is_some_and(serde_json::Value::is_boolean) =>
+            {
+                self.finished = true;
+                Line::CargoOnly
+            }
+            Some("compiler-message") if from_a_package => {
+                match message.pointer("/message/rendered").and_then(serde_json::Value::as_str) {
+                    Some(rendered) => Line::Diagnostic(rendered.to_owned()),
+                    None => Line::CargoOnly,
+                }
+            }
+            Some("compiler-artifact" | "build-script-executed") if from_a_package => {
+                Line::CargoOnly
+            }
+            _ => Line::Program,
+        }
     }
 }
 
@@ -239,6 +296,37 @@ mod tests {
             reason = "best-effort cleanup: the path may already be gone"
         )]
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    // L10-F25
+    #[test]
+    fn a_program_s_json_lines_are_its_output_not_cargo_s() {
+        let mut output = CargoOutput::default();
+        let artifact = br#"{"reason":"compiler-artifact","package_id":"p 0.1.0","fresh":true}"#;
+        assert_eq!(output.classify(artifact), Line::CargoOnly);
+        let message =
+            br#"{"reason":"compiler-message","package_id":"p","message":{"rendered":"error: x"}}"#;
+        assert_eq!(output.classify(message), Line::Diagnostic("error: x".to_owned()));
+        // A build script or a wrapper may print between Cargo's messages.
+        let printed: [&[u8]; 5] = [
+            br#"{"error":"card_declined"}"#,
+            br#"{"event":"ready","port":8080}"#,
+            br#"{"reason":"card_declined"}"#,
+            b"7",
+            b"caf\xe9 is not UTF-8\n",
+        ];
+        for line in printed {
+            assert_eq!(output.classify(line), Line::Program, "{}", String::from_utf8_lossy(line));
+        }
+        assert_eq!(
+            output.classify(br#"{"reason":"build-finished","success":true}"#),
+            Line::CargoOnly
+        );
+        // From here on every line is the program's, Cargo's shape or not.
+        assert_eq!(output.classify(artifact), Line::Program);
+        for line in printed {
+            assert_eq!(output.classify(line), Line::Program);
+        }
     }
 
     #[test]

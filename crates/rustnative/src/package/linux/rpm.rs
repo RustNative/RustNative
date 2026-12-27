@@ -24,6 +24,8 @@
 //! package is reproducible to the byte with no compressor to depend on.
 
 use super::File;
+use crate::error::{Error, Result};
+use crate::package::depends::Dependency;
 
 // Header data types (`rpmtag.h`, `rpmTagType`).
 const INT16: u32 = 3;
@@ -152,8 +154,8 @@ fn strings<S: Into<String>>(values: impl IntoIterator<Item = S>) -> Value {
     Value::StringArray(values.into_iter().map(Into::into).collect())
 }
 
-/// Saturates at `u32::MAX`: RPM's 32-bit fields describe packages under
-/// 4 GiB, which an application's executable and metadata are.
+/// A 32-bit field. It cannot saturate in a package [`rpm`] returns: that
+/// refuses one whose whole size does not fit, and no part is larger.
 fn u32_of(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
@@ -239,14 +241,19 @@ pub struct Metadata<'a> {
     /// The architecture (`x86_64`, `aarch64`).
     pub arch: &'a str,
     /// What it requires: a name, and optionally `>=` that version.
-    pub requires: &'a [(&'a str, Option<&'a str>)],
+    pub requires: &'a [Dependency],
 }
 
 /// An RPM package of `files`, whose paths are absolute paths without the
 /// leading `/` (`usr/bin/app`).
-#[must_use]
-pub fn rpm(metadata: &Metadata<'_>, files: &[File], time: u64) -> Vec<u8> {
-    let mtime = u32::try_from(time).unwrap_or(u32::MAX);
+///
+/// # Errors
+///
+/// [`Error::Failed`] if the package or its time does not fit the format's
+/// 32-bit fields.
+pub fn rpm(metadata: &Metadata<'_>, files: &[File], time: u64) -> Result<Vec<u8>> {
+    let mtime = u32::try_from(time)
+        .map_err(|_| Error::Failed(format!("an RPM cannot be dated {time} (after 2106)")))?;
     let mut files = files.to_vec();
     files.sort_by(|left, right| left.path.cmp(&right.path));
 
@@ -278,7 +285,7 @@ pub fn rpm(metadata: &Metadata<'_>, files: &[File], time: u64) -> Vec<u8> {
     let mut require_flags = Vec::new();
     let mut require_versions = Vec::new();
     for (name, version) in metadata.requires {
-        require_names.push((*name).to_owned());
+        require_names.push(name.clone());
         require_flags.push(if version.is_some() { SENSE_GREATER | SENSE_EQUAL } else { 0 });
         require_versions.push(version.unwrap_or_default().to_owned());
     }
@@ -374,7 +381,13 @@ pub fn rpm(metadata: &Metadata<'_>, files: &[File], time: u64) -> Vec<u8> {
     out.extend_from_slice(&signature);
     out.extend_from_slice(&main);
     out.extend_from_slice(&payload);
-    out
+    // The payload holds every file and its name, so this bounds them all.
+    if u32::try_from(out.len()).is_err() {
+        return Err(Error::Failed(
+            "an RPM holds less than 4 GiB: package this application in another format".to_owned(),
+        ));
+    }
+    Ok(out)
 }
 
 /// The 96-byte lead: magic, format 3.0, binary, the architecture's old
@@ -438,7 +451,7 @@ mod tests {
                 summary: "Take notes",
                 packager: "Example <example@example.com>",
                 arch: "x86_64",
-                requires: &[("gtk4", Some("4.14")), ("libsoup3", None)],
+                requires: &[("gtk4".to_owned(), Some("4.14")), ("libsoup3".to_owned(), None)],
             },
             &[
                 File {
@@ -454,6 +467,21 @@ mod tests {
             ],
             0,
         )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_time_rpm_cannot_hold_is_refused() {
+        let metadata = Metadata {
+            name: "notes",
+            version: "1.2.3",
+            release: "1",
+            summary: "Take notes",
+            packager: "Example",
+            arch: "x86_64",
+            requires: &[],
+        };
+        assert!(rpm(&metadata, &[], u64::from(u32::MAX) + 1).is_err());
     }
 
     #[test]

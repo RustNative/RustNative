@@ -9,22 +9,27 @@
 //!   where it is used. Messages the code never uses are reported.
 //! - `merge` brings every translation up to the source. It adds what a
 //!   translation lacks, as the source text marked `# needs-translation`,
-//!   and reports what a translation has that the source no longer does.
+//!   with the terms that text uses, and reports what a translation has that
+//!   the source no longer does.
 //! - `show <id>` lists where a message is used and which locales translate
 //!   it.
-//! - `lint` reports text written as a literal where a message belongs. In
-//!   builder calls that is `Node::label(key, "…")` and its siblings; in
-//!   markup it is `text="…"`. It exits non-zero when there are any, for CI.
-//!   `[i18n] allow` lists literals that stay (a brand name, a symbol).
+//! - `lint` reports text written as a literal where a message belongs
+//!   ([`crate::literals`] says where that is). It exits non-zero when there
+//!   are any, for CI. `[i18n] allow` lists literals that stay (a brand name,
+//!   a symbol).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
+use rustnative_i18n::{Bundle, Element};
 
 use crate::error::{Error, Result};
+use crate::files::{Edits, read_if_there, with_extension};
+use crate::literals::shown_in;
 use crate::project::Project;
+use crate::rust_source::Source;
 
 /// What to do.
 #[derive(Debug, Subcommand)]
@@ -49,24 +54,12 @@ struct Use {
     line: usize,
 }
 
-fn sources(root: &Path) -> Vec<PathBuf> {
-    fn walk(folder: &Path, into: &mut Vec<PathBuf>) {
-        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, into);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == "rs" || extension == "rsx")
-            {
-                into.push(path);
-            }
-        }
-    }
-    let mut files = Vec::new();
-    walk(&root.join("src"), &mut files);
+fn sources(root: &Path) -> Result<Vec<PathBuf>> {
+    let src = root.join("src");
+    let mut files = with_extension(&src, "rs")?;
+    files.extend(with_extension(&src, "rsx")?);
     files.sort();
-    files
+    Ok(files)
 }
 
 #[allow(clippy::string_slice, reason = "callers pass where a `find` matched")]
@@ -133,13 +126,7 @@ fn catalogue_path(root: &Path, locale: &str) -> PathBuf {
 }
 
 fn read(path: &Path) -> Result<String> {
-    std::fs::read_to_string(path).or_else(|cause| {
-        if cause.kind() == std::io::ErrorKind::NotFound {
-            Ok(String::new())
-        } else {
-            Err(Error::Io { what: format!("read {}", path.display()), cause })
-        }
-    })
+    Ok(read_if_there(path)?.unwrap_or_default())
 }
 
 /// The byte-order mark Notepad writes at the start of a UTF-8 file.
@@ -172,7 +159,7 @@ fn parse(path: &Path, text: &str) -> Result<rustnative_i18n::Bundle> {
 /// Every use of every message, by identifier.
 fn all_uses(root: &Path, known: &BTreeSet<String>) -> Result<BTreeMap<String, Vec<Use>>> {
     let mut uses: BTreeMap<String, Vec<Use>> = BTreeMap::new();
-    for file in sources(root) {
+    for file in sources(root)? {
         let text = read(&file)?;
         for (name, line) in uses_in(&text) {
             let relative = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
@@ -190,7 +177,7 @@ fn entry_text(text: &str, message: &rustnative_i18n::Message) -> String {
 }
 
 /// Writes `text` with `addition` after it, behind the file's own `mark`.
-fn append(path: &Path, mark: &str, text: &str, addition: &str) -> Result<()> {
+fn append(path: &Path, mark: &str, text: &str, addition: &str, edits: Edits) -> Result<bool> {
     let mut out = text.trim_end().to_owned();
     if !out.is_empty() {
         out.push_str("\n\n");
@@ -198,88 +185,90 @@ fn append(path: &Path, mark: &str, text: &str, addition: &str) -> Result<()> {
     out.push_str(addition.trim_end());
     out.push('\n');
     out.insert_str(0, mark);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|cause| Error::Io { what: format!("create {}", parent.display()), cause })?;
-    }
-    std::fs::write(path, out)
-        .map_err(|cause| Error::Io { what: format!("write {}", path.display()), cause })
+    edits.write_in_folder(path, out)
 }
 
 /// The locales with a catalogue.
-fn locales(root: &Path) -> Vec<String> {
-    let mut found: Vec<String> = std::fs::read_dir(root.join("locales"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "ftl"))
+fn locales(root: &Path) -> Result<Vec<String>> {
+    let folder = root.join("locales");
+    let files = with_extension(&folder, "ftl")?;
+    Ok(files
+        .iter()
+        .filter(|path| path.parent() == Some(&*folder))
         .filter_map(|path| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
-        .collect();
-    found.sort();
-    found
+        .collect())
 }
 
-/// Literal text where a message belongs: `(file, line, text)`.
-#[allow(
-    clippy::string_slice,
-    reason = "every index is a `find` position, or a marker's length past one"
-)]
-fn literals(root: &Path, allow: &[String]) -> Result<Vec<(PathBuf, usize, String)>> {
-    let worth = |text: &str| {
-        text.chars().any(char::is_alphabetic) && !allow.iter().any(|allowed| allowed == text)
-    };
-    let mut found = Vec::new();
-    for file in sources(root) {
-        let text = read(&file)?;
-        let relative = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
-        // Builder calls: the text argument after the key.
-        for constructor in [
-            "Node::label(",
-            "Node::button(",
-            "Node::text_input(",
-            "Node::label_with_layout(",
-            "Node::button_with_layout(",
-        ] {
-            let mut from = 0;
-            while let Some(at) = text[from..].find(constructor) {
-                let start = from + at + constructor.len();
-                from = start;
-                let rest = &text[start..];
-                // Skip the key argument: up to the first top-level comma.
-                let Some(comma) = rest.find(',') else { continue };
-                let after = rest[comma + 1..].trim_start();
-                if let Some(literal) = after.strip_prefix('"') {
-                    if let Some(end) = literal.find('"') {
-                        let value = &literal[..end];
-                        if worth(value) {
-                            found.push((relative.clone(), line_of(&text, start), value.to_owned()));
-                        }
+/// Adds to `terms` every term `pattern` uses that `has` lacks, and the ones
+/// those use in turn, as `bundle` defines them.
+fn terms_of(pattern: &[Element], bundle: &Bundle, has: &Bundle, terms: &mut BTreeSet<String>) {
+    for element in pattern {
+        match element {
+            Element::Term(name) if !has.terms.contains_key(name) => {
+                if let Some(value) = bundle.terms.get(name) {
+                    if terms.insert(name.clone()) {
+                        terms_of(value, bundle, has, terms);
                     }
                 }
             }
-        }
-        // Markup: `text="…"` on an element, in `.rsx` files and `rsx!`.
-        let rsx_file = file.extension().is_some_and(|extension| extension == "rsx");
-        for (start, end) in crate::markup_edit::regions(&text, rsx_file) {
-            let region = &text[start..end];
-            let mut from = 0;
-            while let Some(at) = region[from..].find("text=\"") {
-                let value_start = from + at + "text=\"".len();
-                let Some(length) = region[value_start..].find('"') else { break };
-                let value = &region[value_start..value_start + length];
-                if worth(value) {
-                    found.push((
-                        relative.clone(),
-                        line_of(&text, start + value_start),
-                        value.to_owned(),
-                    ));
+            Element::Select { variants, .. } => {
+                for variant in variants {
+                    terms_of(&variant.pattern, bundle, has, terms);
                 }
-                from = value_start + length;
             }
+            _ => {}
         }
     }
-    Ok(found)
+}
+
+/// Term `name`'s entry as written in `text`. The parser keeps no lines for
+/// a term, so what is found is checked to read as `value`.
+fn term_text(text: &str, name: &str, value: &[Element]) -> Result<String> {
+    let mut entry = String::new();
+    for line in text.lines() {
+        let starts = line
+            .strip_prefix('-')
+            .and_then(|line| line.split_once('='))
+            .is_some_and(|(id, _)| id.trim() == name);
+        let continues =
+            !entry.is_empty() && (line.trim().is_empty() || line.starts_with([' ', '\t']));
+        if starts || continues {
+            entry.push_str(line);
+            entry.push('\n');
+        } else if !entry.is_empty() {
+            break;
+        }
+    }
+    let entry = entry.trim_end();
+    let reads = rustnative_i18n::parse(entry).is_ok_and(|read| {
+        read.terms.len() == 1 && read.terms.get(name).is_some_and(|found| found == value)
+    });
+    if reads {
+        Ok(entry.to_owned())
+    } else {
+        Err(Error::Failed(format!("the term `-{name}` could not be copied: add it by hand")))
+    }
+}
+
+/// Literal text where a message belongs: `(file, line, text)`. A file that
+/// cannot be read as Rust is an error, not a file without literals.
+fn literals(root: &Path, allow: &[String]) -> Result<Vec<(PathBuf, usize, String)>> {
+    let mut files = Vec::new();
+    for file in sources(root)? {
+        let relative = file.strip_prefix(root).unwrap_or(&file).to_path_buf();
+        let refused = |line: usize, why: String| {
+            Error::Usage(format!("{}:{line}: {why}", relative.display()))
+        };
+        let source = Source::read(&read(&file)?, &file, &root.join("src"))
+            .map_err(|(line, why)| refused(line, why))?;
+        let parsed = syn::parse_file(&source.code)
+            .map_err(|error| refused(error.span().start().line, error.to_string()))?;
+        files.push((relative, parsed));
+    }
+    Ok(shown_in(&files, allow)
+        .into_iter()
+        .map(|(file, literal)| (file, literal.line, literal.text))
+        .collect())
 }
 
 /// Runs `command` for the project around `here`.
@@ -288,7 +277,7 @@ fn literals(root: &Path, allow: &[String]) -> Result<Vec<(PathBuf, usize, String
 ///
 /// A catalogue does not parse, a file cannot be written, or (`lint`)
 /// literals were found.
-pub fn run(here: &Path, command: &I18nCommand) -> Result<()> {
+pub fn run(here: &Path, command: &I18nCommand, edits: Edits) -> Result<()> {
     let project = Project::find(here)?;
     let root = &project.root;
     let source = project.config.i18n.source.clone();
@@ -312,10 +301,11 @@ pub fn run(here: &Path, command: &I18nCommand) -> Result<()> {
                     first.file.display(),
                     first.line
                 );
-                println!("extract: added `{id}` to {}", source_path.display());
+                println!("extract: {} needs `{id}`", source_path.display());
             }
-            if !added.is_empty() {
-                append(&source_path, source_mark, &source_text, &added)?;
+            if !added.is_empty() && append(&source_path, source_mark, &source_text, &added, edits)?
+            {
+                println!("extract: wrote {}", source_path.display());
             }
             for id in known.iter().filter(|id| !uses.contains_key(*id)) {
                 println!("extract: `{id}` is never used");
@@ -323,11 +313,16 @@ pub fn run(here: &Path, command: &I18nCommand) -> Result<()> {
             Ok(())
         }
         I18nCommand::Merge => {
-            for locale in locales(root).into_iter().filter(|locale| *locale != source) {
+            for locale in locales(root)?.into_iter().filter(|locale| *locale != source) {
                 let path = catalogue_path(root, &locale);
                 let (mark, text) = read_catalogue(&path)?;
                 let translation = parse(&path, &text)?;
                 let mut added = String::new();
+                let mut terms = BTreeSet::new();
+                // What an earlier merge copied may lack them too.
+                for message in translation.messages.values() {
+                    terms_of(&message.pattern, &bundle, &translation, &mut terms);
+                }
                 for (id, message) in
                     bundle.messages.iter().filter(|(id, _)| !translation.messages.contains_key(*id))
                 {
@@ -340,10 +335,20 @@ pub fn run(here: &Path, command: &I18nCommand) -> Result<()> {
                         "# needs-translation\n{}\n\n",
                         entry_text(&source_text, message)
                     );
+                    terms_of(&message.pattern, &bundle, &translation, &mut terms);
                     println!("merge: {locale} needs `{id}`");
                 }
-                if !added.is_empty() {
-                    append(&path, mark, &text, &added)?;
+                // A copied message shows a term by name, so the term comes
+                // with it (L10-F26).
+                for name in &terms {
+                    let value = bundle.terms.get(name).map(Vec::as_slice).unwrap_or_default();
+                    added.push_str("# needs-translation\n");
+                    added.push_str(&term_text(&source_text, name, value)?);
+                    added.push_str("\n\n");
+                    println!("merge: {locale} needs `-{name}`");
+                }
+                if !added.is_empty() && append(&path, mark, &text, &added, edits)? {
+                    println!("merge: wrote {}", path.display());
                 }
                 for (id, message) in
                     translation.messages.iter().filter(|(id, _)| !known.contains(*id))
@@ -366,7 +371,7 @@ pub fn run(here: &Path, command: &I18nCommand) -> Result<()> {
                 }
                 None => println!("`{id}` is not used in src/"),
             }
-            for locale in locales(root) {
+            for locale in locales(root)? {
                 let path = catalogue_path(root, &locale);
                 let translation = parse(&path, &read_catalogue(&path)?.1)?;
                 let state =

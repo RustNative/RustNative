@@ -147,11 +147,35 @@ struct Site {
     context: Option<String>,
 }
 
-#[derive(Debug)]
-struct Edit {
-    start: usize,
+/// A change of the text that lowers it.
+#[derive(Debug, Clone)]
+pub(crate) struct Edit {
+    pub(crate) start: usize,
     end: usize,
     replacement: String,
+}
+
+impl Edit {
+    /// The same change in the text from `start` on.
+    pub(crate) fn back(&self, start: usize) -> Self {
+        let replacement = self.replacement.clone();
+        Self { start: self.start - start, end: self.end - start, replacement }
+    }
+}
+
+/// What a text was read as.
+pub(crate) struct Reading {
+    /// The changes that lower it, in order.
+    pub(crate) edits: Vec<Edit>,
+    /// Every problem found in it: with one, it does not lower.
+    pub(crate) errors: Vec<RsxError>,
+    /// Where a line starts after a top-level item: nothing before such a
+    /// place has a say in how what follows is read, nor the other way.
+    pub(crate) cuts: Vec<usize>,
+    /// Whether its end is such a place too.
+    pub(crate) closed: bool,
+    /// Where it declares a module of another file.
+    pub(crate) modules: Vec<usize>,
 }
 
 struct Scanner<'a> {
@@ -160,6 +184,10 @@ struct Scanner<'a> {
     sites: Vec<Site>,
     edits: Vec<Edit>,
     errors: Vec<RsxError>,
+    /// As in [`Reading`].
+    cuts: Vec<usize>,
+    closed: bool,
+    modules: Vec<usize>,
 }
 
 /// The function context a component element in this group may use.
@@ -217,6 +245,20 @@ pub(crate) fn on_own_thread<R: Send>(work: impl FnOnce() -> R + Send) -> R {
 }
 
 fn compile_here(source: &str, options: &CompileOptions) -> Result<RsxOutput, Vec<RsxError>> {
+    let reading = read(source, options)?;
+    if reading.errors.is_empty() {
+        Ok(apply_edits(source, &reading.edits, &options.source_path))
+    } else {
+        Err(reading.errors)
+    }
+}
+
+/// Reads `source`.
+///
+/// # Errors
+///
+/// The text does not lex, or nests too deeply to be read.
+pub(crate) fn read(source: &str, options: &CompileOptions) -> Result<Reading, Vec<RsxError>> {
     let tokens = TokenStream::from_str(source).map_err(|error| {
         let start = error.span().start();
         vec![RsxError { line: start.line, column: start.column + 1, message: error.to_string() }]
@@ -227,13 +269,18 @@ fn compile_here(source: &str, options: &CompileOptions) -> Result<RsxOutput, Vec
         let (line, column) = position(error.span());
         return Err(vec![RsxError { line, column, message: error.to_string() }]);
     }
-    let mut scanner =
-        Scanner { options, source, sites: Vec::new(), edits: Vec::new(), errors: Vec::new() };
+    let mut scanner = Scanner {
+        options,
+        source,
+        sites: Vec::new(),
+        edits: Vec::new(),
+        errors: Vec::new(),
+        cuts: Vec::new(),
+        closed: true,
+        modules: Vec::new(),
+    };
     scanner.scan(tokens, &FnContext::None, 0);
-    if !scanner.errors.is_empty() {
-        return Err(scanner.errors);
-    }
-    let mut edits: Vec<Edit> = scanner.edits;
+    let Scanner { mut edits, errors, cuts, closed, modules, .. } = scanner;
     let wrapper = options.wrapper.as_deref().unwrap_or("::rustnative_core::rsx!");
     for site in scanner.sites {
         let prefix = site
@@ -243,11 +290,11 @@ fn compile_here(source: &str, options: &CompileOptions) -> Result<RsxOutput, Vec
         edits.push(Edit { start: site.end, end: site.end, replacement: ")".to_owned() });
     }
     edits.sort_by_key(|edit| (edit.start, edit.end));
-    Ok(apply_edits(source, &edits, &options.source_path))
+    Ok(Reading { edits, errors, cuts, closed, modules })
 }
 
 #[allow(clippy::string_slice, reason = "edits start and end at token spans or at an ASCII `//!`")]
-fn apply_edits(source: &str, edits: &[Edit], path: &Path) -> RsxOutput {
+pub(crate) fn apply_edits(source: &str, edits: &[Edit], path: &Path) -> RsxOutput {
     let mut code = String::with_capacity(source.len() + edits.len() * 24);
     let mut map = SourceMap { source: path.display().to_string(), lines: BTreeMap::new() };
     // Where the end of `code` is, kept up to date as it grows rather than
@@ -334,6 +381,9 @@ impl Scanner<'_> {
         // The function whose signature was just read: its body's index in
         // `tokens`, and the context that body may use.
         let mut pending_fn: Option<(usize, FnContext)> = None;
+        // How far a token read so far was looked past, for the cuts between
+        // the items of the file.
+        let mut looked = 0;
         let mut index = 0;
         while index < tokens.len() {
             let token = &tokens[index];
@@ -345,6 +395,11 @@ impl Scanner<'_> {
                     Some(TokenTree::Punct(p)) if p.as_char() == '<' && p.spacing() == Spacing::Joint
                 );
                 if punct.as_char() == '<' && prev != Prev::Other && !shift {
+                    // How far this looks is not known here, so there is no
+                    // cut after a top-level one (`type A = <B as C>::D;`).
+                    if depth == 0 && starts_element(&tokens[index..]) {
+                        (looked, self.closed) = (usize::MAX, false);
+                    }
                     if let Some(consumed) = self.element_at(input, &tokens[index..], context, depth)
                     {
                         index += consumed.max(1);
@@ -366,6 +421,9 @@ impl Scanner<'_> {
                         }
                     };
                     self.scan_group(input, group, &inner_context, depth + 1)?;
+                    if depth == 0 {
+                        self.item_end(&tokens[index..], pending_fn.is_none() && index >= looked);
+                    }
                     prev = Prev::Other;
                     index += 1;
                     continue;
@@ -375,7 +433,13 @@ impl Scanner<'_> {
                     // `fn name` begins a function item; `fn(` is a
                     // function-pointer type, which has no body (L2-F37).
                     if name == "fn" && matches!(tokens.get(index + 1), Some(TokenTree::Ident(_))) {
-                        pending_fn = function_body(&tokens, index);
+                        pending_fn = match function_body(&tokens, index) {
+                            Ok(body) => Some(body),
+                            Err(end) => {
+                                looked = looked.max(end);
+                                None
+                            }
+                        };
                     } else if name == "mod" {
                         self.module_declaration(&tokens, index);
                     }
@@ -395,6 +459,9 @@ impl Scanner<'_> {
                 }
                 TokenTree::Literal(_) => prev = Prev::Other,
             }
+            if depth == 0 {
+                self.item_end(&tokens[index..], pending_fn.is_none() && index >= looked);
+            }
             input.step(|cursor| match cursor.token_tree() {
                 Some((_, next)) => Ok(((), next)),
                 None => Err(cursor.error("the scan lost its place")),
@@ -402,6 +469,35 @@ impl Scanner<'_> {
             index += 1;
         }
         Ok(())
+    }
+
+    /// Notes a cut after the first of the top-level `tokens` if an item can
+    /// end with it, nothing before it is still open (`settled`), and its line
+    /// ends there. A `<` starts no piece: what it is depends on the token
+    /// before it.
+    fn item_end(&mut self, tokens: &[TokenTree], settled: bool) {
+        let end = match tokens.first() {
+            Some(TokenTree::Group(group)) if group.delimiter() == Delimiter::Brace => {
+                group.span_close()
+            }
+            Some(token) if is_semicolon(token) => token.span(),
+            _ => {
+                self.closed = false;
+                return;
+            }
+        };
+        self.closed = settled;
+        let tag = matches!(tokens.get(1), Some(TokenTree::Punct(p)) if p.as_char() == '<');
+        if !settled || tag {
+            return;
+        }
+        let end = end.byte_range().end;
+        let rest = self.source.get(end..).unwrap_or_default();
+        if let Some((blank, after)) = rest.split_once('\n') {
+            if blank.trim().is_empty() && !after.is_empty() {
+                self.cuts.push(end + blank.len() + 1);
+            }
+        }
     }
 
     /// Enters the group next in `input` and scans its content.
@@ -535,6 +631,7 @@ impl Scanner<'_> {
         if semi.as_char() != ';' {
             return;
         }
+        self.modules.push(keyword.span().byte_range().start);
         let is_pub = |token: Option<&TokenTree>| matches!(token, Some(TokenTree::Ident(word)) if word == "pub");
         let item_start = match at.checked_sub(1).and_then(|before| tokens.get(before)) {
             Some(token) if is_pub(Some(token)) => token.span(),
@@ -639,6 +736,10 @@ fn module_base(path: &Path) -> PathBuf {
     }
 }
 
+fn is_semicolon(token: &TokenTree) -> bool {
+    matches!(token, TokenTree::Punct(punct) if punct.as_char() == ';')
+}
+
 /// Whether the tokens at a `<` may begin an element: `<` then an
 /// identifier or `>`.
 fn starts_element(tokens: &[TokenTree]) -> bool {
@@ -741,11 +842,16 @@ fn classify_punct(
 /// `ComponentContext` parameter it may use: the signature is read by
 /// `syn`, up to the first brace after which it parses (L2-F5: a generic
 /// bound's `Fn(u8)` is not the parameter list; a const generic's braces
-/// are not the body). `None` for a bodiless signature.
-fn function_body(tokens: &[TokenTree], at: usize) -> Option<(usize, FnContext)> {
+/// are not the body). For a signature without one, the token that ends it,
+/// or `usize::MAX` where nothing does.
+fn function_body(tokens: &[TokenTree], at: usize) -> Result<(usize, FnContext), usize> {
     for (offset, token) in tokens[at..].iter().enumerate() {
         match token {
-            TokenTree::Punct(punct) if punct.as_char() == ';' => return None,
+            TokenTree::Punct(punct) if punct.as_char() == ';' => return Err(at + offset),
+            // One still being typed, with the next item after it.
+            TokenTree::Ident(_) if offset > 0 && starts_item(tokens, at + offset) => {
+                return Err(at + offset);
+            }
             TokenTree::Group(group) if group.delimiter() == Delimiter::Brace => {
                 let signature: TokenStream = tokens[at..at + offset].iter().cloned().collect();
                 // A signature nesting past the budget (`-> &&…u8`, deep
@@ -757,13 +863,30 @@ fn function_body(tokens: &[TokenTree], at: usize) -> Option<(usize, FnContext)> 
                     <syn::Signature as syn::parse::Parse>::parse,
                 );
                 if let Ok(signature) = read {
-                    return Some((at + offset, context_parameter(&signature)));
+                    return Ok((at + offset, context_parameter(&signature)));
                 }
             }
             _ => {}
         }
     }
-    None
+    Err(usize::MAX)
+}
+
+/// Whether the word `tokens[at]` starts an item wherever it stands, so that
+/// no signature goes on past it. Not every word that starts one is here:
+/// `use`, `impl`, and `const` are found in signatures too, as is `fn` before
+/// a `(`.
+fn starts_item(tokens: &[TokenTree], at: usize) -> bool {
+    let Some(TokenTree::Ident(word)) = tokens.get(at) else { return false };
+    // `'type` is a lifetime to the lexer.
+    let quote = at.checked_sub(1).and_then(|before| tokens.get(before));
+    if matches!(quote, Some(TokenTree::Punct(punct)) if punct.as_char() == '\'') {
+        return false;
+    }
+    if word == "fn" {
+        return matches!(tokens.get(at + 1), Some(TokenTree::Ident(_)));
+    }
+    ["struct", "enum", "trait", "type", "mod", "pub"].iter().any(|item| word == item)
 }
 
 /// Whether `tokens` name `ComponentContext` anywhere.

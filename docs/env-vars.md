@@ -68,8 +68,9 @@ only), or **test only** (a test helper compiled into the library).
 | `AWS_LAMBDA_RUNTIME_API` | `rustnative-server/src/serverless.rs` | honoured: the Lambda runtime's address | Serverless entry. |
 | `AWS_LAMBDA_FUNCTION_MEMORY_SIZE` | `rustnative-server/src/serverless.rs` | honoured: the Lambda's memory limit | Serverless limits. |
 | `REQUEST_METHOD` | `rustnative-server/src/serverless.rs`, `rustnative-durable/src/edge.rs` | honoured: CGI/WAGI's request | The request's method. |
-| `PATH_INFO` | `rustnative-server/src/serverless.rs`, `rustnative-durable/src/edge.rs` | honoured: CGI/WAGI's request | The request's path. |
-| `X_RELATIVE_PATH` | `rustnative-server/src/serverless.rs` | honoured: WAGI's request | The request's path. |
+| `PATH_INFO` | `rustnative-server/src/serverless/path.rs` | honoured: CGI/WAGI's request | The request's path, which the host has decoded. |
+| `X_RAW_PATH_INFO` | `rustnative-server/src/serverless/path.rs` | honoured: WAGI's request | The request's path as it was sent; read before `PATH_INFO`, which a host decodes. |
+| `X_RELATIVE_PATH` | `rustnative-server/src/serverless/path.rs` | honoured: WAGI's request | The request's path. |
 | `QUERY_STRING` | `rustnative-server/src/serverless.rs` | honoured: CGI/WAGI's request | The request's query. |
 | `CONTENT_TYPE` | `rustnative-server/src/serverless.rs` | honoured: CGI/WAGI's request | The request's content type. |
 | `REMOTE_ADDR` | `rustnative-server/src/serverless.rs` | honoured: CGI/WAGI's request | The client's address. |

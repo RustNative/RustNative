@@ -1,6 +1,7 @@
 # The headless reference backend's budgets (`PLAN.md` Milestone 42). See
 # SCHEMA.md. Measured on the same reference machine as `windows.toml`; CI runs
 # them pinned to one core (`--low-end`).
+schema = 2
 target = "headless"
 
 [budget]

@@ -57,7 +57,8 @@ behave identically.
   makes one for the run, which in these shapes is one instance or one
   request, so set the key to sign in.
 - Configuration and secrets come from the environment per invocation. In the
-  edge shape the host sets them (`serve wagi --env NAME=VALUE`).
+  edge shape the host sets them (`serve wagi --env NAME` passes one
+  of its own on).
 - **Images** that pages register while rendering (`ImageStore`) have the
   same problem as modules. In the serverless shapes, serve images from the
   static export's files or a content network rather than through the
@@ -102,7 +103,13 @@ Gateway v2 event:
 
 - `--memory-mb` (reported, not enforced);
 - `--timeout`: an invocation not answered in time is `504`, and the instance
-  is replaced;
+  is replaced. The invocation is not delivered again;
+- one invocation runs at a time, and the time of one that waits starts with
+  its turn;
+- a reply the host would not accept (not JSON, or a body that is not the
+  base64 it says it is) is `502`;
+- an event over 6 MiB is `413`, and a reply over 6 MiB ends its invocation
+  with an error, as at the host: the caller is answered `502` at once;
 - `POST /2015-03-31/functions/function/invocations` invokes the function with
   a raw event, which is how a queue batch is tested.
 
@@ -115,9 +122,21 @@ an interpreter (`wasmi`), and enforces what an edge host enforces:
 - **Memory.** `--memory-mb` is a ceiling on linear memory. A request that
   grows past it is `503`, `x-rn-limit: memory`.
 - **Response size.** A response over `--response-kb` is `502`.
+- **Request size.** A request body over 6 MiB is `413`, whatever
+  `--response-kb` is. The module reads the limit in
+  `RUSTNATIVE_LIMIT_PAYLOAD_BYTES`.
+- **The path.** `PATH_INFO` is the path decoded, and `X_RAW_PATH_INFO` the
+  path as it was sent. On a host that sets no `X_RAW_PATH_INFO`, the
+  adapters encode `PATH_INFO` again (`serverless::path::sent`).
 - **The deadline** bounds the module's sleeps.
 - **Actors.** `--actors /actors/` runs requests for one actor id one at a
-  time.
+  time, however the id is spelled in the path.
+- **Headers.** A request header reaches the module as `HTTP_<NAME>`. One
+  with an underscore in its name is left out: `X-A_B` and `X-A-B` would be
+  the same variable.
+- **Configuration.** `--env NAME` passes a variable of the command's own
+  environment on. A value on the command line is refused, because other
+  programs can read it.
 
 A route over its fuel budget has two ways forward:
 
@@ -142,7 +161,10 @@ at a time, private storage, alarms) runs in two places:
   decides who may message which actor (`403` otherwise). Each request is an instance, the host routes one
   actor id to one instance at a time, storage is `rn_kv`
   (`actor/{id}/{key}`, `alarm/{id}`), and the host's scheduler calls
-  `POST /actors/{id}/alarm`.
+  `POST /actors/{id}/alarm`. The id is the path segment, decoded once: one
+  that is empty, not UTF-8, or holds a `/` or a control character is `400`,
+  before `authorize` is asked. A host that gives only the decoded path has
+  lost that a `/` was sent as `%2F`; no actor takes that message either.
 
 `examples/edge-actors` runs one collaborative document under both:
 `tests/local.rs`, and `crates/rustnative/tests/serverless.rs` on the edge.

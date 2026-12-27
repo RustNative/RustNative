@@ -16,7 +16,13 @@
 //! Every package carries the desktop entry (`<id>.desktop`: the name the
 //! launcher shows, the `%u` that hands a URL to the application, the URL
 //! schemes it handles, and the window class that matches its windows to
-//! it), the AppStream metadata software centres read, and the icon.
+//! it), the AppStream metadata software centres read, and the icon. What it
+//! depends on is read from the executable itself ([`super::depends`]).
+//!
+//! A terminal application's `bin/<name>` is a one-line script that starts
+//! the executable (in `lib/<name>/`) with `--tui`: the same executable may
+//! hold a desktop backend too, and it has to be told, however the
+//! application is started — by its desktop entry or by typing its name.
 //!
 //! The archives are reproducible: entries are sorted, every timestamp is
 //! `SOURCE_DATE_EPOCH` (or zero), and owners are root. They are stored
@@ -32,7 +38,8 @@ pub mod rpm;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use super::AppKind;
+use super::elf::Needs;
+use super::{AppKind, depends};
 use crate::config::Config;
 use crate::error::{Error, Result};
 
@@ -49,9 +56,26 @@ pub struct File {
 
 /// The time every entry carries: `SOURCE_DATE_EPOCH`, the reproducible-
 /// builds convention, or the epoch.
-fn timestamp() -> u64 {
-    std::env::var("SOURCE_DATE_EPOCH").ok().and_then(|value| value.parse().ok()).unwrap_or(0)
+///
+/// # Errors
+///
+/// [`Error::Usage`] if the variable is set and is not a number: a package
+/// dated 1970 is not what whoever set it asked for.
+fn timestamp() -> Result<u64> {
+    std::env::var_os("SOURCE_DATE_EPOCH").map_or(Ok(0), |value| timestamp_from(&value))
 }
+
+fn timestamp_from(value: &std::ffi::OsStr) -> Result<u64> {
+    value.to_str().and_then(|value| value.parse().ok()).ok_or_else(|| {
+        Error::Usage(format!(
+            "SOURCE_DATE_EPOCH is {}, not a number of seconds",
+            value.to_string_lossy()
+        ))
+    })
+}
+
+/// The largest number a tar header's eleven octal digits hold.
+const LARGEST: u64 = 0o77_777_777_777;
 
 /// An octal field of `width` bytes, NUL-terminated.
 fn octal(value: u64, width: usize) -> Vec<u8> {
@@ -61,9 +85,13 @@ fn octal(value: u64, width: usize) -> Vec<u8> {
 }
 
 /// A POSIX ustar archive of `files` (and the directories they are in),
-/// sorted by path.
-#[must_use]
-pub fn tar(files: &[File]) -> Vec<u8> {
+/// sorted by path, each dated `time`.
+///
+/// # Errors
+///
+/// [`Error::Failed`] naming a path, size, or time that the format has no
+/// room for: cut short, it would install as something else.
+pub fn tar(files: &[File], time: u64) -> Result<Vec<u8>> {
     let mut entries: Vec<(String, Option<&File>)> = Vec::new();
     for file in files {
         // Each parent directory, once, before what is in it.
@@ -82,28 +110,18 @@ pub fn tar(files: &[File]) -> Vec<u8> {
     entries.sort_by(|left, right| left.0.cmp(&right.0));
     entries.dedup_by(|left, right| left.0 == right.0);
 
-    let time = timestamp();
+    if time > LARGEST {
+        return Err(Error::Failed(format!("a tar archive cannot be dated {time}")));
+    }
     let mut out = Vec::new();
     for (path, file) in entries {
         let mut header = [0_u8; 512];
-        let (name, prefix) = if path.len() <= 100 {
-            (path.as_str(), "")
-        } else {
-            // ustar splits a long path at a `/` into prefix and name; the
-            // prefix holds 155 bytes, which may end inside a character.
-            let limit = (0..=path.len().min(155))
-                .rev()
-                .find(|&index| path.is_char_boundary(index))
-                .unwrap_or_default();
-            match path.get(..limit).and_then(|head| head.rfind('/')) {
-                Some(split) => (
-                    path.get(split + 1..).unwrap_or_default(),
-                    path.get(..split).unwrap_or_default(),
-                ),
-                None => (path.as_str(), ""),
-            }
-        };
-        header[..name.len().min(100)].copy_from_slice(&name.as_bytes()[..name.len().min(100)]);
+        let (name, prefix) = split_path(&path)
+            .ok_or_else(|| Error::Failed(format!("{path} is too long a path for a tar archive")))?;
+        if file.is_some_and(|file| file.data.len() as u64 > LARGEST) {
+            return Err(Error::Failed(format!("{path} is too large for a tar archive (8 GiB)")));
+        }
+        header[..name.len()].copy_from_slice(name.as_bytes());
         let (mode, size, kind) = match file {
             Some(file) => {
                 (if file.executable { 0o755 } else { 0o644 }, file.data.len() as u64, b'0')
@@ -120,8 +138,7 @@ pub fn tar(files: &[File]) -> Vec<u8> {
         header[263..265].copy_from_slice(b"00");
         header[265..269].copy_from_slice(b"root");
         header[297..301].copy_from_slice(b"root");
-        header[345..345 + prefix.len().min(155)]
-            .copy_from_slice(&prefix.as_bytes()[..prefix.len().min(155)]);
+        header[345..345 + prefix.len()].copy_from_slice(prefix.as_bytes());
         // The checksum is computed with its own field as spaces.
         header[148..156].copy_from_slice(b"        ");
         let checksum: u64 = header.iter().map(|byte| u64::from(*byte)).sum();
@@ -135,7 +152,18 @@ pub fn tar(files: &[File]) -> Vec<u8> {
     }
     // Two zero blocks end the archive.
     out.resize(out.len() + 1024, 0);
-    out
+    Ok(out)
+}
+
+/// `path` as ustar holds it: a name of at most 100 bytes, after a prefix of
+/// at most 155 that ends before a `/`. `None` when no `/` splits it so.
+fn split_path(path: &str) -> Option<(&str, &str)> {
+    if path.len() <= 100 {
+        return Some((path, ""));
+    }
+    path.match_indices('/')
+        .filter_map(|(at, _)| Some((path.get(at + 1..)?, path.get(..at)?)))
+        .find(|(name, prefix)| (1..=100).contains(&name.len()) && prefix.len() <= 155)
 }
 
 /// A gzip stream (RFC 1952) of `data` in stored deflate blocks: valid for
@@ -163,16 +191,22 @@ pub fn gzip_stored(data: &[u8]) -> Vec<u8> {
 }
 
 /// A `.deb`: an `ar` archive of `debian-binary`, `control.tar`, and
-/// `data.tar`, in that order (`deb(5)`).
-#[must_use]
-pub fn deb(control: &[File], data: &[File]) -> Vec<u8> {
-    let time = timestamp();
+/// `data.tar`, in that order (`deb(5)`), each dated `time`.
+///
+/// # Errors
+///
+/// As [`tar`], or [`Error::Failed`] if the package is too large.
+pub fn deb(control: &[File], data: &[File], time: u64) -> Result<Vec<u8>> {
     let mut out = b"!<arch>\n".to_vec();
     for (name, contents) in [
         ("debian-binary", b"2.0\n".to_vec()),
-        ("control.tar", tar(control)),
-        ("data.tar", tar(data)),
+        ("control.tar", tar(control, time)?),
+        ("data.tar", tar(data, time)?),
     ] {
+        // Ten decimal digits, and twelve for the time, which `tar` checked.
+        if contents.len() as u64 > 9_999_999_999 {
+            return Err(Error::Failed("a .deb holds less than 10 GB".to_owned()));
+        }
         let header =
             format!("{name:<16}{time:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 100_644, contents.len());
         out.extend_from_slice(header.as_bytes());
@@ -181,7 +215,7 @@ pub fn deb(control: &[File], data: &[File]) -> Vec<u8> {
             out.push(b'\n');
         }
     }
-    out
+    Ok(out)
 }
 
 /// The Debian architecture this build is for.
@@ -217,20 +251,44 @@ pub fn pacman_architecture() -> &'static str {
     }
 }
 
-/// The desktop entry (`<id>.desktop`).
+/// A desktop entry's string value. The specification gives a backslash,
+/// a line break, and a leading space their own escapes; a raw line break
+/// would start another key.
+fn desktop_string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (at, character) in text.chars().enumerate() {
+        match character {
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            ' ' if at == 0 => out.push_str("\\s"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The desktop entry (`<id>.desktop`). Its `Exec` needs no quoting: the
+/// command is `app.name`, which holds only letters, digits, `-`, and `_`.
 #[must_use]
 pub fn desktop_entry(config: &Config, kind: AppKind) -> String {
     let app = &config.app;
     let mut entry = match kind {
         AppKind::Desktop => format!(
             "[Desktop Entry]\nType=Application\nVersion=1.5\nName={}\nExec={} %u\nIcon={}\nTerminal=false\nStartupNotify=true\nStartupWMClass={}\nCategories=Utility;\n",
-            app.display_name, app.name, app.id, app.id
+            desktop_string(&app.display_name),
+            app.name,
+            app.id,
+            app.id
         ),
         // A terminal application opens in the desktop's terminal: it has no
         // window of its own to announce or to match.
         AppKind::Terminal => format!(
             "[Desktop Entry]\nType=Application\nVersion=1.5\nName={}\nExec={} %u\nIcon={}\nTerminal=true\nCategories=Utility;ConsoleOnly;\n",
-            app.display_name, app.name, app.id
+            desktop_string(&app.display_name),
+            app.name,
+            app.id
         ),
     };
     if let Some(description) = &app.description {
@@ -238,7 +296,7 @@ pub fn desktop_entry(config: &Config, kind: AppKind) -> String {
             clippy::let_underscore_must_use,
             reason = "formatting into a `String` cannot fail"
         )]
-        let _ = writeln!(entry, "Comment={description}");
+        let _ = writeln!(entry, "Comment={}", desktop_string(description));
     }
     if !app.url_schemes.is_empty() {
         entry.push_str("MimeType=");
@@ -261,11 +319,11 @@ fn xml_escape(text: &str) -> String {
 /// The AppStream metadata (`<id>.metainfo.xml`) software centres read.
 ///
 /// It carries what `appstreamcli validate` requires of a desktop
-/// application — a description, and a date on each release (the package's
-/// own timestamp, so the file stays reproducible) — because GNOME Software
+/// application — a description, and a date on each release (`time`, the
+/// package's own, so the file stays reproducible) — because GNOME Software
 /// and Discover leave out a component that fails validation.
 #[must_use]
-pub fn metainfo(config: &Config, kind: AppKind) -> String {
+pub fn metainfo(config: &Config, kind: AppKind, time: u64) -> String {
     let app = &config.app;
     let summary = app.description.as_deref().unwrap_or(&app.display_name);
     // A terminal application is a console application to AppStream, found
@@ -286,12 +344,18 @@ pub fn metainfo(config: &Config, kind: AppKind) -> String {
         name = xml_escape(&app.display_name),
         summary = xml_escape(summary),
         version = xml_escape(&app.version),
-        date = iso_date(timestamp()),
+        date = iso_date(time),
     )
 }
 
 /// `seconds` since the epoch as an ISO 8601 date (`YYYY-MM-DD`, UTC).
 fn iso_date(seconds: u64) -> String {
+    let (year, month, day) = civil_date(seconds);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// The year, month, and day of `seconds` since the epoch, in UTC.
+pub(crate) fn civil_date(seconds: u64) -> (i64, i64, i64) {
     // Howard Hinnant's days-to-civil, on days since 1970-01-01.
     let days = i64::try_from(seconds / 86_400).unwrap_or(i64::MAX / 2) + 719_468;
     let era = days.div_euclid(146_097);
@@ -303,7 +367,7 @@ fn iso_date(seconds: u64) -> String {
     let day = day_of_year - (153 * shifted_month + 2) / 5 + 1;
     let month = if shifted_month < 10 { shifted_month + 3 } else { shifted_month - 9 };
     let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
+    (year, month, day)
 }
 
 /// The Debian package name: lower case, `[a-z0-9+.-]`.
@@ -314,37 +378,106 @@ fn package_name(name: &str) -> String {
         .collect()
 }
 
-/// The `control` file.
+/// Who made the package, as Debian's `Maintainer` and the other formats'
+/// packager are written: `Name <address>`. `app.publisher` is an X.500 name
+/// for Windows (`CN=Example Ltd, O=Example`), whose `CN` is the name, unless
+/// it is already written this way.
+fn packager(config: &Config) -> String {
+    let publisher = config.app.publisher.as_deref().unwrap_or("unknown");
+    if publisher.contains('<') {
+        return publisher.to_owned();
+    }
+    format!("{} <unknown@localhost>", super::msix::publisher_display_name(publisher))
+}
+
+/// The `control` file. Its fields are one line each; the configuration
+/// refuses a line break in any of them (`Config::validate`).
 #[must_use]
-pub fn control(config: &Config, installed_kib: u64, kind: AppKind) -> String {
+pub fn control(config: &Config, installed_kib: u64, needs: &Needs) -> String {
     let app = &config.app;
     let summary = app.description.as_deref().unwrap_or(&app.display_name);
-    let depends = kind.deb_depends();
+    let depends = depends::debian(needs)
+        .into_iter()
+        .map(|(name, oldest)| match oldest {
+            Some(oldest) => format!("{name} (>= {oldest})"),
+            None => name,
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let depends = if depends.is_empty() { String::new() } else { format!("Depends: {depends}\n") };
     format!(
-        "Package: {}\nVersion: {}\nArchitecture: {}\nMaintainer: {}\nInstalled-Size: {installed_kib}\nDepends: {depends}\nSection: misc\nPriority: optional\nDescription: {summary}\n",
+        "Package: {}\nVersion: {}\nArchitecture: {}\nMaintainer: {}\nInstalled-Size: {installed_kib}\n{depends}Section: misc\nPriority: optional\nDescription: {summary}\n",
         package_name(&app.name),
         app.version,
         debian_architecture(),
-        app.publisher.as_deref().unwrap_or("unknown <unknown@localhost>"),
+        packager(config),
     )
+}
+
+/// What a package is made of, read and checked once for every format.
+struct Contents {
+    executable: Vec<u8>,
+    /// What the executable needs installed.
+    needs: Needs,
+    /// The icon, its folder in the hicolor theme, and its extension.
+    icon: Option<(Vec<u8>, String, &'static str)>,
+    /// The time every file carries.
+    time: u64,
+}
+
+impl Contents {
+    fn read(executable: &Path, icon: Option<&Path>) -> Result<Self> {
+        let data = read(executable, "the built executable")?;
+        let needs = super::elf::needs(&data).ok_or_else(|| {
+            Error::Failed(format!("{} is not a Linux executable", executable.display()))
+        })?;
+        for library in depends::unknown(&needs) {
+            eprintln!(
+                "package: warning: the application links {library}, which no .deb or pacman \
+                 package is known for: those packages will not ask for it"
+            );
+        }
+        let icon = icon
+            .map(|path| {
+                let data = read(path, "the icon")?;
+                let (folder, extension) = icon_slot(&data).ok_or_else(|| {
+                    Error::Usage(format!(
+                        "app.icon {} is neither a PNG nor an SVG, which are what a Linux \
+                         desktop shows",
+                        path.display()
+                    ))
+                })?;
+                Ok::<_, Error>((data, folder, extension))
+            })
+            .transpose()?;
+        Ok(Self { executable: data, needs, icon, time: timestamp()? })
+    }
 }
 
 /// The files the application installs, under `prefix` (`usr/` in a
 /// `.deb`, nothing in a tarball), with the icon if it has one.
-fn installed_files(
-    config: &Config,
-    kind: AppKind,
-    executable: &[u8],
-    icon: Option<&[u8]>,
-    prefix: &str,
-) -> Vec<File> {
+fn installed_files(config: &Config, kind: AppKind, contents: &Contents, prefix: &str) -> Vec<File> {
     let app = &config.app;
-    let mut files = vec![
-        File {
-            path: format!("{prefix}bin/{}", app.name),
-            data: executable.to_vec(),
-            executable: true,
-        },
+    let name = &app.name;
+    let program = |path: String, data: Vec<u8>| File { path, data, executable: true };
+    let mut files = match kind {
+        AppKind::Desktop => {
+            vec![program(format!("{prefix}bin/{name}"), contents.executable.clone())]
+        }
+        AppKind::Terminal => vec![
+            // Found from where the script is, so an unpacked tarball and an
+            // AppImage run too. `name` needs no quoting (`Config::validate`).
+            program(
+                format!("{prefix}bin/{name}"),
+                format!(
+                    "#!/bin/sh\nexec \"$(dirname \"$(readlink -f \"$0\")\")/../lib/{name}/{name}\" --tui \"$@\"\n"
+                )
+                .into_bytes(),
+            ),
+            program(format!("{prefix}lib/{name}/{name}"), contents.executable.clone()),
+        ],
+    };
+    files.extend([
         File {
             path: format!("{prefix}share/applications/{}.desktop", app.id),
             data: desktop_entry(config, kind).into_bytes(),
@@ -352,15 +485,14 @@ fn installed_files(
         },
         File {
             path: format!("{prefix}share/metainfo/{}.metainfo.xml", app.id),
-            data: metainfo(config, kind).into_bytes(),
+            data: metainfo(config, kind, contents.time).into_bytes(),
             executable: false,
         },
-    ];
-    if let Some(icon) = icon {
-        let (folder, extension) = icon_slot(icon);
+    ]);
+    if let Some((icon, folder, extension)) = &contents.icon {
         files.push(File {
             path: format!("{prefix}share/icons/hicolor/{folder}/apps/{}.{extension}", app.id),
-            data: icon.to_vec(),
+            data: icon.clone(),
             executable: false,
         });
     }
@@ -368,19 +500,17 @@ fn installed_files(
 }
 
 /// Where an icon goes in the hicolor theme: a PNG by its width, an SVG as
-/// scalable.
-fn icon_slot(icon: &[u8]) -> (String, &'static str) {
+/// scalable. `None` for anything else (an `.ico`, say): installed under
+/// either name, no desktop could show it.
+fn icon_slot(icon: &[u8]) -> Option<(String, &'static str)> {
     if icon.starts_with(b"\x89PNG\r\n\x1a\n") && icon.len() >= 24 {
         let width = u32::from_be_bytes([icon[16], icon[17], icon[18], icon[19]]);
-        (format!("{width}x{width}"), "png")
-    } else {
-        ("scalable".to_owned(), "svg")
+        return Some((format!("{width}x{width}"), "png"));
     }
-}
-
-fn write(path: &Path, data: &[u8]) -> Result<()> {
-    std::fs::write(path, data)
-        .map_err(|cause| Error::Io { what: format!("write {}", path.display()), cause })
+    // An XML declaration, comments, and a DOCTYPE may come before the root.
+    let text = std::str::from_utf8(icon).ok()?;
+    let starts = text.trim_start_matches('\u{feff}').trim_start().starts_with('<');
+    (starts && text.contains("<svg")).then(|| ("scalable".to_owned(), "svg"))
 }
 
 fn read(path: &Path, what: &str) -> Result<Vec<u8>> {
@@ -400,13 +530,12 @@ pub fn build_deb(
     config: &Config,
     kind: AppKind,
 ) -> Result<PathBuf> {
-    let binary = read(executable, "the built executable")?;
-    let icon = icon.map(|icon| read(icon, "the icon")).transpose()?;
-    let data = installed_files(config, kind, &binary, icon.as_deref(), "./usr/");
+    let contents = Contents::read(executable, icon)?;
+    let data = installed_files(config, kind, &contents, "./usr/");
     let installed: u64 = data.iter().map(|file| file.data.len() as u64).sum::<u64>().div_ceil(1024);
     let control_files = [File {
         path: "./control".to_owned(),
-        data: control(config, installed, kind).into_bytes(),
+        data: control(config, installed, &contents.needs).into_bytes(),
         executable: false,
     }];
     let path = output.join(format!(
@@ -415,7 +544,7 @@ pub fn build_deb(
         config.app.version,
         debian_architecture()
     ));
-    write(&path, &deb(&control_files, &data))?;
+    crate::files::write(&path, deb(&control_files, &data, contents.time)?)?;
     Ok(path)
 }
 
@@ -431,9 +560,8 @@ pub fn build_rpm(
     config: &Config,
     kind: AppKind,
 ) -> Result<PathBuf> {
-    let binary = read(executable, "the built executable")?;
-    let icon = icon.map(|icon| read(icon, "the icon")).transpose()?;
-    let files = installed_files(config, kind, &binary, icon.as_deref(), "usr/");
+    let contents = Contents::read(executable, icon)?;
+    let files = installed_files(config, kind, &contents, "usr/");
     let name = package_name(&config.app.name);
     let package = rpm::rpm(
         &rpm::Metadata {
@@ -441,15 +569,15 @@ pub fn build_rpm(
             version: &config.app.version,
             release: "1",
             summary: config.app.description.as_deref().unwrap_or(&config.app.display_name),
-            packager: config.app.publisher.as_deref().unwrap_or("unknown"),
+            packager: &packager(config),
             arch: rpm_architecture(),
-            requires: kind.rpm_requires(),
+            requires: &depends::rpm(&contents.needs),
         },
         &files,
-        timestamp(),
-    );
+        contents.time,
+    )?;
     let path = output.join(format!("{name}-{}-1.{}.rpm", config.app.version, rpm_architecture()));
-    write(&path, &package)?;
+    crate::files::write(&path, &package)?;
     Ok(path)
 }
 
@@ -465,9 +593,8 @@ pub fn build_pacman(
     config: &Config,
     kind: AppKind,
 ) -> Result<PathBuf> {
-    let binary = read(executable, "the built executable")?;
-    let icon = icon.map(|icon| read(icon, "the icon")).transpose()?;
-    let files = installed_files(config, kind, &binary, icon.as_deref(), "usr/");
+    let contents = Contents::read(executable, icon)?;
+    let files = installed_files(config, kind, &contents, "usr/");
     let name = package_name(&config.app.name);
     let package = pacman::package(
         &pacman::Metadata {
@@ -475,16 +602,16 @@ pub fn build_pacman(
             version: &config.app.version,
             release: "1",
             description: config.app.description.as_deref().unwrap_or(&config.app.display_name),
-            packager: config.app.publisher.as_deref().unwrap_or("Unknown Packager"),
+            packager: &packager(config),
             arch: pacman_architecture(),
-            depends: kind.pacman_depends(),
+            depends: &depends::arch(&contents.needs),
         },
         &files,
-        timestamp(),
-    );
+        contents.time,
+    )?;
     let path =
         output.join(format!("{name}-{}-1-{}.pkg.tar", config.app.version, pacman_architecture()));
-    write(&path, &package)?;
+    crate::files::write(&path, &package)?;
     Ok(path)
 }
 
@@ -500,17 +627,16 @@ pub fn build_tar(
     config: &Config,
     kind: AppKind,
 ) -> Result<PathBuf> {
-    let binary = read(executable, "the built executable")?;
-    let icon = icon.map(|icon| read(icon, "the icon")).transpose()?;
+    let contents = Contents::read(executable, icon)?;
     let root = format!("{}-{}/", config.app.name, config.app.version);
-    let files = installed_files(config, kind, &binary, icon.as_deref(), &root);
+    let files = installed_files(config, kind, &contents, &root);
     let path = output.join(format!(
         "{}-{}-linux-{}.tar",
         config.app.name,
         config.app.version,
         std::env::consts::ARCH
     ));
-    write(&path, &tar(&files))?;
+    crate::files::write(&path, tar(&files, contents.time)?)?;
     Ok(path)
 }
 
@@ -535,20 +661,19 @@ pub fn build_appimage(
                 .to_owned(),
         cause: None,
     })?;
-    let binary = read(executable, "the built executable")?;
-    let icon = icon.map(|icon| read(icon, "the icon")).transpose()?;
+    let contents = Contents::read(executable, icon)?;
     let appdir = output.join(format!("{}.AppDir", config.app.name));
     crate::error::clear_directory(&appdir)?;
-    let mut files = installed_files(config, kind, &binary, icon.as_deref(), "usr/");
+    let mut files = installed_files(config, kind, &contents, "usr/");
     // The AppDir's root holds the desktop entry, the icon, and `AppRun`.
     files.push(File {
         path: format!("{}.desktop", config.app.id),
         data: desktop_entry(config, kind).into_bytes(),
         executable: false,
     });
-    if let Some(icon) = &icon {
+    if let Some((icon, _, extension)) = &contents.icon {
         files.push(File {
-            path: format!("{}.{}", config.app.id, icon_slot(icon).1),
+            path: format!("{}.{extension}", config.app.id),
             data: icon.clone(),
             executable: false,
         });
@@ -570,7 +695,7 @@ pub fn build_appimage(
                 cause,
             })?;
         }
-        write(&path, &file.data)?;
+        crate::files::write(&path, &file.data)?;
         #[cfg(unix)]
         if file.executable {
             use std::os::unix::fs::PermissionsExt as _;
@@ -585,28 +710,24 @@ pub fn build_appimage(
         config.app.version,
         std::env::consts::ARCH
     ));
-    let status = std::process::Command::new(&tool)
-        .arg(&appdir)
-        .arg(&path)
-        .env("ARCH", std::env::consts::ARCH)
-        .status()
-        .map_err(|cause| Error::Io { what: "run appimagetool".to_owned(), cause })?;
-    if !status.success() {
-        return Err(Error::Io {
-            what: "build the AppImage".to_owned(),
-            cause: std::io::Error::other(format!("appimagetool exited with {status}")),
-        });
-    }
+    crate::files::produce(&path, |partial| {
+        crate::toolchain::checked(
+            "appimagetool",
+            "put it on PATH",
+            std::process::Command::new(&tool)
+                .arg(&appdir)
+                .arg(partial)
+                .env("ARCH", std::env::consts::ARCH),
+        )
+    })?;
     Ok(path)
 }
 
 /// `program` on `PATH`.
 #[must_use]
 pub fn which(program: &str) -> Option<PathBuf> {
-    std::env::var_os("PATH")?
-        .to_str()?
-        .split(':')
-        .map(|dir| Path::new(dir).join(program))
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|folder| folder.join(program))
         .find(|path| path.is_file())
 }
 
@@ -656,18 +777,195 @@ mod tests {
         config
     }
 
+    fn needs(libraries: &[&str]) -> Needs {
+        super::super::elf::needs(&super::super::elf::sample(libraries)).unwrap()
+    }
+
     #[test]
-    fn a_terminal_application_opens_in_a_terminal_and_needs_only_the_c_library() {
+    fn a_terminal_application_opens_in_a_terminal() {
         let entry = desktop_entry(&config(), AppKind::Terminal);
         assert!(entry.contains("Terminal=true\n") && entry.contains("ConsoleOnly;"), "{entry}");
         assert!(!entry.contains("StartupWMClass"), "it has no window to match");
-        let info = metainfo(&config(), AppKind::Terminal);
+        let info = metainfo(&config(), AppKind::Terminal, 0);
         assert!(info.contains("<component type=\"console-application\">"));
         assert!(info.contains("<binary>notes</binary>"), "{info}");
-        let control = control(&config(), 12, AppKind::Terminal);
-        assert!(control.contains("Depends: libc6\n") && !control.contains("gtk"), "{control}");
-        assert_eq!(AppKind::Terminal.rpm_requires(), &[("glibc", None)]);
-        assert!(!AppKind::Terminal.pacman_depends().iter().any(|(name, _)| name.contains("gtk")));
+    }
+
+    // L10-F20, L10.13: every format, for a terminal application whose
+    // executable links GTK, as the project template's does.
+    #[test]
+    fn a_terminal_package_asks_for_what_its_binary_links_and_starts_it_in_the_terminal() {
+        let (directory, executable) = scratch("terminal");
+        let control = control(&config(), 12, &needs(&["libgtk-4.so.1", "libc.so.6"]));
+        assert!(control.contains("\nDepends: libgtk-4-1 (>= 4.14), libc6\n"), "{control}");
+        let plain = control_line(&needs(&["libc.so.6"]));
+        assert_eq!(plain.as_deref(), Some("Depends: libc6"));
+        assert_eq!(control_line(&needs(&[])), None, "a static executable needs nothing");
+        for (build, declared) in [
+            (build_deb as Build, "libgtk-4-1 (>= 4.14)"),
+            (build_pacman, "depend = gtk4>=4.14\n"),
+            // A tarball declares nothing.
+            (build_tar, ""),
+        ] {
+            let path =
+                build(&directory, &executable, None, &config(), AppKind::Terminal).expect("built");
+            let package = std::fs::read(&path).unwrap();
+            let text = String::from_utf8_lossy(&package);
+            assert!(text.contains("lib/notes/notes\" --tui \"$@\"\n"), "{}", path.display());
+            assert!(text.contains(declared), "{} declares {declared}", path.display());
+        }
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    type Build = fn(&Path, &Path, Option<&Path>, &Config, AppKind) -> Result<PathBuf>;
+
+    fn control_line(needs: &Needs) -> Option<String> {
+        let control = control(&config(), 12, needs);
+        control.lines().find(|line| line.starts_with("Depends:")).map(str::to_owned)
+    }
+
+    // L10.13: started as the desktop entry and a shell start it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unpacked_terminal_application_is_started_with_tui() {
+        let Some(tar) = tool_or_skip("tar") else { return };
+        // Any executable that prints its arguments; Alpine's is a link to
+        // busybox, which goes by the name it is run as. So does Ubuntu's,
+        // which keeps the one that does not beside it.
+        let gnu = Path::new("/usr/bin/gnuecho");
+        let echo = if gnu.exists() { gnu } else { Path::new("/bin/echo") };
+        let echo = std::fs::canonicalize(echo).unwrap();
+        if echo.file_name().is_none_or(|name| name != "echo" && name != "gnuecho") {
+            eprintln!("skipped: {} is not echo itself", echo.display());
+            return;
+        }
+        let (directory, _) = scratch("unpacked");
+        let path = build_tar(&directory, &echo, None, &config(), AppKind::Terminal).expect("built");
+        let unpacked = std::process::Command::new(tar)
+            .arg("-xf")
+            .arg(&path)
+            .arg("-C")
+            .arg(&directory)
+            .status()
+            .unwrap();
+        assert!(unpacked.success());
+        let installed = directory.join(format!("notes-{}/bin/notes", config().app.version));
+        let output =
+            std::process::Command::new(installed).arg("notes://a b").output().expect("starts");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "--tui notes://a b\n");
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    // L10-F8, L10-F16 (3)
+    #[test]
+    fn no_text_can_add_a_key_to_the_desktop_entry() {
+        let mut config = config();
+        config.app.display_name = " Notes\nExec=evil".to_owned();
+        config.app.description = Some("a\\b\r\nHidden=true".to_owned());
+        let entry = desktop_entry(&config, AppKind::Desktop);
+        assert_eq!(entry.lines().filter(|line| line.starts_with("Exec=")).count(), 1, "{entry}");
+        assert!(entry.contains("Name=\\sNotes\\nExec=evil\n"), "{entry}");
+        assert!(entry.contains("Comment=a\\\\b\\r\\nHidden=true\n"), "{entry}");
+    }
+
+    // L10-F16 (3)
+    #[test]
+    fn an_icon_is_installed_as_what_it_is() {
+        let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        png.extend_from_slice(&[0, 0, 1, 0, 0, 0, 1, 0]);
+        assert_eq!(icon_slot(&png), Some(("256x256".to_owned(), "png")));
+        let svg = b"<?xml version=\"1.0\"?>\n<!-- by hand -->\n<svg/>";
+        assert_eq!(icon_slot(svg), Some(("scalable".to_owned(), "svg")));
+        assert_eq!(icon_slot(b"\0\0\x01\0\x01\0"), None, "an .ico was installed as .svg");
+        assert_eq!(icon_slot(b"see <svg"), None);
+    }
+
+    // Task 9.2
+    #[test]
+    fn a_malformed_source_date_epoch_is_refused() {
+        assert_eq!(timestamp_from("1700000000".as_ref()).unwrap(), 1_700_000_000);
+        for value in ["", "yesterday", "-1", "1.5"] {
+            assert!(timestamp_from(value.as_ref()).is_err(), "{value:?}");
+        }
+    }
+
+    // Task 9.2: the same inputs give the same bytes, in every format this
+    // module writes itself, wherever and whenever they are packaged.
+    #[test]
+    fn every_format_is_reproducible() {
+        let (first, executable) = scratch("reproducible-1");
+        let (second, copy) = scratch("reproducible-2");
+        std::fs::File::options()
+            .write(true)
+            .open(&copy)
+            .unwrap()
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)
+            .unwrap();
+        for build in [build_deb as Build, build_rpm, build_pacman, build_tar] {
+            for kind in [AppKind::Desktop, AppKind::Terminal] {
+                let one = build(&first, &executable, None, &config(), kind).unwrap();
+                let two = build(&second, &copy, None, &config(), kind).unwrap();
+                assert_eq!(one.file_name(), two.file_name());
+                assert!(
+                    std::fs::read(&one).unwrap() == std::fs::read(&two).unwrap(),
+                    "{} differs between two builds",
+                    one.display()
+                );
+            }
+        }
+        std::fs::remove_dir_all(&first).unwrap();
+        std::fs::remove_dir_all(&second).unwrap();
+    }
+
+    // Task 9.3: Ctrl+C in the middle of a package, in every format this
+    // module writes itself: what is there is the whole package or none.
+    #[test]
+    fn killed_packaging_leaves_whole_packages() {
+        const TARGET: &str = "RUSTNATIVE_TEST_KILLED_PACKAGING";
+        const FORMATS: [Build; 4] = [build_deb, build_rpm, build_pacman, build_tar];
+        let package = |folder: &Path, executable: &Path| {
+            FORMATS.map(|build| {
+                build(folder, executable, None, &config(), AppKind::Desktop).expect("built")
+            })
+        };
+        if let Some(folder) = std::env::var_os(TARGET) {
+            // The child: it packages until it is killed.
+            let folder = PathBuf::from(folder);
+            loop {
+                package(&folder, &folder.join("notes"));
+            }
+        }
+        let (whole, executable) = scratch("killed-whole");
+        let (folder, copy) = scratch("killed");
+        // Large enough that much of the time is spent writing.
+        let mut program = std::fs::read(&executable).unwrap();
+        program.extend((0..1_u32 << 18).flat_map(u32::to_le_bytes));
+        std::fs::write(&executable, &program).unwrap();
+        std::fs::write(&copy, &program).unwrap();
+        let wanted = package(&whole, &executable);
+        for round in 0..6 {
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "package::linux::tests::killed_packaging_leaves_whole_packages"])
+                .env(TARGET, &folder)
+                .stdout(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let last = folder.join(wanted[3].file_name().unwrap());
+            let limit = std::time::Instant::now() + std::time::Duration::from_secs(120);
+            while !last.exists() && std::time::Instant::now() < limit {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            // Then somewhere else in a later pass each time.
+            std::thread::sleep(std::time::Duration::from_millis(300 + 71 * round));
+            child.kill().unwrap();
+            child.wait().unwrap();
+            for path in &wanted {
+                let found = std::fs::read(folder.join(path.file_name().unwrap())).unwrap();
+                assert!(found == std::fs::read(path).unwrap(), "{} is not whole", path.display());
+            }
+        }
+        std::fs::remove_dir_all(&whole).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]
@@ -682,10 +980,10 @@ mod tests {
         ] {
             assert!(entry.lines().any(|candidate| candidate == line), "{line} in\n{entry}");
         }
-        let info = metainfo(&config(), AppKind::Desktop);
+        let info = metainfo(&config(), AppKind::Desktop, 951_782_400);
         assert!(info.contains("<summary>Take notes &amp; keep them</summary>"));
         assert!(info.contains("<description>\n    <p>Take notes &amp; keep them</p>"));
-        assert!(info.contains(&format!("date=\"{}\"", iso_date(timestamp()))), "{info}");
+        assert!(info.contains("date=\"2000-02-29\""), "{info}");
     }
 
     #[test]
@@ -720,7 +1018,7 @@ mod tests {
         let Some(tool) = tool_or_skip("appstreamcli") else { return };
         let (directory, _) = scratch("metainfo");
         let path = directory.join("com.example.Notes.metainfo.xml");
-        std::fs::write(&path, metainfo(&config(), AppKind::Desktop)).expect("written");
+        std::fs::write(&path, metainfo(&config(), AppKind::Desktop, 0)).expect("written");
         let output = std::process::Command::new(tool)
             .args(["validate", "--no-net"])
             .arg(&path)
@@ -741,8 +1039,9 @@ mod tests {
 
     #[test]
     fn a_tar_header_is_valid_ustar_and_files_are_block_aligned() {
-        let archive =
-            tar(&[File { path: "a/b.txt".to_owned(), data: b"hello".to_vec(), executable: false }]);
+        let file = File { path: "a/b.txt".to_owned(), data: b"hello".to_vec(), executable: false };
+        let archive = tar(std::slice::from_ref(&file), 0).unwrap();
+        let again = tar(&[file], 0).unwrap();
         // A directory entry, the file's header and one data block, and the end.
         assert_eq!(archive.len(), 512 + 512 + 512 + 1024);
         assert_eq!(&archive[..2], b"a/");
@@ -760,21 +1059,35 @@ mod tests {
             "the header checksum"
         );
         assert_eq!(&archive[1024..1029], b"hello");
-        assert_eq!(
-            tar(&[File { path: "a/b.txt".to_owned(), data: b"hello".to_vec(), executable: false }]),
-            archive,
-            "reproducible"
-        );
+        assert_eq!(again, archive, "reproducible");
     }
 
     #[test]
     fn a_long_non_ascii_path_splits_at_a_slash_not_inside_a_character() {
-        // Byte 155, where the ustar prefix ends, is inside an `é`.
-        let path = format!("a/{}/x", "é".repeat(80));
-        let archive = tar(&[File { path, data: Vec::new(), executable: false }]);
-        // The entries are `a/`, `a/é…/`, and the file; the second one's
-        // prefix is `a`.
-        assert_eq!(&archive[512 + 345..512 + 347], b"a\0");
+        let folder = "é".repeat(45);
+        let path = format!("a/{folder}/{folder}/x");
+        let archive = tar(&[File { path, data: Vec::new(), executable: false }], 0).unwrap();
+        // The entries are `a/`, `a/é…/`, `a/é…/é…/`, and the file; the third
+        // one's prefix is `a/é…`.
+        let prefix = format!("a/{folder}\0");
+        assert_eq!(&archive[1024 + 345..1024 + 345 + prefix.len()], prefix.as_bytes());
+    }
+
+    // L10-F16: a name cut to fit would install under another path.
+    #[test]
+    fn a_path_ustar_cannot_hold_is_refused() {
+        let long = "x".repeat(101);
+        for path in [long.clone(), format!("a/{long}"), format!("{long}{long}/x")] {
+            let file = File { path: path.clone(), data: Vec::new(), executable: false };
+            let error = tar(&[file], 0).unwrap_err().to_string();
+            assert!(error.contains("too long"), "{path}: {error}");
+        }
+        // Split at the last `/` that leaves both halves room, not the last
+        // one the prefix has room for, which may leave a name of 101 bytes.
+        let deep = format!("{}/{}/{}", "a".repeat(60), "b".repeat(60), "c".repeat(60));
+        let (name, prefix) = split_path(&deep).unwrap();
+        assert_eq!(format!("{prefix}/{name}"), deep);
+        assert!(name.len() <= 100 && prefix.len() <= 155);
     }
 
     #[test]
@@ -786,13 +1099,17 @@ mod tests {
                 executable: false,
             }],
             &[],
-        );
+            0,
+        )
+        .unwrap();
         assert!(package.starts_with(b"!<arch>\ndebian-binary   "));
         let text = String::from_utf8_lossy(&package);
         let order = ["debian-binary", "control.tar", "data.tar"]
             .map(|member| text.find(member).expect(member));
         assert!(order[0] < order[1] && order[1] < order[2], "dpkg reads the members in this order");
-        assert!(control(&config(), 12, AppKind::Desktop).contains("Package: notes\nVersion: "));
+        let control = control(&config(), 12, &needs(&["libc.so.6"]));
+        assert!(control.contains("Package: notes\nVersion: "), "{control}");
+        assert!(control.contains("Maintainer: Example <unknown@localhost>\n"), "{control}");
     }
 
     #[test]
@@ -841,7 +1158,8 @@ mod tests {
             std::env::temp_dir().join(format!("rustnative-{what}-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("a temporary directory");
         let executable = directory.join("notes");
-        std::fs::write(&executable, b"\x7fELF").expect("written");
+        let linked = super::super::elf::sample(&["libgtk-4.so.1", "libc.so.6"]);
+        std::fs::write(&executable, linked).expect("written");
         (directory, executable)
     }
 
@@ -866,6 +1184,59 @@ mod tests {
             reason = "best-effort cleanup: the path may already be gone"
         )]
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    /// Each installed linter's errors on its own family's package, except
+    /// those about what `rustnative.toml` does not say.
+    fn linted() -> Vec<(&'static str, Vec<String>)> {
+        let linters: [(&'static str, Build, &[&str]); 3] = [
+            ("lintian", build_deb, &["no-copyright-file", "no-changelog"]),
+            ("rpmlint", build_rpm, &["no-changelogname-tag", "invalid-license"]),
+            ("namcap", build_pacman, &["license"]),
+        ];
+        // A real program: a linter reads what it links and whether it is
+        // stripped.
+        let program = std::fs::canonicalize("/bin/ls").unwrap_or_default();
+        let mut judged = Vec::new();
+        for (linter, build, unsaid) in linters {
+            let Some(tool) = tool_or_skip(linter) else { continue };
+            let (directory, _) = scratch(linter);
+            let package =
+                build(&directory, &program, None, &config(), AppKind::Desktop).expect("built");
+            let output = std::process::Command::new(tool).arg(&package).output().expect("runs");
+            let report = String::from_utf8_lossy(&output.stdout).into_owned()
+                + &String::from_utf8_lossy(&output.stderr);
+            // One that could not read the package says so in its status and
+            // reports no tag at all.
+            assert!(output.status.success() || report.contains("E:"), "{linter}: {report}");
+            // `E: notes: a-tag`, `notes.x86_64: E: a-tag`, `notes E: a-tag`.
+            let errors = report
+                .lines()
+                .filter(|line| line.split_whitespace().any(|word| word == "E:"))
+                .filter(|line| !unsaid.iter().any(|tag| line.contains(tag)))
+                .map(str::to_owned)
+                .collect();
+            std::fs::remove_dir_all(&directory).unwrap();
+            judged.push((linter, errors));
+        }
+        println!("{} linters ran", judged.len());
+        judged
+    }
+
+    // Task 9.2: this blocks in the `package-lint` job, and the linters'
+    // verdict, below, does not yet.
+    #[test]
+    #[ignore = "needs the distributions' linters: the `package-lint` job runs it"]
+    fn each_linter_reads_its_package() {
+        linted();
+    }
+
+    #[test]
+    #[ignore = "judges by the linters' current rules: the `package-lint` job runs it"]
+    fn the_distributions_linters_find_no_error() {
+        for (linter, errors) in linted() {
+            assert!(errors.is_empty(), "{linter}: {errors:#?}");
+        }
     }
 
     #[test]

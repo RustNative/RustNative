@@ -1,6 +1,7 @@
 # The web backend's budgets (`PLAN.md` Web milestone J, `C42-4`). See
 # SCHEMA.md. Measured by `examples/web-bench` in headless Edge on the
 # reference machine, on a throttled profile: CPU x4, 150 ms latency, 1.6 Mb/s.
+schema = 2
 target = "web"
 
 [budget]

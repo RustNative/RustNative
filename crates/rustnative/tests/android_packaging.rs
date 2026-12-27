@@ -101,12 +101,12 @@ fn android_home() -> PathBuf {
         .expect("ANDROID_HOME is set (tools/android-env.sh)")
 }
 
-/// The newest build-tools' `apksigner`.
-fn apksigner() -> PathBuf {
+/// `name` of the newest build-tools.
+fn build_tool(name: &str) -> PathBuf {
     let tools = android_home().join("build-tools");
     let newest =
         std::fs::read_dir(&tools).unwrap().flatten().map(|entry| entry.path()).max().unwrap();
-    newest.join(if cfg!(windows) { "apksigner.bat" } else { "apksigner" })
+    newest.join(name)
 }
 
 #[test]
@@ -177,13 +177,30 @@ fn a_release_with_a_keystore_is_signed_with_its_key() {
     let apk = packaged(&output).into_iter().next().unwrap();
     assert!(!apk.to_string_lossy().contains("unsigned"), "{apk:?}");
     let verified =
-        Command::new(apksigner()).args(["verify", "--print-certs"]).arg(&apk).output().unwrap();
+        Command::new(build_tool(if cfg!(windows) { "apksigner.bat" } else { "apksigner" }))
+            .args(["verify", "--print-certs"])
+            .arg(&apk)
+            .output()
+            .unwrap();
     let printed = String::from_utf8_lossy(&verified.stdout);
     assert!(verified.status.success(), "apksigner verifies it: {}", stderr(&verified));
     assert!(
         printed.contains("CN=Rust Native packaging test"),
         "signed with the keystore's key: {printed}"
     );
+    // Task 9.2: what an installer reads from it, in the SDK's own words.
+    let aapt2 = build_tool(if cfg!(windows) { "aapt2.exe" } else { "aapt2" });
+    let badging = Command::new(aapt2).args(["dump", "badging"]).arg(&apk).output().unwrap();
+    assert!(badging.status.success(), "aapt2 reads it: {}", stderr(&badging));
+    let printed = String::from_utf8_lossy(&badging.stdout);
+    for expected in [
+        "package: name='",
+        "versionName='0.1.0'",
+        "launchable-activity:",
+        "native-code: 'arm64-v8a'",
+    ] {
+        assert!(printed.contains(expected), "{expected} in {printed}");
+    }
     // The passwords are read from the environment, never written into the
     // generated project.
     let generated = std::fs::read_to_string(

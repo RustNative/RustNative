@@ -14,6 +14,8 @@
 
 use std::path::Path;
 
+use crate::error::{Error, Result};
+
 /// One file in the archive.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -29,10 +31,25 @@ const FIXED_TIME: u16 = 0;
 const FIXED_DATE: u16 = 0x0021;
 
 /// Builds a ZIP archive holding `entries`, sorted by name.
-#[must_use]
-pub fn archive(mut entries: Vec<Entry>) -> Vec<u8> {
+///
+/// # Errors
+///
+/// [`Error::Failed`] for what the format cannot hold without its 64-bit
+/// extension (4 GiB, 65 535 files, a 64 KiB name) or cannot tell apart (two
+/// files of one name).
+pub fn archive(mut entries: Vec<Entry>) -> Result<Vec<u8>> {
     entries.sort_by(|left, right| left.name.cmp(&right.name));
-    entries.dedup_by(|left, right| left.name == right.name);
+    for pair in entries.windows(2) {
+        if pair[0].name == pair[1].name {
+            return Err(Error::Failed(format!("two files are named {}", pair[0].name)));
+        }
+    }
+    // The archive holds each entry's data once and its name twice, so every
+    // size and offset written below is under this total and none saturates.
+    let total =
+        entries.iter().map(|entry| entry.data.len() + 2 * entry.name.len() + 76).sum::<usize>()
+            + 22;
+    check_limits(total, entries.len(), entries.iter().map(|entry| entry.name.len()).max())?;
 
     let mut out = Vec::new();
     let mut directory = Vec::new();
@@ -92,7 +109,25 @@ pub fn archive(mut entries: Vec<Entry>) -> Vec<u8> {
     out.extend_from_slice(&directory_size.to_le_bytes());
     out.extend_from_slice(&directory_offset.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes()); // no comment
-    out
+    Ok(out)
+}
+
+/// The largest value of a field is the 64-bit extension's marker, so it is
+/// out of reach too.
+fn check_limits(bytes: usize, files: usize, longest_name: Option<usize>) -> Result<()> {
+    let too = |what: &str| {
+        Err(Error::Failed(format!("{what}: package this application in another format")))
+    };
+    if u32::try_from(bytes).map_or(true, |bytes| bytes == u32::MAX) {
+        return too("a zip archive holds less than 4 GiB");
+    }
+    if files >= usize::from(u16::MAX) {
+        return too("a zip archive holds fewer than 65 535 files");
+    }
+    if longest_name.unwrap_or(0) > usize::from(u16::MAX) {
+        return too("a name in a zip archive is under 64 KiB");
+    }
+    Ok(())
 }
 
 /// The `SHA256SUMS` file for `entries`, in the format `sha256sum -c`
@@ -146,16 +181,16 @@ mod tests {
 
     #[test]
     fn two_archives_of_the_same_files_are_byte_identical() {
-        assert_eq!(archive(entries()), archive(entries()));
+        assert_eq!(archive(entries()).unwrap(), archive(entries()).unwrap());
         // ...including when the files arrive in a different order.
         let mut reordered = entries();
         reordered.reverse();
-        assert_eq!(archive(entries()), archive(reordered));
+        assert_eq!(archive(entries()).unwrap(), archive(reordered).unwrap());
     }
 
     #[test]
     fn the_archive_is_a_zip_with_its_entries_sorted() {
-        let zip = archive(entries());
+        let zip = archive(entries()).unwrap();
         assert_eq!(&zip[..4], b"PK\x03\x04", "a local file header first");
         let first_name = &zip[30..35];
         assert_eq!(first_name, b"a.txt", "sorted, not as given");
@@ -166,10 +201,37 @@ mod tests {
 
     #[test]
     fn the_stored_data_is_the_file_itself_with_its_crc() {
-        let zip = archive(vec![Entry { name: "x".to_owned(), data: b"hello".to_vec() }]);
+        let zip = archive(vec![Entry { name: "x".to_owned(), data: b"hello".to_vec() }]).unwrap();
         let crc = u32::from_le_bytes([zip[14], zip[15], zip[16], zip[17]]);
         assert_eq!(crc, crc32fast::hash(b"hello"));
         assert_eq!(&zip[31..36], b"hello");
+    }
+
+    // L10-F16 (1)
+    #[test]
+    fn what_a_zip_cannot_hold_is_refused_and_not_written_corrupt() {
+        assert!(check_limits(1 << 20, 65_534, Some(300)).is_ok());
+        #[cfg(target_pointer_width = "64")]
+        assert!(check_limits(4_294_967_295, 1, None).is_err());
+        assert!(check_limits(100, 65_535, None).is_err());
+        assert!(check_limits(100, 1, Some(65_536)).is_err());
+        let many = (0..65_535).map(|n| Entry { name: n.to_string(), data: Vec::new() }).collect();
+        assert!(archive(many).is_err());
+        let twice = vec![
+            Entry { name: "a".to_owned(), data: b"1".to_vec() },
+            Entry { name: "a".to_owned(), data: b"2".to_vec() },
+        ];
+        assert!(archive(twice).is_err(), "which of the two would unzip?");
+    }
+
+    // L10-F16 (1): the total the limits are checked against is the real one.
+    #[test]
+    fn the_checked_size_is_the_archive_s_size() {
+        let entries = entries();
+        let total =
+            entries.iter().map(|entry| entry.data.len() + 2 * entry.name.len() + 76).sum::<usize>()
+                + 22;
+        assert_eq!(archive(entries).unwrap().len(), total);
     }
 
     #[test]

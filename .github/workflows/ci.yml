@@ -55,7 +55,7 @@ jobs:
       RUSTNATIVE_BROWSER_REQUIRED: "1"
       RUSTNATIVE_NODE_REQUIRED: "1"
       # The packaging read-back tests' tools this image has (L11-F2).
-      RUSTNATIVE_PACKAGING_REQUIRED: dpkg-deb gzip desktop-file-validate appstreamcli
+      RUSTNATIVE_PACKAGING_REQUIRED: dpkg-deb gzip desktop-file-validate appstreamcli bsdtar
       # Every property test runs this many cases here (plan task 1.5), on
       # one platform; `nightly.yml` runs them with 100 000.
       PROPTEST_CASES: 1024
@@ -69,7 +69,7 @@ jobs:
           targets: wasm32-unknown-unknown, wasm32-wasip1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK 4 and libsoup 3, and the packaging tests' validators
-        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev desktop-file-utils appstream
+        run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev desktop-file-utils appstream libarchive-tools
       - name: cargo check
         run: cargo check --workspace --all-targets
       # The browser's code (`rustnative-web`'s `wasm` module, and the
@@ -159,6 +159,46 @@ jobs:
         run: tools/linux-session.sh xvfb cargo test -p rustnative-linux -p adoption-gtk
       - name: the Linux packages, read back by the distribution's own tools
         run: cargo test -p rustnative-cli --bin rustnative -- package::linux toolchain::linux_distro doctor
+
+  package-lint:
+    # Each package family's own linter on the packages `rustnative package
+    # linux` writes (plan task 9.2). A linter's rules change with its
+    # distribution, so its verdict reports until it has been green for a
+    # while. That the packages are built, and that the linter can read them,
+    # blocks.
+    name: Package linters (${{ matrix.linter }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - linter: lintian
+            image: debian:stable
+            setup: apt-get update && apt-get install -y gcc git curl ca-certificates lintian
+          - linter: rpmlint
+            image: fedora:latest
+            setup: dnf -y install gcc git curl rpmlint
+          - linter: namcap
+            image: archlinux:latest
+            setup: pacman -Syu --noconfirm --needed base-devel git curl namcap
+    container: ${{ matrix.image }}
+    env:
+      RUSTNATIVE_PACKAGING_REQUIRED: ${{ matrix.linter }}
+    steps:
+      - name: The linter
+        run: ${{ matrix.setup }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: ${{ matrix.linter }}
+      - name: the linter reads the package
+        run: cargo test -p rustnative-cli --bin rustnative -- --ignored --nocapture each_linter_reads_its_package
+      - name: the linter finds no error
+        continue-on-error: true
+        run: cargo test -p rustnative-cli --bin rustnative -- --ignored --nocapture the_distributions_linters_find_no_error
 
   android:
     # Milestone 35: the Android backend for the four ABIs, linted for the

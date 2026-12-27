@@ -140,7 +140,7 @@ fn write_pair(directory: &Path, migration: &Migration) -> Result<()> {
     std::fs::create_dir_all(directory).map_err(io(format!("create {}", directory.display())))?;
     for (kind, sql) in [("up", &migration.up), ("down", &migration.down)] {
         let path = directory.join(format!("{}.{kind}.sql", migration.name));
-        std::fs::write(&path, sql).map_err(io(format!("write {}", path.display())))?;
+        crate::files::write(&path, sql)?;
         println!("db: wrote {}", path.display());
     }
     Ok(())

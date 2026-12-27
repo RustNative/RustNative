@@ -26,19 +26,31 @@
 //! service. With an actor prefix, requests for the same
 //! actor (the path segment after the prefix) run one at a time, as an edge
 //! host routes an actor id to its one instance.
+//!
+//! A call that takes a length from the module takes no more memory for it
+//! than the module has: it works on the module's own memory, or answers
+//! `EFAULT`.
 
 use std::collections::{BTreeMap, HashMap};
-use std::fmt::Write as _;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::Write as _;
+use std::net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs as _};
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use rustnative_server::serverless::path::{self, ActorPath};
 use wasmi::core::{LimiterError, ResourceLimiter, TrapCode};
 use wasmi::{Caller, Config, Engine, Extern, ExternType, Linker, Memory, Module, Store};
 
-use super::{HttpRequest, io, read_request, write_error, write_response};
+use super::{
+    BadBody, Framing, HttpRequest, framing, io, parse_head, read_body, read_request, write_response,
+};
 use crate::error::{Error, Result};
+use crate::net;
+
+/// The largest request body, in bytes: a limit of its own, whatever
+/// `--response-kb` allows a response.
+const REQUEST_BYTES: u64 = 6 * 1024 * 1024;
 
 /// What the host allows each request.
 #[derive(Debug, Clone)]
@@ -155,97 +167,114 @@ struct State {
     deadline: Duration,
 }
 
+/// The largest outbound response passed to the module.
+const OUTBOUND_LIMIT: u64 = 64 * 1024 * 1024;
+
 /// Sends one plain-HTTP request for the module: `{"method", "url",
 /// "headers": [[name, value]], "body"}` in, `{"status", "headers", "body"}`
-/// out (bodies as text; status 0 when it could not be sent).
+/// out (bodies as text; status 0, with why as the body, when it could not
+/// be sent or its response did not all arrive).
 fn fetch(request: &[u8], allowed: &[String], timeout: Duration) -> serde_json::Value {
-    use std::io::{Read as _, Write as _};
-    let failed =
-        |message: String| serde_json::json!({ "status": 0, "headers": [], "body": message });
-    let Ok(request) = serde_json::from_slice::<serde_json::Value>(request) else {
-        return failed("not a request".into());
-    };
+    exchange(request, allowed, timeout).unwrap_or_else(
+        |message| serde_json::json!({ "status": 0, "headers": [], "body": message }),
+    )
+}
+
+/// Whether `text` can be a method or a header's name (RFC 9110's `token`).
+fn is_token(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&byte))
+}
+
+/// The bytes of the request the module describes, and the `host:port` it is
+/// for. The host writes the headers that say where a message ends; nothing
+/// the module names can start another line, or another request.
+fn outbound(request: &[u8], allowed: &[String]) -> std::result::Result<(String, Vec<u8>), String> {
+    let request: serde_json::Value =
+        serde_json::from_slice(request).map_err(|_| "not a request")?;
     let url = request["url"].as_str().unwrap_or_default();
-    let Some(rest) = url.strip_prefix("http://") else {
-        return failed(format!("only http:// is emulated: {url}"));
-    };
-    let (authority, path) =
-        rest.split_once('/').map_or((rest, "/".to_owned()), |(a, p)| (a, format!("/{p}")));
+    let rest =
+        url.strip_prefix("http://").ok_or_else(|| format!("only http:// is emulated: {url}"))?;
+    let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
     if !allowed.iter().any(|host| host == authority) {
-        return failed(format!("{authority} is not an allowed host"));
+        return Err(format!("{authority} is not an allowed host"));
     }
-    let Ok(mut stream) = TcpStream::connect(authority) else {
-        return failed(format!("could not connect to {authority}"));
-    };
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "without the timeout the read still ends when the module closes its output"
-    )]
-    let _ = stream.set_read_timeout(Some(timeout.max(Duration::from_millis(1))));
     let method = request["method"].as_str().unwrap_or("GET");
+    let line_safe = |text: &str| !text.contains(|char: char| char.is_control() || char == ' ');
+    if !is_token(method) || !line_safe(path) {
+        return Err(format!("{method:?} {url:?} is not a request"));
+    }
     let body = request["body"].as_str().unwrap_or_default();
     let mut head = format!(
-        "{method} {path} HTTP/1.1\r\nhost: {authority}\r\nconnection: close\r\ncontent-length: {}\r\n",
+        "{method} /{path} HTTP/1.1\r\nhost: {authority}\r\nconnection: close\r\ncontent-length: {}\r\n",
         body.len()
     );
     for pair in request["headers"].as_array().into_iter().flatten() {
-        if let (Some(name), Some(value)) = (pair[0].as_str(), pair[1].as_str()) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "formatting into a `String` cannot fail"
-            )]
-            let _ = write!(head, "{name}: {value}\r\n");
+        let (Some(name), Some(value)) = (pair[0].as_str(), pair[1].as_str()) else {
+            return Err("a header is not a name and a value".into());
+        };
+        if !is_token(name) || value.contains(['\r', '\n', '\0']) {
+            return Err(format!("the header {name:?} is not one line"));
+        }
+        let ours = ["host", "connection", "content-length", "transfer-encoding"];
+        if !ours.iter().any(|own| name.eq_ignore_ascii_case(own)) {
+            for part in [name, ": ", value, "\r\n"] {
+                head.push_str(part);
+            }
         }
     }
     head.push_str("\r\n");
-    if stream.write_all(head.as_bytes()).and_then(|()| stream.write_all(body.as_bytes())).is_err() {
-        return failed("could not send".into());
-    }
-    let mut response = Vec::new();
-    #[expect(
-        clippy::let_underscore_must_use,
-        reason = "the response read so far is what is answered"
-    )]
-    let _ = stream.read_to_end(&mut response);
-    let split = response
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .map_or(response.len(), |at| at + 4);
-    let head = String::from_utf8_lossy(&response[..split]).into_owned();
-    let status =
-        head.split_whitespace().nth(1).and_then(|code| code.parse::<u16>().ok()).unwrap_or(0);
-    let headers: Vec<[String; 2]> = head
-        .lines()
-        .skip(1)
-        .filter_map(|line| line.split_once(':'))
-        .map(|(name, value)| [name.trim().to_ascii_lowercase(), value.trim().to_owned()])
-        .collect();
-    let mut body = response[split..].to_vec();
-    if headers.iter().any(|[name, value]| name == "transfer-encoding" && value.contains("chunked"))
-    {
-        body = unchunk(&body);
-    }
-    serde_json::json!({ "status": status, "headers": headers, "body": String::from_utf8_lossy(&body) })
+    head.push_str(body);
+    Ok((authority.to_owned(), head.into_bytes()))
 }
 
-/// A chunked body's bytes.
-fn unchunk(mut body: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    while let Some(line_end) = body.windows(2).position(|window| window == b"\r\n") {
-        let size = std::str::from_utf8(&body[..line_end])
-            .ok()
-            .and_then(|line| {
-                usize::from_str_radix(line.split(';').next().unwrap_or("").trim(), 16).ok()
-            })
-            .unwrap_or(0);
-        let start = line_end + 2;
-        if size == 0 || start + size > body.len() {
-            break;
-        }
-        out.extend_from_slice(&body[start..start + size]);
-        body = &body[(start + size + 2).min(body.len())..];
-    }
-    out
+fn exchange(
+    request: &[u8],
+    allowed: &[String],
+    timeout: Duration,
+) -> std::result::Result<serde_json::Value, String> {
+    let until = Instant::now() + timeout;
+    let left = || until.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+    let (authority, bytes) = outbound(request, allowed)?;
+    let unreachable = |error: std::io::Error| format!("could not connect to {authority}: {error}");
+    let address = authority
+        .to_socket_addrs()
+        .map_err(unreachable)?
+        .next()
+        .ok_or_else(|| format!("{authority} has no address"))?;
+    let mut stream = TcpStream::connect_timeout(&address, left()).map_err(unreachable)?;
+    stream
+        .set_write_timeout(Some(left()))
+        .and_then(|()| stream.write_all(&bytes))
+        .map_err(|error| format!("could not send: {error}"))?;
+    let head = net::read_until(&stream, b"\r\n\r\n", net::HEAD_LIMIT, left())
+        .ok_or("no response in time")?;
+    let (first, headers) = parse_head(&head).ok_or("no response")?;
+    let status: u16 = first
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .ok_or("not an HTTP response")?;
+    // A head alone answers these, whatever length it states.
+    let bodiless = bytes.starts_with(b"HEAD ") || matches!(status, 204 | 304);
+    let body = if bodiless {
+        Vec::new()
+    } else {
+        let framing = if status < 200 { None } else { framing(&headers) };
+        let framing: Framing = framing.ok_or("the response's length is not clear")?;
+        let mut reader = std::io::BufReader::new(net::Timed::new(&stream, left()));
+        read_body(&mut reader, framing, OUTBOUND_LIMIT, true).map_err(|why| match why {
+            BadBody::TooLarge => "the response is too large",
+            BadBody::Broken => "the response was cut short",
+        })?
+    };
+    Ok(serde_json::json!({
+        "status": status,
+        "headers": headers,
+        "body": String::from_utf8_lossy(&body),
+    }))
 }
 
 // WASI preview 1 errno values.
@@ -262,32 +291,42 @@ fn memory(caller: &Call<'_>) -> Option<Memory> {
     caller.get_export("memory").and_then(Extern::into_memory)
 }
 
+/// Where the module's `len` bytes at `at` are in its memory. Pointers and
+/// lengths are unsigned: `i32` is only how WebAssembly passes them.
+fn range(at: i32, len: i32) -> std::ops::Range<usize> {
+    let unsigned = |value: i32| u32::from_ne_bytes(value.to_ne_bytes()) as usize;
+    unsigned(at)..unsigned(at).saturating_add(unsigned(len))
+}
+
+/// The module's own bytes: `None` when it does not have them all, however
+/// many it says, before room is made for any.
 fn read_bytes(caller: &Call<'_>, at: i32, len: i32) -> Option<Vec<u8>> {
-    let memory = memory(caller)?;
-    let mut bytes = vec![0; usize::try_from(len).ok()?];
-    memory.read(caller, usize::try_from(at).ok()?, &mut bytes).ok()?;
-    Some(bytes)
+    memory(caller)?.data(caller).get(range(at, len)).map(<[u8]>::to_vec)
 }
 
 fn write_bytes(caller: &mut Call<'_>, at: i32, bytes: &[u8]) -> bool {
     let Some(memory) = memory(caller) else { return false };
-    let Ok(at) = usize::try_from(at) else { return false };
-    memory.write(caller, at, bytes).is_ok()
+    memory.write(caller, range(at, 0).start, bytes).is_ok()
 }
 
-fn u32_at(caller: &Call<'_>, at: i32) -> Option<u32> {
-    let bytes = read_bytes(caller, at, 4)?;
-    Some(u32::from_le_bytes(bytes.try_into().ok()?))
-}
+/// The most `iovec`s or subscriptions one call may pass (`IOV_MAX`): the
+/// host's time is not metered in fuel.
+const MOST: i32 = 1024;
 
 /// The `(buffer, length)` pairs of an `iovec` array.
 fn iovecs(caller: &Call<'_>, at: i32, count: i32) -> Option<Vec<(i32, i32)>> {
+    if !(0..=MOST).contains(&count) {
+        return None;
+    }
     (0..count)
         .map(|index| {
-            let entry = at.checked_add(index.checked_mul(8)?)?;
-            let buffer = i32::try_from(u32_at(caller, entry)?).ok()?;
-            let len = i32::try_from(u32_at(caller, entry + 4)?).ok()?;
-            Some((buffer, len))
+            let entry = at.wrapping_add(index * 8);
+            let bytes = read_bytes(caller, entry, 8)?;
+            let (buffer, len) = bytes.split_at(4);
+            Some((
+                i32::from_le_bytes(buffer.try_into().ok()?),
+                i32::from_le_bytes(len.try_into().ok()?),
+            ))
         })
         .collect()
 }
@@ -300,12 +339,11 @@ fn write_strings(caller: &mut Call<'_>, strings: &[String], pointers: i32, buffe
         let Ok(index) = i32::try_from(index) else { return EFAULT };
         let mut bytes = string.as_bytes().to_vec();
         bytes.push(0);
-        if !write_bytes(caller, pointers + index * 4, &at.to_le_bytes())
-            || !write_bytes(caller, at, &bytes)
-        {
+        let pointer = pointers.wrapping_add(index.wrapping_mul(4));
+        if !write_bytes(caller, pointer, &at.to_le_bytes()) || !write_bytes(caller, at, &bytes) {
             return EFAULT;
         }
-        at += i32::try_from(bytes.len()).unwrap_or(i32::MAX);
+        at = at.wrapping_add(i32::try_from(bytes.len()).unwrap_or(i32::MAX));
     }
     SUCCESS
 }
@@ -340,12 +378,16 @@ fn poll_oneoff(
     count: i32,
     written: i32,
 ) -> i32 {
+    if !(1..=MOST).contains(&count) {
+        return EINVAL;
+    }
     let started = caller.data().started;
     let mut sleep: Option<Duration> = None;
     let mut ready = Vec::new();
     let mut clocks = Vec::new();
     for index in 0..count {
-        let Some(subscription) = read_bytes(caller, subscriptions + index * 48, 48) else {
+        let Some(subscription) = read_bytes(caller, subscriptions.wrapping_add(index * 48), 48)
+        else {
             return EFAULT;
         };
         let userdata = &subscription[0..8];
@@ -447,11 +489,12 @@ fn linker(engine: &Engine, module: &Module) -> Result<Linker<State>> {
         if write_bytes(&mut caller, at, &1_000u64.to_le_bytes()) { SUCCESS } else { EFAULT }
     }))?;
     defined(linker.func_wrap(WASI, "random_get", |mut caller: Call<'_>, at: i32, len: i32| {
-        let mut bytes = vec![0; usize::try_from(len).unwrap_or(0)];
-        if getrandom::getrandom(&mut bytes).is_err() {
-            return EINVAL;
-        }
-        if write_bytes(&mut caller, at, &bytes) { SUCCESS } else { EFAULT }
+        // Written where it is wanted: the module's own memory.
+        let Some(memory) = memory(&caller) else { return EFAULT };
+        let Some(bytes) = memory.data_mut(&mut caller).get_mut(range(at, len)) else {
+            return EFAULT;
+        };
+        if getrandom::getrandom(bytes).is_ok() { SUCCESS } else { EINVAL }
     }))?;
     defined(linker.func_wrap(
         WASI,
@@ -461,7 +504,7 @@ fn linker(engine: &Engine, module: &Module) -> Result<Linker<State>> {
             let mut total = 0u32;
             for (buffer, len) in iovs {
                 let Some(bytes) = read_bytes(&caller, buffer, len) else { return EFAULT };
-                total += u32::try_from(bytes.len()).unwrap_or(0);
+                total = total.saturating_add(u32::try_from(bytes.len()).unwrap_or(u32::MAX));
                 match fd {
                     1 => {
                         let state = caller.data_mut();
@@ -471,7 +514,7 @@ fn linker(engine: &Engine, module: &Module) -> Result<Linker<State>> {
                             state.stdout.extend_from_slice(&bytes);
                         }
                     }
-                    2 => eprint!("{}", String::from_utf8_lossy(&bytes)),
+                    2 if std::io::stderr().write_all(&bytes).is_ok() => {}
                     _ => return EBADF,
                 }
             }
@@ -489,14 +532,13 @@ fn linker(engine: &Engine, module: &Module) -> Result<Linker<State>> {
             let mut total = 0u32;
             for (buffer, len) in iovs {
                 let state = caller.data();
-                let end =
-                    (state.stdin_at + usize::try_from(len).unwrap_or(0)).min(state.stdin.len());
+                let end = state.stdin_at.saturating_add(range(0, len).end).min(state.stdin.len());
                 let bytes = state.stdin[state.stdin_at..end].to_vec();
                 caller.data_mut().stdin_at = end;
                 if !write_bytes(&mut caller, buffer, &bytes) {
                     return EFAULT;
                 }
-                total += u32::try_from(bytes.len()).unwrap_or(0);
+                total = total.saturating_add(u32::try_from(bytes.len()).unwrap_or(u32::MAX));
                 if bytes.is_empty() {
                     break;
                 }
@@ -675,42 +717,83 @@ pub struct Outcome {
     pub body: Vec<u8>,
 }
 
-/// The CGI environment for `request`.
+/// A header's name as its CGI variable; `None` for one that is not passed
+/// on. `-` and `_` are both `_` there, so `X-A_B` could pose as the
+/// `X-A-B` a gateway sets: a name with anything but letters, digits, and
+/// `-` is left out, as nginx and Apache do. `Proxy` would be `HTTP_PROXY`,
+/// which programs read as a setting of their own.
+fn cgi_name(header: &str) -> Option<String> {
+    let plain = !header.is_empty()
+        && header.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+    let ours = ["content-type", "content-length", "proxy"].contains(&header);
+    (plain && !ours).then(|| format!("HTTP_{}", header.to_ascii_uppercase().replace('-', "_")))
+}
+
+/// The CGI environment for `request` (RFC 3875 section 4.1, and WAGI's own
+/// `X_` variables).
 fn cgi_env(
     request: &HttpRequest,
     options: &WagiOptions,
     address: Option<SocketAddr>,
 ) -> Vec<String> {
-    let mut env = vec![
-        format!("REQUEST_METHOD={}", request.method),
-        format!("PATH_INFO={}", request.path()),
-        "SCRIPT_NAME=".to_owned(),
-        format!("QUERY_STRING={}", request.query()),
-        format!("CONTENT_LENGTH={}", request.body.len()),
-        format!("CONTENT_TYPE={}", request.header("content-type").unwrap_or_default()),
-        "SERVER_PROTOCOL=HTTP/1.1".to_owned(),
-        "GATEWAY_INTERFACE=CGI/1.1".to_owned(),
-        format!(
-            "SERVER_NAME={}",
-            address.map_or_else(|| "localhost".to_owned(), |a| a.ip().to_string())
-        ),
-        format!("SERVER_PORT={}", address.map_or(0, |a| a.port())),
-        format!("RUSTNATIVE_LIMIT_DEADLINE_MS={}", options.deadline.as_millis()),
-        format!("RUSTNATIVE_LIMIT_MEMORY_BYTES={}", options.memory_bytes),
-        format!("RUSTNATIVE_LIMIT_RESPONSE_BYTES={}", options.response_bytes),
-        format!("RUSTNATIVE_LIMIT_FUEL={}", options.fuel_for(request.path())),
-    ];
-    if let Some(peer) = request.peer {
-        env.push(format!("REMOTE_ADDR={}", peer.ip()));
-    }
+    let path = request.path();
+    let host = request.header("host").unwrap_or("localhost");
+    let peer = request.peer.map(|peer| peer.ip().to_string()).unwrap_or_default();
+    // The host the client named, without its port; `[::1]` has colons too.
+    let server = match host.rsplit_once(':') {
+        Some((name, port)) if port.bytes().all(|byte| byte.is_ascii_digit()) => name,
+        _ => host,
+    };
+    // The module gets the path read, as the host gives it, and as it was
+    // sent in `X_RAW_PATH_INFO`.
+    let decoded =
+        path::decoded(path).filter(|path| !path.contains('\0')).unwrap_or_else(|| path.to_owned());
+    let content_type = request.header("content-type").unwrap_or_default();
+    let mut env: BTreeMap<String, String> = [
+        ("REQUEST_METHOD", request.method.clone()),
+        ("PATH_INFO", decoded.clone()),
+        ("PATH_TRANSLATED", decoded),
+        ("SCRIPT_NAME", String::new()),
+        ("QUERY_STRING", request.query().to_owned()),
+        ("CONTENT_LENGTH", request.body.len().to_string()),
+        ("CONTENT_TYPE", content_type.to_owned()),
+        ("SERVER_PROTOCOL", "HTTP/1.1".to_owned()),
+        ("SERVER_SOFTWARE", "rustnative".to_owned()),
+        ("GATEWAY_INTERFACE", "CGI/1.1".to_owned()),
+        ("SERVER_NAME", server.to_owned()),
+        ("SERVER_PORT", address.map_or(0, |address| address.port()).to_string()),
+        ("AUTH_TYPE", String::new()),
+        ("REMOTE_ADDR", peer.clone()),
+        ("REMOTE_HOST", peer),
+        ("REMOTE_USER", String::new()),
+        ("X_FULL_URL", format!("http://{host}{}", request.target)),
+        ("X_MATCHED_ROUTE", "/...".to_owned()),
+        ("X_RAW_PATH_INFO", path.to_owned()),
+        ("RUSTNATIVE_LIMIT_DEADLINE_MS", options.deadline.as_millis().to_string()),
+        ("RUSTNATIVE_LIMIT_MEMORY_BYTES", options.memory_bytes.to_string()),
+        ("RUSTNATIVE_LIMIT_PAYLOAD_BYTES", REQUEST_BYTES.to_string()),
+        ("RUSTNATIVE_LIMIT_RESPONSE_BYTES", options.response_bytes.to_string()),
+        ("RUSTNATIVE_LIMIT_FUEL", options.fuel_for(path).to_string()),
+    ]
+    .map(|(name, value)| (name.to_owned(), value))
+    .into();
     for (name, value) in &request.headers {
-        if name == "content-type" || name == "content-length" {
-            continue;
-        }
-        env.push(format!("HTTP_{}={value}", name.to_ascii_uppercase().replace('-', "_")));
+        let Some(variable) = cgi_name(name) else { continue };
+        // One variable for a header sent more than once (section 4.1.18).
+        let joined = if name == "cookie" { "; " } else { ", " };
+        env.entry(variable)
+            .and_modify(|values| {
+                values.push_str(joined);
+                values.push_str(value);
+            })
+            .or_insert_with(|| value.clone());
     }
-    env.extend(options.env.iter().map(|(name, value)| format!("{name}={value}")));
-    env
+    env.extend(options.env.iter().cloned());
+    // A NUL ends a variable: what follows would be read as another.
+    env.iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .filter(|variable| !variable.contains('\0'))
+        .collect()
 }
 
 /// The response a CGI program wrote.
@@ -788,25 +871,44 @@ impl Host {
         Ok(Self { engine, module, linker, options, kv: Kv::default(), actors: Mutex::default() })
     }
 
-    /// The actor a request is for, when it is for one.
+    /// The actor a request is for, when it is for one: as the module reads
+    /// it (`rustnative_durable::edge`), so two spellings of one id wait for
+    /// each other.
     fn actor(&self, path: &str) -> Option<String> {
-        let rest = path.strip_prefix(self.options.actor_prefix.as_deref()?)?;
-        rest.split('/').find(|segment| !segment.is_empty()).map(str::to_owned)
+        match path::actor(path, self.options.actor_prefix.as_deref()?) {
+            ActorPath::Actor { id, .. } => Some(id),
+            // The module refuses it, and starts no actor.
+            ActorPath::Refused | ActorPath::Elsewhere => None,
+        }
+    }
+
+    /// Runs `work` when it is the turn of the actor `path` is for. An actor
+    /// is remembered while a request for it runs or waits, and no longer:
+    /// their names are the client's to choose.
+    fn in_turn<T>(&self, path: &str, work: impl FnOnce() -> T) -> T {
+        let Some(actor) = self.actor(path) else { return work() };
+        let actors = || self.actors.lock().unwrap_or_else(PoisonError::into_inner);
+        let lock = Arc::clone(actors().entry(actor.clone()).or_default());
+        let done = {
+            let _turn = lock.lock().unwrap_or_else(PoisonError::into_inner);
+            work()
+        };
+        let mut actors = actors();
+        // This one's, and the map's: nobody else is waiting for it, and
+        // nobody can start to while the map is held.
+        if Arc::strong_count(&lock) == 2 {
+            actors.remove(&actor);
+        }
+        done
     }
 
     /// Answers `request` with a fresh instance of the module.
     #[must_use]
     pub fn answer(&self, request: &HttpRequest, address: Option<SocketAddr>) -> Outcome {
-        let lock = self.actor(request.path()).map(|actor| {
-            Arc::clone(
-                self.actors
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .entry(actor)
-                    .or_default(),
-            )
-        });
-        let _turn = lock.as_ref().map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner));
+        self.in_turn(request.path(), || self.run(request, address))
+    }
+
+    fn run(&self, request: &HttpRequest, address: Option<SocketAddr>) -> Outcome {
         let fuel = self.options.fuel_for(request.path());
         let state = State {
             stdin: request.body.clone(),
@@ -858,7 +960,12 @@ impl Host {
                 return limit(503, "fuel", "the request ran past its route's CPU budget", used);
             }
             Err(error) => {
-                eprintln!("wagi: {} {}: {error}", request.method, request.target);
+                // Not the query: it may hold what a person typed, or a token.
+                rustnative_core::log::error(&format!(
+                    "wagi: {} {}: {error}",
+                    request.method,
+                    request.path()
+                ));
                 return limit(500, "trap", "the module failed", used);
             }
         }
@@ -890,37 +997,14 @@ pub fn serve(module: &Path, address: SocketAddr, options: WagiOptions) -> Result
 /// The module could not be compiled.
 pub fn serve_on(listener: &TcpListener, module: &Path, options: WagiOptions) -> Result<()> {
     let requests = options.requests;
-    let host = Arc::new(Host::new(module, options)?);
+    let host = Host::new(module, options)?;
     let address = listener.local_addr().ok();
-    let mut served = 0;
-    let mut workers = Vec::new();
-    for stream in listener.incoming() {
-        let Ok(stream) = stream else { continue };
-        let host = Arc::clone(&host);
-        workers.push(std::thread::spawn(move || answer_stream(stream, &host, address)));
-        served += 1;
-        if requests.is_some_and(|limit| served >= limit) {
-            break;
-        }
-    }
-    for worker in workers {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the worker's panic, if any, was already reported by the panic hook"
-        )]
-        let _ = worker.join();
-    }
+    net::serve(listener, requests, |mut stream| {
+        let Some(request) = read_request(&mut stream, REQUEST_BYTES) else { return };
+        let outcome = host.answer(&request, address);
+        write_response(&mut stream, outcome.status, &outcome.headers, &outcome.body);
+    });
     Ok(())
-}
-
-fn answer_stream(mut stream: TcpStream, host: &Host, address: Option<SocketAddr>) {
-    let Some(request) = read_request(&mut stream) else { return };
-    if u64::try_from(request.body.len()).unwrap_or(u64::MAX) > host.options.response_bytes {
-        write_error(&mut stream, 413, "the request is larger than the host allows");
-        return;
-    }
-    let outcome = host.answer(&request, address);
-    write_response(&mut stream, outcome.status, &outcome.headers, &outcome.body);
 }
 
 #[cfg(test)]
@@ -944,5 +1028,339 @@ mod tests {
         };
         assert_eq!(options.fuel_for("/reports/q3"), 30);
         assert_eq!(options.fuel_for("/notes"), 20);
+    }
+
+    /// A module of one function, `_start`, that calls the import
+    /// `wasi.<name>` with `arguments` and exits with what it answers.
+    fn calling(name: &str, arguments: &[i32]) -> Vec<u8> {
+        fn uleb(mut value: usize, out: &mut Vec<u8>) {
+            loop {
+                let byte = u8::try_from(value & 0x7f).unwrap();
+                value >>= 7;
+                if value == 0 {
+                    return out.push(byte);
+                }
+                out.push(byte | 0x80);
+            }
+        }
+        fn section(id: u8, body: &[u8], out: &mut Vec<u8>) {
+            out.push(id);
+            uleb(body.len(), out);
+            out.extend_from_slice(body);
+        }
+        fn text(value: &str, out: &mut Vec<u8>) {
+            uleb(value.len(), out);
+            out.extend_from_slice(value.as_bytes());
+        }
+        const I32: u8 = 0x7f;
+        const WASI: &str = "wasi_snapshot_preview1";
+        let mut module = b"\0asm\x01\0\0\0".to_vec();
+        // Types: the import's, proc_exit's (i32), and _start's ().
+        let mut types = vec![3, 0x60];
+        uleb(arguments.len(), &mut types);
+        types.extend(arguments.iter().map(|_| I32));
+        types.extend([1, I32, 0x60, 1, I32, 0, 0x60, 0, 0]);
+        section(1, &types, &mut module);
+        let mut imports = vec![2];
+        for (import, kind) in [(name, 0), ("proc_exit", 1)] {
+            text(WASI, &mut imports);
+            text(import, &mut imports);
+            imports.extend([0, kind]);
+        }
+        section(2, &imports, &mut module);
+        section(3, &[1, 2], &mut module);
+        // One page of memory.
+        section(5, &[1, 0, 1], &mut module);
+        let mut exports = vec![2];
+        text("memory", &mut exports);
+        exports.extend([2, 0]);
+        text("_start", &mut exports);
+        exports.extend([0, 2]);
+        section(7, &exports, &mut module);
+        let mut code = vec![0];
+        for argument in arguments {
+            // i32.const, as five bytes of signed LEB128.
+            code.push(0x41);
+            for shift in [0, 7, 14, 21, 28] {
+                let byte = u8::try_from((argument >> shift) & 0x7f).unwrap();
+                code.push(if shift == 28 { byte } else { byte | 0x80 });
+            }
+        }
+        code.extend([0x10, 0, 0x10, 1, 0x0b]);
+        let mut functions = vec![1];
+        uleb(code.len(), &mut functions);
+        functions.extend(code);
+        section(10, &functions, &mut module);
+        module
+    }
+
+    /// What the host answers a module's call to `name`.
+    fn errno(name: &str, arguments: &[i32]) -> Option<i32> {
+        let mut config = Config::default();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config);
+        let module = Module::new(&engine, calling(name, arguments)).unwrap();
+        let linker = linker(&engine, &module).unwrap();
+        let mut store = Store::new(
+            &engine,
+            State {
+                stdin: b"in".to_vec(),
+                stdin_at: 0,
+                stdout: Vec::new(),
+                stdout_over: false,
+                response_bytes: 1024,
+                env: Vec::new(),
+                args: Vec::new(),
+                kv: Kv::default(),
+                allow_http: Arc::default(),
+                fetched: Vec::new(),
+                ceiling: Ceiling { bytes: 1 << 20, denied: false },
+                started: Instant::now(),
+                deadline: Duration::from_secs(1),
+            },
+        );
+        store.set_fuel(1_000_000).unwrap();
+        let instance = linker.instantiate(&mut store, &module).unwrap().start(&mut store).unwrap();
+        let start = instance.get_typed_func::<(), ()>(&store, "_start").unwrap();
+        start.call(&mut store, ()).unwrap_err().i32_exit_status()
+    }
+
+    // L10-F17: a length is the module's to choose, so it is checked against
+    // the module's memory (one page here) and never allocated, and no
+    // choice of numbers is a panic in the host.
+    #[test]
+    fn a_length_the_module_chooses_takes_no_memory_of_the_host_s() {
+        assert_eq!(errno("random_get", &[0, 65536]), Some(SUCCESS));
+        assert_eq!(errno("random_get", &[1, 65536]), Some(EFAULT));
+        assert_eq!(errno("random_get", &[0, -1]), Some(EFAULT));
+        assert_eq!(errno("random_get", &[-1, -1]), Some(EFAULT));
+        for count in [-1, MOST + 1, i32::MAX] {
+            assert_eq!(errno("fd_write", &[1, 0, count, 0]), Some(EFAULT), "{count}");
+            assert_eq!(errno("fd_read", &[0, 0, count, 0]), Some(EFAULT), "{count}");
+            assert_eq!(errno("poll_oneoff", &[0, 0, count, 0]), Some(EINVAL), "{count}");
+        }
+        assert_eq!(errno("fd_write", &[1, i32::MAX - 3, 2, 0]), Some(EFAULT));
+        assert_eq!(errno("poll_oneoff", &[i32::MAX - 3, 0, 2, 0]), Some(EFAULT));
+        assert_eq!(errno("fd_write", &[1, 0, 1, 64]), Some(SUCCESS));
+    }
+
+    // L10-F17: a header's value cannot start another header, or another
+    // request, and the host alone says how long the message is.
+    #[test]
+    fn a_module_s_request_is_one_request() {
+        let allowed = ["127.0.0.1:1".to_owned()];
+        let send = |request: serde_json::Value| outbound(request.to_string().as_bytes(), &allowed);
+        let (authority, bytes) = send(serde_json::json!({
+            "url": "http://127.0.0.1:1/a?b",
+            "headers": [["x", "1"], ["Content-Length", "0"], ["Host", "evil"]],
+            "body": "hi",
+        }))
+        .unwrap();
+        assert_eq!(authority, "127.0.0.1:1");
+        assert_eq!(
+            String::from_utf8(bytes).unwrap(),
+            "GET /a?b HTTP/1.1\r\nhost: 127.0.0.1:1\r\nconnection: close\r\ncontent-length: 2\r\nx: 1\r\n\r\nhi"
+        );
+        let url = "http://127.0.0.1:1/";
+        for request in [
+            serde_json::json!({ "url": url, "headers": [["x", "1\r\ny: 2"]] }),
+            serde_json::json!({ "url": url, "headers": [["x\r\ny", "1"]] }),
+            serde_json::json!({ "url": url, "headers": [["", "1"]] }),
+            serde_json::json!({ "url": url, "headers": [["x"]] }),
+            serde_json::json!({ "url": url, "method": "GET / HTTP/1.1\r\nx:" }),
+            serde_json::json!({ "url": "http://127.0.0.1:1/ HTTP/1.1\r\nx: y" }),
+            serde_json::json!({ "url": "http://127.0.0.1:2/" }),
+            serde_json::json!({ "url": "https://127.0.0.1:1/" }),
+        ] {
+            assert!(send(request.clone()).is_err(), "{request}");
+        }
+    }
+
+    // L10-F17, and L9's `unchunk`: half a response is a failed request.
+    #[test]
+    fn a_response_that_is_cut_short_did_not_arrive() {
+        let answer = |response: &'static [u8]| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap().to_string();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                net::read_until(&stream, b"\r\n\r\n", 4096, net::HEAD_WITHIN).unwrap();
+                stream.write_all(response).unwrap();
+            });
+            let request = serde_json::json!({ "url": format!("http://{address}/") }).to_string();
+            let reply = fetch(request.as_bytes(), &[address], Duration::from_secs(10));
+            server.join().unwrap();
+            (reply["status"].clone(), reply["body"].as_str().unwrap().to_owned())
+        };
+        let whole =
+            answer(b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n");
+        assert_eq!(whole, (200.into(), "hi".into()));
+        assert_eq!(answer(b"HTTP/1.1 200 OK\r\n\r\nto the end").1, "to the end");
+        for cut in [
+            &b"HTTP/1.1 200 OK\r\ntransfer-encoding: chunked\r\n\r\n2\r\nhi\r\n"[..],
+            b"HTTP/1.1 200 OK\r\ncontent-length: 9\r\n\r\nhi",
+            b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\ncontent-length: 9\r\n\r\nhi",
+        ] {
+            assert_eq!(answer(cut).0, 0, "{}", cut.escape_ascii());
+        }
+    }
+
+    // L10-F17: two names that are one variable are not merged, and one
+    // header sent twice is.
+    #[test]
+    fn a_header_cannot_pose_as_another_in_the_environment() {
+        let header = |name: &str, value: &str| (name.to_owned(), value.to_owned());
+        let request = HttpRequest {
+            method: "GET".into(),
+            target: "/a?b=c".into(),
+            headers: vec![
+                header("x-user", "gateway"),
+                header("x_user", "client"),
+                header("proxy", "http://evil.example"),
+                header("accept", "a"),
+                header("accept", "b"),
+                header("cookie", "a=1"),
+                header("cookie", "b=2"),
+                header("x-nul", "a\0ADMIN=1"),
+            ],
+            ..HttpRequest::default()
+        };
+        let env = cgi_env(&request, &WagiOptions::default(), None);
+        let of = |name: &str| -> Vec<&str> {
+            env.iter()
+                .filter_map(|variable| variable.split_once('='))
+                .filter(|(key, _)| *key == name)
+                .map(|(_, value)| value)
+                .collect()
+        };
+        assert_eq!(of("HTTP_X_USER"), ["gateway"]);
+        assert_eq!(of("HTTP_ACCEPT"), ["a, b"]);
+        assert_eq!(of("HTTP_COOKIE"), ["a=1; b=2"]);
+        assert!(of("HTTP_PROXY").is_empty() && of("HTTP_X_NUL").is_empty());
+    }
+
+    // Task 9.3: the variables the WAGI documentation lists.
+    #[test]
+    fn the_environment_has_the_documented_variables() {
+        let request = HttpRequest {
+            method: "GET".into(),
+            target: "/caf%C3%A9/a%20b?q=%20".into(),
+            headers: vec![
+                ("accept".into(), "*/*".into()),
+                ("host".into(), "localhost:3000".into()),
+                ("user-agent".into(), "curl/7.64.1".into()),
+            ],
+            peer: Some("127.0.0.1:5".parse().unwrap()),
+            ..HttpRequest::default()
+        };
+        let env = cgi_env(&request, &WagiOptions::default(), None);
+        let names: Vec<&str> =
+            env.iter().filter_map(|variable| variable.split('=').next()).collect();
+        for name in include_str!("../../tests/fixtures/serverless/wagi-environment.txt").lines() {
+            assert!(names.contains(&name), "{name}");
+        }
+        for expected in [
+            "X_FULL_URL=http://localhost:3000/caf%C3%A9/a%20b?q=%20",
+            "GATEWAY_INTERFACE=CGI/1.1",
+            "PATH_INFO=/café/a b",
+            "PATH_TRANSLATED=/café/a b",
+            "X_RAW_PATH_INFO=/caf%C3%A9/a%20b",
+            "QUERY_STRING=q=%20",
+            "SERVER_NAME=localhost",
+        ] {
+            assert!(env.contains(&expected.to_owned()), "{expected}: {env:?}");
+        }
+    }
+
+    // L10-F17: a small limit on responses is not one on requests.
+    #[test]
+    fn a_request_has_a_limit_of_its_own() {
+        use std::io::{Read as _, Write as _};
+        let path = std::env::temp_dir().join(format!("rn-limits-{}.wasm", std::process::id()));
+        std::fs::write(&path, calling("sched_yield", &[])).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let options =
+            WagiOptions { response_bytes: 16, requests: Some(2), ..WagiOptions::default() };
+        let answers = std::thread::scope(|scope| {
+            scope.spawn(|| serve_on(&listener, &path, options).unwrap());
+            [1024, REQUEST_BYTES + 1].map(|length| {
+                let mut client = std::net::TcpStream::connect(address).unwrap();
+                let head =
+                    format!("POST / HTTP/1.1\r\nHost: x\r\nContent-Length: {length}\r\n\r\n");
+                client.write_all(head.as_bytes()).unwrap();
+                client.write_all(&[b'x'; 1024]).unwrap();
+                let mut answer = String::new();
+                client.read_to_string(&mut answer).unwrap();
+                answer
+            })
+        });
+        std::fs::remove_file(&path).unwrap();
+        assert!(!answers[0].starts_with("HTTP/1.1 413"), "{}", answers[0]);
+        assert!(answers[1].starts_with("HTTP/1.1 413"), "{}", answers[1]);
+    }
+
+    // U49 W1: the turn is the actor's, whose id the module reads from the
+    // variables, on this host or on one without `X_RAW_PATH_INFO`.
+    #[test]
+    fn a_turn_is_for_the_actor_the_module_reads() {
+        let path = std::env::temp_dir().join(format!("rn-turns-{}.wasm", std::process::id()));
+        std::fs::write(&path, calling("sched_yield", &[])).unwrap();
+        let options =
+            WagiOptions { actor_prefix: Some("/actors/".into()), ..WagiOptions::default() };
+        let host = Host::new(&path, options).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        for (target, id) in [
+            ("/actors/caf%C3%A9", Some("café")),
+            ("/actors/%63af%c3%a9/alarm", Some("café")),
+            ("/actors/a@b", Some("a@b")),
+            ("/actors/a%40b?q=1", Some("a@b")),
+            ("/actors/a%252Fb", Some("a%2Fb")),
+            ("/actors/a%2Fb", None),
+            ("/actors/", None),
+            ("/notes", None),
+        ] {
+            let request = HttpRequest { target: target.into(), ..HttpRequest::default() };
+            assert_eq!(host.actor(request.path()).as_deref(), id, "{target}");
+            let env = cgi_env(&request, &host.options, None);
+            for raw in [true, false] {
+                if !raw && id.is_none() {
+                    // Its `%2F` is a `/` there, and names an action.
+                    continue;
+                }
+                let sent = path::sent(|name| {
+                    let value = env.iter().find_map(|variable| {
+                        variable.strip_prefix(name).and_then(|rest| rest.strip_prefix('='))
+                    });
+                    value.filter(|_| raw || name != "X_RAW_PATH_INFO").map(Into::into)
+                });
+                assert_eq!(host.actor(&sent).as_deref(), id, "{target}, raw: {raw}");
+            }
+        }
+    }
+
+    // L10-F17: an actor's name is the client's to choose, so the host
+    // remembers only those with a request.
+    #[test]
+    fn an_actor_is_forgotten_once_nobody_waits_for_it() {
+        let path = std::env::temp_dir().join(format!("rn-actors-{}.wasm", std::process::id()));
+        std::fs::write(&path, calling("sched_yield", &[])).unwrap();
+        let options =
+            WagiOptions { actor_prefix: Some("/actors/".into()), ..WagiOptions::default() };
+        let host = Host::new(&path, options).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        let busy = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for request in 0..32 {
+                let (host, busy) = (&host, &busy);
+                scope.spawn(move || {
+                    host.in_turn(&format!("/actors/{}", request % 2), || {
+                        busy.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    });
+                });
+            }
+        });
+        assert_eq!(busy.into_inner(), 32);
+        assert!(host.actors.lock().unwrap().is_empty());
     }
 }

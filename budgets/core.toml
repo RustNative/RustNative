@@ -4,6 +4,7 @@
 # `diffing_ten_times_the_children_is_at_most_the_budgeted_ratio_more_work`,
 # in steps of diff work; `diff_1e4_instructions`, an instruction count from
 # `iai-callgrind` on Linux, is owed to CI (U24).
+schema = 2
 target = "core"
 
 [budget]

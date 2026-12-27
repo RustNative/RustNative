@@ -1355,6 +1355,10 @@ rustnative package windows --format msix    # installable package, identity from
 rustnative package windows --format all --sign cert.pfx --password-env CERT_PASSWORD
 ```
 
+The password stays in the variable: a certificate that has one is put in a
+certificate store made for this one signing, `signtool` is given its
+thumbprint, and the store is removed.
+
 The zip is byte-identical between builds of the same files, so its
 checksums mean something. The MSIX takes its identity, publisher, version,
 and URL schemes from the same `rustnative.toml` the running application uses, so a

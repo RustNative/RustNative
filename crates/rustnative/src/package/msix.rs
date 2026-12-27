@@ -25,8 +25,11 @@ pub const LOGOS: [(&str, &str); 2] = [
 ];
 
 /// The `AppxManifest.xml` for `config`.
-#[must_use]
-pub fn manifest(config: &Config) -> String {
+///
+/// # Errors
+///
+/// [`Error::Usage`] if the version is not one Windows can hold.
+pub fn manifest(config: &Config) -> Result<String> {
     let app = &config.app;
     let publisher = app.publisher.clone().unwrap_or_else(|| format!("CN={}", app.name));
     let description = app.description.clone().unwrap_or_else(|| app.display_name.clone());
@@ -72,7 +75,8 @@ pub fn manifest(config: &Config) -> String {
         format!("      <Extensions>\n{protocols}      </Extensions>\n")
     };
 
-    format!(
+    let version = four_part(&app.version)?;
+    Ok(format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -108,7 +112,6 @@ pub fn manifest(config: &Config) -> String {
 "#,
         identity = escape(&app.id),
         publisher = escape(&publisher),
-        version = four_part(&app.version),
         architecture = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" },
         display_name = escape(&app.display_name),
         publisher_display = escape(publisher_display_name(&publisher)),
@@ -117,7 +120,7 @@ pub fn manifest(config: &Config) -> String {
         executable = escape(&format!("{}.exe", app.name)),
         square150 = LOGOS[1].1,
         square44 = LOGOS[0].1,
-    )
+    ))
 }
 
 /// Capabilities MSIX declares as `DeviceCapability` rather than
@@ -127,11 +130,15 @@ const DEVICE_CAPABILITIES: [&str; 6] =
 
 /// The `.appinstaller` file for a package published at `package_url`:
 /// App Installer installs from it and checks `<its url>` on every launch.
-#[must_use]
-pub fn appinstaller(config: &Config, appinstaller_url: &str, package_url: &str) -> String {
+///
+/// # Errors
+///
+/// As [`manifest`].
+pub fn appinstaller(config: &Config, appinstaller_url: &str, package_url: &str) -> Result<String> {
     let app = &config.app;
     let publisher = app.publisher.clone().unwrap_or_else(|| format!("CN={}", app.name));
-    format!(
+    let version = four_part(&app.version)?;
+    Ok(format!(
         r#"<?xml version="1.0" encoding="utf-8"?>
 <AppInstaller xmlns="http://schemas.microsoft.com/appx/appinstaller/2018" Version="{version}" Uri="{uri}">
   <MainPackage Name="{identity}" Publisher="{publisher}" Version="{version}" ProcessorArchitecture="{architecture}" Uri="{package}" />
@@ -140,18 +147,17 @@ pub fn appinstaller(config: &Config, appinstaller_url: &str, package_url: &str) 
   </UpdateSettings>
 </AppInstaller>
 "#,
-        version = four_part(&app.version),
         uri = escape(appinstaller_url),
         identity = escape(&app.id),
         publisher = escape(&publisher),
         architecture = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" },
         package = escape(package_url),
-    )
+    ))
 }
 
 /// The human-readable part of an X.500 publisher name: `CN=Example Ltd,
 /// O=Example` shows as `Example Ltd`.
-fn publisher_display_name(publisher: &str) -> &str {
+pub(crate) fn publisher_display_name(publisher: &str) -> &str {
     publisher
         .split(',')
         .map(str::trim)
@@ -159,17 +165,27 @@ fn publisher_display_name(publisher: &str) -> &str {
         .unwrap_or(publisher)
 }
 
-/// A package version is four numbers, and its last part must be zero.
-fn four_part(version: &str) -> String {
-    let numbers = version
-        .split('.')
-        .map(|part| part.parse::<u16>().unwrap_or(0))
-        .chain(std::iter::repeat(0))
-        .take(3)
-        .map(|part| part.to_string())
-        .collect::<Vec<_>>()
-        .join(".");
-    format!("{numbers}.0")
+/// A package version is four numbers of 16 bits each, and its last part
+/// must be zero. A part that does not fit is refused: written as anything
+/// smaller, the package would sort below the ones it replaces.
+fn four_part(version: &str) -> Result<String> {
+    let mut parts = [0_u16; 3];
+    let mut given = version.split('.');
+    for (part, text) in parts.iter_mut().zip(given.by_ref()) {
+        *part = text.parse().map_err(|_| {
+            Error::Usage(format!(
+                "app.version `{version}` cannot be a Windows package's: each part is a number \
+                 up to 65535"
+            ))
+        })?;
+    }
+    if given.next().is_some() {
+        return Err(Error::Usage(format!(
+            "app.version `{version}` cannot be a Windows package's: it has more than three parts"
+        )));
+    }
+    let [major, minor, patch] = parts;
+    Ok(format!("{major}.{minor}.{patch}.0"))
 }
 
 /// Lays out everything the package holds in `layout`, ready for
@@ -184,14 +200,13 @@ pub fn lay_out(
     config: &Config,
     icon: Option<&Path>,
 ) -> Result<()> {
+    let manifest = manifest(config)?;
     let io = |what: &str, cause: std::io::Error| Error::Io { what: what.to_owned(), cause };
     std::fs::create_dir_all(layout.join("assets"))
         .map_err(|cause| io("create the package layout", cause))?;
     let target = layout.join(format!("{}.exe", config.app.name));
-    std::fs::copy(executable, &target)
-        .map_err(|cause| io(&format!("copy {}", executable.display()), cause))?;
-    std::fs::write(layout.join("AppxManifest.xml"), manifest(config))
-        .map_err(|cause| io("write AppxManifest.xml", cause))?;
+    crate::files::copy(executable, &target)?;
+    crate::files::write(&layout.join("AppxManifest.xml"), manifest)?;
 
     let logo = match icon {
         Some(path) if path.extension().is_some_and(|extension| extension == "png") => {
@@ -202,8 +217,7 @@ pub fn lay_out(
         _ => placeholder_png(),
     };
     for (_, path) in LOGOS {
-        std::fs::write(layout.join(path), &logo)
-            .map_err(|cause| io(&format!("write {path}"), cause))?;
+        crate::files::write(&layout.join(path), &logo)?;
     }
     Ok(())
 }
@@ -257,19 +271,11 @@ pub fn placeholder_png() -> Vec<u8> {
 /// [`Error::ToolMissing`] if the SDK is not installed, or
 /// [`Error::ToolFailed`] with `makeappx`'s own message.
 pub fn pack(makeappx: &Path, layout: &Path, output: &Path) -> Result<()> {
-    let result = std::process::Command::new(makeappx)
-        .arg("pack")
-        .arg("/d")
-        .arg(layout)
-        .arg("/p")
-        .arg(output)
-        .arg("/o")
-        .output()
-        .map_err(|cause| Error::ToolMissing {
-            tool: "makeappx",
-            hint: "install the Windows SDK".to_owned(),
-            cause: Some(cause.to_string()),
-        })?;
+    let mut command = std::process::Command::new(makeappx);
+    command.arg("pack").arg("/d").arg(layout).arg("/p").arg(output).arg("/o");
+    let result = command.output().map_err(|cause| {
+        crate::toolchain::start_error("makeappx", "install the Windows SDK", &command, cause)
+    })?;
     if result.status.success() {
         return Ok(());
     }
@@ -318,7 +324,7 @@ mod tests {
     fn declared_capabilities_are_in_the_manifest_devices_last() {
         let mut declared = config(&[]);
         declared.package.capabilities = vec!["webcam".into(), "internetClient".into()];
-        let manifest = manifest(&declared);
+        let manifest = manifest(&declared).unwrap();
         let general = manifest.find(r#"<Capability Name="internetClient" />"#).expect(&manifest);
         let device = manifest.find(r#"<DeviceCapability Name="webcam" />"#).expect(&manifest);
         assert!(general < device, "MSIX requires device capabilities after the others: {manifest}");
@@ -330,7 +336,8 @@ mod tests {
             &config(&[]),
             "https://example.com/demo.appinstaller",
             "https://example.com/demo-1.2.3.msix",
-        );
+        )
+        .unwrap();
         assert!(text.contains(r#"Uri="https://example.com/demo.appinstaller""#), "{text}");
         assert!(
             text.contains(r#"Name="com.example.demo""#) && text.contains(r#"Version="1.2.3.0""#),
@@ -345,7 +352,7 @@ mod tests {
 
     #[test]
     fn the_manifest_carries_the_identity_the_application_itself_uses() {
-        let manifest = manifest(&config(&[]));
+        let manifest = manifest(&config(&[])).unwrap();
         assert!(manifest.contains(r#"Name="com.example.demo""#), "{manifest}");
         assert!(manifest.contains(r#"Publisher="CN=Example Ltd, O=Example""#), "{manifest}");
         assert!(manifest.contains(r#"Version="1.2.3.0""#), "{manifest}");
@@ -359,7 +366,7 @@ mod tests {
 
     #[test]
     fn every_url_scheme_becomes_a_protocol_extension() {
-        let manifest = manifest(&config(&["demo", "demo-beta"]));
+        let manifest = manifest(&config(&["demo", "demo-beta"])).unwrap();
         assert!(manifest.contains(r#"<uap:Protocol Name="demo" />"#), "{manifest}");
         assert!(manifest.contains(r#"<uap:Protocol Name="demo-beta" />"#), "{manifest}");
         assert_eq!(manifest.matches("<Extensions>").count(), 1);
@@ -367,8 +374,18 @@ mod tests {
 
     #[test]
     fn a_package_version_always_ends_in_zero() {
-        assert_eq!(four_part("1.2.3"), "1.2.3.0");
-        assert_eq!(four_part("2"), "2.0.0.0");
+        assert_eq!(four_part("1.2.3").unwrap(), "1.2.3.0");
+        assert_eq!(four_part("2").unwrap(), "2.0.0.0");
+    }
+
+    // L10-F16 (2): 1.70000.0 was packaged as 1.0.0.0, older than 1.1.0.
+    #[test]
+    fn a_version_part_windows_cannot_hold_is_refused() {
+        assert_eq!(four_part("1.65535.0").unwrap(), "1.65535.0.0");
+        for version in ["1.70000.0", "1.65536.0", "1.2.3.4", "1.x"] {
+            let error = four_part(version).unwrap_err().to_string();
+            assert!(error.contains(version), "{error}");
+        }
     }
 
     #[test]

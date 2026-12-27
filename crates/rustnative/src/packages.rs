@@ -15,9 +15,6 @@ use crate::project::Project;
 /// on crates.io holds only its own directory.
 const BUILT_IN_INDEX: &str = include_str!("packages.json");
 
-/// The backends a project built with this tool has today.
-const PROJECT_BACKENDS: [&str; 1] = ["windows"];
-
 /// One package as an index lists it.
 #[derive(Debug, Clone, Deserialize)]
 pub struct IndexEntry {
@@ -58,18 +55,97 @@ fn index(path: Option<&Path>) -> Result<Vec<IndexEntry>> {
         .map_err(|error| Error::Usage(format!("the package index is malformed: {error}")))
 }
 
-/// Why a package cannot be used by this project, if it cannot.
-fn incompatible(backends: &[String], framework: &str) -> Option<String> {
-    let missing: Vec<&str> = PROJECT_BACKENDS
-        .iter()
-        .copied()
-        .filter(|backend| !backends.iter().any(|supported| supported == backend))
-        .collect();
+/// The backends the project around `here` is realized on: the ones its
+/// `[style] targets` names, else this machine's.
+fn project_backends(project: Option<&Project>) -> Vec<String> {
+    project
+        .and_then(|project| project.config.style.as_ref())
+        .map(|style| style.targets.clone())
+        .filter(|targets| !targets.is_empty())
+        .unwrap_or_else(|| vec![std::env::consts::OS.to_owned()])
+}
+
+/// Why a package cannot be used by a project on the backends `wanted`, if
+/// it cannot.
+fn incompatible(wanted: &[String], backends: &[String], framework: &str) -> Option<String> {
+    let missing: Vec<&str> =
+        wanted.iter().filter(|backend| !backends.contains(backend)).map(String::as_str).collect();
     if !missing.is_empty() {
-        return Some(format!("it has no code for the {} backend", missing.join(", ")));
+        return Some(format!(
+            "it has no code for the {} backend (the project's backends are `[style] targets` in \
+             rustnative.toml, else this machine's)",
+            missing.join(", ")
+        ));
     }
     (!version_matches(framework, FRAMEWORK_VERSION))
         .then(|| format!("it works with framework {framework}; this is {FRAMEWORK_VERSION}"))
+}
+
+/// `manifest` (a `Cargo.toml`) with the dependency `name = value` first in
+/// its `[dependencies]`, the rest of it byte for byte; `None` when it has
+/// that dependency already.
+fn with_dependency(manifest: &str, name: &str, value: &str) -> Result<Option<String>> {
+    let line = format!("{name} = {value}");
+    let by_hand = |why: &str| {
+        Error::Usage(format!(
+            "Cargo.toml: {why}; nothing was changed. Add this to its [dependencies] by hand: {line}"
+        ))
+    };
+    let mut wanted: toml::Table = toml::from_str(manifest)
+        .map_err(|error| by_hand(&format!("it does not parse: {error}")))?;
+    let added: toml::Table = toml::from_str(&line)
+        .map_err(|error| by_hand(&format!("`{line}` is not TOML: {error}")))?;
+    let dependencies = wanted
+        .entry("dependencies")
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| by_hand("`dependencies` is not a table"))?;
+    let renamed =
+        |value: &toml::Value| value.get("package").and_then(toml::Value::as_str) == Some(name);
+    if dependencies.contains_key(name) || dependencies.values().any(renamed) {
+        return Ok(None);
+    }
+    for (name, value) in added {
+        dependencies.insert(name, value);
+    }
+
+    // The header is found as TOML reads it: `[ dependencies ] # note` is one.
+    let is_header = |line: &str| {
+        line.trim_start().starts_with('[')
+            && toml::from_str::<toml::Table>(line).is_ok_and(|table| {
+                table.len() == 1
+                    && table
+                        .get("dependencies")
+                        .and_then(toml::Value::as_table)
+                        .is_some_and(toml::Table::is_empty)
+            })
+    };
+    let end = if manifest.contains("\r\n") { "\r\n" } else { "\n" };
+    let mut updated = String::with_capacity(manifest.len() + line.len() + 32);
+    let mut placed = false;
+    for part in manifest.split_inclusive('\n') {
+        updated.push_str(part);
+        if !placed && is_header(part) {
+            if !part.ends_with('\n') {
+                updated.push_str(end);
+            }
+            updated.push_str(&line);
+            updated.push_str(end);
+            placed = true;
+        }
+    }
+    if !placed {
+        updated.truncate(updated.trim_end().len());
+        for part in [end, end, "[dependencies]", end, &line, end] {
+            updated.push_str(part);
+        }
+    }
+    // Whatever the file's shape was, the result says what it said and the
+    // one thing more (L10-F28).
+    match toml::from_str::<toml::Table>(&updated) {
+        Ok(found) if found == wanted => Ok(Some(updated)),
+        _ => Err(by_hand("its [dependencies] is written in a way this command cannot add to")),
+    }
 }
 
 /// `rustnative search <term>`.
@@ -77,7 +153,8 @@ fn incompatible(backends: &[String], framework: &str) -> Option<String> {
 /// # Errors
 ///
 /// The index cannot be read.
-pub fn search(term: &str, index_path: Option<&Path>) -> Result<()> {
+pub fn search(here: &Path, term: &str, index_path: Option<&Path>) -> Result<()> {
+    let backends = project_backends(Project::find(here).ok().as_ref());
     let term = term.to_lowercase();
     let found: Vec<IndexEntry> = index(index_path)?
         .into_iter()
@@ -91,7 +168,7 @@ pub fn search(term: &str, index_path: Option<&Path>) -> Result<()> {
         println!("search: no package matches {term:?}");
     }
     for entry in found {
-        let note = incompatible(&entry.backends, &entry.framework)
+        let note = incompatible(&backends, &entry.backends, &entry.framework)
             .map_or_else(String::new, |why| format!("  (not usable: {why})"));
         println!(
             "{} {} — {} [{}]{note}",
@@ -111,19 +188,29 @@ pub fn search(term: &str, index_path: Option<&Path>) -> Result<()> {
 ///
 /// The package is unknown or incompatible, or the project's `Cargo.toml`
 /// cannot be updated.
-pub fn add(here: &Path, package: &str, index_path: Option<&Path>) -> Result<()> {
+pub fn add(
+    here: &Path,
+    package: &str,
+    index_path: Option<&Path>,
+    edits: crate::files::Edits,
+) -> Result<()> {
     let project = Project::find(here)?;
     let as_path = PathBuf::from(package);
     let (name, dependency, backends, framework, grants, contract) =
         if as_path.join("Cargo.toml").is_file() {
-            let path = std::fs::canonicalize(&as_path)
+            let path = std::path::absolute(&as_path)
                 .map_err(|cause| Error::Io { what: format!("find {package}"), cause })?;
             let text = std::fs::read_to_string(path.join("Cargo.toml")).map_err(|cause| {
                 Error::Io { what: format!("read {}", path.join("Cargo.toml").display()), cause }
             })?;
             let cargo: toml::Value =
                 toml::from_str(&text).map_err(|error| Error::Usage(error.to_string()))?;
-            let name = cargo["package"]["name"].as_str().unwrap_or_default().to_owned();
+            let name = cargo
+                .get("package")
+                .and_then(|table| table.get("name"))
+                .and_then(toml::Value::as_str)
+                .ok_or_else(|| Error::Usage(format!("{package}: its Cargo.toml names no package")))?
+                .to_owned();
             let metadata: Metadata = cargo
             .get("package")
             .and_then(|table| table.get("metadata"))
@@ -138,8 +225,7 @@ pub fn add(here: &Path, package: &str, index_path: Option<&Path>) -> Result<()> 
             .map_err(|error: toml::de::Error| {
                 Error::Usage(format!("{name}'s [package.metadata.rustnative]: {error}"))
             })?;
-            let dependency =
-                format!("{{ path = {:?} }}", path.display().to_string().replace('\\', "/"));
+            let dependency = format!("{{ path = {:?} }}", crate::project::normalized(&path));
             (
                 name,
                 dependency,
@@ -160,30 +246,81 @@ pub fn add(here: &Path, package: &str, index_path: Option<&Path>) -> Result<()> 
             let dependency = format!("{:?}", entry.version);
             (entry.name, dependency, entry.backends, entry.framework, entry.grants, entry.contract)
         };
-    if let Some(why) = incompatible(&backends, &framework) {
+    if let Some(why) = incompatible(&project_backends(Some(&project)), &backends, &framework) {
         return Err(Error::Usage(format!("{name} cannot be added: {why}")));
     }
 
     let manifest = project.root.join("Cargo.toml");
     let text = std::fs::read_to_string(&manifest)
         .map_err(|cause| Error::Io { what: format!("read {}", manifest.display()), cause })?;
-    if text.lines().any(|line| {
-        line.trim_start().starts_with(&format!("{name} "))
-            || line.trim_start().starts_with(&format!("{name}="))
-    }) {
+    let Some(updated) = with_dependency(&text, &name, &dependency)? else {
         println!("add: {name} is already a dependency");
         return Ok(());
-    }
-    let line = format!("{name} = {dependency}\n");
-    let updated = match text.split_once("[dependencies]\n") {
-        Some((before, after)) => format!("{before}[dependencies]\n{line}{after}"),
-        None => format!("{}\n[dependencies]\n{line}", text.trim_end()),
     };
-    std::fs::write(&manifest, updated)
-        .map_err(|cause| Error::Io { what: format!("write {}", manifest.display()), cause })?;
-    println!("add: {name} ({contract}) added; install it with `Services::install(&…, backend)`");
+    if edits.write(&manifest, updated)? {
+        println!(
+            "add: {name} ({contract}) added; install it with `Services::install(&…, backend)`"
+        );
+    }
     if !grants.is_empty() {
         println!("add: it asks for these grants: {}", grants.join(", "));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // L10-F28: the shapes a `Cargo.toml` can have.
+    #[test]
+    fn a_dependency_is_added_to_the_table_however_it_is_written() {
+        for (before, after) in [
+            ("[dependencies]\r\na = \"1\"\r\n", "[dependencies]\r\nnew = \"2\"\r\na = \"1\"\r\n"),
+            (
+                "[dependencies] # ours\na = \"1\"\n",
+                "[dependencies] # ours\nnew = \"2\"\na = \"1\"\n",
+            ),
+            ("[ dependencies ]\n", "[ dependencies ]\nnew = \"2\"\n"),
+            ("[dependencies]", "[dependencies]\nnew = \"2\"\n"),
+            (
+                "[package]\nname = \"p\"\n",
+                "[package]\nname = \"p\"\n\n[dependencies]\nnew = \"2\"\n",
+            ),
+            (
+                "[dev-dependencies]\nnew = \"1\"\n[dependencies.a]\nversion = \"1\"\n",
+                "[dev-dependencies]\nnew = \"1\"\n[dependencies.a]\nversion = \"1\"\n\n[dependencies]\nnew = \"2\"\n",
+            ),
+            ("[package]\ndescription = '''\n[dependencies]\n'''\n[dependencies]\n", ""),
+        ] {
+            let done = with_dependency(before, "new", "\"2\"");
+            if after.is_empty() {
+                assert!(done.is_err(), "{before:?} is refused, not broken: {done:?}");
+            } else {
+                assert_eq!(done.unwrap().as_deref(), Some(after), "{before:?}");
+            }
+        }
+        for there in [
+            "[dependencies]\nnew=\"1\"\n",
+            "[dependencies.new]\npath = \"x\"\n",
+            "[dependencies]\n\"new\" = \"1\"\n",
+            "[dependencies]\nother = { package = \"new\", version = \"1\" }\n",
+        ] {
+            assert_eq!(with_dependency(there, "new", "\"2\"").unwrap(), None, "{there:?}");
+        }
+        assert!(with_dependency("dependencies.a = \"1\"\n", "new", "\"2\"").is_err());
+        assert!(with_dependency("not toml", "new", "\"2\"").is_err());
+        assert!(with_dependency("", "two words", "\"2\"").is_err());
+    }
+
+    // L10-F19 (6)
+    #[test]
+    fn a_package_is_checked_against_the_project_s_own_backends() {
+        let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect::<Vec<_>>();
+        let package = names(&["windows", "linux"]);
+        assert_eq!(incompatible(&names(&["linux"]), &package, ">=0.1"), None);
+        let why = incompatible(&names(&["linux", "android"]), &package, ">=0.1").unwrap();
+        assert!(why.contains("no code for the android backend"), "{why}");
+        assert_eq!(project_backends(None), [std::env::consts::OS]);
+    }
 }

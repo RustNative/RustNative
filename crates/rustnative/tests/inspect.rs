@@ -56,7 +56,8 @@ fn inspect(app: &mut Application, args: &[&str]) -> Output {
     let endpoint = app.enable_inspection(None).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_rustnative"));
     command
-        .args(["inspect", "--addr", &endpoint.addr.to_string(), "--token", &endpoint.token])
+        .args(["inspect", "--addr", &endpoint.addr.to_string()])
+        .env("RUSTNATIVE_INSPECT_TOKEN", &endpoint.token)
         .args(args);
     let child = std::thread::spawn(move || command.output().unwrap());
     let deadline = Instant::now() + Duration::from_secs(60);
@@ -114,6 +115,22 @@ fn the_client_reports_a_refusal_and_a_missing_application() {
         .unwrap();
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("RUSTNATIVE_INSPECT=1"));
+}
+
+// U46's rule: what did not decode is not quoted; it may be what a person typed.
+#[test]
+fn a_file_that_is_no_recording_is_not_quoted() {
+    let file = std::env::temp_dir().join(format!("rn-no-recording-{}.json", std::process::id()));
+    std::fs::write(&file, r#"{"version":"typed marker"}"#).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rustnative"))
+        .args(["inspect", "to-test", file.to_str().unwrap(), "--launch", "App::new(())"])
+        .output()
+        .unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{error}");
+    assert!(error.contains("is not a recording: Data error at line 1"), "{error}");
+    assert!(!error.contains("typed marker"), "{error}");
 }
 
 #[test]

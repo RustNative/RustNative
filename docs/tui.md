@@ -396,7 +396,11 @@ reference machine: 12 / 6 ms to the first frame, 24 bytes a keystroke, 6 /
 Windows a zip with `SHA256SUMS`; on Linux a `.deb`, an `.rpm`, a pacman
 package, a tarball, and an AppImage, each with a desktop entry that opens the
 application in the desktop's terminal (`Terminal=true`), an AppStream
-`console-application` entry, and only the C library as a dependency. Updates
+`console-application` entry, and the dependencies its executable links.
+Installed, `bin/<name>` is a one-line script that starts the executable (in
+`lib/<name>/`) with `--tui`, so a binary that holds a desktop backend too
+opens in the terminal however it is started. Link `rustnative-tui` alone for
+a package that needs only the C library. Updates
 follow the host operating system's rules (`docs/deploy/update-rules.md`).
 On macOS the format is a Homebrew formula, which arrives with Milestone 33's
 toolchain.

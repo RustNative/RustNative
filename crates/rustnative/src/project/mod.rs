@@ -124,7 +124,7 @@ impl FrameworkSource {
 }
 
 /// A path Cargo reads the same way however it was written.
-fn normalized(path: &Path) -> String {
+pub(crate) fn normalized(path: &Path) -> String {
     let text = path.display().to_string();
     // A canonical Windows path is verbatim (`\\?\E:\…`), which Cargo does
     // not take as a path.
@@ -251,9 +251,7 @@ fn fill(template: &str, config: &Config) -> String {
 fn write(directory: &Path, name: &str, contents: &str) -> Result<()> {
     std::fs::create_dir_all(directory)
         .map_err(|cause| Error::Io { what: format!("create {}", directory.display()), cause })?;
-    let path = directory.join(name);
-    std::fs::write(&path, contents)
-        .map_err(|cause| Error::Io { what: format!("write {}", path.display()), cause })
+    crate::files::write(&directory.join(name), contents)
 }
 
 #[cfg(test)]
@@ -312,8 +310,12 @@ mod tests {
         assert!(lib.contains("com.example.demoapp"), "the app id reaches the source");
         let main = std::fs::read_to_string(root.join("src/main.rs")).unwrap();
         assert!(main.contains("demo_app::"), "the shell names the library: {main}");
-        for text in [&lib, &main] {
+        // L10-F19 (6)
+        let readme = std::fs::read_to_string(root.join("README.md")).unwrap();
+        assert!(readme.contains(env!("CARGO_PKG_REPOSITORY")), "{readme}");
+        for text in [&lib, &main, &readme] {
             assert!(!text.contains("{{"), "every placeholder is filled: {text}");
+            assert!(!text.contains("<org>"), "{text}");
         }
 
         let project = Project::find(&root.join("src")).expect("found from inside the project");

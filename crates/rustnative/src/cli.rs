@@ -6,8 +6,10 @@ use clap::{Parser, Subcommand};
 
 use crate::doctor::Report;
 use crate::error::{Error, Result};
+use crate::files::Edits;
 use crate::platform::Platform;
 use crate::project::{FrameworkSource, Project, create};
+use crate::toolchain::cargo;
 
 /// The version of the framework a generated project depends on when it is
 /// not pointed at a checkout.
@@ -32,6 +34,8 @@ pub enum TokensCommand {
         /// The style file to write (default: the project's).
         #[arg(long)]
         out: Option<PathBuf>,
+        #[command(flatten)]
+        edits: Edits,
     },
 }
 
@@ -70,6 +74,8 @@ enum Command {
         /// Where to write it (standard output if omitted).
         #[arg(long)]
         out: Option<PathBuf>,
+        #[command(flatten)]
+        edits: Edits,
     },
     /// The translator's workflow: extract the messages the code uses, merge
     /// them into every translation, show where one is used, and lint for
@@ -78,6 +84,8 @@ enum Command {
         /// What to do.
         #[command(subcommand)]
         command: crate::i18n::I18nCommand,
+        #[command(flatten)]
+        edits: Edits,
     },
     /// Database migrations (`PLAN.md` Milestone 49).
     Db {
@@ -119,6 +127,8 @@ enum Command {
         /// Another index file.
         #[arg(long, value_name = "FILE")]
         index: Option<PathBuf>,
+        #[command(flatten)]
+        edits: Edits,
     },
     /// Search the capability-package index.
     Search {
@@ -158,6 +168,8 @@ enum Command {
         /// What to generate.
         #[command(subcommand)]
         what: crate::generate::Generate,
+        #[command(flatten)]
+        edits: Edits,
     },
     /// Browse the application's previews in the preview catalogue — every
     /// preview across its configurations — or, with `--headless`, run them
@@ -213,6 +225,8 @@ enum Command {
         /// soak-app`) to run instead of building it here.
         #[arg(long)]
         app: Option<PathBuf>,
+        #[command(flatten)]
+        edits: Edits,
     },
     /// Inspect a running application: its tree, components and state,
     /// layout and style explanations, trace, tasks, capabilities; the
@@ -253,6 +267,8 @@ enum Command {
         /// Report files that would change, and fail, instead of writing.
         #[arg(long)]
         check: bool,
+        #[command(flatten)]
+        edits: Edits,
     },
     /// Serve the language server protocol for `.rsx` files, forwarding to
     /// `rust-analyzer` over the lowered files.
@@ -338,12 +354,13 @@ enum Command {
     Dev {
         /// Which platform to run on.
         platform: Platform,
-        /// Run on another machine, through its `rustnative dev-agent`.
-        #[arg(long, requires = "token")]
+        /// Run on another machine, through its `rustnative dev-agent`: the
+        /// loopback address its port is forwarded to over SSH.
+        #[arg(long)]
         remote: Option<std::net::SocketAddr>,
-        /// The agent's token.
-        #[arg(long, requires = "remote")]
-        token: Option<String>,
+        /// The environment variable that holds the agent's token.
+        #[arg(long, value_name = "VAR", default_value = "RUSTNATIVE_DEV_TOKEN")]
+        token_env: String,
         /// Restart once after starting, print how long it took as JSON, and
         /// exit — what the budget harness measures.
         #[arg(long)]
@@ -351,9 +368,9 @@ enum Command {
     },
     /// Receive builds from `rustnative dev --remote` and run them on this
     /// machine. It runs what a holder of the printed token sends, so it
-    /// listens on loopback unless given another address.
+    /// listens on loopback only; reach it over SSH.
     DevAgent {
-        /// The address to listen on.
+        /// The loopback address to listen on.
         #[arg(long, default_value = "127.0.0.1:7878")]
         listen: std::net::SocketAddr,
         /// Stop after this many deployments.
@@ -485,28 +502,24 @@ impl Cli {
                         requests,
                     },
             } => {
-                let pairs = |list: Vec<String>| -> Vec<(String, String)> {
-                    list.into_iter()
-                        .filter_map(|pair| {
-                            pair.split_once('=').map(|(a, b)| (a.to_owned(), b.to_owned()))
-                        })
-                        .collect()
-                };
-                let route_fuel = pairs(route_fuel)
+                let env = env
                     .into_iter()
-                    .filter_map(|(prefix, fuel)| Some((prefix, fuel.parse().ok()?)))
-                    .collect();
+                    .map(|name| {
+                        let found = std::env::var(&name);
+                        given(name, found)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
                 crate::emulate::wagi::serve(
                     &module,
                     address,
                     crate::emulate::wagi::WagiOptions {
                         fuel,
                         route_fuel,
-                        memory_bytes: memory_mb * 1024 * 1024,
-                        response_bytes: response_kb * 1024,
+                        memory_bytes: memory_mb.saturating_mul(1024 * 1024),
+                        response_bytes: response_kb.saturating_mul(1024),
                         deadline: std::time::Duration::from_millis(deadline_ms),
                         actor_prefix: actors,
-                        env: pairs(env),
+                        env,
                         allow_http,
                         requests,
                     },
@@ -533,24 +546,12 @@ impl Cli {
             Command::Check { platform: Platform::Android } => {
                 let project = Project::find(&here)?;
                 let toolchain = crate::package::android::toolchain()?;
-                let mut cargo = std::process::Command::new("cargo");
-                cargo.current_dir(&project.root).args([
-                    "check",
-                    "--lib",
-                    "--target",
-                    "aarch64-linux-android",
-                ]);
-                for (name, value) in toolchain.cargo_environment("aarch64-linux-android") {
-                    cargo.env(name, value);
-                }
-                let status = cargo
-                    .status()
-                    .map_err(|cause| Error::Io { what: "run cargo".to_owned(), cause })?;
-                if status.success() {
-                    Ok(())
-                } else {
-                    Err(Error::Usage("the check failed".to_owned()))
-                }
+                cargo::status(
+                    cargo::command()
+                        .current_dir(&project.root)
+                        .args(["check", "--lib", "--target", "aarch64-linux-android"])
+                        .envs(toolchain.cargo_environment("aarch64-linux-android")),
+                )
             }
             Command::Build { platform, release, pgo, cache, .. } => {
                 if pgo {
@@ -577,26 +578,29 @@ impl Cli {
             Command::Check { platform } => cargo_for(platform, &here, "check", false, &[]),
             Command::Test { watch, browser, arguments } => {
                 let project = Project::find(&here)?;
-                if browser {
-                    // SAFETY: set before any thread of this process starts.
-                    unsafe { std::env::set_var("RUSTNATIVE_BROWSER_REQUIRED", "1") };
-                }
+                let env: &[(&str, &str)] =
+                    if browser { &[("RUSTNATIVE_BROWSER_REQUIRED", "1")] } else { &[] };
                 let mut command = vec!["test".to_owned()];
                 command.extend(arguments);
                 if watch {
-                    return crate::dev::watch_tests(&project, &command);
+                    return crate::dev::watch_tests(&project, &command, env);
                 }
-                crate::diagnostics::run_cargo(&project.root, &command)
+                crate::diagnostics::run_cargo(&project.root, &command, env)
             }
-            Command::Dev { platform, remote, token, once } => {
+            Command::Dev { platform, remote, token_env, once } => {
                 if platform.backend().is_none() {
                     return Err(Error::NoBackend {
                         platform,
                         milestone: platform.planned_milestone(),
                     });
                 }
-                let remote =
-                    remote.zip(token).map(|(addr, token)| crate::dev::Remote { addr, token });
+                let remote = match remote {
+                    None => None,
+                    Some(addr) => {
+                        crate::net::loopback_only(addr, "--remote")?;
+                        Some(crate::dev::Remote { addr, token: crate::net::token_in(&token_env)? })
+                    }
+                };
                 crate::dev::run(
                     &here,
                     remote,
@@ -608,7 +612,7 @@ impl Cli {
             Command::DevAgent { listen, max_deployments } => {
                 crate::dev::agent(listen, max_deployments)
             }
-            Command::Bindgen { file, lang, out } => {
+            Command::Bindgen { file, lang, out, edits } => {
                 let source = std::fs::read_to_string(&file).map_err(|cause| Error::Io {
                     what: format!("read {}", file.display()),
                     cause,
@@ -621,22 +625,23 @@ impl Cli {
                     BindgenLanguage::Rust => rustnative_interop::generate::rust(&idl),
                 };
                 match out {
-                    Some(path) => std::fs::write(&path, text).map_err(|cause| Error::Io {
-                        what: format!("write {}", path.display()),
-                        cause,
-                    })?,
+                    Some(path) => {
+                        edits.write(&path, text)?;
+                    }
                     None => print!("{text}"),
                 }
                 Ok(())
             }
             Command::Inspect { target, question } => crate::inspect::run(&target, question),
-            Command::Generate { what } => crate::generate::run(&here, &what),
-            Command::I18n { command } => crate::i18n::run(&here, &command),
+            Command::Generate { what, edits } => crate::generate::run(&here, &what, edits),
+            Command::I18n { command, edits } => crate::i18n::run(&here, &command, edits),
             Command::Db { command } => crate::db::run(&here, &command),
-            Command::Add { package, index } => {
-                crate::packages::add(&here, &package, index.as_deref())
+            Command::Add { package, index, edits } => {
+                crate::packages::add(&here, &package, index.as_deref(), edits)
             }
-            Command::Search { term, index } => crate::packages::search(&term, index.as_deref()),
+            Command::Search { term, index } => {
+                crate::packages::search(&here, &term, index.as_deref())
+            }
             Command::Upgrade { from, dry_run } => {
                 crate::upgrade::run(&Project::find(&here)?.root, &from, dry_run)
             }
@@ -648,43 +653,33 @@ impl Cli {
             Command::Compliance => crate::compliance::run(&here),
             Command::Deploy { command } => crate::deploy::run(&here, command),
             Command::Update { command } => crate::deploy::run_update(&here, command),
-            Command::Tokens { command: TokensCommand::Import { file, out } } => {
-                crate::tokens::import(&here, &file, out)
+            Command::Tokens { command: TokensCommand::Import { file, out, edits } } => {
+                crate::tokens::import(&here, &file, out, edits)
             }
             Command::Preview { name, headless } => {
                 let project = Project::find(&here)?;
                 if headless {
                     let arguments = ["test".to_owned(), "--test".to_owned(), "previews".to_owned()];
-                    return crate::diagnostics::run_cargo(&project.root, &arguments);
+                    return crate::diagnostics::run_cargo(&project.root, &arguments, &[]);
                 }
                 // The application's own `main` shows the catalogue when asked.
-                let status = std::process::Command::new(
-                    std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()),
+                cargo::status(
+                    cargo::command()
+                        .current_dir(&project.root)
+                        .arg("run")
+                        .env(rustnative_core::preview::PREVIEW_VARIABLE, name.unwrap_or_default()),
                 )
-                .current_dir(&project.root)
-                .arg("run")
-                .env(rustnative_core::preview::PREVIEW_VARIABLE, name.unwrap_or_default())
-                .status()
-                .map_err(|cause| Error::ToolMissing {
-                    tool: "cargo",
-                    hint: "install the Rust toolchain from https://rustup.rs".into(),
-                    cause: Some(cause.to_string()),
-                })?;
-                if status.success() {
-                    Ok(())
-                } else {
-                    Err(Error::ToolFailed { tool: "cargo", code: status.code() })
-                }
             }
             Command::Bench { target, check, low_end, unpaced_display, build_times } => {
                 let options =
                     crate::bench::Options { check, low_end, unpaced_display, build: build_times };
                 crate::bench::run(&here, target, options)
             }
-            Command::Soak { scenario, hours, max_slope_pct_per_hour, csv, app } => {
+            Command::Soak { scenario, hours, max_slope_pct_per_hour, csv, app, edits } => {
                 crate::soak::run(
                     &here,
                     &crate::soak::Options { scenario, hours, max_slope_pct_per_hour, csv, app },
+                    edits,
                 )
             }
             Command::Expand { file, classes, styles } => {
@@ -703,7 +698,7 @@ impl Cli {
                 print!("{text}");
                 Ok(())
             }
-            Command::Fmt { files, check } => {
+            Command::Fmt { files, check, edits } => {
                 let files = if files.is_empty() {
                     let project = Project::find(&here)?;
                     crate::markup::project_files(&project.root.join("src"))
@@ -733,10 +728,7 @@ impl Cli {
                 for (file, formatted) in changed {
                     if check {
                         unformatted.push(file.display().to_string());
-                    } else {
-                        rustnative_core::fs::write_atomic(file, formatted.as_bytes()).map_err(
-                            |cause| Error::Io { what: format!("write {}", file.display()), cause },
-                        )?;
+                    } else if edits.write(file, formatted)? {
                         println!("Formatted {}", file.display());
                     }
                 }
@@ -861,11 +853,8 @@ impl Cli {
                         &project.config,
                         &format!("{base}/{}.appinstaller", project.config.app.name),
                         &format!("{base}/{name}"),
-                    );
-                    std::fs::write(&file, text).map_err(|cause| Error::Io {
-                        what: format!("write {}", file.display()),
-                        cause,
-                    })?;
+                    )?;
+                    crate::files::write(&file, text)?;
                     println!("Packaged {}", file.display());
                 }
                 for path in produced {
@@ -938,7 +927,7 @@ fn cargo_for(
     }
     // Structured diagnostics, so positions in lowered `.rsx` files are
     // reported in the `.rsx` file (see `diagnostics`).
-    crate::diagnostics::run_cargo(&project.root, &arguments)
+    crate::diagnostics::run_cargo(&project.root, &arguments, &[])
 }
 
 /// A Linux application is built on Linux: GTK and its libraries are the
@@ -1001,8 +990,8 @@ pub enum ServeCommand {
         fuel: u64,
         /// A route's own budget, `PREFIX=FUEL` (repeatable; the longest
         /// matching prefix wins).
-        #[arg(long = "route-fuel", value_name = "PREFIX=FUEL")]
-        route_fuel: Vec<String>,
+        #[arg(long = "route-fuel", value_name = "PREFIX=FUEL", value_parser = route_fuel)]
+        route_fuel: Vec<(String, u64)>,
         /// The memory ceiling, in megabytes.
         #[arg(long, default_value_t = 128)]
         memory_mb: u64,
@@ -1016,9 +1005,10 @@ pub enum ServeCommand {
         /// names, one at a time per actor.
         #[arg(long)]
         actors: Option<String>,
-        /// Configuration and secrets for the module, `NAME=VALUE`
-        /// (repeatable).
-        #[arg(long, value_name = "NAME=VALUE")]
+        /// A variable of this command's environment to give the module, for
+        /// its configuration and secrets (repeatable). Only its name: other
+        /// programs can read a command line.
+        #[arg(long, value_name = "NAME", value_parser = variable_name)]
         env: Vec<String>,
         /// A `host:port` the module may send HTTP requests to (repeatable).
         #[arg(long = "allow-http", value_name = "HOST:PORT")]
@@ -1027,6 +1017,42 @@ pub enum ServeCommand {
         #[arg(long, hide = true)]
         requests: Option<usize>,
     },
+}
+
+/// `PREFIX=FUEL`.
+fn route_fuel(text: &str) -> std::result::Result<(String, u64), String> {
+    let (prefix, fuel) = text.rsplit_once('=').ok_or("expected PREFIX=FUEL")?;
+    if !prefix.starts_with('/') {
+        return Err(format!("the prefix {prefix:?} does not start with `/`"));
+    }
+    let fuel = fuel.parse().map_err(|error| format!("{fuel:?} is not an amount: {error}"))?;
+    Ok((prefix.to_owned(), fuel))
+}
+
+/// The variable `name` and its value, as `found` in this command's
+/// environment. What is wrong with it is said here, because
+/// [`std::env::VarError`] prints the value it could not read.
+fn given(
+    name: String,
+    found: std::result::Result<String, std::env::VarError>,
+) -> Result<(String, String)> {
+    let why = match found {
+        Ok(value) => return Ok((name, value)),
+        Err(std::env::VarError::NotPresent) => "it is not set",
+        Err(std::env::VarError::NotUnicode(_)) => "its value is not Unicode",
+    };
+    Err(Error::Usage(format!("--env {name} is read from this command's environment: {why}")))
+}
+
+/// An environment variable's name, and never its value.
+fn variable_name(text: &str) -> std::result::Result<String, String> {
+    match text.split_once('=') {
+        None if !text.is_empty() => Ok(text.to_owned()),
+        None => Err("expected a name".into()),
+        Some((name, _)) => {
+            Err(format!("set {name} in the environment, and pass `--env {name}` alone"))
+        }
+    }
 }
 
 /// The languages `rustnative bindgen` writes.
@@ -1038,4 +1064,99 @@ pub enum BindgenLanguage {
     Csharp,
     /// The Rust implementation shims.
     Rust,
+}
+
+#[cfg(test)]
+mod tests {
+    use clap::CommandFactory as _;
+
+    use super::*;
+
+    /// The commands without `--dry-run`, and why each destroys nothing.
+    const KEEPS: [(&str, &str); 26] = [
+        ("new", "refuses a folder that is there"),
+        ("update keygen", "refuses a file that is there"),
+        ("update manifest", "prints"),
+        ("deploy local start", "runs until it is stopped"),
+        ("deploy local add", "a revision is never replaced"),
+        ("deploy local status", "prints"),
+        ("crash", "prints"),
+        ("search", "prints"),
+        ("describe", "prints"),
+        ("expand", "prints"),
+        ("inspect", "asks a running application, or changes its state until it ends"),
+        ("compliance", "writes under target/"),
+        ("bench", "writes under target/"),
+        ("build", "writes under target/"),
+        ("package", "writes under target/"),
+        ("check", "writes under target/"),
+        ("test", "writes under target/"),
+        ("preview", "writes under target/"),
+        ("run", "writes under target/"),
+        ("dev", "writes under target/"),
+        ("dev-agent", "runs until it is stopped"),
+        ("serve", "runs until it is stopped"),
+        ("lsp", "runs until it is stopped"),
+        ("__echo-lsp", "runs until it is stopped"),
+        ("doctor", "has it, with --install"),
+        ("db", "U47 owns these: each destructive one has its own"),
+    ];
+
+    /// Every command that does something, by its full name, and whether it
+    /// takes `--dry-run`.
+    fn leaves(command: &clap::Command, name: &str, dry: bool, found: &mut Vec<(String, bool)>) {
+        let dry = dry || command.get_arguments().any(|argument| argument.get_id() == "dry_run");
+        if command.get_subcommands().next().is_none() {
+            found.push((name.to_owned(), dry));
+        }
+        for inner in command.get_subcommands() {
+            leaves(inner, format!("{name} {}", inner.get_name()).trim(), dry, found);
+        }
+    }
+
+    // L10.10: a new command has the option, or says here why it needs none.
+    #[test]
+    fn a_command_that_can_replace_something_has_a_dry_run() {
+        let mut commands = Vec::new();
+        leaves(&Cli::command(), "", false, &mut commands);
+        let of = |name: &str, keeper: &str| {
+            name.strip_prefix(keeper).is_some_and(|rest| rest.is_empty() || rest.starts_with(' '))
+        };
+        for (name, dry) in &commands {
+            let kept = KEEPS.iter().any(|(keeper, _)| of(name, keeper));
+            assert!(*dry || kept, "`{name}` has no --dry-run, and no reason not to");
+        }
+        for (keeper, _) in KEEPS {
+            assert!(commands.iter().any(|(name, _)| of(name, keeper)), "no command `{keeper}`");
+        }
+        for name in ["deploy export", "deploy local promote", "deploy local rollback", "fmt"] {
+            assert!(commands.contains(&(name.to_owned(), true)), "{name}");
+        }
+    }
+
+    // L10.10: the option is read wherever it is written.
+    #[test]
+    fn a_dry_run_can_be_asked_for_after_the_inner_command() {
+        for line in [
+            "rustnative generate --dry-run component Card",
+            "rustnative generate component Card --dry-run",
+        ] {
+            match Cli::try_parse_from(line.split(' ')).unwrap().command {
+                Command::Generate { edits, .. } => assert!(edits.dry_run, "{line}"),
+                other => panic!("{other:?}"),
+            }
+        }
+        Cli::command().debug_assert();
+    }
+
+    // L10-F8: a value that could not be read was printed.
+    #[test]
+    fn a_variable_that_cannot_be_read_is_not_printed() {
+        use std::env::VarError;
+        let secret = || Err(VarError::NotUnicode("hunter2".into()));
+        let refused = given("TOKEN".to_owned(), secret()).unwrap_err().to_string();
+        assert!(refused.contains("TOKEN") && !refused.contains("hunter2"), "{refused}");
+        let unset = given("TOKEN".to_owned(), Err(VarError::NotPresent)).unwrap_err().to_string();
+        assert!(unset.contains("not set"), "{unset}");
+    }
 }

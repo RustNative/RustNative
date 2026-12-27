@@ -405,9 +405,10 @@ APK's packed size — measured on the attached device by
 
 **Devices that confirm every install.** HyperOS (and some other vendors'
 builds) ask the person to confirm each new package installed over USB.
-For an unattended run, `RUSTNATIVE_ANDROID_APPLICATION_ID` gives one build
-the id of a package the device already trusts (the same debug key makes it
-an update, which installs silently):
+For an unattended run, `RUSTNATIVE_ANDROID_APPLICATION_ID` gives one
+development build the id of a package the device already trusts (the same
+debug key makes it an update, which installs silently). A release build
+refuses it: its id is what `rustnative.toml` says.
 
 ```sh
 RUSTNATIVE_ANDROID_APPLICATION_ID=dev.rustnative.devicetests rustnative run android

@@ -44,7 +44,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fmt::Write as _;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1313,11 +1313,18 @@ fn body_length(headers: &[String]) -> std::result::Result<usize, u16> {
 /// answering a connection that is closed either way.
 fn best_effort<T>(_outcome: std::io::Result<T>) {}
 
-fn refuse(writer: &mut impl Write, status: u16) {
+/// Answers `status` and ends the connection. What the client is still
+/// sending is read away first, up to a limit: Windows resets a connection
+/// closed with some of it unread, and the client may lose the answer.
+fn refuse(stream: &mut TcpStream, status: u16) {
+    const UNREAD: u64 = 1024 * 1024;
     best_effort(write!(
-        writer,
+        stream,
         "HTTP/1.1 {status} X\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
     ));
+    best_effort(stream.shutdown(Shutdown::Write));
+    best_effort(stream.set_read_timeout(Some(Duration::from_secs(1))));
+    best_effort(std::io::copy(&mut stream.take(UNREAD), &mut std::io::sink()));
 }
 
 fn serve(stream: TcpStream, routes: &Routes) {

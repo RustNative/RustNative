@@ -19,6 +19,8 @@
 use std::fmt::Write as _;
 
 use super::File;
+use crate::error::Result;
+use crate::package::depends::Dependency;
 
 /// What the package says about itself.
 #[derive(Debug, Clone)]
@@ -36,7 +38,7 @@ pub struct Metadata<'a> {
     /// The architecture (`x86_64`, `aarch64`).
     pub arch: &'a str,
     /// What it depends on: a name, and optionally `>=` that version.
-    pub depends: &'a [(&'a str, Option<&'a str>)],
+    pub depends: &'a [Dependency],
 }
 
 /// The `.PKGINFO` file.
@@ -115,8 +117,11 @@ pub fn mtree(files: &[File], time: u64) -> String {
 
 /// A pacman package of `files`, whose paths are absolute paths without the
 /// leading `/` (`usr/bin/app`).
-#[must_use]
-pub fn package(metadata: &Metadata<'_>, files: &[File], time: u64) -> Vec<u8> {
+///
+/// # Errors
+///
+/// As [`super::tar`].
+pub fn package(metadata: &Metadata<'_>, files: &[File], time: u64) -> Result<Vec<u8>> {
     let installed: u64 = files.iter().map(|file| file.data.len() as u64).sum();
     let info = File {
         path: ".PKGINFO".to_owned(),
@@ -132,14 +137,14 @@ pub fn package(metadata: &Metadata<'_>, files: &[File], time: u64) -> Vec<u8> {
         data: super::gzip_stored(mtree(&described, time).as_bytes()),
         executable: false,
     });
-    super::tar(&entries)
+    super::tar(&entries, time)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn metadata() -> Metadata<'static> {
+    fn metadata(depends: &[Dependency]) -> Metadata<'_> {
         Metadata {
             name: "notes",
             version: "1.2.3",
@@ -147,8 +152,12 @@ mod tests {
             description: "Take notes",
             packager: "Example <example@example.com>",
             arch: "x86_64",
-            depends: &[("gtk4", Some("4.14")), ("libsoup3", None)],
+            depends,
         }
+    }
+
+    fn depends() -> [Dependency; 2] {
+        [("gtk4".to_owned(), Some("4.14")), ("libsoup3".to_owned(), None)]
     }
 
     fn files() -> Vec<File> {
@@ -164,7 +173,7 @@ mod tests {
 
     #[test]
     fn pkginfo_names_the_version_release_and_dependencies() {
-        let info = pkginfo(&metadata(), 20, 0);
+        let info = pkginfo(&metadata(&depends()), 20, 0);
         for line in [
             "pkgname = notes",
             "pkgver = 1.2.3-1",
@@ -193,12 +202,12 @@ mod tests {
 
     #[test]
     fn the_metadata_comes_first_in_the_archive_and_the_package_is_reproducible() {
-        let archive = package(&metadata(), &files(), 0);
+        let archive = package(&metadata(&depends()), &files(), 0).unwrap();
         assert_eq!(&archive[..7], b".MTREE\0");
         let text = String::from_utf8_lossy(&archive);
         let info = text.find(".PKGINFO\0").expect(".PKGINFO");
         assert!(info < text.find("usr/\0").expect("the files"), "before the files");
-        assert_eq!(archive, package(&metadata(), &files(), 0));
+        assert_eq!(archive, package(&metadata(&depends()), &files(), 0).unwrap());
     }
 
     /// Where `pacman` is installed, it reads the package back: its
@@ -210,7 +219,8 @@ mod tests {
             std::env::temp_dir().join(format!("rustnative-pacman-{}", std::process::id()));
         std::fs::create_dir_all(&directory).expect("a temporary directory");
         let path = directory.join("notes-1.2.3-1-x86_64.pkg.tar");
-        std::fs::write(&path, package(&metadata(), &files(), 0)).expect("written");
+        std::fs::write(&path, package(&metadata(&depends()), &files(), 0).unwrap())
+            .expect("written");
         let run = |args: &[&str]| {
             let output =
                 std::process::Command::new(&tool).args(args).arg(&path).output().expect("runs");

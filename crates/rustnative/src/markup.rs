@@ -145,33 +145,48 @@ pub fn expand_file(path: &Path) -> Result<String> {
     Ok(out)
 }
 
+/// The folder of the crate `path` is in: the nearest one above it with a
+/// `Cargo.toml`.
+#[must_use]
+pub fn crate_folder(path: &Path) -> Option<&Path> {
+    path.ancestors().find(|folder| folder.join("Cargo.toml").is_file())
+}
+
+/// The vocabulary the build of the crate at `project` compiles its class
+/// strings with: the default theme with the project's style file over it,
+/// wherever `rustnative.toml` says that is.
+///
+/// # Errors
+///
+/// The style file cannot be read or does not compile, at its position.
+pub fn vocabulary(project: &Path) -> Result<rustnative_style::Vocabulary> {
+    let Some(path) = rustnative_build::styles::style_file(project).map_err(Error::Usage)? else {
+        return Ok(rustnative_style::Vocabulary::defaults());
+    };
+    let source = read(&path)?;
+    rustnative_style::Vocabulary::with_style_file(&source).map_err(|errors| {
+        Error::Usage(
+            errors
+                .iter()
+                .map(|error| {
+                    let (line, column) = error.line_column(&source);
+                    format!("{}:{line}:{column}: {}", path.display(), error.message)
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+        )
+    })
+}
+
 /// What `rustnative expand --classes`/`--styles` prints: each declaration
 /// the input lowers to, and the typed value it resolves to against the
-/// default theme with the project's style file over it.
+/// project's vocabulary.
 ///
 /// # Errors
 ///
 /// The style file or the input does not compile.
 pub fn expand_style(here: &Path, input: &str, classes: bool) -> Result<String> {
-    let project = here.ancestors().find(|dir| dir.join("Cargo.toml").is_file()).unwrap_or(here);
-    let vocabulary = match rustnative_build::styles::style_file(project).map_err(Error::Usage)? {
-        Some(path) => {
-            let source = read(&path)?;
-            rustnative_style::Vocabulary::with_style_file(&source).map_err(|errors| {
-                Error::Usage(
-                    errors
-                        .iter()
-                        .map(|error| {
-                            let (line, column) = error.line_column(&source);
-                            format!("{}:{line}:{column}: {}", path.display(), error.message)
-                        })
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                )
-            })?
-        }
-        None => rustnative_style::Vocabulary::defaults(),
-    };
+    let vocabulary = vocabulary(crate_folder(here).unwrap_or(here))?;
     let lowered = if classes {
         vocabulary.resolve_classes(input)
     } else {
@@ -402,17 +417,15 @@ fn format_rsx_once(path: &Path, source: &str) -> Result<String> {
 
 fn rustfmt(source: &str) -> Result<String> {
     use std::io::Write as _;
-    let mut child = std::process::Command::new("rustfmt")
+    let mut command = std::process::Command::new("rustfmt");
+    command
         .args(["--edition", "2024", "--emit", "stdout"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|cause| Error::ToolMissing {
-            tool: "rustfmt",
-            hint: "rustup component add rustfmt".to_owned(),
-            cause: Some(cause.to_string()),
-        })?;
+        .stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().map_err(|cause| {
+        crate::toolchain::start_error("rustfmt", "rustup component add rustfmt", &command, cause)
+    })?;
     if let Some(stdin) = child.stdin.as_mut() {
         stdin
             .write_all(source.as_bytes())

@@ -193,6 +193,8 @@ rustnative package linux --format pacman  # Arch, Manjaro, EndeavourOS:     sudo
 rustnative package linux --format tar     # anywhere: unpack and run
 ```
 
+What a package depends on is read from the executable it holds (the
+libraries `readelf -d` lists).
 Each distribution's package names its dependencies in that distribution's
 terms (`libgtk-4-1 (>= 4.14)`, `gtk4 >= 4.14`, `gtk4>=4.14`), so its own
 package manager installs them. All are written by `rustnative` itself —

@@ -8,6 +8,7 @@
 # D3D12 driver), x86-64. Measured values at the time are in the comments.
 # The bench pauses between launches: a compositor releases a closed client
 # after it exits, and a launch in that window measures the release.
+schema = 2
 target = "linux"
 
 [budget]
@@ -20,8 +21,9 @@ cold_start_ms = { max = 800, tolerance = 0.5 }            # 590–630
 # GTK's GL renderer maps its driver's memory into the process: most of
 # this is Mesa (with GSK_RENDERER=cairo the same scenario is 48 MB).
 resident_memory_mb = { max = 220, tolerance = 0.1 }       # 204–207
-# The GTK, GLib, and Pango bindings are most of it.
-artifact_size_kb = { max = 6500, tolerance = 0.05 }       # 5960–5990
+# `examples/reference-app`, stripped; the GTK, GLib, and Pango bindings are
+# most of it.
+artifact_size_kb = { max = 4750, tolerance = 0.05 }       # 4351
 
 # Frame times of a running size transition (GTK's frame clock).
 frame_time_p50_ms = { max = 17.5, tolerance = 0.1, display_paced = true }       # 16.5
@@ -49,11 +51,11 @@ rsx_compile_ms_per_kloc = { max = 12, tolerance = 1.0 }   # 5–8
 class_resolve_us = { max = 30, tolerance = 1.0 }          # 7–8
 
 # Build time (`--build-times`): `examples/hello-label`, debug.
-build_time_clean_s = { max = 600, tolerance = 0.5, optional = true }
-build_time_incremental_s = { max = 30, tolerance = 0.5, optional = true }
+build_time_clean_s = { max = 600, tolerance = 0.5, optional = "only with --build-times" }
+build_time_incremental_s = { max = 30, tolerance = 0.5, optional = "only with --build-times" }
 
 # The development loop (Milestone 43): `rustnative dev linux --once` on
 # `examples/hello-label`.
-dev_loop_restart_ms = { max = 15000, tolerance = 0.5, optional = true }
+dev_loop_restart_ms = { max = 15000, tolerance = 0.5, optional = "only with --build-times" }
 # The first-run target: `rustnative new`, `cd`, `rustnative run linux`.
-first_run_s = { max = 90, tolerance = 0.5, optional = true }
+first_run_s = { max = 90, tolerance = 0.5, optional = "only with --build-times" }

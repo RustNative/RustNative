@@ -18,17 +18,18 @@ use rustnative_core::inspect::{
 use serde_json::Value;
 
 use crate::error::{Error, Result};
+use crate::files::Edits;
 
 /// Where to find the application.
 #[derive(Debug, clap::Args)]
 pub struct Target {
-    /// The endpoint's address (with `--token`); otherwise the most recently
+    /// The endpoint's address, a loopback one; otherwise the most recently
     /// started inspectable application on this machine.
-    #[arg(long, requires = "token")]
+    #[arg(long)]
     addr: Option<SocketAddr>,
-    /// The endpoint's token.
-    #[arg(long, requires = "addr")]
-    token: Option<String>,
+    /// The environment variable that holds the token of `--addr`'s endpoint.
+    #[arg(long, value_name = "VAR", default_value = "RUSTNATIVE_INSPECT_TOKEN")]
+    token_env: String,
     /// The process to inspect, among those that published an endpoint.
     #[arg(long, conflicts_with = "addr")]
     pid: Option<u32>,
@@ -132,6 +133,9 @@ pub enum Question {
         /// Where to write it.
         #[arg(long, default_value = "recording.json")]
         out: PathBuf,
+        // A dry run leaves the recording going.
+        #[command(flatten)]
+        edits: Edits,
     },
     /// Turns a recording into a regression test on the headless backend.
     ToTest {
@@ -147,6 +151,8 @@ pub enum Question {
         /// Where to write it (standard output if omitted).
         #[arg(long)]
         out: Option<PathBuf>,
+        #[command(flatten)]
+        edits: Edits,
     },
 }
 
@@ -170,8 +176,9 @@ fn io(what: impl Into<String>) -> impl FnOnce(std::io::Error) -> Error {
 
 /// The endpoint to talk to.
 fn endpoint(target: &Target) -> Result<Endpoint> {
-    if let (Some(addr), Some(token)) = (target.addr, &target.token) {
-        return Ok(Endpoint { addr, token: token.clone(), pid: 0 });
+    if let Some(addr) = target.addr {
+        crate::net::loopback_only(addr, "--addr")?;
+        return Ok(Endpoint { addr, token: crate::net::token_in(&target.token_env)?, pid: 0 });
     }
     if target.android {
         return android_endpoint();
@@ -185,7 +192,7 @@ fn endpoint(target: &Target) -> Result<Endpoint> {
     found.pop().map(|(_, endpoint)| endpoint).ok_or_else(|| {
         Error::Usage(format!(
             "no inspectable application found in {} — start it with RUSTNATIVE_INSPECT=1, or pass \
-             --addr and --token",
+             --addr, with the token in RUSTNATIVE_INSPECT_TOKEN",
             directory.display()
         ))
     })
@@ -198,7 +205,7 @@ pub(crate) fn android_endpoint() -> Result<Endpoint> {
     const PORT: u16 = 7920;
     let here = std::env::current_dir().map_err(io("find the current directory"))?;
     let project = crate::project::Project::find(&here)?;
-    let package = crate::package::android::application_id(&project.config);
+    let package = crate::package::android::application_id(&project.config, false)?;
     let toolchain = crate::package::android::toolchain()?;
     let adb = |arguments: &[&str]| crate::package::android::adb(&toolchain, arguments);
     let port = format!("tcp:{PORT}");
@@ -215,22 +222,27 @@ pub(crate) fn android_endpoint() -> Result<Endpoint> {
 
 /// Runs `question` against the application `target` names.
 pub fn run(target: &Target, question: Question) -> Result<()> {
-    if let Question::ToTest { recording, launch, name, out } = question {
+    if let Question::Stop { out, .. } = &question {
+        // Before the recording ends: it is not kept anywhere else.
+        crate::files::has_place(out, false)?;
+    }
+    if let Question::ToTest { recording, launch, name, out, edits } = question {
         let text = std::fs::read_to_string(&recording)
             .map_err(io(format!("read {}", recording.display())))?;
         let recording: Recording = serde_json::from_str(&text).map_err(|error| {
-            Error::Usage(format!("{} is not a recording: {error}", recording.display()))
+            let why = rustnative_core::log::json_error(&error);
+            Error::Usage(format!("{} is not a recording: {why}", recording.display()))
         })?;
         let generated = recording.to_test(&name, &launch);
         if let Some(path) = out {
-            return std::fs::write(&path, generated)
-                .map_err(io(format!("write {}", path.display())));
+            return edits.write(&path, generated).map(|_| ());
         }
         print!("{generated}");
         return Ok(());
     }
     let request = match &question {
-        Question::Hello => Request::Hello,
+        // To stop ends the recording: a dry run asks whether anyone is there.
+        Question::Hello | Question::Stop { edits: Edits { dry_run: true }, .. } => Request::Hello,
         Question::Tree { window } => Request::Tree { window: *window },
         Question::Components { window } => Request::Components { window: *window },
         Question::Realized { window } => Request::Realized { window: *window },
@@ -273,9 +285,15 @@ pub fn run(target: &Target, question: Question) -> Result<()> {
             return Err(Error::Usage(format!("the application says: {message}")));
         }
     };
-    if let Question::Stop { out } = &question {
+    if let Question::Stop { out, edits } = &question {
         let text = serde_json::to_string_pretty(&value).unwrap_or_default();
-        std::fs::write(out, text).map_err(io(format!("write {}", out.display())))?;
+        if !edits.write(out, text)? {
+            println!(
+                "dry run: the application at {} answers; not checked: that it is recording",
+                endpoint.addr
+            );
+            return Ok(());
+        }
         println!(
             "recorded {} inputs to {}",
             value["inputs"].as_array().map_or(0, Vec::len),

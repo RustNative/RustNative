@@ -79,7 +79,8 @@ rustnative add path/to/package-battery # read its metadata, check it, and add th
 rustnative add package-battery         # the same, from the index
 ```
 
-`add` refuses a package that has no code for the project's backends or
+`add` refuses a package that has no code for the project's backends
+(`[style] targets` in `rustnative.toml`, else this machine's platform) or
 does not accept this framework version, and says which. It also prints
 the grants the package asks for.
 

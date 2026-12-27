@@ -24,8 +24,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::bench::{Usage, cargo, checked, io, root, usage};
+use crate::bench::{Usage, checked, io, root, usage};
 use crate::error::{Error, Result};
+use crate::files::Edits;
+use crate::toolchain::cargo;
 
 /// The scenarios `examples/soak-app` runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -293,7 +295,7 @@ fn scenario_command(exe: &Path, scenario: Scenario) -> Command {
 }
 
 /// Runs the harness.
-pub fn run(here: &Path, options: &Options) -> Result<()> {
+pub fn run(here: &Path, options: &Options, edits: Edits) -> Result<()> {
     let Options { scenario, hours, max_slope_pct_per_hour: max, ref csv, ref app } = *options;
     if !(hours.is_finite() && hours > 0.0) {
         return Err(Error::Usage(format!("--hours must be a positive number, not {hours}")));
@@ -304,13 +306,26 @@ pub fn run(here: &Path, options: &Options) -> Result<()> {
         )));
     }
     let root = root(here)?;
+    let csv = match csv {
+        Some(csv) => csv.clone(),
+        None => cargo::target_dir(&root)?.join(format!("soak-{}.csv", scenario.name())),
+    };
+    // Refused before the build and the run, not hours into them.
+    crate::files::has_place(&csv, true)?;
+    if edits.dry_run {
+        edits.write_in_folder(&csv, "")?;
+        println!(
+            "dry run: would run {} for {hours} h; not checked: that soak-app {}",
+            scenario.name(),
+            if app.is_some() { "starts" } else { "builds and starts" }
+        );
+        return Ok(());
+    }
     let exe = match app {
         Some(app) => app.clone(),
         None => build(&root)?,
     };
-    let csv = csv.clone().unwrap_or_else(|| {
-        crate::dev::target_dir(&root).join(format!("soak-{}.csv", scenario.name()))
-    });
+    crate::files::make_folder_of(&csv)?;
     println!("soak: {} for {hours} h, samples in {}", scenario.name(), csv.display());
     let samples = measure(
         scenario_command(&exe, scenario),
@@ -363,13 +378,13 @@ fn verdict(scenario: Scenario, samples: &[Sample], max: f64) -> Result<()> {
 fn build(root: &Path) -> Result<PathBuf> {
     let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
     println!("soak: building soak-app ({profile})");
-    let mut command = cargo();
+    let mut command = cargo::command();
     command.current_dir(root).args(["build", "--locked", "-p", "soak-app"]);
     if profile == "release" {
         command.arg("--release");
     }
     checked("cargo", command)?;
-    Ok(crate::dev::target_dir(root)
+    Ok(cargo::target_dir(root)?
         .join(profile)
         .join(format!("soak-app{}", std::env::consts::EXE_SUFFIX)))
 }
@@ -643,7 +658,7 @@ mod tests {
                 csv: None,
                 app: None,
             };
-            let error = run(&here, &options).unwrap_err();
+            let error = run(&here, &options, Edits::default()).unwrap_err();
             assert!(matches!(error, Error::Usage(_)), "{hours} {max}: {error}");
         }
     }

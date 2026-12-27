@@ -26,7 +26,7 @@ already guarantees.
 ## A long-lived server
 
 ```sh
-rustnative deploy local start --port 8080 --control 8081   # the proxy
+rustnative deploy local start --port 8080 --control 8081   # the proxy, for this machine (--address 0.0.0.0 for others)
 rustnative deploy local add r1 127.0.0.1:9001              # revision r1 takes all traffic
 rustnative deploy local add r2 127.0.0.1:9002              # r2: a preview (x-revision: r2, with the preview token)
 rustnative deploy local promote r2 --percent 10            # 10% of clients
@@ -76,9 +76,11 @@ rustnative deploy export kubernetes   # Deployment + PersistentVolumeClaim + Ser
 rustnative deploy export systemd      # the system read-only to the service, its state in StateDirectory
 ```
 
-- **Output.** The descriptions are written to `deploy/`. The image is built
-  from the project's directory (`docker build -f deploy/Dockerfile .`),
-  where `target/release/` holds the binary; the Compose file says so.
+- **Output.** The descriptions are written to `deploy/`. One that you
+  edited, or that an older configuration wrote, is named and nothing is
+  written: `--force` replaces it. The image is built from the project's
+  directory (`docker build -f deploy/Dockerfile .`), where
+  `target/release/` holds the binary; the Compose file says so.
 - **Least privilege.** Each description asks only for what the
   application declared: the port, the environment variables in
   `rustnative.toml` `[resources]`, a read-only root file system, and a
@@ -185,7 +187,7 @@ public-key = "…"         # rustnative update keygen prints it
 The CLI commands:
 
 ```sh
-rustnative update keygen --out publisher.key
+rustnative update keygen --out publisher.key   # readable by you only; never over a file that is there
 rustnative update manifest --version 1.1.0 --url https://…/demo-1.1.0.zip \
     --package target/package/demo-1.1.0.zip --rollout 10 --expires-in-days 30 \
     --key publisher.key > latest.json

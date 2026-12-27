@@ -24,7 +24,8 @@ use rustnative_build::android::{
 
 use crate::config::Config;
 use crate::error::{Error, Result};
-use crate::toolchain::android::{AndroidToolchain, TARGETS, target_for_abi};
+use crate::toolchain::android::{AndroidToolchain, TARGETS, target_for_abi, target_installed};
+use crate::toolchain::cargo;
 
 /// How to build.
 #[derive(Debug, Clone, Default)]
@@ -37,6 +38,8 @@ pub struct Options {
     pub instrumentation: bool,
     /// Extra Cargo features for the application's library.
     pub features: Vec<String>,
+    /// Extra environment for the application's Cargo build.
+    pub cargo_env: &'static [(&'static str, &'static str)],
 }
 
 /// What `cargo metadata` says the build needs.
@@ -61,23 +64,13 @@ fn usage(text: impl Into<String>) -> Error {
 ///
 /// [`Error::Usage`] naming each missing tool and where it is looked for.
 pub fn toolchain() -> Result<AndroidToolchain> {
+    toolchain_for(&[])
+}
+
+/// [`toolchain`], able to build for the Rust `targets`.
+fn toolchain_for(targets: &[&str]) -> Result<AndroidToolchain> {
     let toolchain = AndroidToolchain::detect();
-    if toolchain.is_complete() {
-        return Ok(toolchain);
-    }
-    let mut missing = Vec::new();
-    if toolchain.sdk.is_none() {
-        missing.push("the Android SDK (set ANDROID_HOME)");
-    }
-    if toolchain.ndk.is_none() {
-        missing.push("the NDK (sdkmanager \"ndk;<version>\", or set ANDROID_NDK_HOME)");
-    }
-    if toolchain.java_home.is_none() {
-        missing.push("a JDK 17 (set JAVA_HOME, or install Android Studio)");
-    }
-    if toolchain.gradle.is_none() {
-        missing.push("Gradle (put it on the path, or set RUSTNATIVE_GRADLE)");
-    }
+    let missing = toolchain.missing(targets, target_installed);
     if missing.is_empty() {
         Ok(toolchain)
     } else {
@@ -89,33 +82,10 @@ pub fn toolchain() -> Result<AndroidToolchain> {
 }
 
 fn metadata(root: &Path, config: &Config) -> Result<Metadata> {
-    let output = Command::new("cargo")
-        .args(["metadata", "--format-version", "1", "--manifest-path"])
-        .arg(root.join("Cargo.toml"))
-        .output()
-        .map_err(io("run cargo metadata"))?;
-    if !output.status.success() {
-        return Err(usage(format!(
-            "cargo metadata failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )));
-    }
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout)
-        .map_err(|cause| usage(format!("cargo metadata's answer: {cause}")))?;
-    let target_directory = value["target_directory"]
-        .as_str()
-        .map(PathBuf::from)
-        .ok_or_else(|| usage("cargo metadata named no target directory"))?;
+    let value = cargo::metadata(root, &[])?;
+    let target_directory = cargo::target_directory(&value)?;
     let packages = value["packages"].as_array().cloned().unwrap_or_default();
-    let own = root.join("Cargo.toml").canonicalize().map_err(io("find Cargo.toml"))?;
-    let package = packages
-        .iter()
-        .find(|package| {
-            package["manifest_path"]
-                .as_str()
-                .and_then(|path| Path::new(path).canonicalize().ok())
-                .is_some_and(|path| path == own)
-        })
+    let package = cargo::own_package(&value, root)
         .ok_or_else(|| usage("this project's package is not in cargo metadata"))?;
     let library = package["targets"]
         .as_array()
@@ -144,26 +114,41 @@ pub fn project_dir(target_directory: &Path, config: &Config) -> PathBuf {
     target_directory.join("rustnative").join("android").join(&config.app.name)
 }
 
+/// The variable that replaces the application id for one development build:
+/// a device that confirms every new package's install (`HyperOS`) takes an
+/// update of one it already trusts without asking.
+const APPLICATION_ID_VARIABLE: &str = "RUSTNATIVE_ANDROID_APPLICATION_ID";
+
+/// The id as written: `[android] application-id`, or `app.id`, unless
+/// `override_with` (the value of [`APPLICATION_ID_VARIABLE`]) replaces it. A
+/// release's id decides which application it updates, so the variable is
+/// refused there rather than silently published or silently ignored.
+fn chosen_id(config: &Config, release: bool, override_with: Option<String>) -> Result<String> {
+    match override_with.filter(|id| !id.is_empty()) {
+        Some(id) if release => Err(usage(format!(
+            "{APPLICATION_ID_VARIABLE} is set (to {id}), and it is for development builds only: \
+             unset it, or set `[android] application-id` in rustnative.toml"
+        ))),
+        Some(id) => Ok(id),
+        None => Ok(config
+            .android
+            .as_ref()
+            .and_then(|android| android.application_id.clone())
+            .unwrap_or_else(|| config.app.id.clone())),
+    }
+}
+
 /// The project description `config` gives. What it cannot express (too
 /// many widgets, say) is refused when its files are written
 /// (`AndroidProject::files`).
-#[must_use]
-pub fn describe(
-    config: &Config,
-    library: &str,
-    instrumentation: bool,
-    root: &Path,
-) -> AndroidProject {
+///
+/// # Errors
+///
+/// As [`application_id`].
+pub fn describe(config: &Config, library: &str, options: &Options) -> Result<AndroidProject> {
     let app = &config.app;
     let android = config.android.clone().unwrap_or_default();
-    // `RUSTNATIVE_ANDROID_APPLICATION_ID` overrides it for one build: a
-    // device that confirms every new package's install (HyperOS) takes an
-    // update of one it already trusts without asking.
-    let id = std::env::var("RUSTNATIVE_ANDROID_APPLICATION_ID")
-        .ok()
-        .filter(|id| !id.is_empty())
-        .or_else(|| android.application_id.clone())
-        .unwrap_or_else(|| app.id.clone());
+    let id = chosen_id(config, options.release, std::env::var(APPLICATION_ID_VARIABLE).ok())?;
     let mut project = AndroidProject::new(&id, &app.display_name, &app.version, library);
     if let Some(min) = android.min_sdk {
         project.min_sdk = min.max(crate::toolchain::android::MIN_API);
@@ -193,18 +178,14 @@ pub fn describe(
         .map(|pack| AndroidAssetPack { name: pack.name.clone(), delivery: pack.delivery.clone() })
         .collect();
     project.signing = android.keystore.as_ref().map(|keystore| AndroidSigning {
-        store: if keystore.store.is_absolute() {
-            keystore.store.to_string_lossy().into_owned()
-        } else {
-            root.join(&keystore.store).to_string_lossy().into_owned()
-        },
+        store: keystore.store.to_string_lossy().into_owned(),
         alias: keystore.alias.clone(),
         store_password_env: keystore.store_password_env.clone(),
         key_password_env: keystore.key_password_env.clone(),
     });
-    project.instrumentation = instrumentation;
+    project.instrumentation = options.instrumentation;
     project.icon = app.icon.is_some();
-    project
+    Ok(project)
 }
 
 /// Builds the libraries and writes the Gradle project; returns its folder.
@@ -214,8 +195,6 @@ pub fn describe(
 /// A missing tool, a failed Cargo build, or a file that could not be
 /// written.
 pub fn prepare(root: &Path, config: &Config, options: &Options) -> Result<PathBuf> {
-    let toolchain = toolchain()?;
-    let metadata = metadata(root, config)?;
     let abis: Vec<String> = if options.abis.is_empty() {
         config
             .android
@@ -226,22 +205,33 @@ pub fn prepare(root: &Path, config: &Config, options: &Options) -> Result<PathBu
     } else {
         options.abis.clone()
     };
+    let targets = abis
+        .iter()
+        .map(|abi| {
+            target_for_abi(abi).ok_or_else(|| {
+                usage(format!("unknown ABI `{abi}` (arm64-v8a, armeabi-v7a, x86_64, or x86)"))
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let toolchain = toolchain_for(&targets)?;
+    let metadata = metadata(root, config)?;
     let project_dir = project_dir(&metadata.target_directory, config);
     let main = project_dir.join("app").join("src").join("main");
     // Generated outputs are rebuilt from scratch, so nothing stale survives.
-    for generated in [main.join("java"), main.join("jniLibs"), main.join("res")] {
-        if generated.exists() {
-            std::fs::remove_dir_all(&generated)
-                .map_err(io(format!("clear {}", generated.display())))?;
-        }
+    for generated in [
+        main.join("java"),
+        main.join("jniLibs"),
+        main.join("res"),
+        // What Gradle packages: a build of another variant or ABI set
+        // leaves its own file here, which must not pass for this one's.
+        outputs(&project_dir),
+    ] {
+        crate::error::clear_directory(&generated)?;
     }
-    for abi in &abis {
-        let target = target_for_abi(abi).ok_or_else(|| {
-            usage(format!("unknown ABI `{abi}` (arm64-v8a, armeabi-v7a, x86_64, or x86)"))
-        })?;
+    for (abi, target) in abis.iter().zip(targets) {
         println!("build: {} for {abi} ({target})", config.app.display_name);
-        let mut cargo = Command::new("cargo");
-        cargo
+        let mut build = cargo::command();
+        build
             .args([
                 "rustc",
                 "--lib",
@@ -253,19 +243,14 @@ pub fn prepare(root: &Path, config: &Config, options: &Options) -> Result<PathBu
             ])
             .arg(root.join("Cargo.toml"));
         if options.release {
-            cargo.arg("--release");
+            build.arg("--release");
         }
         if !options.features.is_empty() {
-            cargo.args(["--features", &options.features.join(",")]);
+            build.args(["--features", &options.features.join(",")]);
         }
-        for (name, value) in toolchain.cargo_environment(target) {
-            cargo.env(name, value);
-        }
-        let status = cargo.status().map_err(io("run cargo"))?;
-        if !status.success() {
-            return Err(usage(format!("the build for {abi} failed")));
-        }
-        let built = metadata
+        build.envs(toolchain.cargo_environment(target)).envs(options.cargo_env.iter().copied());
+        cargo::status(&mut build)?;
+        let library = metadata
             .target_directory
             .join(target)
             .join(if options.release { "release" } else { "debug" })
@@ -273,10 +258,9 @@ pub fn prepare(root: &Path, config: &Config, options: &Options) -> Result<PathBu
         let destination = main.join("jniLibs").join(abi);
         std::fs::create_dir_all(&destination)
             .map_err(io(format!("create {}", destination.display())))?;
-        std::fs::copy(&built, destination.join(format!("lib{}.so", metadata.library)))
-            .map_err(io(format!("copy {}", built.display())))?;
+        crate::files::copy(&library, &destination.join(format!("lib{}.so", metadata.library)))?;
     }
-    let mut project = describe(config, &metadata.library, options.instrumentation, root);
+    let mut project = describe(config, &metadata.library, options)?;
     // The NDK's version is its directory's name (`ndk/29.0.14206865`).
     project.ndk_version = toolchain
         .ndk
@@ -297,48 +281,31 @@ pub fn prepare(root: &Path, config: &Config, options: &Options) -> Result<PathBu
         // Unchanged files keep their timestamps, so Gradle's own up-to-date
         // checks hold.
         if std::fs::read_to_string(&path).ok().as_deref() != Some(contents.as_str()) {
-            std::fs::write(&path, contents).map_err(io(format!("write {}", path.display())))?;
+            crate::files::write(&path, contents)?;
         }
     }
-    copy_tree(&metadata.java, &main.join("java"))?;
+    crate::files::copy_tree(&metadata.java, &main.join("java"))?;
     if let Some(sources) = config.android.as_ref().and_then(|android| android.java_sources.as_ref())
     {
-        copy_tree(&root.join(sources), &main.join("java"))?;
+        crate::files::copy_tree(sources, &main.join("java"))?;
     }
     if let Some(icon) = &config.app.icon {
         let destination = main.join("res").join("mipmap-xxxhdpi");
         std::fs::create_dir_all(&destination)
             .map_err(io(format!("create {}", destination.display())))?;
-        std::fs::copy(root.join(icon), destination.join("ic_launcher.png"))
-            .map_err(io(format!("copy {}", icon.display())))?;
+        crate::files::copy(icon, &destination.join("ic_launcher.png"))?;
     }
     if let Some(android) = &config.android {
         for pack in &android.asset_packs {
             let destination = project_dir.join(&pack.name).join("src").join("main").join("assets");
-            copy_tree(&root.join(&pack.path), &destination)?;
+            crate::files::copy_tree(&pack.path, &destination)?;
         }
     }
     if let Some(sdk) = &toolchain.sdk {
         let escaped = sdk.to_string_lossy().replace('\\', "/").replace(':', "\\:");
-        std::fs::write(project_dir.join("local.properties"), format!("sdk.dir={escaped}\n"))
-            .map_err(io("write local.properties"))?;
+        crate::files::write(&project_dir.join("local.properties"), format!("sdk.dir={escaped}\n"))?;
     }
     Ok(project_dir)
-}
-
-fn copy_tree(from: &Path, to: &Path) -> Result<()> {
-    std::fs::create_dir_all(to).map_err(io(format!("create {}", to.display())))?;
-    for entry in std::fs::read_dir(from).map_err(io(format!("read {}", from.display())))?.flatten()
-    {
-        let path = entry.path();
-        let destination = to.join(entry.file_name());
-        if path.is_dir() {
-            copy_tree(&path, &destination)?;
-        } else {
-            std::fs::copy(&path, &destination).map_err(io(format!("copy {}", path.display())))?;
-        }
-    }
-    Ok(())
 }
 
 /// Runs Gradle `tasks` in `project_dir`.
@@ -369,13 +336,30 @@ pub fn build(root: &Path, config: &Config, options: &Options) -> Result<PathBuf>
     let (task, folder) =
         if options.release { ("assembleRelease", "release") } else { ("assembleDebug", "debug") };
     gradle(&toolchain, &project_dir, &[task])?;
-    let outputs = project_dir.join("app").join("build").join("outputs").join("apk").join(folder);
-    std::fs::read_dir(&outputs)
-        .map_err(io(format!("read {}", outputs.display())))?
-        .flatten()
-        .map(|entry| entry.path())
-        .find(|path| path.extension().is_some_and(|extension| extension == "apk"))
-        .ok_or_else(|| usage(format!("Gradle made no APK in {}", outputs.display())))
+    built_package(&outputs(&project_dir).join("apk").join(folder), "apk")
+}
+
+/// Where Gradle leaves its packages.
+fn outputs(project_dir: &Path) -> PathBuf {
+    project_dir.join("app").join("build").join("outputs")
+}
+
+/// The one package with `extension` that Gradle made in `folder`, which
+/// [`prepare`] emptied first. More than one means something else writes
+/// there, and which was built just now cannot be told.
+fn built_package(folder: &Path, extension: &str) -> Result<PathBuf> {
+    let mut found = crate::files::with_extension(folder, extension)?;
+    match (found.pop(), found.len()) {
+        (Some(only), 0) => Ok(only),
+        (None, _) => {
+            Err(Error::Failed(format!("Gradle made no .{extension} in {}", folder.display())))
+        }
+        (Some(_), others) => Err(Error::Failed(format!(
+            "{} holds {} .{extension} files; one was expected",
+            folder.display(),
+            others + 1
+        ))),
+    }
 }
 
 /// Packages the application: a release APK, an application bundle, or both.
@@ -398,7 +382,7 @@ pub fn package(root: &Path, config: &Config, apk: bool, aab: bool) -> Result<Vec
     let out_dir = root.join("target").join("rustnative").join("android");
     std::fs::create_dir_all(&out_dir).map_err(io(format!("create {}", out_dir.display())))?;
     let mut produced = Vec::new();
-    let outputs = project_dir.join("app").join("build").join("outputs");
+    let outputs = outputs(&project_dir);
     for (wanted, folder, extension) in [
         (apk, outputs.join("apk").join("release"), "apk"),
         (aab, outputs.join("bundle").join("release"), "aab"),
@@ -406,16 +390,7 @@ pub fn package(root: &Path, config: &Config, apk: bool, aab: bool) -> Result<Vec
         if !wanted {
             continue;
         }
-        let Some(made) = std::fs::read_dir(&folder)
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|entry| entry.path())
-            .find(|path| path.extension().is_some_and(|found| found == extension))
-        else {
-            return Err(usage(format!("Gradle made no .{extension} in {}", folder.display())));
-        };
+        let made = built_package(&folder, extension)?;
         let unsigned =
             made.file_name().is_some_and(|name| name.to_string_lossy().contains("unsigned"));
         let name = format!(
@@ -425,7 +400,7 @@ pub fn package(root: &Path, config: &Config, apk: bool, aab: bool) -> Result<Vec
             if unsigned { "-unsigned" } else { "" }
         );
         let destination = out_dir.join(name);
-        std::fs::copy(&made, &destination).map_err(io(format!("copy {}", made.display())))?;
+        crate::files::copy(&made, &destination)?;
         if unsigned {
             println!(
                 "package: {} is unsigned: declare [android.keystore] in rustnative.toml to sign releases",
@@ -438,14 +413,14 @@ pub fn package(root: &Path, config: &Config, apk: bool, aab: bool) -> Result<Vec
 }
 
 /// The application id `config` gives.
-#[must_use]
-pub fn application_id(config: &Config) -> String {
-    let id = std::env::var("RUSTNATIVE_ANDROID_APPLICATION_ID")
-        .ok()
-        .filter(|id| !id.is_empty())
-        .or_else(|| config.android.as_ref().and_then(|android| android.application_id.clone()))
-        .unwrap_or_else(|| config.app.id.clone());
-    rustnative_build::android::application_id_from(&id)
+///
+/// # Errors
+///
+/// [`Error::Usage`] if `RUSTNATIVE_ANDROID_APPLICATION_ID` is set for a
+/// `release`.
+pub fn application_id(config: &Config, release: bool) -> Result<String> {
+    let id = chosen_id(config, release, std::env::var(APPLICATION_ID_VARIABLE).ok())?;
+    Ok(rustnative_build::android::application_id_from(&id))
 }
 
 /// Runs `adb` with `arguments`, returning its output.
@@ -489,7 +464,8 @@ pub fn run(root: &Path, config: &Config, release: bool, inspect: bool) -> Result
         .collect();
     let apk = build(root, config, &Options { release, abis, ..Options::default() })?;
     install(&toolchain, &apk)?;
-    let component = format!("{}/dev.rustnative.android.RnActivity", application_id(config));
+    let component =
+        format!("{}/dev.rustnative.android.RnActivity", application_id(config, release)?);
     let mut start = vec!["shell", "am", "start", "-W", "-n", component.as_str()];
     if inspect {
         // `RnIntents.inspect`: the inspection server starts with the
@@ -511,4 +487,41 @@ pub fn install(toolchain: &AndroidToolchain, apk: &Path) -> Result<()> {
     println!("install: {}", apk.display());
     let apk = apk.to_string_lossy().into_owned();
     adb(toolchain, &["install", "-r", "-t", &apk]).map(|_| ())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // L10-F8: the variable decided a release's identity without a word.
+    #[test]
+    fn a_release_is_never_given_another_id_by_the_environment() {
+        let mut config = Config::template("notes");
+        let other = || Some("dev.trusted.id".to_owned());
+        assert_eq!(chosen_id(&config, false, other()).unwrap(), "dev.trusted.id");
+        let refused = chosen_id(&config, true, other()).unwrap_err().to_string();
+        assert!(refused.contains(APPLICATION_ID_VARIABLE), "{refused}");
+        assert_eq!(chosen_id(&config, true, Some(String::new())).unwrap(), config.app.id);
+        config.android = Some(crate::config::Android {
+            application_id: Some("com.example.own".to_owned()),
+            ..crate::config::Android::default()
+        });
+        assert_eq!(chosen_id(&config, true, None).unwrap(), "com.example.own");
+    }
+
+    // L10-F16 (4): the first file found could be an earlier build's.
+    #[test]
+    fn a_package_is_taken_only_when_it_is_the_one_there_is() {
+        let folder = std::env::temp_dir().join(format!("rn-apk-{}", std::process::id()));
+        crate::error::clear_directory(&folder).unwrap();
+        assert!(built_package(&folder, "apk").is_err(), "Gradle made nothing");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("output-metadata.json"), b"{}").unwrap();
+        std::fs::write(folder.join("app-release.apk"), b"new").unwrap();
+        assert_eq!(built_package(&folder, "apk").unwrap(), folder.join("app-release.apk"));
+        std::fs::write(folder.join("app-release-unsigned.apk"), b"stale").unwrap();
+        let error = built_package(&folder, "apk").unwrap_err().to_string();
+        assert!(error.contains("2 .apk files"), "{error}");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

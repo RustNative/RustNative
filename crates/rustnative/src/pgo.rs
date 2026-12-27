@@ -8,23 +8,26 @@
 //! 3. Merge the raw profiles with `llvm-profdata` (the `llvm-tools` rustup
 //!    component).
 //! 4. Build the release with `-Cprofile-use`.
+//!
+//! Both builds keep the rustflags the project already has: the profile's
+//! are added to what a plain `cargo build --release` would use.
 
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
 use crate::error::{Error, Result};
 use crate::project::Project;
+use crate::toolchain::cargo;
 
 /// How long the scripted startup may take before it is abandoned.
 const STARTUP_TIMEOUT: Duration = Duration::from_secs(120);
 
 fn tool_output(tool: &'static str, command: &mut Command) -> Result<String> {
-    let output = command.output().map_err(|cause| Error::ToolMissing {
-        tool,
-        hint: "install the Rust toolchain from https://rustup.rs".into(),
-        cause: Some(cause.to_string()),
-    })?;
+    let output = command
+        .output()
+        .map_err(|cause| crate::toolchain::start_error(tool, cargo::HINT, command, cause))?;
     if !output.status.success() {
         eprint!("{}", String::from_utf8_lossy(&output.stderr));
         return Err(Error::ToolFailed { tool, code: output.status.code() });
@@ -67,48 +70,94 @@ fn llvm_profdata() -> Result<PathBuf> {
     }
 }
 
-fn cargo_build(root: &Path, target_dir: &Path, rustflags: &str) -> Result<()> {
-    let mut flags = std::env::var("RUSTFLAGS").unwrap_or_default();
-    if !flags.is_empty() {
-        flags.push(' ');
-    }
-    flags.push_str(rustflags);
-    let status = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .current_dir(root)
-        .args(["build", "--release", "--target-dir"])
-        .arg(target_dir)
-        .env("RUSTFLAGS", flags)
-        .status()
-        .map_err(|cause| Error::ToolMissing {
-            tool: "cargo",
-            hint: "install the Rust toolchain from https://rustup.rs".into(),
-            cause: Some(cause.to_string()),
-        })?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(Error::ToolFailed { tool: "cargo", code: status.code() })
-    }
+/// The probe crate's build script: Cargo hands a build script the rustflags
+/// it settled on, from wherever they were configured.
+const PROBE_BUILD_RS: &str = "fn main() -> std::io::Result<()> {
+    let flags = std::env::var_os(\"CARGO_ENCODED_RUSTFLAGS\").unwrap_or_default();
+    let out = std::env::var_os(\"RUSTNATIVE_FLAGS_OUT\").unwrap_or_default();
+    std::fs::write(out, flags.into_encoded_bytes())
+}
+";
+
+/// The rustflags a build in the folder `cargo` runs in would use, one per
+/// element. Cargo takes them from one of four places (its own two variables, `[target]`,
+/// `[build]`) and offers no command that prints the outcome, so an empty
+/// crate in `scratch` is checked and its build script says.
+fn effective_rustflags(mut cargo: Command, scratch: &Path) -> Result<Vec<String>> {
+    let probe = scratch.join("rustflags-probe");
+    crate::error::clear_directory(&probe)?;
+    std::fs::create_dir_all(probe.join("src"))
+        .map_err(|cause| Error::Io { what: format!("create {}", probe.display()), cause })?;
+    // Its own workspace, so the project's is not asked to include it.
+    crate::files::write(
+        &probe.join("Cargo.toml"),
+        "[package]\nname = \"rustflags-probe\"\nversion = \"0.0.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    )?;
+    crate::files::write(&probe.join("src/lib.rs"), "")?;
+    crate::files::write(&probe.join("build.rs"), PROBE_BUILD_RS)?;
+    let out = probe.join("flags");
+    cargo::status(
+        cargo
+            .args(["check", "--quiet", "--release", "--offline", "--manifest-path"])
+            .arg(probe.join("Cargo.toml"))
+            .arg("--target-dir")
+            .arg(probe.join("target"))
+            .env("RUSTNATIVE_FLAGS_OUT", &out),
+    )?;
+    let flags = std::fs::read_to_string(&out)
+        .map_err(|cause| Error::Io { what: "read the project's rustflags".to_owned(), cause })?;
+    Ok(flags.split('\u{1f}').filter(|flag| !flag.is_empty()).map(str::to_owned).collect())
 }
 
-/// Runs the instrumented executable through its startup.
-fn scripted_startup(executable: &Path) -> Result<()> {
-    let mut child = Command::new(executable)
+/// `flags` and then `option` with `path`, as `CARGO_ENCODED_RUSTFLAGS`
+/// takes them: separated by a character no path has, so one with spaces
+/// stays one flag.
+fn encoded(flags: &[String], option: &str, path: &Path) -> OsString {
+    let mut encoded = OsString::new();
+    for flag in flags {
+        encoded.push(flag);
+        encoded.push("\u{1f}");
+    }
+    encoded.push(option);
+    encoded.push(path);
+    encoded
+}
+
+fn cargo_build(root: &Path, target_dir: &Path, rustflags: &OsStr) -> Result<()> {
+    cargo::status(
+        cargo::command()
+            .current_dir(root)
+            .args(["build", "--release", "--target-dir"])
+            .arg(target_dir)
+            .env("CARGO_ENCODED_RUSTFLAGS", rustflags),
+    )
+}
+
+/// Runs the instrumented executable through its startup. A run that fails
+/// leaves no profile, or half of one, so it fails the build.
+fn scripted_startup(mut command: Command) -> Result<()> {
+    let mut child = command
         .env("RUSTNATIVE_EXIT_AT", "interactive")
         .spawn()
-        .map_err(|cause| Error::Io { what: format!("run {}", executable.display()), cause })?;
+        .map_err(|cause| Error::Io { what: "run the instrumented build".to_owned(), cause })?;
     let started = Instant::now();
     loop {
         let exited = child
             .try_wait()
             .map_err(|cause| Error::Io { what: "wait for the scripted startup".into(), cause })?;
-        if exited.is_some() {
-            return Ok(());
+        if let Some(status) = exited {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(Error::Failed(format!(
+                    "the instrumented run failed ({status}), so there is no startup profile to build from"
+                )))
+            };
         }
         if started.elapsed() > STARTUP_TIMEOUT {
             #[expect(clippy::let_underscore_must_use, reason = "the child may already have exited")]
             let _ = child.kill();
-            return Err(Error::Usage(format!(
+            return Err(Error::Failed(format!(
                 "the scripted startup did not become interactive within {}s",
                 STARTUP_TIMEOUT.as_secs()
             )));
@@ -121,21 +170,26 @@ fn scripted_startup(executable: &Path) -> Result<()> {
 pub fn build(project: &Project) -> Result<()> {
     // Checked first, so a missing tool is not found after a long build.
     let profdata = llvm_profdata()?;
-    let pgo = project.root.join("target").join("pgo");
+    let target = cargo::target_dir(&project.root)?;
+    let pgo = target.join("pgo");
     let profiles = pgo.join("profiles");
     crate::error::clear_directory(&profiles)?;
     std::fs::create_dir_all(&profiles)
         .map_err(|cause| Error::Io { what: format!("create {}", profiles.display()), cause })?;
 
+    let mut probe = cargo::command();
+    probe.current_dir(&project.root);
+    let flags = effective_rustflags(probe, &pgo)?;
+
     println!("pgo: instrumented build");
     cargo_build(
         &project.root,
         &pgo.join("instrumented"),
-        &format!("-Cprofile-generate={}", profiles.display()),
+        &encoded(&flags, "-Cprofile-generate=", &profiles),
     )?;
     let name = format!("{}{}", project.config.app.name, std::env::consts::EXE_SUFFIX);
     println!("pgo: scripted startup");
-    scripted_startup(&pgo.join("instrumented").join("release").join(&name))?;
+    scripted_startup(Command::new(pgo.join("instrumented").join("release").join(&name)))?;
 
     println!("pgo: merging profiles");
     let merged = pgo.join("merged.profdata");
@@ -145,8 +199,7 @@ pub fn build(project: &Project) -> Result<()> {
     )?;
 
     println!("pgo: optimized build");
-    let target = project.root.join("target");
-    cargo_build(&project.root, &target, &format!("-Cprofile-use={}", merged.display()))?;
+    cargo_build(&project.root, &target, &encoded(&flags, "-Cprofile-use=", &merged))?;
     println!("pgo: built {}", target.join("release").join(name).display());
     Ok(())
 }
@@ -164,5 +217,59 @@ mod tests {
             path.file_name()
                 .is_some_and(|name| name.to_string_lossy().starts_with("llvm-profdata"))
         );
+    }
+
+    // L10-F22
+    #[test]
+    fn a_profile_path_with_spaces_is_one_flag_after_the_project_s_own() {
+        let flags = ["-Ctarget-cpu=native".to_owned(), "--cfg".to_owned(), "fast".to_owned()];
+        let encoded = encoded(&flags, "-Cprofile-use=", Path::new("/my projects/app/merged"));
+        let encoded = encoded.into_string().unwrap();
+        assert_eq!(
+            encoded.split('\u{1f}').collect::<Vec<_>>(),
+            ["-Ctarget-cpu=native", "--cfg", "fast", "-Cprofile-use=/my projects/app/merged"]
+        );
+    }
+
+    // L10-F22: whatever Cargo would use, from a configuration file or from
+    // either of its variables, is what the profile's flag is added to.
+    #[test]
+    fn the_project_s_own_rustflags_are_read_from_cargo() {
+        let root = std::env::temp_dir().join(format!("rustnative pgo {}", std::process::id()));
+        crate::error::clear_directory(&root).unwrap();
+        std::fs::create_dir_all(root.join(".cargo")).unwrap();
+        std::fs::write(
+            root.join(".cargo/config.toml"),
+            "[build]\nrustflags = [\"--cfg\", \"from_the_project\"]\n",
+        )
+        .unwrap();
+        let cargo = || {
+            let mut cargo = cargo::command();
+            cargo
+                .current_dir(&root)
+                .env_remove("RUSTFLAGS")
+                .env_remove("CARGO_ENCODED_RUSTFLAGS")
+                .env_remove("CARGO_BUILD_RUSTFLAGS");
+            cargo
+        };
+        let configured = effective_rustflags(cargo(), &root.join("scratch")).unwrap();
+        assert_eq!(configured, ["--cfg", "from_the_project"]);
+        let mut with_variable = cargo();
+        with_variable.env("RUSTFLAGS", "--cfg from_the_shell");
+        let shell = effective_rustflags(with_variable, &root.join("scratch")).unwrap();
+        assert_eq!(shell, ["--cfg", "from_the_shell"], "Cargo's own precedence");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // L10-F22: a crash while profiling must not be merged and built from.
+    #[test]
+    fn an_instrumented_run_that_fails_fails_the_build() {
+        let mut fails = cargo::command();
+        fails.arg("--no-such-flag").stderr(std::process::Stdio::null());
+        let error = scripted_startup(fails).unwrap_err();
+        assert!(matches!(error, Error::Failed(_)), "{error:?}");
+        let mut works = cargo::command();
+        works.arg("--version").stdout(std::process::Stdio::null());
+        scripted_startup(works).unwrap();
     }
 }

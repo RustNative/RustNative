@@ -67,6 +67,14 @@ fn the_translator_workflow_reads_both_syntaxes() {
         "{found}"
     );
 
+    // L10-F26: a file that cannot be read is not one without literals.
+    std::fs::write(root.join("src/broken.rs"), "fn f( {").unwrap();
+    let unread = rustnative(&root, &["i18n", "lint"]);
+    assert!(!unread.status.success());
+    let why = String::from_utf8_lossy(&unread.stderr).into_owned();
+    assert!(why.contains("broken.rs:1:"), "{why}");
+    std::fs::remove_file(root.join("src/broken.rs")).unwrap();
+
     let extract = rustnative(&root, &["i18n", "extract"]);
     assert!(extract.status.success(), "{}", String::from_utf8_lossy(&extract.stderr));
     let english = std::fs::read_to_string(root.join("locales/en.ftl")).unwrap();
@@ -128,6 +136,41 @@ fn merge_copies_each_message_whole_and_only_it() {
     let merge = rustnative(&root, &["i18n", "merge"]);
     assert!(!merge.status.success(), "{}", stdout(&merge));
     assert_eq!(std::fs::read_to_string(root.join("locales/pl.ftl")).unwrap(), "");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
+    let _ = std::fs::remove_dir_all(root);
+}
+
+// L10-F26: a copied message brings the terms it shows, once, and the ones
+// those use; a term the translation has is its own.
+#[test]
+fn merge_copies_the_terms_a_message_uses() {
+    let root = project("terms");
+    let english = "-brand = Rust\n    Native\n-maker = { -brand } makers\n-unused = U\n\n\
+                   about = About { $n ->\n    [one] { -maker }\n   *[other] { -brand }\n}\nby = By { -maker }\n";
+    std::fs::write(root.join("locales/en.ftl"), english).unwrap();
+    std::fs::write(root.join("locales/pl.ftl"), "").unwrap();
+    std::fs::write(root.join("locales/ar.ftl"), "-brand = B\n").unwrap();
+    let merge = rustnative(&root, &["i18n", "merge"]);
+    assert!(merge.status.success(), "{}", String::from_utf8_lossy(&merge.stderr));
+    let source = rustnative_i18n::parse(english).unwrap();
+    std::fs::write(root.join("locales/de.ftl"), "about = Info\nby = Von { -maker }\n").unwrap();
+    assert!(rustnative(&root, &["i18n", "merge"]).status.success());
+    let read = |locale: &str| {
+        let text = std::fs::read_to_string(root.join(locale)).unwrap();
+        rustnative_i18n::parse(&text).unwrap_or_else(|error| panic!("{error:?}\n{text}"))
+    };
+    let polish = read("locales/pl.ftl");
+    assert_eq!(polish.terms.keys().collect::<Vec<_>>(), ["brand", "maker"]);
+    assert_eq!(polish.terms["brand"], source.terms["brand"]);
+    assert_eq!(polish.terms["maker"], source.terms["maker"]);
+    let german = read("locales/de.ftl");
+    assert_eq!(german.terms.len(), 2, "one merged before terms were copied is completed");
+    let arabic = read("locales/ar.ftl");
+    assert_ne!(arabic.terms["brand"], source.terms["brand"], "its own is kept");
+    assert!(arabic.terms.contains_key("maker"));
     #[expect(
         clippy::let_underscore_must_use,
         reason = "best-effort cleanup: the path may already be gone"

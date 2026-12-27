@@ -16,6 +16,9 @@ pub struct Check {
     pub name: String,
     /// Whether it is usable.
     pub ok: bool,
+    /// Whether this machine needs it to build its own applications: a
+    /// missing one makes `rustnative doctor` fail.
+    pub required: bool,
     /// What was found: a version, a path, or why not.
     pub detail: String,
 }
@@ -46,10 +49,11 @@ impl Report {
     pub fn gather() -> Self {
         let rust = RustToolchain::detect();
         let windows = WindowsToolchain::detect();
-        let mut checks = vec![
+        let checks = vec![
             Check {
                 name: "rustc".to_owned(),
                 ok: rust.meets_minimum,
+                required: true,
                 detail: match (&rust.version, rust.meets_minimum) {
                     (Some(version), true) => version.clone(),
                     (Some(version), false) => {
@@ -62,16 +66,22 @@ impl Report {
             Check {
                 name: "cargo".to_owned(),
                 ok: toolchain::is_available("cargo"),
+                required: true,
                 detail: "the build `rustnative` drives".to_owned(),
             },
             Check {
                 name: "git".to_owned(),
                 ok: toolchain::is_available("git"),
+                required: false,
                 detail: "optional: only needed to publish or fetch git dependencies".to_owned(),
             },
+        ];
+        // Windows' own tools exist, and are needed, on Windows alone.
+        let windows_checks = [
             Check {
                 name: "visual studio (c++ build tools)".to_owned(),
                 ok: windows.visual_studio.is_some(),
+                required: true,
                 detail: windows.visual_studio.as_ref().map_or_else(
                     || {
                         "not found — install the \"Desktop development with C++\" workload"
@@ -83,20 +93,25 @@ impl Report {
             Check {
                 name: "windows sdk".to_owned(),
                 ok: windows.sdk_version.is_some(),
+                required: true,
                 detail: windows
                     .sdk_version
                     .clone()
                     .unwrap_or_else(|| "not found — install the Windows 10/11 SDK".to_owned()),
             },
         ];
-        checks.extend(windows.tools.iter().map(|tool| Check {
-            name: tool.name.to_owned(),
-            ok: tool.found(),
-            detail: tool.path.as_ref().map_or_else(
-                || "not found in the Windows SDK".to_owned(),
-                |path| path.display().to_string(),
-            ),
-        }));
+        let windows_checks =
+            windows_checks.into_iter().chain(windows.tools.iter().map(|tool| Check {
+                name: tool.name.to_owned(),
+                ok: tool.found(),
+                required: true,
+                detail: tool.path.as_ref().map_or_else(
+                    || "not found in the Windows SDK".to_owned(),
+                    |path| path.display().to_string(),
+                ),
+            }));
+        let checks =
+            checks.into_iter().chain(windows_checks.filter(|_| cfg!(windows))).collect::<Vec<_>>();
 
         // Every platform the command line accepts, so none is left out here.
         let platforms = <Platform as clap::ValueEnum>::value_variants()
@@ -125,8 +140,9 @@ impl Report {
                         "ready — built with Cargo alone; runs in the terminal it is started in"
                             .to_owned(),
                     ),
+                    _ if platform == Platform::Web => web_readiness(),
                     Some(milestone) => (false, format!("no backend yet — Milestone {milestone}")),
-                    None => (false, "no backend yet — see PLAN.md's web roadmap".to_owned()),
+                    None => (false, "no backend yet".to_owned()),
                 };
                 PlatformReadiness { platform: platform.to_string(), ready, detail }
             })
@@ -135,10 +151,21 @@ impl Report {
         Self { checks, platforms }
     }
 
-    /// Whether everything required is present (optional checks aside).
+    /// Whether this machine can build its own applications: every required
+    /// check passed, and on Linux, whose needs are its distribution's
+    /// packages, the platform is ready.
     #[must_use]
     pub fn is_healthy(&self) -> bool {
-        self.checks.iter().filter(|check| check.name != "git").all(|check| check.ok)
+        let own = cfg!(target_os = "linux").then(|| Platform::Linux.to_string());
+        self.is_healthy_for(own.as_deref())
+    }
+
+    fn is_healthy_for(&self, own_platform: Option<&str>) -> bool {
+        self.checks.iter().all(|check| check.ok || !check.required)
+            && self
+                .platforms
+                .iter()
+                .all(|platform| platform.ready || Some(platform.platform.as_str()) != own_platform)
     }
 
     /// The report as a person reads it.
@@ -146,9 +173,13 @@ impl Report {
     pub fn to_text(&self) -> String {
         use std::fmt::Write as _;
 
-        let mut out = String::from("Toolchains\n");
+        let mut out = format!("Toolchains ({} checked)\n", self.checks.len());
         for check in &self.checks {
-            let mark = if check.ok { "ok  " } else { "MISS" };
+            let mark = match (check.ok, check.required) {
+                (true, _) => "ok  ",
+                (false, true) => "MISS",
+                (false, false) => "--  ",
+            };
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "formatting into a `String` cannot fail"
@@ -220,49 +251,23 @@ pub fn install(dry_run: bool) -> crate::error::Result<()> {
         if dry_run {
             continue;
         }
-        let status =
-            std::process::Command::new("rustup").args(arguments).status().map_err(|cause| {
-                crate::error::Error::ToolMissing {
-                    tool: "rustup",
-                    hint: "install Rust through https://rustup.rs".into(),
-                    cause: Some(cause.to_string()),
-                }
-            })?;
-        if !status.success() {
-            return Err(crate::error::Error::ToolFailed { tool: "rustup", code: status.code() });
-        }
+        toolchain::checked(
+            "rustup",
+            "install Rust through https://rustup.rs",
+            std::process::Command::new("rustup").args(arguments),
+        )?;
     }
     Ok(())
 }
 
-/// Whether this machine builds the Linux backend: a Linux host with GTK
-/// 4.14 or newer and libsoup 3's development files, as `pkg-config` finds
-/// them, and which packages it can make. What is missing is named in the
-/// distribution's own package manager (`toolchain::linux_distro`).
-/// What building for Android needs: the SDK (with a platform), the NDK, a
-/// JDK, and the Rust targets.
+/// What building for Android needs, as the build itself checks it
+/// (`AndroidToolchain::missing`), for the four ABIs a package holds unless
+/// `[android] abis` names fewer.
 fn android_readiness() -> (bool, String) {
-    let toolchain = crate::toolchain::android::AndroidToolchain::detect();
-    let mut missing = Vec::new();
-    if toolchain.sdk.is_none() {
-        missing.push("the Android SDK (set ANDROID_HOME)");
-    } else if toolchain.platform.is_none() {
-        missing.push("an SDK platform (sdkmanager \"platforms;android-35\")");
-    }
-    if toolchain.ndk.is_none() {
-        missing.push("the NDK (sdkmanager \"ndk;<version>\", or set ANDROID_NDK_HOME)");
-    }
-    if toolchain.java_home.is_none() {
-        missing.push("a JDK 17+ (set JAVA_HOME; Android Studio's jbr will do)");
-    }
-    let installed = std::process::Command::new("rustup")
-        .args(["target", "list", "--installed"])
-        .output()
-        .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
-        .unwrap_or_default();
-    if !installed.contains("-linux-android") {
-        missing.push("the Rust targets (rustup target add aarch64-linux-android …)");
-    }
+    use crate::toolchain::android::{AndroidToolchain, TARGETS, target_installed};
+
+    let toolchain = AndroidToolchain::detect();
+    let missing = toolchain.missing(&TARGETS.map(|(target, _, _)| target), target_installed);
     if missing.is_empty() {
         let devices =
             if toolchain.adb.is_some() { "adb present" } else { "adb missing: nothing to run on" };
@@ -272,6 +277,24 @@ fn android_readiness() -> (bool, String) {
     }
 }
 
+/// Cargo alone builds a web application; only the subtrees that opt in to
+/// WebAssembly need another Rust target.
+fn web_readiness() -> (bool, String) {
+    let target = "wasm32-unknown-unknown";
+    let detail = if crate::toolchain::android::target_installed(target) {
+        "ready — built with Cargo alone; WebAssembly subtrees too".to_owned()
+    } else {
+        format!(
+            "ready — built with Cargo alone; WebAssembly subtrees need `rustup target add {target}`"
+        )
+    };
+    (true, detail)
+}
+
+/// Whether this machine builds the Linux backend: a Linux host with GTK
+/// 4.14 or newer and libsoup 3's development files, as `pkg-config` finds
+/// them, and which packages it can make. What is missing is named in the
+/// distribution's own package manager (`toolchain::linux_distro`).
 fn linux_readiness() -> (bool, String) {
     use crate::toolchain::linux_distro::{Distribution, Library};
 
@@ -325,8 +348,11 @@ mod tests {
     fn the_report_covers_every_platform_and_the_toolchains_that_matter() {
         let report = Report::gather();
         let names = report.checks.iter().map(|check| check.name.as_str()).collect::<Vec<_>>();
-        for expected in ["rustc", "cargo", "windows sdk", "makeappx", "signtool"] {
+        for expected in ["rustc", "cargo"] {
             assert!(names.contains(&expected), "{expected} is checked: {names:?}");
+        }
+        for expected in ["windows sdk", "makeappx", "signtool"] {
+            assert_eq!(names.contains(&expected), cfg!(windows), "{expected}: {names:?}");
         }
         assert_eq!(report.platforms.len(), <Platform as clap::ValueEnum>::value_variants().len());
         let windows = &report.platforms[0];
@@ -343,16 +369,47 @@ mod tests {
             "Android says what is missing: {}",
             android.detail
         );
-        for platform in report
-            .platforms
-            .iter()
-            .filter(|p| !["windows", "linux", "android", "tui"].contains(&p.platform.as_str()))
-        {
+        for platform in report.platforms.iter().filter(|p| {
+            !["windows", "linux", "android", "tui", "web"].contains(&p.platform.as_str())
+        }) {
             assert!(!platform.ready, "{} has no backend yet", platform.platform);
             assert!(platform.detail.contains("no backend yet"));
         }
+        // L10-F15: the web backend exists.
+        let web = report.platforms.iter().find(|platform| platform.platform == "web").unwrap();
+        assert!(web.ready && !web.detail.contains("no backend"), "{}", web.detail);
         // rustc and cargo are obviously present: they built this test.
         assert!(report.checks[0].ok && report.checks[1].ok);
+    }
+
+    // L10-F15: a complete Linux machine failed for want of the Windows SDK.
+    #[test]
+    fn a_machine_is_healthy_when_it_has_what_it_needs_itself() {
+        let check = |name: &str, ok, required| Check {
+            name: name.to_owned(),
+            ok,
+            required,
+            detail: String::new(),
+        };
+        let platform = |name: &str, ready| PlatformReadiness {
+            platform: name.to_owned(),
+            ready,
+            detail: String::new(),
+        };
+        let report = Report {
+            checks: vec![check("cargo", true, true), check("git", false, false)],
+            platforms: vec![platform("windows", false), platform("linux", true)],
+        };
+        assert!(report.is_healthy_for(Some("linux")));
+        assert!(!report.is_healthy_for(Some("windows")), "its own platform is not ready");
+        assert!(report.is_healthy_for(None));
+        let broken = Report { checks: vec![check("cargo", false, true)], platforms: Vec::new() };
+        assert!(!broken.is_healthy_for(None));
+        let gathered = Report::gather();
+        assert!(
+            cfg!(windows) || gathered.checks.iter().all(|check| check.name != "windows sdk"),
+            "Windows' tools are asked for on Windows"
+        );
     }
 
     #[test]

@@ -2,7 +2,7 @@
 # (plan Task 1.6, gap E14). Every entry has an owner, an expiry and a
 # reason; `python3 -I tools/ratchets/quarantine.py` (CI's lint job, through
 # `tools/gate/gate.sh lint`) fails once an entry has expired, and when a job
-# is `continue-on-error: true` without an entry here.
+# or a step is non-blocking without an entry here.
 #
 # The rule (E14): a gate is never deleted to unblock master. A noisy or
 # failing job is quarantined here instead — `continue-on-error: true` on the
@@ -151,3 +151,27 @@ job = "deploy-exports"
 owner = "omar"
 expires = 2027-01-31
 reason = "new (U47, task 8.3): blocking after a green week"
+
+[[gate]]
+workflow = "ci.yml"
+job = "deploy-exports"
+step = "ZAP baseline (report only)"
+owner = "omar"
+expires = 2027-01-31
+reason = "report only (U47, task 8.3): blocking once its first reports have been read and its findings fixed or accepted"
+
+[[gate]]
+workflow = "ci.yml"
+job = "package-lint"
+step = "the linter finds no error"
+owner = "omar"
+expires = 2027-01-31
+reason = "new (U49, task 9.2): lintian, rpmlint and namcap have not judged these packages yet; blocking once a run is green"
+
+[[gate]]
+workflow = "ci.yml"
+job = "mutants-diff"
+step = "everything else that changed (report only)"
+owner = "omar"
+expires = 2027-03-31
+reason = "report only by design (task 1.8): only the security-critical set is to block; renew once the survivors reported here have been looked at"

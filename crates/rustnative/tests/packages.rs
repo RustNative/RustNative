@@ -22,7 +22,7 @@ fn project(name: &str, cargo: &str) -> PathBuf {
     std::fs::create_dir_all(root.join("src")).unwrap();
     std::fs::write(
         root.join("rustnative.toml"),
-        "[app]\nname = \"demo\"\nid = \"dev.rustnative.demo\"\ndisplay-name = \"Demo\"\nversion = \"0.1.0\"\n",
+        "[app]\nname = \"demo\"\nid = \"dev.rustnative.demo\"\ndisplay-name = \"Demo\"\nversion = \"0.1.0\"\n\n[style]\ntargets = [\"windows\"]\n",
     )
     .unwrap();
     std::fs::write(root.join("Cargo.toml"), cargo).unwrap();
@@ -77,6 +77,23 @@ fn a_package_is_checked_before_it_is_added() {
 
     let found = run(&root, &["search", "battery"]);
     assert!(text(&found).contains("package-battery 0.1.0"), "{}", text(&found));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn a_kit_listing_that_cannot_be_read_is_not_written_over() {
+    // L10-F23
+    let root = project("kit-unread", &format!("{CARGO}rustnative-server = \"0.1\"\n"));
+    std::fs::create_dir_all(root.join("src/kits")).unwrap();
+    let listing = b"// caf\xe9\npub mod own;\n";
+    std::fs::write(root.join("src/kits/mod.rs"), listing).unwrap();
+    assert!(!run(&root, &["generate", "kit", "auth"]).status.success());
+    assert_eq!(std::fs::read(root.join("src/kits/mod.rs")).unwrap(), listing);
+    assert!(!root.join("src/kits/auth.rs").exists(), "nothing was written");
     #[expect(
         clippy::let_underscore_must_use,
         reason = "best-effort cleanup: the path may already be gone"
@@ -140,6 +157,47 @@ fn upgrade_rewrites_in_place_and_reports_the_rest() {
     );
     assert!(text(&upgraded).contains("by hand"), "uncertain places are reported");
     assert!(text(&run(&root, &["upgrade", "--from", "0.1"])).contains("nothing to do"));
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
+    let _ = std::fs::remove_dir_all(root);
+}
+
+/// L10.12: what a codemod writes is checked by the compiler, against the
+/// type as it is after the change, wherever the codemod left nothing for a
+/// person to do.
+#[test]
+fn an_upgraded_file_compiles_unless_something_was_left_by_hand() {
+    const CORE: &str = "#[derive(Clone, Debug, PartialEq)] pub struct EdgeInsets { pub top: i32, pub start: i32, pub bottom: i32, pub end: i32 }
+        impl EdgeInsets { pub fn all(all: i32) -> Self { Self { top: all, start: all, bottom: all, end: all } } }
+        #[derive(Default)] pub struct LayoutStyle(Option<EdgeInsets>);
+        impl LayoutStyle { pub fn with_padding(self, padding: EdgeInsets) -> Self { Self(Some(padding)) } }";
+    let root = project("codemod-compiles", CARGO);
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let compile = |name: &str, file: &Path, with: &[&str]| {
+        let output = Command::new(&rustc)
+            .current_dir(&root)
+            .args(["--edition", "2024", "--crate-type", "lib", "--emit", "metadata"])
+            .args(with)
+            .args(["--crate-name", name, "-A", "warnings"])
+            .arg(file)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}: {}", file.display(), text(&output));
+    };
+    std::fs::write(root.join("core.rs"), CORE).unwrap();
+    compile("rustnative_core", Path::new("core.rs"), &[]);
+    let core = ["--extern", "rustnative_core=librustnative_core.rmeta"];
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/codemod-corpus");
+    let mut compiled = 0;
+    for case in std::fs::read_dir(corpus).unwrap().flatten() {
+        if !case.path().join("manual.txt").exists() {
+            compile("upgraded", &case.path().join("expected.rs"), &core);
+            compiled += 1;
+        }
+    }
+    assert!(compiled >= 3, "{compiled} cases compiled");
     #[expect(
         clippy::let_underscore_must_use,
         reason = "best-effort cleanup: the path may already be gone"

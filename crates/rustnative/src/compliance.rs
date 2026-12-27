@@ -10,9 +10,13 @@
 //!   declares it uses (capabilities, URL schemes, resources, package
 //!   capabilities).
 //! - `accessibility-report.json`: the outcome of the application's
-//!   accessibility tests, when it has them (`tests/accessibility*.rs`).
+//!   accessibility tests, when it has them (the test targets named
+//!   `accessibility*`, as `tests/accessibility.rs` is), with how many ran.
+//!   A failure, or a suite in which nothing ran, is written to the report
+//!   and fails the command: evidence of no test is not evidence.
 //! - `traceability.json`: requirement ids mapped to the tests that verify
-//!   them, from `// req: ID` annotations in the project's tests.
+//!   them, from `// req: ID` annotations in the project's tests. An id on
+//!   a function that is not a test maps to nothing.
 
 #![expect(
     clippy::let_underscore_must_use,
@@ -27,6 +31,7 @@ use serde_json::{Value, json};
 
 use crate::error::{Error, Result};
 use crate::project::Project;
+use crate::toolchain::cargo;
 
 fn io(what: String) -> impl FnOnce(std::io::Error) -> Error {
     move |cause| Error::Io { what, cause }
@@ -114,74 +119,138 @@ pub fn licenses(components: &[Component]) -> String {
 }
 
 /// Requirement ids → the tests annotated with them (`// req: X-L3-8`
-/// before a test function).
+/// before a test function). An id no test carries is kept, with none.
 #[must_use]
 pub fn traceability(sources: &[(String, String)]) -> BTreeMap<String, Vec<String>> {
     let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (file, text) in sources {
         let mut pending: Vec<String> = Vec::new();
+        let mut is_test = false;
         for line in text.lines() {
             let trimmed = line.trim();
+            if let Some(attribute) = trimmed.strip_prefix("#[") {
+                is_test |= names_a_test(attribute);
+            }
             if let Some(ids) = trimmed.strip_prefix("// req:") {
                 pending.extend(
                     ids.split(',').map(|id| id.trim().to_owned()).filter(|id| !id.is_empty()),
                 );
-            } else if let Some(rest) =
-                trimmed.strip_prefix("fn ").or_else(|| trimmed.strip_prefix("async fn "))
-            {
-                let name = rest.split('(').next().unwrap_or_default();
+            } else if let Some(name) = function_name(trimmed) {
                 for id in pending.drain(..) {
-                    map.entry(id).or_default().push(format!("{file}::{name}"));
+                    let tests = map.entry(id).or_default();
+                    if is_test {
+                        tests.push(format!("{file}::{name}"));
+                    }
                 }
+                is_test = false;
             }
+        }
+        for id in pending {
+            map.entry(id).or_default();
         }
     }
     map
 }
 
-fn rust_files(directory: &Path, out: &mut Vec<(String, String)>) {
-    let Ok(entries) = std::fs::read_dir(directory) else { return };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if path.file_name().is_some_and(|name| name != "target") {
-                rust_files(&path, out);
-            }
-        } else if path.extension().is_some_and(|extension| extension == "rs") {
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                out.push((path.display().to_string(), text));
-            }
+/// Whether an attribute (what follows `#[`) makes a function a test:
+/// `test`, or a runtime's own, like `tokio::test(…)`.
+fn names_a_test(attribute: &str) -> bool {
+    let path = attribute.split(['(', ']', ' ']).next().unwrap_or_default();
+    path.rsplit("::").next() == Some("test")
+}
+
+/// The name of the function whose signature starts on `line`.
+fn function_name(line: &str) -> Option<&str> {
+    let mut words = line.split_whitespace();
+    loop {
+        match words.next()? {
+            "fn" => break,
+            "async" | "const" | "unsafe" | "pub" => {}
+            word if word.starts_with("pub(") => {}
+            _ => return None,
         }
     }
+    words.next()?.split(['(', '<']).next().filter(|name| !name.is_empty())
+}
+
+/// The project's accessibility suites: its integration test targets named
+/// `accessibility*`. A target is what `cargo test --test` runs whole; the
+/// name of a file or a folder above it says nothing about what runs.
+#[must_use]
+pub fn accessibility_suites(package: &Value) -> Vec<String> {
+    package["targets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|target| {
+            target["kind"].as_array().is_some_and(|kinds| kinds.iter().any(|kind| kind == "test"))
+        })
+        .filter_map(|target| target["name"].as_str())
+        .filter(|name| name.starts_with("accessibility"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// How many tests ran, and how many of them failed, from the summary lines
+/// (`test result: ok. 3 passed; 1 failed; …`) in a test run's output.
+#[must_use]
+pub fn tests_run(output: &str) -> (usize, usize) {
+    let count = |line: &str, what: &str| -> usize {
+        line.split([';', '.'])
+            .find_map(|part| part.trim().strip_suffix(what)?.trim().parse().ok())
+            .unwrap_or(0)
+    };
+    output.lines().filter(|line| line.starts_with("test result: ")).fold(
+        (0, 0),
+        |(run, failed), line| {
+            let broken = count(line, "failed");
+            (run + count(line, "passed") + broken, failed + broken)
+        },
+    )
+}
+
+/// What a run of the accessibility `suites` showed: the report, and whether
+/// it is evidence that they pass. `succeeded` is the test command's own exit.
+#[must_use]
+pub fn accessibility_report(suites: &[String], succeeded: bool, output: &str) -> (Value, bool) {
+    let (run, failed) = tests_run(output);
+    let status = match (succeeded && failed == 0, run) {
+        (true, 0) => "no test ran",
+        (true, _) => "passed",
+        (false, _) => "failed",
+    };
+    let report = json!({ "status": status, "suites": suites, "run": run, "failed": failed });
+    (report, status == "passed")
+}
+
+/// The Rust files under `directory` of the project at `root`, each by its
+/// path in the project.
+fn rust_files(root: &Path, directory: &str) -> Result<Vec<(String, String)>> {
+    crate::files::with_extension(&root.join(directory), "rs")?
+        .into_iter()
+        .map(|path| {
+            let name = path.strip_prefix(root).unwrap_or(&path).display().to_string();
+            let text = std::fs::read_to_string(&path).map_err(io(format!("read {name}")))?;
+            Ok((name.replace('\\', "/"), text))
+        })
+        .collect()
 }
 
 /// Writes the evidence for the project containing `here`.
 ///
 /// # Errors
 ///
-/// `cargo metadata` fails, or a file cannot be written.
+/// `cargo metadata` fails, a file cannot be read or written, or the
+/// accessibility tests failed or did not run (once every file is written).
 pub fn run(here: &Path) -> Result<()> {
     let project = Project::find(here)?;
-    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let output = std::process::Command::new(cargo)
-        .current_dir(&project.root)
-        .args(["metadata", "--format-version", "1", "--locked"])
-        .output()
-        .map_err(io("run cargo metadata".into()))?;
-    if !output.status.success() {
-        return Err(Error::Usage(format!(
-            "cargo metadata failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    let metadata: Value =
-        serde_json::from_slice(&output.stdout).map_err(|error| Error::Usage(error.to_string()))?;
+    let metadata = cargo::metadata(&project.root, &["--locked"])?;
     let components = components(&metadata);
     let out = project.root.join("target").join("compliance");
     std::fs::create_dir_all(&out).map_err(io(format!("create {}", out.display())))?;
     let write = |name: &str, contents: String| -> Result<()> {
         let path = out.join(name);
-        std::fs::write(&path, contents).map_err(io(format!("write {}", path.display())))?;
+        crate::files::write(&path, contents)?;
         println!("compliance: wrote {}", path.display());
         Ok(())
     };
@@ -226,30 +295,40 @@ pub fn run(here: &Path) -> Result<()> {
     }
     write("permissions.md", permissions)?;
 
-    let mut sources = Vec::new();
-    rust_files(&project.root.join("tests"), &mut sources);
-    rust_files(&project.root.join("src"), &mut sources);
-    let accessibility: Vec<&String> = sources
-        .iter()
-        .map(|(file, _)| file)
-        .filter(|file| file.contains("accessibility"))
-        .collect();
-    let report = if accessibility.is_empty() {
-        json!({ "status": "no accessibility tests in this project", "suites": [] })
+    let mut sources = rust_files(&project.root, "tests")?;
+    sources.extend(rust_files(&project.root, "src")?);
+    let suites =
+        cargo::own_package(&metadata, &project.root).map(accessibility_suites).unwrap_or_default();
+    let (report, evidence) = if suites.is_empty() {
+        (json!({ "status": "no accessibility tests in this project", "suites": [] }), true)
     } else {
-        let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-        let status = std::process::Command::new(cargo)
-            .current_dir(&project.root)
-            .args(["test", "--quiet", "accessibility"])
-            .status();
-        json!({ "status": if status.is_ok_and(|status| status.success()) { "passed" } else { "failed" }, "suites": accessibility })
+        let mut command = cargo::command();
+        command.current_dir(&project.root).args(["test", "--no-fail-fast"]);
+        for suite in &suites {
+            command.args(["--test", suite]);
+        }
+        command.stderr(std::process::Stdio::inherit());
+        let output = command.output().map_err(|cause| cargo::start_error(&command, cause))?;
+        let text = String::from_utf8_lossy(&output.stdout);
+        let (report, evidence) = accessibility_report(&suites, output.status.success(), &text);
+        if !evidence {
+            eprintln!("{}", text.trim_end());
+        }
+        (report, evidence)
     };
     write("accessibility-report.json", serde_json::to_string_pretty(&report).unwrap_or_default())?;
     write(
         "traceability.json",
         serde_json::to_string_pretty(&traceability(&sources)).unwrap_or_default(),
     )?;
-    Ok(())
+    if evidence {
+        Ok(())
+    } else {
+        Err(Error::Failed(format!(
+            "the accessibility tests are not evidence: {}",
+            report["status"].as_str().unwrap_or_default()
+        )))
+    }
 }
 
 #[cfg(test)]
@@ -267,6 +346,46 @@ mod tests {
         assert_eq!(map["X-L3-8"], ["tests/a.rs::grants_are_enforced"]);
         assert_eq!(map["C68-1"], ["tests/a.rs::grants_are_enforced"]);
         assert!(!map.values().flatten().any(|test| test.ends_with("helper")));
+    }
+
+    // L10-F24
+    #[test]
+    fn a_requirement_on_a_function_that_is_no_test_maps_to_nothing() {
+        let text = "#[test]\nfn first() {}\n// req: A-1\nfn helper() {}\n\
+                    // req: A-2\n#[tokio::test(flavor = \"current_thread\")]\n#[ignore]\n\
+                    pub(crate) async fn second() {}\n// req: A-3\n";
+        let map = traceability(&[("tests/a.rs".to_owned(), text.to_owned())]);
+        assert_eq!(map["A-1"], [""; 0], "a helper verifies nothing");
+        assert_eq!(map["A-2"], ["tests/a.rs::second"]);
+        assert_eq!(map["A-3"], [""; 0], "nothing follows it");
+    }
+
+    // L10-F24: suites are targets run whole, not a filter on test names.
+    #[test]
+    fn a_suite_is_a_test_target_and_not_a_path_that_mentions_one() {
+        let package = json!({ "targets": [
+            { "kind": ["lib"], "name": "accessibility", "src_path": "/work/accessibility/src/lib.rs" },
+            { "kind": ["test"], "name": "accessibility", "src_path": "/work/accessibility/tests/accessibility.rs" },
+            { "kind": ["test"], "name": "billing", "src_path": "/work/accessibility/tests/billing.rs" },
+        ] });
+        assert_eq!(accessibility_suites(&package), ["accessibility"]);
+    }
+
+    // L10-F24, L10.15
+    #[test]
+    fn a_report_says_passed_only_when_tests_ran_and_none_failed() {
+        let suites = ["accessibility".to_owned()];
+        let report = |ok: bool, output: &str| accessibility_report(&suites, ok, output);
+        let none = "running 0 tests\n\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.00s\n";
+        let (value, evidence) = report(true, none);
+        assert_eq!((value["status"].as_str(), evidence), (Some("no test ran"), false));
+        let mixed = "test result: ok. 2 passed; 0 failed; 0 ignored\ntest result: FAILED. 3 passed; 1 failed; 0 ignored\n";
+        let (value, evidence) = report(false, mixed);
+        assert_eq!((value["status"].as_str(), evidence), (Some("failed"), false));
+        assert_eq!((value["run"].as_u64(), value["failed"].as_u64()), (Some(6), Some(1)));
+        let (value, evidence) = report(true, "test result: ok. 2 passed; 0 failed; 1 ignored\n");
+        assert_eq!((value["status"].as_str(), evidence), (Some("passed"), true));
+        assert!(!report(false, "").1, "a build failure prints no summary");
     }
 
     #[test]

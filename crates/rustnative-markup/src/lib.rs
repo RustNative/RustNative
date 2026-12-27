@@ -29,6 +29,7 @@
 
 pub mod ast;
 pub mod format;
+pub mod incremental;
 pub mod lower;
 pub mod parse;
 pub mod rsx_file;
@@ -36,6 +37,7 @@ pub mod table;
 
 pub use ast::{Attr, AttrValue, Child, Element, Markup};
 pub use format::{format_element_at, format_markup};
+pub use incremental::Lowering;
 pub use lower::lower;
 pub use parse::{MAX_DEPTH, parse_leading_element, parse_markup};
 pub use rsx_file::{CompileOptions, RsxError, RsxOutput, SourceMap, compile};

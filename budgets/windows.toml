@@ -7,6 +7,7 @@
 # Reference machine: the development desktop these were first measured on
 # (Windows 10 22H2, x86-64). Measured values at the time, for the record, are
 # in the comments; the budget is what may not be exceeded.
+schema = 2
 target = "windows"
 
 [budget]
@@ -17,13 +18,11 @@ first_content_ms = { max = 400, tolerance = 0.75 }        # 300–400
 interactive_ms = { max = 450, tolerance = 0.75 }          # 340–430
 cold_start_ms = { max = 450, tolerance = 0.75 }           # 340–430
 resident_memory_mb = { max = 24, tolerance = 0.1 }        # 17.4–18.3
-# The bench harness's own size. 3060 when first budgeted (Milestone 42);
-# 3690 on 2026-10-06 (locally on Rust 1.98; 3693 on CI's runner on 1.99):
-# later milestones linked their scenarios' machinery into bench-app itself
-# (the markup compiler and proc-macro2, ~113 KiB; the headless backend,
-# ~140 KiB; filter-demo, ~41 KiB) besides the core's own growth. Owed: measure
-# a shipping-shaped application instead of the harness.
-artifact_size_kb = { max = 4000, tolerance = 0.05 }       # 3690
+# `examples/reference-app`, stripped: an application on `rustnative-host`, as
+# people ship one (until 2026-12 this was the harness's own size, 3690).
+# The limit is the measured size and 9 %, as on Linux: room for ordinary
+# growth, not for another copy of a dependency.
+artifact_size_kb = { max = 4350, tolerance = 0.05 }       # 3982
 
 # Frame times of a running size transition.
 frame_time_p50_ms = { max = 17.5, tolerance = 0.1, display_paced = true }       # 16.7
@@ -55,14 +54,14 @@ rsx_compile_ms_per_kloc = { max = 12, tolerance = 1.0 }   # 6–20
 class_resolve_us = { max = 30, tolerance = 1.0 }          # 10–39
 
 # Build time (`--build-times`): `examples/hello-label`, debug.
-build_time_clean_s = { max = 300, tolerance = 0.5, optional = true }       # 234
-build_time_incremental_s = { max = 15, tolerance = 0.5, optional = true }  # 10
+build_time_clean_s = { max = 300, tolerance = 0.5, optional = "only with --build-times" }       # 234
+build_time_incremental_s = { max = 15, tolerance = 0.5, optional = "only with --build-times" }  # 10
 
 # The development loop (Milestone 43): a save to the application's main
 # file rebuilt, restarted, and its state restored (`rustnative dev --once`
 # on `examples/hello-label`).
-dev_loop_restart_ms = { max = 12000, tolerance = 0.5, optional = true }     # 6900
+dev_loop_restart_ms = { max = 12000, tolerance = 0.5, optional = "only with --build-times" }     # 6900
 # The first-run target: `rustnative new`, `cd`, `rustnative run windows` —
 # three commands — from nothing to the application interactive, with the
 # framework's dependencies already built.
-first_run_s = { max = 60, tolerance = 0.5, optional = true }
+first_run_s = { max = 60, tolerance = 0.5, optional = "only with --build-times" }

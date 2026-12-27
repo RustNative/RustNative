@@ -181,7 +181,7 @@ pub const GITIGNORE: &str = "/target\n";
 /// The generated `README.md`.
 pub const README: &str = r"# {{display_name}}
 
-A [Rust Native](https://github.com/<org>/RustNative) application.
+A [Rust Native](https://github.com/RustNative/RustNative) application.
 
 ```sh
 rustnative run windows      # build and run (`linux`, or `android` on a connected phone)
@@ -484,7 +484,7 @@ bytes = "1"
 /// The web template's `README.md`.
 pub const WEB_README: &str = r"# {{display_name}}
 
-A [Rust Native](https://github.com/<org>/RustNative) web application.
+A [Rust Native](https://github.com/RustNative/RustNative) web application.
 
 ```sh
 rustnative dev web                        # serve it, rebuild and reload on save

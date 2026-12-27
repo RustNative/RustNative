@@ -5,6 +5,7 @@
 use std::path::Path;
 
 use crate::error::{Error, Result};
+use crate::files::{Edits, read_if_there};
 
 /// A feature kit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -46,7 +47,7 @@ fn io(what: String) -> impl FnOnce(std::io::Error) -> Error {
 ///
 /// The project does not use the server model, the kit needs another first,
 /// it is already there, or a file cannot be written.
-pub fn generate(root: &Path, kit: Kit) -> Result<()> {
+pub fn generate(root: &Path, kit: Kit, edits: Edits) -> Result<()> {
     let cargo =
         std::fs::read_to_string(root.join("Cargo.toml")).map_err(io("read Cargo.toml".into()))?;
     if !cargo.contains("rustnative-server") {
@@ -64,30 +65,28 @@ pub fn generate(root: &Path, kit: Kit) -> Result<()> {
         )));
     }
     let target = kits.join(format!("{}.rs", kit.module()));
-    if target.exists() {
-        return Err(Error::Usage(format!("{} already exists", target.display())));
-    }
-    std::fs::create_dir_all(&kits).map_err(io(format!("create {}", kits.display())))?;
-    std::fs::write(&target, kit.source()).map_err(io(format!("write {}", target.display())))?;
-
     let module = kits.join("mod.rs");
-    let mut listing = std::fs::read_to_string(&module)
-        .unwrap_or_else(|_| "//! Feature kits (`rustnative generate kit`).\n\n".to_owned());
+    let mut listing = read_if_there(&module)?
+        .unwrap_or_else(|| "//! Feature kits (`rustnative generate kit`).\n\n".to_owned());
+    if !listing.ends_with('\n') {
+        listing.push('\n');
+    }
     listing.push_str("pub mod ");
     listing.push_str(kit.module());
     listing.push_str(";\n");
-    std::fs::write(&module, listing).map_err(io(format!("write {}", module.display())))?;
 
     let lib_path = root.join("src").join("lib.rs");
     let lib =
         std::fs::read_to_string(&lib_path).map_err(io(format!("read {}", lib_path.display())))?;
+    let mut changed = vec![(module, listing)];
     if !lib.lines().any(|line| line.trim() == "pub mod kits;") {
-        std::fs::write(&lib_path, format!("{}\npub mod kits;\n", lib.trim_end()))
-            .map_err(io(format!("write {}", lib_path.display())))?;
+        changed.push((lib_path, format!("{}\npub mod kits;\n", lib.trim_end())));
     }
-    println!(
-        "generate: wrote {} (add its routes to your ServerApp; see the module's documentation)",
-        target.display()
-    );
+    if edits.write_together(&[(target.clone(), kit.source().to_owned())], &changed)? {
+        println!(
+            "generate: wrote {} (add its routes to your ServerApp; see the module's documentation)",
+            target.display()
+        );
+    }
     Ok(())
 }

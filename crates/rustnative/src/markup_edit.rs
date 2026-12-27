@@ -12,6 +12,8 @@
 //! closure's `|`, or the file's start; in a `.rs` file, only inside an
 //! `rsx!` invocation.
 
+use rustnative_markup::MAX_DEPTH;
+
 /// One attribute, by byte offsets into the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AttrRange {
@@ -83,8 +85,8 @@ pub fn regions(text: &str, rsx_file: bool) -> Vec<(usize, usize)> {
         let mut depth = 0_i32;
         let mut index = open;
         while index < bytes.len() {
-            if bytes[index] == b'"' {
-                index = skip_string(bytes, index);
+            if let Some(after) = skip_opaque(bytes, index) {
+                index = after;
                 continue;
             }
             if bytes[index] == opening {
@@ -114,6 +116,70 @@ fn skip_string(bytes: &[u8], start: usize) -> usize {
         }
     }
     bytes.len()
+}
+
+/// The index just past the text starting at `index` that markup is never in:
+/// a string (raw ones included), a character, or a comment. `None` when none
+/// starts there. The one place the scanner decides this, by Rust's own
+/// rules, so it and `rustnative-markup` see the same elements (L10-F18).
+fn skip_opaque(bytes: &[u8], index: usize) -> Option<usize> {
+    let at = |ahead: usize| bytes.get(index + ahead).copied();
+    let end_at = |from: usize, end: &[u8]| {
+        bytes
+            .get(from..)
+            .and_then(|rest| rest.windows(end.len()).position(|window| window == end))
+            .map_or(bytes.len(), |found| from + found + end.len())
+    };
+    match at(0)? {
+        b'"' => Some(skip_string(bytes, index)),
+        // `r"…"`, `r#"…"#`, `br"…"`; not the `r` that ends a name.
+        b'r' => {
+            let before = bytes.get(..index).unwrap_or_default();
+            let before = before.strip_suffix(b"b").unwrap_or(before);
+            if before.last().is_some_and(|&byte| is_name_byte(byte)) {
+                return None;
+            }
+            let hashes = bytes.iter().skip(index + 1).take_while(|&&byte| byte == b'#').count();
+            (at(1 + hashes) == Some(b'"')).then(|| {
+                let mut end = vec![b'"'];
+                end.resize(1 + hashes, b'#');
+                end_at(index + 2 + hashes, &end)
+            })
+        }
+        // A character, and not a lifetime (`'a`).
+        b'\'' if at(1) == Some(b'\\') => Some(end_at(index + 3, b"'")),
+        b'\'' => {
+            let width = match at(1)? {
+                0..=0x7f => 1,
+                0x80..=0xdf => 2,
+                0xe0..=0xef => 3,
+                0xf0.. => 4,
+            };
+            (at(1 + width) == Some(b'\'')).then_some(index + width + 2)
+        }
+        b'/' if at(1) == Some(b'/') => Some(end_at(index, b"\n")),
+        b'/' if at(1) == Some(b'*') => {
+            // They nest.
+            let mut depth = 0_usize;
+            let mut next = index;
+            while next < bytes.len() {
+                match bytes.get(next..next + 2) {
+                    Some(b"/*") => depth += 1,
+                    Some(b"*/") => depth -= 1,
+                    _ => {
+                        next += 1;
+                        continue;
+                    }
+                }
+                next += 2;
+                if depth == 0 {
+                    return Some(next);
+                }
+            }
+            Some(bytes.len())
+        }
+        _ => None,
+    }
 }
 
 /// Where the content of a delimited run (a string or a braced block) that
@@ -149,11 +215,11 @@ fn skip_braces(bytes: &[u8], start: usize) -> usize {
     let mut depth = 0_i32;
     let mut index = start;
     while index < bytes.len() {
+        if let Some(after) = skip_opaque(bytes, index) {
+            index = after;
+            continue;
+        }
         match bytes[index] {
-            b'"' => {
-                index = skip_string(bytes, index);
-                continue;
-            }
             b'{' => depth += 1,
             b'}' => {
                 depth -= 1;
@@ -199,39 +265,79 @@ fn element_starts(bytes: &[u8], index: usize, region_start: usize) -> bool {
 
 /// Every top-level element in `text[start..end]`.
 #[must_use]
-#[allow(
-    clippy::string_slice,
-    reason = "a byte scanner: every offset is at or just past an ASCII byte, or the end of the text (`content_end`)"
-)]
 pub fn elements(text: &str, start: usize, end: usize) -> Vec<ElementRange> {
+    elements_within(text, start, end, 0, &mut Failed::new())
+}
+
+/// Where no element was found: where it would start, and the end of what was
+/// searched. Markup that is still being typed closes nothing, and each tag
+/// left open would otherwise search what follows it again for every tag
+/// around it: twice as long for each one.
+type Failed = std::collections::HashSet<(usize, usize)>;
+
+/// [`elements`], inside `depth` others.
+fn elements_within(
+    text: &str,
+    start: usize,
+    end: usize,
+    depth: usize,
+    failed: &mut Failed,
+) -> Vec<ElementRange> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut index = start;
     while index < end {
+        if let Some(after) = skip_opaque(bytes, index) {
+            index = after;
+            continue;
+        }
         match bytes[index] {
-            b'"' => index = skip_string(bytes, index),
-            b'/' if bytes.get(index + 1) == Some(&b'/') => {
-                index = text[index..end].find('\n').map_or(end, |line| index + line);
-            }
-            b'<' if element_starts(bytes, index, start) => match element(text, index, end) {
-                Some(element) => {
-                    index = element.end;
-                    out.push(element);
+            b'<' if element_starts(bytes, index, start) => {
+                match element(text, index, end, depth, failed) {
+                    Some(element) => {
+                        index = element.end;
+                        out.push(element);
+                    }
+                    None => index += 1,
                 }
-                None => index += 1,
-            },
+            }
             _ => index += 1,
         }
     }
     out
 }
 
-/// The element whose `<` is at `start`.
+/// The element whose `<` is at `start`, inside `depth` others. One deeper
+/// than the parser accepts is not an element: text being typed, or pasted,
+/// can nest further than the stack goes.
+fn element(
+    text: &str,
+    start: usize,
+    limit: usize,
+    depth: usize,
+    failed: &mut Failed,
+) -> Option<ElementRange> {
+    if depth >= MAX_DEPTH || failed.contains(&(start, limit)) {
+        return None;
+    }
+    let found = read_element(text, start, limit, depth, failed);
+    if found.is_none() {
+        failed.insert((start, limit));
+    }
+    found
+}
+
 #[allow(
     clippy::string_slice,
     reason = "a byte scanner: every offset is at or just past an ASCII byte, or the end of the text (`content_end`)"
 )]
-fn element(text: &str, start: usize, limit: usize) -> Option<ElementRange> {
+fn read_element(
+    text: &str,
+    start: usize,
+    limit: usize,
+    depth: usize,
+    failed: &mut Failed,
+) -> Option<ElementRange> {
     let bytes = text.as_bytes();
     let name_end = (start + 1..limit).find(|&at| !is_name_byte(bytes[at]))?;
     let name = text[start + 1..name_end].to_owned();
@@ -242,11 +348,14 @@ fn element(text: &str, start: usize, limit: usize) -> Option<ElementRange> {
         if index >= limit {
             return None;
         }
+        if let Some(after) = skip_opaque(bytes, index) {
+            index = after;
+            continue;
+        }
         match byte {
             b'/' if bytes.get(index + 1) == Some(&b'>') => break (index + 2, true),
             b'>' => break (index + 1, false),
             b'{' => index = skip_braces(bytes, index),
-            b'"' => index = skip_string(bytes, index),
             byte if byte.is_ascii_alphabetic() || byte == b'_' => {
                 let name_start = index;
                 while index < limit
@@ -264,8 +373,9 @@ fn element(text: &str, start: usize, limit: usize) -> Option<ElementRange> {
                     while value_start < limit && bytes[value_start].is_ascii_whitespace() {
                         value_start += 1;
                     }
+                    let opaque = skip_opaque(bytes, value_start);
                     let value_end = match bytes.get(value_start) {
-                        Some(b'"') => skip_string(bytes, value_start),
+                        _ if opaque.is_some() => opaque.unwrap_or(limit),
                         Some(b'{') => skip_braces(bytes, value_start),
                         _ => (value_start..limit)
                             .find(|&at| {
@@ -304,11 +414,15 @@ fn element(text: &str, start: usize, limit: usize) -> Option<ElementRange> {
     let mut children = Vec::new();
     let mut index = open_end;
     while index < limit {
+        if let Some(after) = skip_opaque(bytes, index) {
+            index = after;
+            continue;
+        }
         match bytes[index] {
-            b'"' => index = skip_string(bytes, index),
             b'{' => {
                 let block_end = skip_braces(bytes, index);
-                children.extend(elements(text, index + 1, content_end(bytes, block_end, b'}')));
+                let content = content_end(bytes, block_end, b'}');
+                children.extend(elements_within(text, index + 1, content, depth + 1, failed));
                 index = block_end;
             }
             b'<' if text[index..].starts_with(&closing) => {
@@ -326,7 +440,7 @@ fn element(text: &str, start: usize, limit: usize) -> Option<ElementRange> {
             b'<' if element_starts(bytes, index, open_end)
                 || bytes.get(index + 1).is_some_and(u8::is_ascii_uppercase) =>
             {
-                let child = element(text, index, limit)?;
+                let child = element(text, index, limit, depth + 1, failed)?;
                 index = child.end;
                 children.push(child);
             }
@@ -634,6 +748,53 @@ fn view(items: Vec<String>) -> Node {
         }
     }
 
+    // L10-F18 (4): the scanner and the parser read the same elements.
+    #[test]
+    fn the_scanner_finds_what_the_parser_does() {
+        use rustnative_markup::ast::{Child, Element};
+        fn names(element: &Element, into: &mut Vec<String>) {
+            into.push(element.name_string());
+            for child in &element.children {
+                if let Child::Element(child) = child {
+                    names(child, into);
+                }
+            }
+        }
+        fn scanned(element: &ElementRange, into: &mut Vec<String>) {
+            into.push(element.name.clone());
+            element.children.iter().for_each(|child| scanned(child, into));
+        }
+        for markup in [
+            r##"<Column key="a"><Label key="b" text=r#"a "quoted" </Column> <A />"# /><Label key="c" text="x" /></Column>"##,
+            r#"<Column key="a"><Label key="b" text={sep('"')} /><Label key="c" text="x" /></Column>"#,
+            r"<Column key={'}'}><Label key={'\''} text={f::<'a>()} /></Column>",
+            "<Column key=\"a\">/* <Label /> \" /* { */ */<Label key=\"b\" text=\"x\" /></Column>",
+            "<Column key=\"a\" // it's \"one\n>// }\n<Label key=\"b\" text=\"x\" /></Column>",
+            r#"<Column key="é"><Label key={'é'} text={br"\"} /></Column>"#,
+        ] {
+            let tokens = markup.parse().unwrap();
+            let parsed = rustnative_markup::parse_markup(tokens).unwrap();
+            let mut expected = Vec::new();
+            names(&parsed.root, &mut expected);
+            for (text, rsx) in [(markup.to_owned(), true), (format!("rsx! {{ {markup} }}"), false)]
+            {
+                let found = scan(&text, rsx);
+                assert_eq!(found.len(), 1, "{text}: {found:?}");
+                let mut seen = Vec::new();
+                scanned(&found[0], &mut seen);
+                assert_eq!(seen, expected, "{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn text_nested_past_any_stack_is_scanned() {
+        for open in ["<Column>", "<Column>{", "{", "(("] {
+            let text = open.repeat(2_000);
+            assert!(scan(&text, true).is_empty(), "never closed");
+        }
+    }
+
     #[test]
     fn markup_left_open_before_a_multibyte_character_scans_at_char_boundaries() {
         for text in [
@@ -662,6 +823,9 @@ fn view(items: Vec<String>) -> Node {
             "}",
             "\\",
             "//",
+            "/*",
+            "r#\"",
+            "'",
             "\n",
             " ",
             "<",

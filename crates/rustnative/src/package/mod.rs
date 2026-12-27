@@ -3,7 +3,7 @@
 //! Two formats, for the two ways a Windows application is shipped:
 //!
 //! - a **portable zip** — the executable and its files, byte-for-byte
-//!   reproducible with a `SHA256SUMS` beside it, for people who unzip and
+//!   reproducible with a `SHA256SUMS` inside it, for people who unzip and
 //!   run;
 //! - an **MSIX** — the packaged, installable, updatable form, with the
 //!   application's identity, its logos, and the URL schemes it handles,
@@ -15,8 +15,12 @@
 //! built, not only when it was packaged.
 
 pub mod android;
+pub mod depends;
+pub mod elf;
 pub mod linux;
 pub mod msix;
+#[cfg(test)]
+mod readback;
 pub mod sign;
 pub mod zip;
 
@@ -27,44 +31,15 @@ use crate::error::{Error, Result};
 use crate::toolchain::{cargo, windows_sdk::WindowsToolchain};
 
 /// What kind of application a Linux package installs: a desktop one (the
-/// GTK backend, its window, its libraries) or a terminal one (the terminal
-/// backend, opened in the desktop's terminal, needing nothing but the C
-/// library).
+/// GTK backend and its window) or a terminal one (the terminal backend,
+/// opened in the desktop's terminal). What it needs installed is not a
+/// matter of its kind but of what the executable links ([`depends`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppKind {
     /// A desktop application (`rustnative package linux`).
     Desktop,
     /// A terminal application (`rustnative package tui`).
     Terminal,
-}
-
-impl AppKind {
-    /// The `.deb`'s `Depends:` line.
-    #[must_use]
-    pub const fn deb_depends(self) -> &'static str {
-        match self {
-            Self::Desktop => "libgtk-4-1 (>= 4.14), libsoup-3.0-0, libc6",
-            Self::Terminal => "libc6",
-        }
-    }
-
-    /// The RPM's requirements, in Fedora's package names.
-    #[must_use]
-    pub const fn rpm_requires(self) -> &'static [(&'static str, Option<&'static str>)] {
-        match self {
-            Self::Desktop => &[("gtk4", Some("4.14")), ("libsoup3", None)],
-            Self::Terminal => &[("glibc", None)],
-        }
-    }
-
-    /// The pacman package's dependencies, in Arch's package names.
-    #[must_use]
-    pub const fn pacman_depends(self) -> &'static [(&'static str, Option<&'static str>)] {
-        match self {
-            Self::Desktop => &[("gtk4", Some("4.14")), ("libsoup3", None), ("glibc", None)],
-            Self::Terminal => &[("glibc", None)],
-        }
-    }
 }
 
 /// Which packages to produce.
@@ -141,20 +116,11 @@ pub fn package_linux(
     kind: AppKind,
 ) -> Result<Vec<PathBuf>> {
     cargo::run(root, ["build", "--release"])?;
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
-    let executable = target.join("release").join(&config.app.name);
-    if !executable.is_file() {
-        return Err(Error::Io {
-            what: format!("find the built executable at {}", executable.display()),
-            cause: std::io::Error::new(std::io::ErrorKind::NotFound, "no such file"),
-        });
-    }
+    let executable = executable_path(root, &config.app.name)?;
     let output = root.join("target").join("package");
     std::fs::create_dir_all(&output)
         .map_err(|cause| Error::Io { what: "create target/package".to_owned(), cause })?;
-    let icon = config.app.icon.as_ref().map(|icon| root.join(icon));
-    let icon = icon.as_deref();
+    let icon = config.app.icon.as_deref();
     let mut produced = Vec::new();
     if matches!(format, Format::Deb | Format::All) {
         produced.push(linux::build_deb(&output, &executable, icon, config, kind)?);
@@ -205,17 +171,16 @@ pub fn package(
         produced.push(build_zip(&output, &executable, config)?);
     }
     if format.wants_msix() {
-        produced.push(build_msix(root, &output, &executable, config, signing)?);
+        produced.push(build_msix(&output, &executable, config, signing)?);
     }
     Ok(produced)
 }
 
 /// Where `cargo build --release` puts the executable.
 fn executable_path(root: &Path, name: &str) -> Result<PathBuf> {
-    // `CARGO_TARGET_DIR` moves it, which the framework's own tests rely on.
-    let target =
-        std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from);
-    let executable = target.join("release").join(format!("{name}.exe"));
+    let executable = cargo::target_dir(root)?
+        .join("release")
+        .join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
     if executable.is_file() {
         Ok(executable)
     } else {
@@ -237,16 +202,14 @@ fn build_zip(output: &Path, executable: &Path, config: &Config) -> Result<PathBu
         name: "SHA256SUMS".to_owned(),
         data: zip::checksums(&entries).into_bytes(),
     });
-    let archive = zip::archive(entries);
+    let archive = zip::archive(entries)?;
     let path = output.join(format!("{name}.zip"));
-    std::fs::write(&path, archive)
-        .map_err(|cause| Error::Io { what: format!("write {}", path.display()), cause })?;
+    crate::files::write(&path, archive)?;
     Ok(path)
 }
 
 /// Builds (and optionally signs) the MSIX, returning its path.
 fn build_msix(
-    root: &Path,
     output: &Path,
     executable: &Path,
     config: &Config,
@@ -264,23 +227,25 @@ fn build_msix(
 
     let layout = msix::layout_directory(output, &config.app.name);
     crate::error::clear_directory(&layout)?;
-    let icon = config.app.icon.as_ref().map(|icon| root.join(icon));
-    msix::lay_out(&layout, executable, config, icon.as_deref())?;
+    msix::lay_out(&layout, executable, config, config.app.icon.as_deref())?;
 
     let path = output.join(format!("{}-{}.msix", config.app.name, config.app.version));
-    msix::pack(&makeappx, &layout, &path)?;
-
-    if let Some(signing) = signing {
-        let signtool =
-            toolchain.tool("signtool").and_then(|tool| tool.path.clone()).ok_or_else(|| {
-                Error::ToolMissing {
+    // Signed before it gets its name, so an unsigned package never has it.
+    crate::files::produce(&path, |partial| {
+        msix::pack(&makeappx, &layout, partial)?;
+        if let Some(signing) = signing {
+            let signtool = toolchain
+                .tool("signtool")
+                .and_then(|tool| tool.path.clone())
+                .ok_or_else(|| Error::ToolMissing {
                     tool: "signtool",
                     hint: "install the Windows SDK (run `rustnative doctor`)".to_owned(),
                     cause: None,
-                }
-            })?;
-        sign::sign(&signtool, signing, &path)?;
-    }
+                })?;
+            sign::sign(&signtool, signing, partial)?;
+        }
+        Ok(())
+    })?;
     Ok(path)
 }
 

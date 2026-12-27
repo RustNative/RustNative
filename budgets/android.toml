@@ -12,6 +12,7 @@
 # Android forks the process from the zygote and loads the library before
 # `main` runs. hello-label opens two windows (two activities) at start, so
 # its first content waits for the second.
+schema = 2
 target = "android"
 
 [budget]

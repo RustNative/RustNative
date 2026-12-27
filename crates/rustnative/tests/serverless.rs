@@ -27,7 +27,7 @@ const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccdde
 const DATA_KEY: &str = "data-service-key";
 
 fn workspace() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap()
+    Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().to_path_buf()
 }
 
 fn target() -> PathBuf {
@@ -278,9 +278,12 @@ impl Shapes {
                 .arg(&self.module)
                 .args(["--address", &format!("127.0.0.1:{port}")])
                 .args(["--allow-http", &format!("127.0.0.1:{}", self.server)])
-                .args(["--env", &format!("NOTES_SECRET_KEY={KEY}")])
-                .args(["--env", &format!("NOTES_DATA_URL={}", self.data_url)])
-                .args(["--env", &format!("NOTES_DATA_KEY={DATA_KEY}")])
+                .args(["--env", "NOTES_SECRET_KEY"])
+                .args(["--env", "NOTES_DATA_URL"])
+                .args(["--env", "NOTES_DATA_KEY"])
+                .env("NOTES_SECRET_KEY", KEY)
+                .env("NOTES_DATA_URL", &self.data_url)
+                .env("NOTES_DATA_KEY", DATA_KEY)
                 .args(extra)
                 .stdout(Stdio::null())
                 .spawn()
@@ -575,19 +578,29 @@ fn a_function_deployment_previews_promotes_and_rolls_back() {
         reason = "best-effort cleanup: the path may already be gone"
     )]
     let _ = std::fs::remove_dir_all(&runtime);
+    std::fs::create_dir_all(&runtime).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        // The XDG specification's own condition on it.
+        std::fs::set_permissions(&runtime, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let user_directory =
+        ["XDG_RUNTIME_DIR", "TMPDIR", "LOCALAPPDATA"].map(|variable| (variable, runtime.clone()));
     let _deployment = Process(
         Command::new(env!("CARGO_BIN_EXE_rustnative"))
             .args(["deploy", "local", "start", "--target", "function"])
             .args(["--port", &proxy.to_string(), "--control", &control.to_string()])
-            .env("XDG_RUNTIME_DIR", &runtime)
+            .envs(user_directory.clone())
             .stdout(Stdio::null())
             .spawn()
             .unwrap(),
     );
     wait_for(proxy);
     wait_for(control);
-    let token_file = runtime.join("rustnative").join(format!("deploy-{control}.token"));
-    let preview_file = runtime.join("rustnative").join(format!("deploy-{control}-preview.token"));
+    let token_file = runtime.join("rustnative-deploy").join(format!("deploy-{control}.token"));
+    let preview_file =
+        runtime.join("rustnative-deploy").join(format!("deploy-{control}-preview.token"));
     let started = Instant::now();
     while !token_file.is_file() {
         assert!(started.elapsed() < Duration::from_secs(60), "no control token");
@@ -598,7 +611,7 @@ fn a_function_deployment_previews_promotes_and_rolls_back() {
             .args(["deploy", "local"])
             .args(arguments)
             .args(["--control", &control.to_string()])
-            .env("XDG_RUNTIME_DIR", &runtime)
+            .envs(user_directory.clone())
             .stdout(Stdio::null())
             .status()
             .unwrap();

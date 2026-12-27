@@ -5,7 +5,9 @@
 //!   instance at a time (`rustnative serve wagi --actors /actors/`; on a
 //!   provider, its per-object routing). The adapter answers
 //!   `POST {prefix}{id}` with the message as JSON, and replies with the
-//!   actor's reply as JSON.
+//!   actor's reply as JSON. The id is the path's segment, decoded once
+//!   ([`path::actor`], which the emulator's turns use too); one that is
+//!   empty, not UTF-8, or holds a `/` or a control character is `400`.
 //! - **Who may ask**: every message passes the application's [`Authorize`]
 //!   check first, with the actor id and the request's `Authorization`
 //!   header; a refused request is `403` and reaches no actor.
@@ -27,6 +29,7 @@
 
 use std::sync::Arc;
 
+use rustnative_server::serverless::path::{self, ActorPath};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -41,7 +44,7 @@ pub type Authorize = dyn Fn(&str, Option<&str>) -> bool;
 pub struct EdgeRequest<'a> {
     /// The method.
     pub method: &'a str,
-    /// The path.
+    /// The path as it was sent, percent-encoded ([`path::sent`]).
     pub path: &'a str,
     /// The `Authorization` header, if any.
     pub authorization: Option<&'a str>,
@@ -65,20 +68,19 @@ where
 {
     let error =
         |status: u16, message: &str| (status, serde_json::json!({ "error": message }).to_string());
-    let Some(rest) = request.path.strip_prefix(prefix) else {
-        return error(404, "not an actor path");
+    let (id, action) = match path::actor(request.path, prefix) {
+        ActorPath::Actor { id, action } => (id, action),
+        ActorPath::Refused => return error(400, "not an actor id"),
+        ActorPath::Elsewhere => return error(404, "not an actor path"),
     };
-    let mut segments = rest.split('/').filter(|segment| !segment.is_empty());
-    let Some(id) = segments.next() else {
-        return error(404, "no actor id");
-    };
+    let id = id.as_str();
     if request.method != "POST" {
         return error(405, "actors take POST");
     }
     let storage_backend: Arc<dyn Backend> = backend.clone().as_backend();
     let storage = Storage::new(storage_backend, id);
     let context = ActorContext::new(id.to_owned(), storage.clone());
-    match segments.next() {
+    match action.as_deref() {
         None => {
             if !authorize(id, request.authorization) {
                 return error(403, "not allowed to message this actor");
@@ -213,7 +215,7 @@ where
 {
     use std::io::{Read, Write};
     let method = std::env::var("REQUEST_METHOD").unwrap_or_default();
-    let path = std::env::var("PATH_INFO").unwrap_or_else(|_| "/".into());
+    let path = path::requested();
     let authorization = std::env::var("HTTP_AUTHORIZATION").ok();
     let mut body = Vec::new();
     let _ = std::io::stdin().read_to_end(&mut body);
@@ -334,6 +336,49 @@ mod tests {
         assert_eq!(answer::<Counter>(&backend, "/actors/", &anonymous, &ada_only).0, 403);
         let ada = post("/actors/a", b"1");
         assert_eq!(answer::<Counter>(&backend, "/actors/", &ada, &ada_only), (200, "1".into()));
+    }
+
+    // U49 W1: who may ask, the storage and the alarm are of one actor,
+    // however its id is spelled and whichever path the host gives.
+    #[test]
+    fn an_actor_is_the_same_one_however_its_id_is_sent() {
+        let memory = Arc::new(Memory::default());
+        let backend: Arc<dyn AlarmClock> = memory.clone();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let noted = Arc::clone(&asked);
+        let note = move |id: &str, _: Option<&str>| {
+            noted.lock().unwrap().push(id.to_owned());
+            true
+        };
+        let ask = |variable: &str, value: &str, body: &[u8]| {
+            let path = path::sent(|name| (name == variable).then(|| value.into()));
+            answer::<Counter>(&backend, "/actors/", &post(&path, body), &note)
+        };
+        let raw = "X_RAW_PATH_INFO";
+        for (id, spellings) in [
+            ("café", ["/actors/caf%C3%A9", "/actors/%63af%c3%a9"]),
+            ("a@b", ["/actors/a@b", "/actors/a%40b"]),
+            ("a%2Fb", ["/actors/a%252Fb", "/actors/%61%252Fb"]),
+        ] {
+            let decoded = format!("/actors/{id}");
+            assert_eq!(ask(raw, spellings[0], b"1"), (200, "1".into()), "{id}");
+            assert_eq!(ask(raw, spellings[1], b"1"), (200, "2".into()), "{id}");
+            assert_eq!(ask("PATH_INFO", &decoded, b"1"), (200, "3".into()), "{id}");
+            assert_eq!(std::mem::take(&mut *asked.lock().unwrap()), [id; 3]);
+            assert!(memory.0.lock().unwrap().contains_key(&format!("alarm/{id}")), "{id}");
+            let alarm = format!("{}/alarm", spellings[1]);
+            assert_eq!(ask(raw, &alarm, b"").1, r#"{"fired":true}"#, "{id}");
+        }
+        let stored = memory.0.lock().unwrap().clone();
+        for refused in ["a%2Fb", "", "a%", "%FF", "a%0Ab", "a%00", "/alarm"] {
+            let (status, body) = ask(raw, &format!("/actors/{refused}"), b"1");
+            assert_eq!(status, 400, "{refused:?}: {body}");
+        }
+        // A host that gives only the decoded path has lost that it was
+        // `%2F`: no actor takes that message either.
+        assert_eq!(ask("PATH_INFO", "/actors/a/b", b"1").0, 404);
+        assert_eq!(*memory.0.lock().unwrap(), stored);
+        assert!(asked.lock().unwrap().is_empty(), "refused before anyone is asked");
     }
 
     struct Unreadable;
