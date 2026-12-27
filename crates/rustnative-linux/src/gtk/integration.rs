@@ -6,7 +6,8 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use rustnative_core::{
-    Application, Component, ComponentContext, Event, Node, NodeId, Size, Window, WindowId,
+    Alignment, Application, ColumnStyle, Component, ComponentContext, EdgeInsets, Event,
+    LayoutDirection, LayoutStyle, Node, NodeId, Size, SizeMode, Window, WindowId,
 };
 
 use super::testing::{Harness, on_gtk, pump_until};
@@ -1140,5 +1141,134 @@ fn a_panic_in_the_primary_window_ends_the_run_under_close_window() {
         assert!(harness.finished(), "the primary window's panic ends the run: {error:?}");
         let error = error.unwrap_or_default();
         assert!(error.contains("panicked on purpose"), "{error}");
+    });
+}
+
+/// A `box` that each click turns another way: `leaf` is in a container that
+/// inherits its direction, `other-leaf` in one that has its own. `beside`
+/// takes the window's.
+struct Turning(usize);
+
+/// What `box` says of itself, click by click.
+const TURNS: [Option<LayoutDirection>; 5] = [
+    Some(LayoutDirection::Ltr),
+    Some(LayoutDirection::Rtl),
+    Some(LayoutDirection::Ltr),
+    None,
+    Some(LayoutDirection::Rtl),
+];
+
+impl Component for Turning {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let side = |w, h| LayoutStyle::new().width(SizeMode::Fixed(w)).height(SizeMode::Fixed(h));
+        let within = |key: &str, size: LayoutStyle, children: Vec<Node>| {
+            let plain = ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0);
+            Node::column_with_layout(key, children, size.align_self(Alignment::Start), plain)
+        };
+        let leaf = |key: &str| within(key, side(50, 20), vec![]);
+        let label =
+            Node::label_with_layout("leaf", "Ab", side(100, 20).align_self(Alignment::Start));
+        let inner = within("inner", side(200, 30), vec![label]);
+        let own = side(200, 30).direction(LayoutDirection::Ltr);
+        let other = within("other", own, vec![leaf("other-leaf")]);
+        let mut turned = side(300, 100);
+        turned.direction = TURNS[self.0];
+        within(
+            "root",
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fill),
+            vec![
+                Node::button("turn", "Turn"),
+                within("box", turned, vec![leaf("child"), inner, other]),
+                within("beside", side(300, 20), vec![leaf("beside-leaf")]),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.0 += 1;
+        }
+    }
+}
+
+/// Where each node lies in its parent, and how it reads, in a window that
+/// reads as `base` once `box` was clicked `turn` times.
+fn turned(
+    turn: usize,
+    base: LayoutDirection,
+) -> [(&'static str, &'static str, i32, LayoutDirection); 6] {
+    let own = TURNS[turn].unwrap_or(base);
+    let from = |direction: LayoutDirection, rest| if direction.is_rtl() { rest } else { 0 };
+    [
+        ("child", "box", from(own, 250), own),
+        ("inner", "box", from(own, 100), own),
+        ("leaf", "inner", from(own, 100), own),
+        ("other", "box", from(own, 100), LayoutDirection::Ltr),
+        ("other-leaf", "other", 0, LayoutDirection::Ltr),
+        ("beside-leaf", "beside", from(base, 250), base),
+    ]
+}
+
+/// Of a container that turned, only what lies in it directly was placed
+/// again, and only when it turned to the right.
+#[test]
+fn what_inherits_a_direction_turns_with_the_container_or_the_window_that_does() {
+    on_gtk(|| {
+        for (locale, base) in [("en-GB", LayoutDirection::Ltr), ("ar-EG", LayoutDirection::Rtl)] {
+            let mut application =
+                Application::new(Turning::new(()), Window::new("Turning", Size::new(400, 300)));
+            // SAFETY: `application` outlives `harness`, declared after it.
+            let harness = unsafe { Harness::attach(&mut application) };
+            let check = |turn, base| {
+                super::testing::wait_frames(&harness.expect("root"), 2);
+                harness.pump();
+                for (key, parent, x, direction) in turned(turn, base) {
+                    let widget = harness.expect(key);
+                    let bounds = widget.compute_bounds(&harness.expect(parent)).expect("placed");
+                    #[allow(clippy::cast_possible_truncation, reason = "a whole number of pixels")]
+                    let left = bounds.x().round() as i32;
+                    assert_eq!(left, x, "{key}, turn {turn} in {base:?}");
+                    let reads = widget.direction() == gtk::TextDirection::Rtl;
+                    assert_eq!(reads, direction.is_rtl(), "{key}, turn {turn} in {base:?}");
+                }
+                let label = harness.expect_as::<gtk::Label>("leaf");
+                let (text, _) = label.layout_offsets();
+                let rtl = label.direction() == gtk::TextDirection::Rtl;
+                assert_eq!(text > 20, rtl, "the text begins at {text}, turn {turn} in {base:?}");
+            };
+            let read = |tag: &'static str| {
+                harness.with_registry(|registry| {
+                    registry.with_application(|application| {
+                        application.set_locale(rustnative_core::Locale::new(tag));
+                    });
+                    registry.render(WindowId::PRIMARY).expect("rendered");
+                });
+            };
+            // Starting takes the desktop's.
+            read(locale);
+            harness.settle();
+            check(0, base);
+            for turn in 1..TURNS.len() {
+                harness.click("turn");
+                check(turn, base);
+                // The window itself, there and back.
+                for (tag, base) in [
+                    ("he-IL", LayoutDirection::Rtl),
+                    ("fr-FR", LayoutDirection::Ltr),
+                    (locale, base),
+                ] {
+                    read(tag);
+                    check(turn, base);
+                }
+            }
+        }
     });
 }

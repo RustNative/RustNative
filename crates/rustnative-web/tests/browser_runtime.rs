@@ -237,7 +237,8 @@ globalThis.shown = () => {
 };
 "#;
 
-/// Opens a page with a list of `count` items, realized from `first` on.
+/// Opens a page with a list of `count` items, realized from `first` on. Its
+/// style sheet displays the list only in a window wider than 500.
 fn long_list(site: &Site, count: u64, first: u64, row: bool) -> Page {
     site.server.set("/list.js", Response::ok("text/javascript", LIST_MODULE));
     let range = json!({ "first": first, "last_exclusive": first + 14 });
@@ -245,7 +246,8 @@ fn long_list(site: &Site, count: u64, first: u64, row: bool) -> Page {
         "i": 0, "kind": "client", "name": "list", "m": "/list.js", "fresh": true,
         "s": { "count": count, "range": range, "row": row },
     });
-    let css = format!("{LAYER_ORDER}@layer rn-base{{{BASE_CSS}}}");
+    let narrow = "@media (max-width: 500px) { #i0-root { display: none !important; } }";
+    let css = format!("{LAYER_ORDER}@layer rn-base{{{BASE_CSS}}}{narrow}");
     site.page("/list", &format!("<style>{css}</style><a id=\"go\" href=\"/q\">go</a>"), &[island]);
     site.page("/q", "<h1>Q</h1>", &[]);
     site.open("/list")
@@ -396,6 +398,58 @@ fn a_long_list_rendered_while_it_is_not_displayed_is_where_it_was() {
         )
         .unwrap();
     assert_eq!(seen, json!([524_386, [524_388, 0]]));
+}
+
+// Review of U20c: a list that only the style sheet hid had no place, and so
+// showed nothing, until it was scrolled.
+#[test]
+fn a_list_the_style_sheet_hides_is_where_it_was_once_it_is_displayed() {
+    let Some(site) =
+        Site::start("a_list_the_style_sheet_hides_is_where_it_was_once_it_is_displayed")
+    else {
+        return;
+    };
+    let wide = |page: &Page, width: u32| {
+        let metrics =
+            json!({ "width": width, "height": 600, "deviceScaleFactor": 1, "mobile": false });
+        page.call("Emulation.setDeviceMetricsOverride", metrics).unwrap();
+        page.eval("settled()").unwrap();
+    };
+    let boxes = "list().getClientRects().length";
+    for (count, steps, first) in
+        [(200_000_000, "[4000005, 7000000, 8000005]", 400_000), (100_000, "[1000005]", 50_000)]
+    {
+        let page = long_list(&site, count, 0, false);
+        wide(&page, 800);
+        let go = "(async () => { for (const to of STEPS) { list().scrollTop = to - origin(); await settled(); } })()";
+        page.eval(&go.replace("STEPS", steps)).unwrap();
+        assert_eq!(page.eval("shown()").unwrap(), json!([first, -5]));
+
+        wide(&page, 400);
+        page.eval("globalThis.before = true").unwrap();
+        page.call("Page.reload", json!({})).unwrap();
+        page.wait_until("!globalThis.before", WAIT).unwrap();
+        ready(&page);
+        page.eval("settled()").unwrap();
+        assert_eq!(page.eval(boxes).unwrap(), json!(0), "hidden, of {count}");
+        wide(&page, 800);
+        assert_eq!(page.eval("shown()").unwrap(), json!([first, -5]), "reloaded, of {count}");
+        // The items around it came too: ten show, with two beyond each edge.
+        let held =
+            "[...list().querySelectorAll('[data-index]')].map((item) => +item.dataset.index)";
+        let around = format!("(() => {{ const held = {held}; return [held[0], held.at(-1)]; }})()");
+        assert_eq!(page.eval(&around).unwrap(), json!([first - 2, first + 12]), "of {count}");
+    }
+
+    // One whose origin a render moves while it is hidden.
+    let page = long_list(&site, 200_000_000, 500_000, false);
+    wide(&page, 800);
+    page.eval("list().scrollTop = 10 * 2 ** 20 + 2000 - origin(); list().dispatchEvent(new Event('scroll'))")
+        .unwrap();
+    wide(&page, 400);
+    assert_eq!(page.eval(boxes).unwrap(), json!(0));
+    wide(&page, 800);
+    assert_eq!(page.eval("shown()").unwrap(), json!([524_388, 0]));
 }
 
 // Review of U20c: at 0 the sign of `scrollLeft` does not say which way it

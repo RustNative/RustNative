@@ -124,9 +124,8 @@ impl Runtime {
         let direction_changed = self.renderer.direction.set_base(direction);
         self.renderer.render(&tree, self.window, &theme)?;
         if direction_changed {
-            // Nothing in the tree moved, but every position now reads from
-            // the other edge.
-            self.renderer.forget_positions();
+            // Nothing in the tree moved, but every position that inherits it
+            // now reads from the other edge.
             self.renderer.relayout(self.window);
         }
         if self.report_container_sizes() {

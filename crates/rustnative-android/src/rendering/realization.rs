@@ -64,9 +64,11 @@ pub(crate) struct Renderer {
     pub(crate) styles: StyleSheet,
     pub(crate) theme: Theme,
     direction: LayoutDirection,
-    /// What the views were last placed for: the direction and the safe
-    /// area; a change places every view again (L3-F30).
-    placed_for: Option<(LayoutDirection, rustnative_core::EdgeInsets)>,
+    /// Which views read the other way since they were last placed.
+    directions: rustnative_core::layout::Directions,
+    /// The safe area the views were last placed for: a change places every
+    /// view again (L3-F30).
+    placed_for: Option<rustnative_core::EdgeInsets>,
     /// Set when every node must be restyled (a text-scale or density change).
     restyle_all: bool,
     /// What content stays clear of (`keys::SAFE_AREA`, dp): the system
@@ -126,6 +128,7 @@ impl Renderer {
             styles: StyleSheet::default(),
             theme: Theme::default(),
             direction: LayoutDirection::Ltr,
+            directions: rustnative_core::layout::Directions::default(),
             placed_for: None,
             restyle_all: false,
             safe_area: rustnative_core::EdgeInsets::default(),
@@ -198,6 +201,7 @@ impl Renderer {
         })?;
         self.withdrawn.extend(withdraw(&self.snapshot, &self.registry));
         self.layout_cache.absorb(&self.snapshot, &diff);
+        self.directions.note(&diff);
         if !diff.invalidates_layout() {
             self.virtual_lists.forget_anchors();
         }
@@ -503,12 +507,13 @@ impl Renderer {
 
     /// Lays the window out at `size` (dp) and places the views whose
     /// geometry the pass may have changed: every view after a full pass, or
-    /// when the direction or the safe area changed (L3-F30).
+    /// when the safe area changed, and those whose direction did (L3-F30).
     pub(crate) fn relayout(&mut self, _window_root: &JavaRef, size: Size) -> Result<(), Error> {
         let _muted = Muted::new();
         let changed = self.lay_out(size);
         let lists = !self.virtual_lists.is_empty();
-        let placed_for = Some((self.direction, self.safe_area));
+        let turned = self.directions.settle(&self.snapshot, self.direction);
+        let placed_for = Some(self.safe_area);
         let everything = std::mem::replace(&mut self.placed_for, placed_for) != placed_for
             || self.placed.is_empty()
             || changed.len() >= self.snapshot.len();
@@ -519,7 +524,9 @@ impl Renderer {
         };
         if !everything {
             // Mirrored, a child's place depends on its parent's width, so
-            // the children of a node laid out again are placed again too.
+            // the children of a node laid out again are placed again too; and
+            // what turned round, or lies in what did, reads and lies the
+            // other way though layout left it as it was.
             let (snapshot, base) = (&self.snapshot, self.direction);
             let children = changed
                 .iter()
@@ -527,6 +534,7 @@ impl Renderer {
                 .flat_map(|id| snapshot.children_of(*id).map(|child| child.id))
                 .collect::<Vec<_>>();
             ids.extend(children);
+            ids.extend(turned.into_iter().map(|(id, _)| id));
             ids.sort_unstable();
             ids.dedup();
         }

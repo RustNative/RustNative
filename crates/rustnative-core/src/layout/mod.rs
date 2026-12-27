@@ -13,6 +13,7 @@
 //! [`LayoutStyle`], ...) are defined apart from the engine, above the node
 //! tree that carries them, and re-exported here at their public paths.
 
+mod directions;
 mod engine;
 mod measure;
 
@@ -21,5 +22,6 @@ pub use crate::geometry::{
     LayoutDirection, LayoutStyle, Overflow, Point, Rect, RowStyle, ScrollOffset, Size, SizeMode,
     Track,
 };
+pub use directions::Directions;
 pub use engine::{LayoutCache, LayoutEngine, LayoutInvalidation, LayoutResult, MeasuredItem};
 pub use measure::{DefaultIntrinsicMeasurer, IntrinsicMeasurer};

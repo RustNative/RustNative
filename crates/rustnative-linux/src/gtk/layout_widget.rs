@@ -363,6 +363,8 @@ mod list_imp {
     /// Something watched, and the handler that watches it.
     type Watched<T> = RefCell<Option<(T, glib::SignalHandlerId)>>;
 
+    pub(super) type Beyond = (glib::WeakRef<gtk::Widget>, (i64, i64));
+
     #[derive(Default)]
     pub struct RnList {
         pub(super) horizontal: Watched<gtk::Adjustment>,
@@ -372,7 +374,7 @@ mod list_imp {
         pub(super) origin: Cell<ScrollOffset>,
         /// The children further off than their rectangle says
         /// ([`rustnative_core::VirtualLists::beyond`]), and by how much.
-        pub(super) beyond: RefCell<Vec<(glib::WeakRef<gtk::Widget>, (i64, i64))>>,
+        pub(super) beyond: RefCell<Vec<Beyond>>,
         /// `hscroll-policy` and `vscroll-policy`: kept for whoever asks. The
         /// list asks for no space, so they decide nothing.
         policies: Cell<[Option<gtk::ScrollablePolicy>; 2]>,
@@ -404,7 +406,6 @@ mod list_imp {
         /// Tells `slot`'s adjustment how much of `total` a viewport of
         /// `length` shows; returns how far it is scrolled from the start.
         fn configure(
-            &self,
             slot: &Watched<gtk::Adjustment>,
             total: u64,
             length: i32,
@@ -640,8 +641,8 @@ mod list_imp {
                     let rtl = super::from_right(&*list);
                     let direction = if rtl { LayoutDirection::Rtl } else { LayoutDirection::Ltr };
                     let offset = ScrollOffset::new(
-                        self.configure(&self.horizontal, extent.width, width, rtl),
-                        self.configure(&self.vertical, extent.height, height, false),
+                        Self::configure(&self.horizontal, extent.width, width, rtl),
+                        Self::configure(&self.vertical, extent.height, height, false),
                     );
                     let layout: &super::RnLayout = list.upcast_ref();
                     let shift = offset.physical_shift(self.origin.get(), direction);

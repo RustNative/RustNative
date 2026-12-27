@@ -8,12 +8,13 @@
 use std::time::Duration;
 
 use rustnative_core::{
-    Application, Color, ColorScheme, Component, EdgeInsets, Event, LayoutDirection, Locale, Node,
-    Scalar, Size, Typography, VisualStyle, Window, WindowId, keys,
+    Alignment, Application, Color, ColorScheme, ColumnStyle, Component, EdgeInsets, Event,
+    LayoutDirection, LayoutStyle, Locale, Node, Scalar, Size, SizeMode, Typography, VisualStyle,
+    Window, WindowId, keys,
 };
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
-use crate::jni_host::{Arg, Class};
+use crate::jni_host::{Arg, Class, Ret, call};
 
 /// A styled button beside a plain one, in a row, and a padded label beside
 /// a plain one.
@@ -284,5 +285,134 @@ pub(super) fn the_safe_area_is_the_windows_insets(instrumentation: &Instrumentat
             let root = harness.placed("root").expect("the root is placed");
             assert_eq!(root.y, area.top, "the content starts below the status bar");
         });
+    });
+}
+
+/// A `box` that each click turns another way: `leaf` is in a container that
+/// inherits its direction, `other-leaf` in one that has its own. `beside`
+/// takes the window's.
+struct Turning(usize);
+
+/// What `box` says of itself, click by click.
+const TURNS: [Option<LayoutDirection>; 5] = [
+    Some(LayoutDirection::Ltr),
+    Some(LayoutDirection::Rtl),
+    Some(LayoutDirection::Ltr),
+    None,
+    Some(LayoutDirection::Rtl),
+];
+
+impl Component for Turning {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let side = |w, h| LayoutStyle::new().width(SizeMode::Fixed(w)).height(SizeMode::Fixed(h));
+        let within = |key: &str, size: LayoutStyle, children: Vec<Node>| {
+            let plain = ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0);
+            Node::column_with_layout(key, children, size.align_self(Alignment::Start), plain)
+        };
+        let leaf = |key: &str| within(key, side(50, 20), vec![]);
+        let label =
+            Node::label_with_layout("leaf", "Ab", side(100, 20).align_self(Alignment::Start));
+        let inner = within("inner", side(200, 30), vec![label]);
+        let own = side(200, 30).direction(LayoutDirection::Ltr);
+        let other = within("other", own, vec![leaf("other-leaf")]);
+        let mut turned = side(300, 100);
+        turned.direction = TURNS[self.0];
+        within(
+            "root",
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fill),
+            vec![
+                Node::button("turn", "Turn"),
+                within("box", turned, vec![leaf("child"), inner, other]),
+                within("beside", side(300, 20), vec![leaf("beside-leaf")]),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.0 += 1;
+        }
+    }
+}
+
+/// Where each node lies in its parent, and how it reads, in a window that
+/// reads as `base` once `box` was clicked `turn` times.
+fn turned(
+    turn: usize,
+    base: LayoutDirection,
+) -> [(&'static str, &'static str, i32, LayoutDirection); 6] {
+    let own = TURNS[turn].unwrap_or(base);
+    let from = |direction: LayoutDirection, rest| if direction.is_rtl() { rest } else { 0 };
+    [
+        ("child", "box", from(own, 250), own),
+        ("inner", "box", from(own, 100), own),
+        ("leaf", "inner", from(own, 100), own),
+        ("other", "box", from(own, 100), LayoutDirection::Ltr),
+        ("other-leaf", "other", 0, LayoutDirection::Ltr),
+        ("beside-leaf", "beside", from(base, 250), base),
+    ]
+}
+
+/// Of a container that turned, only what lies in it directly was placed
+/// again, and only when it turned to the right.
+pub(super) fn what_inherits_a_direction_turns_with_the_container_or_the_window_that_does(
+    _: &Instrumentation,
+) {
+    on_main(|| {
+        for (locale, base) in [("en-GB", LayoutDirection::Ltr), ("ar-EG", LayoutDirection::Rtl)] {
+            let harness = Harness::launch(Application::new(
+                Turning::new(()),
+                Window::new("Turning", Size::new(360, 400)),
+            ));
+            let read = |tag: &'static str| {
+                harness.with_registry(|registry| {
+                    registry
+                        .with_application(|application| application.set_locale(Locale::new(tag)));
+                    registry.render(WindowId::PRIMARY).expect("rendered");
+                });
+            };
+            let check = |turn, base| {
+                for (key, _, x, direction) in turned(turn, base) {
+                    let left = harness.frame(key)[0];
+                    let x = crate::units::to_px(x, harness.density());
+                    assert!(
+                        (left - x).abs() <= 1,
+                        "{key}: {left}, not {x}, turn {turn} in {base:?}"
+                    );
+                    let reads = style_of(&harness, key)[7] > 0.5;
+                    assert_eq!(reads, direction.is_rtl(), "{key}, turn {turn} in {base:?}");
+                }
+                let label = harness.expect("leaf");
+                let text = call(&label, "getLayout", "()Landroid/text/Layout;", &[]);
+                let text = text.ok().and_then(Ret::obj).expect("a label is laid out");
+                let at =
+                    call(&text, "getLineLeft", "(I)F", &[Arg::Int(0)]).expect("a line").float();
+                let rtl = TURNS[turn].unwrap_or(base).is_rtl();
+                assert_eq!(at > 20.0, rtl, "the text begins at {at}, turn {turn} in {base:?}");
+            };
+            read(locale);
+            check(0, base);
+            for turn in 1..TURNS.len() {
+                harness.click("turn");
+                check(turn, base);
+                // The window itself, there and back.
+                for (tag, base) in [
+                    ("he-IL", LayoutDirection::Rtl),
+                    ("fr-FR", LayoutDirection::Ltr),
+                    (locale, base),
+                ] {
+                    read(tag);
+                    check(turn, base);
+                }
+            }
+        }
     });
 }

@@ -82,9 +82,8 @@ pub(crate) struct Renderer {
     pub(super) styles: Rc<RefCell<StyleSheet>>,
     pub(super) theme: Theme,
     direction: LayoutDirection,
-    /// Set when every widget must be placed again though no geometry
-    /// changed: the direction flipped.
-    place_all: bool,
+    /// Which widgets read the other way since they were last placed.
+    directions: rustnative_core::layout::Directions,
     /// Set when every node must be restyled (a text-scale change).
     restyle_all: bool,
     /// The portable accessibility model, applied to the widgets.
@@ -206,7 +205,7 @@ impl Renderer {
             styles,
             theme: Theme::default(),
             direction: LayoutDirection::Ltr,
-            place_all: false,
+            directions: rustnative_core::layout::Directions::default(),
             restyle_all: false,
             accessibility: crate::gtk::accessibility::AccessibilityBridge::default(),
             animated: AnimatedOverrides::default(),
@@ -277,6 +276,7 @@ impl Renderer {
             rustnative_core::TreeError::TooDeep { limit } => Error::TreeTooDeep { limit },
         })?;
         self.layout_cache.absorb(&self.snapshot, &diff);
+        self.directions.note(&diff);
         if !diff.invalidates_layout() {
             // Nothing moved, so no list needs putting back.
             self.virtual_lists.forget_anchors();
@@ -289,7 +289,6 @@ impl Renderer {
         self.theme = theme.clone();
         self.styles.borrow_mut().set_theme(theme);
         let direction_changed = std::mem::replace(&mut self.direction, direction) != direction;
-        self.place_all |= direction_changed;
         let restyle_all = std::mem::take(&mut self.restyle_all) || theme_changed;
         if restyle_all {
             // Fonts or the theme changed: what was measured no longer holds.
@@ -623,14 +622,13 @@ impl Renderer {
     }
 
     /// Lays the window out at `size` and places the widgets whose geometry
-    /// the pass may have changed (every widget after a full pass or a
-    /// direction change), L3-F30.
+    /// the pass may have changed (every widget after a full pass), and
+    /// those whose direction changed (L3-F30).
     pub(crate) fn relayout(&mut self, window_root: &RnLayout, size: Size) {
         let changed = self.lay_out(size);
         let lists = !self.virtual_lists.is_empty();
-        let everything = std::mem::take(&mut self.place_all)
-            || self.placed.is_empty()
-            || changed.len() >= self.snapshot.len();
+        let turned = self.directions.settle(&self.snapshot, self.direction);
+        let everything = self.placed.is_empty() || changed.len() >= self.snapshot.len();
         let mut ids: Vec<NodeId> = if everything {
             self.snapshot.nodes().map(|node| node.id).collect()
         } else {
@@ -638,7 +636,9 @@ impl Renderer {
         };
         if !everything {
             // Mirrored, a child's place depends on its parent's width, so
-            // the children of a node laid out again are placed again too.
+            // the children of a node laid out again are placed again too; and
+            // what turned round, or lies in what did, reads and lies the
+            // other way though layout left it as it was.
             let (snapshot, base) = (&self.snapshot, self.direction);
             let children = changed
                 .iter()
@@ -646,6 +646,7 @@ impl Renderer {
                 .flat_map(|id| snapshot.children_of(*id).map(|child| child.id))
                 .collect::<Vec<_>>();
             ids.extend(children);
+            ids.extend(turned.into_iter().map(|(id, _)| id));
             ids.sort_unstable();
             ids.dedup();
         }

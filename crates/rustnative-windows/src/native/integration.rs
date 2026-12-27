@@ -17,8 +17,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rustnative_core::{
-    Application, Component, ComponentContext, Event, LayoutStyle, MenuBar, MenuItem, Node,
-    PanicPolicy, Size, SizeMode, Window, WindowId,
+    Alignment, Application, ColumnStyle, Component, ComponentContext, EdgeInsets, Event,
+    LayoutDirection, LayoutStyle, MenuBar, MenuItem, Node, PanicPolicy, Size, SizeMode, Window,
+    WindowId,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 
@@ -1433,4 +1434,122 @@ fn native_owner_close_with_open_modal_child() {
         "destroying an owner must take its owned modal child with it, per Win32's own \
          ownership rules — a surviving child would be unreachable"
     );
+}
+
+/// A `box` that each click turns another way: `leaf` is in a container that
+/// inherits its direction, `other-leaf` in one that has its own. `beside`
+/// takes the window's.
+struct Turning(usize);
+
+/// What `box` says of itself, click by click.
+const TURNS: [Option<LayoutDirection>; 5] = [
+    Some(LayoutDirection::Ltr),
+    Some(LayoutDirection::Rtl),
+    Some(LayoutDirection::Ltr),
+    None,
+    Some(LayoutDirection::Rtl),
+];
+
+impl Component for Turning {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let side = |w, h| LayoutStyle::new().width(SizeMode::Fixed(w)).height(SizeMode::Fixed(h));
+        let within = |key: &str, size: LayoutStyle, children: Vec<Node>| {
+            let plain = ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0);
+            Node::column_with_layout(key, children, size.align_self(Alignment::Start), plain)
+        };
+        let leaf = |key: &str| within(key, side(50, 20), vec![]);
+        let label =
+            Node::label_with_layout("leaf", "Ab", side(100, 20).align_self(Alignment::Start));
+        let inner = within("inner", side(200, 30), vec![label]);
+        let own = side(200, 30).direction(LayoutDirection::Ltr);
+        let other = within("other", own, vec![leaf("other-leaf")]);
+        let mut turned = side(300, 100);
+        turned.direction = TURNS[self.0];
+        within(
+            "root",
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fill),
+            vec![
+                Node::button("turn", "Turn"),
+                within("box", turned, vec![leaf("child"), inner, other]),
+                within("beside", side(300, 20), vec![leaf("beside-leaf")]),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.0 += 1;
+        }
+    }
+}
+
+/// Where each node lies in its parent, and how it reads, in a window that
+/// reads as `base` once `box` was clicked `turn` times.
+fn turned(
+    turn: usize,
+    base: LayoutDirection,
+) -> [(&'static str, &'static str, i32, LayoutDirection); 6] {
+    let own = TURNS[turn].unwrap_or(base);
+    let from = |direction: LayoutDirection, rest| if direction.is_rtl() { rest } else { 0 };
+    [
+        ("child", "box", from(own, 250), own),
+        ("inner", "box", from(own, 100), own),
+        ("leaf", "inner", from(own, 100), own),
+        ("other", "box", from(own, 100), LayoutDirection::Ltr),
+        ("other-leaf", "other", 0, LayoutDirection::Ltr),
+        ("beside-leaf", "beside", from(base, 250), base),
+    ]
+}
+
+/// A window keeps its place on the screen when its parent is mirrored, and
+/// what layout left as it was, was not placed again.
+#[test]
+fn native_what_inherits_a_direction_turns_with_the_container_or_the_window_that_does() {
+    for (locale, base) in [("en-GB", LayoutDirection::Ltr), ("ar-EG", LayoutDirection::Rtl)] {
+        let mut application = Application::new(Turning::new(()), window("turning"));
+        application.set_locale(rustnative_core::Locale::new(locale));
+        // SAFETY: `application` outlives `harness`.
+        let mut harness = unsafe { NativeHarness::attach(&mut application) };
+        let check = |harness: &NativeHarness, turn, base| {
+            let dpi =
+                harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.renderer.scale_dpi());
+            for (key, parent, x, direction) in turned(turn, base) {
+                let hwnd = harness.expect_control(WindowId::PRIMARY, key);
+                let within = harness.expect_control(WindowId::PRIMARY, parent);
+                let left = screen_left(hwnd) - screen_left(within);
+                let x = super::dpi::to_device(x, dpi);
+                assert!(
+                    (left - x).abs() <= 1,
+                    "{key} is at {left}, not {x}, turn {turn} in {base:?}"
+                );
+                let reads = super::rendering::direction::is_rtl(hwnd);
+                assert_eq!(reads, direction.is_rtl(), "{key}, turn {turn} in {base:?}");
+            }
+        };
+        check(&harness, 0, base);
+        for turn in 1..TURNS.len() {
+            harness.click(WindowId::PRIMARY, "turn");
+            check(&harness, turn, base);
+            // The window itself, there and back.
+            for (tag, base) in
+                [("he-IL", LayoutDirection::Rtl), ("fr-FR", LayoutDirection::Ltr), (locale, base)]
+            {
+                harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+                    runtime.with_application(|application| {
+                        application.set_locale(rustnative_core::Locale::new(tag));
+                    });
+                    runtime.render().expect("rendered");
+                });
+                check(&harness, turn, base);
+            }
+        }
+    }
 }

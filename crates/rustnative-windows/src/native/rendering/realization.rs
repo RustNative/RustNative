@@ -382,7 +382,10 @@ impl Renderer {
 
         // Direction before geometry: a parent's mirroring decides how the
         // positions given to its children are read.
-        self.direction.apply(window, &self.snapshot, &self.registry);
+        for id in self.direction.apply(window, &self.snapshot, &self.registry) {
+            self.positioned.remove(&id);
+            changed.insert(id);
+        }
 
         // Layout is a distinct phase: only after the native tree is fully
         // reconciled do we apply geometry to every object. This makes layout
@@ -442,13 +445,6 @@ impl Renderer {
                 scale_factor: Scalar::new(scale),
             });
         }
-    }
-
-    /// Forgets where every object was moved, so the next relayout moves
-    /// them all — after a change that moves objects without changing their
-    /// rectangles (the window's reading direction).
-    pub(crate) fn forget_positions(&mut self) {
-        self.positioned.clear();
     }
 
     /// Records the DPI `WM_DPICHANGED` announced for this window.

@@ -140,6 +140,10 @@ const TESTS: &[(&str, Test)] = &[
         "styling::right_to_left_mirrors_with_the_same_views",
         styling::right_to_left_mirrors_with_the_same_views,
     ),
+    (
+        "styling::what_inherits_a_direction_turns_with_the_container_or_the_window_that_does",
+        styling::what_inherits_a_direction_turns_with_the_container_or_the_window_that_does,
+    ),
     ("styling::the_safe_area_is_the_windows_insets", styling::the_safe_area_is_the_windows_insets),
     (
         "accessibility::the_tree_carries_the_portable_model",

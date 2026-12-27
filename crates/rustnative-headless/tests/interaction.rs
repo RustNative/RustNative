@@ -4,9 +4,9 @@
 use std::time::Duration;
 
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, ItemExtent, KeyCode,
-    KeyModifiers, LayoutDirection, LayoutStyle, Node, NodeId, Size, SizeMode, VirtualListStyle,
-    VirtualRange, Window,
+    AccessibilityInfo, AccessibilityRole, Alignment, ColumnStyle, Component, ComponentContext,
+    EdgeInsets, Event, ItemExtent, KeyCode, KeyModifiers, LayoutDirection, LayoutStyle, Locale,
+    Node, NodeId, Size, SizeMode, VirtualListStyle, VirtualRange, Window,
 };
 use rustnative_headless::{HeadlessApp, Query, QueryError, assert_golden};
 
@@ -662,4 +662,108 @@ fn a_masked_field_takes_what_is_typed_and_shows_marks() -> Result<(), QueryError
     let printed = format!("{:?}", app.realized());
     assert!(printed.contains("password") && !printed.contains("hunter"), "{printed}");
     Ok(())
+}
+
+/// A `box` that each click turns another way: `leaf` is in a container that
+/// inherits its direction, `other-leaf` in one that has its own. `beside`
+/// takes the window's.
+struct Turning(usize);
+
+/// What `box` says of itself, click by click.
+const TURNS: [Option<LayoutDirection>; 5] = [
+    Some(LayoutDirection::Ltr),
+    Some(LayoutDirection::Rtl),
+    Some(LayoutDirection::Ltr),
+    None,
+    Some(LayoutDirection::Rtl),
+];
+
+impl Component for Turning {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let side = |w, h| LayoutStyle::new().width(SizeMode::Fixed(w)).height(SizeMode::Fixed(h));
+        let within = |key: &str, size: LayoutStyle, children: Vec<Node>| {
+            let plain = ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0);
+            Node::column_with_layout(key, children, size.align_self(Alignment::Start), plain)
+        };
+        let leaf = |key: &str| within(key, side(50, 20), vec![]);
+        let label =
+            Node::label_with_layout("leaf", "Ab", side(100, 20).align_self(Alignment::Start));
+        let inner = within("inner", side(200, 30), vec![label]);
+        let own = side(200, 30).direction(LayoutDirection::Ltr);
+        let other = within("other", own, vec![leaf("other-leaf")]);
+        let mut turned = side(300, 100);
+        turned.direction = TURNS[self.0];
+        within(
+            "root",
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fill),
+            vec![
+                Node::button("turn", "Turn"),
+                within("box", turned, vec![leaf("child"), inner, other]),
+                within("beside", side(300, 20), vec![leaf("beside-leaf")]),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.0 += 1;
+        }
+    }
+}
+
+/// Where each node lies in its parent, and how it reads, in a window that
+/// reads as `base` once `box` was clicked `turn` times.
+fn turned(
+    turn: usize,
+    base: LayoutDirection,
+) -> [(&'static str, &'static str, i32, LayoutDirection); 6] {
+    let own = TURNS[turn].unwrap_or(base);
+    let from = |direction: LayoutDirection, rest| if direction.is_rtl() { rest } else { 0 };
+    [
+        ("child", "box", from(own, 250), own),
+        ("inner", "box", from(own, 100), own),
+        ("leaf", "inner", from(own, 100), own),
+        ("other", "box", from(own, 100), LayoutDirection::Ltr),
+        ("other-leaf", "other", 0, LayoutDirection::Ltr),
+        ("beside-leaf", "beside", from(base, 250), base),
+    ]
+}
+
+#[test]
+fn what_inherits_a_direction_turns_with_the_container_or_the_window_that_does() {
+    let check = |app: &HeadlessApp, turn, base| {
+        for (key, parent, x, direction) in turned(turn, base) {
+            let node = app.find(&Query::key(key)).expect("realized");
+            let within = app.find(&Query::key(parent)).expect("realized").window_rect.x;
+            assert_eq!(node.window_rect.x - within, x, "{key}, turn {turn} in {base:?}");
+            assert_eq!(node.direction, direction, "{key}, turn {turn} in {base:?}");
+        }
+    };
+    for (locale, base) in [("en-GB", LayoutDirection::Ltr), ("ar-EG", LayoutDirection::Rtl)] {
+        let window = Window::new("Turning", Size::new(400, 300));
+        let mut app = HeadlessApp::launch(window, || Turning::new(()));
+        app.application_mut().set_locale(Locale::new(locale));
+        app.settle();
+        check(&app, 0, base);
+        for turn in 1..TURNS.len() {
+            app.click(&Query::key("turn")).expect("a button");
+            check(&app, turn, base);
+            // The window itself, there and back.
+            for (locale, base) in
+                [("he-IL", LayoutDirection::Rtl), ("fr-FR", LayoutDirection::Ltr), (locale, base)]
+            {
+                app.application_mut().set_locale(Locale::new(locale));
+                app.settle();
+                check(&app, turn, base);
+            }
+        }
+    }
 }

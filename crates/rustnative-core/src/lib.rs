@@ -379,6 +379,9 @@
 //!   host that places them moves them by `ScrollOffset::physical_shift`,
 //!   turns a wheel or a drag into an offset by `ScrollOffset::dragged_by`,
 //!   and adds `LayoutResult::host_inset` where a view of its own scrolls.
+//!   `ScrollOffset::scrolled_by` takes each distance as `impl Into<i64>`: a
+//!   coordinate's `i32` as before, or the `i64` that
+//!   `VirtualLists::beyond` gives.
 //! - **A long virtual list's children count from an origin** near where the
 //!   list is scrolled: [`LayoutResult::origin`]. [`VirtualLists`] tells the
 //!   engine where that is, so a host reports each scroll to
@@ -402,6 +405,10 @@
 //! - **[`ExtentCache`], [`VirtualRange::compute`], [`ScrollAnchor`] and
 //!   [`VirtualLists`]** take and return offsets and totals as `u64` or
 //!   `ScrollOffset`. One item's extent is a `u32` as before.
+//! - **A host that places only what changed** asks [`layout::Directions`]
+//!   which nodes read, or lie, the other way since it last did: a container
+//!   or a window that turns round leaves its descendants' rectangles as they
+//!   were, and layout names none of them.
 //!
 //! A container that is not a virtual list still ends at `i32::MAX` pixels:
 //! each of its children is realized, and that is some 89 million rows.

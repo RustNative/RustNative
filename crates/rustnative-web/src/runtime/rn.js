@@ -1743,13 +1743,13 @@ function asListItem(item) {
 const LONGEST = 2 ** 22;
 
 /// How far into its content each virtual list is scrolled, and where its
-/// element stood then: a scroll moves the one by as much as the other. NaN
-/// where the element is yet to be put there.
-/** @type {WeakMap<HTMLElement, [number, number]>} */
+/// element stood then: a scroll moves the one by as much as the other. No
+/// second one where the element is yet to be put there.
+/** @type {WeakMap<HTMLElement, [number, number?]>} */
 const places = new WeakMap();
 
-/** @param {string | undefined} vlist */
-const originOf = (vlist) => Number(vlist?.split(" ")[4] ?? 0);
+/** @param {Map<any, any>} attrs */
+const originOf = (attrs) => attrs.get("data-vlist")?.split(" ")[4];
 
 /// What a virtual list's `data-vlist` says, and how far into its content it
 /// is scrolled. One longer than `LONGEST` holds only what is around its
@@ -1765,15 +1765,29 @@ function scrolledTo(list) {
   const at = () => Math.abs(list[side]);
   let [offset, stood] = places.get(list) ?? [origin + at(), at()];
   if (list.getClientRects().length) {
-    if (Number.isNaN(stood)) {
-      offset = Math.max(0, Math.min(offset, count * extent - view));
-      list[side] = (offset - origin) * (side === "scrollLeft" && getComputedStyle(list).direction === "rtl" ? -1 : 1);
+    if (stood == null) {
+      offset = Math.min(offset, count * extent - view);
+      list[side] = (offset - origin) * (axis === "row" && getComputedStyle(list).direction === "rtl" ? -1 : 1);
       stood = at();
     }
     offset = Math.max(0, offset + at() - stood);
     places.set(list, [offset, at()]);
   }
   return { count, extent, overscan, view, offset };
+}
+
+/// Has a virtual list show its content from `offset` on, and ask for the
+/// items there, once it has a size: CSS alone may display it, which nothing
+/// else tells of. Some browsers tell of a list without one too. The list
+/// alone holds its observer, which so goes with it.
+/** @param {HTMLElement} list @param {number} offset */
+function putAt(list, offset) {
+  places.set(list, [offset]);
+  new ResizeObserver((_, observer) => {
+    if (!list.clientHeight) return;
+    observer.disconnect();
+    list.dispatchEvent(new Event("scroll"));
+  }).observe(list);
 }
 
 /// The items a scrolled virtual list should realize: those its viewport
@@ -2027,7 +2041,7 @@ export function patch(dom, old, next, svg = false) {
   /** @type {Map<any, any>} */
   const nextAttrs = new Map(next.a || []);
   // A virtual list whose origin moves goes on showing what it shows.
-  if (originOf(nextAttrs.get("data-vlist")) !== originOf(oldAttrs.get("data-vlist"))) places.set(dom, [scrolledTo(dom).offset, NaN]);
+  if (originOf(nextAttrs) !== originOf(oldAttrs)) putAt(dom, scrolledTo(dom).offset);
   for (const [name] of oldAttrs) if (!nextAttrs.has(name)) {
     dom.removeAttribute(name);
     if (PROPERTIES[name] && name in dom) dom[PROPERTIES[name]] = name === "value" ? "" : false;
@@ -2048,7 +2062,7 @@ export function patch(dom, old, next, svg = false) {
     return dom;
   }
   patchChildren(dom, old.c || [], next.c || [], inSvg);
-  if (Number.isNaN(places.get(dom)?.[1])) scrolledTo(dom);
+  if (places.get(dom)?.length === 1) scrolledTo(dom);
   return dom;
 }
 
@@ -3908,10 +3922,7 @@ export async function start(restored = null) {
   // stood, which counted from an origin this page does not have.
   for (const [id, offset] of Object.entries(savedEntry(history.state?.rn)?.lists ?? {})) {
     const list = document.getElementById(id);
-    if (!list?.hasAttribute("data-vlist")) continue;
-    places.set(list, [offset, NaN]);
-    scrolledTo(list);
-    list.dispatchEvent(new Event("scroll"));
+    if (list?.hasAttribute("data-vlist")) putAt(list, offset);
   }
   document.documentElement.setAttribute("data-rn-ready", "");
   tell("rn:ready");
@@ -3974,10 +3985,7 @@ function saveEntry() {
   islands.forEach((island, index) => { if (island instanceof Island && !(island instanceof WasmIsland) && !island.masked) states[index] = island.kept(); });
   /** @type {Record<string, number>} */
   const lists = {};
-  for (const list of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-vlist][id]"))) {
-    const { offset } = scrolledTo(list);
-    if (offset) lists[list.id] = offset;
-  }
+  for (const list of /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll("[data-vlist][id]"))) lists[list.id] = scrolledTo(list).offset;
   // May fail: storage refused.
   try { sessionStorage.setItem(`rn:entry:${id}`, JSON.stringify({ states, lists, scroll: [scrollX, scrollY] })); } catch {}
 }

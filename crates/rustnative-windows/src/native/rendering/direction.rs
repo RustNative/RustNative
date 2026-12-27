@@ -17,9 +17,8 @@
 //! parent's mirroring decides how the positions given to its children are
 //! read.
 
-use std::collections::HashMap;
-
-use rustnative_core::{LayoutDirection, LayoutResult, NodeId, TreeDiff, TreeOp, TreeSnapshot};
+use rustnative_core::layout::Directions;
+use rustnative_core::{LayoutDirection, NodeId, TreeDiff, TreeSnapshot};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GWL_EXSTYLE, GetWindowLongPtrW, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
@@ -29,111 +28,49 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::super::registry::NativeObjectRegistry;
 use super::super::win32::{best_effort, ignored_by_contract};
 
-/// What was last applied, so only changes touch the native objects.
+/// Which objects read the other way since they were last placed.
 #[derive(Debug, Default)]
 pub(crate) struct DirectionState {
     base: LayoutDirection,
     window_rtl: Option<bool>,
-    applied: HashMap<NodeId, bool>,
-    /// Nodes whose direction a render may have changed, each with whether
-    /// its subtree's may have too (L3-F30).
-    pending: Vec<(NodeId, bool)>,
-    /// Whether every object's direction must be read again: the base
-    /// changed.
-    whole: bool,
+    directions: Directions,
 }
 
 impl DirectionState {
     /// Records the window's base direction; returns whether it changed.
     pub(crate) fn set_base(&mut self, base: LayoutDirection) -> bool {
-        let changed = self.base != base;
-        self.base = base;
-        self.whole |= changed;
-        changed
+        std::mem::replace(&mut self.base, base) != base
     }
 
-    /// Records which nodes `diff` may have given a new direction: inserted
-    /// ones, moved ones and their subtrees, and updated ones whose own
-    /// direction changed, with their subtrees.
+    /// Records which nodes `diff` may have given a new direction.
     pub(crate) fn note(&mut self, diff: &TreeDiff) {
-        for operation in diff.operations() {
-            match operation {
-                TreeOp::Remove(node) => {
-                    self.applied.remove(&node.id);
-                }
-                TreeOp::Insert(node) => self.pending.push((node.id, false)),
-                TreeOp::Move { id, .. } => self.pending.push((*id, true)),
-                TreeOp::Update(node) => {
-                    let before = diff.previous(node.id).and_then(|old| old.layout.direction);
-                    if before != node.layout.direction {
-                        self.pending.push((node.id, true));
-                    }
-                }
-            }
-        }
+        self.directions.note(diff);
     }
 
     /// Sets or clears the right-to-left styles on `window` and on the
-    /// realized objects whose effective direction may have changed since
-    /// the last call: every object after a base change, otherwise those
-    /// [`Self::note`] recorded.
+    /// realized objects whose effective direction, or whose parent's,
+    /// changed since the last call, and returns those: a window stays where
+    /// it is on the screen when its parent is mirrored, so each is placed
+    /// again, though its rectangle is the one it had.
     pub(crate) fn apply(
         &mut self,
         window: HWND,
         snapshot: &TreeSnapshot,
         registry: &NativeObjectRegistry,
-    ) {
+    ) -> Vec<NodeId> {
         let window_rtl = self.base.is_rtl();
         if self.window_rtl != Some(window_rtl) {
             set_rtl(window, window_rtl);
             self.window_rtl = Some(window_rtl);
         }
-        if !std::mem::take(&mut self.whole) {
-            for (id, subtree) in std::mem::take(&mut self.pending) {
-                let Some(node) = snapshot.get(id) else { continue };
-                // What the node inherits: the nearest ancestor's own
-                // direction, else the base.
-                let mut inherited = self.base;
-                let mut current = node.parent.and_then(|parent| snapshot.get(parent));
-                while let Some(at) = current {
-                    if let Some(own) = at.layout.direction {
-                        inherited = own;
-                        break;
-                    }
-                    current = at.parent.and_then(|parent| snapshot.get(parent));
-                }
-                let mut stack = vec![(id, inherited)];
-                while let Some((at, inherited)) = stack.pop() {
-                    let Some(node) = snapshot.get(at) else { continue };
-                    let direction = node.layout.direction.unwrap_or(inherited);
-                    self.set(registry, at, direction.is_rtl());
-                    if subtree {
-                        stack.extend(snapshot.children_of(at).map(|child| (child.id, direction)));
-                    }
-                }
+        let turned = self.directions.settle(snapshot, self.base);
+        for (id, direction) in &turned {
+            let Some(object) = registry.get(*id) else { continue };
+            for hwnd in std::iter::once(object.hwnd()).chain(object.content_hwnd()) {
+                set_rtl(hwnd, direction.is_rtl());
             }
-            return;
         }
-        self.pending.clear();
-        let directions = LayoutResult::directions(snapshot, self.base);
-        self.applied.retain(|id, _| snapshot.contains(*id));
-        for (id, direction) in directions {
-            self.set(registry, id, direction.is_rtl());
-        }
-    }
-
-    /// Gives `id`'s object (and its content window) the style `rtl` asks
-    /// for, unless it already has it.
-    fn set(&mut self, registry: &NativeObjectRegistry, id: NodeId, rtl: bool) {
-        let Some(object) = registry.get(id) else { return };
-        if self.applied.get(&id) == Some(&rtl) {
-            return;
-        }
-        set_rtl(object.hwnd(), rtl);
-        if let Some(content) = object.content_hwnd() {
-            set_rtl(content, rtl);
-        }
-        self.applied.insert(id, rtl);
+        turned.into_iter().map(|(id, _)| id).collect()
     }
 }
 
