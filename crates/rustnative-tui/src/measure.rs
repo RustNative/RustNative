@@ -83,6 +83,8 @@ impl IntrinsicMeasurer for TuiMeasurer {
     }
 
     fn measure(&self, kind: NodeKind, text: Option<&str>, max_width: Option<i32>) -> Size {
+        #[cfg(test)]
+        crate::fault::reach(crate::fault::Step::Measure, text);
         let text = text.unwrap_or("");
         let available = self.available(max_width);
         match kind {

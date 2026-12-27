@@ -136,6 +136,8 @@ pub mod decode;
 pub mod edit;
 pub mod emulator;
 pub mod encode;
+#[cfg(test)]
+mod fault;
 pub mod grid;
 pub mod guard;
 pub mod harness;

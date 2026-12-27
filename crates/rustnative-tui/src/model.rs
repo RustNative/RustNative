@@ -410,6 +410,8 @@ impl TuiModel {
         for op in diff.operations() {
             match op {
                 TreeOp::Insert(node) | TreeOp::Update(node) => {
+                    #[cfg(test)]
+                    crate::fault::reach(crate::fault::Step::Layout, node.text.as_deref());
                     if matches!(op, TreeOp::Insert(_)) {
                         // Its parent lists one more child.
                         again.extend(node.parent);

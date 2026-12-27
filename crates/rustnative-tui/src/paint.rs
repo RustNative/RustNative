@@ -508,6 +508,8 @@ fn paint_node(
     node: &RealizedNode,
     context: &PaintContext<'_>,
 ) -> Option<CursorSpot> {
+    #[cfg(test)]
+    crate::fault::reach(crate::fault::Step::Paint, node.text.as_deref());
     let (style, border) = style_of(model, node, context);
     let rect = node.cells;
     let rtl = node.direction == LayoutDirection::Rtl;

@@ -2345,6 +2345,7 @@ mod tests {
     use super::{Session, SessionError, TuiConfig, locale_from};
     use crate::emulator::Answers;
     use crate::encode::seq;
+    use crate::fault::{self, Step};
     use crate::harness::SyntheticTerminal;
     use crate::services::Channel;
     use crate::term::{Pushes, Readiness, Signal, Terminal, Waker};
@@ -2473,11 +2474,8 @@ mod tests {
         fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
             context.persisted("value", String::new()).set(&format!("<{}>", self.typed));
             let typed = Node::label("typed", format!("typed <{}>", self.typed));
-            if self.busy {
-                let bar = Node::control("busy", Control::Progress { percent: None });
-                return Node::column("root", [typed, bar]);
-            }
-            typed
+            let bar = Node::control("busy", Control::Progress { percent: None });
+            Node::column("root", [typed].into_iter().chain(self.busy.then_some(bar)))
         }
         fn update(&mut self, event: Event) {
             match event {
@@ -2980,6 +2978,72 @@ mod tests {
             Some(SessionError::ComponentPanicked(message))
                 if message == "the primary window panicked"
         ));
+    }
+
+    // L6-F3: no application code runs in these steps, so only a fault put
+    // there shows it. The window beneath is a session's like any other: it
+    // takes what is typed next, and draws.
+    #[test]
+    fn a_panic_in_layout_measuring_or_painting_stays_in_its_window() {
+        for step in [Step::Layout, Step::Measure, Step::Paint] {
+            for (policy, closes) in
+                [(PanicPolicy::CloseWindow, true), (PanicPolicy::ReportAndContinue, false)]
+            {
+                let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+                let store = Store::new(Write::Take);
+                let mut session = session(terminal.clone(), Saving::default(), &store, false);
+                let app = session.application_mut();
+                app.set_panic_policy(policy);
+                let window = Window::new("top", Size::new(40, 10)).with_state_key("top");
+                let top = app.open_window(Saving::default(), window, None);
+                session.start();
+                turn(&mut session);
+                let shown = || terminal.with_emulator(|emulator| emulator.screen().text());
+                terminal.send(b"P");
+                turn(&mut session);
+                assert!(shown().contains("typed <P>"), "{step:?}: {}", shown());
+
+                fault::arm(step, "typed <Q>");
+                terminal.send(b"Q");
+                turn(&mut session);
+                assert!(!fault::is_armed(), "{step:?} is not reached");
+                turn(&mut session);
+                assert!(!session.is_finished() && !terminal.is_given_back(), "{step:?}");
+                let open = session.application().window_ids();
+                assert!(open.contains(&WindowId::PRIMARY), "{step:?}");
+                assert_eq!(open.contains(&top), !closes, "{step:?} {policy:?}");
+                if closes {
+                    assert!(shown().contains("typed <>"), "{step:?}: {}", shown());
+                }
+                terminal.send(b"R");
+                turn(&mut session);
+                assert!(shown().contains("typed <R>"), "{step:?} {policy:?}: {}", shown());
+                session.finish().expect("the final save");
+            }
+        }
+    }
+
+    // The window that is laid out answers for it, not the one on top.
+    #[test]
+    fn a_panic_laying_out_a_window_beneath_is_not_the_top_windows() {
+        for step in [Step::Layout, Step::Measure] {
+            let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+            let store = Store::new(Write::Take);
+            let mut session = session(terminal, Saving::default(), &store, false);
+            let app = session.application_mut();
+            app.set_panic_policy(PanicPolicy::CloseWindow);
+            let window = Window::new("top", Size::new(40, 10));
+            let top = app.open_window(Saving::default(), window, None);
+            session.start();
+            turn(&mut session);
+            fault::arm(step, "typed <Q>");
+            let typed = Event::TextInput { target: None, text: "Q".to_owned() };
+            session.dispatch(WindowId::PRIMARY, typed);
+            turn(&mut session);
+            assert!(!fault::is_armed(), "{step:?} is not reached");
+            assert!(session.is_finished(), "{step:?}: closing the primary window ends the run");
+            assert!(session.application().window_ids().contains(&top), "{step:?}");
+        }
     }
 
     // U45 review, R4: a boundary that will not contain a panic, inside one
