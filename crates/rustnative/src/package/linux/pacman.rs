@@ -74,6 +74,24 @@ pub fn pkginfo(metadata: &Metadata<'_>, installed_bytes: u64, time: u64) -> Stri
     info
 }
 
+/// `path` as an mtree holds it: a space ends a name there, `#` starts a
+/// comment, and `\` an escape, so every byte but the plain ones is written
+/// as `\` and three octal digits.
+fn escaped(path: &str) -> String {
+    path.bytes().fold(String::with_capacity(path.len()), |mut out, byte| {
+        if byte.is_ascii_alphanumeric() || b"/._-+@".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "formatting into a `String` cannot fail"
+            )]
+            let _ = write!(out, "\\{byte:03o}");
+        }
+        out
+    })
+}
+
 /// The `.MTREE` file, before it is gzip'd: every directory and file the
 /// archive holds, `.PKGINFO` included, sorted as the archive is.
 #[must_use]
@@ -92,7 +110,10 @@ pub fn mtree(files: &[File], time: u64) -> String {
     }
     let mut lines = Vec::new();
     for directory in directories {
-        lines.push((directory.clone(), format!("./{directory} time={time}.0 mode=755 type=dir")));
+        lines.push((
+            directory.clone(),
+            format!("./{} time={time}.0 mode=755 type=dir", escaped(&directory)),
+        ));
     }
     for file in files {
         let mode = if file.executable { " mode=755" } else { "" };
@@ -100,7 +121,7 @@ pub fn mtree(files: &[File], time: u64) -> String {
             file.path.clone(),
             format!(
                 "./{} time={time}.0{mode} size={} sha256digest={}",
-                file.path,
+                escaped(&file.path),
                 file.data.len(),
                 crate::package::zip::hash_of(&file.data)
             ),
@@ -198,6 +219,13 @@ mod tests {
             crate::package::zip::hash_of(b"\x7fELF")
         );
         assert!(lines.contains(&binary.as_str()), "{tree}");
+    }
+
+    // L10-F16: `my notes` read as `my`, with a keyword `notes`.
+    #[test]
+    fn a_name_in_the_mtree_is_escaped() {
+        assert_eq!(escaped("usr/share/a_b-c.1+2@3"), "usr/share/a_b-c.1+2@3");
+        assert_eq!(escaped("my #1\\é"), "my\\040\\0431\\134\\303\\251");
     }
 
     #[test]
