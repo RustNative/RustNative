@@ -12,8 +12,8 @@
 
 use gtk::prelude::*;
 use rustnative_core::{
-    Application, Component, ComponentContext, Event, LayoutStyle, Node, RowStyle, Size, SizeMode,
-    Window, WindowId, classes, perf,
+    Application, Component, ComponentContext, Control, Event, LayoutStyle, Node, NodeId, RowStyle,
+    Size, SizeMode, Window, WindowId, classes, perf,
 };
 
 use super::testing::{Harness, on_gtk};
@@ -330,4 +330,99 @@ fn one_click_in_a_list_ten_times_longer_visits_about_as_many_nodes() {
 #[test]
 fn one_click_in_a_list_whose_rows_declare_a_command_visits_about_as_many_nodes() {
     on_gtk(|| list_ten_times_longer(true));
+}
+
+/// Three radio buttons, one of them chosen.
+struct Choice {
+    props: usize,
+    chosen: usize,
+}
+
+impl Component for Choice {
+    type Props = usize;
+    type Message = ();
+    fn new(props: usize) -> Self {
+        Self { props, chosen: 0 }
+    }
+    fn props(&self) -> &usize {
+        &self.props
+    }
+    fn set_props(&mut self, props: usize) {
+        self.props = props;
+    }
+    fn view(&self) -> Node {
+        let radio = |at: usize| {
+            let radio = Control::Radio { label: "A".into(), selected: at == self.chosen };
+            Node::control(format!("radio{}.{at}", self.props), radio)
+        };
+        Node::column(format!("choice{}", self.props), [0, 1, 2].map(radio))
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Toggled { target, on: true } = event {
+            let of = |at: &usize| target == NodeId::from_key(&format!("radio{}.{at}", self.props));
+            self.chosen = (0..3).find(of).unwrap_or(self.chosen);
+        }
+    }
+}
+
+struct Choices(usize);
+
+impl Component for Choices {
+    type Props = usize;
+    type Message = ();
+    fn new(groups: usize) -> Self {
+        Self(groups)
+    }
+    fn props(&self) -> &usize {
+        &self.0
+    }
+    fn set_props(&mut self, groups: usize) {
+        self.0 = groups;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let groups = (0..self.0)
+            .map(|group| {
+                context.child_with_props::<Choice, _>(format!("c{group}"), group, Choice::new)
+            })
+            .collect::<Vec<_>>();
+        Node::column("root", groups)
+    }
+}
+
+// L6-F43 (3): every group of the window was put together again.
+#[test]
+fn a_choice_visits_as_many_nodes_however_many_groups_the_window_has() {
+    /// The visits of the costliest of three choices in the fourth of
+    /// `groups`.
+    fn one_choice(groups: usize) -> usize {
+        let mut application =
+            Application::new(Choices(groups), Window::new("budget", Size::new(4000, 3000)));
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let radios =
+            [1, 2, 0].map(|at| harness.expect_as::<gtk::CheckButton>(&format!("radio3.{at}")));
+        let mut most = 0;
+        for radio in &radios {
+            let _before_this_choice = perf::take_visits();
+            radio.set_active(true);
+            harness.pump();
+            most = most.max(perf::take_visits());
+            let chosen = radios.iter().filter(|radio| radio.is_active()).collect::<Vec<_>>();
+            assert_eq!(chosen, [radio], "one of a group");
+        }
+        most
+    }
+    on_gtk(|| {
+        let (few, many) = (one_choice(10), one_choice(100));
+        println!("10 groups: {few} visits; 100 groups: {many} visits");
+        assert!(few > 0, "the choice was counted");
+        // The window's own list of the groups is gone through once, which was
+        // 122 for 90 more. Two more a group, for its container and one member,
+        // would be 302.
+        assert!(many < few + 180, "{few} visits in 10 groups, {many} in 100");
+    });
 }

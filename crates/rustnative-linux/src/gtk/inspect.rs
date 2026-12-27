@@ -31,6 +31,7 @@ impl GtkInspect<'_> {
             .renderer
             .registry
             .iter()
+            .inspect(|_| rustnative_core::perf::visit(1))
             .filter_map(|(id, object)| {
                 let bounds = object.widget.compute_bounds(root)?;
                 #[allow(clippy::cast_possible_truncation, reason = "pixel bounds, rounded")]
