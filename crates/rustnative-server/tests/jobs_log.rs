@@ -27,7 +27,7 @@ macro_rules! kinds {
         #[async_trait::async_trait]
         impl Job for $name {
             const KIND: &'static str = $kind;
-            async fn run(&self, _: &JobContext) -> Result<(), String> {
+            async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
                 Ok(())
             }
         }

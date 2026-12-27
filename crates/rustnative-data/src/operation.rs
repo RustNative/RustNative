@@ -8,7 +8,7 @@ use std::fmt;
 use std::future::Future;
 use std::rc::Rc;
 
-use rustnative_core::{Background, Store, TaskHandle};
+use rustnative_core::{AppError, Background, Store, TaskHandle};
 
 /// Where an operation is.
 #[derive(Debug, Clone, PartialEq)]
@@ -24,8 +24,8 @@ pub enum OperationState<P, R> {
     },
     /// Finished with a result.
     Succeeded(R),
-    /// Finished without one.
-    Failed(String),
+    /// Finished without one, with the work's own error.
+    Failed(AppError),
     /// Stopped before finishing.
     Cancelled,
 }
@@ -127,7 +127,7 @@ impl<P: 'static, R: 'static> Operation<P, R> {
     /// reports progress through the [`Progress`] it is given.
     pub fn start<Fut>(&self, goal: impl Into<String>, work: impl FnOnce(Progress<P, R>) -> Fut)
     where
-        Fut: Future<Output = Result<R, String>> + 'static,
+        Fut: Future<Output = Result<R, AppError>> + 'static,
     {
         if let Some(previous) = self.task.borrow_mut().take() {
             previous.cancel();
@@ -146,7 +146,7 @@ impl<P: 'static, R: 'static> Operation<P, R> {
             task.borrow_mut().take();
             store.set(match outcome {
                 Ok(result) => OperationState::Succeeded(result),
-                Err(message) => OperationState::Failed(message),
+                Err(error) => OperationState::Failed(error),
             });
         });
         *self.task.borrow_mut() = Some(handle);

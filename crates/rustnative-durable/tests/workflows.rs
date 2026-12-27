@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::steady;
+use rustnative_core::AppError;
 use rustnative_durable::{
     LocalEngine, Status, Workflow, WorkflowContext, WorkflowEngine, WorkflowError,
 };
@@ -83,7 +84,7 @@ impl Workflow for Charge {
         let charged = context
             .step("charge", |_| async move {
                 if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-                    Err("declined".to_owned())
+                    Err(std::io::Error::other("declined").into())
                 } else {
                     Ok(())
                 }
@@ -101,6 +102,45 @@ impl Workflow for Charge {
             Err(other) => Err(other),
         }
     }
+}
+
+/// A workflow that keeps the failure of its step for the test.
+struct KeepsFailure(Arc<Mutex<Vec<AppError>>>);
+
+#[async_trait::async_trait]
+impl Workflow for KeepsFailure {
+    const KIND: &'static str = "keeps-failure";
+    type Input = ();
+    type Output = ();
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        let written = context.step("write", |_| async { Err::<(), _>(denied.into()) }).await;
+        let Err(WorkflowError::Failed(why)) = written else { panic!("{written:?}") };
+        self.0.lock().unwrap().push(why);
+        context.sleep(Duration::from_secs(1)).await
+    }
+}
+
+// ERR-1: the step's own error when it fails, and what it said on a replay.
+#[tokio::test]
+async fn a_failed_step_answers_with_its_own_error() {
+    let failures = Arc::default();
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let engine = LocalEngine::new(Db::memory("workflows-own-error", 2).unwrap())
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(KeepsFailure(Arc::clone(&failures)));
+    engine.start::<KeepsFailure>("r", &()).await.unwrap();
+    engine.run_until_idle().await;
+    clock.fetch_add(2_000, Ordering::SeqCst);
+    engine.run_until_idle().await;
+    let failures = failures.lock().unwrap();
+    let [first, replayed] = failures.as_slice() else { panic!("{failures:?}") };
+    let kind = first.as_error().downcast_ref().map(std::io::Error::kind);
+    assert_eq!(kind, Some(std::io::ErrorKind::PermissionDenied), "{first:?}");
+    assert!(!replayed.as_error().is::<std::io::Error>(), "the journal holds text");
+    assert_eq!(first, replayed, "which says the same");
 }
 
 // L9-F52: a failed step is journaled, so a replay takes the same branch.
@@ -199,12 +239,12 @@ impl Workflow for Saga {
         let refunded = Arc::clone(&self.0.refunded);
         context.compensate("refund", move |_| async move {
             if refunded.fetch_add(1, Ordering::SeqCst) == 0 {
-                Err("the bank is down".to_owned())
+                Err("the bank is down".into())
             } else {
                 Ok(())
             }
         });
-        context.step("ship", |_| async { Err::<(), _>("the courier refused".to_owned()) }).await?;
+        context.step("ship", |_| async { Err::<(), _>("the courier refused".into()) }).await?;
         Ok(())
     }
 }
@@ -496,7 +536,7 @@ impl Workflow for Program {
                         .step(&format!("op {index}"), |key| async move {
                             effects.lock().unwrap().push(key.clone());
                             crash.before_the_write(true);
-                            if op == Op::Fail { Err(key) } else { Ok(index) }
+                            if op == Op::Fail { Err(key.into()) } else { Ok(index) }
                         })
                         .await;
                     match result {
@@ -521,8 +561,7 @@ impl Workflow for Program {
                             tx.execute(
                                 "INSERT INTO effects (op) VALUES (?1)",
                                 [i64::try_from(index).unwrap()],
-                            )
-                            .map_err(|error| error.to_string())?;
+                            )?;
                             crash.before_the_write(false);
                             Ok(index)
                         })
@@ -534,7 +573,9 @@ impl Workflow for Program {
                     let value: u32 = context.signal("go").await?;
                     write!(output, "g{value} ").unwrap();
                 }
-                Op::GiveUp => return Err(WorkflowError::Failed(format!("op {index} gave up"))),
+                Op::GiveUp => {
+                    return Err(WorkflowError::Failed(format!("op {index} gave up").into()));
+                }
             }
             self.crash.after_the_write();
         }
@@ -646,9 +687,9 @@ impl Workflow for HopelessSaga {
         let attempts = Arc::clone(&self.0);
         context.compensate("refund", move |_| async move {
             attempts.fetch_add(1, Ordering::SeqCst);
-            Err("the bank is gone".to_owned())
+            Err("the bank is gone".into())
         });
-        context.step("ship", |_| async { Err::<(), _>("the courier refused".to_owned()) }).await?;
+        context.step("ship", |_| async { Err::<(), _>("the courier refused".into()) }).await?;
         Ok(())
     }
 }
@@ -872,7 +913,7 @@ impl Workflow for SlowRefund {
             }
             Ok(())
         });
-        context.step("ship", |_| async { Err::<(), _>("the courier refused".to_owned()) }).await
+        context.step("ship", |_| async { Err::<(), _>("the courier refused".into()) }).await
     }
 }
 
@@ -957,11 +998,11 @@ impl Workflow for UndoPanics {
 
     async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
         #[expect(clippy::panic, reason = "what the test is about")]
-        fn refund(_: &str) -> std::future::Ready<Result<(), String>> {
+        fn refund(_: &str) -> std::future::Ready<Result<(), AppError>> {
             panic!("no such account")
         }
         context.compensate("refund", |key| refund(&key));
-        context.step("ship", |_| async { Err::<(), _>("the courier refused".to_owned()) }).await
+        context.step("ship", |_| async { Err::<(), _>("the courier refused".into()) }).await
     }
 }
 
@@ -1019,7 +1060,7 @@ where
 fn ways<T: Default>() -> [Handled<T>; 3] {
     [
         |answer| answer,
-        |answer| answer.map_err(|error| WorkflowError::Failed(error.to_string())),
+        |answer| answer.map_err(|error| WorkflowError::Failed(error.into())),
         |answer| Ok(answer.unwrap_or_default()),
     ]
 }
@@ -1663,15 +1704,14 @@ impl Workflow for Trip {
             let (stuck, done) = (self.stuck == Some(undo), Arc::clone(&self.done));
             context.compensate(undo, move |_| async move {
                 if stuck {
-                    return Err(format!("{undo} is out of order"));
+                    return Err(format!("{undo} is out of order").into());
                 }
                 done.lock().unwrap().push(undo);
                 Ok(())
             });
         }
-        let shipped = context
-            .step("ship", |_| async { Err::<(), _>("the courier refused".to_owned()) })
-            .await;
+        let shipped =
+            context.step("ship", |_| async { Err::<(), _>("the courier refused".into()) }).await;
         match self.refused {
             Refused::Ends => return Ok(()),
             Refused::Tells => {

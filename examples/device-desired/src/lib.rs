@@ -9,6 +9,7 @@
 
 use std::time::Duration;
 
+use rustnative_core::AppError;
 use rustnative_sync::HlcClock;
 use rustnative_sync::bus::{BusMessage, Connect, QoS};
 use rustnative_sync::device::{
@@ -34,7 +35,7 @@ pub struct Hardware {
 }
 
 impl Actuate<Config> for Hardware {
-    fn apply(&mut self, desired: &Config) -> Result<Config, String> {
+    fn apply(&mut self, desired: &Config) -> Result<Config, AppError> {
         // The radio cannot report faster than every 5 seconds.
         let actual = Config { interval: desired.interval.max(5), channel: desired.channel.clone() };
         self.applied.push(actual.clone());
@@ -59,7 +60,7 @@ pub async fn device_session(
     hardware: &mut Hardware,
     clock: &HlcClock,
     stay: Duration,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let will = BusMessage {
         topic: topic(id, "status"),
         payload: b"offline".to_vec(),
@@ -71,12 +72,8 @@ pub async fn device_session(
         Connect { client_id: id.into(), clean_session: false, will: Some(will) },
         None,
     )
-    .await
-    .map_err(|error| error.to_string())?;
-    client
-        .subscribe(&topic(id, "desired"), QoS::AtLeastOnce)
-        .await
-        .map_err(|error| error.to_string())?;
+    .await?;
+    client.subscribe(&topic(id, "desired"), QoS::AtLeastOnce).await?;
     client
         .publish(BusMessage {
             topic: topic(id, "status"),
@@ -84,8 +81,7 @@ pub async fn device_session(
             qos: QoS::AtLeastOnce,
             retain: true,
         })
-        .await
-        .map_err(|error| error.to_string())?;
+        .await?;
     let deadline = tokio::time::Instant::now() + stay;
     let mut newest: Option<Versioned<Config>> = None;
     while let Ok(Some(message)) = tokio::time::timeout_at(deadline, client.incoming.recv()).await {
@@ -109,12 +105,11 @@ pub async fn device_session(
                 client
                     .publish(BusMessage {
                         topic: topic(id, "reported"),
-                        payload: encode(&report).map_err(|error| error.to_string())?,
+                        payload: encode(&report)?,
                         qos: QoS::AtLeastOnce,
                         retain: true,
                     })
-                    .await
-                    .map_err(|error| error.to_string())?;
+                    .await?;
             }
         }
     }
@@ -137,18 +132,14 @@ impl Cloud {
     /// # Errors
     ///
     /// The broker is unreachable.
-    pub async fn connect(address: &str, device: &str, initial: Config) -> Result<Self, String> {
+    pub async fn connect(address: &str, device: &str, initial: Config) -> Result<Self, AppError> {
         let mut client = MqttClient::connect(
             address,
             Connect { client_id: "cloud".into(), clean_session: true, will: None },
             None,
         )
-        .await
-        .map_err(|error| error.to_string())?;
-        client
-            .subscribe(&topic(device, "reported"), QoS::AtLeastOnce)
-            .await
-            .map_err(|error| error.to_string())?;
+        .await?;
+        client.subscribe(&topic(device, "reported"), QoS::AtLeastOnce).await?;
         let clock = HlcClock::new(100);
         let twin = Twin::new(initial, clock.now());
         let mut cloud = Self { client, clock, device: device.into(), twin };
@@ -156,14 +147,14 @@ impl Cloud {
         Ok(cloud)
     }
 
-    async fn publish(&mut self) -> Result<(), String> {
+    async fn publish(&mut self) -> Result<(), AppError> {
         let message = BusMessage {
             topic: topic(&self.device, "desired"),
-            payload: encode(&self.twin.desired).map_err(|error| error.to_string())?,
+            payload: encode(&self.twin.desired)?,
             qos: QoS::AtLeastOnce,
             retain: true,
         };
-        self.client.publish(message).await.map_err(|error| error.to_string())
+        Ok(self.client.publish(message).await?)
     }
 
     /// Declares a new desired configuration.
@@ -171,7 +162,7 @@ impl Cloud {
     /// # Errors
     ///
     /// The broker is unreachable.
-    pub async fn desire(&mut self, config: Config) -> Result<(), String> {
+    pub async fn desire(&mut self, config: Config) -> Result<(), AppError> {
         self.twin.desire(config, self.clock.now());
         self.publish().await
     }

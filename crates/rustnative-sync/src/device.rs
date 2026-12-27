@@ -24,14 +24,16 @@
 
 use std::collections::BTreeMap;
 
+use rustnative_core::AppError;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::clock::{ClockDrift, DEFAULT_MAX_DRIFT, Hlc, HlcClock};
 
-/// Why a device payload or report was not taken.
+/// Why a device payload, a report, or a desired state was not taken.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DeviceError {
     /// A state did not serialize.
     Encode(String),
@@ -48,6 +50,8 @@ pub enum DeviceError {
     /// A report is stamped too far ahead of the cloud's clock: the device's
     /// clock is wrong. Taken, it would outrank every later report.
     Drift(ClockDrift),
+    /// The device refused a state: [`Actuate::apply`]'s error.
+    Refused(AppError),
 }
 
 impl std::fmt::Display for DeviceError {
@@ -60,11 +64,21 @@ impl std::fmt::Display for DeviceError {
                 "a report for desired version {reported}, but only {desired} was declared"
             ),
             Self::Drift(drift) => write!(formatter, "a report is not taken: {drift}"),
+            Self::Refused(error) => write!(formatter, "{error}"),
         }
     }
 }
 
-impl std::error::Error for DeviceError {}
+impl std::error::Error for DeviceError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Drift(drift) => Some(drift),
+            Self::Refused(error) => Some(error.as_error()),
+            // The JSON errors are text with the values taken out.
+            Self::Encode(_) | Self::Decode(_) | Self::AheadOfDesired { .. } => None,
+        }
+    }
+}
 
 /// A versioned state.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,7 +168,7 @@ pub trait Actuate<T> {
     /// # Errors
     ///
     /// The hardware refused.
-    fn apply(&mut self, desired: &T) -> Result<T, String>;
+    fn apply(&mut self, desired: &T) -> Result<T, AppError>;
 }
 
 /// The device side.
@@ -191,14 +205,14 @@ impl<T: Clone + PartialEq> DeviceAgent<T> {
     ///
     /// # Errors
     ///
-    /// The device refused; nothing is reported.
+    /// [`DeviceError::Refused`]: nothing is reported.
     pub fn reconcile(
         &mut self,
         desired: &Versioned<T>,
         policy: DevicePolicy,
         actuator: &mut impl Actuate<T>,
         now: Hlc,
-    ) -> Result<(), String> {
+    ) -> Result<(), DeviceError> {
         if desired.version <= self.current.version {
             return Ok(());
         }
@@ -212,7 +226,7 @@ impl<T: Clone + PartialEq> DeviceAgent<T> {
             self.outbox.push(self.current.clone());
             return Ok(());
         }
-        let actual = actuator.apply(&desired.value)?;
+        let actual = actuator.apply(&desired.value).map_err(DeviceError::Refused)?;
         self.applications += 1;
         self.current = Versioned { value: actual, version: desired.version, stamp: now };
         self.outbox.push(self.current.clone());
@@ -244,7 +258,7 @@ pub trait DeviceModel: Sized {
     /// # Errors
     ///
     /// A required resource is missing or of the wrong type.
-    fn from_resources(resources: &BTreeMap<String, Value>) -> Result<Self, String>;
+    fn from_resources(resources: &BTreeMap<String, Value>) -> Result<Self, AppError>;
 }
 
 /// The format of the payload that [`encode`] writes, in its `format`:

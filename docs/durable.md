@@ -67,7 +67,11 @@ engine.signal("order-42", "approve", &true).await?;
     its wake time, one waiting for a signal until the signal is sent.
 - **Failures are journaled.** A step whose work fails records the failure,
   and a replay returns that failure again, so a workflow that handles it
-  takes the same branch every time.
+  takes the same branch every time. The work's error is a
+  `rustnative_core::AppError`: `?` makes one of every error, and `.into()`
+  of a text. The journal keeps what the error says, not its type, so the
+  first run has the error itself (`source()`) and a replay only its text:
+  branch on what `WorkflowError::Failed` says, never on the type it holds.
 - **Compensation.** If the workflow fails, each `compensate` registered
   for a completed step runs, newest first. A compensation that succeeds is
   journaled. The runner renews its lease while they run, so a slow one is
@@ -185,7 +189,9 @@ returns `Result<Option<Status>, WorkflowError>` (a read error is not "no
 such execution"); `Status` gained
 `Compensating` and `Parked`; `WorkflowError` gained `Interrupted`, and a
 `DbError` converts to it rather than to `Failed`; a divergence is parked
-rather than failed and compensated.
+rather than failed and compensated. Since 2026-12, `Failed` and
+`Interrupted` hold an `AppError` rather than a `String`, and a step's work
+fails with one.
 
 Migrating code (breaking, 2026-12): `WorkflowContext::compensate` takes a
 closure that gets an idempotency key: `|| refund()` is now `|key| refund(key)`,
@@ -289,8 +295,8 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
   `Storage::get` returns `Result<Option<T>, StorageError>`: a read that
   fails, or a value that does not decode, is an error, never an empty
   state. An actor that cannot read its state does not start, and its
-  messages are answered with the error, so it cannot overwrite what it
-  could not read.
+  messages are answered with the error (`AskError::Storage`), so it cannot
+  overwrite what it could not read.
 - **Alarms.** An alarm (`set_alarm`) is recorded, so it fires through
   `fire_alarms` even after a restart. It is deleted only after its actor
   has handled it, and only if the actor did not set a new one meanwhile;
@@ -306,8 +312,9 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
   may see an alarm twice.
 - **Limits.** A mailbox holds at most 1024 messages and at most 10 000
   actors run at once (`LocalActorSystem::limits`); past either, `ask`
-  answers with an error at once. A handler that panics answers with an
-  error, and the actor restarts from its storage. A message sent as an
+  answers with an error at once (`AskError::MailboxFull`,
+  `AskError::TooManyActors`). A handler that panics answers with
+  `AskError::Panicked`, and the actor restarts from its storage. A message sent as an
   idle actor is evicted is still handled.
 - **Time.** `with_clock` gives an actor system, an `EventRunner`,
   `Operations` or a `LocalEngine` a clock that a test moves, in
@@ -356,7 +363,8 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
 `supervise(policy, make)` runs a long-lived worker, such as a job
 processor, an event runner, or a device loop. If the worker fails or
 panics, it is restarted after the delay its `SupervisionPolicy` sets. The
-function returns the worker's history.
+function returns the worker's history, with the error of each failure
+(`WorkerEvent::Failed`).
 
 ## Operations across the boundary
 
@@ -366,7 +374,9 @@ server serves the work's state at `GET /_ops/:id` and cancels it at
 `POST /_ops/:id/cancel` (`mount(app, guard, owner_of)`): each request acts
 as its signed-in `Principal<P>`, and an operation another principal
 started is `404`, like one that does not exist. A client follows and
-cancels it over the core `HttpService` (`follow`, `cancel`). The states
+cancels it over the core `HttpService` (`follow`, `cancel`), and a
+`RemoteError` says whether the server could not be reached, refused, or
+answered with something else. The states
 are the same as in `rustnative_data::OperationState`: running with
 progress, succeeded, failed, and cancelled. A panicking operation is
 failed. A finished operation is forgotten an hour after it finished

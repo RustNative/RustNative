@@ -395,7 +395,7 @@ pub struct KvBackend;
 
 impl From<kv::KvError> for StorageError {
     fn from(error: kv::KvError) -> Self {
-        Self(error.to_string())
+        Self(error.into())
     }
 }
 
@@ -405,7 +405,7 @@ impl Backend for KvBackend {
         kv::get(&format!("actor/{actor}/{key}"))?
             .map(|bytes| {
                 String::from_utf8(bytes)
-                    .map_err(|_| StorageError(format!("the value at {key:?} is not text")))
+                    .map_err(|_| StorageError(format!("the value at {key:?} is not text").into()))
             })
             .transpose()
     }
@@ -426,7 +426,7 @@ impl AlarmClock for KvBackend {
         let at = String::from_utf8(bytes)
             .ok()
             .and_then(|text| text.parse::<i64>().ok())
-            .ok_or_else(|| StorageError(format!("the alarm of {actor:?} is not a time")))?;
+            .ok_or_else(|| StorageError(format!("the alarm of {actor:?} is not a time").into()))?;
         Ok((at <= now).then_some(at))
     }
 
@@ -443,7 +443,7 @@ impl AlarmClock for KvBackend {
         kv::get(&note_key(actor, name))?
             .map(|bytes| {
                 String::from_utf8(bytes)
-                    .map_err(|_| StorageError(format!("the note {name:?} is not text")))
+                    .map_err(|_| StorageError(format!("the note {name:?} is not text").into()))
             })
             .transpose()
     }

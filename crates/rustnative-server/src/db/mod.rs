@@ -71,7 +71,14 @@ impl std::fmt::Display for DbError {
     }
 }
 
-impl std::error::Error for DbError {}
+impl std::error::Error for DbError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Sqlite(error) => Some(error),
+            Self::Cancelled | Self::Task(_) | Self::Refused(_) => None,
+        }
+    }
+}
 
 /// Whether this is the plain code, which a `query_only` connection answers:
 /// the extended ones name another cause (a file moved away, a directory

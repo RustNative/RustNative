@@ -187,7 +187,8 @@ pub mod database {
     /// Why a push or a pull was not answered. Nothing of it was stored, so
     /// to a replica it is a server that cannot be reached.
     pub fn failed(error: impl Into<DbError>) -> SyncError {
-        SyncError::Unreachable(error.into().to_string())
+        let error: DbError = error.into();
+        SyncError::Unreachable(error.into())
     }
 
     /// The records, over a connection or an open transaction.

@@ -1083,6 +1083,21 @@ fn a_newer_goal_pre_empts_a_running_operation() {
     assert_eq!(operation.store().get(), OperationState::Cancelled);
 }
 
+// ERR-1
+#[test]
+fn work_that_fails_leaves_its_own_error_in_the_state() {
+    let (executor, mut tree, background) = host();
+    let operation = Operation::<u32, String>::new("export", background);
+    operation.start("notes.zip", |_| async {
+        let full = std::io::Error::from(std::io::ErrorKind::StorageFull);
+        Err(full.into())
+    });
+    settle(&executor, &mut tree);
+    let OperationState::Failed(error) = operation.store().get() else { panic!("it failed") };
+    let kind = error.as_error().downcast_ref().map(std::io::Error::kind);
+    assert_eq!(kind, Some(std::io::ErrorKind::StorageFull), "{error:?}");
+}
+
 #[test]
 fn a_finished_runs_progress_never_reaches_a_newer_run() {
     // L8-F16 (7): work that outlives its run (a thread, say) holds a

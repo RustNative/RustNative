@@ -54,6 +54,7 @@
 //!
 //! ```no_run
 //! # async fn example(db: rustnative_server::db::Db) {
+//! use rustnative_core::AppError;
 //! use rustnative_server::jobs::{Job, JobContext, Jobs};
 //! use serde::{Deserialize, Serialize};
 //!
@@ -63,7 +64,7 @@
 //! #[async_trait::async_trait]
 //! impl Job for SendWelcome {
 //!     const KIND: &'static str = "send-welcome";
-//!     async fn run(&self, _: &JobContext) -> Result<(), String> { Ok(()) }
+//!     async fn run(&self, _: &JobContext) -> Result<(), AppError> { Ok(()) }
 //! }
 //!
 //! let jobs = Jobs::new(db).unwrap().register::<SendWelcome>();
@@ -81,6 +82,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rusqlite::OptionalExtension as _;
+use rustnative_core::AppError;
 use rustnative_core::panic::{catch, catch_async, is_cancellation};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -109,12 +111,13 @@ pub trait Job: Serialize + DeserializeOwned + Send + Sync + 'static {
     ///
     /// # Errors
     ///
-    /// Why it failed; it is retried.
-    async fn run(&self, context: &JobContext) -> Result<(), String>;
+    /// Why it failed; it is retried. What the error says is kept with the
+    /// job ([`JobRecord::last_error`]).
+    async fn run(&self, context: &JobContext) -> Result<(), AppError>;
 }
 
 type Runner = Arc<
-    dyn Fn(String, JobContext) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
+    dyn Fn(String, JobContext) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send>>
         + Send
         + Sync,
 >;
@@ -748,7 +751,7 @@ impl Jobs {
     /// # #[async_trait::async_trait]
     /// # impl Job for Ship {
     /// #     const KIND: &'static str = "ship";
-    /// #     async fn run(&self, _: &JobContext) -> Result<(), String> { Ok(()) }
+    /// #     async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> { Ok(()) }
     /// # }
     /// # async fn order(db: Db, jobs: Jobs, scope: RequestScope) -> Result<(), DbError> {
     /// db.transaction(&scope, move |transaction| {
@@ -920,7 +923,7 @@ impl Jobs {
             return Ok(true);
         };
         let result = if attempt > max {
-            Err("its worker stopped without an outcome on every attempt".to_owned())
+            Err("its worker stopped without an outcome on every attempt".into())
         } else {
             match self.runners.get(kind.as_str()) {
                 Some((runner, _)) => {
@@ -954,10 +957,10 @@ impl Jobs {
                             ));
                             return Ok(true);
                         }
-                        Err(_) => Err("the job panicked".to_owned()),
+                        Err(_) => Err("the job panicked".into()),
                     }
                 }
-                None => Err(format!("no job kind {kind:?} is registered")),
+                None => Err(format!("no job kind {kind:?} is registered").into()),
             }
         };
         let clock = self.clock.clone();
@@ -972,14 +975,14 @@ impl Jobs {
                 Err(error) if attempt >= max => connection.execute(
                     "UPDATE _jobs SET status = 'dead', last_error = ?3, lease = NULL, finished_at = ?4
                      WHERE id = ?1 AND lease = ?2",
-                    rusqlite::params![id, lease, error, now],
+                    rusqlite::params![id, lease, error.to_string(), now],
                 ),
                 Err(error) => {
                     let backoff = as_i64(Self::backoff(attempt).as_secs());
                     connection.execute(
                         "UPDATE _jobs SET status = 'queued', last_error = ?3, lease = NULL, run_at = ?4
                          WHERE id = ?1 AND lease = ?2",
-                        rusqlite::params![id, lease, error, now.saturating_add(backoff)],
+                        rusqlite::params![id, lease, error.to_string(), now.saturating_add(backoff)],
                     )
                 }
             }?)

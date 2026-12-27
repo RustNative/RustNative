@@ -39,7 +39,7 @@ struct Mail {
 #[async_trait::async_trait]
 impl Job for Mail {
     const KIND: &'static str = "mail";
-    async fn run(&self, _: &JobContext) -> Result<(), String> {
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
         assert!(self.to.ends_with("@example.com"), "the payload is read as written");
         MAILED.fetch_add(1, Ordering::SeqCst);
         Ok(())

@@ -12,9 +12,10 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use rustnative_core::AppError;
 use rustnative_sync::bus::{Broker, BusMessage, Connect, LocalBus, QoS, topic_matches};
 use rustnative_sync::device::{
-    Actuate, DeviceAgent, DeviceModel, DevicePolicy, Twin, decode, encode,
+    Actuate, DeviceAgent, DeviceError, DeviceModel, DevicePolicy, Twin, decode, encode,
 };
 use rustnative_sync::mqtt::{Anonymous, Login, MqttClient, MqttLimits, MqttServer, Packet};
 use rustnative_sync::{Hlc, HlcClock};
@@ -31,7 +32,7 @@ struct Heater {
 }
 
 impl Actuate<Thermostat> for Heater {
-    fn apply(&mut self, desired: &Thermostat) -> Result<Thermostat, String> {
+    fn apply(&mut self, desired: &Thermostat) -> Result<Thermostat, AppError> {
         // The hardware clamps to what it can do.
         let target = desired.target.clamp(5, 28);
         self.applied.push(target);
@@ -44,9 +45,9 @@ impl DeviceModel for Thermostat {
         // IPSO 3308 (set point), instance 0, resource 5900 (set point value).
         BTreeMap::from([("3308/0/5900".to_owned(), json!(self.target))])
     }
-    fn from_resources(resources: &BTreeMap<String, Value>) -> Result<Self, String> {
+    fn from_resources(resources: &BTreeMap<String, Value>) -> Result<Self, AppError> {
         let target = resources.get("3308/0/5900").and_then(Value::as_i64).ok_or("3308/0/5900")?;
-        Ok(Self { target: i32::try_from(target).map_err(|error| error.to_string())? })
+        Ok(Self { target: i32::try_from(target)? })
     }
 }
 
@@ -161,6 +162,39 @@ fn a_local_change_is_settled_by_the_policy() {
         .reconcile(&desire(2, clock.now()), DevicePolicy::DesiredWins, &mut heater, clock.now())
         .unwrap();
     assert_eq!(agent.current().value.target, 25);
+}
+
+/// A valve that is stuck.
+struct Stuck;
+
+impl Actuate<Thermostat> for Stuck {
+    fn apply(&mut self, _: &Thermostat) -> Result<Thermostat, AppError> {
+        Err(std::io::Error::from(std::io::ErrorKind::ResourceBusy).into())
+    }
+}
+
+// ERR-1
+#[test]
+fn a_device_that_refuses_a_state_says_why_and_reports_nothing() {
+    let clock = HlcClock::new(7);
+    let mut agent = DeviceAgent::new(Thermostat { target: 20 }, clock.now());
+    let twin = Twin::new(Thermostat { target: 25 }, clock.now());
+    let refused = agent
+        .reconcile(&twin.desired, DevicePolicy::DesiredWins, &mut Stuck, clock.now())
+        .unwrap_err();
+    assert!(matches!(refused, DeviceError::Refused(_)), "{refused:?}");
+    let cause = std::error::Error::source(&refused).and_then(|cause| cause.downcast_ref());
+    assert_eq!(cause.map(std::io::Error::kind), Some(std::io::ErrorKind::ResourceBusy));
+    assert_eq!(agent.take_reports(), None);
+}
+
+// ERR-1, U36 N2: a JSON error quotes the value, so it is not kept as a cause.
+#[test]
+fn a_payload_that_does_not_decode_is_quoted_by_no_cause() {
+    let error = decode::<Thermostat>(br#"{"value":{"target":"planted"}}"#).unwrap_err();
+    assert!(matches!(error, DeviceError::Decode(_)), "{error:?}");
+    assert!(std::error::Error::source(&error).is_none(), "{error:?}");
+    assert!(!format!("{error} {error:?}").contains("planted"), "{error:?}");
 }
 
 #[test]

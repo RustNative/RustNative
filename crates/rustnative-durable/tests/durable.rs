@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use common::steady;
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError, SupervisionPolicy};
-use rustnative_durable::operations::{RemoteState, cancel, follow};
+use rustnative_durable::operations::{RemoteError, RemoteState, cancel, follow};
 use rustnative_durable::{
     Actor, ActorContext, BatchResult, EventEnvelope, EventHandler, EventRunner, LocalActorSystem,
     LocalEngine, Operations, Status, Storage, StorageError, WorkerEvent, Workflow, WorkflowContext,
@@ -65,7 +65,7 @@ impl Workflow for Approval {
         let fee = if context.version("fees", 1, 2).await? == 2 { 5 } else { 0 };
         context
             .step("ship", |_| async move {
-                if fail_shipping { Err("the courier refused".to_owned()) } else { Ok(fee) }
+                if fail_shipping { Err("the courier refused".into()) } else { Ok(fee) }
             })
             .await?;
         Ok(format!("shipped with fee {fee}"))
@@ -327,7 +327,7 @@ async fn a_failing_worker_is_restarted_by_its_policy() {
         let tries = Arc::clone(&counter);
         async move {
             match tries.fetch_add(1, Ordering::SeqCst) {
-                0 => Err("the disk was busy".to_owned()),
+                0 => Err(std::io::Error::other("the disk was busy").into()),
                 1 => panic!("a bug"),
                 2 => std::panic::panic_any(Bomb),
                 _ => Ok(()),
@@ -348,6 +348,8 @@ async fn a_failing_worker_is_restarted_by_its_policy() {
             WorkerEvent::Finished,
         ]
     );
+    let WorkerEvent::Failed(busy) = &history[1] else { panic!("{history:?}") };
+    assert!(busy.as_error().is::<std::io::Error>(), "the worker's own error: {busy:?}");
 }
 
 // Task 8.5 step 3: a worker that never stays up is given up on.
@@ -371,7 +373,7 @@ async fn a_worker_that_always_fails_is_given_up_when_its_restarts_are_used_up() 
                     std::future::pending::<()>().await;
                 }
                 assert!(run % 2 == 0, "a bug in run {run}");
-                Err(format!("run {run} failed"))
+                Err(format!("run {run} failed").into())
             }
         });
         // One restarted for ever would still be at it.
@@ -383,7 +385,7 @@ async fn a_worker_that_always_fails_is_given_up_when_its_restarts_are_used_up() 
                 0 => format!("run {run} failed"),
                 _ => format!("a bug in run {run}"),
             };
-            expected.extend([WorkerEvent::Started(run), WorkerEvent::Failed(why)]);
+            expected.extend([WorkerEvent::Started(run), WorkerEvent::Failed(why.into())]);
         }
         expected.push(WorkerEvent::GaveUp);
         assert_eq!(history, expected, "{policy:?}");
@@ -457,6 +459,34 @@ async fn progress_that_cannot_be_written_leaves_the_one_before_it() {
     assert_eq!(operations.state("ada", &id), Some(running));
 }
 
+/// What `error` and every cause behind it say.
+fn chain(error: &dyn std::error::Error) -> String {
+    let causes = std::iter::successors(error.source(), |cause| cause.source());
+    causes.fold(format!("{error} {error:?}"), |text, cause| format!("{text}\n{cause} {cause:?}"))
+}
+
+/// A host whose network is down.
+struct Down;
+
+#[async_trait::async_trait]
+impl HttpService for Down {
+    async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        let down = std::io::Error::from(std::io::ErrorKind::NetworkDown);
+        Err(ServiceError::new("no network").with_source(down))
+    }
+}
+
+// ERR-1
+#[tokio::test]
+async fn an_unreachable_server_keeps_the_hosts_own_error() {
+    let error = cancel(&Down, "https://app.example.com", "id", &[]).await.unwrap_err();
+    assert!(matches!(error, RemoteError::Unreachable(_)), "{error:?}");
+    assert_eq!(error.to_string(), "no network");
+    let host = std::error::Error::source(&error).and_then(std::error::Error::source);
+    let kind = host.and_then(|cause| cause.downcast_ref()).map(std::io::Error::kind);
+    assert_eq!(kind, Some(std::io::ErrorKind::NetworkDown));
+}
+
 /// A server that answers every request with a value of the wrong type.
 struct Odd;
 
@@ -472,7 +502,9 @@ impl HttpService for Odd {
 async fn an_operation_answer_that_does_not_decode_is_not_quoted() {
     let read = follow(&Odd, "https://app.example.com", "id", &[], Duration::ZERO, |_| {}).await;
     let error = read.unwrap_err();
-    assert!(error.contains("Data error at line 1") && !error.contains("typed"), "{error}");
+    assert!(matches!(error, RemoteError::NotAState(_)), "{error:?}");
+    let said = chain(&error);
+    assert!(said.contains("Data error at line 1") && !said.contains("typed"), "{said}");
 }
 
 // L9-F29, Task 0.18: an operation's id is unguessable, and only its owner
@@ -489,9 +521,10 @@ async fn another_user_can_neither_read_nor_cancel_an_operation() {
     let endless = operations.start("ada", "Reindex", |_| std::future::pending());
     let eve = [("x-user", "eve")];
     let read = follow(&http, base, &first, &eve, Duration::from_millis(5), |_| {}).await;
-    assert!(read.unwrap_err().contains("404"));
-    assert!(cancel(&http, base, &endless, &eve).await.unwrap_err().contains("404"));
-    assert!(cancel(&http, base, &endless, &[]).await.unwrap_err().contains("401"));
+    let refused = |status, id: &str| RemoteError::Status { status, id: id.to_owned() };
+    assert_eq!(read, Err(refused(404, &first)));
+    assert_eq!(cancel(&http, base, &endless, &eve).await, Err(refused(404, &endless)));
+    assert_eq!(cancel(&http, base, &endless, &[]).await, Err(refused(401, &endless)));
     assert!(matches!(operations.state("ada", &endless), Some(RemoteState::Running { .. })));
     assert_eq!(operations.state("eve", &endless), None);
 }

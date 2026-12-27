@@ -35,7 +35,7 @@ struct Slow;
 #[async_trait::async_trait]
 impl Job for Slow {
     const KIND: &'static str = "slow";
-    async fn run(&self, _: &JobContext) -> Result<(), String> {
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
         SLOW_RUNS.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(Duration::from_millis(400)).await;
         Ok(())
@@ -75,7 +75,7 @@ struct Panics;
 #[async_trait::async_trait]
 impl Job for Panics {
     const KIND: &'static str = "panics";
-    async fn run(&self, _: &JobContext) -> Result<(), String> {
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
         panic!("a bug in a job")
     }
 }
@@ -95,7 +95,7 @@ struct Bombs;
 #[async_trait::async_trait]
 impl Job for Bombs {
     const KIND: &'static str = "bombs";
-    async fn run(&self, _: &JobContext) -> Result<(), String> {
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
         std::panic::panic_any(Bomb)
     }
 }
@@ -106,7 +106,7 @@ struct Good;
 #[async_trait::async_trait]
 impl Job for Good {
     const KIND: &'static str = "good";
-    async fn run(&self, _: &JobContext) -> Result<(), String> {
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
         GOOD_RUNS.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -143,8 +143,8 @@ struct Typed {
 #[async_trait::async_trait]
 impl Job for Typed {
     const KIND: &'static str = "typed";
-    async fn run(&self, _: &JobContext) -> Result<(), String> {
-        Err(format!("it ran with {}", self.count))
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
+        Err(format!("it ran with {}", self.count).into())
     }
 }
 
@@ -211,7 +211,7 @@ struct Offloads;
 #[async_trait::async_trait]
 impl Job for Offloads {
     const KIND: &'static str = "offloads";
-    async fn run(&self, context: &JobContext) -> Result<(), String> {
+    async fn run(&self, context: &JobContext) -> Result<(), rustnative_core::AppError> {
         if context.attempt == 1 {
             dropped_work().await;
         }
@@ -313,7 +313,7 @@ struct Tick;
 #[async_trait::async_trait]
 impl Job for Tick {
     const KIND: &'static str = "tick";
-    async fn run(&self, _: &JobContext) -> Result<(), String> {
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
         TICKS.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -360,7 +360,7 @@ struct Old(String);
 #[async_trait::async_trait]
 impl Job for Old {
     const KIND: &'static str = "old";
-    async fn run(&self, _: &JobContext) -> Result<(), String> {
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
         WORKED.lock().unwrap().push((self.0.clone(), "old"));
         Ok(())
     }
@@ -373,7 +373,7 @@ struct New(String);
 impl Job for New {
     const KIND: &'static str = "new";
     const MAX_ATTEMPTS: u32 = 2;
-    async fn run(&self, _: &JobContext) -> Result<(), String> {
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
         WORKED.lock().unwrap().push((self.0.clone(), "new"));
         Ok(())
     }
@@ -558,7 +558,7 @@ struct HoldsTheConnection;
 #[async_trait::async_trait]
 impl Job for HoldsTheConnection {
     const KIND: &'static str = "holds-the-connection";
-    async fn run(&self, context: &JobContext) -> Result<(), String> {
+    async fn run(&self, context: &JobContext) -> Result<(), rustnative_core::AppError> {
         HOLDER_RUNS.fetch_add(1, Ordering::SeqCst);
         let connection = context.db.get().unwrap();
         tokio::time::sleep(Duration::from_secs(10)).await;
@@ -678,7 +678,7 @@ struct Patient;
 #[async_trait::async_trait]
 impl Job for Patient {
     const KIND: &'static str = "patient";
-    async fn run(&self, _: &JobContext) -> Result<(), String> {
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
         PATIENT_RUNS.fetch_add(1, Ordering::SeqCst);
         tokio::time::sleep(Duration::from_secs(8)).await;
         Ok(())
@@ -782,7 +782,7 @@ struct Stuck;
 #[async_trait::async_trait]
 impl Job for Stuck {
     const KIND: &'static str = "stuck";
-    async fn run(&self, _: &JobContext) -> Result<(), String> {
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
         *STUCK_STARTED.lock().unwrap() = Some(std::time::Instant::now());
         let guard = StoppedAt;
         tokio::time::sleep(Duration::from_secs(12)).await;
@@ -836,7 +836,7 @@ static LEASED_UNTIL: AtomicU64 = AtomicU64::new(0);
 #[async_trait::async_trait]
 impl Job for Leased {
     const KIND: &'static str = "leased";
-    async fn run(&self, context: &JobContext) -> Result<(), String> {
+    async fn run(&self, context: &JobContext) -> Result<(), rustnative_core::AppError> {
         let db = context.db.get().map_err(|error| error.to_string())?;
         let until = db.query_row("SELECT run_at FROM _jobs", [], |row| row.get::<_, i64>(0));
         LEASED_UNTIL.store(u64::try_from(until.unwrap()).unwrap(), Ordering::SeqCst);
@@ -879,7 +879,7 @@ struct Ships {
 #[async_trait::async_trait]
 impl Job for Ships {
     const KIND: &'static str = "ships";
-    async fn run(&self, _: &JobContext) -> Result<(), String> {
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
         Ok(())
     }
 }
@@ -983,7 +983,7 @@ static COUNTED: AtomicU32 = AtomicU32::new(0);
 #[async_trait::async_trait]
 impl Job for Counted {
     const KIND: &'static str = "counted";
-    async fn run(&self, context: &JobContext) -> Result<(), String> {
+    async fn run(&self, context: &JobContext) -> Result<(), rustnative_core::AppError> {
         COUNTED.store(context.attempt, Ordering::SeqCst);
         Ok(())
     }

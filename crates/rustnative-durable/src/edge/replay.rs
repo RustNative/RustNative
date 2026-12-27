@@ -95,7 +95,7 @@ pub(super) fn is_key(key: &str) -> bool {
 
 fn encoded(note: &impl Serialize) -> Result<String, StorageError> {
     serde_json::to_string(&Note { format: FORMAT, note })
-        .map_err(|error| StorageError(error.to_string()))
+        .map_err(|error| StorageError(error.to_string().into()))
 }
 
 async fn read<T: serde::de::DeserializeOwned>(
@@ -105,17 +105,21 @@ async fn read<T: serde::de::DeserializeOwned>(
 ) -> Result<Option<T>, StorageError> {
     let Some(text) = backend.noted(actor, name).await? else { return Ok(None) };
     let unread = |error: &serde_json::Error| {
-        StorageError(format!(
-            "what is kept of a message with a key: {}",
-            rustnative_core::log::json_error(error)
-        ))
+        StorageError(
+            format!(
+                "what is kept of a message with a key: {}",
+                rustnative_core::log::json_error(error)
+            )
+            .into(),
+        )
     };
     let Format { format } = serde_json::from_str(&text).map_err(|error| unread(&error))?;
     if format != FORMAT {
-        return Err(StorageError(format!(
+        let why = format!(
             "what is kept of a message with a key is in format {format}, and this program reads \
              {FORMAT}"
-        )));
+        );
+        return Err(StorageError(why.into()));
     }
     let Note { note, .. } = serde_json::from_str(&text).map_err(|error| unread(&error))?;
     Ok(Some(note))

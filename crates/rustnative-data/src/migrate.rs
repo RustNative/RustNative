@@ -36,11 +36,11 @@
 use std::fmt;
 use std::sync::Arc;
 
-use rustnative_core::{ServiceError, StateChange, StateStore};
+use rustnative_core::{AppError, ServiceError, StateChange, StateStore};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-type Transform = fn(Value) -> Result<Value, String>;
+type Transform = fn(Value) -> Result<Value, AppError>;
 
 #[derive(Clone, Copy)]
 struct Step {
@@ -66,17 +66,21 @@ impl fmt::Debug for Migrations {
 pub struct MigrationError {
     /// The version the failing step moves to or from.
     pub version: u32,
-    /// What went wrong.
-    pub message: String,
+    /// What went wrong: the step's own error.
+    pub error: AppError,
 }
 
 impl fmt::Display for MigrationError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "migration to or from version {} failed: {}", self.version, self.message)
+        write!(f, "migration to or from version {} failed: {}", self.version, self.error)
     }
 }
 
-impl std::error::Error for MigrationError {}
+impl std::error::Error for MigrationError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.error.as_error())
+    }
+}
 
 impl Migrations {
     /// No migrations: every value is version 1.
@@ -113,20 +117,20 @@ impl Migrations {
         let latest = self.latest();
         for version in [from, to] {
             if version == 0 || version > latest {
-                return Err(MigrationError { version, message: "unknown version".into() });
+                return Err(MigrationError { version, error: "unknown version".into() });
             }
         }
         if from < to {
             for step in self.steps.iter().filter(|step| step.version > from && step.version <= to) {
                 value = (step.up)(value)
-                    .map_err(|message| MigrationError { version: step.version, message })?;
+                    .map_err(|error| MigrationError { version: step.version, error })?;
             }
         } else {
             for step in
                 self.steps.iter().rev().filter(|step| step.version <= from && step.version > to)
             {
                 value = (step.down)(value)
-                    .map_err(|message| MigrationError { version: step.version, message })?;
+                    .map_err(|error| MigrationError { version: step.version, error })?;
             }
         }
         Ok(value)
@@ -146,8 +150,9 @@ impl Migrations {
                         None => (Some(1), Err(not_json(1))),
                     },
                     Err(error) => {
-                        let message = format!("the stored value could not be read: {error}");
-                        (None, Err(MigrationError { version: to, message }))
+                        let said = format!("the stored value could not be read: {error}");
+                        let error = ServiceError::new(said).with_source(error).into();
+                        (None, Err(MigrationError { version: to, error }))
                     }
                 };
                 Some(Planned { key: (*key).to_owned(), from, to, outcome })
@@ -188,7 +193,7 @@ fn open(bytes: &[u8]) -> Option<(u32, Value)> {
 }
 
 fn not_json(version: u32) -> MigrationError {
-    MigrationError { version, message: "the stored value is not JSON".into() }
+    MigrationError { version, error: "the stored value is not JSON".into() }
 }
 
 fn newer(key: &str, version: u32, latest: u32) -> ServiceError {
@@ -250,17 +255,16 @@ impl VersionedStore {
             if latest == 1 {
                 return Ok(bytes.to_vec());
             }
-            return Err(ServiceError::new(format!("`{key}`: {}", not_json(1))));
+            let error = not_json(1);
+            return Err(ServiceError::new(format!("`{key}`: {error}")).with_source(error));
         };
         if version > latest {
             // Written by a newer version of the application: not ours to
             // read, and so not ours to replace (L3-F17, L8-F6).
             return Err(newer(key, version, latest));
         }
-        let value = self
-            .migrations
-            .migrate(value, version, latest)
-            .map_err(|error| ServiceError::new(error.to_string()))?;
+        let value =
+            self.migrations.migrate(value, version, latest).map_err(ServiceError::from_error)?;
         serde_json::to_vec(&value).map_err(|error| ServiceError::new(error.to_string()))
     }
 

@@ -1,7 +1,7 @@
 //! The data layer's host contracts: the device's conditions for constrained
 //! work, and image decoding for the image loader.
 
-use rustnative_core::ImageData;
+use rustnative_core::{AppError, ImageData};
 use rustnative_data::image::subsample;
 use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
 
@@ -37,7 +37,7 @@ impl ImageDecoder for BitmapDecoder {
         Some((side(*width)?, side(*height)?))
     }
 
-    fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, String> {
+    fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, AppError> {
         let (source_width, source_height) =
             self.dimensions(bytes).ok_or("BitmapFactory read no image")?;
         let (width, height) = fitted(source_width, source_height, fit);
@@ -54,11 +54,10 @@ impl ImageDecoder for BitmapDecoder {
                 Arg::Int(int(width)),
                 Arg::Int(int(height)),
             ],
-        )
-        .map_err(|error| error.to_string())?
+        )?
         .ints();
         let [width, height, pixels @ ..] = decoded.as_slice() else {
-            return Err("BitmapFactory decoded no image".to_owned());
+            return Err("BitmapFactory decoded no image".into());
         };
         let mut rgba = Vec::with_capacity(pixels.len() * 4);
         for pixel in pixels {
@@ -70,6 +69,6 @@ impl ImageDecoder for BitmapDecoder {
             u32::try_from(*width).map_err(|_| "a negative width")?,
             u32::try_from(*height).map_err(|_| "a negative height")?,
         );
-        ImageData::rgba(width, height, rgba, false).map_err(|error| error.to_string())
+        Ok(ImageData::rgba(width, height, rgba, false)?)
     }
 }

@@ -67,6 +67,7 @@ use std::time::Duration;
 use crate::clock::{WallClock, ms};
 use crate::supervise::unwound;
 use rusqlite::types::Value;
+use rustnative_core::AppError;
 use rustnative_core::panic::catch_async;
 use rustnative_server::RequestScope;
 use rustnative_server::db::{Db, DbError, OwnTables};
@@ -93,12 +94,15 @@ pub enum WorkflowError {
     /// way), or this code answered one that JSON cannot hold. With which and
     /// why. The execution is parked.
     Unreadable(String),
-    /// It failed (after compensation).
-    Failed(String),
+    /// It failed (after compensation), with the step's own error. A replay
+    /// has only what that error said, so a workflow that handles a failed
+    /// step may ask what the error says, never which type it is: the replay
+    /// would take another branch.
+    Failed(AppError),
     /// This run stopped without an outcome: another runner holds the
     /// execution, or the journal could not be read or written. Nothing is
     /// recorded as the execution's outcome; it runs again later.
-    Interrupted(String),
+    Interrupted(AppError),
 }
 
 impl std::fmt::Display for WorkflowError {
@@ -116,19 +120,27 @@ impl std::fmt::Display for WorkflowError {
     }
 }
 
-impl std::error::Error for WorkflowError {}
+impl std::error::Error for WorkflowError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Failed(error) | Self::Interrupted(error) => Some(error.as_error()),
+            // Not the error of JSON, which quotes the value.
+            Self::Unreadable(_) | Self::Suspended | Self::Divergence { .. } => None,
+        }
+    }
+}
 
 /// A database error is the journal's, not the workflow's: the run is
 /// interrupted and retried, never failed and compensated.
 impl From<DbError> for WorkflowError {
     fn from(error: DbError) -> Self {
-        Self::Interrupted(error.to_string())
+        Self::Interrupted(error.into())
     }
 }
 
 impl From<rusqlite::Error> for WorkflowError {
     fn from(error: rusqlite::Error) -> Self {
-        Self::Interrupted(error.to_string())
+        Self::Interrupted(error.into())
     }
 }
 
@@ -155,7 +167,7 @@ pub trait Workflow: Send + Sync + 'static {
 }
 
 type Compensation =
-    Box<dyn FnOnce(String) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send>;
+    Box<dyn FnOnce(String) -> Pin<Box<dyn Future<Output = Result<(), AppError>> + Send>> + Send>;
 
 /// Everything a workflow may touch.
 pub struct WorkflowContext {
@@ -226,7 +238,9 @@ impl Step {
             Err(rusqlite::Error::SqliteFailure(error, _))
                 if error.code == rusqlite::ErrorCode::ConstraintViolation =>
             {
-                Err(WorkflowError::Interrupted(format!("another runner recorded step {position}")))
+                Err(WorkflowError::Interrupted(
+                    format!("another runner recorded step {position}").into(),
+                ))
             }
             Err(error) => Err(error.into()),
         }
@@ -286,9 +300,10 @@ fn encode<T: Serialize>(value: &T, what: impl FnOnce() -> String) -> Result<Stri
 /// dropped it. Nobody knows then whether it was done, or recorded, so it is
 /// not a failure to undo the other steps for (`L9-F52`).
 fn unfinished(position: u64, name: &str) -> WorkflowError {
-    WorkflowError::Interrupted(format!(
+    let why = format!(
         "step {position}, `{name}`, was stopped before it ended, so whether it was done is unknown"
-    ))
+    );
+    WorkflowError::Interrupted(why.into())
 }
 
 impl WorkflowContext {
@@ -368,7 +383,7 @@ impl WorkflowContext {
         if ok {
             decode(&result, || format!("the result of step {}, `{name}`", self.position))
         } else {
-            Err(WorkflowError::Failed(result))
+            Err(WorkflowError::Failed(result.into()))
         }
     }
 
@@ -399,7 +414,7 @@ impl WorkflowContext {
     where
         T: Serialize + DeserializeOwned,
         F: FnOnce(String) -> Fut,
-        Fut: Future<Output = Result<T, String>>,
+        Fut: Future<Output = Result<T, AppError>>,
     {
         let result = self.run_step(name, work).await;
         self.noted(result)
@@ -409,7 +424,7 @@ impl WorkflowContext {
     where
         T: Serialize + DeserializeOwned,
         F: FnOnce(String) -> Fut,
-        Fut: Future<Output = Result<T, String>>,
+        Fut: Future<Output = Result<T, AppError>>,
     {
         let (position, entry) = self.next(name)?;
         if let Some(entry) = entry {
@@ -419,7 +434,7 @@ impl WorkflowContext {
         let ended = work(format!("{}:{position}", self.id)).await;
         let (text, answer) = match ended {
             Ok(value) => (step.encoded(&value), Ok(value)),
-            Err(error) => (Ok(error.clone()), Err(WorkflowError::Failed(error))),
+            Err(error) => (Ok(error.to_string()), Err(WorkflowError::Failed(error))),
         };
         let ok = answer.is_ok();
         let recorded = match text {
@@ -466,7 +481,7 @@ impl WorkflowContext {
     ) -> Result<T, WorkflowError>
     where
         T: Serialize + DeserializeOwned + Send + 'static,
-        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String> + Send + 'static,
+        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, AppError> + Send + 'static,
     {
         let result = self.run_transactional(name, work).await;
         self.noted(result)
@@ -475,7 +490,7 @@ impl WorkflowContext {
     async fn run_transactional<T, F>(&mut self, name: &str, work: F) -> Result<T, WorkflowError>
     where
         T: Serialize + DeserializeOwned + Send + 'static,
-        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, String> + Send + 'static,
+        F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, AppError> + Send + 'static,
     {
         let (position, entry) = self.next(name)?;
         if let Some(entry) = entry {
@@ -499,7 +514,7 @@ impl WorkflowContext {
                 }
                 Err(error) => {
                     transaction.rollback()?;
-                    let recorded = step.record(connection, &error, false);
+                    let recorded = step.record(connection, &error.to_string(), false);
                     recorded.and(Err(WorkflowError::Failed(error)))
                 }
             })
@@ -524,10 +539,10 @@ impl WorkflowContext {
         let failure = match undone {
             Ok(Ok(())) => None,
             Ok(Err(error)) => Some(error),
-            Err(payload) => Some(unwound(&*payload, "it panicked")),
+            Err(payload) => Some(unwound(&*payload, "it panicked").into()),
         };
         if let Some(error) = failure {
-            return Err(WorkflowError::Failed(format!("`{name}`: {error}")));
+            return Err(WorkflowError::Failed(format!("`{name}`: {error}").into()));
         }
         let step = self.begin(position, &step);
         let recorded =
@@ -545,7 +560,7 @@ impl WorkflowContext {
     pub fn compensate<F, Fut>(&mut self, name: &str, undo: F)
     where
         F: FnOnce(String) -> Fut + Send + 'static,
-        Fut: Future<Output = Result<(), String>> + Send + 'static,
+        Fut: Future<Output = Result<(), AppError>> + Send + 'static,
     {
         self.compensations.push((name.to_owned(), Box::new(move |key| Box::pin(undo(key)))));
     }
@@ -1100,7 +1115,7 @@ impl LocalEngine {
             }
             match result {
                 Err(WorkflowError::Failed(error)) => {
-                    self.compensate(&mut context, &error, attempt).await.map(|()| None)
+                    self.compensate(&mut context, &error.to_string(), attempt).await.map(|()| None)
                 }
                 result => Ok(Some(result)),
             }
@@ -1192,7 +1207,8 @@ impl LocalEngine {
                     }
                     let wake = self.now().saturating_add(ms(Jobs::backoff(retries + 1)));
                     let wake = as_i64(wake);
-                    self.settle(held, COMPENSATION_FAILED, [why.into(), wake.into()]).await?;
+                    self.settle(held, COMPENSATION_FAILED, [why.to_string().into(), wake.into()])
+                        .await?;
                     return Ok(());
                 }
                 Err(fault) => return self.undo_stopped(held, &fault, attempt).await,

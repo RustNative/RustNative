@@ -89,7 +89,8 @@ async fn sign_up(
     if credentials.password.expose().chars().count() < 8 {
         return Err(ServerError::bad_request("A password needs at least 8 characters"));
     }
-    let hash = password::hash(credentials.password.expose()).map_err(ServerError::internal)?;
+    let hash = password::hash(credentials.password.expose())
+        .map_err(|error| ServerError::internal(error.to_string()))?;
     let stored = name.clone();
     let id = db
         .write(move |connection| {

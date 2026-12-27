@@ -520,7 +520,8 @@ its pins. Write an internationalized name in its ASCII form (`xn--…`).
 
 - `Operation<P, R>` covers a long-running operation (`C87`). It has a goal,
   progress reports, cancellation, a result, and a store for components to
-  select. Starting a new goal pre-empts the running one, whose progress
+  select. Work that fails leaves its own error in the state
+  (`OperationState::Failed`, a `rustnative_core::AppError`). Starting a new goal pre-empts the running one, whose progress
   reports then go nowhere.
 - `StateMachine<S>` is a state machine on an enum (`C10`).
   - Entering a state can start work in its `StateScope`, and leaving the

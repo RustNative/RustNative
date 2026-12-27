@@ -17,7 +17,7 @@ use bytes::Bytes;
 use http::Request;
 use rustnative_server::assets::{self, Asset};
 use rustnative_server::deploy::{
-    DeploymentAdapter, LocalAdapter, Revision, TrafficSplitter, container,
+    DeployError, DeploymentAdapter, LocalAdapter, Revision, TrafficSplitter, container,
 };
 use rustnative_server::{Json, Security, ServerApp, get};
 
@@ -56,7 +56,10 @@ async fn revisions_are_previewed_promoted_by_percentage_and_rolled_back() {
     let adapter = LocalAdapter::default().with_preview_token(PREVIEW_TOKEN);
     adapter.deploy(revision("r1").await).await.unwrap();
     adapter.deploy(revision("r2").await).await.unwrap();
-    assert!(adapter.deploy(revision("r1").await).await.is_err(), "revisions are immutable");
+    let again = adapter.deploy(revision("r1").await).await;
+    assert_eq!(again, Err(DeployError::Exists("r1".into())), "revisions are immutable");
+    assert_eq!(adapter.promote("r9", 30).await, Err(DeployError::NoRevision("r9".into())));
+    assert_eq!(adapter.rollback().await, Err(DeployError::NoPrevious));
 
     // r2 is a preview: only a request that names it reaches it.
     for n in 0..20 {

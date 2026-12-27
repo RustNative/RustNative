@@ -837,7 +837,50 @@ pub mod wagi {
     reason = "the edge host's `rn_http` imports are foreign functions; only the `wasi` build has them"
 )]
 pub mod outbound {
+    use rustnative_core::{AppError, ServiceError};
     use serde_json::{Value, json};
+
+    /// Why a request was not answered.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    #[non_exhaustive]
+    pub enum SendError {
+        /// Nothing was sent: the method could break the request head.
+        Method(ServiceError),
+        /// Nothing was sent: the URL could break the request head. It is the
+        /// URL as it was given.
+        Url(String),
+        /// Nothing was sent: a header could break the request head.
+        Header(ServiceError),
+        /// Nothing was sent: a header of this name is written by
+        /// [`send`] itself.
+        Reserved(String),
+        /// It could not be sent, or no whole answer came.
+        NoAnswer(AppError),
+    }
+
+    impl std::fmt::Display for SendError {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Method(error) | Self::Header(error) => write!(formatter, "{error}"),
+                Self::Url(url) => write!(formatter, "{url:?} cannot be a request target"),
+                Self::Reserved(name) => write!(
+                    formatter,
+                    "the header {name} is written here, from the URL and the body"
+                ),
+                Self::NoAnswer(error) => write!(formatter, "{error}"),
+            }
+        }
+    }
+
+    impl std::error::Error for SendError {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            match self {
+                Self::Method(error) | Self::Header(error) => Some(error),
+                Self::NoAnswer(error) => Some(error.as_error()),
+                Self::Url(_) | Self::Reserved(_) => None,
+            }
+        }
+    }
 
     /// A response: status, headers (names lowercased), and body as text.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -866,18 +909,15 @@ pub mod outbound {
         url: &str,
         headers: &[(&str, &str)],
         body: &str,
-    ) -> Result<Reply, String> {
-        rustnative_core::Method::parse(method).map_err(|error| error.to_string())?;
+    ) -> Result<Reply, SendError> {
+        rustnative_core::Method::parse(method).map_err(SendError::Method)?;
         if url.chars().any(|c| c.is_control() || c.is_whitespace()) {
-            return Err(format!("{url:?} cannot be a request target"));
+            return Err(SendError::Url(url.to_owned()));
         }
         for (name, value) in headers {
-            rustnative_core::services::check_header(name, value)
-                .map_err(|error| error.to_string())?;
+            rustnative_core::services::check_header(name, value).map_err(SendError::Header)?;
             if crate::framing::is_the_writer_s(name) {
-                return Err(format!(
-                    "the header {name} is written here, from the URL and the body"
-                ));
+                return Err(SendError::Reserved((*name).to_owned()));
             }
         }
         let request = json!({
@@ -886,12 +926,12 @@ pub mod outbound {
             "headers": headers.iter().map(|(name, value)| [name, value]).collect::<Vec<_>>(),
             "body": body,
         });
-        let reply = transport(&request)?;
+        let reply = transport(&request).map_err(SendError::NoAnswer)?;
         let status =
             reply["status"].as_u64().and_then(|code| u16::try_from(code).ok()).unwrap_or(0);
         let body = reply["body"].as_str().unwrap_or_default().to_owned();
         if status == 0 {
-            return Err(body);
+            return Err(SendError::NoAnswer(body.into()));
         }
         let headers = reply["headers"]
             .as_array()
@@ -912,13 +952,12 @@ pub mod outbound {
     }
 
     #[cfg(target_os = "wasi")]
-    fn transport(request: &Value) -> Result<Value, String> {
+    fn transport(request: &Value) -> Result<Value, AppError> {
         let bytes = request.to_string().into_bytes();
         // SAFETY: the host reads `len` bytes at `request`, which this slice
         // owns for the call.
         let length = unsafe { rn_http_send(bytes.as_ptr(), bytes.len()) };
-        let length =
-            usize::try_from(length).map_err(|_| "the host refused the request".to_owned())?;
+        let length = usize::try_from(length).map_err(|_| "the host refused the request")?;
         let mut buffer = vec![0u8; length];
         // SAFETY: the host writes at most `capacity` bytes into `buffer`,
         // which is that long.
@@ -926,12 +965,13 @@ pub mod outbound {
         if read < 0 {
             return Err("the host lost the response".into());
         }
-        serde_json::from_slice(&buffer).map_err(|error| rustnative_core::log::json_error(&error))
+        serde_json::from_slice(&buffer)
+            .map_err(|error| rustnative_core::log::json_error(&error).into())
     }
 
     #[cfg(not(target_os = "wasi"))]
-    fn transport(request: &Value) -> Result<Value, String> {
-        exchange(request).map_err(|error| error.to_string())
+    fn transport(request: &Value) -> Result<Value, AppError> {
+        Ok(exchange(request)?)
     }
 
     /// Where an `http://` URL is: the authority as `Host` names it, that
@@ -1026,7 +1066,10 @@ pub mod outbound {
                 }
             });
             assert_eq!(super::send("GET", &url, &[], "").unwrap().body, "ok");
-            assert!(super::send("GET", &url, &[], "").is_err_and(|e| e.contains("cut short")));
+            assert!(
+                super::send("GET", &url, &[], "")
+                    .is_err_and(|e| e.to_string().contains("cut short"))
+            );
             server.join().unwrap();
         }
 
@@ -1055,7 +1098,10 @@ pub mod outbound {
         fn a_header_that_frames_the_request_is_refused() {
             for name in ["Content-Length", "transfer-encoding", "Host", "Connection", "TE"] {
                 let refused = super::send("POST", "http://127.0.0.1:9/", &[(name, "0")], "x");
-                assert!(refused.is_err_and(|error| error.contains("is written here")), "{name}");
+                assert!(
+                    refused.is_err_and(|error| error.to_string().contains("is written here")),
+                    "{name}"
+                );
             }
         }
 
@@ -1065,15 +1111,15 @@ pub mod outbound {
             let url = "http://127.0.0.1:9/";
             assert!(
                 super::send("GET", url, &[("x-a", "1\r\nX-Injected: yes")], "")
-                    .is_err_and(|e| e.contains("control"))
+                    .is_err_and(|e| e.to_string().contains("control"))
             );
             assert!(
                 super::send("GET / HTTP/1.1\r\nX:", url, &[], "")
-                    .is_err_and(|e| e.contains("method"))
+                    .is_err_and(|e| e.to_string().contains("method"))
             );
             assert!(
                 super::send("GET", "http://127.0.0.1:9/ HTTP/1.1\r\nX: y", &[], "")
-                    .is_err_and(|e| e.contains("target"))
+                    .is_err_and(|e| e.to_string().contains("target"))
             );
         }
     }

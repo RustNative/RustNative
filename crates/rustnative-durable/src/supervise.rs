@@ -4,16 +4,16 @@
 
 use std::future::Future;
 
-use rustnative_core::SupervisionPolicy;
 use rustnative_core::panic::{catch_async, is_cancellation, panic_message};
+use rustnative_core::{AppError, SupervisionPolicy};
 
 /// What happened to a supervised worker.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerEvent {
     /// It started (the attempt, from 1).
     Started(u32),
-    /// It failed, with why.
-    Failed(String),
+    /// It failed, with the worker's own error, or what its panic said.
+    Failed(AppError),
     /// It finished on its own.
     Finished,
     /// The policy gave up.
@@ -40,7 +40,7 @@ pub(crate) fn unwound(payload: &(dyn std::any::Any + Send), panicked: &str) -> S
 pub async fn supervise<F, Fut>(policy: SupervisionPolicy, make: F) -> Vec<WorkerEvent>
 where
     F: Fn() -> Fut,
-    Fut: Future<Output = Result<(), String>> + Send,
+    Fut: Future<Output = Result<(), AppError>> + Send,
 {
     let mut history = Vec::new();
     let mut attempt = 0;
@@ -53,7 +53,7 @@ where
                 break;
             }
             Ok(Err(error)) => error,
-            Err(panic) => unwound(&*panic, &panic_text(&*panic)),
+            Err(panic) => unwound(&*panic, &panic_text(&*panic)).into(),
         };
         history.push(WorkerEvent::Failed(error));
         if let Some(delay) = policy.restart_delay(attempt) {

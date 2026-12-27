@@ -698,6 +698,7 @@ dependencies = [
 name = "device-desired"
 version = "0.1.0"
 dependencies = [
+ "rustnative-core",
  "rustnative-sync",
  "serde",
  "tokio",

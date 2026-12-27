@@ -161,7 +161,7 @@ each protection and the test that holds it.
 | Piece | What it is |
 |---|---|
 | `Sessions` | Sessions in an AES-256-GCM sealed cookie. `Session::sign_in(&principal)` signs a person in, in a new session: nothing of the last one stays but what `sign_in_keeping` names. A session that ended stays ended for this process until it restarts; give several instances one store (`with_ended`, `DatabaseEnded`). When the store cannot be read, the answer to every request that comes with a session is its error, on public routes, sign-in and sign-out too; the browser keeps its cookie, and visitors without a session are answered. When it cannot be written, so is the answer to signing in or out |
-| `password::hash` / `verify` | Argon2id |
+| `password::hash` / `verify` | Argon2id. `hash` fails with a `PasswordError` |
 | `TokenSigner` | HMAC-signed bearer tokens, for native clients |
 | `Passkeys` | WebAuthn registration and sign-in, ES256 with `none` attestation (`C52-2`). A challenge is for one session, one ceremony, and one person, once. Store each credential's id as unique, and refuse a registration whose id is stored already: the application holds them, so `register` cannot check it |
 | `OAuthClient` | Authorization code with PKCE, over the core `HttpService`; with the `openid` scope, who signed in, verified (`Tokens::identity`). `start` keeps what `finish` checks in the session. Public clients only: it sends no client secret. With several providers, give each its own `redirect_uri` and callback route, unless every one of them has `sends_iss`; this is not checked |
@@ -360,7 +360,8 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   sent, base64 and escapes included.
 - `serverless::outbound::send` refuses the headers it writes itself
   (`content-length`, `transfer-encoding`, `host`, `connection`, …), and a URL
-  with a name or password in it.
+  with a name or password in it. A `SendError` says which of them it was, or
+  that no answer came.
 - `breaking_changes` also compares map values, listed values, tuples, and who
   may call an operation, and names any keyword it does not know that differs.
 - The TypeScript client's names: a title or an operation id that means
@@ -436,7 +437,9 @@ removes or changes in other tables, and what a trigger writes.
 - `enqueue_in(transaction, …)` stores a job with the rows it belongs to, or
   neither.
 - A failed job retries with exponential backoff, then is kept as `dead`
-  with its error.
+  with what its error said. `Job::run` fails with a
+  `rustnative_core::AppError`: `?` makes one of every error, and `.into()`
+  of a text.
 - `Schedule` supports cron-style recurring work.
 - `ServerApp::inspection` answers the Milestone 44 protocol's `jobs`
   request at `POST /__inspect`, to a policy's principals.

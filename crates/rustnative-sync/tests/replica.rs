@@ -156,13 +156,13 @@ impl Record for NoteV2 {
     fn id(&self) -> String {
         self.id.clone()
     }
-    fn upgrade(from: u32, mut value: Value) -> Result<Value, String> {
+    fn upgrade(from: u32, mut value: Value) -> Result<Value, rustnative_core::AppError> {
         if from == 1 {
             value["title"] = value["text"].take();
             value["pinned"] = json!(false);
             Ok(value)
         } else {
-            Err(format!("no upgrade from {from}"))
+            Err(format!("no upgrade from {from}").into())
         }
     }
 }

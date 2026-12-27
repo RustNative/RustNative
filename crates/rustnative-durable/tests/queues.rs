@@ -343,7 +343,7 @@ impl Job for Work {
     const KIND: &'static str = "work";
     const MAX_ATTEMPTS: u32 = ATTEMPTS;
 
-    async fn run(&self, context: &JobContext) -> Result<(), String> {
+    async fn run(&self, context: &JobContext) -> Result<(), rustnative_core::AppError> {
         let ran = |id: String| RAN.lock().unwrap().push((self.queue.clone(), id));
         match self.item.as_str() {
             "panics" => panic!("a poison job"),

@@ -28,6 +28,21 @@
 //! protection, a content security policy with a nonce, secure cookies,
 //! rate limiting, a body size limit, and escaping [`Html`] are on unless an
 //! application turns them off.
+//!
+//! # Migration (2026-12, typed errors)
+//!
+//! No function answers with a text for an error; each error says what the text
+//! said.
+//!
+//! - [`jobs::Job::run`] returns a `rustnative_core::AppError`: `?` makes one of
+//!   every error, `.into()` of a text. What the queue keeps is its text.
+//! - [`deploy::DeploymentAdapter`]'s methods return a [`deploy::DeployError`]:
+//!   the revision exists, there is none of the name, there is no previous one,
+//!   or `Other` with the adapter's own error.
+//! - `auth::password::hash` returns a `PasswordError`,
+//!   `serverless::outbound::send` a `SendError`, and the web page's `font` a
+//!   `rustnative_web::fonts::FontError`.
+//! - [`db::DbError`] answers `source()` with SQLite's error.
 
 #![deny(missing_docs)]
 // Only the edge host's imports (`serverless::outbound`, `serverless::kv`,

@@ -60,6 +60,15 @@
 //!   ([`rustnative_core::wire::WirePlace`]) and `HostFacts` a field `traits`
 //!   ([`rustnative_core::wire::WireTraits`]), which code that builds one sets
 //!   (`None`, `WireTraits::default()`: what it was).
+//!
+//! # Migration notes (2026-12, typed errors)
+//!
+//! - [`device::Actuate::apply`], [`device::DeviceModel::from_resources`] and
+//!   [`Record::upgrade`] return a `rustnative_core::AppError`: `?` makes one of
+//!   every error, `.into()` of a text.
+//! - `DeviceAgent::reconcile` returns a [`device::DeviceError`]. It may grow
+//!   (`#[non_exhaustive]`), and `Refused` holds the actuator's own error.
+//! - [`SyncError::Unreachable`] holds an `AppError`.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

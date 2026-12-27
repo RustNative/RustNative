@@ -22,7 +22,7 @@ use std::time::Duration;
 use crate::clock::{WallClock, ms};
 use crate::supervise::unwound;
 use rustnative_core::panic::catch_async;
-use rustnative_core::{HttpRequest, HttpService, Method};
+use rustnative_core::{AppError, HttpRequest, HttpService, Method, ServiceError};
 use rustnative_server::auth::Principal;
 use rustnative_server::handler::{Guarded, MethodRouter};
 use rustnative_server::{Json, Path, ServerApp, ServerError, get, post};
@@ -85,7 +85,7 @@ impl RemoteState {
             Self::Succeeded { result } => {
                 OperationState::Succeeded(serde_json::from_value(result.clone())?)
             }
-            Self::Failed { error } => OperationState::Failed(error.clone()),
+            Self::Failed { error } => OperationState::Failed(error.clone().into()),
             Self::Cancelled => OperationState::Cancelled,
         })
     }
@@ -179,7 +179,7 @@ impl Operations {
     pub fn start<F, Fut>(&self, owner: &str, goal: &str, work: F) -> String
     where
         F: FnOnce(Reporter) -> Fut,
-        Fut: Future<Output = Result<Value, String>> + Send + 'static,
+        Fut: Future<Output = Result<Value, AppError>> + Send + 'static,
     {
         let id = rustnative_server::random_token(16);
         let state =
@@ -196,7 +196,7 @@ impl Operations {
             if !state.is_finished() {
                 *state = match outcome {
                     Ok(Ok(result)) => RemoteState::Succeeded { result },
-                    Ok(Err(error)) => RemoteState::Failed { error },
+                    Ok(Err(error)) => RemoteState::Failed { error: error.to_string() },
                     Err(payload) => {
                         RemoteState::Failed { error: unwound(&*payload, "the operation panicked") }
                     }
@@ -280,9 +280,54 @@ impl Operations {
     }
 }
 
-fn with_headers(mut request: HttpRequest, headers: &[(&str, &str)]) -> Result<HttpRequest, String> {
+/// Why a server did not say where an operation is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RemoteError {
+    /// Nothing was sent: a header cannot be sent.
+    Header(ServiceError),
+    /// The server is unreachable.
+    Unreachable(ServiceError),
+    /// The server answered with another status than `200`: `404` when it
+    /// does not know the operation (for this principal).
+    Status {
+        /// The status.
+        status: u16,
+        /// The operation.
+        id: String,
+    },
+    /// The answer is not a [`RemoteState`]; what is wrong with it, without
+    /// quoting it.
+    NotAState(String),
+}
+
+impl std::fmt::Display for RemoteError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Header(error) | Self::Unreachable(error) => write!(formatter, "{error}"),
+            Self::Status { status, id } => {
+                write!(formatter, "the server answered {status} for operation {id}")
+            }
+            Self::NotAState(error) => formatter.write_str(error),
+        }
+    }
+}
+
+impl std::error::Error for RemoteError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Header(error) | Self::Unreachable(error) => Some(error),
+            Self::Status { .. } | Self::NotAState(_) => None,
+        }
+    }
+}
+
+fn with_headers(
+    mut request: HttpRequest,
+    headers: &[(&str, &str)],
+) -> Result<HttpRequest, RemoteError> {
     for (name, value) in headers {
-        request = request.header(*name, *value).map_err(|error| error.to_string())?;
+        request = request.header(*name, *value).map_err(RemoteError::Header)?;
     }
     Ok(request)
 }
@@ -292,17 +337,17 @@ async fn state_of(
     base: &str,
     id: &str,
     headers: &[(&str, &str)],
-) -> Result<RemoteState, String> {
+) -> Result<RemoteState, RemoteError> {
     let request = with_headers(
         HttpRequest::get(format!("{}/_ops/{id}", base.trim_end_matches('/'))),
         headers,
     )?;
-    let response = http.execute(request).await.map_err(|error| error.to_string())?;
+    let response = http.execute(request).await.map_err(RemoteError::Unreachable)?;
     if response.status() != 200 {
-        return Err(format!("the server answered {} for operation {id}", response.status()));
+        return Err(RemoteError::Status { status: response.status(), id: id.to_owned() });
     }
     serde_json::from_slice(response.body_bytes())
-        .map_err(|error| rustnative_core::log::json_error(&error))
+        .map_err(|error| RemoteError::NotAState(rustnative_core::log::json_error(&error)))
 }
 
 /// Follows operation `id` on the server at `base` until it is over. Calls
@@ -319,7 +364,7 @@ pub async fn follow(
     headers: &[(&str, &str)],
     poll: Duration,
     mut on_state: impl FnMut(&RemoteState),
-) -> Result<RemoteState, String> {
+) -> Result<RemoteState, RemoteError> {
     let mut last: Option<RemoteState> = None;
     loop {
         let state = state_of(http, base, id, headers).await?;
@@ -345,16 +390,16 @@ pub async fn cancel(
     base: &str,
     id: &str,
     headers: &[(&str, &str)],
-) -> Result<(), String> {
+) -> Result<(), RemoteError> {
     let request = with_headers(
         HttpRequest::new(Method::Post, format!("{}/_ops/{id}/cancel", base.trim_end_matches('/'))),
         headers,
     )?;
-    let response = http.execute(request).await.map_err(|error| error.to_string())?;
+    let response = http.execute(request).await.map_err(RemoteError::Unreachable)?;
     if response.status() == 200 {
         Ok(())
     } else {
-        Err(format!("the server answered {} for operation {id}", response.status()))
+        Err(RemoteError::Status { status: response.status(), id: id.to_owned() })
     }
 }
 

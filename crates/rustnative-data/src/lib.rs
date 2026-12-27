@@ -108,6 +108,17 @@
 //! - **[`Constraints::max_delay`]** replaces `deadline`, and counts from when
 //!   the job is scheduled, as Android's scheduler always did. A
 //!   [`BackgroundWork`] job that was given `now + delay` is given `delay`.
+//!
+//! # Migration notes (2026-12, typed errors)
+//!
+//! - [`document::Document::read`], a step of [`Migrations`],
+//!   [`ImageDecoder::decode`] and the work of [`Operation::start`] fail with a `rustnative_core::AppError`:
+//!   `?` makes one of every error, `.into()` of a text.
+//! - `OperationState::Failed` and `DocumentError::Format` hold one, and so does
+//!   `MigrationError::error`, which was the text `message`. `DocumentError` may
+//!   grow (`#[non_exhaustive]`).
+//! - Their `source()` is that error. The error of JSON that does not decode is
+//!   not kept, since it quotes the value.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

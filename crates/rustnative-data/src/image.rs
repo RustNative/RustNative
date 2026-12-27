@@ -50,7 +50,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use rustnative_core::{ComponentContext, HttpRequest, HttpService, ImageData};
+use rustnative_core::{AppError, ComponentContext, HttpRequest, HttpService, ImageData};
 
 use crate::http::no_store;
 use crate::mutation::Owner;
@@ -78,7 +78,7 @@ pub trait ImageDecoder: Send + Sync {
     /// # Errors
     ///
     /// The bytes are not an image this decoder reads.
-    fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, String>;
+    fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, AppError>;
 
     /// The width and height `bytes` declare, when the decoder can read them
     /// without decoding. The loader then sizes `fit` from the real image;
@@ -140,7 +140,7 @@ pub fn subsample(width: u32, height: u32, target: (u32, u32), max_pixels: u64) -
 pub struct PortableDecoder;
 
 /// A PPM's width, height, and where its pixels start.
-fn ppm_header(bytes: &[u8]) -> Result<(u32, u32, usize), String> {
+fn ppm_header(bytes: &[u8]) -> Result<(u32, u32, usize), AppError> {
     let mut fields = Vec::new();
     let mut at = 0;
     while fields.len() < 4 {
@@ -157,7 +157,7 @@ fn ppm_header(bytes: &[u8]) -> Result<(u32, u32, usize), String> {
         fields.push(String::from_utf8_lossy(&bytes[start..at]).into_owned());
     }
     at += 1; // the single whitespace byte before the pixels
-    let number = |field: &str| field.parse::<u32>().map_err(|_| "a bad PPM header".to_owned());
+    let number = |field: &str| field.parse::<u32>().map_err(|_| AppError::from("a bad PPM header"));
     if fields[0] != "P6" || number(&fields[3])? != 255 {
         return Err("only 8-bit binary PPM is supported".into());
     }
@@ -169,7 +169,7 @@ impl ImageDecoder for PortableDecoder {
         ppm_header(bytes).ok().map(|(width, height, _)| (width, height))
     }
 
-    fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, String> {
+    fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, AppError> {
         let (width, height, at) = ppm_header(bytes)?;
         let pixels = bytes.get(at..).ok_or("a truncated PPM image")?;
         let index = |x: u32, y: u32| {
@@ -194,7 +194,7 @@ impl ImageDecoder for PortableDecoder {
                 rgba.push(255);
             }
         }
-        ImageData::rgba(out_width, out_height, rgba, false).map_err(|error| error.to_string())
+        Ok(ImageData::rgba(out_width, out_height, rgba, false)?)
     }
 }
 
@@ -554,7 +554,7 @@ impl ImageLoader {
                     let pixels = u64::from(image.width()) * u64::from(image.height());
                     if image.width() > limit || image.height() > limit || pixels > Self::MAX_PIXELS
                     {
-                        return Err("the decoder ignored the size it was given".to_owned());
+                        return Err(AppError::from("the decoder ignored the size it was given"));
                     }
                     Ok(image)
                 };
@@ -574,7 +574,7 @@ impl ImageLoader {
                     return Err(QueryError::fatal(format!("{url} answered {}", response.status())));
                 }
                 let bytes = response.body_bytes();
-                let image = decode(bytes).map_err(QueryError::fatal)?;
+                let image = decode(bytes).map_err(|error| QueryError::fatal(error.to_string()))?;
                 if let Some(entry) = entry.filter(|_| !no_store(response.headers())) {
                     entry.write(&url, bytes, budget);
                 }

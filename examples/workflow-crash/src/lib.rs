@@ -56,12 +56,10 @@ impl Workflow for Fulfil {
             let amount = order.amount;
             context
                 .transactional_step(step, move |transaction| {
-                    transaction
-                        .execute(
-                            "INSERT INTO effects (step, order_id, amount) VALUES (?1, ?2, ?3)",
-                            rusqlite::params![step, order_id, amount],
-                        )
-                        .map_err(|error| error.to_string())?;
+                    transaction.execute(
+                        "INSERT INTO effects (step, order_id, amount) VALUES (?1, ?2, ?3)",
+                        rusqlite::params![step, order_id, amount],
+                    )?;
                     maybe_crash("inside", step);
                     Ok(())
                 })

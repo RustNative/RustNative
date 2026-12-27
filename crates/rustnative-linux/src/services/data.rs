@@ -8,7 +8,7 @@ use std::rc::Rc;
 use gtk::gdk_pixbuf;
 use gtk::gio;
 use gtk::prelude::*;
-use rustnative_core::ImageData;
+use rustnative_core::{AppError, ImageData};
 use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
 
 /// The device's conditions: the network from GIO's network monitor
@@ -106,14 +106,17 @@ fn load(
     bytes: &[u8],
     fit: Option<(u32, u32)>,
     probe: bool,
-) -> (Result<gdk_pixbuf::Pixbuf, String>, Declared) {
+) -> (Result<gdk_pixbuf::Pixbuf, AppError>, Declared) {
     let declared = Rc::new(Cell::new(Declared::default()));
     let seen = Rc::clone(&declared);
     // The loader is chosen from the bytes before it is given any, so one
     // not known to report its size first never sees them.
     let (mime, _) = gio::content_type_guess(None::<&std::path::Path>, bytes);
     let Ok(loader) = gdk_pixbuf::PixbufLoader::with_mime_type(&mime) else {
-        return (Err(format!("not an image gdk-pixbuf reads ({mime})")), Declared::default());
+        return (
+            Err(format!("not an image gdk-pixbuf reads ({mime})").into()),
+            Declared::default(),
+        );
     };
     let name = loader.format().and_then(|format| format.name()).unwrap_or_default();
     if !SIZE_FIRST.contains(&name.as_str()) {
@@ -127,7 +130,8 @@ fn load(
             Err(format!(
                 "{name} images are not decoded: the loader is not known to report its size \
                  before it allocates"
-            )),
+            )
+            .into()),
             Declared::default(),
         );
     }
@@ -165,8 +169,8 @@ fn load(
     let closed = loader.close();
     let pixbuf = written
         .and(closed)
-        .map_err(|error| error.to_string())
-        .and_then(|()| loader.pixbuf().ok_or_else(|| "gdk-pixbuf decoded no image".to_owned()));
+        .map_err(AppError::from)
+        .and_then(|()| loader.pixbuf().ok_or_else(|| "gdk-pixbuf decoded no image".into()));
     (pixbuf, declared.get())
 }
 
@@ -175,7 +179,7 @@ impl ImageDecoder for PixbufDecoder {
         load(bytes, None, true).1.size
     }
 
-    fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, String> {
+    fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, AppError> {
         let (pixbuf, declared) = load(bytes, fit, false);
         if let (Some(decoded), Some((width, height))) = (declared.refused, declared.size) {
             // The same size where no smaller one was asked for.
@@ -190,14 +194,11 @@ impl ImageDecoder for PixbufDecoder {
                 decoded.0,
                 decoded.1,
                 ImageLoader::MAX_PIXELS
-            ));
+            )
+            .into());
         }
         let pixbuf = pixbuf?;
-        let pixbuf = if pixbuf.has_alpha() {
-            pixbuf
-        } else {
-            pixbuf.add_alpha(false, 0, 0, 0).map_err(|error| error.to_string())?
-        };
+        let pixbuf = if pixbuf.has_alpha() { pixbuf } else { pixbuf.add_alpha(false, 0, 0, 0)? };
         let width = u32::try_from(pixbuf.width()).map_err(|_| "a negative width")?;
         let height = usize::try_from(pixbuf.height()).map_err(|_| "a negative height")?;
         let stride = usize::try_from(pixbuf.rowstride()).map_err(|_| "a negative stride")?;
@@ -210,7 +211,7 @@ impl ImageDecoder for PixbufDecoder {
         }
         let height = u32::try_from(height).map_err(|_| "too tall")?;
         // gdk-pixbuf's RGBA is unpremultiplied.
-        ImageData::rgba(width, height, pixels, false).map_err(|error| error.to_string())
+        Ok(ImageData::rgba(width, height, pixels, false)?)
     }
 }
 

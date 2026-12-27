@@ -208,7 +208,14 @@ async fn a_push_the_database_refuses_is_accepted_in_no_part() {
     ada.put(&note("n1", "x")).unwrap();
     ada.put(&note("n2", "x")).unwrap();
     let error = ada.sync(&link).await.unwrap_err();
-    assert!(matches!(&error, SyncError::Unreachable(why) if why.contains("full")), "{error}");
+    let SyncError::Unreachable(why) = &error else { panic!("{error:?}") };
+    assert!(why.to_string().contains("full"), "{why}");
+    // ERR-1: SQLite's own error, not only its text.
+    let sqlite = why.as_error().source().and_then(|cause| cause.downcast_ref());
+    assert!(
+        matches!(sqlite, Some(rustnative_server::db::rusqlite::Error::SqliteFailure(..))),
+        "{why:?}"
+    );
     assert_eq!(ada.pending(), 2, "both are still to be sent");
     assert!(!woken.has_changed().unwrap(), "and nobody was told");
     let count = "SELECT count(*) FROM _sync_records";
@@ -287,7 +294,7 @@ impl SyncTransport for Breaking {
         let left = self.pulls.load(Ordering::Relaxed);
         self.pulls.store(left.saturating_sub(1), Ordering::Relaxed);
         if left == 0 {
-            return Err(SyncError::Unreachable("the line broke".to_owned()));
+            return Err(SyncError::Unreachable("the line broke".into()));
         }
         self.link.pull(pull).await
     }

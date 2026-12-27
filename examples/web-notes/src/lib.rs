@@ -525,7 +525,7 @@ pub mod local {
     #[async_trait::async_trait]
     impl Job for IndexNote {
         const KIND: &'static str = "index-note";
-        async fn run(&self, context: &JobContext) -> Result<(), String> {
+        async fn run(&self, context: &JobContext) -> Result<(), rustnative_core::AppError> {
             let id = self.id;
             context
                 .db
@@ -534,9 +534,8 @@ pub mod local {
                         .execute("UPDATE notes SET indexed = 1 WHERE id = ?1", [id])
                         .map_err(DbError::from)
                 })
-                .await
-                .map(|_| ())
-                .map_err(|error| error.to_string())
+                .await?;
+            Ok(())
         }
     }
 
@@ -562,7 +561,8 @@ pub mod local {
                 connection.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?;
             if users == 0 {
                 for (name, pass) in [("ada", "analytical engine"), ("grace", "compiler")] {
-                    let hash = password::hash(pass).map_err(DbError::Task)?;
+                    let hash =
+                        password::hash(pass).map_err(|error| DbError::Task(error.to_string()))?;
                     connection.execute(
                         "INSERT INTO users (name, password_hash) VALUES (?1, ?2)",
                         [name, hash.as_str()],

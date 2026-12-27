@@ -17,7 +17,7 @@ impl HttpService for InProcess {
     async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
         // As it is, not as the nearest method known here (`L9-F25`).
         let method = http::Method::from_bytes(request.method().as_str().as_bytes())
-            .map_err(|error| ServiceError::new(error.to_string()))?;
+            .map_err(ServiceError::from_error)?;
         // Only the path and query reach the application.
         let url = request.url();
         let path = url
@@ -30,7 +30,7 @@ impl HttpService for InProcess {
         }
         let request = builder
             .body(Bytes::copy_from_slice(request.body_bytes()))
-            .map_err(|error| ServiceError::new(error.to_string()))?;
+            .map_err(ServiceError::from_error)?;
         let response = self.0.handle(request, None).await;
         let headers = response
             .headers()

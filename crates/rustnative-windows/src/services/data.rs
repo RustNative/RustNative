@@ -4,7 +4,7 @@
 
 use std::marker::PhantomData;
 
-use rustnative_core::ImageData;
+use rustnative_core::{AppError, ImageData, ServiceError};
 use rustnative_data::{Conditions, ImageDecoder, ImageLoader, fitted};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICBitmapFrameDecode, IWICBitmapSource,
@@ -57,27 +57,31 @@ struct FirstFrame<'a> {
     _apartment: Apartment,
 }
 
+/// `error`, saying what Windows says of it, without its code.
+fn said(error: windows::core::Error) -> AppError {
+    ServiceError::new(error.message()).with_source(error).into()
+}
+
 /// The first frame of `bytes`. WIC reads only the headers to answer this.
-fn first_frame(bytes: &[u8]) -> Result<FirstFrame<'_>, String> {
+fn first_frame(bytes: &[u8]) -> Result<FirstFrame<'_>, AppError> {
     // The decoder runs on an executor thread, and WIC needs COM there: any
     // apartment will do, since its factory is free-threaded.
     let apartment = Apartment::any().map_err(|code| format!("COM is unavailable: 0x{code:08X}"))?;
-    let message = |error: windows::core::Error| error.message();
     // SAFETY: a documented CLSID and interface; no outer object.
     let factory: IWICImagingFactory =
         unsafe { CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER) }
-            .map_err(message)?;
+            .map_err(said)?;
     // SAFETY: each call is on a live WIC object; the stream reads `bytes`,
     // which the returned `FirstFrame` borrows for as long as it lives.
     unsafe {
-        let stream = factory.CreateStream().map_err(message)?;
-        stream.InitializeFromMemory(bytes).map_err(message)?;
+        let stream = factory.CreateStream().map_err(said)?;
+        stream.InitializeFromMemory(bytes).map_err(said)?;
         let decoder = factory
             .CreateDecoderFromStream(&stream, std::ptr::null(), WICDecodeMetadataCacheOnDemand)
-            .map_err(message)?;
-        let frame = decoder.GetFrame(0).map_err(message)?;
+            .map_err(said)?;
+        let frame = decoder.GetFrame(0).map_err(said)?;
         let (mut width, mut height) = (0, 0);
-        frame.GetSize(&raw mut width, &raw mut height).map_err(message)?;
+        frame.GetSize(&raw mut width, &raw mut height).map_err(said)?;
         Ok(FirstFrame { factory, frame, width, height, bytes: PhantomData, _apartment: apartment })
     }
 }
@@ -87,8 +91,7 @@ impl ImageDecoder for WicDecoder {
         first_frame(bytes).ok().map(|first| (first.width, first.height))
     }
 
-    fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, String> {
-        let error = |error: windows::core::Error| error.message();
+    fn decode(&self, bytes: &[u8], fit: Option<(u32, u32)>) -> Result<ImageData, AppError> {
         let first = first_frame(bytes)?;
         let (factory, frame, width, height) =
             (&first.factory, &first.frame, first.width, first.height);
@@ -100,7 +103,8 @@ impl ImageDecoder for WicDecoder {
             return Err(format!(
                 "a {out_width}x{out_height} image is over the limit of {} pixels",
                 ImageLoader::MAX_PIXELS
-            ));
+            )
+            .into());
         }
         // SAFETY: each call is on a live WIC object, which `first` keeps
         // alive while it borrows `bytes`.
@@ -108,13 +112,13 @@ impl ImageDecoder for WicDecoder {
             let source: IWICBitmapSource = if (out_width, out_height) == (width, height) {
                 frame.clone().into()
             } else {
-                let scaler = factory.CreateBitmapScaler().map_err(error)?;
+                let scaler = factory.CreateBitmapScaler().map_err(said)?;
                 scaler
                     .Initialize(frame, out_width, out_height, WICBitmapInterpolationModeFant)
-                    .map_err(error)?;
+                    .map_err(said)?;
                 scaler.into()
             };
-            let converter = factory.CreateFormatConverter().map_err(error)?;
+            let converter = factory.CreateFormatConverter().map_err(said)?;
             converter
                 .Initialize(
                     &source,
@@ -124,15 +128,15 @@ impl ImageDecoder for WicDecoder {
                     0.0,
                     WICBitmapPaletteTypeCustom,
                 )
-                .map_err(error)?;
+                .map_err(said)?;
             let stride = out_width.checked_mul(4).ok_or("too wide")?;
             let mut pixels = vec![
                 0_u8;
                 usize::try_from(u64::from(stride) * u64::from(out_height))
                     .map_err(|_| "too large")?
             ];
-            converter.CopyPixels(std::ptr::null(), stride, &mut pixels).map_err(error)?;
-            ImageData::rgba(out_width, out_height, pixels, false).map_err(|error| error.to_string())
+            converter.CopyPixels(std::ptr::null(), stride, &mut pixels).map_err(said)?;
+            Ok(ImageData::rgba(out_width, out_height, pixels, false)?)
         }
     }
 }

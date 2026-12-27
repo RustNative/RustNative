@@ -67,6 +67,7 @@ use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use rustnative_core::AppError;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -89,11 +90,11 @@ pub trait Record: Serialize + DeserializeOwned + Clone + PartialEq + Send + Sync
     /// # Errors
     ///
     /// When there is no path from `from`.
-    fn upgrade(from: u32, value: Value) -> Result<Value, String> {
+    fn upgrade(from: u32, value: Value) -> Result<Value, AppError> {
         if from == Self::VERSION {
             Ok(value)
         } else {
-            Err(format!("no upgrade from version {from}"))
+            Err(format!("no upgrade from version {from}").into())
         }
     }
 }
@@ -326,8 +327,8 @@ pub struct Waited {
 /// Why a sync did not complete.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncError {
-    /// The transport failed (offline); nothing was lost.
-    Unreachable(String),
+    /// The transport failed (offline), with its error; nothing was lost.
+    Unreachable(AppError),
     /// The server needs a newer application.
     NeedsUpgrade(u32),
     /// A record or snapshot could not be read or written.
@@ -346,7 +347,15 @@ impl std::fmt::Display for SyncError {
     }
 }
 
-impl std::error::Error for SyncError {}
+impl std::error::Error for SyncError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Unreachable(error) => Some(error.as_error()),
+            // A JSON error is text with the values taken out.
+            Self::NeedsUpgrade(_) | Self::Decode(_) => None,
+        }
+    }
+}
 
 /// How a replica talks to the server.
 #[async_trait::async_trait]
@@ -362,7 +371,7 @@ struct CollectionState {
     access: Access,
     version: u32,
     minimum_readable: u32,
-    upgrade: Arc<dyn Fn(u32, Value) -> Result<Value, String> + Send + Sync>,
+    upgrade: Arc<dyn Fn(u32, Value) -> Result<Value, AppError> + Send + Sync>,
     /// The database knows of it: see `SyncServer::with_database`.
     #[cfg(feature = "server")]
     stored: bool,
@@ -730,7 +739,7 @@ fn known(state: &CollectionState) -> Result<(), SyncError> {
         return Ok(());
     }
     Err(SyncError::Unreachable(
-        "this collection was added after `SyncServer::with_database`".to_owned(),
+        "this collection was added after `SyncServer::with_database`".into(),
     ))
 }
 

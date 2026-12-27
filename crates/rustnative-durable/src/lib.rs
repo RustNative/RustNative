@@ -18,6 +18,20 @@
 //!
 //! Everything but the actor contract and its edge adapter needs the
 //! `local` feature (the default): SQLite, and a multi-threaded runtime.
+//!
+//! # Migration (2026-12, typed errors)
+//!
+//! No function answers with a text for an error; each error says what the text
+//! said.
+//!
+//! - The work of `step`, `transactional_step`, `compensate`, `supervise` and
+//!   `Operations::start` fails with a `rustnative_core::AppError`: `?` makes
+//!   one of every error, `.into()` of a text.
+//! - `WorkflowError::Failed` and `Interrupted` hold an `AppError`. The journal
+//!   keeps its text only, so a replay answers with that text: decide by what
+//!   the error says, never by its type.
+//! - [`actor::StorageError`] holds an `AppError`; `LocalActorSystem::ask`
+//!   returns an `AskError`; `follow` and `cancel` return a `RemoteError`.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -33,13 +47,13 @@ pub mod supervise;
 #[cfg(feature = "local")]
 pub mod workflow;
 
-#[cfg(feature = "local")]
-pub use actor::LocalActorSystem;
 pub use actor::{Actor, ActorContext, Backend, Storage, StorageError};
+#[cfg(feature = "local")]
+pub use actor::{AskError, LocalActorSystem};
 #[cfg(feature = "local")]
 pub use events::{BatchResult, EventEnvelope, EventHandler, EventRunner};
 #[cfg(feature = "local")]
-pub use operations::{Operations, RemoteState, Reporter};
+pub use operations::{Operations, RemoteError, RemoteState, Reporter};
 pub use supervise::{WorkerEvent, supervise};
 #[cfg(feature = "local")]
 pub use workflow::{LocalEngine, Status, Workflow, WorkflowContext, WorkflowEngine, WorkflowError};

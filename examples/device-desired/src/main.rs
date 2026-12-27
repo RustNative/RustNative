@@ -11,7 +11,7 @@ use rustnative_sync::device::DeviceAgent;
 use rustnative_sync::mqtt::{Anonymous, MqttLimits, MqttServer};
 
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), rustnative_core::AppError> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:1883").await?;
     let address = listener.local_addr()?.to_string();
     tokio::spawn(MqttServer::new(Broker::new(), Anonymous, MqttLimits::default()).serve(listener));

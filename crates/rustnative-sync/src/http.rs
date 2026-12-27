@@ -66,30 +66,32 @@ impl HttpSync {
             .map_err(|error| SyncError::Decode(error.to_string()))?;
         let mut request = HttpRequest::new(Method::Post, format!("{}{path}", self.base))
             .header("content-type", "application/json")
-            .map_err(|error| SyncError::Unreachable(error.to_string()))?
+            .map_err(|error| SyncError::Unreachable(error.into()))?
             .body(body);
         for (name, value) in &self.headers {
             request = request
                 .header(name.clone(), value.expose().clone())
-                .map_err(|error| SyncError::Unreachable(error.to_string()))?;
+                .map_err(|error| SyncError::Unreachable(error.into()))?;
         }
         let response = self
             .http
             .execute(request)
             .await
-            .map_err(|error| SyncError::Unreachable(error.to_string()))?;
+            .map_err(|error| SyncError::Unreachable(error.into()))?;
         // What was asked is JSON, so it is the format that was refused.
         if response.status() == 415 {
-            return Err(SyncError::Unreachable(format!(
-                "it does not read sync bodies in format {FORMAT}, which this program writes: \
+            return Err(SyncError::Unreachable(
+                format!(
+                    "it does not read sync bodies in format {FORMAT}, which this program writes: \
                  update the older of the two"
-            )));
+                )
+                .into(),
+            ));
         }
         if !(200..300).contains(&response.status()) {
-            return Err(SyncError::Unreachable(format!(
-                "the server answered {}",
-                response.status()
-            )));
+            return Err(SyncError::Unreachable(
+                format!("the server answered {}", response.status()).into(),
+            ));
         }
         let answered = response.body_bytes();
         match serde_json::from_slice::<Enveloped<R>>(answered) {
@@ -189,7 +191,7 @@ pub mod server {
             catch(false, || {
                 let mut server = sync.lock().unwrap_or_else(PoisonError::into_inner);
                 if scope.is_cancelled() {
-                    return Err(SyncError::Unreachable("the request ended".to_owned()));
+                    return Err(SyncError::Unreachable("the request ended".into()));
                 }
                 work(&mut server)
             })

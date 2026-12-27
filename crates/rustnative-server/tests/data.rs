@@ -249,7 +249,7 @@ struct Welcome {
 #[async_trait::async_trait]
 impl Job for Welcome {
     const KIND: &'static str = "welcome";
-    async fn run(&self, _: &JobContext) -> Result<(), String> {
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
         RUNS.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
@@ -262,9 +262,9 @@ struct Flaky;
 impl Job for Flaky {
     const KIND: &'static str = "flaky";
     const MAX_ATTEMPTS: u32 = 2;
-    async fn run(&self, context: &JobContext) -> Result<(), String> {
+    async fn run(&self, context: &JobContext) -> Result<(), rustnative_core::AppError> {
         FLAKY.fetch_add(1, Ordering::SeqCst);
-        Err(format!("attempt {} failed", context.attempt))
+        Err(format!("attempt {} failed", context.attempt).into())
     }
 }
 

@@ -51,7 +51,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use rustnative_core::command::standard;
-use rustnative_core::{CommandId, FileDialogKind, FileDialogRequest, WindowId};
+use rustnative_core::{AppError, CommandId, FileDialogKind, FileDialogRequest, WindowId};
 use serde::{Deserialize, Serialize};
 
 use crate::history::History;
@@ -67,7 +67,7 @@ pub trait Document: Clone + PartialEq + 'static {
     /// # Errors
     ///
     /// Why the bytes are not a document of this type.
-    fn read(bytes: &[u8]) -> Result<Self, String>;
+    fn read(bytes: &[u8]) -> Result<Self, AppError>;
 
     /// The bytes to save.
     fn write(&self) -> Vec<u8>;
@@ -80,8 +80,9 @@ pub struct TextDocument(pub String);
 impl Document for TextDocument {
     const FILE_TYPES: &'static [(&'static str, &'static [&'static str])] = &[("Text", &["txt"])];
 
-    fn read(bytes: &[u8]) -> Result<Self, String> {
-        String::from_utf8(bytes.to_vec()).map(Self).map_err(|error| error.to_string())
+    fn read(bytes: &[u8]) -> Result<Self, AppError> {
+        // Not `String::from_utf8`, whose error holds the whole text.
+        Ok(Self(std::str::from_utf8(bytes)?.to_owned()))
     }
 
     fn write(&self) -> Vec<u8> {
@@ -91,13 +92,14 @@ impl Document for TextDocument {
 
 /// Why a document operation failed.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum DocumentError {
     /// The document has no file yet: ask where to save it.
     NeedsPath,
     /// Reading or writing the file failed.
     Io(io::Error),
-    /// The file is not a document of this type.
-    Format(String),
+    /// The file is not a document of this type: [`Document::read`]'s error.
+    Format(AppError),
     /// Another program changed or removed the file since it was opened or
     /// saved, and saving would overwrite that (L8-F9). Offer the choice:
     /// [`DocumentController::revert`] takes theirs; `save_as` the same path
@@ -119,7 +121,15 @@ impl fmt::Display for DocumentError {
     }
 }
 
-impl std::error::Error for DocumentError {}
+impl std::error::Error for DocumentError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Io(error) => Some(error),
+            Self::Format(error) => Some(error.as_error()),
+            Self::NeedsPath | Self::Conflict(_) => None,
+        }
+    }
+}
 
 impl From<io::Error> for DocumentError {
     fn from(error: io::Error) -> Self {

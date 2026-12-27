@@ -11,7 +11,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustnative_core::ManualClock;
+use rustnative_core::{AppError, ManualClock};
 use rustnative_sync::device::{
     Actuate, DeviceAgent, DeviceError, DevicePolicy, Twin, Versioned, decode, encode,
 };
@@ -85,7 +85,7 @@ fn a_twin_that_holds_a_report_from_the_future_takes_the_next_one() {
 struct Obeys;
 
 impl Actuate<Thermostat> for Obeys {
-    fn apply(&mut self, desired: &Thermostat) -> Result<Thermostat, String> {
+    fn apply(&mut self, desired: &Thermostat) -> Result<Thermostat, AppError> {
         Ok(desired.clone())
     }
 }

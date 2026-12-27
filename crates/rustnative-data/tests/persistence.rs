@@ -8,15 +8,16 @@
 )]
 
 use std::cell::RefCell;
+use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use parking_lot::Mutex;
 use rustnative_core::{
-    Component, ComponentContext, ComponentTree, Event, HttpRequest, HttpResponse, HttpService,
-    ManualExecutor, MemoryStateStore, Node, Scheduler, ServiceError, Services, StateChange,
-    StateStore, Theme,
+    AppError, Component, ComponentContext, ComponentTree, Event, HttpRequest, HttpResponse,
+    HttpService, ManualExecutor, MemoryStateStore, Node, Scheduler, ServiceError, Services,
+    StateChange, StateStore, Theme,
 };
 use rustnative_data::document::{DocumentController, DocumentError, ExternalChange, TextDocument};
 use rustnative_data::{
@@ -103,10 +104,44 @@ fn an_unversioned_value_that_is_not_json_is_not_read_as_null() {
     assert_eq!(unversioned.load("placement").unwrap().unwrap(), b"800 600 0");
 }
 
+// ERR-1
+#[test]
+fn a_step_that_fails_keeps_its_own_error() {
+    let raw = Arc::new(MemoryStateStore::new());
+    raw.save("count", b"-1").unwrap();
+    let unsigned = Migrations::new().step(
+        2,
+        |v| Ok(json!(u32::try_from(v.as_i64().unwrap_or_default())?)),
+        Ok,
+    );
+    let error = unsigned.migrate(json!(-1), 1, 2).unwrap_err();
+    assert!(error.error.as_error().is::<std::num::TryFromIntError>(), "{error:?}");
+    // And through the store: the service's error, the migration's, the step's.
+    let error = VersionedStore::new(raw, unsigned).load("count").unwrap_err();
+    let step = error.source().and_then(Error::source);
+    assert!(step.is_some_and(<dyn Error>::is::<std::num::TryFromIntError>), "{error:?}");
+}
+
+// ERR-1
+#[test]
+fn a_file_that_is_not_the_document_says_why_and_not_what_it_holds() {
+    let path = std::env::temp_dir().join(format!("rn-not-text-{}.txt", std::process::id()));
+    std::fs::write(&path, b"planted \xff").unwrap();
+    let opened = DocumentController::<TextDocument>::open(&path);
+    std::fs::remove_file(&path).unwrap();
+    let Err(error) = opened else { panic!("it is not UTF-8") };
+    let cause = error.source().unwrap();
+    assert!(cause.is::<std::str::Utf8Error>(), "{error:?}");
+    assert_eq!(error.to_string(), format!("not a readable document: {cause}"));
+    // `FromUtf8Error` holds the bytes, and shows them.
+    assert!(!format!("{error:?}").contains("112, 108, 97"), "{error:?}");
+}
+
 #[test]
 fn what_this_version_cannot_read_is_neither_replaced_nor_removed() {
     // L8-F6 (E1): `save` took bytes it could not read for nothing stored.
-    let cannot = |v: Value| if v == json!("bad") { Err("no such count".to_owned()) } else { Ok(v) };
+    let cannot =
+        |v: Value| if v == json!("bad") { Err(AppError::from("no such count")) } else { Ok(v) };
     let versions = || Migrations::new().step(2, cannot, Ok);
     for (why, stored) in [
         ("not JSON, from before versioning", &b"800 600 0"[..]),
@@ -835,10 +870,10 @@ impl rustnative_data::ImageDecoder for Recording {
         &self,
         bytes: &[u8],
         fit: Option<(u32, u32)>,
-    ) -> Result<rustnative_core::ImageData, String> {
+    ) -> Result<rustnative_core::ImageData, AppError> {
         self.fits.lock().push(fit);
         rustnative_data::ImageDecoder::decode(&PortableDecoder, &ppm(2, 2, 5)[..], fit)
-            .map_err(|error| format!("{error} ({} bytes)", bytes.len()))
+            .map_err(|error| format!("{error} ({} bytes)", bytes.len()).into())
     }
 
     fn dimensions(&self, bytes: &[u8]) -> Option<(u32, u32)> {

@@ -23,6 +23,7 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full};
+use rustnative_core::AppError;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Secret;
@@ -122,6 +123,42 @@ pub struct DeploymentStatus {
     pub previous: Option<String>,
 }
 
+/// Why a deployment was not changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum DeployError {
+    /// There is a revision of this name, and revisions are immutable.
+    Exists(String),
+    /// There is no revision of this name.
+    NoRevision(String),
+    /// There is no revision to go back to.
+    NoPrevious,
+    /// The target's own error.
+    Other(AppError),
+}
+
+impl std::fmt::Display for DeployError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Exists(name) => {
+                write!(formatter, "revision {name} exists; revisions are immutable")
+            }
+            Self::NoRevision(name) => write!(formatter, "no revision {name}"),
+            Self::NoPrevious => formatter.write_str("there is no previous revision"),
+            Self::Other(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
+impl std::error::Error for DeployError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Other(error) => Some(error.as_error()),
+            Self::Exists(_) | Self::NoRevision(_) | Self::NoPrevious => None,
+        }
+    }
+}
+
 /// What a deployment target does.
 #[async_trait::async_trait]
 pub trait DeploymentAdapter: Send + Sync {
@@ -134,19 +171,19 @@ pub trait DeploymentAdapter: Send + Sync {
     /// # Errors
     ///
     /// The target refused.
-    async fn deploy(&self, revision: Revision) -> Result<(), String>;
+    async fn deploy(&self, revision: Revision) -> Result<(), DeployError>;
     /// Sends `percent` of traffic to `revision`, the rest to the current one.
     ///
     /// # Errors
     ///
     /// No such revision.
-    async fn promote(&self, revision: &str, percent: u8) -> Result<(), String>;
+    async fn promote(&self, revision: &str, percent: u8) -> Result<(), DeployError>;
     /// Sends all traffic back to the previous revision.
     ///
     /// # Errors
     ///
     /// There is none.
-    async fn rollback(&self) -> Result<(), String>;
+    async fn rollback(&self) -> Result<(), DeployError>;
     /// Where traffic goes.
     fn status(&self) -> DeploymentStatus;
 }
@@ -228,8 +265,8 @@ impl TrafficSplitter {
 
     fn update(
         &self,
-        change: impl FnOnce(&mut DeploymentStatus) -> Result<(), String>,
-    ) -> Result<(), String> {
+        change: impl FnOnce(&mut DeploymentStatus) -> Result<(), DeployError>,
+    ) -> Result<(), DeployError> {
         change(&mut self.status.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
@@ -477,10 +514,10 @@ impl DeploymentAdapter for LocalAdapter {
         self.target.limits()
     }
 
-    async fn deploy(&self, revision: Revision) -> Result<(), String> {
+    async fn deploy(&self, revision: Revision) -> Result<(), DeployError> {
         self.splitter.update(|status| {
             if status.revisions.iter().any(|existing| existing.name == revision.name) {
-                return Err(format!("revision {} exists; revisions are immutable", revision.name));
+                return Err(DeployError::Exists(revision.name));
             }
             if status.weights.is_empty() {
                 // The first revision takes all the traffic.
@@ -491,10 +528,10 @@ impl DeploymentAdapter for LocalAdapter {
         })
     }
 
-    async fn promote(&self, revision: &str, percent: u8) -> Result<(), String> {
+    async fn promote(&self, revision: &str, percent: u8) -> Result<(), DeployError> {
         self.splitter.update(|status| {
             if !status.revisions.iter().any(|existing| existing.name == revision) {
-                return Err(format!("no revision {revision}"));
+                return Err(DeployError::NoRevision(revision.to_owned()));
             }
             let current = status
                 .weights
@@ -515,9 +552,9 @@ impl DeploymentAdapter for LocalAdapter {
         })
     }
 
-    async fn rollback(&self) -> Result<(), String> {
+    async fn rollback(&self) -> Result<(), DeployError> {
         self.splitter.update(|status| {
-            let previous = status.previous.take().ok_or("there is no previous revision")?;
+            let previous = status.previous.take().ok_or(DeployError::NoPrevious)?;
             status.weights.clear();
             status.weights.insert(previous, 100);
             Ok(())
@@ -624,7 +661,7 @@ impl LocalAdapter {
                             .deploy(revision)
                             .await
                             .map(|()| crate::Json(adapter.status()))
-                            .map_err(ServerError::bad_request)
+                            .map_err(|error| ServerError::bad_request(error.to_string()))
                     }
                 })
                 .public(),
@@ -638,7 +675,7 @@ impl LocalAdapter {
                             .promote(&promotion.revision, promotion.percent)
                             .await
                             .map(|()| crate::Json(adapter.status()))
-                            .map_err(ServerError::bad_request)
+                            .map_err(|error| ServerError::bad_request(error.to_string()))
                     }
                 })
                 .public(),
@@ -652,7 +689,7 @@ impl LocalAdapter {
                             .rollback()
                             .await
                             .map(|()| crate::Json(adapter.status()))
-                            .map_err(ServerError::bad_request)
+                            .map_err(|error| ServerError::bad_request(error.to_string()))
                     }
                 })
                 .public(),

@@ -126,16 +126,15 @@ pub struct IndexNote {
 #[async_trait::async_trait]
 impl Job for IndexNote {
     const KIND: &'static str = "index-note";
-    async fn run(&self, context: &JobContext) -> Result<(), String> {
+    async fn run(&self, context: &JobContext) -> Result<(), rustnative_core::AppError> {
         let id = self.id;
         context
             .db
             .write(move |connection| {
                 query!("UPDATE notes SET indexed = 1 WHERE id = ?", id).execute(connection)
             })
-            .await
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+            .await?;
+        Ok(())
     }
 }
 
@@ -167,7 +166,7 @@ pub fn database(db: &Db) -> Result<(), DbError> {
     let users: i64 = connection.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?;
     if users == 0 {
         for (name, pass, admin) in [("ada", "analytical engine", 1), ("grace", "compiler", 0)] {
-            let hash = password::hash(pass).map_err(DbError::Task)?;
+            let hash = password::hash(pass).map_err(|error| DbError::Task(error.to_string()))?;
             query!(
                 "INSERT INTO users (name, password_hash, admin) VALUES (?, ?, ?)",
                 name,

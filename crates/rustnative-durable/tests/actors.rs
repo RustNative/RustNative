@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::steady;
-use rustnative_durable::{Actor, ActorContext, LocalActorSystem, Storage, StorageError};
+use rustnative_durable::{Actor, ActorContext, AskError, LocalActorSystem, Storage, StorageError};
 use rustnative_server::db::Db;
 use writer::hold_the_writer;
 
@@ -112,6 +112,12 @@ fn an_actor_holding_the_only_connection_can_still_store() {
     assert_eq!((reply, stored.as_deref()), (Ok(1), Some("1")));
 }
 
+/// What `error` and every cause behind it say.
+fn chain(error: &dyn std::error::Error) -> String {
+    let causes = std::iter::successors(error.source(), |cause| cause.source());
+    causes.fold(format!("{error} {error:?}"), |text, cause| format!("{text}\n{cause} {cause:?}"))
+}
+
 fn stored(db: &Db, actor: &str) -> Option<String> {
     db.get()
         .unwrap()
@@ -137,9 +143,10 @@ async fn an_undecodable_value_is_an_error_not_an_empty_state() {
         )
         .unwrap();
     let error = system.ask("a", 1).await.unwrap_err();
-    assert!(error.contains("count"), "{error}");
+    assert!(matches!(error, AskError::Storage(_)), "{error:?}");
+    assert!(error.to_string().contains("count"), "{error}");
     // U46, after U36 N2: it quoted the stored value.
-    assert!(!error.contains("many"), "{error}");
+    assert!(!chain(&error).contains("many"), "{}", chain(&error));
     assert_eq!(stored(&db, "a").as_deref(), Some("\"many\""), "the real state is untouched");
 }
 
@@ -419,9 +426,9 @@ async fn a_full_mailbox_and_the_actor_limit_refuse_rather_than_queue() {
     let queued = tokio::spawn(async move { waiting.ask("a", 1).await });
     tokio::time::sleep(Duration::from_millis(50)).await;
     let refused = system.ask("a", 1).await.unwrap_err();
-    assert!(refused.contains("full"), "{refused}");
+    assert!(refused == AskError::MailboxFull, "{refused}");
     let limited = system.ask("b", 1).await.unwrap_err();
-    assert!(limited.contains("limit"), "{limited}");
+    assert!(limited == AskError::TooManyActors(1), "{limited}");
     assert_eq!(handling.await.unwrap().unwrap(), 1000);
     assert_eq!(queued.await.unwrap().unwrap(), 1001, "the queued message was handled");
 }
@@ -433,9 +440,9 @@ async fn a_panicking_handler_answers_with_an_error_and_restarts() {
     let db = Db::memory("actors-panic", 2).unwrap();
     let system = LocalActorSystem::<Counter>::new(db, Duration::from_secs(5)).unwrap();
     assert_eq!(system.ask("a", 2).await.unwrap(), 2);
-    assert!(system.ask("a", 0).await.unwrap_err().contains("panicked"));
+    assert_eq!(system.ask("a", 0).await, Err(AskError::Panicked));
     assert_eq!(system.ask("a", 3).await.unwrap(), 5);
-    assert!(system.ask("a", 13).await.unwrap_err().contains("panicked"));
+    assert_eq!(system.ask("a", 13).await, Err(AskError::Panicked));
     assert_eq!(system.ask("a", 3).await.unwrap(), 8);
 }
 

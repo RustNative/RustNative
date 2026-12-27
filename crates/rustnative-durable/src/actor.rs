@@ -43,11 +43,10 @@ use std::time::Duration;
 
 use crate::clock::{WallClock, ms_i64};
 #[cfg(feature = "local")]
-use crate::supervise::unwound;
-#[cfg(feature = "local")]
 use rusqlite::OptionalExtension as _;
+use rustnative_core::AppError;
 #[cfg(feature = "local")]
-use rustnative_core::panic::catch_async;
+use rustnative_core::panic::{catch_async, is_cancellation};
 #[cfg(feature = "local")]
 use rustnative_server::db::{Db, DbError, OwnTables};
 #[cfg(feature = "local")]
@@ -60,9 +59,9 @@ use tokio::sync::{mpsc, oneshot};
 /// An actor's identity.
 pub type ActorId = String;
 
-/// Storage refused a read or a write.
+/// Storage refused a read or a write, with why.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StorageError(pub String);
+pub struct StorageError(pub AppError);
 
 impl std::fmt::Display for StorageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -70,12 +69,16 @@ impl std::fmt::Display for StorageError {
     }
 }
 
-impl std::error::Error for StorageError {}
+impl std::error::Error for StorageError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(self.0.as_error())
+    }
+}
 
 #[cfg(feature = "local")]
 impl From<DbError> for StorageError {
     fn from(error: DbError) -> Self {
-        Self(error.to_string())
+        Self(error.into())
     }
 }
 
@@ -140,10 +143,9 @@ impl Storage {
             .await?
             .map(|text| {
                 serde_json::from_str(&text).map_err(|error| {
-                    StorageError(format!(
-                        "the value at {key:?}: {}",
-                        rustnative_core::log::json_error(&error)
-                    ))
+                    // Not the error itself: it quotes the value.
+                    let error = rustnative_core::log::json_error(&error);
+                    StorageError(format!("the value at {key:?}: {error}").into())
                 })
             })
             .transpose()
@@ -169,7 +171,8 @@ impl Storage {
         key: &str,
         value: &T,
     ) -> impl Future<Output = Result<(), StorageError>> + Send {
-        let text = serde_json::to_string(value).map_err(|error| StorageError(error.to_string()));
+        let text =
+            serde_json::to_string(value).map_err(|error| StorageError(error.to_string().into()));
         async move { self.backend.put(&self.actor, key, &text?).await }
     }
 }
@@ -480,6 +483,58 @@ impl<B: Backend + ?Sized> Backend for Held<B> {
     }
 }
 
+/// Why an actor did not answer a message.
+#[cfg(feature = "local")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AskError {
+    /// Its storage could not be read, so it did not start.
+    Storage(StorageError),
+    /// As many messages as its mailbox holds are waiting: the message was
+    /// not taken ([`LocalActorSystem::limits`]).
+    MailboxFull,
+    /// This many actors are running, the limit: the message was not taken
+    /// ([`LocalActorSystem::limits`]).
+    TooManyActors(usize),
+    /// Its handler panicked.
+    Panicked,
+    /// The work its handler had offloaded was dropped.
+    Cancelled,
+    /// It stopped before replying.
+    Stopped,
+    /// It was evicted again before it took the message.
+    NotStarted,
+}
+
+#[cfg(feature = "local")]
+impl std::fmt::Display for AskError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Storage(error) => write!(formatter, "{error}"),
+            Self::MailboxFull => formatter.write_str("the actor's mailbox is full"),
+            Self::TooManyActors(running) => {
+                write!(formatter, "{running} actors are running, the limit")
+            }
+            Self::Panicked => formatter.write_str("the actor panicked"),
+            Self::Cancelled => {
+                formatter.write_str("offloaded work was dropped before it ran to completion")
+            }
+            Self::Stopped => formatter.write_str("the actor stopped"),
+            Self::NotStarted => formatter.write_str("the actor could not be started"),
+        }
+    }
+}
+
+#[cfg(feature = "local")]
+impl std::error::Error for AskError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Storage(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
 /// What an actor can reach while handling a message.
 pub struct ActorContext {
     id: ActorId,
@@ -545,7 +600,7 @@ pub trait Actor: Send + 'static {
 }
 
 #[cfg(feature = "local")]
-type Envelope<A> = (<A as Actor>::Message, oneshot::Sender<Result<<A as Actor>::Reply, String>>);
+type Envelope<A> = (<A as Actor>::Message, oneshot::Sender<Result<<A as Actor>::Reply, AskError>>);
 
 #[cfg(feature = "local")]
 enum Input<A: Actor> {
@@ -640,7 +695,7 @@ impl<A: Actor> LocalActorSystem<A> {
         self
     }
 
-    fn mailbox(&self, id: &str) -> Result<mpsc::Sender<Input<A>>, String> {
+    fn mailbox(&self, id: &str) -> Result<mpsc::Sender<Input<A>>, AskError> {
         let mut running = self.running.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(slot) = running.get(id).filter(|slot| !slot.sender.is_closed()) {
             return Ok(slot.sender.clone());
@@ -648,7 +703,7 @@ impl<A: Actor> LocalActorSystem<A> {
         // An evicted instance still draining keeps its slot (and its turn).
         running.retain(|_, slot| !slot.sender.is_closed() || slot.turn.try_lock().is_err());
         if running.len() >= self.actors {
-            return Err(format!("{} actors are running, the limit", running.len()));
+            return Err(AskError::TooManyActors(running.len()));
         }
         let turn = running.get(id).map_or_else(Arc::default, |slot| Arc::clone(&slot.turn));
         let (sender, receiver) = mpsc::channel::<Input<A>>(self.mailbox);
@@ -679,20 +734,20 @@ impl<A: Actor> LocalActorSystem<A> {
     /// The actor's storage could not be read, its mailbox is full, too
     /// many actors are running, its handler panicked, or it stopped before
     /// replying.
-    pub async fn ask(&self, id: &str, message: A::Message) -> Result<A::Reply, String> {
+    pub async fn ask(&self, id: &str, message: A::Message) -> Result<A::Reply, AskError> {
         let (reply, answer) = oneshot::channel();
         let mut input = Input::Message((message, reply));
         // An actor that has just been evicted is started again.
         for _ in 0..2 {
             match self.mailbox(id)?.try_send(input) {
-                Ok(()) => return answer.await.map_err(|_| "the actor stopped".to_owned())?,
+                Ok(()) => return answer.await.map_err(|_| AskError::Stopped)?,
                 Err(mpsc::error::TrySendError::Full(_)) => {
-                    return Err("the actor's mailbox is full".into());
+                    return Err(AskError::MailboxFull);
                 }
                 Err(mpsc::error::TrySendError::Closed(returned)) => input = returned,
             }
         }
-        Err("the actor could not be started".into())
+        Err(AskError::NotStarted)
     }
 
     /// How many actors are running.
@@ -879,7 +934,7 @@ impl<A: Actor> ActorTask<A> {
                                 clippy::let_underscore_must_use,
                                 reason = "the receiver may have hung up, and then no one is waiting for the answer"
                             )]
-                            let _ = reply.send(Err(error.to_string()));
+                            let _ = reply.send(Err(AskError::Storage(error)));
                         }
                         Input::Alarm(firing) => self.release(&firing).await,
                     }
@@ -900,8 +955,13 @@ impl<A: Actor> ActorTask<A> {
                     clippy::let_underscore_must_use,
                     reason = "the receiver may have hung up, and then no one is waiting for the answer"
                 )]
-                let _ =
-                    reply.send(handled.map_err(|payload| unwound(&*payload, "the actor panicked")));
+                let _ = reply.send(handled.map_err(|payload| {
+                    if is_cancellation(&*payload) {
+                        AskError::Cancelled
+                    } else {
+                        AskError::Panicked
+                    }
+                }));
             }
             Input::Alarm(firing) => {
                 if !self.alarm(instance, &firing).await {
