@@ -15,7 +15,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 
-use rustnative_core::ComponentContext;
+use rustnative_core::{ComponentContext, KeyNames};
 
 use crate::client::ServerRender;
 
@@ -130,11 +130,37 @@ impl RequestInfo {
         if !OF_THE_BROWSER.iter().any(|known| name.eq_ignore_ascii_case(known)) {
             self.headers.note();
         }
+        self.sent(name)
+    }
+
+    /// Header `name`, for what is no reading of it by the page.
+    fn sent(&self, name: &str) -> Option<&str> {
         self.headers
             .peek()
             .iter()
             .find(|(key, _)| key.eq_ignore_ascii_case(name))
             .map(|(_, value)| value.as_str())
+    }
+
+    /// What the reader's modifier keys are called, as far as the request's
+    /// `Sec-CH-UA-Platform` or `User-Agent` says; [`KeyNames::Other`] where
+    /// neither does. That is the same for whoever is at the browser, so it
+    /// makes no page one person's ([`Self::is_personal`]).
+    #[must_use]
+    pub fn key_names(&self) -> KeyNames {
+        if let Some(platform) = self.sent("sec-ch-ua-platform") {
+            return KeyNames::of(platform.trim_matches('"'));
+        }
+        let agent = self.sent("user-agent").unwrap_or_default();
+        // An iPhone's says "like Mac OS X", an Android phone's "Linux".
+        let platforms = [
+            ("Android", KeyNames::Other),
+            ("Windows", KeyNames::Windows),
+            ("Mac OS X", KeyNames::Apple),
+            ("Linux", KeyNames::Linux),
+        ];
+        let named = platforms.into_iter().find(|(platform, _)| agent.contains(platform));
+        named.map_or(KeyNames::Other, |(_, names)| names)
     }
 
     /// Route parameter `name`, if the route has it.

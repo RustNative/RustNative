@@ -455,6 +455,7 @@ impl Locale {
 /// | `WINDOW_WIDTH` | [`crate::Application`], from each window's size |
 /// | `POINTER` | the backend, per window, where a finger can be the pointer |
 /// | `CAPABILITIES` | the backend, from what it realizes |
+/// | `KEY_NAMES` | the machine the code runs on; for a page, its reader's |
 pub mod keys {
     use super::{
         ColorScheme, Contrast, EnvKey, Locale, PointerPrecision, Posture, SizeClasses, WindowMode,
@@ -507,8 +508,13 @@ pub mod keys {
     pub const CAPABILITIES: EnvKey<crate::capability::PlatformCapabilities> =
         EnvKey::new("rustnative.capabilities", crate::capability::PlatformCapabilities::default);
 
+    /// What the person's modifier keys are called, for a shortcut shown in
+    /// text ([`crate::Shortcut::label_for`]).
+    pub const KEY_NAMES: EnvKey<crate::KeyNames> =
+        EnvKey::new("rustnative.key-names", crate::KeyNames::host);
+
     /// The name of every key above.
-    pub const ALL: [&str; 13] = [
+    pub const ALL: [&str; 14] = [
         LOCALE.name(),
         LAYOUT_DIRECTION.name(),
         TEXT_SCALE.name(),
@@ -522,6 +528,7 @@ pub mod keys {
         WINDOW_WIDTH.name(),
         POINTER.name(),
         CAPABILITIES.name(),
+        KEY_NAMES.name(),
     ];
 }
 

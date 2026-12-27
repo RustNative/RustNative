@@ -19,12 +19,13 @@ use std::time::Duration;
 
 use rustnative_core::i18n::{Catalogues, InvariantLocale, Message};
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, Locale, Node,
-    Services, keys,
+    AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, KeyCode,
+    KeyModifiers, KeyNames, Locale, Node, Services, Shortcut, keys,
 };
 use rustnative_web::form::form;
 use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::page::{self, Page, PageContext, Strategy, render, render_streamed};
+use rustnative_web::wasm::{WasmProps, WasmSubtree};
 use rustnative_web::{Client, Head, RequestInfo, pending, request};
 use serde_json::Value;
 
@@ -638,6 +639,92 @@ fn a_relationship_names_a_node_of_its_own_component_only() {
     };
     assert!(described("own"), "{html}");
     assert!(!described("theirs"), "{html}");
+}
+
+/// The keys of a shortcut, as its reader's keyboard has them.
+struct Keys;
+impl Component for Keys {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let every = KeyModifiers { shift: true, ctrl: true, alt: true, meta: true };
+        let shortcut = Shortcut::new(KeyCode::Character('s'), every);
+        Node::label("keys", shortcut.label_for(context.env(&keys::KEY_NAMES)))
+    }
+}
+
+// A page showed the keys of the machine that rendered it.
+#[test]
+fn a_page_shows_its_readers_keys_and_never_the_servers() {
+    let text = |cx: &PageContext| render(Page::new::<Keys>(head(), ()), cx).html;
+    let shared = text(&cx("/"));
+    assert!(shared.contains(">Ctrl+Alt+Shift+Meta+S<"), "{shared}");
+    for (header, platform, keys) in [
+        ("sec-ch-ua-platform", "\"macOS\"", "⌃⌥⇧⌘S"),
+        ("sec-ch-ua-platform", "\"Windows\"", "Ctrl+Alt+Shift+Win+S"),
+        ("sec-ch-ua-platform", "\"Android\"", "Ctrl+Alt+Shift+Meta+S"),
+        ("user-agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X)", "⌃⌥⇧⌘S"),
+        ("user-agent", "Mozilla/5.0 (X11; Linux x86_64; rv:140.0)", "Ctrl+Alt+Shift+Super+S"),
+        ("user-agent", "Mozilla/5.0 (Android 16; Mobile; rv:140.0)", "Ctrl+Alt+Shift+Meta+S"),
+        ("user-agent", "Mozilla/5.0 (Linux; Android 16)", "Ctrl+Alt+Shift+Meta+S"),
+    ] {
+        let mut cx = cx("/");
+        let request = cx.request.as_mut().unwrap();
+        request.headers = vec![(header.to_owned(), platform.to_owned())].into();
+        cx.key_names = request.key_names();
+        let html = text(&cx);
+        assert!(html.contains(&format!(">{keys}<")), "{platform}: {html}");
+    }
+}
+
+/// [`Keys`] in the page, in a WebAssembly subtree and in a live session.
+struct Everywhere;
+impl Component for Everywhere {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let module = WasmProps::new("keys", "keys", ());
+        let session = LiveProps::server("/live", ());
+        let children = [
+            context.child::<Keys>("page"),
+            context.child_with_props::<WasmSubtree<Keys>, _>("module", module, WasmSubtree::new),
+            context.child_with_props::<Live<Keys>, _>("session", session, Live::new),
+        ];
+        Node::column("page", children)
+    }
+}
+
+// A module and a session do not know the reader's keys, and take the page's
+// markup over: the page writes there what they will.
+#[test]
+fn what_a_module_or_a_session_takes_over_has_the_neutral_names() {
+    let mut cx = cx("/");
+    cx.key_names = KeyNames::Apple;
+    let html = render(Page::new::<Everywhere>(head(), ()), &cx).html;
+    assert_eq!(html.matches(">⌃⌥⇧⌘S<").count(), 1, "{html}");
+    assert_eq!(html.matches(">Ctrl+Alt+Shift+Meta+S<").count(), 2, "{html}");
 }
 
 struct Gallery;

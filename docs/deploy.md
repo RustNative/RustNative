@@ -166,7 +166,10 @@ at `/__cache`.
   request-forgery token — so a page route marked `cached` is rendered per
   request; a page's shareable part is cached as its prerendered shell
   (`Strategy::PartiallyPrerendered`). What the cache stores are the other
-  public responses: JSON, feeds, generated assets.
+  public responses: JSON, feeds, generated assets. One kept shell cannot name
+  each reader's keys, so a shortcut in such a page
+  (`Shortcut::label_for`) has neutral names, `Ctrl` and `Meta`; any other
+  page has its reader's.
 - **Varies by language and format.** Entries are keyed by path, query,
   `Accept-Language`, and `Accept`, so one visitor's language is never served
   to another.

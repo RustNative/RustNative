@@ -48,8 +48,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use rustnative_core::{
-    Clock, Component, ComponentId, ComponentTree, HostExecutor, LayoutDirection, Locale, Scheduler,
-    Services, SystemClock, Theme, keys, wire,
+    Clock, Component, ComponentId, ComponentTree, HostExecutor, KeyNames, LayoutDirection, Locale,
+    Scheduler, Services, SystemClock, Theme, keys, wire,
 };
 use serde_json::{Map, Value, json};
 
@@ -264,6 +264,11 @@ pub struct PageContext {
     /// (`/_rn/dev`) and reloads, also for one that came before it listened
     /// ([`Self::build`]), or shows the build's errors.
     pub dev: bool,
+    /// What the reader's modifier keys are called
+    /// ([`rustnative_core::keys::KEY_NAMES`]). [`KeyNames::Other`] until a
+    /// server knows them ([`RequestInfo::key_names`]) and sends the page to
+    /// nobody else; a page many readers share is never one reader's.
+    pub key_names: KeyNames,
     /// What a prerendered shell's inline `<style>` and `<script>` carry
     /// where a request's nonce goes ([`Shell::html`]).
     shell: Option<String>,
@@ -296,6 +301,7 @@ impl PageContext {
             images: None,
             fonts: Vec::new(),
             dev: false,
+            key_names: KeyNames::Other,
             shell: None,
         }
     }
@@ -471,6 +477,8 @@ impl Session {
         };
         tree.set_environment(&keys::LOCALE, locale);
         tree.set_environment(&keys::LAYOUT_DIRECTION, direction);
+        // The reader's keys, never this machine's.
+        tree.set_environment(&keys::KEY_NAMES, cx.key_names);
         #[expect(
             clippy::let_underscore_must_use,
             reason = "a render error is kept in the tree's `last_render_error` and the page serves what did render, as on every backend"

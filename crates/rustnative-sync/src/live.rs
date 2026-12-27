@@ -1607,6 +1607,8 @@ fn run_session<A: LiveApp>(
         Theme::default(),
         scheduler.clone(),
     );
+    // Its client's keys are not known, and this machine's are not its own.
+    tree.set_environment(&rustnative_core::keys::KEY_NAMES, rustnative_core::KeyNames::Other);
     // The keys of the session's current tree (at first, the one about to be
     // sent): what an event from the client may name. Rebuilt whenever the
     // view changes, attached or not, so an event a reconnecting client

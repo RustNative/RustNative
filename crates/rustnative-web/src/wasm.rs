@@ -134,6 +134,9 @@ where
             // What the module's component will be told, not the page's.
             context.provide_env(&keys::CAPABILITIES, crate::traits::capabilities());
         }
+        // What takes this markup over does not know the reader's keys, so
+        // both name none's.
+        context.provide_env(&keys::KEY_NAMES, rustnative_core::KeyNames::Other);
         let node = context.child_with_props::<C, _>("wasm", self.props.props.clone(), C::new);
         if let Some(render) = page {
             let provided = crate::traits::Traits::provided(context);

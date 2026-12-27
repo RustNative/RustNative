@@ -14,10 +14,12 @@ use std::time::Duration;
 
 use bytes::Bytes;
 use http::{Request, StatusCode};
+use rustnative_core::{Component, ComponentContext, Event, KeyCode, Node, Shortcut, keys};
 use rustnative_server::{
     AppService, CsrfToken, Form, Html, Json, Path, Query, RequestScope, Security, ServerApp,
     ServerError, State, get, post,
 };
+use rustnative_web::{Head, Page};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone)]
@@ -550,6 +552,66 @@ async fn a_cached_route_never_replays_a_personalised_answer() {
     send(&service, request("GET", "/notes").body(Bytes::new()).unwrap()).await;
     let again = send(&service, request("GET", "/notes").body(Bytes::new()).unwrap()).await;
     assert_eq!(again.headers()["x-cache"], "hit");
+}
+
+/// A page with a shortcut in its text.
+struct Keys;
+
+impl Component for Keys {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("keys", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let search = Shortcut::ctrl(KeyCode::Character('k'));
+        Node::label("keys", search.label_for(context.env(&keys::KEY_NAMES)))
+    }
+}
+
+fn keys_page() -> Page {
+    Page::new::<Keys>(Head::new("Keys", "A page with a shortcut."), ())
+}
+
+// A page named the keys of the server's machine. A reader's own page names
+// the reader's, also on a route marked cached, whose pages are rendered for
+// each request; a shell that is kept for others is one for all of them.
+#[tokio::test]
+async fn a_page_names_its_readers_keys_unless_its_shell_is_kept_for_others() {
+    use http_body_util::BodyExt;
+    use tower_service::Service;
+
+    let ttl = Duration::from_secs(60);
+    let mut service = ServerApp::new()
+        .route("/", get(async || keys_page()).public())
+        .route("/mine", get(async |_: Visitor| keys_page()).public().cached(&["keys"], ttl))
+        .route("/cached", get(async || keys_page()).public().cached(&["keys"], ttl))
+        .route("/partial", get(async || keys_page().partial()).public())
+        .route("/my-partial", get(async |_: Visitor| keys_page().partial()).public())
+        .into_service();
+    for (platform, keys) in [("\"macOS\"", ">⌃K<"), ("\"Windows\"", ">Ctrl+K<")] {
+        for (path, keys) in [
+            ("/", keys),
+            ("/mine", keys),
+            ("/cached", keys),
+            ("/my-partial", keys),
+            ("/partial", ">Ctrl+K<"),
+        ] {
+            let asked = get_request(path, &[("sec-ch-ua-platform", platform)]);
+            let asked = asked.map(http_body_util::Full::new);
+            let body = service.call(asked).await.unwrap().into_body().collect().await.unwrap();
+            let answer = String::from_utf8(body.to_bytes().to_vec()).unwrap();
+            assert!(answer.contains(keys), "{path} on {platform}: {answer}");
+        }
+    }
 }
 
 fn get_request(uri: &str, headers: &[(&str, &str)]) -> Request<Bytes> {

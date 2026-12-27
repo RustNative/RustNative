@@ -331,7 +331,8 @@
 //! - **`TreeNode::disabled` and `AccessibleNode::disabled`** say whether the
 //!   node is disabled by itself or by an ancestor.
 //! - **Shortcut labels** name the host's own keys: a label compared in a
-//!   test depends on the host.
+//!   test depends on the host. A component that a server may render asks
+//!   `Shortcut::label_for(context.env(&keys::KEY_NAMES))`, the reader's.
 //! - **Springs** end within `Easing::SPRING_LIMIT`, whatever their
 //!   parameters, easing to the target over the last second before it, and
 //!   timelines and `ManualFrameClock` keep nanoseconds.
@@ -900,7 +901,7 @@ pub use animation::{
 pub use application::Application;
 pub use capability::{Capability, PlatformCapabilities, SurfaceKind};
 pub use clock::{Clock, ManualClock, SystemClock};
-pub use command::{Command, CommandId, CommandRegistry, Shortcut};
+pub use command::{Command, CommandId, CommandRegistry, KeyNames, Shortcut};
 pub use component::{
     AnimationRequest, AnimationRequests, Callback, Component, ComponentContext, ComponentHost,
     ComponentTree, Deferred, EffectCleanup, EffectContext, Failure, InputRequest, InputRequests,

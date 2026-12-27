@@ -151,6 +151,59 @@ pub mod standard {
     pub const BACK: CommandId = CommandId::new("rustnative.back");
 }
 
+/// What the modifier keys are called on a person's keyboard.
+///
+/// A component reads its reader's from the environment
+/// ([`crate::keys::KEY_NAMES`]) and writes a shortcut with them
+/// ([`Shortcut::label_for`]): a page's reader is not at the machine that
+/// renders it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum KeyNames {
+    /// `Ctrl+Alt+Shift+Win+S`.
+    Windows,
+    /// `⌃⌥⇧⌘S`.
+    Apple,
+    /// `Ctrl+Alt+Shift+Super+S`.
+    Linux,
+    /// `Ctrl+Alt+Shift+Meta+S`: Android's, and what a reader is shown whose
+    /// platform is not known.
+    Other,
+}
+
+impl KeyNames {
+    /// Those of the machine this code runs on.
+    #[must_use]
+    pub fn host() -> Self {
+        Self::of(std::env::consts::OS)
+    }
+
+    /// Those of `platform`, as [`std::env::consts::OS`] or a browser
+    /// (`navigator.platform`, `Sec-CH-UA-Platform`) names it.
+    ///
+    /// ```
+    /// use rustnative_core::KeyNames;
+    ///
+    /// assert_eq!(KeyNames::of("MacIntel"), KeyNames::Apple);
+    /// assert_eq!(KeyNames::of("Win32"), KeyNames::Windows);
+    /// assert_eq!(KeyNames::of(""), KeyNames::Other);
+    /// ```
+    #[must_use]
+    pub fn of(platform: &str) -> Self {
+        let platform = platform.to_ascii_lowercase();
+        let begins = |names: &[&str]| names.iter().any(|name| platform.starts_with(name));
+        if begins(&["win"]) {
+            Self::Windows
+        } else if begins(&["mac", "ios", "iphone", "ipad", "ipod"]) {
+            Self::Apple
+        } else if begins(&["linux", "freebsd", "openbsd", "netbsd", "dragonfly"]) {
+            Self::Linux
+        } else {
+            Self::Other
+        }
+    }
+}
+
 /// A key combination that invokes a command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Shortcut {
@@ -190,27 +243,32 @@ impl Shortcut {
     }
 
     /// The label a menu on this host shows: `Ctrl+Shift+S`, or `⌃⇧S` on a
-    /// Mac. The host is the machine this code runs on: a page rendered by a
-    /// server shows the server's keys, not the reader's.
+    /// Mac. The host is the machine this code runs on; a component that a
+    /// server may render uses [`Self::label_for`].
     #[must_use]
     pub fn label(&self) -> String {
-        self.label_on(std::env::consts::OS)
+        self.label_for(KeyNames::host())
     }
 
-    /// [`Self::label`] on the operating system `os`, named as
-    /// [`std::env::consts::OS`] names it.
-    fn label_on(&self, os: &str) -> String {
+    /// The label for a person whose keys are called `names`: in a component
+    /// `context.env(&keys::KEY_NAMES)`, which on a page are the reader's.
+    ///
+    /// ```
+    /// use rustnative_core::{KeyCode, KeyNames, Shortcut};
+    ///
+    /// let save = Shortcut::ctrl(KeyCode::Character('s'));
+    /// assert_eq!(save.label_for(KeyNames::Windows), "Ctrl+S");
+    /// assert_eq!(save.label_for(KeyNames::Apple), "⌃S");
+    /// ```
+    #[must_use]
+    pub fn label_for(&self, names: KeyNames) -> String {
         let KeyModifiers { ctrl, alt, shift, meta } = self.modifiers;
-        let apple = matches!(os, "macos" | "ios");
-        let names = if apple {
-            ["⌃", "⌥", "⇧", "⌘"]
-        } else {
-            let meta = match os {
-                "windows" => "Win",
-                "linux" | "freebsd" | "openbsd" | "netbsd" | "dragonfly" => "Super",
-                _ => "Meta",
-            };
-            ["Ctrl", "Alt", "Shift", meta]
+        let apple = names == KeyNames::Apple;
+        let names = match names {
+            KeyNames::Apple => ["⌃", "⌥", "⇧", "⌘"],
+            KeyNames::Windows => ["Ctrl", "Alt", "Shift", "Win"],
+            KeyNames::Linux => ["Ctrl", "Alt", "Shift", "Super"],
+            KeyNames::Other => ["Ctrl", "Alt", "Shift", "Meta"],
         };
         let mut parts = [ctrl, alt, shift, meta]
             .into_iter()
@@ -306,6 +364,13 @@ impl Command {
     #[must_use]
     pub fn shortcut_label(&self) -> Option<String> {
         self.shortcut.map(|shortcut| shortcut.label())
+    }
+
+    /// Its shortcut, for a person whose keys are called `names`
+    /// ([`Shortcut::label_for`]).
+    #[must_use]
+    pub fn shortcut_label_for(&self, names: KeyNames) -> Option<String> {
+        self.shortcut.map(|shortcut| shortcut.label_for(names))
     }
 
     /// Whether it can be invoked.
@@ -553,21 +618,37 @@ mod tests {
         assert!(registry.for_shortcut(KeyCode::Character('c'), ctrl, &[], |_, _| false).is_none());
     }
 
+    // `userAgentData.platform`, `navigator.platform` and `consts::OS` each
+    // spell a platform their own way.
+    #[test]
+    fn a_platform_is_known_however_a_browser_spells_it() {
+        for (names, platforms) in [
+            (KeyNames::Apple, &["macOS", "MacIntel", "iPhone", "iPad", "iOS", "macos"][..]),
+            (KeyNames::Windows, &["Windows", "Win32", "windows"]),
+            (KeyNames::Linux, &["Linux", "Linux x86_64", "FreeBSD amd64", "linux"]),
+            (KeyNames::Other, &["Android", "Chrome OS", "Unknown", "", "\u{130}Mac"]),
+        ] {
+            for platform in platforms {
+                assert_eq!(KeyNames::of(platform), names, "{platform}");
+            }
+        }
+    }
+
     #[test]
     fn shortcut_labels_follow_the_host_convention() {
         let shortcut = Shortcut::new(
             KeyCode::Character('s'),
             KeyModifiers { ctrl: true, shift: true, ..KeyModifiers::default() },
         );
-        assert_eq!(shortcut.label_on("windows"), "Ctrl+Shift+S");
-        assert_eq!(shortcut.label(), shortcut.label_on(std::env::consts::OS));
+        assert_eq!(shortcut.label_for(KeyNames::of("windows")), "Ctrl+Shift+S");
+        assert_eq!(shortcut.label(), shortcut.label_for(KeyNames::host()));
         assert_eq!(Shortcut::new(KeyCode::Function(5), KeyModifiers::default()).label(), "F5");
         // L3-F47: the label named the Windows key on every host.
         let every = KeyModifiers { shift: true, ctrl: true, alt: true, meta: true };
         let shortcut = Shortcut::new(KeyCode::Character('s'), every);
-        assert_eq!(shortcut.label_on("windows"), "Ctrl+Alt+Shift+Win+S");
-        assert_eq!(shortcut.label_on("linux"), "Ctrl+Alt+Shift+Super+S");
-        assert_eq!(shortcut.label_on("android"), "Ctrl+Alt+Shift+Meta+S");
-        assert_eq!(shortcut.label_on("macos"), "⌃⌥⇧⌘S");
+        assert_eq!(shortcut.label_for(KeyNames::of("windows")), "Ctrl+Alt+Shift+Win+S");
+        assert_eq!(shortcut.label_for(KeyNames::of("linux")), "Ctrl+Alt+Shift+Super+S");
+        assert_eq!(shortcut.label_for(KeyNames::of("android")), "Ctrl+Alt+Shift+Meta+S");
+        assert_eq!(shortcut.label_for(KeyNames::of("macos")), "⌃⌥⇧⌘S");
     }
 }

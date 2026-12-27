@@ -2233,3 +2233,46 @@ async fn a_session_shows_messages_and_numbers_as_its_page_does() {
     until("the first tree", || label(&client, "mail").is_some()).await;
     assert_eq!(label(&client, "mail").as_deref(), Some("\u{2068}1.234\u{2069} Nachrichten"));
 }
+
+struct Keys;
+impl Component for Keys {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("keys", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        let modifiers = rustnative_core::KeyModifiers { meta: true, ..Default::default() };
+        let search =
+            rustnative_core::Shortcut::new(rustnative_core::KeyCode::Character('k'), modifiers);
+        Node::label("keys", search.label_for(context.env(&rustnative_core::keys::KEY_NAMES)))
+    }
+}
+
+struct KeysApp;
+impl LiveApp for KeysApp {
+    type Root = Keys;
+    fn root(&self, _: Option<Value>) -> Keys {
+        Keys
+    }
+}
+
+// U36: a session named the keys of the server's machine.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_never_names_the_keys_of_its_server() {
+    let server = LiveServer::new(KeysApp, Duration::from_secs(30));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(std::sync::Arc::clone(&server).serve(listener));
+    let client = LiveClient::connect(&url);
+    until("the first tree", || label(&client, "keys").is_some()).await;
+    assert_eq!(label(&client, "keys").as_deref(), Some("Meta+K"));
+}

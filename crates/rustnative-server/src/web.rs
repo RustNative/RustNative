@@ -508,6 +508,12 @@ pub(crate) async fn render_pending(
     // Kept for offline use where neither the handler nor the render read what
     // tells one person from another: asked once the page is rendered.
     let shareable = shared.is_some();
+    // Written for its reader's keyboard, unless its shell is kept for others:
+    // that would need a copy for each platform. No other page is shown to
+    // anybody but its reader (`html_headers`).
+    if !(shareable && page.is_partial()) {
+        cx.key_names = request.key_names();
+    }
     let web = Arc::clone(web);
     if page.render_strategy() == Strategy::Streamed {
         let shell = if page.is_partial() {
