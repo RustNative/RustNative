@@ -48,7 +48,7 @@ const FAR: i32 = 1 << 29;
 /// Where a virtual list whose children count from `origin` places the item
 /// at `offset`.
 pub(crate) fn place_from(origin: u64, offset: u64) -> i32 {
-    difference(origin, offset, -FAR)
+    difference(origin, offset, -FAR, FAR)
 }
 
 /// How much further from `origin` the item at `offset` lies than where
@@ -58,10 +58,10 @@ pub(crate) fn beyond_place(origin: u64, offset: u64) -> i64 {
     i64::try_from(exact).unwrap_or_default()
 }
 
-/// `to - from`, held at `least` and at [`FAR`].
-fn difference(from: u64, to: u64, least: i32) -> i32 {
+/// `to - from`, held at `least` and at `most`.
+fn difference(from: u64, to: u64, least: i32, most: i32) -> i32 {
     let difference = i128::from(to) - i128::from(from);
-    i32::try_from(difference.clamp(least.into(), FAR.into())).unwrap_or_default()
+    i32::try_from(difference.clamp(least.into(), most.into())).unwrap_or_default()
 }
 
 /// How far a container is scrolled into its content, in logical pixels.
@@ -114,7 +114,7 @@ impl ScrollOffset {
     /// viewport.
     #[must_use]
     pub fn shift(self, origin: Self) -> Point {
-        let shift = |offset, origin| difference(offset, origin, -i32::MAX);
+        let shift = |offset, origin| difference(offset, origin, -i32::MAX, FAR);
         Point::new(shift(self.x, origin.x), shift(self.y, origin.y))
     }
 
@@ -145,6 +145,17 @@ impl ScrollOffset {
     pub fn dragged_by(self, by: Point, direction: LayoutDirection) -> Self {
         let further = if direction.is_rtl() { by.x } else { by.x.saturating_neg() };
         self.scrolled_by(further, by.y.saturating_neg())
+    }
+
+    /// How far the content of a container laid out in `direction` moved on
+    /// the screen as it was scrolled from `from` to here: what
+    /// [`Self::dragged_by`] takes. Unlike [`Self::physical_shift`], which
+    /// holds what it places at [`FAR`], it is the whole way in either
+    /// direction, as far as a coordinate can say.
+    pub(super) fn moved_since(self, from: Self, direction: LayoutDirection) -> Point {
+        let back = |to, from| difference(to, from, -i32::MAX, i32::MAX);
+        let x = back(self.x, from.x);
+        Point::new(if direction.is_rtl() { -x } else { x }, back(self.y, from.y))
     }
 }
 

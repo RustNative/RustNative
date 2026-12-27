@@ -551,9 +551,13 @@ fn create_control(
 
 /// Has `object` read as `text` says, with everything it is made of, which
 /// GTK tells nothing: the text in a field, a switch beside its label, what
-/// scrolls the content, a popover and what is in it. A control that changed
-/// is laid out again, and so told again: an update may make a part anew (the
-/// text of a menu button, the rows of a list box).
+/// scrolls the content, a popover and what is in it.
+///
+/// Told as the node is laid out, which is also after each update that makes a
+/// part anew: a control other than a button or a tab bar is laid out again
+/// whenever it changes (the text of a menu button, the rows of a list box).
+/// Those two are not when their new text is as large as the old, and need not
+/// be: GTK puts it in the label they have, which was told.
 ///
 /// Not the children of its content: they are nodes, each with a direction of
 /// its own. Nor what a foreign widget is made of, which is the application's.

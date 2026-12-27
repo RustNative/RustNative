@@ -266,6 +266,38 @@ fn tab_scrolls_a_row_sideways_in_a_container_that_reads_the_other_way() -> Resul
     Ok(())
 }
 
+// U51c fifth review 2: from right to left it was shown from its end, and in a
+// row of no width the offset was one button too far.
+#[test]
+fn tab_shows_the_start_of_a_control_wider_than_its_row() -> Result<(), QueryError> {
+    fn row(direction: LayoutDirection, width: u32) -> Node {
+        let wide = |width| LayoutStyle::new().width(SizeMode::Fixed(width));
+        let button = |key: &str, length| Node::button_with_layout(key, "", wide(length));
+        let style = RowStyle::new()
+            .gap(0)
+            .padding(rustnative_core::EdgeInsets::all(0))
+            .overflow(Overflow::Scroll);
+        let cells = [button("wide", 300), button("next", 50)];
+        let row = Node::row_with_layout("row", cells, wide(width).direction(direction), style);
+        Node::column("root", [row])
+    }
+    for (view, next) in [
+        ((|| row(LayoutDirection::Ltr, 100)) as fn() -> Node, 250),
+        (|| row(LayoutDirection::Rtl, 100), 250),
+        (|| row(LayoutDirection::Ltr, 0), 300),
+        (|| row(LayoutDirection::Rtl, 0), 300),
+    ] {
+        let mut app = show(view);
+        app.tab();
+        assert_eq!(scrolled(&app, "row")?.x, 0, "its start shows already");
+        app.tab();
+        assert_eq!(scrolled(&app, "row")?.x, next);
+        back(&mut app);
+        assert_eq!(scrolled(&app, "row")?.x, 0, "and back to its start");
+    }
+    Ok(())
+}
+
 /// A list of `count` buttons, of which those in view are rendered.
 struct Rows {
     range: VirtualRange,

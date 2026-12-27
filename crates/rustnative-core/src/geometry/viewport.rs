@@ -1,7 +1,7 @@
 //! What a container shows of its content, and how it is scrolled to show
 //! more: one rule for every backend that clips or scrolls by hand.
 
-use super::{ContentSize, LayoutDirection, Overflow, Point, Rect, ScrollOffset};
+use super::{ContentSize, LayoutDirection, Overflow, Rect, ScrollOffset};
 
 /// What the content of a container is seen through.
 ///
@@ -52,9 +52,10 @@ pub struct ScrollPort {
 ///
 /// `target` is the node's rectangle in the window's coordinates and `around`
 /// its containers, the nearest first. Each is scrolled by the least that
-/// shows the node, or its start when it is longer than the viewport, and not
-/// at all when it shows it already; the next one out then has only what this
-/// one shows of the node to show.
+/// shows the node, or its start when it is longer than the viewport (its
+/// right end, in a container that reads right to left), and not at all when
+/// it shows it already; the next one out then has only what this one shows of
+/// the node to show.
 ///
 /// ```
 /// use rustnative_core::{
@@ -83,14 +84,18 @@ pub fn scroll_into_view(
             // Where the container would be scrolled to for the node to be
             // where its rectangle says.
             let from = offset.scrolled_by(beyond.0, beyond.1);
-            let by = Point::new(
-                toward((target.x, target.width), (viewport.x, viewport.width)).saturating_neg(),
-                toward((target.y, target.height), (viewport.y, viewport.height)).saturating_neg(),
-            );
-            let to = from.dragged_by(by, direction).within(range);
+            let to = from
+                .scrolled_by(
+                    toward(
+                        across((target.x, target.width), direction),
+                        across((viewport.x, viewport.width), direction),
+                    ),
+                    toward((target.y, target.height), (viewport.y, viewport.height)),
+                )
+                .within(range);
             // The node moves with the content: by what the container does
             // scroll, not by what was asked of it.
-            let moved = to.physical_shift(from, direction);
+            let moved = to.moved_since(from, direction);
             target.x = target.x.saturating_add(moved.x);
             target.y = target.y.saturating_add(moved.y);
             if overflow != Overflow::Visible {
@@ -102,6 +107,12 @@ pub fn scroll_into_view(
             to
         })
         .collect()
+}
+
+/// A span across the window as it lies along what reads in `direction`: from
+/// its right end, and further on to the left, when that is right to left.
+fn across((at, size): (i32, i32), direction: LayoutDirection) -> (i32, i32) {
+    (if direction.is_rtl() { at.saturating_add(size).saturating_neg() } else { at }, size)
 }
 
 /// How far a viewport scrolls along one axis to show a span, each a start
@@ -238,8 +249,7 @@ mod tests {
             beyond: (0, 1_000_000 - 5_000_000_000),
             ..port(Rect::new(0, 0, 50, 60), far, far + 100)
         };
-        let outer = port(Rect::new(0, 0, 50, 60), 0, 1000);
-        assert_eq!(down(held, &[list, outer]), [0, 0], "and is seen there by what is around it");
+        assert_eq!(down(held, &[list]), [0]);
         // The last row, seen from the start.
         let list = ScrollPort {
             offset: ScrollOffset::default(),
@@ -247,6 +257,86 @@ mod tests {
             ..list
         };
         assert_eq!(down(Rect::new(0, 1_000_000, 50, 20), &[list]), [far - 40]);
+    }
+
+    // U51c fifth review 1: the row moved by more than it was held at, and the
+    // containers around its list were told it had moved by no more than that.
+    #[test]
+    fn what_is_around_a_list_shows_a_row_the_list_scrolled_all_the_way_back_to() {
+        // As a host places the first row of a list placed from `origin`: held
+        // that far before it, and moved by where the list is scrolled.
+        let (held, step): (i32, i32) = (1 << 29, 1 << 20);
+        let origin = 5_000 * u64::from(step.unsigned_abs());
+        let list = ScrollPort {
+            beyond: (0, i64::from(held).saturating_sub_unsigned(origin)),
+            ..port(Rect::new(0, 170, 50, 60), origin + u64::from(step.unsigned_abs()), 1 << 40)
+        };
+        let row = Rect::new(0, 170 - step - held, 50, 40);
+        let page = port(Rect::new(0, 0, 50, 160), 0, 500);
+        // The row is at 170 to 210 of a page that shows 160.
+        assert_eq!(down(row, &[list, page]), [0, 50]);
+        // And across: the list's start is at its right, 70 to 120 of a page
+        // that shows 100, which reads the other way.
+        let across = |port: ScrollPort, direction| ScrollPort {
+            viewport: Rect::new(port.viewport.y - 100, 0, 50, 50),
+            direction,
+            offset: ScrollOffset::new(port.offset.y, 0),
+            beyond: (port.beyond.1, 0),
+            range: ContentSize::new(port.range.height, 0),
+            ..port
+        };
+        let list = across(list, LayoutDirection::Rtl);
+        let row = Rect::new(120 - 40 + step + held, 0, 40, 50);
+        let page =
+            ScrollPort { viewport: Rect::new(0, 0, 100, 50), ..across(page, LayoutDirection::Ltr) };
+        let to = scroll_into_view(row, [list, page]);
+        assert_eq!(to, [ScrollOffset::default(), ScrollOffset::new(20, 0)]);
+    }
+
+    #[test]
+    fn what_moves_in_a_right_to_left_container_moves_the_other_way_for_what_is_around_it() {
+        let row = ScrollPort {
+            viewport: Rect::new(0, 0, 50, 50),
+            direction: LayoutDirection::Rtl,
+            offset: ScrollOffset::new(30, 0),
+            beyond: (0, 0),
+            range: ContentSize::new(200, 0),
+            overflow: Overflow::Scroll,
+        };
+        // Its left end comes to 0 to 20 of the row, of which 10 show.
+        let around = ScrollPort { viewport: Rect::new(-60, 0, 70, 50), ..row };
+        let to = scroll_into_view(Rect::new(-10, 0, 20, 20), [row, around]);
+        assert_eq!(to, [ScrollOffset::new(40, 0), ScrollOffset::new(20, 0)]);
+    }
+
+    // U51c fifth review 2: it was shown from its end.
+    #[test]
+    fn what_is_wider_than_its_container_is_shown_from_its_start_whichever_way_it_reads() {
+        let row = |width, direction, x| ScrollPort {
+            viewport: Rect::new(0, 0, width, 50),
+            direction,
+            offset: ScrollOffset::new(x, 0),
+            beyond: (0, 0),
+            range: ContentSize::new(1000, 0),
+            overflow: Overflow::Scroll,
+        };
+        let shown =
+            |width, direction, x, target| scroll_into_view(target, [row(width, direction, x)])[0].x;
+        for (direction, at) in [(LayoutDirection::Ltr, 0), (LayoutDirection::Rtl, -200)] {
+            let further = |by: i32| if direction.is_rtl() { at + by } else { at - by };
+            let wide = |by| Rect::new(further(by), 0, 300, 50);
+            assert_eq!(shown(100, direction, 0, wide(0)), 0, "{direction:?}: at its start");
+            assert_eq!(shown(100, direction, 90, wide(90)), 0, "{direction:?}: back to it");
+            assert_eq!(shown(100, direction, 0, wide(-150)), 150, "{direction:?}: on to it");
+        }
+        // Nothing shows in a container of no width, and its offset still says
+        // which item it is at: the second of 50.
+        let second = |direction: LayoutDirection| {
+            Rect::new(if direction.is_rtl() { -100 } else { 50 }, 0, 50, 50)
+        };
+        for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+            assert_eq!(shown(0, direction, 0, second(direction)), 50, "{direction:?}");
+        }
     }
 
     #[test]

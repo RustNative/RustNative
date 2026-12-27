@@ -140,8 +140,11 @@ sideways, with no bar; it gives up the column and draws the bar only while
 its content is also higher than it. The outermost container scrolls
 whatever its overflow when its content is longer than the window, which a
 person cannot always make larger; any other scrolls only when it is asked
-to, as on every host. A widget draws only on the cells that
-show of it, and only a shown cell takes a click.
+to, as on every host. What does not fit a container of a fixed size that
+clips is hidden from the keyboard too, here as on every host: the focus goes
+to it and nothing scrolls, so such a container wants `Overflow::Scroll`. A
+widget draws only on the cells that show of it, and only a shown cell takes
+a click.
 
 **Editing** moves by grapheme cluster, by word with Ctrl, to line or text
 ends with Home/End (Ctrl for the text); Shift extends the selection; typing,
