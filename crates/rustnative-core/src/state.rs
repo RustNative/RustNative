@@ -255,7 +255,8 @@ impl<T: 'static> Store<T> {
     /// # Panics
     ///
     /// If called from inside an [`Self::update`] closure of the same store
-    /// (read the `&mut T` you were given instead).
+    /// (read the `&mut T` you were given instead). An update from inside
+    /// `read` panics too, there: see [`Self::update`].
     pub fn read<R>(&self, read: impl FnOnce(&T) -> R) -> R {
         read(&self.inner.value.borrow())
     }
@@ -269,8 +270,12 @@ impl<T: 'static> Store<T> {
         self.read(T::clone)
     }
 
-    /// Replaces the value. The one replaced is dropped after that: its drop
-    /// may use the store.
+    /// Replaces the value, as [`Self::update`] does. The one replaced is
+    /// dropped after that: its drop may use the store.
+    ///
+    /// # Panics
+    ///
+    /// If called while the same store is read, as [`Self::update`].
     pub fn set(&self, value: T) {
         self.apply(Box::new(move |current| Some(std::mem::replace(current, value))));
     }
@@ -284,6 +289,25 @@ impl<T: 'static> Store<T> {
     /// A change that panics ends its update there: the changes queued
     /// behind it are dropped, readers are told the value changed (it may
     /// have, part way), and the store takes updates again (L3-F40).
+    ///
+    /// # Panics
+    ///
+    /// If called while the same store is read: from the closure of a
+    /// [`Self::read`], or from the selector of a
+    /// [`ComponentContext::select`](crate::ComponentContext::select). Nothing
+    /// is changed then. Return what the change depends on from the read and
+    /// update after it, or do both in one update, whose closure is given the
+    /// value:
+    ///
+    /// ```
+    /// # use rustnative_core::Store;
+    /// let count = Store::new("count", 3);
+    /// if count.read(|count| *count > 2) {
+    ///     count.set(0);
+    /// }
+    /// count.update(|count| if *count == 0 { *count = 1 });
+    /// assert_eq!(count.get(), 1);
+    /// ```
     pub fn update(&self, change: impl FnOnce(&mut T) + 'static) {
         self.apply(Box::new(move |current| {
             change(current);
@@ -578,6 +602,18 @@ mod tests {
         });
         assert_eq!(store.get(), vec![1, 2, 3]);
         assert_eq!(store.version(), 1, "one update, applied as a unit");
+    }
+
+    // L3-F40
+    #[test]
+    fn a_change_made_inside_a_read_panics_and_harms_nothing() {
+        let store = Store::new("count", 1);
+        let inside = store.clone();
+        let change = || store.read(|_| inside.update(|count| *count = 9));
+        assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(change)).is_err());
+        assert_eq!(store.get(), 1);
+        store.set(2);
+        assert_eq!(store.get(), 2, "it takes changes again");
     }
 
     #[test]
