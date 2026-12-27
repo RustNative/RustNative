@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 use proc_macro2::Span;
 use syn::spanned::Spanned;
 
+use crate::compare::unnamed;
 use crate::emit::{Writer, ident, string};
 use crate::ty::{IntK, Ty, read};
 use crate::{Translation, refuse};
@@ -66,19 +67,20 @@ pub struct Module {
     pub message: Ty,
 }
 
-/// Why ordering a module type is refused (L7-F12): its derived order is
-/// declaration order and field-wise, which the runtime does not know.
-pub const ORDER_REFUSAL: &str = "the subset orders numbers, strings, characters, and booleans, and vectors, tuples, and options of \
-     them; a derived order on a module type is not reproduced";
-
-/// Whether the runtime's `rn.cmp` orders values of `ty` as Rust does.
+/// Whether the runtime orders values of `ty` as Rust does: a float by
+/// itself with JavaScript's operators, everything else with `rn.cmp`. That
+/// answers less, equal, or greater, and a NaN inside a vector, a tuple, or
+/// an option is none of them (L7-F12).
 pub fn orderable(ty: &Ty) -> bool {
-    match ty {
-        Ty::Int(_) | Ty::Float(_) | Ty::Str | Ty::Char | Ty::Bool => true,
-        Ty::Vec(inner) | Ty::Array(inner) | Ty::Iter(inner, _) | Ty::Opt(inner) => orderable(inner),
-        Ty::Tuple(items) => items.iter().all(orderable),
-        _ => false,
+    fn total(ty: &Ty) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Str | Ty::Char | Ty::Bool => true,
+            Ty::Vec(inner) | Ty::Array(inner) | Ty::Iter(inner, _) | Ty::Opt(inner) => total(inner),
+            Ty::Tuple(items) => items.iter().all(total),
+            _ => false,
+        }
     }
+    matches!(ty, Ty::Float(_)) || total(ty)
 }
 
 impl Module {
@@ -90,9 +92,12 @@ impl Module {
         read(ty, &|name| self.is_local(name))
     }
 
+    /// Whether `ty` is `Copy`, or may be: a type from outside the module
+    /// does not say. A copy of one that was moved is only a copy.
     pub fn is_copy(&self, ty: &Ty) -> bool {
         let part = |item: &Ty| item.is_primitive() || self.is_copy(item);
         match ty {
+            Ty::Opaque(_) => true,
             Ty::Adt(name) => {
                 self.structs.get(name).is_some_and(|def| def.copy)
                     || self.enums.get(name).is_some_and(|def| def.copy)
@@ -100,14 +105,55 @@ impl Module {
             Ty::Tuple(items) => items.iter().all(part),
             Ty::Array(inner) | Ty::Opt(inner) => part(inner),
             Ty::Res(ok, err) => part(ok) && part(err),
-            _ => false,
+            framework => framework.is_framework_copy(),
         }
     }
 
     /// Whether a by-value read of a `ty` must copy: a `Copy` value that
-    /// is a JavaScript object, which assignment would share (L7-F12).
+    /// is a JavaScript object, which assignment would share (L7-F12). A
+    /// framework value with no field the subset can assign may be shared:
+    /// its builder methods give a new one.
     pub fn copies(&self, ty: &Ty) -> bool {
-        !ty.is_primitive() && self.is_copy(ty)
+        let fixed = ty.is_framework_copy() && crate::methods::framework_fields(ty).is_none();
+        !ty.is_primitive() && !fixed && self.is_copy(ty)
+    }
+
+    /// The type in `ty` for which the runtime's `rn.eq` may not answer as
+    /// its `PartialEq` does: one from outside the module, by itself or
+    /// inside another, which may compare in any way (L7-F12). A type of the
+    /// module derives it (a hand-written one is refused), and the
+    /// framework's are known.
+    pub fn outsider(&self, ty: &Ty) -> Option<String> {
+        self.outside(ty, &mut HashSet::new())
+    }
+
+    fn outside(&self, ty: &Ty, seen: &mut HashSet<String>) -> Option<String> {
+        match ty {
+            // What the runtime itself makes, and what holds no value yet.
+            Ty::Opaque(name) if matches!(name.as_str(), "VirtualRange" | "Ordering") => None,
+            Ty::Opaque(name) => Some(name.clone()),
+            Ty::Adt(name) => {
+                if !seen.insert(name.clone()) {
+                    return None;
+                }
+                let fields = self.structs.get(name).into_iter().flat_map(|def| &def.fields);
+                let variants = self.enums.get(name).into_iter().flat_map(|def| &def.variants);
+                let held = variants.flat_map(|(_, shape)| match shape {
+                    Shape::Unit => Vec::new(),
+                    Shape::Tuple(items) => items.iter().collect(),
+                    Shape::Struct(fields) => fields.iter().map(|(_, ty)| ty).collect(),
+                });
+                fields.map(|(_, ty)| ty).chain(held).find_map(|ty| self.outside(ty, seen))
+            }
+            Ty::Vec(inner)
+            | Ty::Array(inner)
+            | Ty::Opt(inner)
+            | Ty::Mut(inner)
+            | Ty::Iter(inner, _) => self.outside(inner, seen),
+            Ty::Res(ok, err) => self.outside(ok, seen).or_else(|| self.outside(err, seen)),
+            Ty::Tuple(items) => items.iter().find_map(|ty| self.outside(ty, seen)),
+            _ => None,
+        }
     }
 
     /// Whether a value of `ty` can be JavaScript `null`: `()`, an
@@ -428,6 +474,8 @@ impl<'a> Cx<'a> {
             (Ty::Iter(x, x_pulls), Ty::Iter(y, y_pulls)) => {
                 Ty::Iter(Box::new(self.unify(x, y)), *x_pulls || *y_pulls)
             }
+            // The one of two outside types whose name is known.
+            (Ty::Opaque(name), Ty::Opaque(other)) if unnamed(other) && !unnamed(name) => a.clone(),
             (Ty::Opaque(_), other) | (other, Ty::Opaque(_)) => other.clone(),
             (a, _) => a.clone(),
         }

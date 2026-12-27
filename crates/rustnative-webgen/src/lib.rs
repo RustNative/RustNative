@@ -39,6 +39,7 @@
     reason = "a compiler's internals: tables of one arm per construct, where arms that read alike are still separate rules"
 )]
 
+mod compare;
 mod emit;
 mod expr;
 mod ir;
@@ -53,6 +54,13 @@ use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote, quote_spanned};
 
 pub use items::Module;
+/// The framework's types as the translator knows them: each name, and whether
+/// a value of it is copied where Rust copies one (L7-F12). For the test that
+/// holds it to the types.
+#[doc(hidden)]
+pub fn framework_types() -> impl Iterator<Item = (&'static str, bool)> {
+    ty::FRAMEWORK.iter().map(|(name, _, copy)| (*name, *copy))
+}
 /// How the translator finds the style file, for the test that holds it to
 /// the other two readers (L7-F17).
 #[doc(hidden)]

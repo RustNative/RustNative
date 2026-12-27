@@ -15,9 +15,10 @@ use proc_macro2::Span;
 use quote::ToTokens;
 use syn::spanned::Spanned;
 
+use crate::compare::Written;
 use crate::emit::{ident, string};
 use crate::ir::{Seq, V};
-use crate::items::{Cx, Shape, orderable};
+use crate::items::{Cx, Shape};
 use crate::refuse;
 use crate::ty::{IntK, Ty, last_segment};
 
@@ -1058,6 +1059,7 @@ impl Cx<'_> {
             }));
         }
         let arithmetic = matches!(op, B::Add(_) | B::Sub(_) | B::Mul(_) | B::Div(_) | B::Rem(_));
+        let written = matches!(op, B::Eq(_) | B::Ne(_)).then(|| Written::binary(binary));
         let left_expect = if arithmetic { expect.cloned() } else { None };
         let left = self.expr(&mut binary.left, left_expect.as_ref())?;
         let right_expect = left.ty.clone();
@@ -1120,12 +1122,10 @@ impl Cx<'_> {
             }
         };
         let numeric = ty.is_numeric() || matches!(ty, Ty::Bool);
-        if !matches!(comparison, "==" | "!=") && !orderable(&ty) {
-            return self.fail(
-                span,
-                &format!("`{comparison}` on {ty}"),
-                crate::items::ORDER_REFUSAL,
-            );
+        if let Some(written) = &written {
+            self.compared(span, written, &ty)?;
+        } else {
+            self.ordered(span, &format!("`{comparison}` on"), &ty)?;
         }
         let js = match comparison {
             "==" | "!=" => {
@@ -1825,10 +1825,9 @@ pub fn reads_place(expr: &syn::Expr) -> bool {
     match expr {
         syn::Expr::Paren(inner) => reads_place(&inner.expr),
         syn::Expr::Group(inner) => reads_place(&inner.expr),
-        syn::Expr::Path(_)
-        | syn::Expr::Field(_)
-        | syn::Expr::Index(_)
-        | syn::Expr::MethodCall(_) => true,
+        syn::Expr::Path(_) | syn::Expr::Field(_) | syn::Expr::Index(_) => true,
+        // Some give what is in a collection; a clone is no one else's.
+        syn::Expr::MethodCall(call) => call.method != "clone",
         syn::Expr::Unary(unary) => matches!(unary.op, syn::UnOp::Deref(_)),
         _ => false,
     }

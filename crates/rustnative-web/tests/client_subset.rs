@@ -580,6 +580,105 @@ pub mod gestures {
     }
 }
 
+/// Data from outside a client module, `Copy` or not: the translator is told
+/// only its name.
+pub mod outside {
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Spot {
+        pub x: i32,
+        pub y: i32,
+    }
+}
+
+#[rustnative_web::client]
+pub mod copied {
+    use super::outside::Spot;
+    use rustnative_core::{
+        ColumnStyle, Constraints, EdgeInsets, Event, KeyModifiers, LayoutStyle, Node, Point,
+        SizeMode,
+    };
+    use rustnative_web::Effects;
+    use rustnative_web::capability::Position;
+    use serde::{Deserialize, Serialize};
+
+    /// `Copy` values of the framework's types and of one from outside, each
+    /// changed after it was copied (L7-F12).
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Copied {
+        pub log: Vec<String>,
+        pub spot: Spot,
+        pub kept: Spot,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    impl Copied {
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            let a = EdgeInsets::all(1);
+            let mut b = a;
+            b.top = 9;
+            self.log.push(format!("{} {}", a.top, b.top));
+
+            let from: Point = Point { x: 1, y: 2 };
+            let mut to = from;
+            to.x = 7;
+            self.log.push(format!("{} {}", from.x, to.x));
+
+            let none = KeyModifiers { shift: false, ctrl: false, alt: false, meta: false };
+            let mut held = none;
+            held.shift = true;
+            self.log.push(format!("{} {}", none.shift, held.shift));
+
+            let here: Position = Position { latitude: 1.5, longitude: 2.5, accuracy: 0.5 };
+            let mut there = here;
+            there.latitude = 4.5;
+            self.log.push(format!("{} {}", here.latitude, there.latitude));
+
+            let pair = (a, from);
+            let mut moved = pair;
+            moved.0.start = 3;
+            moved.1.y = 8;
+            self.log.push(format!("{} {} {} {}", pair.0.start, moved.0.start, pair.1.y, moved.1.y));
+
+            self.kept = self.spot;
+            self.spot.x += 1;
+            let mut other = self.spot;
+            other.y = 40;
+            self.log.push(format!("{} {} {}", self.kept.x, self.spot.y, other.y));
+
+            // As the refusal of `self.spot.x == self.kept.x` says to write it.
+            let x: i32 = self.spot.x;
+            self.log.push(format!("{} {}", x == self.kept.x, x == self.kept.x + 1));
+        }
+
+        pub fn view(&self) -> Node {
+            let base = LayoutStyle::new().margin(EdgeInsets::all(2));
+            let limits = Constraints::new();
+            let style = ColumnStyle::new().gap(3);
+            Node::column_with_layout(
+                "root",
+                [
+                    Node::label_with_layout("wide", "w", base.width(SizeMode::Fixed(10))),
+                    Node::label_with_layout("high", "h", base.height(SizeMode::Fixed(20))),
+                    Node::label_with_layout(
+                        "limited",
+                        "l",
+                        base.constraints(limits.with_min_width(5)),
+                    ),
+                    Node::label_with_layout("free", "f", base.constraints(limits)),
+                    Node::label_with_layout("plain", "p", base),
+                    Node::column_with_layout("tight", [], base, style.gap(1)),
+                ],
+                base,
+                style,
+            )
+        }
+    }
+}
+
 #[rustnative_web::client]
 pub mod typeset {
     use rustnative_core::{ControlState, Event, Node, NodeId, Typography, VisualStyle};
@@ -1070,4 +1169,103 @@ fn pointers_wheels_compositions_and_capabilities_agree() {
         click("caps"),
     ];
     agree(gestures::Gestures::default(), &events, false);
+}
+
+// L7-F12: in the browser `b.top = 9` changed the value `b` was copied from,
+// and one layout's `width` every layout made from the same base.
+#[test]
+fn a_copy_of_a_value_from_outside_the_module_is_its_own() {
+    let spot = outside::Spot { x: 3, y: 4 };
+    let start = copied::Copied { log: Vec::new(), spot, kept: spot };
+    agree(start, &[click("a"), click("b"), click("c")], false);
+}
+
+// L7-F12: whether a framework type is `Copy` is asked of the type.
+#[test]
+fn every_framework_type_is_copied_as_rust_copies_it() {
+    struct Of<T>(std::marker::PhantomData<T>);
+    trait Copied {
+        fn is_copy(&self) -> bool;
+    }
+    trait Moved {
+        fn is_copy(&self) -> bool;
+    }
+    impl<T: Copy> Copied for Of<T> {
+        fn is_copy(&self) -> bool {
+            true
+        }
+    }
+    // Asked only where the other does not hold: it needs a reference more.
+    impl<T> Moved for &Of<T> {
+        fn is_copy(&self) -> bool {
+            false
+        }
+    }
+    macro_rules! types {
+        ($($ty:path,)*) => {
+            [$((
+                stringify!($ty).rsplit("::").next().unwrap().trim().to_owned(),
+                (&Of::<$ty>(std::marker::PhantomData)).is_copy(),
+            )),*]
+        };
+    }
+    let rust: std::collections::BTreeMap<String, bool> = types![
+        rustnative_core::Node,
+        rustnative_core::NodeId,
+        rustnative_core::Event,
+        rustnative_core::KeyCode,
+        rustnative_core::KeyModifiers,
+        rustnative_core::CalendarDate,
+        rustnative_core::Lifecycle,
+        rustnative_core::LayoutStyle,
+        rustnative_core::SizeMode,
+        rustnative_core::EdgeInsets,
+        rustnative_core::Constraints,
+        rustnative_core::Alignment,
+        rustnative_core::Overflow,
+        rustnative_core::LayoutDirection,
+        rustnative_core::GridPlacement,
+        rustnative_core::ColumnStyle,
+        rustnative_core::RowStyle,
+        rustnative_core::GridStyle,
+        rustnative_core::Track,
+        rustnative_core::VirtualListStyle,
+        rustnative_core::ItemExtent,
+        rustnative_core::Axis,
+        rustnative_core::AccessibilityInfo,
+        rustnative_core::AccessibilityRole,
+        rustnative_core::AccessibleAction,
+        rustnative_core::CheckedState,
+        rustnative_core::LiveRegion,
+        rustnative_core::VisualStyle,
+        rustnative_core::Color,
+        rustnative_core::Typography,
+        rustnative_core::ControlState,
+        rustnative_core::Cursor,
+        rustnative_core::InputInterest,
+        rustnative_core::GesturePolicy,
+        rustnative_core::Control,
+        rustnative_core::DeclarationSet,
+        rustnative_core::server_fn::ServerFnError,
+        std::num::ParseIntError,
+        std::num::ParseFloatError,
+        std::str::ParseBoolError,
+        rustnative_core::PointerEvent,
+        rustnative_core::Point,
+        rustnative_core::PointerKind,
+        rustnative_core::PointerButton,
+        rustnative_core::PointerButtons,
+        rustnative_core::WheelDelta,
+        rustnative_core::Composition,
+        rustnative_core::ClipboardAction,
+        rustnative_web::capability::Position,
+        rustnative_web::capability::PermissionState,
+        rustnative_web::capability::FileData,
+        rustnative_web::capability::SocketEvent,
+    ]
+    .into_iter()
+    .collect();
+    let translator: std::collections::BTreeMap<String, bool> =
+        rustnative_webgen::framework_types().map(|(name, copy)| (name.to_owned(), copy)).collect();
+    assert_eq!(translator, rust);
 }

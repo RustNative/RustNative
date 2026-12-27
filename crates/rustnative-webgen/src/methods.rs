@@ -7,10 +7,11 @@ use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use syn::spanned::Spanned;
 
+use crate::compare::Written;
 use crate::emit::{ident, string};
 use crate::expr::{R, paren, seq};
 use crate::ir::Seq;
-use crate::items::{Cx, Shape, V, orderable};
+use crate::items::{Cx, Shape, V};
 use crate::ty::{IntK, Ty, last_segment};
 
 const USIZE: Ty = Ty::Int(IntK::Usize);
@@ -131,7 +132,18 @@ pub fn capability_signature(method: &str, message: &Ty) -> Option<(&'static str,
 
 /// A field of a framework value.
 pub fn framework_field(ty: &Ty, name: &str) -> Option<Ty> {
-    let fields = match ty {
+    // Data from outside the module: its fields are read by name, and
+    // their types are unknown.
+    if matches!(ty, Ty::Opaque(kind) if kind != "VirtualRange") {
+        return Some(Ty::Opaque(format!(".{name}")));
+    }
+    let fields = framework_fields(ty)?;
+    fields.into_iter().find(|(field, _)| field == name).map(|(_, ty)| ty)
+}
+
+/// The fields of a framework type that client logic may read and assign.
+pub fn framework_fields(ty: &Ty) -> Option<Vec<(String, Ty)>> {
+    Some(match ty {
         Ty::Modifiers => framework_struct_fields("KeyModifiers")?,
         Ty::Point => framework_struct_fields("Point")?,
         Ty::Position => framework_struct_fields("Position")?,
@@ -141,12 +153,8 @@ pub fn framework_field(ty: &Ty, name: &str) -> Option<Ty> {
         Ty::Opaque(kind) if kind == "VirtualRange" => {
             vec![("first".into(), USIZE), ("last_exclusive".into(), USIZE)]
         }
-        // Data from outside the module: its fields are read by name, and
-        // their types are unknown.
-        Ty::Opaque(_) => return Some(Ty::Opaque(format!(".{name}"))),
         _ => return None,
-    };
-    fields.into_iter().find(|(field, _)| field == name).map(|(_, ty)| ty)
+    })
 }
 
 /// A framework enum's unit variant: its JavaScript and type.
@@ -1293,13 +1301,7 @@ impl Cx<'_> {
                 let (mut pre, _, types) = arguments(self, &mut call.args, &[])?;
                 let ty = self.unify(&types[0], &types[1]);
                 if !ty.is_numeric() {
-                    if !orderable(&ty) {
-                        return self.fail(
-                            span,
-                            &format!("`cmp::{name}` of {ty}"),
-                            crate::items::ORDER_REFUSAL,
-                        );
-                    }
+                    self.ordered(span, &format!("`cmp::{name}` of"), &ty)?;
                     // Each is read twice below: read once first.
                     pre.settle(self);
                 }
@@ -1400,6 +1402,7 @@ impl Cx<'_> {
         let syn::Expr::MethodCall(call) = expr else { return Err(()) };
         let span = call.method.span();
         let method = call.method.to_string();
+        let written = Written::method(call);
         // Methods that change a string in place need its place.
         if matches!(
             method.as_str(),
@@ -1541,6 +1544,7 @@ impl Cx<'_> {
                             &mut call.args,
                             std::slice::from_ref(&receiver_ty),
                         )?;
+                        self.compared(span, &written, &receiver_ty)?;
                         let negate = if method == "ne" { "!" } else { "" };
                         let js = format!("{negate}rn.eq({}, {})", all.get(0), all.get(1));
                         Ok(all.finish(js, Ty::Bool))
@@ -1553,7 +1557,7 @@ impl Cx<'_> {
                 }
             }
             Ty::Effects(_) => self.effect(receiver, &method, &turbofish, call, span),
-            _ => self.builtin_method(receiver, &method, &turbofish, call, expect, span),
+            _ => self.builtin_method(receiver, &method, &turbofish, call, expect, &written, span),
         }
     }
 
@@ -1675,6 +1679,7 @@ impl Cx<'_> {
     }
 
     #[allow(clippy::cognitive_complexity, reason = "one table per receiver type")]
+    #[allow(clippy::too_many_arguments, reason = "a method's receiver, name, and call site")]
     fn builtin_method(
         &mut self,
         receiver: V,
@@ -1682,6 +1687,7 @@ impl Cx<'_> {
         turbofish: &[syn::Type],
         call: &mut syn::ExprMethodCall,
         expect: Option<&Ty>,
+        written: &Written,
         span: Span,
     ) -> R<V> {
         let ty = receiver.ty.clone();
@@ -1754,13 +1760,18 @@ impl Cx<'_> {
                 done!(js, Ty::Str);
             }
             "eq" | "ne" => {
-                let (args, _) = args!(ty.clone());
+                let (args, types) = args!(ty.clone());
+                let ty = self.unify(&ty, &types[0]);
+                self.compared(span, written, &ty)?;
                 let js = if ty.is_primitive() {
                     format!("({r} === {})", args[0])
                 } else {
                     format!("rn.eq({r}, {})", args[0])
                 };
                 done!(if method == "ne" { format!("!{js}") } else { js }, Ty::Bool);
+            }
+            "partial_cmp" if matches!(ty, Ty::Float(_)) => {
+                return self.unordered(span, "`.partial_cmp()` on", &ty);
             }
             "cmp" | "partial_cmp" if ty.is_numeric() || ty == Ty::Str || ty == Ty::Char => {
                 let (args, _) = args!(ty.clone());
@@ -2107,7 +2118,7 @@ impl Cx<'_> {
                     _ => unknown(self, &Ty::Res(Box::new(ok), Box::new(err))),
                 }
             }
-            Ty::Vec(element) | Ty::Array(element) => self.vec_method(all, &r, *element, method, turbofish, call, expect, span),
+            Ty::Vec(element) | Ty::Array(element) => self.vec_method(all, &r, *element, method, turbofish, call, expect, written, span),
             Ty::Iter(element, pulls) => self.iter_method(all, &r, *element, pulls, method, turbofish, call, expect, span),
             Ty::Tuple(_) => unknown(self, &ty),
             Ty::Node => self.node_method(all, &r, method, call, span),
@@ -2221,6 +2232,7 @@ impl Cx<'_> {
         turbofish: &[syn::Type],
         call: &mut syn::ExprMethodCall,
         expect: Option<&Ty>,
+        written: &Written,
         span: Span,
     ) -> R<V> {
         let vec = Ty::Vec(Box::new(element.clone()));
@@ -2273,7 +2285,9 @@ impl Cx<'_> {
                 all.finish("undefined", Ty::Unit)
             }
             "contains" => {
-                let (args, _) = args!(element.clone());
+                let (args, types) = args!(element.clone());
+                let element = self.unify(&element, &types[0]);
+                self.compared(span, written, &element)?;
                 let test = eq(&element, "x", &args[0]);
                 all.finish(format!("{r}.some((x) => {test})"), Ty::Bool)
             }
@@ -2308,13 +2322,7 @@ impl Cx<'_> {
                 Ty::Opt(Box::new(element)),
             ),
             "sort" | "sort_unstable" => {
-                if !orderable(&element) {
-                    return self.fail(
-                        span,
-                        &format!("`.{method}()` of {element}"),
-                        crate::items::ORDER_REFUSAL,
-                    );
-                }
+                self.ordered(span, &format!("`.{method}()` of"), &element)?;
                 all.statement(format!("{r}.sort(rn.cmp);"));
                 all.finish("undefined", Ty::Unit)
             }
@@ -2330,12 +2338,8 @@ impl Cx<'_> {
                 }
                 let key = closure_arg(self, argument, &[element])?;
                 let key_ty = result_of(&key.ty);
-                if !orderable(&key_ty) && !matches!(key_ty, Ty::Opaque(_)) {
-                    return self.fail(
-                        span,
-                        &format!("`.{method}()` by {key_ty}"),
-                        crate::items::ORDER_REFUSAL,
-                    );
+                if key_ty != Ty::Opaque("_".into()) {
+                    self.ordered(span, &format!("`.{method}()` by"), &key_ty)?;
                 }
                 let key = all.operand(self, key);
                 if method == "sort_by_cached_key" {
@@ -2380,6 +2384,7 @@ impl Cx<'_> {
                 all.finish("undefined", Ty::Unit)
             }
             "dedup" => {
+                self.compared(span, written, &element)?;
                 all.statement(format!("rn.dedup({r});"));
                 all.finish("undefined", Ty::Unit)
             }
@@ -2545,13 +2550,7 @@ impl Cx<'_> {
                 all.finish(format!("rn.{method}({it}, {kind})"), ty)
             }
             "min" | "max" => {
-                if !orderable(&element) {
-                    return self.fail(
-                        span,
-                        &format!("`.{method}()` of {element}"),
-                        crate::items::ORDER_REFUSAL,
-                    );
-                }
+                self.ordered(span, &format!("`.{method}()` of"), &element)?;
                 all.finish(
                     format!("rn.minMax({it}, {})", if method == "max" { 1 } else { -1 }),
                     Ty::Opt(Box::new(element)),
@@ -2560,12 +2559,8 @@ impl Cx<'_> {
             "min_by_key" | "max_by_key" => {
                 let f = function(self, std::slice::from_ref(&element), &mut all)?;
                 let key_ty = result_of(&f.ty);
-                if !orderable(&key_ty) && !matches!(key_ty, Ty::Opaque(_)) {
-                    return self.fail(
-                        span,
-                        &format!("`.{method}()` by {key_ty}"),
-                        crate::items::ORDER_REFUSAL,
-                    );
+                if key_ty != Ty::Opaque("_".into()) {
+                    self.ordered(span, &format!("`.{method}()` by"), &key_ty)?;
                 }
                 all.finish(
                     format!(
@@ -2929,6 +2924,7 @@ impl Cx<'_> {
                 }
                 // The operands are read once each, in order; the message is
                 // formatted only when the assertion fails, as in Rust.
+                let written = Written::assertion(&name, &args[..count]);
                 let mut pre = Seq::new();
                 let mut types = Vec::new();
                 for arg in args.iter_mut().take(count) {
@@ -2938,6 +2934,8 @@ impl Cx<'_> {
                 }
                 let values = pre.operands().to_vec();
                 let test = if pairwise {
+                    let ty = self.unify(&types[0], &types[1]);
+                    self.compared(span, &written, &ty)?;
                     let equal = if types[0].is_primitive() {
                         format!("{} === {}", values[0], values[1])
                     } else {

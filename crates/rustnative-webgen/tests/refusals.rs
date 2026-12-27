@@ -229,6 +229,127 @@ fn ordering_a_module_type_is_refused() {
 }
 
 #[test]
+fn ordering_floats_inside_another_value_is_refused() {
+    // L7-F12: the runtime's order answers equal for a NaN, which has none, so
+    // `(NaN, 1) <= (0.0, 1)` was true.
+    for body in [
+        quote! { a < b },
+        quote! { a >= b },
+        quote! { vec![a.0] < vec![b.0] },
+        quote! { Some(a.0) <= Some(b.0) },
+        quote! { a.0.partial_cmp(&b.0).is_some() },
+    ] {
+        let errors = module_refusals(quote! {
+            pub fn asked(a: (f64, i32), b: (f64, i32)) -> bool { #body }
+        });
+        assert_eq!(errors.len(), 1, "{body}: {errors:?}");
+        assert!(errors[0].contains("no floats inside those"), "{body}: {errors:?}");
+    }
+    for body in [quote! { a.0 < b.0 }, quote! { a.1 < b.1 }, quote! { (a.1, "x") < (b.1, "y") }] {
+        let errors = module_refusals(quote! {
+            pub fn asked(a: (f64, i32), b: (f64, i32)) -> bool { #body }
+        });
+        assert_eq!(errors, Vec::<String>::new(), "{body}");
+    }
+}
+
+#[test]
+fn comparing_a_type_from_outside_the_module_is_refused() {
+    // L7-F12: `==` was field by field whatever the type's `PartialEq` says.
+    let asked = |body: proc_macro2::TokenStream| {
+        module_refusals(quote! {
+            use crate::shop::{Money, Sums};
+            #[derive(Clone, PartialEq)]
+            pub struct Line { pub id: u32, pub price: Money, pub next: Vec<Line>, pub sums: Sums }
+            #[derive(Clone, PartialEq)]
+            pub enum Sum { None, Of(Money) }
+            #[derive(Clone, PartialEq)]
+            pub struct Tree { pub id: u32, pub under: Vec<Tree> }
+            pub fn asked(a: &Money, b: &Money, l: &Line, m: &Line, s: &Sum, t: &Tree, v: Vec<Money>) -> bool {
+                let mut v = v;
+                #body
+            }
+        })
+    };
+    // The message names the expression, says why, and prints the line to
+    // write, in the names of the expression.
+    let unseen = "is outside the client subset: the browser cannot know what `==` means for a type it has not seen";
+    let field = "Write the type of `a.unit` first, `let unit: String = a.unit.clone();`, with the type it has if \
+                 that is not `String`, and compare `unit`";
+    let whole = "Compare the field of `Money` that decides, with its type written first, as in \
+                 `let id: String = a.id.clone();` and then `id == b.id`, or define `Money` in this module";
+    let held = "Compare the field of `Money` that decides, with its type written first, as in \
+                `let id: String = item.id.clone();`, or define `Money` in this module";
+    for (body, expression, instead) in [
+        (quote! { a.unit == b.unit }, "a.unit == b.unit", format!(". {field}")),
+        (quote! { (a.unit) != b.unit }, "(a.unit) != b.unit", format!(". {field}")),
+        (quote! { a.unit.eq(&b.unit) }, "a.unit.eq(&b.unit)", format!(". {field}")),
+        (quote! { { assert_eq!(a.unit, b.unit); true } }, "assert_eq!(a.unit, b.unit)", format!(". {field}")),
+        (quote! { a == b }, "a == b", format!(". {whole}")),
+        (
+            quote! { *a == l.sums.first },
+            "*a == l.sums.first",
+            whole.replace("b.id", "l.sums.first.id"),
+        ),
+        (quote! { *a != *b }, "*a != *b", format!(". {whole}")),
+        (quote! { a.eq(b) }, "a.eq(b)", format!(". {whole}")),
+        (quote! { { assert_eq!(a, b, "same"); true } }, "assert_eq!(a, b)", format!(". {whole}")),
+        (quote! { l == m }, "l == m", format!(", and `Line` holds a `Money`. {held}")),
+        (quote! { l.ne(m) }, "l.ne(m)", format!(", and `Line` holds a `Money`. {held}")),
+        (quote! { s == s }, "s == s", format!(", and `Sum` holds a `Money`. {held}")),
+        (
+            quote! { (1, a.clone()) == (1, b.clone()) },
+            "(1, a.clone()) == (1, b.clone())",
+            format!("Money)` holds a `Money`. {held}"),
+        ),
+        (
+            quote! { Some(a.clone()) == Some(b.clone()) },
+            "Some(a.clone()) == Some(b.clone())",
+            format!("Option<Money>` holds a `Money`. {held}"),
+        ),
+        (
+            quote! { v.contains(a) },
+            "v.contains(a)",
+            ". Compare the field of `Money` that decides, with its type written first, as in \
+             `v.iter().any(|item| { let id: String = item.id.clone(); id == a.id })`, or define `Money` in \
+             this module"
+                .to_owned(),
+        ),
+        (quote! { { v.dedup(); true } }, "v.dedup()", format!(". {held}")),
+        // As it was written, not as the translation rewrites it.
+        (quote! { v[l.id as usize + 1] == *a }, "v[l.id as usize + 1] == *a", String::new()),
+    ] {
+        let errors = asked(body);
+        assert_eq!(errors.len(), 1, "{expression}: {errors:#?}");
+        assert!(errors[0].starts_with(&format!("`{expression}` {unseen}")), "{errors:#?}");
+        assert!(errors[0].contains(&instead), "{instead}\n{errors:#?}");
+    }
+    // What the messages print is in the subset, written as printed.
+    for body in [
+        quote! { { let unit: String = a.unit.clone(); unit == b.unit } },
+        quote! { { let id: String = a.id.clone(); id == b.id } },
+        quote! { v.iter().any(|item| { let id: String = item.id.clone(); id == a.id }) },
+        quote! { a.cents == 5 },
+        quote! { a.unit == "EUR" },
+        quote! { { let x: i64 = a.cents; let y: i64 = b.cents; x == y } },
+        quote! { l.id == m.id },
+        quote! { t == t },
+    ] {
+        assert_eq!(asked(body.clone()), Vec::<String>::new(), "{body}");
+    }
+    // Nor is an order known: a variant's name, or an object, has none here.
+    let errors = asked(quote! { { v.sort_by_key(|money| money.unit); true } });
+    assert_eq!(errors.len(), 1, "{errors:#?}");
+    for part in [
+        "`.sort_by_key()` by a value whose type is not written in this module",
+        "derived order",
+        "`let unit: String = item.unit.clone();`",
+    ] {
+        assert!(errors[0].contains(part), "{part}: {errors:#?}");
+    }
+}
+
+#[test]
 fn a_hand_written_standard_trait_impl_is_refused() {
     // L7-F12 (3): `==` stayed structural while the impl was skipped.
     let errors = module_refusals(quote! {

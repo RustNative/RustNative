@@ -563,7 +563,26 @@ fn statement(depth: u32) -> BoxedStrategy<String> {
         Just("for (r, e) in arr.iter_mut().zip(v.iter()) { *r = (*r + *e % 1000) % 1000; }".to_owned()),
     ]
     .boxed();
-    let simple = prop_oneof![6 => simple, 1 => more, 1 => indirect].boxed();
+    // The framework's `Copy` structs, whose copies are their own, and `==`
+    // and `<` of floats, tuples and vectors, with a NaN too (L7-F12).
+    let values = prop_oneof![
+        Just("{ g = e; g.top = g.top % 100 + 1; }".to_owned()),
+        Just("{ let mut h = e; h.start = 9; g.end = h.start + e.start % 100; }".to_owned()),
+        Just("{ let mut t = (e, o); let u = t; t.0.bottom = 8; t.1.x = 7; g = u.0; o.y = t.1.x + u.1.x % 100; }".to_owned()),
+        Just("{ let mut es = vec![e, g]; es.push(e); es[0].top = 6; e.end = es[0].top + es[2].top % 100; }".to_owned()),
+        Just("{ let mut es = [e; 2]; es[0].top = 5; g.top = es[1].top; }".to_owned()),
+        Just("{ let k = Some(o); o.x = o.x % 100 + 3; if let Some(mut i) = k { i.y = 4; a = i.x + i.y + o.y % 100; } }".to_owned()),
+        Just("{ let set = |mut i: Point| { i.x = 2; i }; let i = set(o); a = i.x + o.x % 100; }".to_owned()),
+        Just("if e == g { s.push('e'); } else { s.push('g'); }".to_owned()),
+        Just("if f == f { s.push('f'); }".to_owned()),
+        Just("{ let t = (x, a); if t == t { s.push('t'); } }".to_owned()),
+        Just("{ let t = Some(x); if t != t { s.push('n'); } }".to_owned()),
+        Just("if (a, s.len()) < (c as i32, 3) { s.push('<'); }".to_owned()),
+        Just("if v <= vec![1, 2] { s.push('v'); }".to_owned()),
+        (float(1), float(1)).prop_map(|(l, r)| format!("if ({l}, 1) == ({r}, 1) {{ s.push('='); }}")),
+    ]
+    .boxed();
+    let simple = prop_oneof![12 => simple, 2 => more, 2 => indirect, 1 => values].boxed();
     if depth == 0 {
         return simple;
     }
@@ -599,7 +618,9 @@ fn program() -> BoxedStrategy<String> {
                  let mut x: f64 = {x};\nlet mut s: String = String::from({s});\nlet mut v: Vec<i32> = vec![{v}];\n\
                  let mut f: Vec<f64> = vec![{f}];\nlet mut w = W {{ n: 1, m: 2, v: vec![3, 4] }};\n\
                  let mut p = P {{ x: 1, y: 2 }};\nlet mut q = P::default();\nlet mut arr: [i32; 3] = [1, 2, 3];\n\
-                 let mut l = Light::Red;\nlet mut y: f32 = 1.5;\n"
+                 let mut l = Light::Red;\nlet mut y: f32 = 1.5;\n\
+                 let mut e = EdgeInsets {{ top: 1, end: 2, bottom: 3, start: 4 }};\nlet mut g = EdgeInsets::all(2);\n\
+                 let mut o: Point = Point {{ x: 5, y: 6 }};\n"
             );
             for statement in statements {
                 body.push_str(&statement);
@@ -614,7 +635,7 @@ fn program() -> BoxedStrategy<String> {
             )]
             let _ = write!(
                 body,
-                "format!(\"{{}} {{}} {{}} {{}} {{}} {{:?}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}}\", a, b, c, n, x, s, {}, w.n, w.m, {}, {}, p.x, p.y, q.x, q.y, {}, l.code(), y)",
+                "format!(\"{{}} {{}} {{}} {{}} {{}} {{:?}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}} {{}}\", a, b, c, n, x, s, {}, w.n, w.m, {}, {}, p.x, p.y, q.x, q.y, {}, l.code(), y, e.top, e.end, e.bottom, e.start, g.top, g.end, g.bottom, g.start, o.x, o.y)",
                 join("v"),
                 join("w.v"),
                 join("f"),
@@ -655,7 +676,7 @@ const ITEMS: &str = "
 fn module(body: &str) -> String {
     format!(
         "mod program {{
-            use rustnative_core::{{Event, Node}};
+            use rustnative_core::{{EdgeInsets, Event, Node, Point}};
             use rustnative_web::Effects;
             #[derive(Debug, Clone, Default, PartialEq)]
             pub struct W {{ pub n: i32, pub m: i32, pub v: Vec<i32> }}
@@ -782,13 +803,29 @@ fn native(directory: &Path, programs: &[&Translated], checks: bool) -> Vec<Value
         "-o".as_ref(),
         rlib.as_os_str(),
     ]);
+    // The framework's plain values, which are a crate without dependencies.
+    let core = directory.join("librustnative_core.rlib");
+    let types = Path::new(env!("CARGO_MANIFEST_DIR")).join("../rustnative-types/src/lib.rs");
+    run_rustc(&[
+        "--edition=2024".as_ref(),
+        "--crate-type=rlib".as_ref(),
+        "--crate-name=rustnative_core".as_ref(),
+        "--cap-lints=allow".as_ref(),
+        types.as_os_str(),
+        "-o".as_ref(),
+        core.as_os_str(),
+    ]);
     let mut source = String::from(NATIVE_MAIN);
     for (index, program) in programs.iter().enumerate() {
         #[expect(
             clippy::let_underscore_must_use,
             reason = "formatting into a `String` cannot fail"
         )]
-        let _ = writeln!(source, "mod p{index} {{ {} }}", program.rust);
+        let _ = writeln!(
+            source,
+            "mod p{index} {{ use rustnative_core::{{EdgeInsets, Point}}; {} }}",
+            program.rust
+        );
     }
     source.push_str("fn main() {\n    std::panic::set_hook(Box::new(|_| {}));\n");
     for index in 0..programs.len() {
@@ -803,6 +840,7 @@ fn native(directory: &Path, programs: &[&Translated], checks: bool) -> Vec<Value
     std::fs::write(&main, source).unwrap();
     let exe = directory.join(if cfg!(windows) { "programs.exe" } else { "programs" });
     let extern_arg = format!("rustnative_web={}", rlib.display());
+    let core_arg = format!("rustnative_core={}", core.display());
     run_rustc(&[
         "--edition=2024".as_ref(),
         "--cap-lints=allow".as_ref(),
@@ -810,6 +848,8 @@ fn native(directory: &Path, programs: &[&Translated], checks: bool) -> Vec<Value
         assertions.as_ref(),
         "--extern".as_ref(),
         extern_arg.as_ref(),
+        "--extern".as_ref(),
+        core_arg.as_ref(),
         main.as_os_str(),
         "-o".as_ref(),
         exe.as_os_str(),
@@ -938,6 +978,10 @@ fn cases() -> usize {
     std::env::var("RUSTNATIVE_SUBSET_CASES").ok().and_then(|text| text.parse().ok()).unwrap_or(256)
 }
 
+/// A NaN in a value compared with itself, which few seeds make.
+const NOT_ITSELF: &str = r#"let x: f64 = 0.0; let x = x / x; let t = (x, 1); let v = vec![x]; let o = Some(x);
+format!("{} {} {} {}", x == x, t == t, v == v, o == o)"#;
+
 /// How many programs one `rustc` and one Node run take.
 const BATCH: usize = 256;
 
@@ -1046,8 +1090,9 @@ fn generated_programs_mean_the_same_in_rust_and_in_javascript() {
         TestRng::from_seed(RngAlgorithm::ChaCha, &bytes),
     );
     let strategy = program();
-    let bodies: Vec<String> =
-        (0..cases()).map(|_| strategy.new_tree(&mut runner).unwrap().current()).collect();
+    let bodies: Vec<String> = std::iter::once(NOT_ITSELF.to_owned())
+        .chain((0..cases()).map(|_| strategy.new_tree(&mut runner).unwrap().current()))
+        .collect();
     let directory = scratch("generated");
     let mut failures = Vec::new();
     for (batch_index, batch) in bodies.chunks(BATCH).enumerate() {

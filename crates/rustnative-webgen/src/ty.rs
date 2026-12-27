@@ -58,6 +58,65 @@ impl IntK {
     }
 }
 
+/// The framework's types (and the standard library's errors) by name: what
+/// each is here, and whether it is `Copy`, which
+/// `every_framework_type_is_copied_as_rust_copies_it` holds to the types
+/// themselves (L7-F12). A type that is not here is [`Ty::Opaque`].
+pub static FRAMEWORK: &[(&str, Ty, bool)] = &[
+    ("Node", Ty::Node, false),
+    ("NodeId", Ty::NodeId, true),
+    ("Event", Ty::Event, false),
+    ("KeyCode", Ty::KeyCode, true),
+    ("KeyModifiers", Ty::Modifiers, true),
+    ("CalendarDate", Ty::Date, true),
+    ("Lifecycle", Ty::Lifecycle, true),
+    ("LayoutStyle", Ty::Layout, true),
+    ("SizeMode", Ty::SizeMode, true),
+    ("EdgeInsets", Ty::Insets, true),
+    ("Constraints", Ty::Constraints, true),
+    ("Alignment", Ty::Alignment, true),
+    ("Overflow", Ty::Overflow, true),
+    ("LayoutDirection", Ty::Direction, true),
+    ("GridPlacement", Ty::Placement, true),
+    ("ColumnStyle", Ty::Container, true),
+    ("RowStyle", Ty::Container, true),
+    ("GridStyle", Ty::Grid, false),
+    ("Track", Ty::Track, true),
+    ("VirtualListStyle", Ty::VirtualList, true),
+    ("ItemExtent", Ty::Extent, true),
+    ("Axis", Ty::Axis, true),
+    ("AccessibilityInfo", Ty::A11y, false),
+    ("AccessibilityRole", Ty::Role, true),
+    ("AccessibleAction", Ty::Action, false),
+    ("CheckedState", Ty::Checked, true),
+    ("LiveRegion", Ty::Live, true),
+    ("VisualStyle", Ty::Visual, false),
+    ("Color", Ty::Color, true),
+    ("Typography", Ty::Typography, false),
+    ("ControlState", Ty::ControlState, true),
+    ("Cursor", Ty::Cursor, true),
+    ("InputInterest", Ty::Input, true),
+    ("GesturePolicy", Ty::Policy, true),
+    ("Control", Ty::Control, false),
+    ("DeclarationSet", Ty::Decl, true),
+    ("ServerFnError", Ty::ServerFnError, false),
+    ("ParseIntError", Ty::ParseError, false),
+    ("ParseFloatError", Ty::ParseError, false),
+    ("ParseBoolError", Ty::ParseError, false),
+    ("PointerEvent", Ty::Pointer, false),
+    ("Point", Ty::Point, true),
+    ("PointerKind", Ty::PointerKind, true),
+    ("PointerButton", Ty::PointerButton, true),
+    ("PointerButtons", Ty::PointerButtons, true),
+    ("WheelDelta", Ty::Wheel, true),
+    ("Composition", Ty::Composition, false),
+    ("ClipboardAction", Ty::Clipboard, false),
+    ("Position", Ty::Position, true),
+    ("PermissionState", Ty::Permission, true),
+    ("FileData", Ty::FileData, false),
+    ("SocketEvent", Ty::SocketEvent, false),
+];
+
 /// A type in the client subset.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum Ty {
@@ -221,6 +280,11 @@ impl Ty {
         }
     }
 
+    /// Whether this is a framework type that is `Copy`.
+    pub fn is_framework_copy(&self) -> bool {
+        FRAMEWORK.iter().any(|(_, ty, copy)| *copy && ty == self)
+    }
+
     /// Whether values of this type are JavaScript primitives, compared by
     /// `===` and copied by assignment.
     pub fn is_primitive(&self) -> bool {
@@ -364,59 +428,13 @@ pub fn read(ty: &syn::Type, local: &dyn Fn(&str) -> bool) -> Ty {
                 "Option" => Ty::Opt(Box::new(arg(0))),
                 "Result" => Ty::Res(Box::new(arg(0)), Box::new(arg(1))),
                 "Box" | "Rc" | "Arc" | "Cow" => arg(0),
-                "Node" => Ty::Node,
-                "NodeId" => Ty::NodeId,
-                "Event" => Ty::Event,
                 "Effects" => Ty::Effects(Box::new(arg(0))),
-                "KeyCode" => Ty::KeyCode,
-                "KeyModifiers" => Ty::Modifiers,
-                "CalendarDate" => Ty::Date,
-                "Lifecycle" => Ty::Lifecycle,
-                "LayoutStyle" => Ty::Layout,
-                "SizeMode" => Ty::SizeMode,
-                "EdgeInsets" => Ty::Insets,
-                "Constraints" => Ty::Constraints,
-                "Alignment" => Ty::Alignment,
-                "Overflow" => Ty::Overflow,
-                "LayoutDirection" => Ty::Direction,
-                "GridPlacement" => Ty::Placement,
-                "ColumnStyle" | "RowStyle" => Ty::Container,
-                "GridStyle" => Ty::Grid,
-                "Track" => Ty::Track,
-                "VirtualListStyle" => Ty::VirtualList,
-                "ItemExtent" => Ty::Extent,
-                "Axis" => Ty::Axis,
-                "AccessibilityInfo" => Ty::A11y,
-                "AccessibilityRole" => Ty::Role,
-                "AccessibleAction" => Ty::Action,
-                "CheckedState" => Ty::Checked,
-                "LiveRegion" => Ty::Live,
-                "VisualStyle" => Ty::Visual,
-                "Color" => Ty::Color,
-                "Typography" => Ty::Typography,
-                "ControlState" => Ty::ControlState,
-                "Cursor" => Ty::Cursor,
-                "InputInterest" => Ty::Input,
-                "GesturePolicy" => Ty::Policy,
-                "Control" => Ty::Control,
-                "DeclarationSet" => Ty::Decl,
-                "ServerFnError" => Ty::ServerFnError,
-                "ParseIntError" | "ParseFloatError" | "ParseBoolError" => Ty::ParseError,
-                "PointerEvent" => Ty::Pointer,
-                "Point" => Ty::Point,
-                "PointerKind" => Ty::PointerKind,
-                "PointerButton" => Ty::PointerButton,
-                "PointerButtons" => Ty::PointerButtons,
-                "WheelDelta" => Ty::Wheel,
-                "Composition" => Ty::Composition,
-                "ClipboardAction" => Ty::Clipboard,
-                "Position" => Ty::Position,
-                "PermissionState" => Ty::Permission,
-                "FileData" => Ty::FileData,
-                "SocketEvent" => Ty::SocketEvent,
                 "Self" => Ty::Opaque("Self".into()),
                 other if local(other) => Ty::Adt(other.to_owned()),
-                other => Ty::Opaque(other.to_owned()),
+                other => FRAMEWORK
+                    .iter()
+                    .find(|(name, ..)| *name == other)
+                    .map_or_else(|| Ty::Opaque(other.to_owned()), |(_, ty, _)| ty.clone()),
             }
         }
         _ => Ty::Opaque(quote::quote!(#ty).to_string()),

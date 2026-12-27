@@ -454,18 +454,17 @@ export function errorText(error) {
 
 // ------------------------------------------------ values and data ----
 
-/** @param {unknown} value */
+/** @param {any} value @returns {any} */
 export function clone(value) {
-  if (value === null || typeof value !== "object") return value;
-  if (typeof structuredClone === "function") return structuredClone(value);
-  return decoded(json(value));
+  if (Array.isArray(value)) return value.map((item) => clone(item));
+  if (value === null || typeof value !== "object" || Object.getPrototypeOf(value) !== Object.prototype) return value;
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, clone(item)]));
 }
 
 /** @param {any} a @param {any} b @returns {any} */
 export function eq(a, b) {
-  if (a === b) return true;
-  if (typeof a === "number" && typeof b === "number") return a === b;
-  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return false;
+  // An object equals itself only if its parts do: a NaN does not (L7-F12).
+  if (a === null || b === null || typeof a !== "object" || typeof b !== "object") return a === b;
   if (Array.isArray(a) !== Array.isArray(b)) return false;
   if (Array.isArray(a)) return a.length === b.length && a.every((item, i) => eq(item, b[i]));
   const keys = Object.keys(a);
@@ -779,9 +778,9 @@ export function idx(array, index) {
 }
 
 /** @param {any} object @param {string} field @param {unknown} value */
-export function w(object, field, value) { object[field] = value; return object; }
+export function w(object, field, value) { return { ...object, [field]: value }; }
 /** @param {any} object @param {string} field @param {unknown} value */
-export function push(object, field, value) { object[field] = [...(object[field] || []), value]; return object; }
+export function push(object, field, value) { return w(object, field, [...(object[field] || []), value]); }
 /** @param {unknown} option @param {unknown} fallback */
 export function or(option, fallback) { return option == null ? fallback : option; }
 /** @param {unknown} option @param {() => any} make */
@@ -1009,8 +1008,7 @@ export function a11yOf(role) {
 /** @param {any} info @param {number} min @param {number} max @param {any} current */
 export function a11yRange(info, min, max, current) {
   const low = minOf(min, max), high = maxOf(max, min);
-  info.value = { range: [fround(min), fround(max), fround(minOf(maxOf(current, low), high)), 1] };
-  return info;
+  return w(info, "value", { range: [fround(min), fround(max), fround(minOf(maxOf(current, low), high)), 1] });
 }
 
 export function visual() { return { fg: null, bg: null, border: null, radius: null, font: null, padding: null, shadow: null }; }

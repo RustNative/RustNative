@@ -157,7 +157,9 @@ In JavaScript an object assigned to a second variable is shared; in Rust a
 borrows. The translation keeps Rust's meaning:
 
 - A by-value read of a `Copy` value that is a JavaScript object — a `Copy`
-  struct, enum or tuple, an array of `Copy` values, an `Option` of one —
+  struct, enum or tuple, of the module or of the framework (`EdgeInsets`,
+  `Point`), an array of `Copy` values, an `Option` of one, and any value
+  whose type is from outside the module —
   copies it: assigning it, passing it, returning it, binding it in a
   pattern, putting it in a struct, or calling a `self` method on it.
 - A shared reference `&T` reads what it refers to; nothing changes it while
@@ -225,6 +227,8 @@ forward.
 | `async fn`, `async` blocks | asynchronous work is an effect; its answer is a message |
 | methods the tables above do not list | each translated method is written and tested against Rust; there is no general fallback |
 | `<`, `sort`, `min`, `max`, and `cmp::min`/`max` on module types | a derived order is declaration order and field by field; the runtime orders numbers, strings, characters, booleans, and vectors, tuples, and options of them |
+| `<`, `sort`, `partial_cmp` of floats inside a vector, tuple, or option | a NaN there has no order, and Rust's answer to every comparison with one is `false`; compare the floats themselves |
+| `==`, `eq`, `contains`, `dedup`, `assert_eq!` on a type from outside the module, or on one that holds such a value | the runtime compares field by field, and the type's `PartialEq` may be written by hand; see [Comparing outside values](#comparing-outside-values) |
 | hand-written impls of standard traits (`PartialEq`, `Ord`, `Clone`, `Display`, operators, …) | the translated operators and methods would not call them |
 | an `Option` of `()` or of an `Option` (`Option<()>`, `Option<Option<T>>`, `Vec<Option<T>>::get`, `.map(\|_\| None)`) | `Some(x)` is `x` in JavaScript, so `Some(None)` would read as `None`; use an enum |
 | a `&mut` stored, returned, nested, or captured by a `move` closure; assigning a new borrow to a `&mut` variable; writing through `*` anything but a `&mut` | a `&mut` is translated as the place it borrows (see [References and copies](#references-and-copies)) |
@@ -236,6 +240,29 @@ forward.
 | byte string and C string literals | client data is text and numbers (`b'0'` is a `u8`) |
 | a `move` closure capturing a loop's borrowed element | the closure takes copies of what it captures; copy the element into a variable first |
 | a field or variant named `__proto__` | as an object key it sets the object's prototype |
+
+### Comparing outside values
+
+The translator sees a type from outside the module by its name only, and a
+field of one not even by its type. So `item.id == wanted.id`, where both are
+such fields, is refused, and the message prints the line to write:
+
+> `item.id == wanted.id` is outside the client subset: the browser cannot
+> know what `==` means for a type it has not seen. Write the type of
+> `item.id` first, `let id: String = item.id.clone();`, with the type it has
+> if that is not `String`, and compare `id`.
+
+One typed side is enough:
+
+```rust
+let id: String = item.id.clone();
+if id == wanted.id { /* … */ }
+```
+
+`item.id == "home"` and `item.id == self.chosen`, where `chosen: String` is a
+field of the module's own state, need nothing: one side has a known type. For
+two whole values of an outside type (`item == wanted`) the message says to
+compare the field that decides, or to define the type in the module.
 
 The ways forward:
 
@@ -325,6 +352,15 @@ refused, or mean what Rust means where it did not before:
   `unwrap`'s messages show the error's `{:?}`, `unreachable!(..)`'s and
   `todo!()`'s use Rust's prefixes; `abs_diff` beyond 2⁵³ is an overflow in both languages, where JavaScript
   rounded.
+- **Refused now (layer-solidity L7-F12, 2026-12).** `==` and what uses it on
+  a type from outside the module, `<` of floats inside a vector, tuple or
+  option, `partial_cmp` of a float, and a sort key of an unknown type: see
+  [What is outside it](#what-is-outside-it-and-why). Give a field of outside
+  data its type first (`let id: u32 = item.id;`).
+- **Different results, now Rust's (2026-12).** A copy of a framework's `Copy`
+  value, or of a value from outside the module, is its own; a builder method
+  (`base.width(..)`) gives a new value and leaves `base` as it was; a value
+  that holds a NaN does not equal itself.
 - **`parse` is stricter than Rust (layer-solidity U41).** `parse` of an
   `i64`, `u64`, `isize` or `usize` past ±(2⁵³ − 1) is an `Err` ("number too
   large to fit in target type", or "too small") in both languages: the
