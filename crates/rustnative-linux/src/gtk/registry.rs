@@ -67,8 +67,9 @@ pub(crate) struct WindowRuntime {
     pub(crate) surfaces: super::surface::NativeSurfaces,
     /// The window's menu bar (`gtk::menu`).
     pub(crate) menu: Option<super::menu::WindowMenu>,
-    /// The virtual lists whose scrolling is watched.
-    watched_lists: std::collections::HashSet<rustnative_core::NodeId>,
+    /// The virtual lists whose scrolling is watched, each by what it scrolls
+    /// by: one that stops scrolling and begins again does by another.
+    watched_lists: HashMap<rustnative_core::NodeId, glib::WeakRef<gtk::Adjustment>>,
     /// The inspector's overlay, while shown (`gtk::inspect`).
     pub(crate) overlay: Option<super::canvas::RnCanvas>,
 }
@@ -78,26 +79,23 @@ impl WindowRuntime {
     /// its range (inside a range, nothing more happens).
     fn watch_list_scrolling(&mut self) {
         let snapshot = &self.renderer.snapshot;
-        self.watched_lists.retain(|id| snapshot.contains(*id));
+        self.watched_lists.retain(|id, _| snapshot.contains(*id));
         let window = self.id;
         // The lists themselves, not the tree: the renderer tracks each one.
-        let lists: Vec<rustnative_core::NodeId> = self
-            .renderer
-            .virtual_lists
-            .extents()
-            .keys()
-            .copied()
-            .filter(|id| !self.watched_lists.contains(id))
-            .collect();
-        for id in lists {
+        for id in self.renderer.virtual_lists.extents().keys() {
             let Some(scrolled) = self
                 .renderer
-                .widget(id)
-                .and_then(|widget| widget.clone().downcast::<gtk::ScrolledWindow>().ok())
+                .widget(*id)
+                .and_then(|widget| widget.downcast_ref::<gtk::ScrolledWindow>())
             else {
                 continue;
             };
-            for adjustment in [scrolled.hadjustment(), scrolled.vadjustment()] {
+            let (across, down) = (scrolled.hadjustment(), scrolled.vadjustment());
+            let watched = self.watched_lists.insert(*id, down.downgrade());
+            if watched.is_some_and(|watched| watched.upgrade().as_ref() == Some(&down)) {
+                continue;
+            }
+            for adjustment in [across, down] {
                 adjustment.connect_value_changed(crate::gtk::callbacks::callback!(
                     "connect_value_changed",
                     None,
@@ -105,7 +103,6 @@ impl WindowRuntime {
                     move |_| post(Work::ListScrolled(window))
                 ));
             }
-            self.watched_lists.insert(id);
         }
     }
 }
@@ -819,7 +816,7 @@ impl WindowRegistry {
             animation: super::animation::AnimationState::default(),
             surfaces: super::surface::NativeSurfaces::default(),
             menu: menus,
-            watched_lists: std::collections::HashSet::new(),
+            watched_lists: HashMap::new(),
             overlay: None,
         };
         if let Some(window) = &runtime.window {

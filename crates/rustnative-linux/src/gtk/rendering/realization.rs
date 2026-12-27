@@ -452,10 +452,14 @@ impl Renderer {
     fn replace(&mut self, node: &TreeNode, window_root: &RnLayout) -> Result<(), Error> {
         let children: Vec<NodeId> =
             self.snapshot.children_of(node.id).map(|child| child.id).collect();
-        if let Some(old) = self.registry.remove(node.id) {
+        let old = self.registry.remove(node.id);
+        if let Some(old) = &old {
             unparent(&old.widget);
         }
         self.insert(node, window_root)?;
+        if let Some(old) = &old {
+            self.stay_scrolled(node.id, old);
+        }
         let content = self.content_of(Some(node.id), window_root);
         for child in children {
             if let Some(object) = self.registry.get(child) {
@@ -467,6 +471,23 @@ impl Renderer {
         self.directions.replaced(&self.snapshot, node.id);
         self.placed.remove(&node.id);
         Ok(())
+    }
+
+    /// Has the container realizing `id` be where `old` was, which realized it
+    /// until now: what goes on scrolling stays, as on the other hosts, whose
+    /// container is the same one still. The adjustments are taken over, which
+    /// say how far there is to scroll too, and those who watch them.
+    fn stay_scrolled(&self, id: NodeId, old: &super::HostObject) {
+        let scrolled = |object: &super::HostObject| {
+            object.content.as_ref()?;
+            object.widget.clone().downcast::<gtk::ScrolledWindow>().ok()
+        };
+        let Some(object) = self.registry.get(id) else { return };
+        let (Some(from), Some(to)) = (scrolled(old), scrolled(object)) else { return };
+        // They count from the left, whichever way their container reads.
+        controls::turn(object, from.direction());
+        to.set_hadjustment(Some(&from.hadjustment()));
+        to.set_vadjustment(Some(&from.vadjustment()));
     }
 
     fn reparent(&mut self, id: NodeId, parent: Option<NodeId>, window_root: &RnLayout) {

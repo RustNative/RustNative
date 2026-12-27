@@ -10,12 +10,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use gtk::prelude::*;
 use rustnative_core::{
-    Application, Axis, ColumnStyle, Component, ComponentContext, Event, ItemExtent,
-    LayoutDirection, LayoutStyle, Node, NodeId, Overflow, RowStyle, Size, SizeMode,
-    VirtualListStyle, VirtualRange, Window, WindowId,
+    AccessibilityInfo, AccessibilityRole, Application, Axis, ColumnStyle, Component,
+    ComponentContext, Constraints, Event, ItemExtent, LayoutDirection, LayoutStyle, Node, NodeId,
+    Overflow, RowStyle, Size, SizeMode, VirtualListStyle, VirtualRange, Window, WindowId,
 };
 
 use super::testing::{Harness, on_gtk};
@@ -518,5 +519,166 @@ fn estimated_items_are_measured_and_move_the_offsets_after_them() {
             (extents.extent_of(0), extents.offset_of(1))
         });
         assert_eq!((extent, next), (50, 50), "measured at 50 px, and the next row starts there");
+    });
+}
+
+/// A list and a column that scroll, from right to left: the first button
+/// gives both another role, the second has both be a label or a container
+/// that scrolls, by turns, and the third gives both another role and has all
+/// read the other way.
+struct Anew {
+    range: VirtualRange,
+    named: bool,
+    away: bool,
+    turned: bool,
+}
+
+impl Component for Anew {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { range: VirtualRange::EMPTY, named: false, away: false, turned: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let layout = LayoutStyle::new();
+        let port = layout.width(SizeMode::Fixed(200)).height(SizeMode::Fixed(100));
+        let block = |key, layout| Node::column_with_layout(key, [], layout, ColumnStyle::new());
+        let rows = self.range.indices().map(|index| {
+            let layout = layout.width(SizeMode::Fixed(100)).height(SizeMode::Fixed(ROW));
+            block(format!("row-{index}"), layout).with_item_index(index)
+        });
+        // Wider than the column too: no width but the least one is kept there.
+        let tall = layout.height(SizeMode::Fixed(2_000));
+        let tall = tall.constraints(Constraints::new().with_min_width(1_000));
+        let style = VirtualListStyle::new(1_000, ItemExtent::Fixed(ROW)).overscan(OVERSCAN);
+        let list = Node::virtual_list_with_layout("list", style, port, rows);
+        let column = Node::column_with_layout(
+            "column",
+            [Node::button("held", "Held"), block("tall".into(), tall)],
+            port,
+            ColumnStyle::new().overflow(Overflow::Scroll),
+        );
+        let role = |node: Node| {
+            if self.named {
+                node.with_accessibility(AccessibilityInfo::new(AccessibilityRole::List))
+            } else {
+                node
+            }
+        };
+        let (list, column) = if self.away {
+            (Node::label("list", "Away"), Node::label("column", "Away"))
+        } else {
+            (role(list), role(column))
+        };
+        let direction = if self.turned { LayoutDirection::Ltr } else { LayoutDirection::Rtl };
+        let [name, away, turn] = ["name", "away", "turn"].map(|key| Node::button(key, key));
+        Node::column_with_layout(
+            "root",
+            [name, away, turn, list, column],
+            LayoutStyle::new().direction(direction),
+            ColumnStyle::new(),
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::VisibleRangeChanged { range, .. } => self.range = range,
+            Event::Click { target } if target == NodeId::from_key("name") => {
+                self.named = !self.named;
+            }
+            Event::Click { target } if target == NodeId::from_key("away") => {
+                self.away = !self.away;
+            }
+            Event::Click { target } if target == NodeId::from_key("turn") => {
+                self.named = !self.named;
+                self.turned = !self.turned;
+            }
+            _ => {}
+        }
+    }
+}
+
+// Found by U20c: a scrolled container whose role changes is another widget on
+// GTK alone, which was at its start; and a list's was not listened to, so that
+// scrolling it brought no rows.
+#[test]
+fn a_scrolled_container_whose_widget_is_made_anew_stays_where_it_is() {
+    on_gtk(|| {
+        let window = Window::new("anew", Size::new(320, 400));
+        let mut application = Application::new(Anew::new(()), window);
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let settle = |widget: &gtk::ScrolledWindow| {
+            super::testing::wait_frames(widget, 2);
+            harness.pump();
+        };
+        let first = || rows(&harness).first().map(|(index, _)| *index);
+        let column = harness.expect_as::<gtk::ScrolledWindow>("column");
+        let list = harness.expect_as::<gtk::ScrolledWindow>("list");
+        settle(&column);
+        let place = |key: &str, within: &gtk::ScrolledWindow| {
+            let bounds = harness.expect(key).compute_bounds(within).expect("placed");
+            (bounds.x(), bounds.y())
+        };
+        let start = place("tall", &column);
+        // From its start, which is at the right.
+        let across = column.hadjustment();
+        across.set_value(across.value() - 300.0);
+        column.vadjustment().set_value(700.0);
+        scroll_to(&harness, 4_000.0);
+        settle(&column);
+        let before = place("tall", &column);
+        assert_eq!((before.0 - start.0, before.1 - start.1), (300.0, -700.0));
+        assert_eq!(first(), Some(199));
+
+        harness.click("name");
+        let anew = harness.expect_as::<gtk::ScrolledWindow>("column");
+        assert_ne!(anew, column, "another role is another widget");
+        assert_ne!(harness.expect_as::<gtk::ScrolledWindow>("list"), list);
+        settle(&anew);
+        assert_eq!(place("tall", &anew), before, "the column is where it was");
+        let list = harness.expect_as::<gtk::ScrolledWindow>("list");
+        assert!((list.vadjustment().value() - 4_000.0).abs() < 0.01, "and so is the list");
+        assert!(place("row-200", &list).1.abs() < 0.01);
+        scroll_to(&harness, 8_000.0);
+        assert_eq!(first(), Some(399), "whose rows come as it scrolls on");
+
+        // With the keyboard in it too, out of sight: that comes back, and GTK
+        // does not scroll to it, not even later.
+        let held = harness.expect("held");
+        assert!(held.grab_focus());
+        super::testing::pump_for(Duration::from_millis(300));
+        assert_ne!(place("tall", &anew), before, "GTK scrolls to what takes the keyboard");
+        anew.hadjustment().set_value(across.upper() - across.page_size() - 300.0);
+        anew.vadjustment().set_value(700.0);
+        settle(&anew);
+        assert_eq!(place("tall", &anew), before);
+        harness.click("name");
+        let column = harness.expect_as::<gtk::ScrolledWindow>("column");
+        assert_ne!(column, anew);
+        super::testing::pump_for(Duration::from_millis(300));
+        assert_eq!(place("tall", &column), before, "the keyboard moves nothing");
+        assert_eq!(column.root().and_then(|root| RootExt::focus(&root)), Some(held));
+
+        // One that turns round in the same render is as far from its start,
+        // which is at the left now.
+        harness.click("turn");
+        let turned = harness.expect_as::<gtk::ScrolledWindow>("column");
+        assert_ne!(turned, column);
+        settle(&turned);
+        assert_eq!(place("tall", &turned), (200.0 - before.0 - 1_000.0, before.1));
+        harness.click("turn");
+
+        // What did not scroll in between begins again, and its rows come too.
+        harness.click("away");
+        harness.click("away");
+        let anew = harness.expect_as::<gtk::ScrolledWindow>("column");
+        settle(&anew);
+        assert_eq!(place("tall", &anew), start, "at its start");
+        scroll_to(&harness, 6_000.0);
+        assert_eq!(first(), Some(299));
     });
 }
