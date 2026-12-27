@@ -146,6 +146,13 @@ fn a_password_hash_costs_at_least_what_owasp_asks() {
 /// Each source file of this crate by its path under `src`, without its
 /// comments and test module.
 fn sources() -> BTreeMap<String, String> {
+    let into = sources_of("rustnative-server");
+    assert!(into.contains_key("auth/token.rs"), "the scan found the sources");
+    into
+}
+
+/// The same of the crate in the folder `name` beside this one.
+fn sources_of(name: &str) -> BTreeMap<String, String> {
     fn read(folder: &Path, root: &Path, into: &mut BTreeMap<String, String>) {
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
@@ -160,15 +167,15 @@ fn sources() -> BTreeMap<String, String> {
             }
         }
     }
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join(name).join("src");
     let mut into = BTreeMap::new();
     read(&root, &root, &mut into);
-    assert!(into.contains_key("auth/token.rs"), "the scan found the sources");
     into
 }
 
-/// The lines of `code` that compare something named like a secret.
-fn compared_secrets(code: &str) -> Vec<&str> {
+/// The lines of `code` that compare something named like a secret, each
+/// with the lines before and after it that `rustfmt` wrapped from it.
+fn compared_secrets(code: &str) -> Vec<String> {
     const SECRETS: [&str; 13] = [
         "token",
         "secret",
@@ -184,13 +191,24 @@ fn compared_secrets(code: &str) -> Vec<&str> {
         "digest",
         "mac",
     ];
-    code.lines()
-        .map(str::trim)
+    let mut statements: Vec<String> = Vec::new();
+    for line in code.lines().map(str::trim) {
+        let goes_on = ["== ", "!= ", "."].iter().any(|start| line.starts_with(start));
+        match statements.last_mut() {
+            Some(before) if goes_on || before.ends_with(" ==") || before.ends_with(" !=") => {
+                *before = format!("{before} {line}");
+            }
+            _ => statements.push(line.to_owned()),
+        }
+    }
+    let secret = |text: &str| {
+        let text = text.to_ascii_lowercase();
+        text.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| SECRETS.contains(&word))
+    };
+    statements
+        .into_iter()
         .filter(|line| line.contains(" == ") || line.contains(" != "))
-        .filter(|line| {
-            let line = line.to_ascii_lowercase();
-            line.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| SECRETS.contains(&word))
-        })
+        .filter(|line| secret(line))
         .collect()
 }
 
@@ -198,21 +216,68 @@ fn compared_secrets(code: &str) -> Vec<&str> {
 // guess was right.
 #[test]
 fn no_secret_is_compared_with_the_equality_operator() {
-    assert_eq!(
-        compared_secrets("if given_token == expected {\nif a.expose() != b {\nif name == key {")
-            .len(),
-        2,
-        "the gate sees one"
-    );
-    // The form field's name, not its value.
-    let allowed = [
-        r#".filter(|(key, _)| key != "_csrf")"#,
-        r#"let pairs = form_pairs(text)?.into_iter().filter(|(key, _)| key != "_csrf").collect();"#,
-        r#".find_map(|(key, value)| (key == "_csrf").then_some(value))"#,
+    let planted = "if given_token == expected {\nif a.expose() != b {\nif name == key {\n\
+                   let same = self.signature_of(message)\n    == given;\n\
+                   let same = given ==\n    self.digest;\nlet same = 1;";
+    assert_eq!(compared_secrets(planted).len(), 4, "the gate sees each: {planted}");
+    // What holds secrets, with what each may compare: the crate, the lines
+    // in it, and a file that must have been read.
+    let crates: [(&str, &str, &[&str]); 5] = [
+        (
+            "rustnative-server",
+            "auth/token.rs",
+            // The form field's name, not its value.
+            &[r#"(key, _)| key != "_csrf")"#, r#"(key == "_csrf").then_some(value)"#],
+        ),
+        (
+            "rustnative-sync",
+            "live.rs",
+            // A session's own data: whether a screen changed since it was
+            // sealed, whether that seal is the one last sent, whether an
+            // event was refused, and whose session it is.
+            &[
+                "&& *last == state)",
+                "sealed_sent.as_ref() != Some(sealed)",
+                "state.refused != before",
+                "session.owner == *principal",
+            ],
+        ),
+        // Which refresh a request waited for, and a state machine's states.
+        (
+            "rustnative-data",
+            "http.rs",
+            &["state.refreshes != *seen", "*from == state &&", "next != self.state"],
+        ),
+        // The type of an input.
+        ("rustnative-web", "dom.rs", &[r#"self.get("type") == Some("password")"#]),
+        // The progress of an operation, asked again until it changes, and
+        // whose operation it is.
+        (
+            "rustnative-durable",
+            "operations.rs",
+            &["last.as_ref() != Some(&state)", "entry.owner == owner"],
+        ),
     ];
-    for (file, code) in sources() {
-        for line in compared_secrets(&code) {
-            assert!(allowed.contains(&line), "{file}: compare with `constant_time_eq`: {line}");
+    for (name, holds, allowed) in crates {
+        let sources = sources_of(name);
+        assert!(sources.contains_key(holds), "{name}: the scan found the sources");
+        let found: Vec<(&String, String)> = sources
+            .iter()
+            .flat_map(|(file, code)| {
+                compared_secrets(code).into_iter().map(move |line| (file, line))
+            })
+            .collect();
+        for (file, line) in &found {
+            assert!(
+                allowed.iter().any(|allowed| line.contains(allowed)),
+                "{name} {file}: compare with `constant_time_eq`: {line}"
+            );
+        }
+        for allowed in allowed {
+            assert!(
+                found.iter().any(|(_, line)| line.contains(allowed)),
+                "{name}: nothing compares {allowed:?} any more; take it out of this list"
+            );
         }
     }
 }
