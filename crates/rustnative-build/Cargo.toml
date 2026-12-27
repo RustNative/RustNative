@@ -34,3 +34,5 @@ toml = "1"
 # dependency of `rustnative-markup`).
 quick-xml = "0.41"
 syn = { version = "2", features = ["full", "visit"] }
+# Decodes the picture in the generated `.ico`.
+png = "0.18"

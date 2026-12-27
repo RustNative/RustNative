@@ -9,6 +9,14 @@ use crate::android::{AndroidProject, AndroidWidget};
 use crate::script::trace::{Trace, traced};
 use crate::script::{self, Script};
 
+/// The icon's width and height.
+const SIDE: u32 = 48;
+
+/// The icon's pixels, no two rows alike.
+fn picture() -> Vec<u8> {
+    (0..SIDE * SIDE).flat_map(u32::to_be_bytes).collect()
+}
+
 /// A project that uses every generator: resources with an icon, a style
 /// file, two catalogues, a `.rsx` file, and assets.
 fn project(name: &str) -> PathBuf {
@@ -23,12 +31,10 @@ fn project(name: &str) -> PathBuf {
         b"[app]\nname = \"demo\"\nid = \"dev.rustnative.demo\"\nversion = \"1.2.3\"\n\
           icon = \"icon.png\"\n\n[i18n]\nsource = \"en\"\n",
     );
-    let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    png.extend_from_slice(&13u32.to_be_bytes());
-    png.extend_from_slice(b"IHDR");
-    png.extend_from_slice(&48u32.to_be_bytes());
-    png.extend_from_slice(&48u32.to_be_bytes());
-    png.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    let mut png = Vec::new();
+    let mut encoder = png::Encoder::new(&mut png, SIDE, SIDE);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.write_header().expect("header").write_image_data(&picture()).expect("pixels");
     write("icon.png", &png);
     write("app.css", b"@theme {\n  --color-primary: #0a84ff;\n}\n");
     write("locales/en.ftl", b"# Greets.\nhello = Hello, { $name }\n");
@@ -115,7 +121,7 @@ fn generated_files_parse_as_what_they_are() {
     assert!(xml >= 7, "the Windows manifest and the Android XML files were checked");
     syn::parse_str::<syn::Expr>(&std::fs::read_to_string(out.join("app_theme.rs")).expect("theme"))
         .expect("the theme is an expression");
-    ico_holds_a_png(&std::fs::read(out.join("demo.ico")).expect("icon"));
+    ico_holds_the_picture(&std::fs::read(out.join("demo.ico")).expect("icon"));
 }
 
 // L2-F25: the executable carried the build machine's paths, by way of the
@@ -210,17 +216,19 @@ fn attributes(element: &quick_xml::events::BytesStart<'_>) -> Result<(), String>
     Ok(())
 }
 
-/// Checks an `.ico`'s one directory entry points at a PNG whose first chunk
-/// is its header, with the size the entry states. Decoding the pixels is
-/// owed (`OWED.md`): no PNG decoder is in the lockfile.
-fn ico_holds_a_png(ico: &[u8]) {
+/// Checks an `.ico`'s one directory entry points at a PNG of the size the
+/// entry states, and that a real decoder reads the icon's own picture there.
+fn ico_holds_the_picture(ico: &[u8]) {
     assert_eq!(&ico[..6], &[0, 0, 1, 0, 1, 0], "one image");
     let read = |at: usize| u32::from_le_bytes([ico[at], ico[at + 1], ico[at + 2], ico[at + 3]]);
     let (size, offset) = (read(14) as usize, read(18) as usize);
     assert_eq!(offset + size, ico.len(), "the image is the rest of the file");
-    let png = &ico[offset..];
-    assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
-    assert_eq!(&png[12..16], b"IHDR");
-    let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
-    assert_eq!(width % 256, u32::from(ico[6]), "the entry states the PNG's width");
+    let mut reader =
+        png::Decoder::new(std::io::Cursor::new(&ico[offset..])).read_info().expect("a PNG");
+    let mut pixels = vec![0; reader.output_buffer_size().expect("a small picture")];
+    let frame = reader.next_frame(&mut pixels).expect("the pixels");
+    reader.finish().expect("nothing is cut off");
+    assert_eq!((frame.width, frame.height), (SIDE, SIDE));
+    assert_eq!([ico[6], ico[7]].map(u32::from), [SIDE, SIDE], "the entry states the size");
+    assert!(pixels == picture(), "the pixels are the icon's");
 }
