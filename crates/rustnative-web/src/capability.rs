@@ -73,6 +73,40 @@ pub struct FileData {
     pub text: String,
 }
 
+/// Why an effect did not do what was asked.
+///
+/// It crosses to client logic as JSON, and a component may keep it in its
+/// state, so it is text and has no cause.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CapabilityError {
+    /// The browser, or this platform, does not have the capability.
+    Unavailable,
+    /// A server answered this status (`fx.http_get`, `fx.http_post`).
+    Status(u16),
+    /// It was refused or did not work: what the platform says of it.
+    Failed(String),
+}
+
+impl CapabilityError {
+    pub(crate) fn failed(error: impl std::fmt::Display) -> Self {
+        Self::Failed(error.to_string())
+    }
+}
+
+/// As `errorText` in the browser's runtime writes it.
+impl std::fmt::Display for CapabilityError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unavailable => formatter.write_str(UNAVAILABLE),
+            Self::Status(status) => write!(formatter, "{status}"),
+            Self::Failed(error) => formatter.write_str(error),
+        }
+    }
+}
+
+impl std::error::Error for CapabilityError {}
+
 /// What happened on a socket (`fx.socket_open`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SocketEvent {
@@ -99,7 +133,7 @@ impl<M: Send + 'static> Effects<M> {
     pub fn http_get(
         &mut self,
         url: impl Into<String>,
-        reply: impl FnOnce(Result<String, String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<String, CapabilityError>) -> M + Send + 'static,
     ) {
         let url = url.into();
         let request = rustnative_core::HttpRequest::new(rustnative_core::Method::Get, url.clone());
@@ -112,7 +146,7 @@ impl<M: Send + 'static> Effects<M> {
         &mut self,
         url: impl Into<String>,
         body: impl Into<String>,
-        reply: impl FnOnce(Result<String, String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<String, CapabilityError>) -> M + Send + 'static,
     ) {
         let (url, body) = (url.into(), body.into());
         let kind = if serde_json::from_str::<Value>(&body).is_ok() {
@@ -125,7 +159,9 @@ impl<M: Send + 'static> Effects<M> {
             .map(|request| request.body(body.clone().into_bytes()));
         self.push("httpPost", json!([url, body]), move |services| match request {
             Ok(request) => http(services, request, reply),
-            Err(error) => Some(Box::pin(async move { Some(reply(Err(error.to_string()))) })),
+            Err(error) => {
+                Some(Box::pin(async move { Some(reply(Err(CapabilityError::failed(error)))) }))
+            }
         });
     }
     /// Shares `text` (and `url`) through the platform's share sheet.
@@ -134,15 +170,18 @@ impl<M: Send + 'static> Effects<M> {
         title: impl Into<String>,
         text: impl Into<String>,
         url: impl Into<String>,
-        reply: impl FnOnce(Result<(), String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<(), CapabilityError>) -> M + Send + 'static,
     ) {
         let args = json!([title.into(), text.into(), url.into()]);
-        self.push("share", args, move |_| once(reply(Err(UNAVAILABLE.into()))));
+        self.push("share", args, move |_| once(reply(Err(CapabilityError::Unavailable))));
     }
 
     /// Asks where the device is.
-    pub fn locate(&mut self, reply: impl FnOnce(Result<Position, String>) -> M + Send + 'static) {
-        self.push("locate", json!([]), move |_| once(reply(Err(UNAVAILABLE.into()))));
+    pub fn locate(
+        &mut self,
+        reply: impl FnOnce(Result<Position, CapabilityError>) -> M + Send + 'static,
+    ) {
+        self.push("locate", json!([]), move |_| once(reply(Err(CapabilityError::Unavailable))));
     }
 
     /// Whether permission `name` (`notifications`, `geolocation`,
@@ -181,10 +220,10 @@ impl<M: Send + 'static> Effects<M> {
     pub fn open_file(
         &mut self,
         accept: impl Into<String>,
-        reply: impl FnOnce(Result<Option<FileData>, String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<Option<FileData>, CapabilityError>) -> M + Send + 'static,
     ) {
         self.push("openFile", json!([accept.into()]), move |_| {
-            once(reply(Err(UNAVAILABLE.into())))
+            once(reply(Err(CapabilityError::Unavailable)))
         });
     }
 
@@ -193,10 +232,10 @@ impl<M: Send + 'static> Effects<M> {
         &mut self,
         name: impl Into<String>,
         text: impl Into<String>,
-        reply: impl FnOnce(Result<(), String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<(), CapabilityError>) -> M + Send + 'static,
     ) {
         let args = json!([name.into(), text.into()]);
-        self.push("saveFile", args, move |_| once(reply(Err(UNAVAILABLE.into()))));
+        self.push("saveFile", args, move |_| once(reply(Err(CapabilityError::Unavailable))));
     }
 
     /// Stores `value` under `key` in object store `store` (`IndexedDB`);
@@ -208,11 +247,11 @@ impl<M: Send + 'static> Effects<M> {
         store: impl Into<String>,
         key: impl Into<String>,
         value: &impl Serialize,
-        reply: impl FnOnce(Result<(), String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<(), CapabilityError>) -> M + Send + 'static,
     ) {
         let (store, key) = (store.into(), key.into());
         let name = db_name(&store, &key);
-        let value = state_json(value).map_err(|error| error.to_string());
+        let value = state_json(value).map_err(CapabilityError::failed);
         let args = json!([store, key, value.as_ref().ok()]);
         self.push("dbPut", args, move |services| Some(keep(services, name, value, reply)));
     }
@@ -225,7 +264,7 @@ impl<M: Send + 'static> Effects<M> {
         &mut self,
         store: impl Into<String>,
         key: impl Into<String>,
-        reply: impl FnOnce(Result<Option<T>, String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<Option<T>, CapabilityError>) -> M + Send + 'static,
     ) {
         let (store, key) = (store.into(), key.into());
         let name = db_name(&store, &key);
@@ -239,9 +278,11 @@ impl<M: Send + 'static> Effects<M> {
     pub fn cache_put(
         &mut self,
         url: impl Into<String>,
-        reply: impl FnOnce(Result<(), String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<(), CapabilityError>) -> M + Send + 'static,
     ) {
-        self.push("cachePut", json!([url.into()]), move |_| once(reply(Err(UNAVAILABLE.into()))));
+        self.push("cachePut", json!([url.into()]), move |_| {
+            once(reply(Err(CapabilityError::Unavailable)))
+        });
     }
 
     /// The cached response body at `url`: `Ok(None)` if it is not cached,
@@ -251,15 +292,17 @@ impl<M: Send + 'static> Effects<M> {
     pub fn cache_get(
         &mut self,
         url: impl Into<String>,
-        reply: impl FnOnce(Result<Option<String>, String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<Option<String>, CapabilityError>) -> M + Send + 'static,
     ) {
-        self.push("cacheGet", json!([url.into()]), move |_| once(reply(Err(UNAVAILABLE.into()))));
+        self.push("cacheGet", json!([url.into()]), move |_| {
+            once(reply(Err(CapabilityError::Unavailable)))
+        });
     }
 
     /// Reads the clipboard's text (the browser asks the person).
     pub fn read_clipboard(
         &mut self,
-        reply: impl FnOnce(Result<String, String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<String, CapabilityError>) -> M + Send + 'static,
     ) {
         self.push("readClipboard", json!([]), move |services| {
             let clipboard = services.clipboard().cloned();
@@ -269,8 +312,8 @@ impl<M: Send + 'static> Effects<M> {
                         .read_text()
                         .await
                         .map(Option::unwrap_or_default)
-                        .map_err(|error| error.to_string()),
-                    None => Err(UNAVAILABLE.to_owned()),
+                        .map_err(CapabilityError::failed),
+                    None => Err(CapabilityError::Unavailable),
                 };
                 Some(reply(text))
             }))
@@ -306,11 +349,11 @@ impl<M: Send + 'static> Effects<M> {
         &mut self,
         url: impl Into<String>,
         input: &impl Serialize,
-        reply: impl FnOnce(Result<Value, String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<Value, CapabilityError>) -> M + Send + 'static,
     ) {
-        let input = state_json(input).map_err(|error| error.to_string());
+        let input = state_json(input).map_err(CapabilityError::failed);
         self.push("worker", json!([url.into(), input.as_ref().ok()]), move |_| {
-            once(reply(Err(input.err().unwrap_or_else(|| UNAVAILABLE.into()))))
+            once(reply(Err(input.err().unwrap_or(CapabilityError::Unavailable))))
         });
     }
 
@@ -330,9 +373,11 @@ impl<M: Send + 'static> Effects<M> {
         &mut self,
         audio: bool,
         video: bool,
-        reply: impl FnOnce(Result<Vec<String>, String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<Vec<String>, CapabilityError>) -> M + Send + 'static,
     ) {
-        self.push("media", json!([audio, video]), move |_| once(reply(Err(UNAVAILABLE.into()))));
+        self.push("media", json!([audio, video]), move |_| {
+            once(reply(Err(CapabilityError::Unavailable)))
+        });
     }
 
     /// Asks the person to choose a Bluetooth device offering `service`; the
@@ -340,10 +385,10 @@ impl<M: Send + 'static> Effects<M> {
     pub fn bluetooth(
         &mut self,
         service: impl Into<String>,
-        reply: impl FnOnce(Result<String, String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<String, CapabilityError>) -> M + Send + 'static,
     ) {
         self.push("bluetooth", json!([service.into()]), move |_| {
-            once(reply(Err(UNAVAILABLE.into())))
+            once(reply(Err(CapabilityError::Unavailable)))
         });
     }
 
@@ -352,9 +397,11 @@ impl<M: Send + 'static> Effects<M> {
     pub fn sensor(
         &mut self,
         name: impl Into<String>,
-        reply: impl Fn(Result<Vec<f64>, String>) -> M + Send + Sync + 'static,
+        reply: impl Fn(Result<Vec<f64>, CapabilityError>) -> M + Send + Sync + 'static,
     ) {
-        self.push("sensor", json!([name.into()]), move |_| once(reply(Err(UNAVAILABLE.into()))));
+        self.push("sensor", json!([name.into()]), move |_| {
+            once(reply(Err(CapabilityError::Unavailable)))
+        });
     }
 
     /// Which capabilities this platform has now, by effect name.
@@ -404,8 +451,8 @@ impl<M: Send + 'static> Effects<M> {
 pub(crate) fn keep<M: Send + 'static>(
     services: &rustnative_core::Services,
     name: String,
-    value: Result<Value, String>,
-    reply: impl FnOnce(Result<(), String>) -> M + Send + 'static,
+    value: Result<Value, CapabilityError>,
+    reply: impl FnOnce(Result<(), CapabilityError>) -> M + Send + 'static,
 ) -> crate::client::Task<M> {
     let storage = services.storage().cloned();
     Box::pin(async move {
@@ -413,9 +460,9 @@ pub(crate) fn keep<M: Send + 'static>(
             (Ok(value), Some(storage)) => storage
                 .set(name, value.to_string().into_bytes())
                 .await
-                .map_err(|error| error.to_string()),
+                .map_err(CapabilityError::failed),
             (Err(error), _) => Err(error),
-            (_, None) => Err(UNAVAILABLE.to_owned()),
+            (_, None) => Err(CapabilityError::Unavailable),
         };
         Some(reply(result))
     })
@@ -425,18 +472,19 @@ pub(crate) fn keep<M: Send + 'static>(
 pub(crate) fn kept<M: Send + 'static, T: DeserializeOwned + Send + 'static>(
     services: &rustnative_core::Services,
     name: String,
-    reply: impl FnOnce(Result<Option<T>, String>) -> M + Send + 'static,
+    reply: impl FnOnce(Result<Option<T>, CapabilityError>) -> M + Send + 'static,
 ) -> crate::client::Task<M> {
     let storage = services.storage().cloned();
     Box::pin(async move {
         let result = match storage {
             Some(storage) => match storage.get(name).await {
-                Ok(Some(bytes)) => serde_json::from_slice(&bytes)
-                    .map_err(|error| rustnative_core::log::json_error(&error)),
+                Ok(Some(bytes)) => serde_json::from_slice(&bytes).map_err(|error| {
+                    CapabilityError::Failed(rustnative_core::log::json_error(&error))
+                }),
                 Ok(None) => Ok(None),
-                Err(error) => Err(error.to_string()),
+                Err(error) => Err(CapabilityError::failed(error)),
             },
-            None => Err(UNAVAILABLE.to_owned()),
+            None => Err(CapabilityError::Unavailable),
         };
         Some(reply(result))
     })
@@ -446,7 +494,7 @@ pub(crate) fn kept<M: Send + 'static, T: DeserializeOwned + Send + 'static>(
 fn http<M: Send + 'static>(
     services: &rustnative_core::Services,
     request: rustnative_core::HttpRequest,
-    reply: impl FnOnce(Result<String, String>) -> M + Send + 'static,
+    reply: impl FnOnce(Result<String, CapabilityError>) -> M + Send + 'static,
 ) -> Option<crate::client::Task<M>> {
     let http = services.http().cloned();
     Some(Box::pin(async move {
@@ -455,10 +503,10 @@ fn http<M: Send + 'static>(
                 Ok(response) if (200..300).contains(&response.status()) => {
                     Ok(String::from_utf8_lossy(response.body_bytes()).into_owned())
                 }
-                Ok(response) => Err(response.status().to_string()),
-                Err(error) => Err(error.to_string()),
+                Ok(response) => Err(CapabilityError::Status(response.status())),
+                Err(error) => Err(CapabilityError::failed(error)),
             },
-            None => Err(UNAVAILABLE.to_owned()),
+            None => Err(CapabilityError::Unavailable),
         };
         Some(reply(result))
     }))

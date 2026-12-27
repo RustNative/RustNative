@@ -226,6 +226,7 @@ pub(crate) fn unit_variant(owner: &str, name: &str) -> Option<(String, Ty)> {
             (quoted(), Ty::Clipboard)
         }
         "SocketEvent" if matches!(name, "Opened" | "Closed") => (quoted(), Ty::SocketEvent),
+        "CapabilityError" if name == "Unavailable" => (quoted(), Ty::CapabilityError),
         _ => return None,
     })
 }
@@ -1823,7 +1824,9 @@ impl Cx<'_> {
                     Ty::Int(_) => format!("String({r})"),
                     Ty::Float(kind) => format!("rn.float({r}, {})", self.float_js(*kind)),
                     Ty::Bool => format!("String({r})"),
-                    Ty::ServerFnError | Ty::ParseError => format!("rn.errorText({r})"),
+                    Ty::ServerFnError | Ty::ParseError | Ty::CapabilityError => {
+                        format!("rn.errorText({r})")
+                    }
                     Ty::Date => format!("rn.dateText({r})"),
                     Ty::Opaque(_) => format!("rn.display({r}, \"any\")"),
                     other => {
@@ -2108,7 +2111,7 @@ impl Cx<'_> {
                 "month" | "day" => done!(format!("{r}.{method}"), Ty::Int(IntK::U8)),
                 _ => unknown(self, &ty),
             },
-            Ty::ServerFnError | Ty::ParseError => unknown(self, &ty),
+            Ty::ServerFnError | Ty::ParseError | Ty::CapabilityError => unknown(self, &ty),
             Ty::Opt(inner) => {
                 let inner = *inner;
                 match method {
@@ -3349,7 +3352,9 @@ impl Cx<'_> {
                 None => js.clone(),
             },
             ("", Ty::Bool) => format!("String({js})"),
-            ("", Ty::ServerFnError | Ty::ParseError) => format!("rn.errorText({js})"),
+            ("", Ty::ServerFnError | Ty::ParseError | Ty::CapabilityError) => {
+                format!("rn.errorText({js})")
+            }
             ("", Ty::Date) => format!("rn.dateText({js})"),
             ("", Ty::Opaque(_)) => format!("rn.display({js}, \"any\")"),
             ("?", Ty::Str | Ty::NodeId) => format!("rn.debugString({js}, '\"')"),

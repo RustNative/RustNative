@@ -53,6 +53,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::Duration;
 
+use crate::capability::CapabilityError;
 use rustnative_core::server_fn::{ServerFn, ServerFnError};
 use rustnative_core::wire::{WireKeys, WirePlace};
 use rustnative_core::{
@@ -464,10 +465,10 @@ impl<M: Send + 'static> Effects<M> {
         &mut self,
         key: impl Into<String>,
         value: &impl Serialize,
-        reply: impl FnOnce(Result<(), String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<(), CapabilityError>) -> M + Send + 'static,
     ) {
         let key = key.into();
-        let value = state_json(value).map_err(|error| error.to_string());
+        let value = state_json(value).map_err(CapabilityError::failed);
         let args = serde_json::json!([key.clone(), value.as_ref().ok()]);
         self.push("store", args, move |services| {
             Some(crate::capability::keep(services, key, value, reply))
@@ -482,7 +483,7 @@ impl<M: Send + 'static> Effects<M> {
     pub fn load<T: DeserializeOwned + Send + 'static>(
         &mut self,
         key: impl Into<String>,
-        reply: impl FnOnce(Result<Option<T>, String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<Option<T>, CapabilityError>) -> M + Send + 'static,
     ) {
         let key = key.into();
         self.push("load", serde_json::json!([key.clone()]), move |services| {
@@ -509,7 +510,7 @@ impl<M: Send + 'static> Effects<M> {
     pub fn fetch(
         &mut self,
         request: HttpRequest,
-        reply: impl FnOnce(Result<HttpResponse, String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<HttpResponse, CapabilityError>) -> M + Send + 'static,
     ) {
         let args = serde_json::json!([
             request.url(),
@@ -521,8 +522,8 @@ impl<M: Send + 'static> Effects<M> {
             let http = services.http().cloned();
             Some(Box::pin(async move {
                 let result = match http {
-                    Some(http) => http.execute(request).await.map_err(|error| error.to_string()),
-                    None => Err("no HTTP service".to_owned()),
+                    Some(http) => http.execute(request).await.map_err(CapabilityError::failed),
+                    None => Err(CapabilityError::Unavailable),
                 };
                 Some(reply(result))
             }))
@@ -559,22 +560,18 @@ impl<M: Send + 'static> Effects<M> {
     /// Calls hand-written JavaScript — the native escape hatch for what the
     /// client subset does not express: `function` exported by the module at
     /// `module` (a URL the page can import), with `args`. Natively there is
-    /// no JavaScript, and `reply` receives an error.
+    /// no JavaScript, and `reply` receives [`CapabilityError::Unavailable`].
     pub fn js(
         &mut self,
         module: impl Into<String>,
         function: impl Into<String>,
         args: serde_json::Value,
-        reply: impl FnOnce(Result<serde_json::Value, String>) -> M + Send + 'static,
+        reply: impl FnOnce(Result<serde_json::Value, CapabilityError>) -> M + Send + 'static,
     ) {
         self.push(
             "js",
             serde_json::Value::Array(vec![module.into().into(), function.into().into(), args]),
-            move |_| {
-                Some(Box::pin(async move {
-                    Some(reply(Err("hand-written JavaScript runs only in a browser".into())))
-                }))
-            },
+            move |_| Some(Box::pin(async move { Some(reply(Err(CapabilityError::Unavailable))) })),
         );
     }
 }

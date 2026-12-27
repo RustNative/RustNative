@@ -86,6 +86,12 @@
 //! - [`fonts::Font::subset`] and `face` return a [`fonts::FontError`], and
 //!   [`request::form_pairs`], `from_pairs` and `query_as` a
 //!   [`request::FormError`].
+//! - **A capability's reply has a [`capability::CapabilityError`]** where it
+//!   had a `String`: `Unavailable`, `Status(404)` for an answer that is no
+//!   success, or `Failed` with what the platform said. `to_string` gives a
+//!   text as before. Client logic can no longer `unwrap` such a reply;
+//!   `match` on it. A capability the browser has not got now says what it
+//!   says natively, "this capability is not available on this platform".
 //!
 //! From the versions before layer-solidity U41b:
 //!
@@ -107,8 +113,9 @@
 //! From the versions before layer-solidity U41:
 //!
 //! - **Effects answer with a `Result`.** `store`, `db_put` and `cache_put`
-//!   take a reply, `FnOnce(Result<(), String>) -> M`; `load`, `db_get`,
-//!   `cache_get` and `open_file` answer `Result<Option<_>, String>`, where
+//!   take a reply, `FnOnce(Result<(), CapabilityError>) -> M`; `load`,
+//!   `db_get`, `cache_get` and `open_file` answer
+//!   `Result<Option<_>, CapabilityError>`, where
 //!   `Ok(None)` is "nothing there" and `Err` says why it could not be told
 //!   (a full or refused storage, a value of another type, a capability this
 //!   platform has not).

@@ -114,6 +114,7 @@ pub mod pad {
 pub mod services {
     use rustnative_core::{Event, Node, NodeId};
     use rustnative_web::Effects;
+    use rustnative_web::capability::CapabilityError;
     use serde::{Deserialize, Serialize};
 
     #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -125,10 +126,10 @@ pub mod services {
     }
 
     pub enum Msg {
-        Stored(Result<(), String>),
-        Loaded(Result<Option<String>, String>),
-        Pasted(Result<String, String>),
-        Fetched(Result<String, String>),
+        Stored(Result<(), CapabilityError>),
+        Loaded(Result<Option<String>, CapabilityError>),
+        Pasted(Result<String, CapabilityError>),
+        Fetched(Result<String, CapabilityError>),
         Capabilities(Vec<String>),
     }
 

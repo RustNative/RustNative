@@ -462,7 +462,7 @@ process.stdout.write(JSON.stringify([
     let error = "it is not JSON";
     assert_eq!(
         run_node(script, &Value::Null),
-        json!([{ "Err": { "Decode": error } }, { "Err": error }, "/input: @value", ": text"])
+        json!([{ "Err": { "Decode": error } }, { "Err": { "Failed": error } }, "/input: @value", ": text"])
     );
 }
 
@@ -2488,4 +2488,29 @@ process.stdout.write(JSON.stringify(sent));
         })
         .collect();
     assert_eq!(run_node(script, &json!(requests)), json!(verbs));
+}
+
+/// Client logic shows a capability's error with the text that Rust shows,
+/// from the form it has as a value in both.
+#[test]
+fn a_capabilitys_error_says_the_same_in_javascript() {
+    use rustnative_web::capability::CapabilityError;
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let errors = [
+        CapabilityError::Unavailable,
+        CapabilityError::Status(404),
+        CapabilityError::Failed("the storage is full".into()),
+        CapabilityError::Failed(String::new()),
+    ];
+    let script = r#"
+import * as rn from "./rn.mjs";
+import { readFileSync } from "node:fs";
+const errors = JSON.parse(readFileSync(process.argv[2], "utf8"));
+process.stdout.write(JSON.stringify(errors.map((error) => rn.errorText(error))));
+"#;
+    let said = run_node(script, &json!(errors));
+    assert_eq!(said, json!(errors.each_ref().map(ToString::to_string)));
 }

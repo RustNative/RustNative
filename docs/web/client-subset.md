@@ -223,7 +223,7 @@ order and a test can compare them.
 | `fx.navigate(path)`, `fx.back()` | client-side navigation |
 | `fx.focus(key)` | moves focus to a node |
 | `fx.copy(text)` | writes the clipboard |
-| `fx.store(key, value, reply)`, `fx.load(key, reply)` | local storage; the replies are `Result`s, so a full or refused storage reaches the logic |
+| `fx.store(key, value, reply)`, `fx.load(key, reply)` | local storage; the replies are `Result`s with a `CapabilityError`, so a full or refused storage reaches the logic |
 | `fx.notify(text)` | an announcement to assistive technology |
 | `fx.publish(topic, value)`, `fx.subscribe(topic, reply)` | values shared between the islands of a page |
 | `fx.download(name, bytes)` | offers a file to save |
@@ -231,7 +231,7 @@ order and a test can compare them.
 | `fx.http_get`, `fx.share`, `fx.locate`, `fx.open_file`, `fx.db_put`, `fx.socket_open`, `fx.worker`, `fx.capture_pointer`, `fx.set_caret_area`, … | the platform capabilities (`docs/web/capabilities.md`) |
 
 Natively, a native host performs each through `Services`; `fx.js` answers
-with an error, since there is no JavaScript.
+`CapabilityError::Unavailable`, since there is no JavaScript.
 
 ## What is outside it, and why
 
@@ -259,7 +259,7 @@ forward.
 | hand-written impls of standard traits (`PartialEq`, `Ord`, `Clone`, `Display`, operators, …) | the translated operators and methods would not call them |
 | an `Option` of `()` or of an `Option` (`Option<()>`, `Option<Option<T>>`, `Vec<Option<T>>::get`, `.map(\|_\| None)`) | `Some(x)` is `x` in JavaScript, so `Some(None)` would read as `None`; use an enum |
 | a `&mut` stored, returned, nested, or captured by a `move` closure; assigning a new borrow to a `&mut` variable; writing through `*` anything but a `&mut` | a `&mut` is translated as the place it borrows (see [References and copies](#references-and-copies)) |
-| `unwrap` and `expect` of a `Result` whose error is not a string, number, `char`, `bool`, `()` or parse error | the panic message writes the error with `{:?}`; match on the `Result` |
+| `unwrap` and `expect` of a `Result` whose error is not a string, number, `char`, `bool`, `()` or parse error (the answer of a server function or a capability is one) | the panic message writes the error with `{:?}`; match on the `Result` |
 | a `sort_by_key` key function or `sort_by` comparator that assigns or pushes | the browser's sort calls it a different number of times, on other elements, than Rust's; use `sort_by_cached_key`, or record outside the sort |
 | a `Result` where a list is taken (`extend`, `chain`, `zip`, `flat_map`, a `for` loop) | take its `.ok()`, an `Option`, or match on it |
 | `.eq()` and `.ne()` of an iterator | collect both and compare the vectors with `==` |

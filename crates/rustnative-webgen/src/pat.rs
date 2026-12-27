@@ -408,7 +408,13 @@ impl Cx<'_> {
                 Ty::Int(IntK::U8),
                 format!("rn.tag({value}) === \"Function\""),
             ),
-            ("SocketEvent", "Message" | "Failed") => single(
+            ("CapabilityError", "Status") => single(
+                self,
+                format!("{value}.Status"),
+                Ty::Int(IntK::U16),
+                format!("rn.tag({value}) === \"Status\""),
+            ),
+            ("SocketEvent", "Message" | "Failed") | ("CapabilityError", "Failed") => single(
                 self,
                 format!("{value}.{name}"),
                 Ty::Str,

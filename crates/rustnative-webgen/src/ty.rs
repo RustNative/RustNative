@@ -119,6 +119,7 @@ pub static FRAMEWORK: &[(&str, Ty, bool)] = &[
     ("Control", Ty::Control, false),
     ("DeclarationSet", Ty::Decl, true),
     ("ServerFnError", Ty::ServerFnError, false),
+    ("CapabilityError", Ty::CapabilityError, false),
     ("ParseIntError", Ty::ParseError, false),
     ("ParseFloatError", Ty::ParseError, false),
     ("ParseBoolError", Ty::ParseError, false),
@@ -217,6 +218,8 @@ pub enum Ty {
     Decl,
     ServerFnError,
     ParseError,
+    /// Why an effect did not do what was asked.
+    CapabilityError,
     /// `PointerEvent`: read through its accessors.
     Pointer,
     Point,

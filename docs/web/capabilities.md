@@ -149,9 +149,17 @@ microtask, however many events arrived in it; effects run after the patch.
 Each capability is an effect. In the browser the runtime carries it out
 with the platform API; natively, where the core has a service contract,
 the component's services do, and otherwise the reply says the capability
-is unavailable. A reply that can fail is a `Result`: `Err` carries the
-reason (storage full or refused, a value of another type, a capability that
-is not there), and `Ok(None)` means only that nothing was stored or chosen.
+is unavailable. A reply that can fail is a `Result`, and `Ok(None)` means
+only that nothing was stored or chosen. Its error is a `CapabilityError`:
+
+| `CapabilityError` | When |
+|---|---|
+| `Unavailable` | The capability is not there: the browser has not got it, or the native component has no service for it |
+| `Status(u16)` | `http_get`, `http_post` or `fetch` was answered with a status that is no success |
+| `Failed(String)` | It was tried and did not succeed, and what the platform said: the storage is full or refused, a value is of another type, the person said no |
+
+It is a value that client logic can keep, compare and `match`, also when it
+runs as JavaScript, so it holds the platform's words and not its error.
 
 | Effect | Browser API | Natively |
 |---|---|---|

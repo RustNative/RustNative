@@ -463,7 +463,8 @@ export function parseBool(text) {
   return unread("Bool");
 }
 
-/// The text of an error value (`to_string()` of a parse or server error).
+/// The text of an error value (`to_string()` of a parse, server or
+/// capability error).
 /** @param {any} error */
 export function errorText(error) {
   if (error && typeof error === "object") {
@@ -471,7 +472,10 @@ export function errorText(error) {
     if ("Transport" in error) return `the call did not complete: ${error.Transport}`;
     if ("Server" in error) return `${error.Server.status}: ${error.Server.message}`;
     if ("Decode" in error) return `unexpected answer: ${error.Decode}`;
+    if ("Failed" in error) return error.Failed;
+    if ("Status" in error) return String(error.Status);
   }
+  if (error === unsupported) return "this capability is not available on this platform";
   return display(error, "any");
 }
 
@@ -3530,11 +3534,12 @@ export function perform(island, kind, args) {
 
 /** @param {any} error */
 export const errorOf = (error) => String((error && error.message) || error);
-const unsupported = "this browser does not have this capability";
+const unsupported = "Unavailable";
 /** @param {unknown} value */
 const ok = (value) => ({ Ok: value === undefined ? null : value });
-/** @param {unknown} error */
-const err = (error) => ({ Err: errorOf(error) });
+/// A `CapabilityError`: what `need` and `http` throw is one already.
+/** @param {any} error */
+const err = (error) => ({ Err: error === unsupported || error?.Status ? error : { Failed: errorOf(error) } });
 /// Refuses what this browser cannot do.
 /** @param {unknown} have */
 const need = (have) => { if (!have) throw unsupported; };
@@ -3670,7 +3675,7 @@ async function http(url, init) {
   const token = target.origin === location.origin && csrfToken();
   if (token) headers["x-csrf-token"] = token;
   const response = await fetch(target, { ...init, headers, credentials: "same-origin" });
-  if (!response.ok) throw response.status;
+  if (!response.ok) throw { Status: response.status };
   return response.text();
 }
 

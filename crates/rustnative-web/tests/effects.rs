@@ -13,10 +13,10 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use rustnative_core::{
-    Component as _, ComponentTree, ManualExecutor, MemoryStorage, Scheduler, ServiceError,
-    Services, StorageService, Theme,
+    Component as _, ComponentTree, HttpRequest, HttpResponse, HttpService, ManualExecutor,
+    MemoryStorage, Scheduler, ServiceError, Services, StorageService, Theme,
 };
-use rustnative_web::{Client, Effects, client::Topics};
+use rustnative_web::{Client, Effects, capability::CapabilityError, client::Topics};
 use serde_json::json;
 
 /// A storage that is full, or broken.
@@ -57,21 +57,24 @@ fn answers<M: Send + 'static>(
 // L7-F9, L7-F17
 #[test]
 fn an_effect_that_failed_says_so() {
+    fn said(text: &str) -> CapabilityError {
+        CapabilityError::Failed(text.to_owned())
+    }
     let kept = |services: &Services| {
-        answers::<Result<(), String>>(services, |fx| {
+        answers::<Result<(), CapabilityError>>(services, |fx| {
             fx.store("draft", &1, |kept| kept);
             fx.db_put("notes", "1", &1, |kept| kept);
             // Not a value the browser could keep, so not one kept here.
-            fx.store("draft", &(1_i64 << 60), |kept| kept.map_err(|_| "refused".to_owned()));
+            fx.store("draft", &(1_i64 << 60), |kept| kept.map_err(|_| said("refused")));
         })
     };
     let read = |services: &Services| {
-        answers::<Result<Option<i32>, String>>(services, |fx| {
+        answers::<Result<Option<i32>, CapabilityError>>(services, |fx| {
             fx.load("draft", |value| value);
             fx.db_get("notes", "1", |value| value);
         })
     };
-    let refused = || Some(Err("refused".to_owned()));
+    let refused = || Some(Err(said("refused")));
 
     let works = Services::default().with_storage(Arc::new(MemoryStorage::default()));
     assert_eq!(read(&works), [Some(Ok(None)), Some(Ok(None))], "nothing kept is no failure");
@@ -79,18 +82,44 @@ fn an_effect_that_failed_says_so() {
     assert_eq!(read(&works), [Some(Ok(Some(1))), Some(Ok(Some(1)))]);
 
     let broken = Services::default().with_storage(Arc::new(Refusing));
-    let full = || Some(Err(ServiceError::new("the disk is full").to_string()));
-    let gone = || Some(Err(ServiceError::new("the disk is gone").to_string()));
+    let full = || Some(Err(said("the disk is full")));
+    let gone = || Some(Err(said("the disk is gone")));
     assert_eq!(kept(&broken), [full(), full(), refused()]);
     assert_eq!(read(&broken), [gone(), gone()]);
 
     // No service at all is not an empty one, and a file nobody could be
     // asked for is not one the person declined to choose.
     let none = Services::default();
-    assert!(kept(&none).iter().all(|it| matches!(it, Some(Err(_)))));
-    assert!(read(&none).iter().all(|it| matches!(it, Some(Err(_)))));
+    let missing = || Some(Err(CapabilityError::Unavailable));
+    assert_eq!(kept(&none), [missing(), missing(), refused()]);
+    assert_eq!(
+        read(&none),
+        [Some(Err(CapabilityError::Unavailable)), Some(Err(CapabilityError::Unavailable))]
+    );
     let file = answers::<bool>(&none, |fx| fx.open_file(".txt", |file| file.is_err()));
     assert_eq!(file, [Some(true)]);
+}
+
+/// A server that finds nothing.
+struct NotFound;
+
+#[async_trait::async_trait]
+impl HttpService for NotFound {
+    async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        Ok(HttpResponse::new(404, vec![], b"no such page".to_vec()))
+    }
+}
+
+// ERR-1: a component can tell a 404 from a network that is down.
+#[test]
+fn an_answer_that_is_no_success_is_its_status() {
+    let services = Services::default().with_http(Arc::new(NotFound));
+    let read = answers::<Result<String, CapabilityError>>(&services, |fx| {
+        fx.http_get("/gone", |answer| answer);
+        fx.http_post("/gone", "{}", |answer| answer);
+    });
+    let status = || Some(Err(CapabilityError::Status(404)));
+    assert_eq!(read, [status(), status()]);
 }
 
 #[rustnative_web::client]

@@ -50,6 +50,7 @@ pub mod todo {
         rsx,
     };
     use rustnative_web::Effects;
+    use rustnative_web::capability::CapabilityError;
     use serde::{Deserialize, Serialize};
 
     #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -77,7 +78,7 @@ pub mod todo {
     }
 
     pub enum Msg {
-        Stored(Result<(), String>),
+        Stored(Result<(), CapabilityError>),
     }
 
     fn visible(item: &Item, filter: Filter) -> bool {
@@ -133,7 +134,7 @@ pub mod todo {
         pub fn message(&mut self, message: Msg, _fx: &mut Effects<Msg>) {
             match message {
                 Msg::Stored(Ok(())) => {}
-                Msg::Stored(Err(error)) => self.notice = Some(error),
+                Msg::Stored(Err(error)) => self.notice = Some(error.to_string()),
             }
         }
 
@@ -383,6 +384,7 @@ pub mod effects {
     use rustnative_core::server_fn::{ServerFn, ServerFnError};
     use rustnative_core::{Event, Node, NodeId};
     use rustnative_web::Effects;
+    use rustnative_web::capability::CapabilityError;
     use serde::{Deserialize, Serialize};
 
     pub struct Echo;
@@ -402,7 +404,7 @@ pub mod effects {
     pub enum Reply {
         Tick,
         Answered(Result<String, ServerFnError>),
-        Loaded(Result<Option<Vec<i32>>, String>),
+        Loaded(Result<Option<Vec<i32>>, CapabilityError>),
     }
 
     impl Effectful {
@@ -430,7 +432,10 @@ pub mod effects {
                 Reply::Answered(Ok(text)) => self.answer = text,
                 Reply::Answered(Err(error)) => self.answer = format!("failed: {}", error),
                 Reply::Loaded(Ok(numbers)) => self.loaded = numbers,
-                Reply::Loaded(Err(error)) => self.answer = error,
+                Reply::Loaded(Err(CapabilityError::Unavailable)) => {
+                    self.answer = "nowhere".to_string();
+                }
+                Reply::Loaded(Err(error)) => self.answer = format!("{error}"),
             }
         }
 
@@ -460,7 +465,7 @@ pub mod gestures {
         ClipboardAction, Composition, Event, Node, NodeId, PointerButton, PointerKind, WheelDelta,
     };
     use rustnative_web::Effects;
-    use rustnative_web::capability::{PermissionState, Position, SocketEvent};
+    use rustnative_web::capability::{CapabilityError, PermissionState, Position, SocketEvent};
     use serde::{Deserialize, Serialize};
 
     #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -472,12 +477,12 @@ pub mod gestures {
     }
 
     pub enum Msg {
-        Located(Result<Position, String>),
+        Located(Result<Position, CapabilityError>),
         Permission(PermissionState),
         Socket(SocketEvent),
         Capabilities(Vec<String>),
         Online(bool),
-        Put(Result<(), String>),
+        Put(Result<(), CapabilityError>),
     }
 
     impl Gestures {
@@ -883,7 +888,7 @@ const step = (run) => {
   out.push(record);
 };
 // What a host with no services answers each capability with.
-const UNAVAILABLE = "this capability is not available on this platform";
+const UNAVAILABLE = "Unavailable";
 const NO_SERVICES = {
   httpGet: (args) => args[1]({ Err: UNAVAILABLE }),
   httpPost: (args) => args[2]({ Err: UNAVAILABLE }),
@@ -900,7 +905,7 @@ const NO_SERVICES = {
   cachePut: (args) => args[1]({ Err: UNAVAILABLE }),
   cacheGet: (args) => args[1]({ Err: UNAVAILABLE }),
   readClipboard: (args) => args[0]({ Err: UNAVAILABLE }),
-  socketOpen: (args) => args[2]({ Failed: UNAVAILABLE }),
+  socketOpen: (args) => args[2]({ Failed: "this capability is not available on this platform" }),
   worker: (args) => args[2]({ Err: UNAVAILABLE }),
   online: (args) => args[0](true),
   media: (args) => args[2]({ Err: UNAVAILABLE }),
@@ -1313,6 +1318,7 @@ fn every_framework_type_is_copied_as_rust_copies_it() {
         rustnative_core::WheelDelta,
         rustnative_core::Composition,
         rustnative_core::ClipboardAction,
+        rustnative_web::capability::CapabilityError,
         rustnative_web::capability::Position,
         rustnative_web::capability::PermissionState,
         rustnative_web::capability::FileData,
