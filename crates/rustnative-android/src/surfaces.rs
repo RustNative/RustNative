@@ -40,10 +40,10 @@ fn reported(ret: Result<Ret, Error>, what: &str) {
     match ret {
         Ok(ret) => {
             if let Some(message) = ret.string() {
-                crate::log::error(&format!("{what}: {message}"));
+                rustnative_core::log::error(&format!("{what}: {message}"));
             }
         }
-        Err(error) => crate::log::error(&format!("{what}: {error}")),
+        Err(error) => rustnative_core::log::error(&format!("{what}: {error}")),
     }
 }
 
@@ -65,7 +65,7 @@ pub(crate) fn apply_one(command: SurfaceCommand) {
         SurfaceCommand::Notify { title, body } => {
             let system = crate::services::AndroidSystem::default();
             if let Err(error) = system.notify_with_actions(&title, &body, &[]) {
-                crate::log::error(&format!("a notification: {error}"));
+                rustnative_core::log::error(&format!("a notification: {error}"));
             }
         }
         SurfaceCommand::NotifyWithActions { title, body, actions, category } => {
@@ -73,7 +73,7 @@ pub(crate) fn apply_one(command: SurfaceCommand) {
             let actions: Vec<(String, String)> =
                 actions.into_iter().map(|item| (item.id, item.label)).collect();
             if let Err(error) = system.notify_with_actions(&title, &body, &actions) {
-                crate::log::error(&format!("a notification: {error}"));
+                rustnative_core::log::error(&format!("a notification: {error}"));
             }
         }
         SurfaceCommand::UpdateWidget { id, content } => {
@@ -89,7 +89,7 @@ pub(crate) fn apply_one(command: SurfaceCommand) {
                 ],
             );
             if !declared.is_ok_and(Ret::bool) {
-                crate::log::error(&format!(
+                rustnative_core::log::error(&format!(
                     "no widget `{id}` is declared in rustnative.toml ([[android.widgets]])"
                 ));
             }
@@ -107,7 +107,7 @@ pub(crate) fn apply_one(command: SurfaceCommand) {
                 ],
             );
             if !declared.is_ok_and(Ret::bool) {
-                crate::log::error(&format!(
+                rustnative_core::log::error(&format!(
                     "no tile `{id}` is declared in rustnative.toml ([[android.tiles]])"
                 ));
             }

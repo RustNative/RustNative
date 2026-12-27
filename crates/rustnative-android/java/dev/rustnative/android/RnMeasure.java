@@ -54,19 +54,14 @@ final class RnMeasure {
     static int[] measure(Activity activity, int kind, String text, String[] items, int maxWidth,
         float fontSize, int weight, String family) {
         View view = prototype(activity, kind);
-        RnBridge.muted = true;
-        try {
-            if (view instanceof TextView && text != null) {
-                ((TextView) view).setText(text);
-            }
-            if (items != null) {
-                RnViews.setOptions(view, items, items.length > 0 ? 0 : -1);
-            }
-            if (view instanceof TextView) {
-                RnStyle.applyFont((TextView) view, fontSize, weight, family);
-            }
-        } finally {
-            RnBridge.muted = false;
+        if (view instanceof TextView && text != null) {
+            ((TextView) view).setText(text);
+        }
+        if (items != null) {
+            RnViews.setOptions(view, items, items.length > 0 ? 0 : -1);
+        }
+        if (view instanceof TextView) {
+            RnStyle.applyFont((TextView) view, fontSize, weight, family);
         }
         int widthSpec = maxWidth < 0
             ? View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED)

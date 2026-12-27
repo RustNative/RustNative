@@ -23,10 +23,11 @@
 //! for what changed since the last one.
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use rustnative_core::{
     AccessibilityRole, AccessibleAction, AccessibleValue, CheckedState, LiveRegion, NodeId,
-    NodeKind, Scalar,
+    NodeKind, Rect, Scalar, VirtualElement,
 };
 
 // Flags (`RnAccess`).
@@ -47,11 +48,83 @@ const HIDDEN: i32 = 8192;
 const FOCUSABLE: i32 = 16384;
 const TEXT_VALUE: i32 = 32768;
 
+/// The words a screen reader is given where Android has none of its own to
+/// say: a role no widget class names, and states without an
+/// `AccessibilityNodeInfo` property. The defaults are English; an
+/// application that translates gives its own with [`set_spoken_words`]
+/// (L6-F43).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpokenWords {
+    /// The state of a check box that is neither checked nor unchecked.
+    pub partially_checked: String,
+    /// The state of a field that must be filled in.
+    pub required: String,
+    /// The state of an element that is still loading or working.
+    pub busy: String,
+    /// The role of a link.
+    pub link: String,
+    /// The role of one tab.
+    pub tab: String,
+    /// The role of what a tab shows.
+    pub tab_panel: String,
+    /// The role of a dialog.
+    pub dialog: String,
+    /// The role of a menu.
+    pub menu: String,
+    /// The role of one item of a menu.
+    pub menu_item: String,
+    /// The role of a tree.
+    pub tree: String,
+    /// The role of one item of a tree.
+    pub tree_item: String,
+    /// The role of a cell of a table.
+    pub cell: String,
+    /// The role of a separator.
+    pub separator: String,
+}
+
+impl Default for SpokenWords {
+    fn default() -> Self {
+        Self {
+            partially_checked: "Partially checked".into(),
+            required: "Required".into(),
+            busy: "Busy".into(),
+            link: "Link".into(),
+            tab: "Tab".into(),
+            tab_panel: "Tab panel".into(),
+            dialog: "Dialog".into(),
+            menu: "Menu".into(),
+            menu_item: "Menu item".into(),
+            tree: "Tree".into(),
+            tree_item: "Tree item".into(),
+            cell: "Cell".into(),
+            separator: "Separator".into(),
+        }
+    }
+}
+
+static WORDS: Mutex<Option<Arc<SpokenWords>>> = Mutex::new(None);
+
+/// Gives the words a screen reader hears, in the application's language.
+/// They are read as each node is described: set them before the first
+/// window shows, and render anew after changing the language.
+pub fn set_spoken_words(words: SpokenWords) {
+    *WORDS.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(words));
+}
+
+#[cfg(target_os = "android")]
+fn spoken_words() -> Arc<SpokenWords> {
+    Arc::clone(
+        WORDS.lock().unwrap_or_else(PoisonError::into_inner).get_or_insert_with(Arc::default),
+    )
+}
+
 /// The class name services read for a role, and the role description to
 /// add where no widget class says it.
-pub(crate) const fn class_for(
+pub(crate) fn class_for(
     role: AccessibilityRole,
-) -> (Option<&'static str>, Option<&'static str>) {
+    words: &SpokenWords,
+) -> (Option<&'static str>, Option<&str>) {
     match role {
         AccessibilityRole::Button => (Some("android.widget.Button"), None),
         AccessibilityRole::CheckBox => (Some("android.widget.CheckBox"), None),
@@ -70,18 +143,18 @@ pub(crate) const fn class_for(
         | AccessibilityRole::Heading { .. }
         | AccessibilityRole::Status
         | AccessibilityRole::Alert => (Some("android.widget.TextView"), None),
-        AccessibilityRole::Link => (Some("android.widget.TextView"), Some("Link")),
-        AccessibilityRole::Tab => (Some("android.view.View"), Some("Tab")),
-        AccessibilityRole::TabPanel => (Some("android.view.ViewGroup"), Some("Tab panel")),
-        AccessibilityRole::Dialog => (Some("android.view.ViewGroup"), Some("Dialog")),
-        AccessibilityRole::Menu => (Some("android.view.ViewGroup"), Some("Menu")),
-        AccessibilityRole::MenuItem => (Some("android.view.View"), Some("Menu item")),
-        AccessibilityRole::Tree => (Some("android.view.ViewGroup"), Some("Tree")),
-        AccessibilityRole::TreeItem => (Some("android.view.View"), Some("Tree item")),
+        AccessibilityRole::Link => (Some("android.widget.TextView"), Some(&words.link)),
+        AccessibilityRole::Tab => (Some("android.view.View"), Some(&words.tab)),
+        AccessibilityRole::TabPanel => (Some("android.view.ViewGroup"), Some(&words.tab_panel)),
+        AccessibilityRole::Dialog => (Some("android.view.ViewGroup"), Some(&words.dialog)),
+        AccessibilityRole::Menu => (Some("android.view.ViewGroup"), Some(&words.menu)),
+        AccessibilityRole::MenuItem => (Some("android.view.View"), Some(&words.menu_item)),
+        AccessibilityRole::Tree => (Some("android.view.ViewGroup"), Some(&words.tree)),
+        AccessibilityRole::TreeItem => (Some("android.view.View"), Some(&words.tree_item)),
         AccessibilityRole::Table => (Some("android.widget.GridView"), None),
-        AccessibilityRole::Cell => (Some("android.view.View"), Some("Cell")),
+        AccessibilityRole::Cell => (Some("android.view.View"), Some(&words.cell)),
         AccessibilityRole::ListItem => (Some("android.view.View"), None),
-        AccessibilityRole::Separator => (Some("android.view.View"), Some("Separator")),
+        AccessibilityRole::Separator => (Some("android.view.View"), Some(&words.separator)),
         AccessibilityRole::Group | AccessibilityRole::Canvas => {
             (Some("android.view.ViewGroup"), None)
         }
@@ -118,10 +191,14 @@ pub(crate) fn applied(
     info: &rustnative_core::AccessibilityInfo,
     name: Option<String>,
     hidden: bool,
+    words: &SpokenWords,
 ) -> Applied {
     let role = info.role();
-    let (class, role_description) =
-        if kind.is_some_and(|kind| natural(kind) == role) { (None, None) } else { class_for(role) };
+    let (class, role_description) = if kind.is_some_and(|kind| natural(kind) == role) {
+        (None, None)
+    } else {
+        class_for(role, words)
+    };
     let mut flags = 0;
     match info.checked_state() {
         Some(CheckedState::Checked) => flags |= CHECKABLE | CHECKED,
@@ -174,7 +251,12 @@ pub(crate) fn applied(
         None => {}
     }
     if info.checked_state() == Some(CheckedState::Mixed) {
-        state = Some("Partially checked".to_owned());
+        state = Some(words.partially_checked.clone());
+    }
+    for (said, word) in [(info.is_required(), &words.required), (info.is_busy(), &words.busy)] {
+        if said {
+            state = Some(state.map_or_else(|| word.clone(), |state| format!("{state}, {word}")));
+        }
     }
     let (index, size) = info.position().map_or((-1, 0), |(index, size)| {
         (i32::try_from(index).unwrap_or(i32::MAX), i32::try_from(size).unwrap_or(i32::MAX))
@@ -227,6 +309,73 @@ pub(crate) fn action_of(code: i64, value: Option<&str>) -> Option<AccessibleActi
     })
 }
 
+/// One virtual element as `RnAccess.setElements` is told of it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Element {
+    /// The id its virtual view keeps for as long as the element is there.
+    pub(crate) id: i32,
+    /// The id of the element it is in (`-1`: the node itself).
+    pub(crate) parent: i32,
+    pub(crate) applied: Applied,
+    /// In the node's coordinates (dp).
+    pub(crate) bounds: Rect,
+}
+
+/// One node's virtual elements and the ids services know them by. An id is
+/// an element's own, never its place in the list: a service holds on to an
+/// id (TalkBack's focus), and an element inserted before that one must not
+/// take it over (L6-F73).
+#[derive(Debug, Default)]
+pub(crate) struct Elements {
+    /// By key, and by which one of those with that key it is.
+    ids: HashMap<(NodeId, usize), i32>,
+    next: i32,
+    sent: Vec<Element>,
+}
+
+impl Elements {
+    /// Brings the elements up to `declared` (and all they hold); whether
+    /// anything about them changed.
+    pub(crate) fn update(&mut self, declared: &[VirtualElement], words: &SpokenWords) -> bool {
+        let mut ids = HashMap::new();
+        let mut seen: HashMap<NodeId, usize> = HashMap::new();
+        let mut next = Vec::new();
+        // An element comes before what it holds, so the last one under a
+        // finger is the innermost.
+        let mut waiting: Vec<(&VirtualElement, i32)> =
+            declared.iter().rev().map(|element| (element, -1)).collect();
+        while let Some((element, parent)) = waiting.pop() {
+            let nth = seen.entry(element.id()).or_default();
+            let key = (element.id(), *nth);
+            *nth += 1;
+            let id = self.ids.get(&key).copied().unwrap_or_else(|| {
+                let id = self.next;
+                self.next = self.next.wrapping_add(1).max(0);
+                id
+            });
+            ids.insert(key, id);
+            let info = element.info();
+            let name = info.name_hint().map(str::to_owned);
+            next.push(Element {
+                id,
+                parent,
+                applied: applied(None, info, name, false, words),
+                bounds: element.bounds(),
+            });
+            waiting.extend(info.elements().iter().rev().map(|inner| (inner, id)));
+        }
+        self.ids = ids;
+        let changed = self.sent != next;
+        self.sent = next;
+        changed
+    }
+
+    /// The element a service means by `id`.
+    pub(crate) fn named(&self, id: i64) -> Option<NodeId> {
+        self.ids.iter().find(|(_, held)| i64::from(**held) == id).map(|((element, _), _)| *element)
+    }
+}
+
 /// The accessibility state of one window.
 #[derive(Debug, Default)]
 pub(crate) struct AccessibilityBridge {
@@ -234,12 +383,13 @@ pub(crate) struct AccessibilityBridge {
     /// The tag each node's view had when it was applied: a replaced view
     /// starts from nothing.
     tags: HashMap<NodeId, i32>,
-    /// Each node's virtual elements, in the order their indices report.
-    pub(crate) elements: HashMap<NodeId, Vec<NodeId>>,
-    elements_applied: HashMap<NodeId, Vec<Applied>>,
+    /// Each node's virtual elements.
+    pub(crate) elements: HashMap<NodeId, Elements>,
     /// The accessible projection of the realized tree, kept up to date
     /// from each diff (L3-F30).
     tree: rustnative_core::AccessibilityTree,
+    /// The pixels to a dp the elements' bounds were sent at.
+    density: f32,
     /// The nodes re-read every commit (see `AccessibilityTree::touched`).
     watched: std::collections::HashSet<NodeId>,
 }
@@ -249,9 +399,7 @@ pub(crate) use platform::after_render;
 
 #[cfg(target_os = "android")]
 mod platform {
-    use rustnative_core::{
-        AccessibilityTree, LiveRegion, NodeId, TreeDiff, TreeSnapshot, WindowId,
-    };
+    use rustnative_core::{AccessibilityTree, LiveRegion, TreeDiff, TreeSnapshot, WindowId};
 
     use super::{AccessibilityBridge, Applied, applied};
     use crate::Error;
@@ -276,11 +424,11 @@ mod platform {
                 self.applied.remove(&id);
                 self.tags.remove(&id);
                 self.elements.remove(&id);
-                self.elements_applied.remove(&id);
             });
             self.tree.update(snapshot, diff);
             let tree = std::mem::take(&mut self.tree);
             let window_arg = i64::try_from(window).unwrap_or(0);
+            let words = super::spoken_words();
             for node in candidates.iter().filter_map(|id| snapshot.get(*id)) {
                 let Some(object) = registry.get(node.id) else { continue };
                 if node.foreign.is_some() {
@@ -288,8 +436,13 @@ mod platform {
                     continue;
                 }
                 let Some(exposed) = tree.node(node.id) else { continue };
-                let mut next =
-                    applied(Some(node.kind), &exposed.info, tree.name_of(node.id), node.hidden);
+                let mut next = applied(
+                    Some(node.kind),
+                    &exposed.info,
+                    tree.name_of(node.id),
+                    node.hidden,
+                    &words,
+                );
                 // Without an automation id of its own, a node is found by
                 // its key (UI Automator's resource id).
                 if next.strings[5].is_none() {
@@ -330,7 +483,7 @@ mod platform {
                     ) {
                         // The view keeps its previous accessibility state;
                         // the failure is logged, as `best_effort` does.
-                        crate::log::warn(&format!(
+                        rustnative_core::log::error(&format!(
                             "applying accessibility properties failed ({error}); continuing"
                         ));
                     }
@@ -356,9 +509,19 @@ mod platform {
                     self.applied.insert(node.id, next);
                     self.tags.insert(node.id, object.tag);
                 }
-                self.sync_elements(node, object, window_arg, density, fresh);
+                self.sync_elements(node, object, window_arg, density, fresh, &words);
             }
             self.tree = tree;
+            // The bounds are pixels, and are declared in dp: they change with
+            // the density though nothing about their node did.
+            let sent_at = std::mem::replace(&mut self.density, density);
+            if sent_at.to_bits() != density.to_bits() {
+                for (id, elements) in &self.elements {
+                    if let Some(object) = registry.get(*id) {
+                        send_elements(&elements.sent, object, window_arg, density);
+                    }
+                }
+            }
         }
 
         fn sync_elements(
@@ -368,73 +531,63 @@ mod platform {
             window: i64,
             density: f32,
             fresh: bool,
+            words: &super::SpokenWords,
         ) {
             let declared = node.accessibility.elements();
-            let ids: Vec<NodeId> =
-                declared.iter().map(rustnative_core::VirtualElement::id).collect();
-            let next: Vec<Applied> = declared
-                .iter()
-                .map(|element| {
-                    applied(
-                        None,
-                        element.info(),
-                        element.info().name_hint().map(str::to_owned),
-                        false,
-                    )
-                })
-                .collect();
-            if !fresh
-                && self.elements_applied.get(&node.id) == Some(&next)
-                && self.elements.get(&node.id) == Some(&ids)
-            {
-                // Bounds can change with the same model: compared below.
-                if declared.is_empty() {
-                    return;
-                }
-            }
             if declared.is_empty() && !self.elements.contains_key(&node.id) {
                 return;
             }
-            let mut strings = Vec::new();
-            let mut ints = Vec::new();
-            let mut bounds = Vec::new();
-            let mut floats = Vec::new();
-            for (element, spec) in declared.iter().zip(&next) {
-                strings.extend(
-                    spec.strings.iter().take(6).map(|text| text.clone().unwrap_or_default()),
-                );
-                ints.extend([spec.ints[0], spec.ints[2], spec.ints[3]]);
-                let rect = element.bounds();
-                bounds.extend([
-                    to_px(rect.x, density),
-                    to_px(rect.y, density),
-                    to_px(rect.x + rect.width, density),
-                    to_px(rect.y + rect.height, density),
-                ]);
-                floats.extend(spec.floats);
+            let elements = self.elements.entry(node.id).or_default();
+            // Nothing is sent for elements that stayed as they were: each
+            // sending has every service read the view again.
+            if !elements.update(declared, words) && !fresh {
+                return;
             }
-            crate::jni_host::best_effort(
-                Class::Access,
-                "setElements",
-                "(Landroid/view/View;JI[Ljava/lang/String;[I[I[F)V",
-                &[
-                    Arg::Obj(&object.view),
-                    Arg::Long(window),
-                    Arg::Int(object.tag),
-                    Arg::Strs(&strings),
-                    Arg::Ints(&ints),
-                    Arg::Ints(&bounds),
-                    Arg::Floats(&floats),
-                ],
-            );
+            send_elements(&elements.sent, object, window, density);
             if declared.is_empty() {
                 self.elements.remove(&node.id);
-                self.elements_applied.remove(&node.id);
-            } else {
-                self.elements.insert(node.id, ids);
-                self.elements_applied.insert(node.id, next);
             }
         }
+    }
+
+    fn send_elements(
+        sent: &[super::Element],
+        object: &crate::rendering::HostObject,
+        window: i64,
+        density: f32,
+    ) {
+        let mut strings = Vec::new();
+        let mut ints = Vec::new();
+        let mut bounds = Vec::new();
+        let mut floats = Vec::new();
+        for element in sent {
+            let spec = &element.applied;
+            strings
+                .extend(spec.strings.iter().take(6).map(|text| text.clone().unwrap_or_default()));
+            ints.extend([spec.ints[0], spec.ints[2], spec.ints[3], element.id, element.parent]);
+            let rect = element.bounds;
+            bounds.extend([
+                to_px(rect.x, density),
+                to_px(rect.y, density),
+                to_px(rect.x + rect.width, density),
+                to_px(rect.y + rect.height, density),
+            ]);
+            floats.extend(spec.floats);
+        }
+        crate::jni_host::best_effort(
+            Class::Access,
+            "setElements",
+            "(Landroid/view/View;JI[Ljava/lang/String;[I[I[F)V",
+            &[
+                Arg::Obj(&object.view),
+                Arg::Long(window),
+                Arg::Int(object.tag),
+                Arg::Strs(&strings),
+                Arg::Ints(&ints),
+                Arg::Ints(&bounds),
+                Arg::Floats(&floats),
+            ],
+        );
     }
 
     fn apply_view(
@@ -485,18 +638,20 @@ mod tests {
 
     #[test]
     fn roles_become_the_class_names_services_read() {
-        assert_eq!(class_for(AccessibilityRole::Slider).0, Some("android.widget.SeekBar"));
+        let words = SpokenWords::default();
+        assert_eq!(class_for(AccessibilityRole::Slider, &words).0, Some("android.widget.SeekBar"));
         assert_eq!(
-            class_for(AccessibilityRole::Link),
+            class_for(AccessibilityRole::Link, &words),
             (Some("android.widget.TextView"), Some("Link"))
         );
-        assert_eq!(class_for(AccessibilityRole::None), (None, None));
+        assert_eq!(class_for(AccessibilityRole::None, &words), (None, None));
         // A button's own role is not repeated.
         let button = applied(
             Some(NodeKind::Button),
             &AccessibilityInfo::new(AccessibilityRole::Button),
             Some("Go".into()),
             false,
+            &words,
         );
         assert_eq!(button.strings[0], None);
         // A label declared a heading is reported as one.
@@ -505,6 +660,7 @@ mod tests {
             &AccessibilityInfo::new(AccessibilityRole::Heading { level: 2 }),
             None,
             false,
+            &words,
         );
         assert_eq!(heading.ints[0] & HEADING, HEADING);
         assert_eq!(heading.strings[0].as_deref(), Some("android.widget.TextView"));
@@ -512,6 +668,7 @@ mod tests {
 
     #[test]
     fn states_values_and_actions_become_flags() {
+        let words = SpokenWords::default();
         let info = AccessibilityInfo::new(AccessibilityRole::Slider)
             .range(0.0, 10.0, 4.0, 1.0)
             .required(true)
@@ -519,7 +676,7 @@ mod tests {
             .action(AccessibleActionKind::Invoke)
             .automation_id("volume")
             .live(LiveRegion::Assertive);
-        let spec = applied(Some(NodeKind::Column), &info, Some("Volume".into()), false);
+        let spec = applied(Some(NodeKind::Column), &info, Some("Volume".into()), false, &words);
         assert_eq!(spec.ints[0] & (RANGE | REQUIRED | INVOKE), RANGE | REQUIRED | INVOKE);
         assert_eq!(spec.floats.map(f32::to_bits), [0.0_f32, 10.0, 4.0].map(f32::to_bits));
         assert_eq!(spec.ints[1], 2);
@@ -530,6 +687,7 @@ mod tests {
             &AccessibilityInfo::new(AccessibilityRole::CheckBox).checked(CheckedState::Mixed),
             None,
             true,
+            &words,
         );
         assert_eq!(check.ints[0] & (CHECKABLE | MIXED | HIDDEN), CHECKABLE | MIXED | HIDDEN);
         assert_eq!(check.strings[4].as_deref(), Some("Partially checked"));
@@ -544,5 +702,80 @@ mod tests {
         );
         assert_eq!(action_of(8, Some("hi")), Some(AccessibleAction::SetValue("hi".into())));
         assert_eq!(action_of(99, None), None);
+    }
+
+    // L6-F43 (7): "Partially checked" was English whatever the application.
+    #[test]
+    fn a_screen_reader_hears_the_applications_words() {
+        let words = SpokenWords {
+            partially_checked: "Teilweise ausgewählt".into(),
+            required: "Pflichtfeld".into(),
+            busy: "Beschäftigt".into(),
+            menu: "Menü".into(),
+            ..SpokenWords::default()
+        };
+        let info = AccessibilityInfo::new(AccessibilityRole::Menu)
+            .checked(CheckedState::Mixed)
+            .required(true)
+            .busy(true);
+        let spec = applied(None, &info, None, false, &words);
+        assert_eq!(spec.strings[1].as_deref(), Some("Menü"));
+        assert_eq!(
+            spec.strings[4].as_deref(),
+            Some("Teilweise ausgewählt, Pflichtfeld, Beschäftigt")
+        );
+    }
+
+    fn element(key: &str, x: i32) -> VirtualElement {
+        let info = AccessibilityInfo::new(AccessibilityRole::Image).name(key);
+        VirtualElement::new(key, info, Rect::new(x, 0, 10, 10))
+    }
+
+    // L6-F73
+    #[test]
+    fn an_element_keeps_its_id_when_others_come_and_go() {
+        let words = SpokenWords::default();
+        let mut elements = Elements::default();
+        assert!(elements.update(&[element("a", 0), element("b", 10)], &words));
+        let id = |elements: &Elements, key: &str| {
+            let named = |id: &i32| elements.named(i64::from(*id)) == Some(NodeId::from_key(key));
+            elements.sent.iter().map(|sent| sent.id).find(|id| named(id))
+        };
+        let b = id(&elements, "b");
+        assert!(b.is_some());
+        elements.update(&[element("new", 0), element("a", 10), element("b", 20)], &words);
+        assert_eq!(id(&elements, "b"), b, "an insertion before it");
+        elements.update(&[element("b", 0)], &words);
+        assert_eq!(id(&elements, "b"), b, "a removal before it");
+        elements.update(&[element("b", 0), element("c", 10)], &words);
+        assert!(id(&elements, "c") > b, "an id is not given out again");
+        assert_eq!(elements.named(-1), None);
+    }
+
+    // L6-F73: an animated canvas sent its unchanged elements every frame.
+    #[test]
+    fn unchanged_elements_are_not_sent_again() {
+        let words = SpokenWords::default();
+        let mut elements = Elements::default();
+        assert!(!elements.update(&[], &words));
+        assert!(elements.update(&[element("a", 0)], &words));
+        assert!(!elements.update(&[element("a", 0)], &words));
+        assert!(elements.update(&[element("a", 1)], &words), "it moved");
+        assert!(elements.update(&[], &words));
+    }
+
+    #[test]
+    fn elements_inside_elements_are_exposed_inside_them() {
+        let words = SpokenWords::default();
+        let group = AccessibilityInfo::new(AccessibilityRole::Group).element(element("in", 2));
+        let outer = VirtualElement::new("out", group, Rect::new(0, 0, 50, 50));
+        let mut elements = Elements::default();
+        elements.update(&[outer, element("after", 60)], &words);
+        let placed: Vec<_> = elements.sent.iter().map(|sent| (sent.id, sent.parent)).collect();
+        assert_eq!(placed, [(0, -1), (1, 0), (2, -1)]);
+        // The same key inside another element is another element.
+        let twice = [element("same", 0), element("same", 10)];
+        elements.update(&twice, &words);
+        assert_ne!(elements.sent[0].id, elements.sent[1].id);
     }
 }

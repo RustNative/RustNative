@@ -6,46 +6,62 @@ use std::time::Duration;
 
 use rustnative_core::command::standard::BACK;
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Application, Command, Component, ComponentContext,
-    Composition, Event, GamepadButton, GamepadInput, InputInterest, Node, Size, Window,
+    AccessibilityInfo, AccessibilityRole, Application, ColumnStyle, Command, Component,
+    ComponentContext, Composition, DrawList, Event, GamepadButton, GamepadInput, InputInterest,
+    InputRequests, LayoutStyle, Node, NodeId, Overflow, Rect, Size, SizeMode, Window, WindowId,
 };
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
-use crate::jni_host::{Arg, Class, call};
+use crate::backend::Work;
+use crate::jni_host::{Arg, Class, JavaRef, call};
+
+/// A column that takes text. Android gives nothing without a size the focus.
+fn editor(children: impl IntoIterator<Item = Node>) -> Node {
+    let layout = LayoutStyle::new().height(SizeMode::Fixed(120));
+    Node::column_with_layout("editor", children, layout, ColumnStyle::default()).with_accessibility(
+        AccessibilityInfo::new(AccessibilityRole::TextInput).name("Editor").focusable(true),
+    )
+}
+
+/// The node the backend has the focus in.
+fn focused(harness: &Harness) -> Option<NodeId> {
+    harness.with_registry(|registry| registry.windows[&WindowId::PRIMARY].input.focused)
+}
 
 /// Records what input reached it, one line per event.
 struct Recorder {
     seen: Vec<String>,
     depth: u32,
+    input: Option<InputRequests>,
+    /// Whether there is a button to give the focus to.
+    other: bool,
 }
 
 impl Component for Recorder {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self { seen: Vec::new(), depth: 2 }
+        Self { seen: Vec::new(), depth: 2, input: None, other: false }
     }
     fn props(&self) -> &() {
         &()
     }
     fn set_props(&mut self, (): ()) {}
     fn view(&self) -> Node {
-        Node::column(
-            "root",
-            [
-                Node::column("pad", []).with_input(InputInterest::new().gamepad()),
-                Node::column("editor", []).with_accessibility(
-                    AccessibilityInfo::new(AccessibilityRole::TextInput)
-                        .name("Editor")
-                        .focusable(true),
-                ),
-                Node::label("seen", self.seen.join("\n")),
-                Node::label("depth", format!("{}", self.depth)),
-            ],
-        )
+        let mut children = vec![
+            Node::column("pad", []).with_input(InputInterest::new().gamepad()),
+            editor([]),
+            Node::label("seen", self.seen.join("\n")),
+            Node::label("depth", format!("{}", self.depth)),
+        ];
+        if self.other {
+            children.push(Node::button("other", "Other"));
+        }
+        Node::column("root", children)
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         context.command(Command::new(BACK, "Back").enabled(self.depth > 1));
+        self.input = Some(context.input());
         self.view()
     }
     fn update(&mut self, event: Event) {
@@ -58,12 +74,17 @@ impl Component for Recorder {
             } => {
                 self.seen.push(format!("south {pressed}"));
             }
-            Event::Composition { composition, .. } => self.seen.push(match composition {
-                Composition::Started => "compose".to_owned(),
-                Composition::Updated { text, .. } => format!("composing {text}"),
-                Composition::Committed { text } => format!("committed {text}"),
-                Composition::Cancelled => "cancelled".to_owned(),
-            }),
+            Event::Composition { composition, .. } => {
+                if let (Some(input), Composition::Updated { .. }) = (&self.input, &composition) {
+                    input.set_caret_area("editor", Rect::new(12, 3, 2, 20));
+                }
+                self.seen.push(match composition {
+                    Composition::Started => "compose".to_owned(),
+                    Composition::Updated { text, .. } => format!("composing {text}"),
+                    Composition::Committed { text } => format!("committed {text}"),
+                    Composition::Cancelled => "cancelled".to_owned(),
+                });
+            }
             Event::TextInput { text, .. } => self.seen.push(format!("text {text}")),
             _ => {}
         }
@@ -84,6 +105,7 @@ fn seen() -> String {
 }
 
 pub(super) fn a_key_reaches_the_application(instrumentation: &Instrumentation) {
+    let _keys = instrumentation.past_keyboard();
     launch();
     // KEYCODE_A.
     #[expect(
@@ -98,9 +120,68 @@ pub(super) fn a_key_reaches_the_application(instrumentation: &Instrumentation) {
     });
 }
 
+/// Two columns of two buttons, side by side.
+struct Columns;
+
+impl Component for Columns {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let column = |key: &str| {
+            Node::column(key, [1, 2].map(|row| Node::button(format!("{key}{row}"), "Go")))
+        };
+        Node::row("root", [column("a"), column("b")])
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+// Tab follows the tree, down one column and then the next, as on every
+// other backend; Android's own order goes across the columns.
+pub(super) fn tab_follows_the_tree_and_not_the_screen(instrumentation: &Instrumentation) {
+    const KEYCODE_TAB: i32 = 61;
+    let _keys = instrumentation.past_keyboard();
+    on_main(|| {
+        keep(Harness::launch(Application::new(
+            Columns,
+            Window::new("Columns", Size::new(360, 400)),
+        )));
+    });
+    instrumentation.wait_idle();
+    let mut order = Vec::new();
+    for _ in 0..5 {
+        #[expect(
+            clippy::let_underscore_must_use,
+            reason = "the test asserts on the effect below, not on what the call returns"
+        )]
+        let _ = call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(KEYCODE_TAB)]);
+        order.push(on_main(|| {
+            with_kept(|harness| {
+                ["a1", "a2", "b1", "b2"].into_iter().find(|key| {
+                    java(
+                        Class::Views,
+                        "hasFocus",
+                        "(Landroid/view/View;)Z",
+                        &[Arg::Obj(&harness.expect(key))],
+                    )
+                    .bool()
+                })
+            })
+        }));
+    }
+    assert_eq!(order, ["a1", "a2", "b1", "b2", "a1"].map(Some));
+}
+
 pub(super) fn system_back_is_the_back_command_while_it_is_enabled(
     instrumentation: &Instrumentation,
 ) {
+    let _keys = instrumentation.past_keyboard();
     launch();
     let depth = || on_main(|| with_kept(|harness| harness.text("depth").unwrap_or_default()));
     #[expect(
@@ -182,4 +263,598 @@ pub(super) fn an_input_method_composes_into_a_custom_text_target(
         ),
         "the composition's steps, in order: {seen}"
     );
+    // L6-F66: the input method hears where the caret is, on screen.
+    on_main(|| {
+        with_kept(|harness| {
+            let editor = harness.expect("editor");
+            let at = java(
+                Class::Views,
+                "screenPosition",
+                "(Landroid/view/View;)[I",
+                &[Arg::Obj(&editor)],
+            )
+            .ints();
+            let caret = java(
+                Class::Instrumentation,
+                "caretOnScreen",
+                "(Landroid/view/View;)[F",
+                &[Arg::Obj(&editor)],
+            )
+            .floats();
+            let px = |length| crate::units::to_px(length, harness.density());
+            #[allow(clippy::cast_possible_truncation, reason = "whole pixels")]
+            let caret: Vec<i32> = caret.iter().map(|length| length.round() as i32).collect();
+            assert_eq!(caret, [at[0] + px(14), at[1] + px(3), at[1] + px(23)]);
+        });
+    });
+}
+
+// L6-F67: what an input method said to a view that is gone was typed into
+// whatever had the focus instead.
+pub(super) fn text_for_a_view_that_is_gone_is_typed_nowhere(_: &Instrumentation) {
+    launch();
+    on_main(|| {
+        with_kept(|harness| {
+            let root = harness.root().expect("the window has a root");
+            java(
+                Class::Views,
+                "focus",
+                "(Landroid/view/View;)V",
+                &[Arg::Obj(&harness.expect("editor"))],
+            );
+            harness.pump();
+            let editor =
+                java(Class::Views, "focusedTag", "(Landroid/view/View;)I", &[Arg::Obj(&root)])
+                    .int();
+            let commit = |tag: i32, text: &str| {
+                harness
+                    .with_registry(|registry| {
+                        let window = WindowId::PRIMARY;
+                        crate::input::text_input(registry, window, tag, 2, text.to_owned(), 0)
+                    })
+                    .expect("a step");
+                harness.pump();
+                harness.text("seen").unwrap_or_default()
+            };
+            let seen = commit(i32::MAX, "stray");
+            assert!(!seen.contains("stray"), "{seen}");
+            let seen = commit(editor, "meant");
+            assert!(seen.contains("text meant"), "the editor has the focus: {seen}");
+        });
+    });
+}
+
+// L6-F67: core enters what was composed as the focus leaves. The view's old
+// connection finishes later, when the system closes it, and gave the same
+// text again once the focus was back.
+pub(super) fn composed_text_is_entered_once_when_focus_leaves_and_returns(
+    instrumentation: &Instrumentation,
+) {
+    // The focus goes to a button and back.
+    let _keys = instrumentation.touch_mode(false);
+    for one_turn in [true, false] {
+        on_main(move || {
+            keep(Harness::launch(Application::new(
+                Recorder { other: true, ..Recorder::new(()) },
+                Window::new("Input", Size::new(360, 400)),
+            )));
+            with_kept(|harness| {
+                let editor = harness.expect("editor");
+                let other = harness.expect("other");
+                let focus = |view: &JavaRef| {
+                    java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(view)]);
+                };
+                // Composes; with no text, the connection is closed.
+                let compose = |text: &str| {
+                    let held = java(
+                        Class::Instrumentation,
+                        "composeHeld",
+                        "(Landroid/view/View;Ljava/lang/String;)Z",
+                        &[Arg::Obj(&editor), Arg::Str(text)],
+                    );
+                    assert!(held.bool(), "the editor offers a connection");
+                    harness.pump();
+                };
+                focus(&editor);
+                harness.pump();
+                compose("word");
+                if one_turn {
+                    // While work runs, what the views report waits.
+                    harness.with_registry(|_| {
+                        focus(&other);
+                        focus(&editor);
+                    });
+                } else {
+                    focus(&other);
+                    harness.pump();
+                    focus(&editor);
+                }
+                harness.pump();
+                compose("");
+                let seen = harness.text("seen").unwrap_or_default();
+                let times = seen.matches("text word").count();
+                assert_eq!(times, 1, "in one turn: {one_turn}: {seen}");
+            });
+        });
+    }
+}
+
+/// A text target and nothing else that takes the focus: it is disabled
+/// until a click. The label says what it heard.
+struct Late {
+    ready: bool,
+    seen: Vec<String>,
+}
+
+impl Component for Late {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { ready: false, seen: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "root",
+            [Node::label("seen", self.seen.join("\n")), editor([]).disabled(!self.ready)],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { .. } => self.ready = true,
+            Event::FocusGained { .. } => self.seen.push("gained".to_owned()),
+            Event::TextInput { text, .. } => self.seen.push(format!("text {text}")),
+            _ => {}
+        }
+    }
+}
+
+// With keys and no touch, Android gives the focus to a view that can take it
+// again while nothing has it. In a render nobody heard, and what was typed
+// there was dropped until the focus moved.
+pub(super) fn a_target_a_render_gives_the_focus_is_typed_into(instrumentation: &Instrumentation) {
+    let _keys = instrumentation.touch_mode(false);
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            Late::new(()),
+            Window::new("Late", Size::new(360, 400)),
+        ));
+        assert_eq!(focused(&harness), None, "there is nothing to focus");
+        let target = harness.node("seen").expect("the label");
+        harness
+            .with_registry(|registry| registry.dispatch(WindowId::PRIMARY, Event::Click { target }))
+            .expect("a click");
+        harness.pump();
+        let view = harness.expect("editor");
+        let has = java(Class::Views, "hasFocus", "(Landroid/view/View;)Z", &[Arg::Obj(&view)]);
+        assert!(has.bool(), "Android gave it the focus");
+        assert_eq!(focused(&harness), harness.node("editor"), "keys are for it");
+        assert_eq!(harness.text("seen").as_deref(), Some("gained"), "it hears so once");
+        let typed = java(
+            Class::Instrumentation,
+            "ime",
+            "(Landroid/view/View;Ljava/lang/String;Ljava/lang/String;)Z",
+            &[Arg::Obj(&view), Arg::Str("he"), Arg::Str("hello")],
+        );
+        assert!(typed.bool(), "it offers a connection");
+        harness.pump();
+        let seen = harness.text("seen").unwrap_or_default();
+        assert!(seen.contains("text hello"), "{seen}");
+    });
+}
+
+/// What can take the focus with keys: a plain container, one whose text is
+/// only read, a canvas and a container that take text, and a button in the
+/// last.
+struct Targets {
+    clicks: u32,
+}
+
+impl Component for Targets {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { clicks: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let row = LayoutStyle::new().height(SizeMode::Fixed(48));
+        let named = |role| AccessibilityInfo::new(role).name("Target").focusable(true);
+        Node::column(
+            "root",
+            [
+                Node::label("clicks", format!("{}", self.clicks)),
+                Node::column_with_layout("plain", [], row, ColumnStyle::default())
+                    .with_accessibility(named(AccessibilityRole::Group)),
+                Node::column_with_layout("log", [], row, ColumnStyle::default())
+                    .with_accessibility(named(AccessibilityRole::TextInput).read_only(true)),
+                Node::canvas("canvas", DrawList::new(), row.width(SizeMode::Fixed(200)))
+                    .with_accessibility(named(AccessibilityRole::TextInput)),
+                editor([Node::button("inside", "Inside")]),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.clicks += 1;
+        }
+    }
+}
+
+fn launch_targets(instrumentation: &Instrumentation) {
+    on_main(|| {
+        keep(Harness::launch(Application::new(
+            Targets::new(()),
+            Window::new("Targets", Size::new(360, 400)),
+        )));
+    });
+    instrumentation.wait_idle();
+}
+
+/// The view of `key` in the kept harness.
+fn view(key: &'static str) -> JavaRef {
+    on_main(move || with_kept(|harness| harness.expect(key)))
+}
+
+/// Whether the backend showed the soft keyboard for a custom text target.
+fn keyboard_shown(harness: &Harness) -> bool {
+    harness.with_registry(|registry| registry.windows[&WindowId::PRIMARY].input.keyboard_shown)
+}
+
+// The keyboard a person put away came back with a drag over the target that
+// has the focus; a tap is what asks for it.
+pub(super) fn back_hides_the_keyboard_and_only_a_tap_brings_it_again(
+    instrumentation: &Instrumentation,
+) {
+    const KEYCODE_BACK: i32 = 4;
+    let _touch = instrumentation.touch_mode(true);
+    // An emulator has a hardware keyboard, and shows none then.
+    let _soft = instrumentation.set("secure", "show_ime_with_hard_keyboard", "1");
+    let shows = |wanted: bool| {
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        let said = format!("mInputShown={wanted}");
+        while !instrumentation.shell("dumpsys input_method").contains(&said) {
+            if std::time::Instant::now() > until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        true
+    };
+    launch_targets(instrumentation);
+    instrumentation.tap(&view("editor"));
+    assert!(shows(true), "a tap shows the keyboard");
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "the test asserts on the effect below, not on what the call returns"
+    )]
+    let _ = call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(KEYCODE_BACK)]);
+    assert!(shows(false), "back hides it");
+    let has = || on_main(|| with_kept(|harness| focused(harness).and_then(NodeId::local_key)));
+    assert_eq!(has().as_deref(), Some("editor"), "and leaves the focus");
+    instrumentation.drag(&view("editor"));
+    // Long enough for one that was asked for to be there.
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(shows(false), "a drag leaves it hidden");
+    instrumentation.tap(&view("editor"));
+    assert!(shows(true), "a tap brings it again");
+}
+
+/// A field that a click removes, beside a text target.
+struct Submitted {
+    done: bool,
+}
+
+impl Component for Submitted {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { done: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let mut children = vec![Node::label("done", format!("{}", self.done)), editor([])];
+        if !self.done {
+            children.push(Node::text_input("name", "typed"));
+        }
+        Node::column("root", children)
+    }
+    fn update(&mut self, event: Event) {
+        self.done |= matches!(event, Event::Click { .. });
+    }
+}
+
+// Android gives the focus to something else when what had it is removed, in
+// touch mode too: the keyboard opened over a screen nobody tapped.
+pub(super) fn a_focus_no_person_gave_shows_no_keyboard(instrumentation: &Instrumentation) {
+    let _touch = instrumentation.touch_mode(true);
+    // With a tap right after, before the components heard of the focus, the
+    // keyboard is shown, and stays.
+    for tapped in [false, true] {
+        on_main(move || {
+            let harness = Harness::launch(Application::new(
+                Submitted::new(()),
+                Window::new("Submitted", Size::new(360, 400)),
+            ));
+            let name = harness.expect("name");
+            java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&name)]);
+            harness.pump();
+            assert_eq!(focused(&harness), harness.node("name"), "the field has the focus");
+            let target = harness.node("done").expect("the label");
+            let window = WindowId::PRIMARY;
+            harness
+                .with_registry(|registry| registry.dispatch(window, Event::Click { target }))
+                .expect("a click");
+            if tapped {
+                let root = [Arg::Obj(&harness.root().expect("the window has a root"))];
+                let tag = java(Class::Views, "focusedTag", "(Landroid/view/View;)I", &root).int();
+                let event = crate::protocol::EV_KEYBOARD;
+                crate::backend::post(Work::ViewEvent {
+                    window,
+                    tag,
+                    event,
+                    a: 0,
+                    b: 0,
+                    text: None,
+                });
+            }
+            harness.pump();
+            assert_eq!(focused(&harness), harness.node("editor"), "Android gave it the focus");
+            assert_eq!(keyboard_shown(&harness), tapped, "only a tap shows the keyboard");
+        });
+    }
+}
+
+/// A text target that is disabled as it gains the focus and enabled as it
+/// loses it, [`Restless::MOST`] times: without an end, a backend that never
+/// lets go would hang the suite in place of failing it.
+struct Restless {
+    ready: bool,
+    moves: u32,
+}
+
+impl Restless {
+    const MOST: u32 = 100;
+}
+
+impl Component for Restless {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { ready: false, moves: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "root",
+            [Node::label("moves", format!("{}", self.moves)), editor([]).disabled(!self.ready)],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { .. } => self.ready = true,
+            Event::FocusGained { .. } | Event::FocusLost { .. } if self.moves < Self::MOST => {
+                self.moves += 1;
+                self.ready = matches!(event, Event::FocusLost { .. });
+            }
+            _ => {}
+        }
+    }
+}
+
+// Each answer moved the focus again, and all of it ran in one turn of the
+// main looper: input and frames never got theirs.
+pub(super) fn a_focus_that_never_rests_leaves_the_looper_its_turns(
+    instrumentation: &Instrumentation,
+) {
+    // With keys, Android gives an enabled target the focus.
+    let _keys = instrumentation.touch_mode(false);
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            Restless::new(()),
+            Window::new("Restless", Size::new(360, 400)),
+        ));
+        let target = harness.node("moves").expect("the label");
+        harness
+            .with_registry(|registry| registry.dispatch(WindowId::PRIMARY, Event::Click { target }))
+            .expect("a click");
+        // A few turns.
+        harness.pump();
+        let moves: u32 = harness.text("moves").and_then(|text| text.parse().ok()).expect("moves");
+        assert!(moves > 0, "the focus moved");
+        assert!(moves < Restless::MOST / 2, "{moves} moves in a few turns");
+    });
+}
+
+// On a phone without a keyboard a custom text target never had the focus:
+// it could not take it in touch mode, and no tap gave it.
+pub(super) fn a_tap_gives_a_custom_text_target_the_focus(instrumentation: &Instrumentation) {
+    let _touch = instrumentation.touch_mode(true);
+    launch_targets(instrumentation);
+    let state = || {
+        on_main(|| {
+            with_kept(|harness| {
+                harness.pump();
+                let key = focused(harness).and_then(NodeId::local_key);
+                (key, keyboard_shown(harness), harness.text("clicks").unwrap_or_default())
+            })
+        })
+    };
+    let tap = |key: &'static str| {
+        instrumentation.tap(&view(key));
+        state()
+    };
+    let on = |key: &str| Some(key.to_owned());
+    assert_eq!(tap("plain"), (None, false, "0".to_owned()), "a container that takes no text");
+    assert_eq!(tap("log"), (None, false, "0".to_owned()), "one whose text is only read");
+    assert_eq!(tap("inside"), (None, false, "1".to_owned()), "a button in one that does");
+    instrumentation.drag(&view("editor"));
+    assert_eq!(state(), (None, false, "1".to_owned()), "a drag over it");
+    assert_eq!(tap("canvas"), (on("canvas"), true, "1".to_owned()), "a canvas");
+    assert_eq!(tap("editor"), (on("editor"), true, "1".to_owned()), "a container");
+    assert_eq!(tap("inside"), (on("editor"), true, "2".to_owned()), "the button in it, again");
+    on_main(|| {
+        with_kept(|harness| {
+            let editor = harness.expect("editor");
+            // A screen reader is told of nothing new: it taps where it is.
+            assert!(!call(&editor, "isClickable", "()Z", &[]).expect("asked").bool());
+            let typed = java(
+                Class::Instrumentation,
+                "ime",
+                "(Landroid/view/View;Ljava/lang/String;Ljava/lang/String;)Z",
+                &[Arg::Obj(&editor), Arg::Str("he"), Arg::Str("hello")],
+            );
+            assert!(typed.bool(), "it offers a connection");
+        });
+    });
+}
+
+// The first focus in a new activity hid a keyboard that was shown in the
+// last one.
+pub(super) fn a_new_activity_has_no_keyboard_of_the_last(instrumentation: &Instrumentation) {
+    // With keys, Android would give the new views the focus at once.
+    let _touch = instrumentation.touch_mode(true);
+    launch_targets(instrumentation);
+    instrumentation.tap(&view("editor"));
+    on_main(|| {
+        with_kept(|harness| {
+            harness.pump();
+            assert!(keyboard_shown(harness), "the editor has the keyboard");
+            let root = harness.root().expect("the window has a root");
+            harness
+                .with_registry(|registry| {
+                    let activity = super::harness::test_activity();
+                    registry.attach_activity(WindowId::PRIMARY, activity, root, None)
+                })
+                .expect("attached again");
+            harness.pump();
+            assert!(!keyboard_shown(harness), "it is not shown for a view of this one");
+            assert_eq!(focused(harness), None, "nothing has the focus yet");
+        });
+    });
+}
+
+/// A custom text target in a view that scrolls.
+struct Scrolled(Option<InputRequests>);
+
+impl Component for Scrolled {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(None)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let tall = LayoutStyle::new().height(SizeMode::Fixed(3_000));
+        Node::column_with_layout(
+            "scroll",
+            [
+                Node::button("caret", "Caret"),
+                editor([]),
+                Node::column_with_layout("tall", [], tall, ColumnStyle::default()),
+            ],
+            LayoutStyle::new().height(SizeMode::Fixed(300)),
+            ColumnStyle::default().overflow(Overflow::Scroll),
+        )
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.0 = Some(context.input());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        if let (Event::Click { .. }, Some(input)) = (event, &self.0) {
+            input.set_caret_area("editor", Rect::new(12, 3, 2, 20));
+        }
+    }
+}
+
+// L6-F66: the input method was told of the caret when the application said
+// where it is in its node, and not when the node itself moved.
+pub(super) fn an_input_method_follows_the_caret_as_its_view_moves(
+    instrumentation: &Instrumentation,
+) {
+    fn told() -> Vec<f32> {
+        java(Class::Instrumentation, "caretFollowed", "()[F", &[]).floats()
+    }
+    fn follow(on: bool) {
+        with_kept(|harness| {
+            java(
+                Class::Instrumentation,
+                "followCaret",
+                "(Landroid/view/View;Z)V",
+                &[Arg::Obj(&harness.expect("editor")), Arg::Bool(on)],
+            );
+        });
+    }
+    on_main(|| {
+        keep(Harness::launch(Application::new(
+            Scrolled::new(()),
+            Window::new("Scrolled", Size::new(360, 400)),
+        )));
+        with_kept(|harness| {
+            java(
+                Class::Views,
+                "focus",
+                "(Landroid/view/View;)V",
+                &[Arg::Obj(&harness.expect("editor"))],
+            );
+            follow(true);
+            assert!(told().is_empty(), "nothing is said before a caret is");
+            harness.click("caret");
+        });
+    });
+    let soon = Duration::from_secs(5);
+    instrumentation.wait_for("the caret", soon, || !told().is_empty());
+    let top = on_main(|| told()[1]);
+    let moved = on_main(|| {
+        with_kept(|harness| {
+            let pixels = crate::units::to_px(10, harness.density());
+            java(
+                Class::Views,
+                "scrollTo",
+                "(Landroid/view/View;II)V",
+                &[Arg::Obj(&harness.expect("scroll")), Arg::Int(0), Arg::Int(pixels)],
+            );
+            i16::try_from(pixels).map(f32::from).expect("a few pixels")
+        })
+    });
+    instrumentation
+        .wait_for("the caret's new place", soon, move || (top - told()[1] - moved).abs() < 0.5);
+    let follows = || java(Class::Instrumentation, "followsCaret", "()Z", &[]).bool();
+    assert!(on_main(follows));
+    on_main(|| follow(false));
+    assert!(!on_main(follows), "with nobody following, no frame does anything");
+}
+
+// Back on an activity whose application is over was taken and answered by
+// nobody. That the activity then finishes would end the suite's own.
+pub(super) fn back_is_taken_only_while_an_application_is_there(_: &Instrumentation) {
+    launch();
+    on_main(|| {
+        let activity = with_kept(|harness| {
+            harness.with_registry(|registry| {
+                registry.windows[&rustnative_core::WindowId::PRIMARY].activity_id
+            })
+        });
+        let back = |activity| crate::backend::back(activity, crate::protocol::BACK_STARTED, 0.0, 0);
+        assert!(back(activity));
+        assert!(!back(0), "an activity no window has");
+        super::harness::stop_running();
+        assert!(!back(activity), "the application is over");
+    });
 }

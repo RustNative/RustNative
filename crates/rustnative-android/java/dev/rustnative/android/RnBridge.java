@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.hardware.input.InputManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -27,13 +28,6 @@ public final class RnBridge {
 
     /** The manifest meta-data naming the library to load. */
     static final String LIBRARY_META = "dev.rustnative.library";
-
-    /**
-     * While true, view listeners do not report: Rust sets it around every
-     * change it makes itself, so a framework-made change never echoes back
-     * as an event.
-     */
-    static boolean muted;
 
     private static boolean loaded;
     private static Handler main;
@@ -58,6 +52,20 @@ public final class RnBridge {
         loaded = true;
         RnServices.init(context);
         nativeInit(context.getApplicationContext());
+        // A controller's slot is free again when it goes (gamepad.rs).
+        ((InputManager) context.getSystemService(Context.INPUT_SERVICE))
+            .registerInputDeviceListener(new InputManager.InputDeviceListener() {
+                @Override
+                public void onInputDeviceAdded(int device) {}
+
+                @Override
+                public void onInputDeviceChanged(int device) {}
+
+                @Override
+                public void onInputDeviceRemoved(int device) {
+                    nativeDeviceRemoved(device);
+                }
+            }, main);
     }
 
     static Handler main() {
@@ -74,15 +82,10 @@ public final class RnBridge {
         return android.os.SystemClock.uptimeMillis() - android.os.Process.getStartUptimeMillis();
     }
 
-    /** Finishes an activity (the inspector asked the application to quit). */
-    static void finish(Activity activity) {
-        finishWindow(activity);
-    }
-
     // The activity calls Rust makes go through these, so an activity that
     // only hosts a `RustNativeView` (not an RnActivity) works too.
 
-    /** Names the window {@code root} shows. */
+    /** Attaches {@code activity}, as number {@code window} ({@link RnActivity#window}). */
     static void attach(Activity activity, android.view.View root, long window) {
         if (activity instanceof RnActivity && ((RnActivity) activity).root == root) {
             ((RnActivity) activity).attach(window);
@@ -99,16 +102,24 @@ public final class RnBridge {
         }
     }
 
+    /**
+     * Back, with nothing to go back to: moves the activity's task to the
+     * background where that is what the system's back does, or returns
+     * false where it ends the window.
+     */
+    static boolean moveToBack(Activity activity) {
+        if (activity instanceof RnActivity && ((RnActivity) activity).closesOnBack) {
+            return false;
+        }
+        activity.moveTaskToBack(true);
+        return true;
+    }
+
     /** Ends a window's activity — never a host's that embeds the application. */
     static void finishWindow(Activity activity) {
         if (activity instanceof RnActivity) {
             activity.finish();
         }
-    }
-
-    /** Sets {@link #muted}. */
-    static void setMuted(boolean value) {
-        muted = value;
     }
 
     /** A message that does nothing: see {@link #scheduleIdle}. */
@@ -172,7 +183,7 @@ public final class RnBridge {
 
     /** Whether {@code activity} is the device suite's activity. */
     static boolean isTestActivity(Activity activity) {
-        return activity instanceof RnTestActivity;
+        return activity instanceof RnActivity && ((RnActivity) activity).hostsSuite();
     }
 
     /** The API level the device runs. */
@@ -180,16 +191,9 @@ public final class RnBridge {
         return android.os.Build.VERSION.SDK_INT;
     }
 
-    /** Logs through the platform log, under the given tag. */
-    static void log(int priority, String tag, String message) {
-        android.util.Log.println(priority, tag, message);
-    }
-
     /** Starts window {@code window} as a new activity, next to {@code from}. */
     static void openWindow(Activity from, long window, String title) {
-        Intent intent = new Intent(from, RnWindowActivity.class);
-        intent.putExtra(RnActivity.EXTRA_WINDOW, window);
-        intent.putExtra(RnActivity.EXTRA_TITLE, title);
+        Intent intent = RnWindowActivity.intent(from, window, title);
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT | Intent.FLAG_ACTIVITY_MULTIPLE_TASK);
         if (from.isInMultiWindowMode()) {
             intent.addFlags(Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT);
@@ -197,13 +201,36 @@ public final class RnBridge {
         from.startActivity(intent);
     }
 
+    /** Brings the application's launcher activity forward, starting it if need be. */
+    static void openLauncher(Context context) {
+        Intent intent = context.getPackageManager()
+            .getLaunchIntentForPackage(context.getPackageName());
+        if (intent == null) {
+            intent = new Intent(context, RnActivity.class);
+        }
+        context.startActivity(intent.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+    }
+
+    /**
+     * Ends the activity of a window the application does not have, its
+     * task with it, and opens the application instead.
+     */
+    static void replaceWithLauncher(Activity activity) {
+        openLauncher(activity);
+        activity.finishAndRemoveTask();
+    }
+
     // ---- Natives (registered by Rust). ----
+    //
+    // The {@code window} of each but nativeCreate is the number of the
+    // activity that says it ({@link RnActivity#window}).
 
     /** The process loaded the library. */
     static native void nativeInit(Context application);
 
     /**
-     * An activity was created for window {@code window} (0 for the launcher
+     * An activity was created for the application's window {@code window} (0 for the launcher
      * activity), with {@code root} its content view; {@code restored} when
      * the system recreated it from saved state.
      */
@@ -249,11 +276,32 @@ public final class RnBridge {
     /** A custom text target's input method step: 1 compose, 2 commit, 3 cancel. */
     static native void nativeText(long window, int tag, int step, String text, int cursor);
 
-    /** A back gesture's phase ({@code Rn.BACK_*}). */
-    static native void nativeBack(long window, int phase, float progress, int edge);
+    /** A back gesture's phase ({@code Rn.BACK_*}); whether an application is there to take it. */
+    static native boolean nativeBack(long window, int phase, float progress, int edge);
 
     /** An intent reached a running activity (a deep link, a share). */
     static native void nativeIntent(long window, Intent intent);
+
+    /**
+     * A tap on one of the application's surfaces, from
+     * {@link RnSurfaceActivity}: delivered now, or when the application
+     * next starts in this process.
+     */
+    static native void nativeSurface(String surface, String action);
+
+    /**
+     * What host content's {@code source} names ({@code Rn.SOURCE_*}), or 0
+     * when it may not be loaded (`sources.rs`).
+     */
+    static native int nativeSource(String source);
+
+    /**
+     * What the pins of the request this thread is sending say of
+     * {@code host}, which showed the certificate with digest
+     * {@code sha256} ({@code Rn.PIN_*}), or 0 when nothing may be sent
+     * there (`services/hosts.rs`).
+     */
+    static native int nativePin(String host, byte[] sha256);
 
     /** An activity result arrived. */
     static native void nativeActivityResult(int request, int result, Intent data);
@@ -267,11 +315,11 @@ public final class RnBridge {
     /** A display frame for window {@code window}. */
     static native void nativeFrame(long window, long frameTimeNanos);
 
+    /** Input device {@code device} went away. */
+    static native void nativeDeviceRemoved(int device);
+
     /** A timer Rust scheduled fired. */
     static native void nativeTimer(long token);
-
-    /** An answer to work Rust ran off the main thread (a service). */
-    static native void nativeServiceReply(long token, int status, String text, byte[] bytes);
 
     /** Runs background job {@code name}; true asks for it to run again later. */
     static native boolean nativeRunJob(String name);

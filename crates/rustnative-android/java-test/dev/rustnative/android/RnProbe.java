@@ -1,0 +1,304 @@
+package dev.rustnative.android;
+
+import android.content.Intent;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
+import android.graphics.drawable.StateListDrawable;
+import android.os.Build;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.View;
+import android.widget.TextView;
+import java.lang.ref.WeakReference;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Reads back what the backend applied to a view, for the device suite and
+ * the inspector: the realized style, not the requested one.
+ */
+final class RnProbe {
+    private RnProbe() {}
+
+    /**
+     * The view's style: background colour (ARGB, 0 when the background is
+     * not the framework's), text colour, text size (px), font weight, corner
+     * radius (px), elevation (px), alpha, layout direction (1 right to left),
+     * visibility (1 visible), enabled (1), left padding (px), right padding
+     * (px).
+     */
+    static float[] style(View view) {
+        float background = 0;
+        float radius = 0;
+        GradientDrawable box = box(view.getBackground());
+        if (box != null) {
+            if (box.getColor() != null) {
+                background = Float.intBitsToFloat(box.getColor().getDefaultColor());
+            }
+            radius = box.getCornerRadius();
+        }
+        float text = 0;
+        float size = 0;
+        float weight = 0;
+        if (view instanceof TextView) {
+            TextView textView = (TextView) view;
+            text = Float.intBitsToFloat(textView.getCurrentTextColor());
+            size = textView.getTextSize();
+            if (Build.VERSION.SDK_INT >= 28 && textView.getTypeface() != null) {
+                weight = textView.getTypeface().getWeight();
+            }
+        }
+        return new float[] {
+            background, text, size, weight, radius, view.getElevation(), view.getAlpha(),
+            view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL ? 1 : 0,
+            view.getVisibility() == View.VISIBLE ? 1 : 0,
+            view.isEnabled() ? 1 : 0,
+            view.getPaddingLeft(), view.getPaddingRight(),
+        };
+    }
+
+    private static GradientDrawable box(Drawable drawable) {
+        if (drawable instanceof RippleDrawable && ((RippleDrawable) drawable).getNumberOfLayers() > 0) {
+            drawable = ((RippleDrawable) drawable).getDrawable(0);
+        }
+        if (drawable instanceof StateListDrawable) {
+            drawable = drawable.getCurrent();
+        }
+        return drawable instanceof GradientDrawable ? (GradientDrawable) drawable : null;
+    }
+
+    /** The class of the view's background drawable (null for none). */
+    static String backgroundClass(View view) {
+        Drawable background = view.getBackground();
+        return background == null ? null : background.getClass().getName();
+    }
+
+    /** The view's identity (to tell the same view from a replacement). */
+    static int identity(View view) {
+        return System.identityHashCode(view);
+    }
+
+    /**
+     * Pastes {@code text} into {@code field} as its own Paste does. From
+     * Android 12 on, what a paste hands the field can be handed to it
+     * directly, and the person's clipboard is neither read nor written;
+     * before, the text goes through the clipboard, which is put back.
+     */
+    static boolean paste(TextView field, String text) {
+        android.content.ClipData clip = android.content.ClipData.newPlainText("conformance", text);
+        if (Build.VERSION.SDK_INT >= 31) {
+            return field.performReceiveContent(new android.view.ContentInfo.Builder(
+                clip, android.view.ContentInfo.SOURCE_CLIPBOARD).build()) == null;
+        }
+        android.content.ClipboardManager clipboard = (android.content.ClipboardManager)
+            field.getContext().getSystemService(android.content.Context.CLIPBOARD_SERVICE);
+        android.content.ClipData had = clipboard.getPrimaryClip();
+        clipboard.setPrimaryClip(clip);
+        try {
+            return field.onTextContextMenuItem(android.R.id.paste);
+        } finally {
+            if (had != null) {
+                clipboard.setPrimaryClip(had);
+            } else if (Build.VERSION.SDK_INT >= 28) {
+                clipboard.clearPrimaryClip();
+            }
+        }
+    }
+
+    /**
+     * Hands {@code activity} one event of a mouse at ({@code dx}, {@code dy})
+     * pixels from the middle of {@code view}, as its window does.
+     */
+    static boolean mouse(RnActivity activity, View view, float dx, float dy, int action,
+        int buttons, long down, long at) {
+        int[] corner = new int[2];
+        view.getLocationInWindow(corner);
+        MotionEvent.PointerProperties pointer = new MotionEvent.PointerProperties();
+        pointer.id = 0;
+        pointer.toolType = MotionEvent.TOOL_TYPE_MOUSE;
+        MotionEvent.PointerCoords coords = new MotionEvent.PointerCoords();
+        coords.x = corner[0] + view.getWidth() / 2f + dx;
+        coords.y = corner[1] + view.getHeight() / 2f + dy;
+        coords.pressure = buttons == 0 ? 0 : 1;
+        coords.size = 1;
+        MotionEvent event = MotionEvent.obtain(down, at, action, 1,
+            new MotionEvent.PointerProperties[] {pointer},
+            new MotionEvent.PointerCoords[] {coords}, 0, buttons, 1, 1, 0, 0,
+            InputDevice.SOURCE_MOUSE, 0);
+        try {
+            switch (action) {
+                case MotionEvent.ACTION_DOWN:
+                case MotionEvent.ACTION_MOVE:
+                case MotionEvent.ACTION_UP:
+                    return activity.dispatchTouchEvent(event);
+                default:
+                    return activity.dispatchGenericMotionEvent(event);
+            }
+        } finally {
+            event.recycle();
+        }
+    }
+
+    /** Invokes back as the system does; false when it would do its own. */
+    @SuppressWarnings("deprecation")
+    static boolean back(RnActivity activity) {
+        if (Build.VERSION.SDK_INT < 33) {
+            activity.onBackPressed();
+            return true;
+        }
+        if (activity.backCallback == null) {
+            return false;
+        }
+        ((android.window.OnBackInvokedCallback) activity.backCallback).onBackInvoked();
+        return true;
+    }
+
+    private static final List<WeakReference<View>> SEEN = new ArrayList<>();
+
+    /** Watches {@code view} and everything in it ({@link #leaked}). */
+    static void watch(View view) {
+        SEEN.add(new WeakReference<>(view));
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                watch(group.getChildAt(i));
+            }
+        }
+    }
+
+    /** How many views are watched. */
+    static int watched() {
+        return SEEN.size();
+    }
+
+    /** How many children {@code view} has. */
+    static int children(View view) {
+        return ((android.view.ViewGroup) view).getChildCount();
+    }
+
+    /**
+     * What a listener of the field {@code view} hears was in it, once it is
+     * no longer masked, as it is unmasked to show {@code text}.
+     */
+    static String heardUnmasked(View view, final String text) {
+        final android.widget.EditText edit = (android.widget.EditText) view;
+        final StringBuilder heard = new StringBuilder();
+        android.text.TextWatcher listener = new android.text.TextWatcher() {
+            private void hear(CharSequence held) {
+                // Unmasked, a single line has a method of its own.
+                if (!(edit.getTransformationMethod()
+                        instanceof android.text.method.PasswordTransformationMethod)) {
+                    heard.append(held).append('\n');
+                }
+            }
+
+            @Override
+            public void beforeTextChanged(CharSequence held, int start, int count, int after) {
+                hear(held);
+            }
+
+            @Override
+            public void onTextChanged(CharSequence held, int start, int before, int count) {
+                hear(held);
+            }
+
+            @Override
+            public void afterTextChanged(android.text.Editable held) {
+                hear(held);
+            }
+        };
+        edit.addTextChangedListener(listener);
+        RnViews.setSecret(view, false, text);
+        edit.removeTextChangedListener(listener);
+        return heard.toString();
+    }
+
+    /** Where {@link #composing} composes, as an input method keeps it. */
+    private static android.view.inputmethod.InputConnection composer;
+
+    /**
+     * Composes {@code text} in the field {@code view}, as an input method
+     * in the middle of a word does, unless it is empty; what is being
+     * composed there now.
+     */
+    static String composing(View view, String text) {
+        android.widget.EditText edit = (android.widget.EditText) view;
+        if (!text.isEmpty()) {
+            if (android.view.inputmethod.BaseInputConnection.getComposingSpanStart(edit.getText()) < 0) {
+                composer = edit.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+            }
+            composer.setComposingText(text, 1);
+        }
+        android.text.Editable held = edit.getText();
+        int start = android.view.inputmethod.BaseInputConnection.getComposingSpanStart(held);
+        int end = android.view.inputmethod.BaseInputConnection.getComposingSpanEnd(held);
+        return start < 0 ? "" : held.subSequence(start, end).toString();
+    }
+
+    /**
+     * How many of the views watched something still holds: all were taken
+     * out of the tree, so one in a window yet is as much left behind as one
+     * out of it. Forgets them.
+     */
+    static int leaked() {
+        int held = 0;
+        // A weak reference may outlive one collection, and a view a few of
+        // them (Android 17 took 1.5 s to let the last one go).
+        for (int attempt = 0; attempt < 200; attempt++) {
+            Runtime.getRuntime().gc();
+            System.runFinalization();
+            held = 0;
+            for (WeakReference<View> seen : SEEN) {
+                if (seen.get() != null) {
+                    held++;
+                }
+            }
+            if (held == 0) {
+                break;
+            }
+            android.os.SystemClock.sleep(50);
+        }
+        SEEN.clear();
+        return held;
+    }
+
+    /** {@link RnTlsServer#start}. */
+    static int tlsServer() throws Exception {
+        return RnTlsServer.start();
+    }
+
+    /** {@link RnTlsServer#received}. */
+    static String tlsReceived() {
+        return RnTlsServer.received();
+    }
+
+    /** {@link RnTlsServer#connections}. */
+    static int tlsConnections() {
+        return RnTlsServer.connections();
+    }
+
+    /** {@link RnTlsServer#cache}. */
+    static void httpCache(boolean on) throws Exception {
+        RnTlsServer.cache(RnServices.context(), on);
+    }
+
+    /** {@link RnTlsServer#trusted}. */
+    static void tlsTrusted(boolean on) throws Exception {
+        RnTlsServer.trusted(on);
+    }
+
+    /** What reaches the application of a share of the item {@code uri}. */
+    static String[] shared(String uri) {
+        Intent intent = new Intent(Intent.ACTION_SEND).setType("image/*")
+            .putExtra(Intent.EXTRA_STREAM, android.net.Uri.parse(uri));
+        return RnDocuments.shared(RnServices.context(), intent).toArray(new String[0]);
+    }
+
+    /** Whether a launch that asks for inspection gets it. */
+    static boolean inspects(boolean debuggable) {
+        return RnIntents.inspects(
+            debuggable ? android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE : 0,
+            new Intent().putExtra("dev.rustnative.inspect", true));
+    }
+}

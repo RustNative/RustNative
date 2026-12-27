@@ -73,7 +73,7 @@ impl PermissionService for AndroidPermissions {
         if matches!(current, PermissionState::Granted | PermissionState::PermanentlyDenied) {
             return Ok(current);
         }
-        let (token, answer) = pending();
+        let (token, answer) = pending()?;
         let asked = java(
             Class::Services,
             "requestPermission",

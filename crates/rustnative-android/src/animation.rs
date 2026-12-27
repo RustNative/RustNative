@@ -43,7 +43,7 @@ pub(crate) struct AnimationState {
     pub(crate) timeline: Timeline,
     clock: Box<dyn FrameClock>,
     /// Whether a frame callback is on its way.
-    frame_requested: bool,
+    pub(crate) frame_requested: bool,
 }
 
 impl Default for AnimationState {
@@ -175,7 +175,7 @@ fn sync_frames(registry: &mut WindowRegistry, window: WindowId) -> Result<(), Er
             Class::Bridge,
             "requestFrame",
             "(J)V",
-            &[Arg::Long(i64::try_from(window.get()).unwrap_or(0))],
+            &[Arg::Long(i64::try_from(runtime.activity_id).unwrap_or(0))],
         )?;
     }
     Ok(())

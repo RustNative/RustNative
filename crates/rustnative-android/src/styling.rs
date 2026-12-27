@@ -64,6 +64,21 @@ impl StyleSpec {
         self.digest = fnv64(format!("{:?}{:?}{}", self.ints, self.floats, self.digest).as_bytes());
     }
 
+    /// What gives a view back the look it was made with.
+    #[cfg(target_os = "android")]
+    pub(crate) fn host_look() -> Self {
+        Self {
+            ints: vec![0; STATES * STATE_INTS],
+            floats: vec![0.0; STATES * STATE_FLOATS],
+            border_width: 0.0,
+            font_size: 0.0,
+            weight: 0,
+            family: None,
+            padding: None,
+            digest: 0,
+        }
+    }
+
     /// Whether the node looks exactly as the host's own widget does.
     pub(crate) fn is_host_look(&self) -> bool {
         self.ints.chunks(STATE_INTS).all(|state| state[0] == 0)
@@ -81,12 +96,24 @@ pub(crate) struct StyleSheet {
     baseline: Theme,
     text_scale: f32,
     density: f32,
+    /// The theme the cached specs are for.
+    theme: Theme,
     cache: HashMap<String, StyleSpec>,
 }
 
+/// Specs kept before the cache starts over: a style made from data (a
+/// colour per row, a colour per frame) is a new one each time (L6-F42).
+const CACHE_CAP: usize = 4096;
+
 impl Default for StyleSheet {
     fn default() -> Self {
-        Self { baseline: Theme::default(), text_scale: 1.0, density: 1.0, cache: HashMap::new() }
+        Self {
+            baseline: Theme::default(),
+            text_scale: 1.0,
+            density: 1.0,
+            theme: Theme::default(),
+            cache: HashMap::new(),
+        }
     }
 }
 
@@ -124,12 +151,18 @@ impl StyleSheet {
         override_style: &StyleOverride,
         theme: &Theme,
     ) -> StyleSpec {
-        let key =
-            format!("{kind:?}|{override_style:?}|{:016x}", fnv64(format!("{theme:?}").as_bytes()));
+        if self.theme != *theme {
+            self.theme = theme.clone();
+            self.cache.clear();
+        }
+        let key = format!("{kind:?}|{override_style:?}");
         if let Some(spec) = self.cache.get(&key) {
             return spec.clone();
         }
         let spec = self.compute(kind, override_style, theme);
+        if self.cache.len() >= CACHE_CAP {
+            self.cache.clear();
+        }
         self.cache.insert(key, spec.clone());
         spec
     }
@@ -310,5 +343,36 @@ mod tests {
         assert_eq!(styled.ints[0] & ST_BACKGROUND, ST_BACKGROUND);
         assert_eq!(styled.ints[1], argb(Color::rgb(255, 0, 0)));
         assert_ne!(plain.digest, styled.digest);
+    }
+
+    // L6-F42
+    #[test]
+    fn styles_made_from_data_do_not_grow_the_sheet_for_ever() {
+        let mut sheet = StyleSheet::default();
+        let theme = Theme::default();
+        let color = |n: usize| {
+            let [.., red, green, blue] = n.to_be_bytes();
+            Color::rgb(red, green, blue)
+        };
+        for n in 0..3 * CACHE_CAP {
+            let style = StyleOverride::new(VisualStyle::default().background(color(n)));
+            let spec = sheet.spec_for(NodeKind::Label, &style, &theme);
+            assert_eq!(spec.ints[1], argb(color(n)));
+            assert!(sheet.cache.len() <= CACHE_CAP);
+        }
+    }
+
+    #[test]
+    fn another_theme_is_another_look() {
+        let mut sheet = StyleSheet::default();
+        let plain = StyleOverride::default();
+        let light = Theme::default();
+        let dark = Theme::default().with_button(rustnative_core::ComponentStyle {
+            normal: VisualStyle::default().background(Color::rgb(0, 0, 0)),
+            ..Default::default()
+        });
+        let before = sheet.spec_for(NodeKind::Button, &plain, &light);
+        assert_ne!(sheet.spec_for(NodeKind::Button, &plain, &dark), before);
+        assert_eq!(sheet.spec_for(NodeKind::Button, &plain, &light), before);
     }
 }

@@ -57,7 +57,7 @@ mod platform {
     /// Starts following the activity's folding features.
     pub(crate) fn watch(runtime: &WindowRuntime) {
         if let Some(activity) = &runtime.activity {
-            let window = i64::try_from(runtime.id.get()).unwrap_or(0);
+            let window = i64::try_from(runtime.activity_id).unwrap_or(0);
             crate::jni_host::best_effort(
                 Class::Posture,
                 "watch",

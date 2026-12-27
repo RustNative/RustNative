@@ -14,6 +14,12 @@
 //! and runs as soon as the running work finishes, before the frame is drawn.
 //! One piece of work at a time, never nested.
 //!
+//! What waits is delivered late, so it may only be what is still right
+//! late: it names its activity by a number no other ever has, and its view
+//! by a tag, and either being gone drops it. A surface Android takes is not
+//! of that kind: its handle is released in the callback itself
+//! ([`view_event`]), and only the event waits.
+//!
 //! # Panics
 //!
 //! Application code runs only inside [`Backend::guarded`], which catches a
@@ -54,8 +60,15 @@ pub(crate) enum Work {
     Idle,
     /// A timer fired.
     Timer(i64),
+    /// A window was asked to close, as by a person.
+    CloseRequested(WindowId),
+    /// A render changed which view has the focus.
+    FocusMoved(WindowId),
     /// Run a closure against the backend's state.
     Call(Box<dyn FnOnce(&mut WindowRegistry)>),
+    /// Go on with a panic a window's component raised while its views were
+    /// changing (`registry::tell`).
+    Panicked(WindowId, Box<dyn std::any::Any + Send>),
 }
 
 impl std::fmt::Debug for Work {
@@ -78,9 +91,22 @@ impl std::fmt::Debug for Work {
             Self::Frame(window, _) => write!(f, "Frame({window:?})"),
             Self::Idle => f.write_str("Idle"),
             Self::Timer(token) => write!(f, "Timer({token})"),
+            Self::CloseRequested(window) => write!(f, "CloseRequested({window:?})"),
+            Self::FocusMoved(window) => write!(f, "FocusMoved({window:?})"),
             Self::Call(_) => f.write_str("Call(..)"),
+            Self::Panicked(window, _) => write!(f, "Panicked({window:?})"),
         }
     }
+}
+
+/// What waits its turn.
+enum Queued {
+    Work(Work),
+    /// What the activity of this number says (`WindowRuntime::activity_id`).
+    /// Which window it shows is asked when its turn comes: the callback can
+    /// arrive while other work has the state, and must not be lost to that;
+    /// nor may it reach a window the activity no longer shows.
+    Raised(u64, Box<dyn FnOnce(WindowId) -> Work>),
 }
 
 /// What a piece of work leaves the backend to do next.
@@ -95,7 +121,9 @@ pub(crate) enum Flow {
 /// The running backend.
 pub(crate) struct Backend {
     registry: RefCell<WindowRegistry>,
-    queue: RefCell<VecDeque<Work>>,
+    queue: RefCell<VecDeque<Queued>>,
+    /// What waits for turns of the looper's own ([`post_later`]).
+    later: RefCell<VecDeque<Work>>,
     busy: Cell<bool>,
     finished: Cell<bool>,
     error: RefCell<Option<Error>>,
@@ -114,8 +142,28 @@ pub(crate) fn current() -> Option<Rc<Backend>> {
 /// Queues `work` for the running backend, running it now when nothing else
 /// is running. With no backend running, it does nothing.
 pub(crate) fn post(work: Work) {
+    queue(Queued::Work(work));
+}
+
+/// Runs `work` in a later turn of the main looper, one turn for each: input
+/// and frames that wait get theirs first, however often work asks for more
+/// ([`post`] would run it before this turn ends).
+pub(crate) fn post_later(work: Work) {
     if let Some(backend) = current() {
-        backend.queue.borrow_mut().push_back(work);
+        backend.later.borrow_mut().push_back(work);
+        crate::looper::post(|| {
+            // The application may have been replaced since: `current` asks.
+            let work = current().and_then(|backend| backend.later.borrow_mut().pop_front());
+            if let Some(work) = work {
+                post(work);
+            }
+        });
+    }
+}
+
+fn queue(item: Queued) {
+    if let Some(backend) = current() {
+        backend.queue.borrow_mut().push_back(item);
         backend.drain();
     }
 }
@@ -147,6 +195,7 @@ impl Backend {
         let backend = Rc::new(Self {
             registry: RefCell::new(WindowRegistry::new(application)),
             queue: RefCell::new(VecDeque::new()),
+            later: RefCell::new(VecDeque::new()),
             busy: Cell::new(false),
             finished: Cell::new(false),
             error: RefCell::new(None),
@@ -160,6 +209,7 @@ impl Backend {
     pub(crate) fn stop(&self) {
         CURRENT.with(|current| current.borrow_mut().take());
         self.queue.borrow_mut().clear();
+        self.later.borrow_mut().clear();
         if let Ok(mut registry) = self.registry.try_borrow_mut() {
             registry.release_all();
         }
@@ -177,7 +227,7 @@ impl Backend {
 
     fn finish(&self, error: Option<Error>) {
         if let Some(error) = &error {
-            crate::log::error(&format!("the application ended: {error}"));
+            rustnative_core::log::error(&format!("the application ended: {error}"));
         }
         if let Some(error) = error {
             self.error.borrow_mut().get_or_insert(error);
@@ -213,10 +263,18 @@ impl Backend {
             return;
         }
         loop {
-            let Some(work) = self.queue.borrow_mut().pop_front() else { break };
+            let Some(item) = self.queue.borrow_mut().pop_front() else { break };
             if self.finished.get() {
                 continue;
             }
+            let work = match item {
+                Queued::Work(work) => work,
+                Queued::Raised(raw, work) => {
+                    let window = self.registry.borrow().window_shown_by(raw);
+                    let Some(window) = window else { continue };
+                    work(window)
+                }
+            };
             let window = match &work {
                 Work::Event(window, _)
                 | Work::Pump(window)
@@ -226,6 +284,9 @@ impl Backend {
                 | Work::ViewEvent { window, .. }
                 | Work::Back { window, .. }
                 | Work::Intent(window, _)
+                | Work::CloseRequested(window)
+                | Work::FocusMoved(window)
+                | Work::Panicked(window, _)
                 | Work::Frame(window, _) => *window,
                 Work::Idle | Work::Timer(_) | Work::Call(_) => WindowId::PRIMARY,
             };
@@ -329,33 +390,51 @@ pub(crate) fn contains_panics() -> bool {
 
 // ---- What the natives hand over (`jni_host::natives`). ----
 
-/// The window Java names by `raw` (its `WindowId`'s number).
-pub(crate) fn window_id(raw: u64) -> Option<WindowId> {
+/// The window whose activity was asked for as `number` (an intent's).
+pub(crate) fn window_opened_as(number: u64) -> Option<WindowId> {
     let backend = current()?;
     let registry = backend.registry.try_borrow().ok()?;
-    registry.window_for_raw(raw)
+    registry.window_opened_as(number)
 }
 
-fn with_window(raw: u64, work: impl FnOnce(WindowId) -> Work) {
-    if let Some(window) = window_id(raw) {
-        post(work(window));
-    }
+/// The window the activity numbered `raw` shows.
+fn window_id(raw: u64) -> Option<WindowId> {
+    let backend = current()?;
+    let registry = backend.registry.try_borrow().ok()?;
+    registry.window_shown_by(raw)
+}
+
+/// Queues `work` for the window the activity numbered `raw` shows.
+fn with_window(raw: u64, work: impl FnOnce(WindowId) -> Work + 'static) {
+    queue(Queued::Raised(raw, Box::new(work)));
 }
 
 pub(crate) fn lifecycle(window: u64, what: i32, argument: i32) {
-    with_window(window, |window| Work::Lifecycle(window, what, argument));
+    with_window(window, move |window| Work::Lifecycle(window, what, argument));
 }
 
 pub(crate) fn resized(window: u64, width: i32, height: i32) {
-    with_window(window, |window| Work::Resized(window, width, height));
+    with_window(window, move |window| Work::Resized(window, width, height));
 }
 
 pub(crate) fn insets(window: u64, insets: [i32; 16]) {
-    with_window(window, |window| Work::Insets(window, insets));
+    with_window(window, move |window| Work::Insets(window, insets));
 }
 
 pub(crate) fn view_event(window: u64, tag: i32, event: i32, a: i64, b: i64, text: Option<String>) {
-    with_window(window, |window| Work::ViewEvent { window, tag, event, a, b, text });
+    // A surface's life is never an echo of the framework's.
+    if crate::echo::muted() && event != crate::protocol::EV_SURFACE {
+        return;
+    }
+    if event == crate::protocol::EV_SURFACE && a == crate::surface::DESTROYED {
+        // Android frees the surface when this call returns, whatever Rust is
+        // doing now. The backend took back the ones it hides or removes
+        // itself, and told their nodes then (`WindowRegistry::realize`).
+        if !crate::surface::release(crate::surface::surface_id(window, tag)) {
+            return;
+        }
+    }
+    with_window(window, move |window| Work::ViewEvent { window, tag, event, a, b, text });
 }
 
 pub(crate) fn key(window: u64, frame: KeyFrame) -> bool {
@@ -382,19 +461,37 @@ pub(crate) fn gamepad(
     .unwrap_or(false)
 }
 
+pub(crate) fn device_removed(device: i32) {
+    post(Work::Call(Box::new(move |registry| {
+        if let Err(error) = crate::input::device_removed(registry, device) {
+            rustnative_core::log::error(&format!("a controller's disconnection failed: {error}"));
+        }
+    })));
+}
+
 pub(crate) fn text(window: u64, tag: i32, step: i32, text: String, cursor: i32) {
     with_window(window, move |window| {
         Work::Call(Box::new(move |registry| {
             if let Err(error) = crate::input::text_input(registry, window, tag, step, text, cursor)
             {
-                crate::log::error(&format!("an input-method step failed: {error}"));
+                rustnative_core::log::error(&format!("an input-method step failed: {error}"));
             }
         }))
     });
 }
 
-pub(crate) fn back(window: u64, phase: i32, progress: f32, edge: i32) {
-    with_window(window, |window| Work::Back { window, phase, progress, edge });
+/// Whether an application is there to take it: with none, the activity goes
+/// back by itself.
+pub(crate) fn back(window: u64, phase: i32, progress: f32, edge: i32) -> bool {
+    let Some(backend) = current().filter(|backend| !backend.finished.get()) else { return false };
+    let shown = backend.registry.try_borrow().map_or(true, |registry| {
+        // Borrowed, it runs work, and hears of this when that is done.
+        registry.window_shown_by(window).is_some()
+    });
+    if shown {
+        with_window(window, move |window| Work::Back { window, phase, progress, edge });
+    }
+    shown
 }
 
 pub(crate) fn intent(window: u64, intent: &JavaRef) {
@@ -407,7 +504,7 @@ pub(crate) fn idle() {
 }
 
 pub(crate) fn frame(window: u64, nanos: i64) {
-    with_window(window, |window| Work::Frame(window, nanos));
+    with_window(window, move |window| Work::Frame(window, nanos));
 }
 
 pub(crate) fn timer(token: i64) {

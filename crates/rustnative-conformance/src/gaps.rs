@@ -41,33 +41,9 @@ pub struct Gap {
 pub const GAPS: &[Gap] = &[
     Gap {
         backend: "android",
-        suite: "a_close_request_reaches_the_root",
+        suite: "a_composition_commits_into_the_field",
         kind: Kind::Platform,
-        reason: "Android does not ask an activity before it finishes; the system's back is the navigation command (`BACK`), not a close request",
-    },
-    Gap {
-        backend: "android",
-        suite: "a_drag_reports_its_movement",
-        kind: Kind::Unwritten,
-        reason: "the driver must enter through RnPointer: a mouse MotionEvent (SOURCE_MOUSE) dispatched to the activity's window, not the pointer route below it; unverified until a device run",
-    },
-    Gap {
-        backend: "android",
-        suite: "a_lifecycle_change_reaches_the_root",
-        kind: Kind::Unwritten,
-        reason: "the driver must enter through RnActivity's onPause and onResume, which only the system calls; it needs the activity paused and resumed from outside (`am` from the device-test host)",
-    },
-    Gap {
-        backend: "android",
-        suite: "a_resize_reaches_the_window_width",
-        kind: Kind::Unwritten,
-        reason: "RnLayout.onSizeChanged reports every size change, so laying the root out at another size, or rotating the activity, drives it; the driver is not written",
-    },
-    Gap {
-        backend: "android",
-        suite: "hovering_enters_the_node",
-        kind: Kind::Unwritten,
-        reason: "the driver must enter through RnPointer: an ACTION_HOVER_MOVE MotionEvent (SOURCE_MOUSE) through dispatchGenericMotionEvent, not the pointer route below it; unverified until a device run",
+        reason: "an Android keyboard composes every word it types, and the field reports each step as its text (`TextWatcher`): holding the change back until the commit would keep live text from the component",
     },
     Gap {
         backend: "linux",

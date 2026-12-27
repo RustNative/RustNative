@@ -206,7 +206,7 @@ impl Renderer {
         if !self.animated.set(frame.node, frame.property, frame.value) {
             return Ok(());
         }
-        let _muted = super::realization::Muted::new();
+        let _muted = crate::echo::Muted::new();
         match frame.property {
             AnimatedProperty::Position | AnimatedProperty::Size | AnimatedProperty::Translation => {
                 self.place_node(frame.node)
@@ -239,7 +239,7 @@ impl Renderer {
             to_px(rect.x.saturating_add(rect.width), density),
             to_px(rect.y.saturating_add(rect.height), density),
         );
-        controls::place(&object.view, left, top, (right - left).max(0), (bottom - top).max(0))
+        controls::place(object, left, top, (right - left).max(0), (bottom - top).max(0))
     }
 
     /// Realizes a node's opacity: its own, or whatever animates it.
@@ -247,6 +247,6 @@ impl Renderer {
         let Some(object) = self.registry.get(id) else { return Ok(()) };
         let declared = self.snapshot.get(id).map_or(1.0, |node| node.opacity.get());
         let opacity = self.animated.get(id).opacity.map_or(declared, rustnative_core::Scalar::get);
-        controls::set_alpha(&object.view, opacity)
+        object.told.alpha(opacity, |alpha| controls::set_alpha(&object.view, alpha))
     }
 }

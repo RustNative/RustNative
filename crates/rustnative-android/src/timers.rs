@@ -43,6 +43,6 @@ pub(crate) fn fired(registry: &mut WindowRegistry, token: i64) -> Result<(), Err
         Some(Timer::LongPress(window)) => {
             crate::input::pointer::long_press(registry, window, token)
         }
-        None => crate::services::timer_fired(registry, token),
+        None => Ok(()),
     }
 }

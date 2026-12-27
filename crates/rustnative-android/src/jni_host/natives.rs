@@ -9,9 +9,7 @@ use jni::NativeMethod;
 use jni::objects::{JByteArray, JClass, JFloatArray, JIntArray, JObject, JObjectArray, JString};
 use jni::sys::{JNI_FALSE, JNI_TRUE, JNI_VERSION_1_6, jboolean, jfloat, jint, jlong};
 
-use super::{
-    Class, JavaRef, global, read_bytes, read_floats, read_ints, read_string, read_strings,
-};
+use super::{Class, JavaRef, global, read_floats, read_ints, read_string, read_strings};
 
 /// What `JNI_OnLoad` does (`export_main!` expands to a `JNI_OnLoad` that
 /// calls this): captures the VM, resolves the host library's classes, and
@@ -79,10 +77,17 @@ fn methods() -> Vec<NativeMethod> {
         method("nativeViewEvent", "(JIIJJLjava/lang/String;)V", native_view_event as *mut c_void),
         method("nativeKey", "(JIIIIII)Z", native_key as *mut c_void),
         method("nativePointer", "(JII[I[I[FIIJ)Z", native_pointer as *mut c_void),
-        method("nativeBack", "(JIFI)V", native_back as *mut c_void),
+        method("nativeBack", "(JIFI)Z", native_back as *mut c_void),
         method("nativeGamepad", "(JIII[F)Z", native_gamepad as *mut c_void),
         method("nativeText", "(JIILjava/lang/String;I)V", native_text as *mut c_void),
         method("nativeIntent", "(JLandroid/content/Intent;)V", native_intent as *mut c_void),
+        method(
+            "nativeSurface",
+            "(Ljava/lang/String;Ljava/lang/String;)V",
+            native_surface as *mut c_void,
+        ),
+        method("nativeSource", "(Ljava/lang/String;)I", native_source as *mut c_void),
+        method("nativePin", "(Ljava/lang/String;[B)I", native_pin as *mut c_void),
         method(
             "nativeActivityResult",
             "(IILandroid/content/Intent;)V",
@@ -91,12 +96,8 @@ fn methods() -> Vec<NativeMethod> {
         method("nativePermissions", "(I[Ljava/lang/String;[I)V", native_permissions as *mut c_void),
         method("nativeIdle", "()V", native_idle as *mut c_void),
         method("nativeFrame", "(JJ)V", native_frame as *mut c_void),
+        method("nativeDeviceRemoved", "(I)V", native_device_removed as *mut c_void),
         method("nativeTimer", "(J)V", native_timer as *mut c_void),
-        method(
-            "nativeServiceReply",
-            "(JILjava/lang/String;[B)V",
-            native_service_reply as *mut c_void,
-        ),
         method("nativeRunJob", "(Ljava/lang/String;)Z", native_run_job as *mut c_void),
         method(
             "nativeRunTests",
@@ -110,7 +111,7 @@ fn reference(env: &mut JNIEnv<'_>, object: &JObject<'_>) -> Option<JavaRef> {
     if object.is_null() { None } else { global(env, object).ok() }
 }
 
-/// A window id from Java's `long` (window ids are small and positive).
+/// An activity's or a window's number from Java's `long` (0: it has none).
 fn window(raw: jlong) -> u64 {
     u64::try_from(raw).unwrap_or(0)
 }
@@ -298,8 +299,11 @@ extern "system" fn native_back(
     phase: jint,
     progress: jfloat,
     edge: jint,
-) {
-    super::guard("nativeBack", || crate::backend::back(window(window_id), phase, progress, edge));
+) -> jboolean {
+    let taken = super::guard("nativeBack", || {
+        crate::backend::back(window(window_id), phase, progress, edge)
+    });
+    if taken { JNI_TRUE } else { JNI_FALSE }
 }
 
 extern "system" fn native_intent(
@@ -313,6 +317,43 @@ extern "system" fn native_intent(
             crate::backend::intent(window(window_id), &intent);
         }
     });
+}
+
+extern "system" fn native_surface(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    surface: JString<'_>,
+    action: JString<'_>,
+) {
+    super::guard("nativeSurface", || {
+        let surface = read_string(&mut env, &surface).unwrap_or_default();
+        let action = read_string(&mut env, &action).unwrap_or_default();
+        crate::entry::surface_tapped(crate::intents::surface_kind(&surface), action);
+    });
+}
+
+extern "system" fn native_source(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    source: JString<'_>,
+) -> jint {
+    super::guard("nativeSource", || {
+        let source = read_string(&mut env, &source).unwrap_or_default();
+        crate::sources::classify(&source) as jint
+    })
+}
+
+extern "system" fn native_pin(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    host: JString<'_>,
+    sha256: JByteArray<'_>,
+) -> jint {
+    super::guard("nativePin", || {
+        let host = read_string(&mut env, &host).unwrap_or_default();
+        let sha256 = env.convert_byte_array(&sha256).unwrap_or_default();
+        crate::services::verdict(&host, &sha256) as jint
+    })
 }
 
 extern "system" fn native_activity_result(
@@ -355,23 +396,12 @@ extern "system" fn native_frame(
     super::guard("nativeFrame", || crate::backend::frame(window(window_id), nanos));
 }
 
-extern "system" fn native_timer(_env: JNIEnv<'_>, _class: JClass<'_>, token: jlong) {
-    super::guard("nativeTimer", || crate::backend::timer(token));
+extern "system" fn native_device_removed(_env: JNIEnv<'_>, _class: JClass<'_>, device: jint) {
+    super::guard("nativeDeviceRemoved", || crate::backend::device_removed(device));
 }
 
-extern "system" fn native_service_reply(
-    mut env: JNIEnv<'_>,
-    _class: JClass<'_>,
-    token: jlong,
-    status: jint,
-    text: JString<'_>,
-    bytes: JByteArray<'_>,
-) {
-    super::guard("nativeServiceReply", || {
-        let text = read_string(&mut env, &text);
-        let bytes = read_bytes(&mut env, &bytes);
-        crate::services::reply(token, status, text, bytes);
-    });
+extern "system" fn native_timer(_env: JNIEnv<'_>, _class: JClass<'_>, token: jlong) {
+    super::guard("nativeTimer", || crate::backend::timer(token));
 }
 
 extern "system" fn native_run_job(
@@ -400,7 +430,9 @@ extern "system" fn native_run_tests(
         #[cfg(not(feature = "device-tests"))]
         {
             let _ = (instrumentation, filter);
-            crate::log::error("this build has no device suite (the `device-tests` feature is off)");
+            rustnative_core::log::error(
+                "this build has no device suite (the `device-tests` feature is off)",
+            );
         }
     });
 }

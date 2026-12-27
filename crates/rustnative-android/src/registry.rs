@@ -9,11 +9,11 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use rustnative_core::{Application, Event, Lifecycle, NodeId, Size, WindowId};
 
-use crate::backend::{Flow, Work, post};
+use crate::backend::{Flow, Work, post, post_later};
 use crate::idle::idle_pass;
 use crate::jni_host::{Arg, Class, JavaRef, Ret, call_static};
 use crate::rendering::realization::Renderer;
@@ -28,6 +28,14 @@ pub(crate) struct WindowRuntime {
     pub(crate) id: WindowId,
     /// The activity showing it, while one does.
     pub(crate) activity: Option<JavaRef>,
+    /// The number that activity, its views and its surfaces are known by
+    /// (0: none is attached). It is [`next_identity`]'s, so what an
+    /// activity says after Rust let it go finds no window: neither the one
+    /// it showed nor one of an application started since.
+    pub(crate) activity_id: u64,
+    /// The number its activity was asked for under, which the intent
+    /// carries to every activity the system makes of it (0: the launcher's).
+    opened_as: u64,
     /// The activity's root `RnLayout`.
     pub(crate) root: Option<JavaRef>,
     /// The views (`None` until an activity is attached).
@@ -71,9 +79,56 @@ impl std::fmt::Debug for WindowRuntime {
     }
 }
 
+impl WindowRuntime {
+    fn new(id: WindowId, density: f32) -> Self {
+        Self {
+            id,
+            activity: None,
+            activity_id: 0,
+            opened_as: 0,
+            root: None,
+            renderer: None,
+            size: Size::new(0, 0),
+            pixels: (0, 0),
+            insets: [0; 16],
+            density,
+            destroyed: false,
+            opening: false,
+            wake_pending: Arc::new(AtomicBool::new(false)),
+            input: crate::input::InputState::default(),
+            back_claimed: false,
+            started: false,
+            backgrounded: false,
+            menu: None,
+            animation: crate::animation::AnimationState::default(),
+            overlay: None,
+        }
+    }
+}
+
+/// Tells `window`'s components of `event` in the middle of a change to its
+/// views; whether they heard. A panic they raise goes on in work of its own:
+/// the policy may keep the window, whose views are then what its tree says.
+pub(crate) fn tell(application: &RefCell<Application>, window: WindowId, event: Event) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        application.borrow_mut().dispatch_to_window(window, event)
+    }))
+    .unwrap_or_else(|payload| {
+        post(Work::Panicked(window, payload));
+        false
+    })
+}
+
+/// A number nothing in this process has had: window ids begin again with
+/// each application, and a window has several activities over its life.
+fn next_identity() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Every window of the application.
 pub(crate) struct WindowRegistry {
-    application: RefCell<Application>,
+    pub(crate) application: RefCell<Application>,
     pub(crate) windows: HashMap<WindowId, WindowRuntime>,
     /// The host's traits, last read.
     pub(crate) traits: crate::host_traits::HostTraits,
@@ -81,7 +136,7 @@ pub(crate) struct WindowRegistry {
     /// every window's resume (`ask_idle`), so one is queued at a time for
     /// the whole application. Per registry, so an application started
     /// again in the same process begins clean (R8).
-    idle_asked: Arc<AtomicBool>,
+    pub(crate) idle_asked: Arc<AtomicBool>,
     /// Whether visible-range changes are being reported.
     reporting_ranges: bool,
 }
@@ -107,13 +162,16 @@ impl WindowRegistry {
         f(&mut self.application.borrow_mut())
     }
 
-    /// The window whose id's number is `raw`.
-    pub(crate) fn window_for_raw(&self, raw: u64) -> Option<WindowId> {
-        self.windows.keys().copied().find(|id| id.get() == raw).or_else(|| {
-            self.with_application(|application| {
-                application.window_ids().into_iter().find(|id| id.get() == raw)
-            })
-        })
+    /// The window the activity numbered `activity` shows, while it does.
+    pub(crate) fn window_shown_by(&self, activity: u64) -> Option<WindowId> {
+        let shown = |runtime: &&WindowRuntime| activity != 0 && runtime.activity_id == activity;
+        self.windows.values().find(shown).map(|runtime| runtime.id)
+    }
+
+    /// The window whose activity was asked for as `number`.
+    pub(crate) fn window_opened_as(&self, number: u64) -> Option<WindowId> {
+        let opened = |runtime: &&WindowRuntime| number != 0 && runtime.opened_as == number;
+        self.windows.values().find(opened).map(|runtime| runtime.id)
     }
 
     /// Whether anything is left to run.
@@ -134,6 +192,11 @@ impl WindowRegistry {
         root: JavaRef,
         intent: Option<&JavaRef>,
     ) -> Result<(), Error> {
+        if self.windows.get(&window).is_some_and(|runtime| runtime.renderer.is_some()) {
+            // Another activity shows the window still: its views go with it.
+            self.activity_gone(window);
+        }
+        let activity_id = next_identity();
         call_static(
             Class::Bridge,
             "attach",
@@ -141,7 +204,7 @@ impl WindowRegistry {
             &[
                 Arg::Obj(&activity),
                 Arg::Obj(&root),
-                Arg::Long(i64::try_from(window.get()).unwrap_or(0)),
+                Arg::Long(i64::try_from(activity_id).unwrap_or(0)),
             ],
         )?;
         let density = call_static(
@@ -152,34 +215,14 @@ impl WindowRegistry {
         )?
         .float()
         .max(0.1);
-        let wake_pending = Arc::new(AtomicBool::new(false));
-        let runtime = self.windows.entry(window).or_insert_with(|| WindowRuntime {
-            id: window,
-            activity: None,
-            root: None,
-            renderer: None,
-            size: Size::new(0, 0),
-            pixels: (0, 0),
-            insets: [0; 16],
-            density,
-            destroyed: false,
-            opening: false,
-            wake_pending: Arc::clone(&wake_pending),
-            input: crate::input::InputState::default(),
-            back_claimed: false,
-            started: false,
-            backgrounded: false,
-            menu: None,
-            animation: crate::animation::AnimationState::default(),
-            overlay: None,
-        });
-        if let Some(mut old) = runtime.renderer.take() {
-            // A recreated activity: the old views belonged to the old one.
-            old.release();
-        }
+        let runtime =
+            self.windows.entry(window).or_insert_with(|| WindowRuntime::new(window, density));
+        runtime.activity_id = activity_id;
         runtime.activity = Some(activity.clone());
         runtime.root = Some(root);
-        runtime.renderer = Some(Renderer::new(window.get(), activity, density));
+        runtime.renderer = Some(Renderer::new(activity_id, activity, density));
+        // A frame asked for through the last activity does not arrive.
+        runtime.animation.frame_requested = false;
         runtime.density = density;
         runtime.opening = false;
         runtime.destroyed = false;
@@ -220,6 +263,11 @@ impl WindowRegistry {
             }
         }
         // The views about to be made are new: none has the focus yet.
+        if let Some(runtime) = self.windows.get_mut(&window) {
+            runtime.input.focused = None;
+            // Nor is the keyboard shown for one of them.
+            runtime.input.keyboard_shown = false;
+        }
         self.with_application(|application| application.adopt_focus(window, None));
         self.render(window)?;
         if let Some(intent) = intent {
@@ -266,13 +314,14 @@ impl WindowRegistry {
     /// Releases every window's views.
     pub(crate) fn release_all(&mut self) {
         self.restore_host_state();
-        for (id, runtime) in &mut self.windows {
+        for runtime in self.windows.values_mut() {
             if let Some(renderer) = runtime.renderer.as_mut() {
                 renderer.release();
             }
             // The views' surfaces go with them; their destruction callbacks
             // reach a stopped backend, so they are released here.
-            crate::surface::release_all(*id);
+            crate::surface::release_all(runtime.activity_id);
+            runtime.activity_id = 0;
         }
     }
 
@@ -298,7 +347,10 @@ impl WindowRegistry {
             Work::Frame(window, nanos) => crate::animation::frame(self, window, nanos)?,
             Work::Idle => self.idle()?,
             Work::Timer(token) => crate::timers::fired(self, token)?,
+            Work::CloseRequested(window) => self.close_requested(window)?,
+            Work::FocusMoved(window) => self.sync_focus(window)?,
             Work::Call(call) => call(self),
+            Work::Panicked(_, payload) => std::panic::resume_unwind(payload),
         }
         Ok(self.flow())
     }
@@ -321,7 +373,14 @@ impl WindowRegistry {
         // Through the window's one resume (R2): the idle handler serves both.
         self.with_application(|application| application.request_deferred_pump_for(window));
         self.sync()?;
-        crate::surfaces::apply(self)
+        crate::surfaces::apply(self)?;
+        if self.with_application(Application::take_quit_request) {
+            // In a turn of the looper's own: this may be the answer to a
+            // close request, and one that is always answered by asking again
+            // must leave input and frames their turns.
+            post_later(Work::CloseRequested(WindowId::PRIMARY));
+        }
+        Ok(())
     }
 
     /// The main thread is idle: run ready tasks and deferred work, one
@@ -424,41 +483,43 @@ impl WindowRegistry {
             let id = text.unwrap_or_default();
             return crate::menus::chosen(self, window, &id, a == 1);
         }
-        let Some(node) = self
+        if event == protocol::EV_FOCUS || event == protocol::EV_BLUR {
+            return self.sync_focus(window);
+        }
+        if event == protocol::EV_KEYBOARD {
+            // The person may have tapped what a render gave the focus, before
+            // that was told.
+            self.sync_focus(window)?;
+            return crate::input::keyboard_asked(self, window);
+        }
+        let node = self
             .windows
             .get(&window)
             .and_then(|runtime| runtime.renderer.as_ref())
-            .and_then(|renderer| renderer.registry.node_for_tag(tag))
-        else {
-            return Ok(());
-        };
+            .and_then(|renderer| renderer.registry.node_for_tag(tag));
+        if event == protocol::EV_SURFACE {
+            // Its node may be gone already: removing it is what destroyed it.
+            return crate::surface::changed(self, window, node, tag, a, b);
+        }
+        let Some(node) = node else { return Ok(()) };
         if event == protocol::EV_SCROLL {
             return self.list_scrolled(window);
-        }
-        if event == protocol::EV_SURFACE {
-            return crate::surface::changed(self, window, node, tag, a, b);
         }
         if event == protocol::EV_ACCESSIBILITY {
             let Some(action) = crate::accessibility::action_of(a, text.as_deref()) else {
                 return Ok(());
             };
-            let element = usize::try_from(b).ok().and_then(|index| {
-                let renderer = self.windows.get(&window)?.renderer.as_ref()?;
-                renderer.accessibility.elements.get(&node)?.get(index).copied()
-            });
+            let element = self
+                .windows
+                .get(&window)
+                .and_then(|runtime| runtime.renderer.as_ref())
+                .and_then(|renderer| renderer.accessibility.elements.get(&node)?.named(b));
+            if b >= 0 && element.is_none() {
+                // Meant for an element that is gone: not for what held it.
+                return Ok(());
+            }
             return self
                 .dispatch(window, Event::AccessibilityAction { target: node, element, action });
-        }
-        if event == protocol::EV_FOCUS || event == protocol::EV_BLUR {
-            if let Some(runtime) = self.windows.get_mut(&window) {
-                if event == protocol::EV_FOCUS {
-                    runtime.input.focused = Some(node);
-                } else if runtime.input.focused == Some(node) {
-                    runtime.input.focused = None;
-                }
-            }
-            let focused = self.windows.get(&window).and_then(|runtime| runtime.input.focused);
-            crate::input::focus_moved(self, window, focused)?;
         }
         if event == protocol::EV_DRAG {
             return self.drag(window, node, a, b, text.as_deref());
@@ -481,6 +542,37 @@ impl WindowRegistry {
         Ok(())
     }
 
+    /// Tells the components where the focus went, if it is not where they
+    /// were last told: once for each move, whoever made it. Android is asked
+    /// who has it. What its views report says only that it moved: a render
+    /// mutes them (`echo`), and one that waits its turn may be out of date.
+    fn sync_focus(&mut self, window: WindowId) -> Result<(), Error> {
+        let Some(runtime) = self.windows.get_mut(&window) else { return Ok(()) };
+        let (Some(renderer), Some(root)) = (runtime.renderer.as_ref(), runtime.root.as_ref())
+        else {
+            return Ok(());
+        };
+        let now = renderer.focused(root)?;
+        let before = std::mem::replace(&mut runtime.input.focused, now);
+        if before == now {
+            return Ok(());
+        }
+        crate::input::focus_moved(self, window, now)?;
+        // Not one that is gone, before or since: core has nobody to tell.
+        let shown = |registry: &Self, node: &NodeId| {
+            let runtime = registry.windows.get(&window);
+            let renderer = runtime.and_then(|runtime| runtime.renderer.as_ref());
+            renderer.is_some_and(|renderer| renderer.snapshot.contains(*node))
+        };
+        if let Some(target) = before.filter(|node| shown(self, node)) {
+            self.dispatch(window, Event::FocusLost { target })?;
+        }
+        if let Some(target) = now.filter(|node| shown(self, node)) {
+            self.dispatch(window, Event::FocusGained { target })?;
+        }
+        Ok(())
+    }
+
     /// Re-applies `node`'s declared content to its view.
     fn resync_node(&self, window: WindowId, node: NodeId) -> Result<(), Error> {
         let Some(renderer) =
@@ -493,7 +585,7 @@ impl WindowRegistry {
         else {
             return Ok(());
         };
-        let _muted = crate::rendering::realization::Muted::new();
+        let _muted = crate::echo::Muted::new();
         crate::rendering::controls::update(object, tree_node)
     }
 
@@ -516,7 +608,7 @@ impl WindowRegistry {
         #[allow(clippy::cast_possible_truncation, reason = "the low half is the y position")]
         let y = i64::from(packed as i32);
         let position = rustnative_core::Point::new(dp(packed >> 32), dp(y));
-        let data = drag_data(data.unwrap_or_default());
+        let data = crate::intents::drop_data(data.unwrap_or_default());
         let event = match step {
             1 => Event::DragEnter { target: node, data, position },
             2 => Event::DragOver { target: node, data, position },
@@ -544,16 +636,27 @@ impl WindowRegistry {
             crate::intents::Incoming::Share(share) => {
                 self.dispatch(WindowId::PRIMARY, Event::ShareReceived { share })?;
             }
-            crate::intents::Incoming::SurfaceAction(surface, action) => {
-                self.dispatch(
-                    WindowId::PRIMARY,
-                    Event::SurfaceAction { window: WindowId::PRIMARY, surface, action },
-                )?;
-            }
             crate::intents::Incoming::Nothing => {}
         }
         let _ = window;
         Ok(())
+    }
+
+    /// The person, or the application itself, asked for `window` to close:
+    /// its components may keep it open (L6-F38).
+    pub(crate) fn close_requested(&mut self, window: WindowId) -> Result<(), Error> {
+        self.dispatch(window, Event::WindowCloseRequested { window })?;
+        if !self.with_application(|application| application.close_answered(window)) {
+            return Ok(());
+        }
+        if window == WindowId::PRIMARY {
+            // The primary window's close is the application's end.
+            self.lifecycle(Lifecycle::Terminating)?;
+            self.close(window);
+            Ok(())
+        } else {
+            self.sync()
+        }
     }
 
     /// Realizes `window`'s current view.
@@ -576,19 +679,65 @@ impl WindowRegistry {
         if runtime.destroyed {
             return Ok(());
         }
-        let (Some(renderer), Some(root)) = (runtime.renderer.as_mut(), runtime.root.clone()) else {
-            return Ok(());
-        };
+        let Some(renderer) = runtime.renderer.as_mut() else { return Ok(()) };
         renderer.set_scales(runtime.density, text_scale);
-        renderer
-            .render(&tree, &theme, direction, &root, runtime.size)
+        let told = self
+            .realize(window, &tree, &theme, direction)
             .map_err(|error| error.or_context(NativeContext::none().with_window(window)))?;
+        if told {
+            // Ends: a surface taken back is not held, so it is told once.
+            return self.render(window);
+        }
         crate::accessibility::after_render(self, window)?;
         self.report_container_sizes(window)?;
         crate::animation::after_render(self, window)?;
         self.report_ranges(window)?;
         rustnative_core::perf::realized();
         Ok(())
+    }
+
+    /// Brings `window`'s views to `tree`. The surfaces it does not show are
+    /// taken back first, while Android still has them: each handle is
+    /// released and its node told, then the views change. Whether a
+    /// component heard of one, so the tree may have changed again.
+    fn realize(
+        &mut self,
+        window: WindowId,
+        tree: &rustnative_core::Node,
+        theme: &rustnative_core::Theme,
+        direction: rustnative_core::LayoutDirection,
+    ) -> Result<bool, Error> {
+        let Self { application, windows, .. } = self;
+        let Some(runtime) = windows.get_mut(&window) else { return Ok(false) };
+        let (activity, density, size) = (runtime.activity_id, runtime.density, runtime.size);
+        let (Some(renderer), Some(root)) = (runtime.renderer.as_mut(), runtime.root.as_ref())
+        else {
+            return Ok(false);
+        };
+        let mut told = false;
+        let realized = renderer.render(tree, theme, direction, root, size, |tree, views| {
+            let tell = |event| told |= tell(application, window, event);
+            crate::surface::withdraw(activity, tree, |tag| views.node_for_tag(tag), density, tell)
+        });
+        let shown_again = renderer.take_shown_again();
+        realized?;
+        renderer.leave_hidden(root)?;
+        // Hiding or replacing a view takes its focus, and outside touch mode
+        // Android gives it to a view that can take it again while none has
+        // it. Nobody heard: said in a later turn, so that a component whose
+        // answer moves the focus again, for ever, leaves input its turns.
+        let focused = renderer.focused(root)?;
+        if focused != runtime.input.focused {
+            post_later(Work::FocusMoved(window));
+        }
+        for node in shown_again {
+            post_later(Work::Call(Box::new(move |registry| {
+                if let Err(error) = crate::surface::shown_again(registry, window, node) {
+                    rustnative_core::log::error(&format!("a surface was not given back: {error}"));
+                }
+            })));
+        }
+        Ok(told)
     }
 
     /// Reports every virtual list whose visible range changed.
@@ -658,13 +807,9 @@ impl WindowRegistry {
                     (tree, application.theme().clone(), application.layout_direction(window))
                 })
             });
-            if let (Some((tree, theme, direction)), Some(runtime)) =
-                (refreshed, self.windows.get_mut(&window))
-            {
-                if let (Some(renderer), Some(root)) =
-                    (runtime.renderer.as_mut(), runtime.root.clone())
-                {
-                    renderer.render(&tree, &theme, direction, &root, runtime.size)?;
+            if let Some((tree, theme, direction)) = refreshed {
+                if self.realize(window, &tree, &theme, direction)? {
+                    return self.render(window);
                 }
             }
         }
@@ -696,36 +841,16 @@ impl WindowRegistry {
                     application.window_for(id).map(|definition| definition.title().to_owned())
                 })
                 .unwrap_or_default();
-            self.windows.insert(
-                id,
-                WindowRuntime {
-                    id,
-                    activity: None,
-                    root: None,
-                    renderer: None,
-                    size: Size::new(0, 0),
-                    pixels: (0, 0),
-                    insets: [0; 16],
-                    density: 1.0,
-                    destroyed: false,
-                    opening: true,
-                    wake_pending: Arc::new(AtomicBool::new(false)),
-                    input: crate::input::InputState::default(),
-                    back_claimed: false,
-                    started: false,
-                    backgrounded: false,
-                    menu: None,
-                    animation: crate::animation::AnimationState::default(),
-                    overlay: None,
-                },
-            );
+            let opened_as = next_identity();
+            let runtime = WindowRuntime { opening: true, opened_as, ..WindowRuntime::new(id, 1.0) };
+            self.windows.insert(id, runtime);
             call_static(
                 Class::Bridge,
                 "openWindow",
                 "(Landroid/app/Activity;JLjava/lang/String;)V",
                 &[
                     Arg::Obj(primary),
-                    Arg::Long(i64::try_from(id.get()).unwrap_or(0)),
+                    Arg::Long(i64::try_from(opened_as).unwrap_or(0)),
                     Arg::Str(&title),
                 ],
             )?;
@@ -735,13 +860,14 @@ impl WindowRegistry {
 
     /// Closes window `id`: its views go, and its activity finishes.
     pub(crate) fn close(&mut self, id: WindowId) {
-        let Some(runtime) = self.windows.get_mut(&id) else { return };
-        if runtime.destroyed {
+        if self.windows.get(&id).is_none_or(|runtime| runtime.destroyed) {
             return;
         }
+        crate::surface::take_all(self, id);
+        let Some(runtime) = self.windows.get_mut(&id) else { return };
         runtime.destroyed = true;
+        runtime.activity_id = 0;
         runtime.input.release();
-        crate::surface::release_all(id);
         if let Some(renderer) = runtime.renderer.as_mut() {
             renderer.release();
         }
@@ -754,14 +880,20 @@ impl WindowRegistry {
             );
         }
         runtime.root = None;
+        if id != WindowId::PRIMARY {
+            // Nothing asks for it again: ids are not used twice (L6-F42).
+            // The primary one stays, to say that the application ended.
+            self.windows.remove(&id);
+        }
     }
 
     /// An activity was destroyed without finishing (the system will make a
     /// new one): its views go; the window stays.
     pub(crate) fn activity_gone(&mut self, id: WindowId) {
+        crate::surface::take_all(self, id);
         if let Some(runtime) = self.windows.get_mut(&id) {
+            runtime.activity_id = 0;
             runtime.input.release();
-            crate::surface::release_all(id);
             if let Some(mut renderer) = runtime.renderer.take() {
                 renderer.release();
             }
@@ -814,7 +946,7 @@ impl WindowRegistry {
         let flushed =
             self.with_application(|application| application.window_lifecycle(window, phase));
         if let Err(error) = flushed {
-            crate::log::warn(&format!("the window's state was not flushed: {error}"));
+            rustnative_core::log::error(&format!("the window's state was not flushed: {error}"));
         }
     }
 
@@ -822,7 +954,7 @@ impl WindowRegistry {
     pub(crate) fn lifecycle(&mut self, lifecycle: Lifecycle) -> Result<(), Error> {
         let flushed = self.with_application(|application| application.lifecycle(lifecycle));
         if let Err(error) = flushed {
-            crate::log::warn(&format!("state was not flushed: {error}"));
+            rustnative_core::log::error(&format!("state was not flushed: {error}"));
         }
         let windows: Vec<WindowId> = self.windows.keys().copied().collect();
         for window in windows {
@@ -856,21 +988,6 @@ fn startup_settled() {
     }
 }
 
-/// Dropped data from `RnViews.describe`: the text, then each URI, split
-/// by U+0001. A URI is carried as the drop's file (Android hands content
-/// URIs, not paths).
-fn drag_data(described: &str) -> rustnative_core::DragData {
-    let mut parts = described.split('\u{1}');
-    let text = parts.next().filter(|text| !text.is_empty()).map(str::to_owned);
-    let files: Vec<std::path::PathBuf> =
-        parts.filter(|uri| !uri.is_empty()).map(std::path::PathBuf::from).collect();
-    let mut data = rustnative_core::DragData::new().with_files(files);
-    if let Some(text) = text {
-        data = data.with_text(text);
-    }
-    data
-}
-
 /// The portable event a view's report stands for.
 fn translate_view_event(
     node: NodeId,
@@ -895,8 +1012,6 @@ fn translate_view_event(
                 date: rustnative_core::CalendarDate::new(year, month, day)?,
             }
         }
-        protocol::EV_FOCUS => Event::FocusGained { target: node },
-        protocol::EV_BLUR => Event::FocusLost { target: node },
         protocol::EV_TAB => Event::TabSelected { target: node, index: index(a)? },
         _ => return None,
     })
@@ -921,7 +1036,7 @@ fn ask_idle(asked: &AtomicBool) -> rustnative_core::Resumed {
         Ok(Ret::Bool(true)) => rustnative_core::Resumed::Queued,
         failed => {
             asked.store(false, Ordering::Release);
-            crate::log::error(&format!(
+            rustnative_core::log::error(&format!(
                 "the idle callback was not queued ({failed:?}); the window is woken to ask again"
             ));
             rustnative_core::Resumed::Refused

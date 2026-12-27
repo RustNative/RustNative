@@ -79,7 +79,7 @@ public class RnTileService extends TileService {
             return;
         }
         RnServices.init(this);
-        android.app.PendingIntent intent = RnServices.surfaceIntent("tile", id, id.hashCode());
+        android.app.PendingIntent intent = RnSurfaceActivity.pending(this, "tile", id);
         if (Build.VERSION.SDK_INT >= 34) {
             startActivityAndCollapse(intent);
         } else {

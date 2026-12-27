@@ -12,7 +12,9 @@
 //! | `LeftX`/`LeftY`, `RightX`/`RightY` | `AXIS_X`/`AXIS_Y`, `AXIS_Z`/`AXIS_RZ` |
 //! | triggers | `AXIS_LTRIGGER`/`AXIS_RTRIGGER` (or `AXIS_BRAKE`/`AXIS_GAS`) |
 //!
-//! A controller is a slot (0–3) for as long as it stays connected.
+//! A controller is a slot (0–3) for as long as it stays connected: the
+//! system says when one goes (`RnBridge.nativeDeviceRemoved`), and its slot
+//! is free again (L6-F41). A fifth controller is not heard until then.
 
 use std::collections::HashMap;
 
@@ -78,17 +80,23 @@ pub(crate) const fn button(key_code: i32) -> Option<GamepadButton> {
 }
 
 impl Gamepads {
-    fn slot(&mut self, device: i32) -> u32 {
+    fn slot(&mut self, device: i32) -> Option<u32> {
         let pads = self.poller.source_mut();
         if let Some(slot) = pads.devices.get(&device) {
-            return *slot;
+            return Some(*slot);
         }
-        let slot = (0..SLOTS)
-            .find(|slot| !pads.devices.values().any(|taken| taken == slot))
-            .unwrap_or(SLOTS - 1);
+        let slot = (0..SLOTS).find(|slot| !pads.devices.values().any(|taken| taken == slot))?;
         pads.devices.insert(device, slot);
         pads.states.insert(slot, GamepadState::new());
-        slot
+        Some(slot)
+    }
+
+    /// A device went away; returns what that produced.
+    pub(crate) fn removed(&mut self, device: i32) -> Vec<(u32, GamepadInput)> {
+        let pads = self.poller.source_mut();
+        let Some(slot) = pads.devices.remove(&device) else { return Vec::new() };
+        pads.states.remove(&slot);
+        self.poller.poll()
     }
 
     /// A controller's button changed; returns what that produced.
@@ -99,7 +107,7 @@ impl Gamepads {
         pressed: bool,
     ) -> Vec<(u32, GamepadInput)> {
         let Some(button) = button(key_code) else { return Vec::new() };
-        let slot = self.slot(device);
+        let Some(slot) = self.slot(device) else { return Vec::new() };
         let pads = self.poller.source_mut();
         let state = pads.states.remove(&slot).unwrap_or_default();
         pads.states.insert(slot, with_button(state, button, pressed));
@@ -109,7 +117,7 @@ impl Gamepads {
     /// A controller's axes moved (`values`: x, y, z, rz, left trigger, right
     /// trigger, hat x, hat y); returns what that produced.
     pub(crate) fn axes(&mut self, device: i32, values: &[f32]) -> Vec<(u32, GamepadInput)> {
-        let slot = self.slot(device);
+        let Some(slot) = self.slot(device) else { return Vec::new() };
         let value = |index: usize| values.get(index).copied().unwrap_or(0.0);
         let pads = self.poller.source_mut();
         let mut state = pads.states.remove(&slot).unwrap_or_default();
@@ -219,5 +227,22 @@ mod tests {
         // A second controller takes the next slot.
         assert!(pads.key(9, 97, true).iter().all(|(slot, _)| *slot == 1));
         assert_eq!(button(50), None);
+    }
+
+    // L6-F41: a reconnected controller has a new device id, and the slot of
+    // the old one was never free again: the fifth shared the fourth's state.
+    #[test]
+    fn a_controller_that_goes_frees_its_slot() {
+        let mut pads = Gamepads::default();
+        for device in 1..=40 {
+            let pressed = pads.key(device, 96, true);
+            assert!(pressed.iter().all(|(slot, _)| *slot == 0), "device {device}: {pressed:?}");
+            assert_eq!(pads.removed(device), [(0, GamepadInput::Disconnected)]);
+        }
+        for device in 0..4 {
+            assert_ne!(pads.key(device, 96, true), []);
+        }
+        assert_eq!(pads.key(9, 97, true), [], "a fifth takes nobody's slot");
+        assert_eq!(pads.removed(9), []);
     }
 }

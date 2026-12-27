@@ -81,11 +81,7 @@ fn the_gaps_are_exactly_these() {
     let declared: Vec<(&str, &str, Kind)> =
         GAPS.iter().map(|gap| (gap.backend, gap.suite, gap.kind)).collect();
     let pinned = [
-        ("android", "a_close_request_reaches_the_root", Kind::Platform),
-        ("android", "a_drag_reports_its_movement", Kind::Unwritten),
-        ("android", "a_lifecycle_change_reaches_the_root", Kind::Unwritten),
-        ("android", "a_resize_reaches_the_window_width", Kind::Unwritten),
-        ("android", "hovering_enters_the_node", Kind::Unwritten),
+        ("android", "a_composition_commits_into_the_field", Kind::Platform),
         ("linux", "a_composition_commits_into_the_field", Kind::Unwritten),
         ("terminal", "a_composition_commits_into_the_field", Kind::Platform),
         ("terminal", "a_focus_move_commits_what_was_composed", Kind::Platform),

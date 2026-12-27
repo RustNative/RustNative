@@ -42,6 +42,10 @@ const ACTION_HOVER_MOVE: i32 = 7;
 const ACTION_SCROLL: i32 = 8;
 const ACTION_HOVER_ENTER: i32 = 9;
 const ACTION_HOVER_EXIT: i32 = 10;
+#[cfg(test)]
+const ACTION_BUTTON_PRESS: i32 = 11;
+#[cfg(test)]
+const ACTION_BUTTON_RELEASE: i32 = 12;
 
 // `MotionEvent` tool types.
 const TOOL_TYPE_STYLUS: i32 = 2;
@@ -112,8 +116,38 @@ pub(crate) fn buttons_of(state: i32) -> PointerButtons {
     buttons
 }
 
-/// The samples one frame stands for.
-pub(crate) fn translate(frame: &PointerFrame, previous_buttons: i32) -> Vec<Raw> {
+/// The mouse buttons held as of `frame`, when `previous` were held before it.
+///
+/// A frame in contact that names no button still holds one: what was held,
+/// or the primary one (injected input, some touchpads).
+pub(crate) fn held_buttons(frame: &PointerFrame, previous: i32) -> i32 {
+    if frame.tools.first() != Some(&TOOL_TYPE_MOUSE) {
+        return previous;
+    }
+    match frame.action {
+        ACTION_UP | ACTION_CANCEL => 0,
+        ACTION_DOWN | ACTION_MOVE if frame.buttons == 0 && previous != 0 => previous,
+        ACTION_DOWN if frame.buttons == 0 => BUTTON_PRIMARY,
+        _ => frame.buttons,
+    }
+}
+
+const MOUSE_BUTTONS: [(i32, PointerButton); 5] = [
+    (BUTTON_PRIMARY, PointerButton::Primary),
+    (BUTTON_SECONDARY, PointerButton::Secondary),
+    (BUTTON_TERTIARY, PointerButton::Middle),
+    (BUTTON_BACK, PointerButton::Back),
+    (BUTTON_FORWARD, PointerButton::Forward),
+];
+
+/// The samples one frame stands for, when the mouse held
+/// `previous_buttons` before it and holds `held` now.
+///
+/// A mouse's presses and releases are read from what it holds, never from
+/// the action: Android reports each of them twice (`ACTION_DOWN` and
+/// `ACTION_BUTTON_PRESS`), except a button pressed or released while
+/// another is held, which has only the second (L6-F41).
+pub(crate) fn translate(frame: &PointerFrame, previous_buttons: i32, held: i32) -> Vec<Raw> {
     let count = frame.ids.len().min(frame.tools.len()).min(frame.values.len() / VALUES);
     let modifiers = super::keys::modifiers(frame.meta);
     let pointer_at = |index: usize| -> Option<Raw> {
@@ -134,7 +168,7 @@ pub(crate) fn translate(frame: &PointerFrame, previous_buttons: i32) -> Vec<Raw>
             y: frame.values[at + 1],
             button: None,
             buttons: if kind == PointerKind::Mouse {
-                buttons_of(frame.buttons)
+                buttons_of(held)
             } else {
                 PointerButtons::none()
             },
@@ -160,28 +194,35 @@ pub(crate) fn translate(frame: &PointerFrame, previous_buttons: i32) -> Vec<Raw>
         other => other,
     };
     let index = usize::try_from(frame.action_index).unwrap_or(0);
+    if frame.tools.first() == Some(&TOOL_TYPE_MOUSE)
+        && !matches!(frame.action, ACTION_CANCEL | ACTION_HOVER_EXIT | ACTION_SCROLL)
+    {
+        let Some(raw) = pointer_at(0) else { return Vec::new() };
+        let mut samples: Vec<Raw> = MOUSE_BUTTONS
+            .into_iter()
+            .filter(|(mask, _)| (previous_buttons ^ held) & mask != 0)
+            .map(|(mask, button)| {
+                let phase = if held & mask == 0 { PointerPhase::Up } else { PointerPhase::Down };
+                with(raw, phase, Some(button), false)
+            })
+            .collect();
+        match frame.action {
+            ACTION_MOVE => samples.push(with(raw, PointerPhase::Move, None, false)),
+            ACTION_HOVER_ENTER | ACTION_HOVER_MOVE => {
+                samples.push(with(raw, PointerPhase::Move, None, true));
+            }
+            _ => {}
+        }
+        return samples;
+    }
     match frame.action {
         ACTION_DOWN | ACTION_POINTER_DOWN => {
             let Some(raw) = pointer_at(index) else { return Vec::new() };
-            let button = match raw {
-                Raw::Sample { kind: PointerKind::Mouse, .. } => {
-                    pressed_button(frame.buttons & !previous_buttons)
-                        .or(Some(PointerButton::Primary))
-                }
-                _ => Some(PointerButton::Primary),
-            };
-            vec![with(raw, PointerPhase::Down, button, false)]
+            vec![with(raw, PointerPhase::Down, Some(PointerButton::Primary), false)]
         }
         ACTION_UP | ACTION_POINTER_UP => {
             let Some(raw) = pointer_at(index) else { return Vec::new() };
-            let button = match raw {
-                Raw::Sample { kind: PointerKind::Mouse, .. } => {
-                    pressed_button(previous_buttons & !frame.buttons)
-                        .or(Some(PointerButton::Primary))
-                }
-                _ => Some(PointerButton::Primary),
-            };
-            vec![with(raw, PointerPhase::Up, button, false)]
+            vec![with(raw, PointerPhase::Up, Some(PointerButton::Primary), false)]
         }
         ACTION_MOVE => (0..count)
             .filter_map(pointer_at)
@@ -220,19 +261,6 @@ pub(crate) fn translate(frame: &PointerFrame, previous_buttons: i32) -> Vec<Raw>
     }
 }
 
-fn pressed_button(changed: i32) -> Option<PointerButton> {
-    [
-        (BUTTON_PRIMARY, PointerButton::Primary),
-        (BUTTON_SECONDARY, PointerButton::Secondary),
-        (BUTTON_TERTIARY, PointerButton::Middle),
-        (BUTTON_BACK, PointerButton::Back),
-        (BUTTON_FORWARD, PointerButton::Forward),
-    ]
-    .into_iter()
-    .find(|(mask, _)| changed & mask != 0)
-    .map(|(_, button)| button)
-}
-
 /// Which node a contact is routed to, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Capture {
@@ -248,7 +276,7 @@ pub(crate) struct PointerState {
     pub(crate) captures: HashMap<u32, Capture>,
     pub(crate) recognizers: HashMap<NodeId, rustnative_core::GestureRecognizer>,
     pub(crate) hover: Option<NodeId>,
-    /// The button state of the last frame (to tell which button changed).
+    /// The mouse buttons held as of the last frame (to tell which changed).
     pub(crate) buttons: i32,
     /// The long-press timer's token, while armed.
     pub(crate) long_press: Option<i64>,
@@ -399,10 +427,12 @@ mod platform {
         frame: &PointerFrame,
     ) -> Result<bool, Error> {
         let Some(runtime) = registry.windows.get_mut(&window) else { return Ok(false) };
-        let previous = std::mem::replace(&mut runtime.input.pointer.buttons, frame.buttons);
+        let previous = runtime.input.pointer.buttons;
+        let held = super::held_buttons(frame, previous);
+        runtime.input.pointer.buttons = held;
         let timestamp = runtime.input.pointer.timestamp(frame.time);
         let mut claimed = false;
-        for raw in translate(frame, previous) {
+        for raw in translate(frame, previous, held) {
             claimed |= route(registry, window, raw, timestamp)?;
         }
         Ok(claimed)
@@ -512,7 +542,10 @@ mod platform {
                     sample = sample.with_pressure(pressure);
                 }
                 deliver(registry, window, target, phase, sample)?;
-                if matches!(phase, PointerPhase::Up | PointerPhase::Cancel) {
+                // A mouse's press lasts until its last button is up.
+                if phase == PointerPhase::Cancel
+                    || (phase == PointerPhase::Up && buttons.is_empty())
+                {
                     if let Some(runtime) = registry.windows.get_mut(&window) {
                         if runtime
                             .input
@@ -726,6 +759,25 @@ mod platform {
                 InputRequest::EndComposition { node } => {
                     super::super::platform::end_composition(registry, window, node)?;
                 }
+                InputRequest::SetCaretArea { node, area } => {
+                    let density = runtime.density;
+                    let view = runtime.renderer.as_ref().and_then(|renderer| renderer.view(node));
+                    if let Some(view) = view {
+                        let px = |length: i32| Arg::Int(crate::units::to_px(length, density));
+                        crate::jni_host::call_static(
+                            Class::Input,
+                            "caret",
+                            "(Landroid/view/View;IIII)V",
+                            &[
+                                Arg::Obj(view),
+                                px(area.x),
+                                px(area.y),
+                                px(area.x.saturating_add(area.width)),
+                                px(area.y.saturating_add(area.height)),
+                            ],
+                        )?;
+                    }
+                }
                 other => crate::input::drag::apply_request(registry, window, other)?,
             }
         }
@@ -777,6 +829,7 @@ mod tests {
         let down = translate(
             &frame(ACTION_POINTER_DOWN, 1, &[(0, 1, 1.0, 2.0), (3, 1, 30.0, 40.0)], 0),
             0,
+            0,
         );
         let [Raw::Sample { phase, pointer, kind, x, buttons, button, .. }] = down[..] else {
             panic!("one sample: {down:?}")
@@ -786,41 +839,98 @@ mod tests {
         assert_eq!(button, Some(PointerButton::Primary));
         assert!(buttons.contains(PointerButton::Primary));
         let moved =
-            translate(&frame(ACTION_MOVE, 0, &[(0, 1, 1.0, 2.0), (3, 1, 31.0, 41.0)], 0), 0);
+            translate(&frame(ACTION_MOVE, 0, &[(0, 1, 1.0, 2.0), (3, 1, 31.0, 41.0)], 0), 0, 0);
         assert_eq!(moved.len(), 2);
     }
 
     #[test]
     fn a_pen_reports_its_pressure_and_a_mouse_its_buttons() {
-        let pen = translate(&frame(ACTION_DOWN, 0, &[(0, 2, 5.0, 5.0)], 0), 0);
+        let pen = translate(&frame(ACTION_DOWN, 0, &[(0, 2, 5.0, 5.0)], 0), 0, 0);
         assert!(
             matches!(pen[0], Raw::Sample { pointer: PEN, kind: PointerKind::Pen, pressure: Some(p), .. } if (p - 0.5).abs() < f32::EPSILON)
         );
-        let right = translate(&frame(ACTION_DOWN, 0, &[(0, 3, 5.0, 5.0)], BUTTON_SECONDARY), 0);
+        let right = translate(
+            &frame(ACTION_DOWN, 0, &[(0, 3, 5.0, 5.0)], BUTTON_SECONDARY),
+            0,
+            BUTTON_SECONDARY,
+        );
         assert!(matches!(
             right[0],
             Raw::Sample { pointer: MOUSE, button: Some(PointerButton::Secondary), .. }
         ));
-        let released = translate(&frame(ACTION_UP, 0, &[(0, 3, 5.0, 5.0)], 0), BUTTON_SECONDARY);
+        let released = translate(&frame(ACTION_UP, 0, &[(0, 3, 5.0, 5.0)], 0), BUTTON_SECONDARY, 0);
         assert!(matches!(
             released[0],
             Raw::Sample { phase: PointerPhase::Up, button: Some(PointerButton::Secondary), .. }
         ));
     }
 
+    /// What a mouse's frames become: `(phase, button, buttons held)`.
+    fn mouse(frames: &[(i32, i32)]) -> Vec<(PointerPhase, Option<PointerButton>, PointerButtons)> {
+        let mut previous = 0;
+        let mut seen = Vec::new();
+        for (action, buttons) in frames {
+            let frame = frame(*action, 0, &[(0, TOOL_TYPE_MOUSE, 5.0, 5.0)], *buttons);
+            let held = held_buttons(&frame, previous);
+            for raw in translate(&frame, previous, held) {
+                if let Raw::Sample { phase, button, buttons, .. } = raw {
+                    seen.push((phase, button, buttons));
+                }
+            }
+            previous = held;
+        }
+        seen
+    }
+
+    // L6-F41: a second button pressed or released while one is held was not
+    // reported, and Android's double report must not become two.
+    #[test]
+    fn every_mouse_button_is_reported_once_when_it_goes_down_and_up() {
+        use PointerButton::{Primary, Secondary};
+        use PointerPhase::{Down, Move, Up};
+        let (none, primary) = (PointerButtons::none(), PointerButtons::none().with(Primary));
+        let both = primary.with(Secondary);
+        let (first, second) = (BUTTON_PRIMARY, BUTTON_SECONDARY);
+        assert_eq!(
+            mouse(&[
+                (ACTION_DOWN, first),
+                (ACTION_BUTTON_PRESS, first),
+                (ACTION_MOVE, first | second),
+                (ACTION_BUTTON_PRESS, first | second),
+                (ACTION_BUTTON_RELEASE, first),
+                (ACTION_MOVE, first),
+                (ACTION_BUTTON_RELEASE, 0),
+                (ACTION_UP, 0),
+            ]),
+            [
+                (Down, Some(Primary), primary),
+                (Down, Some(Secondary), both),
+                (Move, None, both),
+                (Up, Some(Secondary), primary),
+                (Move, None, primary),
+                (Up, Some(Primary), none),
+            ]
+        );
+        assert_eq!(
+            mouse(&[(ACTION_DOWN, 0), (ACTION_MOVE, 0), (ACTION_UP, 0)]),
+            [(Down, Some(Primary), primary), (Move, None, primary), (Up, Some(Primary), none)],
+            "a press that names no button is the primary one's"
+        );
+    }
+
     #[test]
     fn hover_and_the_wheel() {
-        let hover = translate(&frame(ACTION_HOVER_MOVE, 0, &[(0, 3, 5.0, 5.0)], 0), 0);
+        let hover = translate(&frame(ACTION_HOVER_MOVE, 0, &[(0, 3, 5.0, 5.0)], 0), 0, 0);
         assert!(matches!(hover[0], Raw::Sample { hover: true, phase: PointerPhase::Move, .. }));
         assert_eq!(
-            translate(&frame(ACTION_HOVER_EXIT, 0, &[(0, 3, 5.0, 5.0)], 0), 0),
+            translate(&frame(ACTION_HOVER_EXIT, 0, &[(0, 3, 5.0, 5.0)], 0), 0, 0),
             vec![Raw::Left]
         );
         let mut wheel = frame(ACTION_SCROLL, 0, &[(0, 3, 5.0, 6.0)], 0);
         wheel.values[6] = -1.0; // rolled toward the person: scroll down
         let notch = WheelDelta::DETENT;
         assert_eq!(
-            translate(&wheel, 0),
+            translate(&wheel, 0, 0),
             vec![Raw::Scroll { x: 5.0, y: 6.0, delta: WheelDelta::Lines { x: 0, y: notch } }]
         );
     }

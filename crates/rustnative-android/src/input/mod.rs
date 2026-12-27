@@ -81,6 +81,16 @@ pub(crate) struct InputState {
     pub(crate) keyboard_shown: bool,
 }
 
+/// Whether `node`, realized as `java_kind`, is a custom text target: a
+/// framework view (not a native field) whose role is a text input, and
+/// whose text can be changed.
+#[cfg(target_os = "android")]
+pub(crate) fn takes_text(node: &rustnative_core::TreeNode, java_kind: i32) -> bool {
+    matches!(java_kind, crate::protocol::CONTAINER | crate::protocol::CANVAS)
+        && node.accessibility.role() == rustnative_core::AccessibilityRole::TextInput
+        && !node.accessibility.is_read_only()
+}
+
 impl InputState {
     /// Releases what input holds outside the views (pointer capture).
     pub(crate) fn release(&mut self) {
@@ -89,7 +99,10 @@ impl InputState {
 }
 
 #[cfg(target_os = "android")]
-pub(crate) use platform::{apply_requests, focus_moved, gamepad_input, key, pointer, text_input};
+pub(crate) use platform::{
+    apply_requests, device_removed, focus_moved, gamepad_input, key, keyboard_asked, pointer,
+    text_input,
+};
 
 #[cfg(target_os = "android")]
 mod platform {
@@ -152,19 +165,7 @@ mod platform {
         action: i32,
         axes: Option<&[f32]>,
     ) -> Result<bool, Error> {
-        let targets: Vec<rustnative_core::NodeId> = registry
-            .windows
-            .get(&window)
-            .and_then(|runtime| runtime.renderer.as_ref())
-            .map(|renderer| {
-                renderer
-                    .snapshot
-                    .nodes()
-                    .filter(|node| node.input.wants_gamepad())
-                    .map(|node| node.id)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let targets = gamepad_targets(registry, window);
         if targets.is_empty() {
             return Ok(false);
         }
@@ -179,6 +180,41 @@ mod platform {
             }
         }
         Ok(true)
+    }
+
+    /// The nodes of `window` that want a game controller's input.
+    fn gamepad_targets(
+        registry: &WindowRegistry,
+        window: WindowId,
+    ) -> Vec<rustnative_core::NodeId> {
+        registry
+            .windows
+            .get(&window)
+            .and_then(|runtime| runtime.renderer.as_ref())
+            .map(|renderer| {
+                renderer
+                    .snapshot
+                    .nodes()
+                    .filter(|node| node.input.wants_gamepad())
+                    .map(|node| node.id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// An input device went away: a controller's slot is free again, in
+    /// every window that heard it.
+    pub(crate) fn device_removed(registry: &mut WindowRegistry, device: i32) -> Result<(), Error> {
+        let windows: Vec<WindowId> = registry.windows.keys().copied().collect();
+        for window in windows {
+            let Some(runtime) = registry.windows.get_mut(&window) else { continue };
+            for (gamepad, input) in runtime.input.gamepads.removed(device) {
+                for target in gamepad_targets(registry, window) {
+                    registry.dispatch(window, Event::Gamepad { target, gamepad, input })?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// An input-method step for a custom text target (`RnInput`).
@@ -228,35 +264,61 @@ mod platform {
         Ok(())
     }
 
-    /// Focus moved to `node`: a framework view declaring itself a text
-    /// input (a custom text target) shows the soft keyboard; anything else
-    /// hides it if it was shown for one.
+    /// `node`'s view, when that is a custom text target.
+    fn text_target(
+        registry: &WindowRegistry,
+        window: WindowId,
+        node: Option<rustnative_core::NodeId>,
+    ) -> Option<crate::jni_host::JavaRef> {
+        let renderer = registry.windows.get(&window)?.renderer.as_ref()?;
+        let tree_node = renderer.snapshot.get(node?)?;
+        let object = renderer.registry.get(node?)?;
+        super::takes_text(tree_node, object.java_kind).then(|| object.view.clone())
+    }
+
+    /// Hides the soft keyboard if it was shown for a custom text target.
+    fn hide_keyboard(registry: &mut WindowRegistry, window: WindowId) -> Result<(), Error> {
+        use crate::jni_host::{Arg, Class, call_static};
+        let Some(runtime) = registry.windows.get_mut(&window) else { return Ok(()) };
+        if std::mem::take(&mut runtime.input.keyboard_shown) {
+            if let Some(root) = &runtime.root {
+                call_static(Class::Input, "hide", "(Landroid/view/View;)V", &[Arg::Obj(root)])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A tap showed the soft keyboard for a custom text target
+    /// (`RnInput.touched`). It goes when the focus goes elsewhere, which may
+    /// have happened already.
+    pub(crate) fn keyboard_asked(
+        registry: &mut WindowRegistry,
+        window: WindowId,
+    ) -> Result<(), Error> {
+        let Some(runtime) = registry.windows.get_mut(&window) else { return Ok(()) };
+        runtime.input.keyboard_shown = true;
+        let focused = runtime.input.focused;
+        if text_target(registry, window, focused).is_none() {
+            hide_keyboard(registry, window)?;
+        }
+        Ok(())
+    }
+
+    /// Focus moved to `node`: a custom text target gets a connection of its
+    /// own, and with anything else the soft keyboard goes if it was shown
+    /// for one. It is not shown here: Android moves the focus itself when
+    /// what had it goes, and nobody tapped then.
     pub(crate) fn focus_moved(
         registry: &mut WindowRegistry,
         window: WindowId,
         node: Option<rustnative_core::NodeId>,
     ) -> Result<(), Error> {
         use crate::jni_host::{Arg, Class, call_static};
-        let Some(runtime) = registry.windows.get_mut(&window) else { return Ok(()) };
-        let Some(renderer) = runtime.renderer.as_ref() else { return Ok(()) };
-        let target = node.and_then(|node| {
-            let tree_node = renderer.snapshot.get(node)?;
-            let object = renderer.registry.get(node)?;
-            let framework =
-                matches!(object.java_kind, crate::protocol::CONTAINER | crate::protocol::CANVAS);
-            (framework
-                && tree_node.accessibility.role() == rustnative_core::AccessibilityRole::TextInput)
-                .then(|| object.view.clone())
-        });
-        if let Some(view) = target {
-            call_static(Class::Input, "show", "(Landroid/view/View;)V", &[Arg::Obj(&view)])?;
-            runtime.input.keyboard_shown = true;
-        } else if std::mem::take(&mut runtime.input.keyboard_shown) {
-            if let Some(root) = &runtime.root {
-                call_static(Class::Input, "hide", "(Landroid/view/View;)V", &[Arg::Obj(root)])?;
-            }
-        }
-        Ok(())
+        let Some(view) = text_target(registry, window, node) else {
+            return hide_keyboard(registry, window);
+        };
+        call_static(Class::Input, "focused", "(Landroid/view/View;)V", &[Arg::Obj(&view)])
+            .map(|_| ())
     }
 
     /// What components asked of input after a change (focus, the soft

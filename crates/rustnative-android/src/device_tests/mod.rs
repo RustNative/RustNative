@@ -32,9 +32,43 @@ type Test = fn(&Instrumentation);
 
 /// Every device test, by name.
 const TESTS: &[(&str, Test)] = &[
+    ("input::back_hides_the_keyboard_and_only_a_tap_brings_it_again", input::back_hides_the_keyboard_and_only_a_tap_brings_it_again),
+    ("input::a_focus_no_person_gave_shows_no_keyboard", input::a_focus_no_person_gave_shows_no_keyboard),
+    ("input::a_focus_that_never_rests_leaves_the_looper_its_turns", input::a_focus_that_never_rests_leaves_the_looper_its_turns),
+    ("input::a_target_a_render_gives_the_focus_is_typed_into", input::a_target_a_render_gives_the_focus_is_typed_into),
+    ("input::a_tap_gives_a_custom_text_target_the_focus", input::a_tap_gives_a_custom_text_target_the_focus),
+    ("input::a_new_activity_has_no_keyboard_of_the_last", input::a_new_activity_has_no_keyboard_of_the_last),
+    (
+        "realization::a_field_a_render_hides_hears_that_it_lost_the_focus",
+        realization::a_field_a_render_hides_hears_that_it_lost_the_focus,
+    ),
+    (
+        "input::text_for_a_view_that_is_gone_is_typed_nowhere",
+        input::text_for_a_view_that_is_gone_is_typed_nowhere,
+    ),
+    (
+        "input::composed_text_is_entered_once_when_focus_leaves_and_returns",
+        input::composed_text_is_entered_once_when_focus_leaves_and_returns,
+    ),
+    ("realization::a_field_moved_during_a_composition_goes_on_with_it", realization::a_field_moved_during_a_composition_goes_on_with_it),
+    ("realization::a_field_moved_out_of_sight_gives_the_focus_up", realization::a_field_moved_out_of_sight_gives_the_focus_up),
+    ("realization::a_view_that_cannot_be_replaced_is_not_left_behind", realization::a_view_that_cannot_be_replaced_is_not_left_behind),
+    ("graphics::a_row_whose_text_a_mapper_writes_is_handed_on_empty", graphics::a_row_whose_text_a_mapper_writes_is_handed_on_empty),
+    ("services::a_connection_is_reused_only_under_the_pins_that_approved_it", services::a_connection_is_reused_only_under_the_pins_that_approved_it),
+    ("services::an_updates_question_is_asked_again_when_it_was_lost", services::an_updates_question_is_asked_again_when_it_was_lost),
+    ("services::an_update_that_ends_says_how", services::an_update_that_ends_says_how),
+    ("services::the_window_still_in_front_counts", services::the_window_still_in_front_counts),
     (
         "realization::every_kind_is_its_platform_view_at_its_rectangle",
         realization::every_kind_is_its_platform_view_at_its_rectangle,
+    ),
+    (
+        "services::a_server_without_the_pinned_certificate_is_sent_nothing",
+        services::a_server_without_the_pinned_certificate_is_sent_nothing,
+    ),
+    (
+        "services::an_updates_question_waits_for_an_activity_and_not_for_ever",
+        services::an_updates_question_waits_for_an_activity_and_not_for_ever,
     ),
     ("realization::a_tap_reaches_update", realization::a_tap_reaches_update),
     (
@@ -164,6 +198,10 @@ const TESTS: &[(&str, Test)] = &[
         "services::http_honours_the_platform_policy_and_pins",
         services::http_honours_the_platform_policy_and_pins,
     ),
+    (
+        "services::the_client_keeps_the_conformance_suites_http_promises",
+        services::the_client_keeps_the_conformance_suites_http_promises,
+    ),
     ("services::icu_formats_collates_and_cases", services::icu_formats_collates_and_cases),
     ("services::images_decode_and_downscale", services::images_decode_and_downscale),
     ("services::a_print_job_becomes_a_pdf", services::a_print_job_becomes_a_pdf),
@@ -182,6 +220,10 @@ const TESTS: &[(&str, Test)] = &[
     (
         "surfaces::a_widget_keeps_what_the_application_sent",
         surfaces::a_widget_keeps_what_the_application_sent,
+    ),
+    (
+        "surfaces::only_the_application_itself_can_tap_its_surfaces",
+        surfaces::only_the_application_itself_can_tap_its_surfaces,
     ),
     ("surfaces::a_tile_keeps_its_state", surfaces::a_tile_keeps_its_state),
     (
@@ -212,6 +254,29 @@ const TESTS: &[(&str, Test)] = &[
         "conformance::the_inspector_reads_the_realized_views_over_its_socket",
         conformance::the_inspector_reads_the_realized_views_over_its_socket,
     ),
+    ("realization::a_masked_field_shows_and_tells_no_text", realization::a_masked_field_shows_and_tells_no_text),
+    ("realization::laying_out_the_same_tree_again_calls_no_view", realization::laying_out_the_same_tree_again_calls_no_view),
+    ("realization::a_list_of_ten_thousand_items_is_handed_over", realization::a_list_of_ten_thousand_items_is_handed_over),
+    ("input::tab_follows_the_tree_and_not_the_screen", input::tab_follows_the_tree_and_not_the_screen),
+    ("graphics::a_media_file_is_ready_to_play_in_a_video_view", graphics::a_media_file_is_ready_to_play_in_a_video_view),
+    ("graphics::an_allowed_camera_is_previewed", graphics::an_allowed_camera_is_previewed),
+    ("services::a_share_opens_the_share_sheet", services::a_share_opens_the_share_sheet),
+    ("conformance::a_hundred_mounts_leave_no_reference_and_no_view", conformance::a_hundred_mounts_leave_no_reference_and_no_view),
+    ("conformance::a_second_window_is_an_activity_until_it_closes", conformance::a_second_window_is_an_activity_until_it_closes),
+    ("surfaces::a_share_cannot_name_the_receivers_own_files", surfaces::a_share_cannot_name_the_receivers_own_files),
+    ("surfaces::only_a_debuggable_build_is_inspected", surfaces::only_a_debuggable_build_is_inspected),
+    ("realization::a_focused_field_outlives_the_container_it_leaves", realization::a_focused_field_outlives_the_container_it_leaves),
+    ("realization::a_field_is_emptied_before_it_is_unmasked", realization::a_field_is_emptied_before_it_is_unmasked),
+    ("graphics::a_surface_is_given_back_before_a_render_hides_it", graphics::a_surface_is_given_back_before_a_render_hides_it),
+    ("graphics::a_surface_android_takes_is_released_while_rust_is_busy", graphics::a_surface_android_takes_is_released_while_rust_is_busy),
+    ("graphics::a_row_is_handed_on_with_nothing_of_the_last_one", graphics::a_row_is_handed_on_with_nothing_of_the_last_one),
+    ("accessibility::an_action_on_an_element_that_is_gone_reaches_nothing", accessibility::an_action_on_an_element_that_is_gone_reaches_nothing),
+    ("accessibility::elements_keep_their_place_when_the_density_changes", accessibility::elements_keep_their_place_when_the_density_changes),
+    ("input::an_input_method_follows_the_caret_as_its_view_moves", input::an_input_method_follows_the_caret_as_its_view_moves),
+    ("input::back_is_taken_only_while_an_application_is_there", input::back_is_taken_only_while_an_application_is_there),
+    ("conformance::a_refused_close_keeps_the_window_and_the_looper_running", conformance::a_refused_close_keeps_the_window_and_the_looper_running),
+    ("conformance::an_activity_let_go_reaches_no_other_application", conformance::an_activity_let_go_reaches_no_other_application),
+    ("services::redirects_are_followed_as_far_as_the_request_allows", services::redirects_are_followed_as_far_as_the_request_allows),
 ];
 
 fn report(instrumentation: &JavaRef, name: &str, status: i32, message: Option<&str>) {
@@ -227,11 +292,24 @@ fn report(instrumentation: &JavaRef, name: &str, status: i32, message: Option<&s
     );
 }
 
-/// Runs every test whose name contains `filter` (instrumentation thread).
+/// Whether `filter` asks for the test `name`. It is words between commas: a
+/// test runs when its name contains one of them, or there is none, and
+/// contains none of those with a `-` before them. So a person's own phone is
+/// spared the tests that touch what is theirs (docs/android.md, "Testing").
+fn wanted(name: &str, filter: &str) -> bool {
+    let words = || filter.split(',').map(str::trim).filter(|word| !word.is_empty());
+    if words().filter_map(|word| word.strip_prefix('-')).any(|word| name.contains(word)) {
+        return false;
+    }
+    let mut asked = words().filter(|word| !word.starts_with('-')).peekable();
+    asked.peek().is_none() || asked.any(|word| name.contains(word))
+}
+
+/// Runs every test `filter` asks for ([`wanted`]; instrumentation thread).
 pub(crate) fn run(instrumentation: &JavaRef, filter: &str) {
     let driver = Instrumentation(instrumentation.clone());
     for (name, test) in TESTS {
-        if !name.contains(filter) {
+        if !wanted(name, filter) {
             continue;
         }
         report(instrumentation, name, 1, None);
@@ -240,7 +318,7 @@ pub(crate) fn run(instrumentation: &JavaRef, filter: &str) {
             Ok(()) => report(instrumentation, name, 0, None),
             Err(payload) => {
                 let message = rustnative_core::scheduler::panic_message(payload.as_ref());
-                crate::log::error(&format!("device test {name} failed: {message}"));
+                rustnative_core::log::error(&format!("device test {name} failed: {message}"));
                 report(instrumentation, name, -2, Some(&message));
             }
         }

@@ -285,6 +285,10 @@ pub fn prepare(root: &Path, config: &Config, options: &Options) -> Result<PathBu
         }
     }
     crate::files::copy_tree(&metadata.java, &main.join("java"))?;
+    if options.instrumentation {
+        // The device suite's classes: in no other build's dex (L6-F48).
+        crate::files::copy_tree(&metadata.java.with_file_name("java-test"), &main.join("java"))?;
+    }
     if let Some(sources) = config.android.as_ref().and_then(|android| android.java_sources.as_ref())
     {
         crate::files::copy_tree(sources, &main.join("java"))?;

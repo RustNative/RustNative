@@ -51,6 +51,7 @@ final class Rn {
     static final int EV_PAGE = 12;
     static final int EV_ACCESSIBILITY = 13;
     static final int EV_DRAG = 14;
+    static final int EV_KEYBOARD = 15;
 
     // ---- Activity lifecycle: `RnBridge.nativeLifecycle`'s `what`. ----
     static final int LC_START = 1;
@@ -90,4 +91,13 @@ final class Rn {
     static final int STATE_INTS = 4;
     /** Floats per state: radius (px), elevation (px). */
     static final int STATE_FLOATS = 2;
+
+    // What host content's source names (`sources.rs`); 0 is refused.
+    static final int SOURCE_WEB = 1;
+    static final int SOURCE_DOCUMENT = 2;
+    static final int SOURCE_FILE = 3;
+
+    // What the pins say of a certificate (`services/hosts.rs`); 0 refuses it.
+    static final int PIN_NONE = 1;
+    static final int PIN_ALLOWED = 2;
 }

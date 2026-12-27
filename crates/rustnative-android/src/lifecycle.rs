@@ -17,14 +17,46 @@
 //! | `onMultiWindowModeChanged` | `keys::WINDOW_MODE` |
 //! | the window extensions' folding features | `keys::POSTURE` |
 //!
-//! Process death needs nothing here: the next process starts the
-//! application's `main` again, whose state store restores what was flushed.
+//! After process death the next process starts the application's `main`
+//! again, whose state store restores what was flushed. Recents may ask it for
+//! a window the application opened, whose task outlived the process; the
+//! windows themselves did not, so that task ends and the launcher opens
+//! instead ([`arriving`], L6-F68).
 
 // `ComponentCallbacks2` trim levels.
 const TRIM_MEMORY_RUNNING_LOW: i32 = 10;
 const TRIM_MEMORY_RUNNING_CRITICAL: i32 = 15;
 const TRIM_MEMORY_MODERATE: i32 = 60;
 const TRIM_MEMORY_COMPLETE: i32 = 80;
+
+/// What the activity Android created stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arrival {
+    /// The primary window's: the application starts in it.
+    Start,
+    /// The running application's window.
+    Attach(rustnative_core::WindowId),
+    /// A window no running application has — it closed, or went with the
+    /// last process: the activity ends, its task with it, and the launcher
+    /// opens instead.
+    Replace,
+}
+
+/// What an activity showing window `raw` (0: the launcher's) stands for.
+/// `running` is whether an application runs, and `window` the one it has
+/// under that number.
+pub(crate) fn arriving(
+    raw: u64,
+    running: bool,
+    window: Option<rustnative_core::WindowId>,
+) -> Arrival {
+    match (raw, running, window) {
+        (0, false, _) => Arrival::Start,
+        (0, true, _) => Arrival::Attach(rustnative_core::WindowId::PRIMARY),
+        (_, true, Some(window)) => Arrival::Attach(window),
+        (_, false, _) | (_, true, None) => Arrival::Replace,
+    }
+}
 
 /// Whether a trim level asks the application to give memory back.
 pub(crate) const fn is_low_memory(level: i32) -> bool {
@@ -84,7 +116,9 @@ mod platform {
                 if let Err(error) =
                     registry.with_application(rustnative_core::Application::flush_state)
                 {
-                    crate::log::warn(&format!("state was not flushed before saving: {error}"));
+                    rustnative_core::log::error(&format!(
+                        "state was not flushed before saving: {error}"
+                    ));
                 }
             }
             protocol::LC_DESTROY => registry.activity_gone(window),
@@ -122,6 +156,23 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
+    // L6-F68: a second window's task, reopened from Recents in a new
+    // process, started the application as its primary window.
+    #[test]
+    fn only_the_primary_windows_activity_starts_the_application() {
+        use super::{Arrival, arriving};
+        use rustnative_core::WindowId;
+        assert_eq!(arriving(0, false, None), Arrival::Start);
+        assert_eq!(arriving(2, false, None), Arrival::Replace);
+        assert_eq!(arriving(2, true, None), Arrival::Replace);
+        assert_eq!(arriving(0, true, None), Arrival::Attach(WindowId::PRIMARY));
+        assert_eq!(
+            arriving(2, true, Some(WindowId::PRIMARY)),
+            Arrival::Attach(WindowId::PRIMARY),
+            "the window the application has under that id"
+        );
+    }
+
     #[test]
     fn only_pressure_levels_are_low_memory() {
         assert!(super::is_low_memory(10));

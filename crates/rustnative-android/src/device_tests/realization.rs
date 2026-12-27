@@ -10,8 +10,8 @@ use std::time::Duration;
 use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
 use rustnative_core::{
     AccessibleAction, Alignment, Application, CalendarDate, ColumnStyle, Component,
-    ComponentContext, Composition, Event, KeyCode, KeyModifiers, LayoutStyle, MotionPreference,
-    Node, NodeId, Overflow, Size, SizeMode, Window, WindowId,
+    ComponentContext, Composition, Event, KeyCode, KeyModifiers, LayoutDirection, LayoutStyle,
+    Lifecycle, MotionPreference, Node, NodeId, Overflow, Size, SizeMode, Window, WindowId,
 };
 
 use super::harness::{Harness, Instrumentation, java, on_main};
@@ -511,13 +511,461 @@ pub(super) fn churn_returns_the_census_to_its_baseline(_: &Instrumentation) {
     });
 }
 
-/// The device harness as a conformance host.
-struct AndroidHost;
+/// A field that can hide what is typed, and as many rows as asked for.
+struct Secret {
+    masked: bool,
+    rows: u32,
+}
+
+impl Component for Secret {
+    type Props = u32;
+    type Message = ();
+    fn new(rows: u32) -> Self {
+        Self { masked: true, rows }
+    }
+    fn props(&self) -> &u32 {
+        &self.rows
+    }
+    fn set_props(&mut self, rows: u32) {
+        self.rows = rows;
+    }
+    fn view(&self) -> Node {
+        let rows = (0..self.rows).map(|row| Node::label(format!("row-{row}"), "row"));
+        Node::column(
+            "root",
+            [
+                Node::text_input("secret", "hunter2").masked(self.masked),
+                Node::button("show", "Show"),
+            ]
+            .into_iter()
+            .chain(rows),
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.masked = !self.masked;
+        }
+    }
+}
+
+fn secret(rows: u32) -> Harness {
+    Harness::launch(Application::new(Secret::new(rows), Window::new("Secret", Size::new(360, 600))))
+}
+
+// L6-F28, L6-F34: a masked field is Android's own password field, and
+// showing what it holds keeps the view (its focus, caret, and keyboard).
+pub(super) fn a_masked_field_shows_and_tells_no_text(instrumentation: &Instrumentation) {
+    let identity = |harness: &Harness| {
+        java(
+            Class::Probe,
+            "identity",
+            "(Landroid/view/View;)I",
+            &[Arg::Obj(&harness.expect("secret"))],
+        )
+        .int()
+    };
+    let before = on_main(move || {
+        let harness = secret(0);
+        let before = identity(&harness);
+        super::harness::keep(harness);
+        before
+    });
+    instrumentation.wait_idle();
+    let tree = instrumentation.dump_accessibility();
+    assert!(!tree.contains("hunter2"), "a screen reader is not told the password:\n{tree}");
+    let password = |tree: &str| {
+        tree.lines().any(|line| line.split('\t').nth(5).is_some_and(|flags| flags.contains('p')))
+    };
+    assert!(password(&tree), "it is told that this is a password:\n{tree}");
+    let after = on_main(move || {
+        super::harness::with_kept(|harness| {
+            harness.click("show");
+            identity(harness)
+        })
+    });
+    assert_eq!(before, after, "the same view, shown in place");
+    instrumentation.wait_idle();
+    let tree = instrumentation.dump_accessibility();
+    assert!(tree.contains("hunter2") && !password(&tree), "shown:\n{tree}");
+}
+
+// L6-F43: laying out what has not changed tells no view anything, so its
+// cost does not grow with the views.
+pub(super) fn laying_out_the_same_tree_again_calls_no_view(_: &Instrumentation) {
+    on_main(|| {
+        let calls = |rows| {
+            let harness = secret(rows);
+            harness.settle();
+            let again = || {
+                harness.with_registry(|registry| {
+                    registry.relayout(WindowId::PRIMARY).expect("laid out");
+                });
+            };
+            // The first one may still have something to say.
+            again();
+            let before = crate::jni_host::counts::calls();
+            again();
+            crate::jni_host::counts::calls() - before
+        };
+        assert_eq!(calls(10), calls(60), "calls grew with the views");
+    });
+}
+
+/// A field that leaves the container it was in, as that goes, is replaced,
+/// or stays.
+struct Mover {
+    step: u32,
+    text: String,
+}
+
+impl Component for Mover {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { step: 0, text: "typed".into() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let field = Node::text_input("field", self.text.as_str());
+        let next = Node::button("next", "Next");
+        let children = match self.step {
+            0 => vec![next, Node::column("box", [field])],
+            // Out of a container that goes.
+            1 => vec![next, field],
+            2 => vec![field, next, Node::column("other", [])],
+            // Into one, which then becomes a scrolling view: another class.
+            3 => vec![next, Node::column("other", [field])],
+            4 => vec![
+                next,
+                Node::column_with_layout(
+                    "other",
+                    [field],
+                    LayoutStyle::default(),
+                    ColumnStyle::default().overflow(Overflow::Scroll),
+                ),
+            ],
+            // Out of it as it is replaced by the plain one again.
+            _ => vec![next, Node::column("other", []), field],
+        };
+        Node::column("root", children)
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { .. } => self.step += 1,
+            Event::TextChanged { value, .. } => self.text = value,
+            _ => {}
+        }
+    }
+}
+
+// The same, while an input method is in the middle of a word.
+pub(super) fn a_field_moved_during_a_composition_goes_on_with_it(_: &Instrumentation) {
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            Mover::new(()),
+            Window::new("Mover", Size::new(360, 600)),
+        ));
+        let field = harness.expect("field");
+        java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&field)]);
+        let composing = |text: &str| {
+            java(
+                Class::Probe,
+                "composing",
+                "(Landroid/view/View;Ljava/lang/String;)Ljava/lang/String;",
+                &[Arg::Obj(&field), Arg::Str(text)],
+            )
+            .string()
+            .unwrap_or_default()
+        };
+        assert_eq!(composing("wor"), "wor");
+        harness.pump();
+        for step in 1..=5 {
+            harness.click("next");
+            harness.settle();
+            assert_eq!(composing(""), "wor", "step {step}: the word was ended");
+        }
+        // The next letter replaces the word begun, and is not added to it.
+        assert_eq!(composing("word"), "word");
+        harness.pump();
+        let text = harness.text("field").unwrap_or_default();
+        assert_eq!(text.matches("wor").count(), 1, "{text}");
+    });
+}
+
+/// A field that goes into a container: one that is hidden, or one that the
+/// same update shows. Its button says how often it lost the focus.
+struct Hider {
+    step: u32,
+    lost: u32,
+}
+
+impl Component for Hider {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { step: 0, lost: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let field = Node::text_input("field", "typed");
+        let next = Node::button("next", format!("Lost {}", self.lost));
+        let children = match self.step {
+            0 | 2 => vec![next, field, Node::column("box", []).hidden(true)],
+            1 => vec![next, Node::column("box", [field]).hidden(true)],
+            _ => vec![next, Node::column("box", [field])],
+        };
+        Node::column("root", children)
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { .. } => self.step += 1,
+            Event::FocusLost { target } if target.local_key().as_deref() == Some("field") => {
+                self.lost += 1;
+            }
+            _ => {}
+        }
+    }
+}
+
+// Android takes the focus from what it hides, and not from what is moved
+// into something hidden: the person typed where nobody can see.
+pub(super) fn a_field_moved_out_of_sight_gives_the_focus_up(_: &Instrumentation) {
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            Hider::new(()),
+            Window::new("Hider", Size::new(360, 600)),
+        ));
+        let field = harness.expect("field");
+        let view = [Arg::Obj(&field)];
+        let focus = || java(Class::Views, "focus", "(Landroid/view/View;)V", &view);
+        let focused = || java(Class::Views, "hasFocus", "(Landroid/view/View;)Z", &view).bool();
+        focus();
+        assert!(focused(), "the field has the focus");
+        harness.click("next");
+        assert!(!focused(), "a hidden field has the focus");
+        let node = harness.node("field");
+        let known =
+            harness.with_registry(|registry| registry.windows[&WindowId::PRIMARY].input.focused);
+        assert!(node.is_some() && known != node, "the node was not told");
+        assert_eq!(harness.text("next").as_deref(), Some("Lost 1"), "it hears so once");
+        harness.click("next");
+        focus();
+        assert!(focused(), "the field has the focus again");
+        // Into a container the same update shows: it keeps it.
+        harness.click("next");
+        assert!(focused(), "a field that is shown lost the focus");
+        assert_eq!(harness.text("next").as_deref(), Some("Lost 1"), "it was told so");
+    });
+}
+
+/// A field, and buttons that hide it, hide what it is in, and show both.
+/// "show" says how often the field lost the focus.
+struct Veil {
+    hidden: Option<String>,
+    lost: u32,
+}
+
+impl Component for Veil {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { hidden: None, lost: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let hidden = |key: &str| self.hidden.as_deref() == Some(key);
+        let field = Node::text_input("field", "typed").hidden(hidden("hide field"));
+        Node::column(
+            "root",
+            [
+                Node::button("show", format!("Lost {}", self.lost)),
+                Node::button("hide field", "Hide the field"),
+                Node::button("hide box", "Hide the box"),
+                Node::column("box", [field]).hidden(hidden("hide box")),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { target } => {
+                self.hidden = target.local_key();
+            }
+            Event::FocusLost { target } if target.local_key().as_deref() == Some("field") => {
+                self.lost += 1;
+            }
+            _ => {}
+        }
+    }
+}
+
+// Android takes the focus from what a render hides while nobody listens: the
+// node heard nothing, and went on being the one keys were for.
+pub(super) fn a_field_a_render_hides_hears_that_it_lost_the_focus(_: &Instrumentation) {
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            Veil::new(()),
+            Window::new("Veil", Size::new(360, 600)),
+        ));
+        let field = [Arg::Obj(&harness.expect("field"))];
+        let node = harness.node("field");
+        assert!(node.is_some(), "the field is in the tree");
+        let known =
+            || harness.with_registry(|registry| registry.windows[&WindowId::PRIMARY].input.focused);
+        for (hide, lost) in [("hide field", "Lost 1"), ("hide box", "Lost 2")] {
+            harness.click("show");
+            java(Class::Views, "focus", "(Landroid/view/View;)V", &field);
+            harness.pump();
+            assert_eq!(known(), node, "the field has the focus");
+            harness.click(hide);
+            assert_eq!(harness.text("show").as_deref(), Some(lost), "{hide}: it hears so once");
+            assert_ne!(known(), node, "{hide}: keys are for it still");
+            // Core would tell the node now if it took it for the focused one.
+            harness.with_application(|application| {
+                application.adopt_focus(WindowId::PRIMARY, None);
+            });
+            harness.click("show");
+            assert_eq!(harness.text("show").as_deref(), Some(lost), "{hide}: core has it focused");
+        }
+    });
+}
+
+// The old view stayed in the window, owned by nothing, when the new one
+// could not be made.
+pub(super) fn a_view_that_cannot_be_replaced_is_not_left_behind(_: &Instrumentation) {
+    on_main(|| {
+        crate::register_foreign("suite.none", Size::new(10, 10), |_| None);
+        let harness = Harness::launch(Application::new(
+            Hider::new(()),
+            Window::new("Hider", Size::new(360, 600)),
+        ));
+        let field = harness.expect("field");
+        let attached =
+            || crate::jni_host::call(&field, "isAttachedToWindow", "()Z", &[]).is_ok_and(Ret::bool);
+        assert!(attached());
+        let tree = Node::column(
+            "root",
+            [
+                Node::button("next", "Next"),
+                Node::foreign("field", "suite.none", LayoutStyle::default()),
+                Node::column("box", []).hidden(true),
+            ],
+        );
+        // By the renderer alone: a render that fails ends the application,
+        // and its views with it.
+        let failed = harness.with_registry(|registry| {
+            let runtime = registry.windows.get_mut(&WindowId::PRIMARY).expect("the window");
+            let (size, root) = (runtime.size, runtime.root.clone().expect("its root"));
+            let renderer = runtime.renderer.as_mut().expect("its views");
+            let theme = renderer.theme.clone();
+            renderer
+                .render(&tree, &theme, LayoutDirection::Ltr, &root, size, |_, _| Vec::new())
+                .is_err()
+        });
+        assert!(failed, "no view can be made");
+        assert!(!attached(), "the old view is still in the window");
+    });
+}
+
+// Moves were applied after removals: the field left the window with the
+// container, and the keyboard with it.
+pub(super) fn a_focused_field_outlives_the_container_it_leaves(_: &Instrumentation) {
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            Mover::new(()),
+            Window::new("Mover", Size::new(360, 600)),
+        ));
+        let field = harness.expect("field");
+        let view = [Arg::Obj(&field)];
+        java(Class::Views, "focus", "(Landroid/view/View;)V", &view);
+        let focused = || java(Class::Views, "hasFocus", "(Landroid/view/View;)Z", &view).bool();
+        let same = |harness: &Harness| {
+            let identity = |view: &JavaRef| {
+                java(Class::Probe, "identity", "(Landroid/view/View;)I", &[Arg::Obj(view)]).int()
+            };
+            identity(&harness.expect("field")) == identity(&field)
+        };
+        assert!(focused(), "the field has the focus");
+        for step in 1..=5 {
+            harness.click("next");
+            harness.settle();
+            assert!(same(&harness), "step {step}: another view");
+            assert!(focused(), "step {step}: the focus went");
+            assert_eq!(harness.text("field").as_deref(), Some("typed"), "step {step}");
+        }
+    });
+}
+
+// The secret was in the field when it was unmasked to show something else,
+// for whatever listens to the text to be told.
+pub(super) fn a_field_is_emptied_before_it_is_unmasked(_: &Instrumentation) {
+    on_main(|| {
+        let harness = secret(0);
+        let heard = java(
+            Class::Probe,
+            "heardUnmasked",
+            "(Landroid/view/View;Ljava/lang/String;)Ljava/lang/String;",
+            &[Arg::Obj(&harness.expect("secret")), Arg::Str("shown")],
+        )
+        .string()
+        .unwrap_or_default();
+        assert!(heard.contains("shown") && !heard.contains("hunter2"), "{heard:?}");
+    });
+}
+
+struct TenThousand;
+
+impl Component for TenThousand {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "root",
+            [Node::list_box("list", (0..10_000).map(|row| format!("{row}")), None)],
+        )
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+// Plan 6.6, appendix D8: 10,000 strings go to Java in one array without
+// 10,000 local references standing. CheckJNI (`tools/android-device-test.sh`
+// turns it on) ends the process when a table overflows, which since API 26
+// it no longer does at 512, so an older table alone would show it red.
+pub(super) fn a_list_of_ten_thousand_items_is_handed_over(_: &Instrumentation) {
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            TenThousand,
+            Window::new("Long", Size::new(360, 600)),
+        ));
+        let count = crate::jni_host::call(&harness.expect("list"), "getCount", "()I", &[])
+            .map_or(0, Ret::int);
+        assert_eq!(count, 10_000);
+    });
+}
+
+/// The device harness as a conformance host, with the instrumentation.
+struct AndroidHost(JavaRef);
 
 struct AndroidDriver<'a> {
     harness: &'a Harness,
     /// What [`Driver::input_method`] asked each node's view for.
     connections: HashMap<String, JavaRef>,
+    instrumentation: JavaRef,
 }
 
 impl Driver for AndroidDriver<'_> {
@@ -571,6 +1019,14 @@ impl Driver for AndroidDriver<'_> {
         let until = std::time::Instant::now() + duration;
         while std::time::Instant::now() < until {
             self.harness.pump();
+            // The looper is not idle until they return either: the callback
+            // the backend asked for is run here.
+            let asked = self.harness.with_registry(|registry| {
+                registry.idle_asked.load(std::sync::atomic::Ordering::Acquire)
+            });
+            if asked {
+                crate::backend::idle();
+            }
             std::thread::sleep(Duration::from_millis(2));
         }
         // The suites run on the main looper, so Choreographer calls nothing
@@ -594,6 +1050,9 @@ impl Driver for AndroidDriver<'_> {
     }
 
     fn top(&self, key: &str) -> Result<i32, Unsupported> {
+        // Where it was told to be, once laid out: the looper would do that
+        // before it draws.
+        self.harness.settle();
         // Its offset in each parent up to the root, less what each scrolled.
         let int = |view: &JavaRef, method: &str| {
             crate::jni_host::call(view, method, "()I", &[]).map_or(0, Ret::int)
@@ -710,19 +1169,85 @@ impl Driver for AndroidDriver<'_> {
         Ok(None)
     }
 
-    // Lifecycle, hover and drag are declared gaps (U38 re-review 1, R4): a
-    // driver must enter through `RnActivity` and `RnPointer`, as the
-    // system's own calls do, not through the backend entry points below them.
+    // These enter through `RnActivity`, `RnLayout` and `RnPointer`, as the
+    // system's own calls do, not through the backend entry points below them
+    // (U38 re-review 1, R4).
 
-    // An input method composes through the field's own InputConnection
-    // (`onCreateInputConnection`), the object the system's keyboard holds.
-    fn compose(&mut self, key: &str, preedit: &str, commit: &str) -> Result<(), Unsupported> {
-        let field = self.at_end(key);
-        let connection = input_connection(key, &field);
-        for (method, text) in [("setComposingText", preedit), ("commitText", commit)] {
-            self.say(key, &connection, method, text);
-        }
+    // The root laid out at another size, as a resized window's is. Nothing
+    // else lays it out before the suite has looked: the suites keep the main
+    // thread.
+    fn resize(&mut self, size: Size) -> Result<(), Unsupported> {
+        let root = self.harness.root().ok_or(Unsupported)?;
+        let density = self.harness.density();
+        let width = to_px(i32::try_from(size.width).unwrap_or(i32::MAX), density);
+        let height = to_px(i32::try_from(size.height).unwrap_or(i32::MAX), density);
+        crate::jni_host::call(
+            &root,
+            "layout",
+            "(IIII)V",
+            &[Arg::Int(0), Arg::Int(0), Arg::Int(width), Arg::Int(height)],
+        )
+        .unwrap_or_else(|error| panic!("the root took another size: {error}"));
+        self.harness.pump();
         Ok(())
+    }
+
+    // `Instrumentation.callActivityOnPause` and `callActivityOnResume`: what
+    // the system's own activity thread calls to pause and resume one.
+    fn lifecycle(&mut self, lifecycle: Lifecycle) -> Result<(), Unsupported> {
+        let method = match lifecycle {
+            Lifecycle::Suspending => "callActivityOnPause",
+            Lifecycle::Resuming => "callActivityOnResume",
+            _ => return Err(Unsupported),
+        };
+        crate::jni_host::call(
+            &self.instrumentation,
+            method,
+            "(Landroid/app/Activity;)V",
+            &[Arg::Obj(&super::harness::test_activity())],
+        )
+        .unwrap_or_else(|error| panic!("{method}: {error}"));
+        self.harness.pump();
+        Ok(())
+    }
+
+    // The callback the system invokes for back. The suite's activity is not
+    // the launcher's, so back asks its window to close.
+    fn request_close(&mut self) -> Result<(), Unsupported> {
+        let asked = java(
+            Class::Probe,
+            "back",
+            "(Ldev/rustnative/android/RnActivity;)Z",
+            &[Arg::Obj(&super::harness::test_activity())],
+        )
+        .bool();
+        assert!(asked, "the activity keeps back while it would leave the window");
+        self.harness.pump();
+        Ok(())
+    }
+
+    fn hover(&mut self, key: &str) -> Result<(), Unsupported> {
+        self.mouse(key, (0, 0), ACTION_HOVER_ENTER, 0, 0);
+        self.mouse(key, (0, 0), ACTION_HOVER_MOVE, 0, 8);
+        Ok(())
+    }
+
+    // What a mouse's press, drag and release send: the button's own events
+    // between the contact's.
+    fn drag(&mut self, key: &str, dx: i32, dy: i32) -> Result<(), Unsupported> {
+        self.mouse(key, (0, 0), ACTION_DOWN, BUTTON_PRIMARY, 0);
+        self.mouse(key, (0, 0), ACTION_BUTTON_PRESS, BUTTON_PRIMARY, 0);
+        self.mouse(key, (dx / 2, dy / 2), ACTION_MOVE, BUTTON_PRIMARY, 8);
+        self.mouse(key, (dx, dy), ACTION_MOVE, BUTTON_PRIMARY, 16);
+        self.mouse(key, (dx, dy), ACTION_BUTTON_RELEASE, 0, 24);
+        self.mouse(key, (dx, dy), ACTION_UP, 0, 24);
+        Ok(())
+    }
+
+    // The field reports each step of a composition as its text, as a keyboard
+    // that composes every word needs (`gaps`).
+    fn compose(&mut self, _key: &str, _preedit: &str, _commit: &str) -> Result<(), Unsupported> {
+        Err(Unsupported)
     }
 
     // The same connection for each step, as the system's keyboard holds it,
@@ -750,45 +1275,19 @@ impl Driver for AndroidDriver<'_> {
         Ok(())
     }
 
-    // The field's own Paste (`onTextContextMenuItem(android.R.id.paste)`)
-    // from the system clipboard, which is put back as it was afterwards.
+    // What the field's own Paste does, without the person's clipboard where
+    // Android can (`RnProbe.paste`).
     fn paste(&mut self, key: &str, text: &str) -> Result<(), Unsupported> {
-        const PASTE: i32 = 0x0102_0022;
         let field = self.at_end(key);
-        let clipboard = call_obj(
-            &super::harness::test_activity(),
-            "getSystemService",
-            "(Ljava/lang/String;)Ljava/lang/Object;",
-            &[Arg::Str("clipboard")],
+        let pasted = java(
+            Class::Probe,
+            "paste",
+            "(Landroid/widget/TextView;Ljava/lang/String;)Z",
+            &[Arg::Obj(&field), Arg::Str(text)],
         )
-        .expect("the clipboard service");
-        let previous = call_obj(&clipboard, "getPrimaryClip", "()Landroid/content/ClipData;", &[]);
-        let clip = static_obj(
-            "android/content/ClipData",
-            "newPlainText",
-            "(Ljava/lang/CharSequence;Ljava/lang/CharSequence;)Landroid/content/ClipData;",
-            &[Arg::Str("conformance"), Arg::Str(text)],
-        );
-        let set = |clip: &JavaRef| {
-            crate::jni_host::call(
-                &clipboard,
-                "setPrimaryClip",
-                "(Landroid/content/ClipData;)V",
-                &[Arg::Obj(clip)],
-            )
-            .is_ok()
-        };
-        assert!(set(&clip), "the clipboard took the text");
-        let pasted =
-            crate::jni_host::call(&field, "onTextContextMenuItem", "(I)Z", &[Arg::Int(PASTE)])
-                .is_ok_and(Ret::bool);
+        .bool();
         self.harness.pump();
-        let restored = match &previous {
-            Some(previous) => set(previous),
-            None => crate::jni_host::call(&clipboard, "clearPrimaryClip", "()V", &[]).is_ok(),
-        };
         assert!(pasted, "`{key}` took the paste");
-        assert!(restored, "the clipboard is put back");
         Ok(())
     }
 
@@ -822,6 +1321,15 @@ impl Driver for AndroidDriver<'_> {
 }
 
 const KEYCODE_TAB: i32 = 61;
+// `MotionEvent` actions and its first button.
+const ACTION_DOWN: i32 = 0;
+const ACTION_UP: i32 = 1;
+const ACTION_MOVE: i32 = 2;
+const ACTION_HOVER_MOVE: i32 = 7;
+const ACTION_HOVER_ENTER: i32 = 9;
+const ACTION_BUTTON_PRESS: i32 = 11;
+const ACTION_BUTTON_RELEASE: i32 = 12;
+const BUTTON_PRIMARY: i32 = 1;
 const META_SHIFT_ON: i32 = 0x1;
 const META_ALT_ON: i32 = 0x2;
 const META_CTRL_ON: i32 = 0x1000;
@@ -839,6 +1347,30 @@ impl AndroidDriver<'_> {
         )
         .is_ok_and(Ret::bool);
         assert!(done, "`{key}` took {method}");
+        self.harness.pump();
+    }
+
+    /// One event of a mouse at `at` (dp from the middle of `key`), `millis`
+    /// after the first, handed to the activity as its window hands it.
+    fn mouse(&self, key: &str, at: (i32, i32), action: i32, buttons: i32, millis: i64) {
+        const START: i64 = 1_000;
+        #[allow(clippy::cast_precision_loss, reason = "a few pixels")]
+        let px = |length: i32| to_px(length, self.harness.density()) as f32;
+        java(
+            Class::Probe,
+            "mouse",
+            "(Ldev/rustnative/android/RnActivity;Landroid/view/View;FFIIJJ)Z",
+            &[
+                Arg::Obj(&super::harness::test_activity()),
+                Arg::Obj(&self.harness.expect(key)),
+                Arg::Float(px(at.0)),
+                Arg::Float(px(at.1)),
+                Arg::Int(action),
+                Arg::Int(buttons),
+                Arg::Long(START),
+                Arg::Long(START + millis),
+            ],
+        );
         self.harness.pump();
     }
 
@@ -884,14 +1416,6 @@ fn new_object(class: &str, signature: &str, args: &[Arg<'_>]) -> JavaRef {
         .unwrap_or_else(|error| panic!("cannot make a {class}: {error}"))
 }
 
-/// Calls the static `method` of `class`, for an object result.
-fn static_obj(class: &str, method: &str, signature: &str, args: &[Arg<'_>]) -> JavaRef {
-    crate::jni_host::call_static_of(class, method, signature, args)
-        .ok()
-        .and_then(Ret::obj)
-        .unwrap_or_else(|| panic!("{class}.{method} gave nothing"))
-}
-
 impl ConformanceHost for AndroidHost {
     fn name(&self) -> &'static str {
         "android"
@@ -903,10 +1427,18 @@ impl ConformanceHost for AndroidHost {
         F: Fn() -> C + 'static,
     {
         let harness = Harness::launch(Application::new(root(), window));
-        script(&mut AndroidDriver { harness: &harness, connections: HashMap::new() });
+        let instrumentation = self.0.clone();
+        script(&mut AndroidDriver {
+            harness: &harness,
+            connections: HashMap::new(),
+            instrumentation,
+        });
     }
 }
 
-pub(super) fn the_shared_guarantee_suites_hold_on_android(_: &Instrumentation) {
-    on_main(|| rustnative_conformance::suites::all(&mut AndroidHost));
+pub(super) fn the_shared_guarantee_suites_hold_on_android(instrumentation: &Instrumentation) {
+    // Tab moves the focus out of touch mode, which an earlier test's tap leaves on.
+    let _keys = instrumentation.touch_mode(false);
+    let instrumentation = instrumentation.0.clone();
+    on_main(|| rustnative_conformance::suites::all(&mut AndroidHost(instrumentation)));
 }

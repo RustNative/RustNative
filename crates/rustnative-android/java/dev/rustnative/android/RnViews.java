@@ -35,13 +35,17 @@ import java.nio.ByteBuffer;
 /**
  * Creates the platform widget each node kind is realized as, wires its
  * listeners to {@link RnBridge#nativeViewEvent}, and applies the changes
- * Rust makes to it. Every method runs on the main thread, and Rust mutes
- * listeners ({@link RnBridge#muted}) around its own changes.
+ * Rust makes to it. Every method runs on the main thread, and what a
+ * listener reports while Rust is making a change is dropped there
+ * ({@code echo.rs}).
  */
 final class RnViews {
     private RnViews() {}
 
-    /** What every realized view carries: its window, its tag, and its kind. */
+    /**
+     * What every realized view carries: the number of the activity it is in
+     * ({@link RnActivity#window}), its tag, and its kind.
+     */
     static final class Tag {
         final long window;
         final int tag;
@@ -54,6 +58,16 @@ final class RnViews {
         long max;
         /** The date Rust last set, as yyyymmdd. */
         int date;
+        /** How often core ended what was composed here ({@link RnInput#restart}). */
+        int ended;
+        /** Where a finger went down on a custom text target, while it may be a tap. */
+        float downX;
+        float downY;
+        boolean tapping;
+        /** A custom text target's caret: left, top, right, bottom (px). */
+        float[] caret;
+        /** What accessibility services are told of the view (null: nothing said). */
+        RnAccess.Delegate access;
 
         Tag(long window, int tag, int kind) {
             this.window = window;
@@ -68,7 +82,8 @@ final class RnViews {
     }
 
     static void report(Tag tag, int event, long a, long b, String text) {
-        if (!RnBridge.muted) {
+        // A prototype that only measures (RnMeasure) is nobody's view.
+        if (tag.tag >= 0) {
             RnBridge.nativeViewEvent(tag.window, tag.tag, event, a, b, text);
         }
     }
@@ -227,7 +242,7 @@ final class RnViews {
                 break;
         }
         view.setTag(tag);
-        if (kind != Rn.CONTAINER && kind != Rn.SCROLL) {
+        if (kind != Rn.SCROLL) {
             view.setOnFocusChangeListener(new View.OnFocusChangeListener() {
                 @Override
                 public void onFocusChange(View v, boolean focused) {
@@ -266,10 +281,7 @@ final class RnViews {
             edit.setSingleLine(false);
         } else {
             edit.setSingleLine(true);
-            if (kind == Rn.PASSWORD) {
-                edit.setInputType(InputType.TYPE_CLASS_TEXT
-                    | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-            }
+            setMasked(edit, kind == Rn.PASSWORD);
         }
         edit.addTextChangedListener(new TextWatcher() {
             @Override
@@ -429,12 +441,6 @@ final class RnViews {
 
     // ---- Drag and drop. ----
 
-    /**
-     * Makes {@code view} a drop target (or not). Each step of a drag over it
-     * is reported as {@code Rn.EV_DRAG} with {@code a} 1 enter, 2 over,
-     * 3 leave, 4 drop, the position packed in {@code b}, and the data as
-     * text then URIs, separated by U+0001.
-     */
     /** The pointer icon a hovering mouse or stylus shows (0: the view's own). */
     static void setCursor(View view, int type) {
         if (android.os.Build.VERSION.SDK_INT >= 24) {
@@ -449,6 +455,12 @@ final class RnViews {
             && view.getPointerIcon().equals(android.view.PointerIcon.getSystemIcon(view.getContext(), type));
     }
 
+    /**
+     * Makes {@code view} a drop target (or not). Each step of a drag over it
+     * is reported as {@code Rn.EV_DRAG} with {@code a} 1 enter, 2 over,
+     * 3 leave, 4 drop, the position packed in {@code b}, and a drop's data
+     * as {@link RnDocuments#dropped} describes it.
+     */
     static void setDropTarget(final View view, boolean on) {
         final Tag tag = tagOf(view);
         if (!on || tag == null) {
@@ -477,7 +489,7 @@ final class RnViews {
                             ((Activity) v.getContext()).requestDragAndDropPermissions(event);
                         }
                         RnBridge.nativeViewEvent(tag.window, tag.tag, Rn.EV_DRAG, 4, position,
-                            describe(event.getClipData(), v.getContext()));
+                            RnDocuments.dropped(v.getContext(), event.getClipData()));
                         return true;
                     }
                     default:
@@ -485,23 +497,6 @@ final class RnViews {
                 }
             }
         });
-    }
-
-    /** Dropped data as text then URIs, separated by U+0001. */
-    static String describe(android.content.ClipData clip, Context context) {
-        StringBuilder text = new StringBuilder();
-        StringBuilder uris = new StringBuilder();
-        if (clip != null) {
-            for (int i = 0; i < clip.getItemCount(); i++) {
-                android.content.ClipData.Item item = clip.getItemAt(i);
-                if (item.getUri() != null) {
-                    uris.append('\u0001').append(item.getUri());
-                } else if (item.getText() != null) {
-                    text.append(item.coerceToText(context));
-                }
-            }
-        }
-        return text.toString() + uris;
     }
 
     // ---- Changes. ----
@@ -523,6 +518,82 @@ final class RnViews {
                 }
             }
         }
+    }
+
+    /**
+     * Gives a single-line field its text, masked or not. One that is no
+     * longer masked is emptied first, unless what it holds is what it shall
+     * show.
+     */
+    static void setSecret(View view, boolean masked, String text) {
+        EditText edit = (EditText) view;
+        if (!masked && !edit.getText().toString().equals(text)
+            && edit.getTransformationMethod()
+                instanceof android.text.method.PasswordTransformationMethod) {
+            edit.setText("");
+        }
+        setMasked(view, masked);
+        setText(view, text);
+    }
+
+    /**
+     * Masks a single-line field, or shows its text again. A password's
+     * input type is what makes the text dots, keeps it out of the
+     * clipboard, the keyboard's learning, and other processes' view of the
+     * field, and says "password" to a screen reader.
+     */
+    static void setMasked(View view, boolean masked) {
+        EditText edit = (EditText) view;
+        int type = InputType.TYPE_CLASS_TEXT
+            | (masked ? InputType.TYPE_TEXT_VARIATION_PASSWORD : 0);
+        if (edit.getInputType() == type) {
+            return;
+        }
+        // Changing the type resets the font and the caret: they are kept.
+        android.graphics.Typeface face = edit.getTypeface();
+        int start = edit.getSelectionStart();
+        int end = edit.getSelectionEnd();
+        edit.setInputType(type);
+        edit.setTypeface(face);
+        if (start >= 0 && end >= 0) {
+            edit.setSelection(start, end);
+        }
+    }
+
+    /**
+     * Takes off {@code view} what the row leaving it put there, and answers
+     * whether another row may have the view (`realization.rs`, `park`). No
+     * mapper runs. Not one the person is in, which is typing or being read
+     * there; nor one holding a secret, or anything typed it cannot be
+     * emptied of. {@code mapped}: a mapper may run instead of the code that
+     * would write the next row's text.
+     */
+    static boolean undress(View view, boolean mapped) {
+        Tag tag = tagOf(view);
+        if (tag == null || tag.kind == Rn.PASSWORD || view.hasFocus() || !RnAccess.clear(view)) {
+            return false;
+        }
+        tag.caret = null;
+        if (view instanceof EditText) {
+            EditText edit = (EditText) view;
+            if (edit.getTransformationMethod()
+                instanceof android.text.method.PasswordTransformationMethod) {
+                return false;
+            }
+            // Setting the text also forgets what could be undone.
+            edit.setText("");
+            if (edit.length() != 0) {
+                return false;
+            }
+        } else if (mapped) {
+            setText(view, "");
+        }
+        if (view instanceof ListView) {
+            ((ListView) view).setSelection(0);
+        } else if (tag.kind == Rn.SCROLL) {
+            scrollTo(view, 0, 0);
+        }
+        return true;
     }
 
     static void setHint(View view, String hint) {
@@ -650,6 +721,16 @@ final class RnViews {
         return view.isFocused();
     }
 
+    /**
+     * The number of the node's view that has the focus under {@code root};
+     * -1 for none, for a scroll container, and for a view that is no node's.
+     */
+    static int focusedTag(View root) {
+        View focused = root.findFocus();
+        Tag tag = focused == null ? null : tagOf(focused);
+        return tag == null || tag.kind == Rn.SCROLL ? -1 : tag.tag;
+    }
+
     /** Gives {@code view} input focus. */
     static void focus(View view) {
         if (!view.isFocusable()) {
@@ -658,10 +739,21 @@ final class RnViews {
         view.requestFocus();
     }
 
-    static void setFocusable(View view, boolean focusable) {
+    /**
+     * Whether a container or a canvas can take the focus: with keys, and,
+     * when it takes {@code text}, by a tap too ({@link RnInput#touched}).
+     */
+    static void setFocusable(View view, boolean focusable, boolean text) {
+        boolean touch = focusable && text;
+        if (view instanceof RnCanvasView && !touch && !view.isFocusableInTouchMode()) {
+            // Not a text target, before or now: as it was.
+            return;
+        }
         if (view.isFocusable() != focusable) {
             view.setFocusable(focusable);
-            view.setFocusableInTouchMode(focusable && !(view instanceof RnLayout));
+        }
+        if (view.isFocusableInTouchMode() != touch) {
+            view.setFocusableInTouchMode(touch);
         }
     }
 
@@ -689,7 +781,6 @@ final class RnViews {
         return view.getClass().getName();
     }
 
-    /** A view's text, for tests. */
     // ---- Inspection (`inspect.rs`). ----
 
     /** {@code view}'s bounds in {@code root}, in pixels. */

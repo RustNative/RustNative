@@ -6,7 +6,7 @@
 //! | Column, Row | `RnLayout`; inside a `ScrollView`/`HorizontalScrollView` when it scrolls |
 //! | Label | `TextView` |
 //! | Button | `Button` |
-//! | `TextInput` | single-line `EditText` |
+//! | `TextInput` | single-line `EditText`; of a password's input type while its node is masked |
 //! | `TabBar` | `RnTabs`: a row of tabs reported as `TabWidget` |
 //! | Checkbox | `CheckBox` |
 //! | Radio | `RadioButton` (exclusive through the framework) |
@@ -25,8 +25,8 @@
 //! | Surface | `RnSurfaceView` (a `SurfaceView`) |
 //!
 //! The views' listeners are wired in Java (`RnViews.create`) and report
-//! through `RnBridge.nativeViewEvent` with the view's tag; the backend
-//! mutes them around its own changes (`RnBridge.muted`).
+//! through `RnBridge.nativeViewEvent` with the view's tag; what they report
+//! of the backend's own changes is dropped (`echo`).
 
 use rustnative_core::{Control, NodeKind, Overflow, TreeNode};
 
@@ -130,6 +130,7 @@ pub(crate) fn java_kind(node: &TreeNode) -> i32 {
     match node.kind {
         NodeKind::Label => protocol::LABEL,
         NodeKind::Button => protocol::BUTTON,
+        NodeKind::TextInput if node.masked => protocol::PASSWORD,
         NodeKind::TextInput => protocol::TEXT_INPUT,
         NodeKind::Canvas => protocol::CANVAS,
         NodeKind::Surface => protocol::SURFACE,
@@ -190,6 +191,8 @@ pub(crate) fn create(
         style: None,
         drop: false,
         cursor: None,
+        told: std::rc::Rc::default(),
+        mappers: std::collections::BTreeSet::new(),
     };
     update(&object, node)?;
     Ok(object)
@@ -201,8 +204,23 @@ pub(crate) fn create(
 pub(crate) fn update(object: &HostObject, node: &TreeNode) -> Result<(), Error> {
     let view = &object.view;
     match node.kind {
-        NodeKind::Label | NodeKind::Button | NodeKind::TextInput => {
+        NodeKind::Label | NodeKind::Button => {
             set_text(view, node.text.as_deref().unwrap_or_default())?;
+        }
+        NodeKind::TextInput => {
+            // The field is never unmasked with a text in it that the
+            // unmasked one does not show: whatever hears of a change is told
+            // the text before it too. In place, so a "show password" button
+            // keeps the field's focus and caret.
+            views(
+                "setSecret",
+                &format!("({VIEW}ZLjava/lang/String;)V"),
+                &[
+                    Arg::Obj(view),
+                    Arg::Bool(node.masked),
+                    Arg::Str(node.text.as_deref().unwrap_or_default()),
+                ],
+            )?;
         }
         NodeKind::Canvas => {
             let commands = node.draw_list.as_ref().map(crate::canvas::encode).unwrap_or_default();
@@ -316,24 +334,35 @@ pub(crate) fn set_alpha(view: &JavaRef, alpha: f32) -> Result<(), Error> {
     views("setAlpha", &format!("({VIEW}F)V"), &[Arg::Obj(view), Arg::Float(alpha)])
 }
 
-pub(crate) fn set_focusable(view: &JavaRef, focusable: bool) -> Result<(), Error> {
-    views("setFocusable", &format!("({VIEW}Z)V"), &[Arg::Obj(view), Arg::Bool(focusable)])
+/// Whether a container or canvas can take the focus, and, for one that
+/// takes text, by a tap.
+pub(crate) fn set_focusable(view: &JavaRef, focusable: bool, text: bool) -> Result<(), Error> {
+    let args = [Arg::Obj(view), Arg::Bool(focusable), Arg::Bool(text)];
+    views("setFocusable", &format!("({VIEW}ZZ)V"), &args)
 }
 
 pub(crate) fn set_direction(view: &JavaRef, right_to_left: bool) -> Result<(), Error> {
     views("setDirection", &format!("({VIEW}Z)V"), &[Arg::Obj(view), Arg::Bool(right_to_left)])
 }
 
-/// Places `view` in its container at `(x, y)` with size `width` × `height`,
+/// Places `object`'s view in its container at `(x, y)` with size `width` × `height`,
 /// in pixels.
-pub(crate) fn place(view: &JavaRef, x: i32, y: i32, width: i32, height: i32) -> Result<(), Error> {
-    call_static(
-        Class::Layout,
-        "place",
-        "(Landroid/view/View;IIII)V",
-        &[Arg::Obj(view), Arg::Int(x), Arg::Int(y), Arg::Int(width), Arg::Int(height)],
-    )
-    .map(|_| ())
+pub(crate) fn place(
+    object: &HostObject,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> Result<(), Error> {
+    object.told.frame([x, y, width, height], |[x, y, width, height]| {
+        call_static(
+            Class::Layout,
+            "place",
+            "(Landroid/view/View;IIII)V",
+            &[Arg::Obj(&object.view), Arg::Int(x), Arg::Int(y), Arg::Int(width), Arg::Int(height)],
+        )
+        .map(|_| ())
+    })
 }
 
 /// Puts `child` into `parent` at `index` (-1: the end); a no-op when it is
@@ -384,6 +413,28 @@ pub(crate) fn frame(view: &JavaRef) -> [i32; 4] {
         *slot = value;
     }
     out
+}
+
+/// Takes off a view what the row leaving it put there (`RnViews.undress`);
+/// whether another row may have it.
+pub(crate) fn undress(object: &HostObject) -> bool {
+    // These open a window of their own, a list or a dialog, which would go
+    // on answering for the next row; a surface is one application's to draw
+    // on until it is told otherwise; a foreign view is one factory's.
+    if matches!(
+        object.java_kind,
+        protocol::SELECT | protocol::DATE | protocol::SURFACE | protocol::FOREIGN
+    ) {
+        return false;
+    }
+    let mapped = !object.mappers.is_empty();
+    call_static(
+        Class::Views,
+        "undress",
+        "(Landroid/view/View;Z)Z",
+        &[Arg::Obj(&object.view), Arg::Bool(mapped)],
+    )
+    .is_ok_and(crate::jni_host::Ret::bool)
 }
 
 #[cfg(feature = "device-tests")]

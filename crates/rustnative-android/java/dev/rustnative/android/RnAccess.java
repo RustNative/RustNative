@@ -76,6 +76,9 @@ final class RnAccess {
         float current;
         View labeledBy;
         Rect bounds = new Rect();
+        /** A virtual element's id, and that of the one it is in (-1: the view). */
+        int virtual;
+        int parent;
 
         void apply(View host, AccessibilityNodeInfo info) {
             if (className != null) {
@@ -98,15 +101,8 @@ final class RnAccess {
                     info.setTooltipText(description);
                 }
             }
-            String stateText = state;
-            if ((flags & REQUIRED) != 0) {
-                stateText = stateText == null ? "Required" : stateText + ", required";
-            }
-            if ((flags & BUSY) != 0) {
-                stateText = stateText == null ? "Busy" : stateText + ", busy";
-            }
-            if (stateText != null && Build.VERSION.SDK_INT >= 30) {
-                info.setStateDescription(stateText);
+            if (state != null && Build.VERSION.SDK_INT >= 30) {
+                info.setStateDescription(state);
             }
             if ((flags & CHECKABLE) != 0) {
                 info.setCheckable(true);
@@ -255,13 +251,33 @@ final class RnAccess {
     }
 
     static Delegate delegate(View view, long window, int tag) {
-        View.AccessibilityDelegate current = view.getAccessibilityDelegate();
-        if (current instanceof Delegate) {
-            return (Delegate) current;
+        // Kept in the view's tag: a view tells its delegate only from API 29.
+        RnViews.Tag held = RnViews.tagOf(view);
+        if (held.access == null) {
+            held.access = new Delegate(window, tag);
+            view.setAccessibilityDelegate(held.access);
         }
-        Delegate delegate = new Delegate(window, tag);
-        view.setAccessibilityDelegate(delegate);
-        return delegate;
+        return held.access;
+    }
+
+    /**
+     * Takes off {@code view} all the model said of it, for another node to
+     * have it. False, and nothing done, while a service may hold on to it:
+     * it reads the view now, or knows elements of it by their numbers.
+     */
+    static boolean clear(View view) {
+        RnViews.Tag held = RnViews.tagOf(view);
+        if (view.isAccessibilityFocused() || (held.access != null && held.access.provider != null)) {
+            return false;
+        }
+        held.access = null;
+        view.setAccessibilityDelegate(null);
+        view.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_NONE);
+        view.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        if (Build.VERSION.SDK_INT >= 28) {
+            view.setAccessibilityPaneTitle(null);
+        }
+        return true;
     }
 
     /**
@@ -329,13 +345,13 @@ final class RnAccess {
     /**
      * Sets the virtual elements of {@code view}: per element, its strings
      * (class name, role, name, description, state, id), ints (flags, index,
-     * size), bounds (left, top, right, bottom in the view's pixels), and
+     * size, its id, the id of the element it is in or -1), bounds (left, top, right, bottom in the view's pixels), and
      * floats (min, max, current).
      */
     static void setElements(View view, long window, int tag, String[] strings, int[] ints,
         int[] bounds, float[] floats) {
         Delegate delegate = delegate(view, window, tag);
-        int count = ints.length / 3;
+        int count = ints.length / 5;
         if (count == 0) {
             delegate.provider = null;
             return;
@@ -352,9 +368,11 @@ final class RnAccess {
             spec.description = said(strings[i * 6 + 3]);
             spec.state = said(strings[i * 6 + 4]);
             spec.id = said(strings[i * 6 + 5]);
-            spec.flags = ints[i * 3];
-            spec.index = ints[i * 3 + 1];
-            spec.size = ints[i * 3 + 2];
+            spec.flags = ints[i * 5];
+            spec.index = ints[i * 5 + 1];
+            spec.size = ints[i * 5 + 2];
+            spec.virtual = ints[i * 5 + 3];
+            spec.parent = ints[i * 5 + 4];
             spec.bounds = new Rect(bounds[i * 4], bounds[i * 4 + 1], bounds[i * 4 + 2],
                 bounds[i * 4 + 3]);
             spec.min = floats[i * 3];
@@ -363,7 +381,12 @@ final class RnAccess {
             elements.add(spec);
         }
         delegate.provider.elements = elements;
-        view.sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+        if (view.getParent() != null) {
+            // The platform sends these at most every 100 ms, however often
+            // an animated canvas changes.
+            view.getParent().notifySubtreeAccessibilityStateChanged(view, view,
+                AccessibilityEvent.CONTENT_CHANGE_TYPE_SUBTREE);
+        }
     }
 
     /** Exposes a view's virtual elements as virtual views. */
@@ -379,22 +402,43 @@ final class RnAccess {
             this.delegate = delegate;
         }
 
+        /** The element with id {@code virtualId}, or null: it is gone. */
+        Spec element(int virtualId) {
+            for (Spec spec : elements) {
+                if (spec.virtual == virtualId) {
+                    return spec;
+                }
+            }
+            return null;
+        }
+
+        private void addChildren(AccessibilityNodeInfo info, int parent) {
+            for (Spec spec : elements) {
+                if (spec.parent == parent) {
+                    info.addChild(host, spec.virtual);
+                }
+            }
+        }
+
         @Override
         public AccessibilityNodeInfo createAccessibilityNodeInfo(int virtualId) {
             if (virtualId == View.NO_ID) {
                 AccessibilityNodeInfo info = AccessibilityNodeInfo.obtain(host);
                 host.onInitializeAccessibilityNodeInfo(info);
-                for (int i = 0; i < elements.size(); i++) {
-                    info.addChild(host, i);
-                }
+                addChildren(info, -1);
                 return info;
             }
-            if (virtualId < 0 || virtualId >= elements.size()) {
+            Spec spec = element(virtualId);
+            if (spec == null) {
                 return null;
             }
-            Spec spec = elements.get(virtualId);
             AccessibilityNodeInfo info = AccessibilityNodeInfo.obtain(host, virtualId);
-            info.setParent(host);
+            if (spec.parent < 0) {
+                info.setParent(host);
+            } else {
+                info.setParent(host, spec.parent);
+            }
+            addChildren(info, virtualId);
             info.setPackageName(host.getContext().getPackageName());
             info.setClassName(spec.className != null ? spec.className : "android.view.View");
             info.setBoundsInParent(spec.bounds);
@@ -422,7 +466,8 @@ final class RnAccess {
             if (virtualId == View.NO_ID) {
                 return host.performAccessibilityAction(action, arguments);
             }
-            if (virtualId < 0 || virtualId >= elements.size()) {
+            Spec spec = element(virtualId);
+            if (spec == null) {
                 return false;
             }
             if (action == AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS) {
@@ -441,7 +486,7 @@ final class RnAccess {
                 }
                 return true;
             }
-            int portable = elements.get(virtualId).action(action, arguments);
+            int portable = spec.action(action, arguments);
             if (portable == 0 && action == AccessibilityNodeInfo.ACTION_CLICK) {
                 portable = ACT_INVOKE;
             }
@@ -472,7 +517,7 @@ final class RnAccess {
             int found = Integer.MIN_VALUE;
             for (int i = elements.size() - 1; i >= 0; i--) {
                 if (elements.get(i).bounds.contains((int) event.getX(), (int) event.getY())) {
-                    found = i;
+                    found = elements.get(i).virtual;
                     break;
                 }
             }
@@ -490,10 +535,8 @@ final class RnAccess {
 
     /** Routes a hover to the view's virtual elements; whether one took it. */
     static boolean dispatchHover(View view, MotionEvent event) {
-        View.AccessibilityDelegate delegate = view.getAccessibilityDelegate();
-        if (delegate instanceof Delegate && ((Delegate) delegate).provider != null) {
-            return ((Delegate) delegate).provider.hover(event);
-        }
-        return false;
+        RnViews.Tag held = RnViews.tagOf(view);
+        return held != null && held.access != null && held.access.provider != null
+            && held.access.provider.hover(event);
     }
 }

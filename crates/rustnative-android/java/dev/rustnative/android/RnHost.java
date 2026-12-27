@@ -14,6 +14,7 @@ import android.net.Uri;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.MediaController;
@@ -29,10 +30,26 @@ import java.util.Collections;
 final class RnHost {
     private RnHost() {}
 
-    /** A web view showing {@code url}. */
+    /**
+     * A web view showing {@code url}, and going only where
+     * {@link RnBridge#nativeSource} allows (L6-F44); null when that is not
+     * {@code url} itself.
+     */
     static View web(Activity activity, String url) {
+        if (RnBridge.nativeSource(url) != Rn.SOURCE_WEB) {
+            return null;
+        }
         WebView web = new WebView(activity);
-        web.setWebViewClient(new WebViewClient());
+        web.getSettings().setAllowFileAccess(false);
+        web.getSettings().setAllowContentAccess(false);
+        web.setWebViewClient(new WebViewClient() {
+            // Links, redirects, scripts' navigations, and new windows (which
+            // open here: multiple windows are off) all ask first.
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return RnBridge.nativeSource(request.getUrl().toString()) != Rn.SOURCE_WEB;
+            }
+        });
         web.loadUrl(url);
         return web;
     }
@@ -47,13 +64,25 @@ final class RnHost {
         return view instanceof WebView ? ((WebView) view).getProgress() : -1;
     }
 
-    /** A video view playing {@code source} (a path or URI), with controls. */
+    /**
+     * A video view playing {@code source} — a path, an http(s) URL, or
+     * another application's document — with controls; null for anything else.
+     */
     static View media(Activity activity, String source) {
+        Uri uri;
+        switch (RnBridge.nativeSource(source)) {
+            case Rn.SOURCE_WEB: uri = Uri.parse(source); break;
+            case Rn.SOURCE_DOCUMENT: uri = RnDocuments.foreign(activity, Uri.parse(source)); break;
+            case Rn.SOURCE_FILE: uri = Uri.fromFile(new java.io.File(source)); break;
+            default: uri = null; break;
+        }
+        if (uri == null) {
+            return null;
+        }
         VideoView video = new VideoView(activity);
         MediaController controls = new MediaController(activity);
         controls.setAnchorView(video);
         video.setMediaController(controls);
-        Uri uri = source.contains("://") ? Uri.parse(source) : Uri.fromFile(new java.io.File(source));
         video.setVideoURI(uri);
         return video;
     }

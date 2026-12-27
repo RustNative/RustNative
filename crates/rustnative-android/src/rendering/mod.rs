@@ -5,10 +5,12 @@ pub(crate) mod animated;
 pub(crate) mod controls;
 pub(crate) mod realization;
 
+use std::cell::Cell;
 use std::collections::HashMap;
 
 use rustnative_core::{NodeId, NodeKind};
 
+use crate::Error;
 use crate::jni_host::JavaRef;
 
 /// One node's native realization.
@@ -34,7 +36,43 @@ pub(crate) struct HostObject {
     pub(crate) drop: bool,
     /// The pointer icon applied (`None`: the view's own).
     pub(crate) cursor: Option<rustnative_core::Cursor>,
+    /// What else the view was last told.
+    pub(crate) told: std::rc::Rc<Told>,
+    /// Every mapper that has run on the view (`mappers::applying`). What one
+    /// did to it only that one can undo.
+    pub(crate) mappers: std::collections::BTreeSet<u64>,
 }
+
+/// What a view was last told of the properties every relayout and every
+/// update state again, so an unchanged one costs no call into Java
+/// (L6-F43). Interior: these are told through a shared `HostObject`.
+#[derive(Debug, Default)]
+pub(crate) struct Told {
+    visible: Cell<Option<bool>>,
+    enabled: Cell<Option<bool>>,
+    alpha: Cell<Option<f32>>,
+    right_to_left: Cell<Option<bool>>,
+    frame: Cell<Option<[i32; 4]>>,
+}
+
+macro_rules! told {
+    ($($property:ident: $type:ty),* $(,)?) => {
+        impl Told {
+            $(pub(crate) fn $property(
+                &self,
+                value: $type,
+                tell: impl FnOnce($type) -> Result<(), Error>,
+            ) -> Result<(), Error> {
+                if self.$property.get() != Some(value) {
+                    tell(value)?;
+                    self.$property.set(Some(value));
+                }
+                Ok(())
+            })*
+        }
+    };
+}
+told!(visible: bool, enabled: bool, alpha: f32, right_to_left: bool, frame: [i32; 4]);
 
 /// What, beyond its kind, decided which view realizes a node.
 #[derive(Debug, Clone, PartialEq, Eq)]

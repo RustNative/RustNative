@@ -80,6 +80,8 @@ pub(crate) fn realized(facts: &DeviceFacts) -> Vec<Capability> {
         Capability::SystemShare,
         Capability::Http,
         Capability::StatePersistence,
+        // `FileStateStore` for values, `AndroidSecureStorage` for secrets.
+        Capability::Storage,
         Capability::Permissions,
         // The input method for custom text targets (`input`), and drag and
         // drop between views and applications (`input::drag`).
@@ -147,7 +149,126 @@ pub(crate) fn current() -> rustnative_core::PlatformCapabilities {
 
 #[cfg(test)]
 mod tests {
+    use rustnative_core::SurfaceKind;
+
     use super::*;
+
+    const CONFORMANCE: &str = include_str!("device_tests/conformance.rs");
+    const GRAPHICS: &str = include_str!("device_tests/graphics.rs");
+    const INPUT: &str = include_str!("device_tests/input.rs");
+    const REALIZATION: &str = include_str!("device_tests/realization.rs");
+    const SERVICES: &str = include_str!("device_tests/services.rs");
+    const STYLING: &str = include_str!("device_tests/styling.rs");
+    const SURFACES: &str = include_str!("device_tests/surfaces.rs");
+    const POINTER: &str = include_str!("input/pointer.rs");
+    const SUITES: &str = "the_shared_guarantee_suites_hold_on_android";
+
+    /// Each capability this backend can answer, and the test that sees it
+    /// work: on a device where there is one, and on the host (`POINTER`,
+    /// menus, intents, traits) where the test is of the translation alone.
+    const WITNESSES: &[(Capability, &str, &str)] = &[
+        (
+            Capability::MultipleWindows,
+            CONFORMANCE,
+            "a_second_window_is_an_activity_until_it_closes",
+        ),
+        (
+            Capability::Menus,
+            include_str!("menus.rs"),
+            "a_menu_flattens_with_its_submenus_and_commands",
+        ),
+        (Capability::RightToLeft, STYLING, "right_to_left_mirrors_with_the_same_views"),
+        (Capability::HostTraits, STYLING, "font_scale_reaches_the_environment_and_remeasures"),
+        (
+            Capability::SystemAppearance,
+            STYLING,
+            "night_mode_reaches_the_environment_and_keeps_the_views",
+        ),
+        (
+            Capability::ReducedMotionPreference,
+            include_str!("host_traits.rs"),
+            "the_host_librarys_numbers_become_traits",
+        ),
+        (Capability::Lifecycle, REALIZATION, SUITES),
+        (
+            Capability::DeepLinks,
+            include_str!("intents.rs"),
+            "descriptions_become_what_the_application_hears",
+        ),
+        (Capability::Animations, GRAPHICS, "a_transition_runs_across_frames_and_settles"),
+        (Capability::CustomDrawing, GRAPHICS, "a_canvas_draws_its_list"),
+        (
+            Capability::NativeSurfaces,
+            GRAPHICS,
+            "a_native_surface_is_a_live_window_the_size_of_its_node",
+        ),
+        (Capability::MediaPlayback, GRAPHICS, "a_media_file_is_ready_to_play_in_a_video_view"),
+        (Capability::Clipboard, SERVICES, "the_clipboard_round_trips"),
+        (Capability::FileDialogs, SERVICES, "a_dismissed_document_picker_answers_none"),
+        (Capability::UrlLaunch, SERVICES, "a_url_nothing_opens_says_so"),
+        (
+            Capability::Notifications,
+            SERVICES,
+            "a_notification_posts_on_its_channel_with_its_actions",
+        ),
+        (Capability::SystemShare, SERVICES, "a_share_opens_the_share_sheet"),
+        (Capability::Http, SERVICES, "the_client_keeps_the_conformance_suites_http_promises"),
+        (Capability::StatePersistence, SERVICES, "state_persists_in_the_application_files"),
+        (Capability::Storage, SERVICES, "state_persists_in_the_application_files"),
+        (Capability::Permissions, SERVICES, "permission_states_follow_the_system"),
+        (Capability::Ime, INPUT, "an_input_method_composes_into_a_custom_text_target"),
+        (
+            Capability::DragAndDrop,
+            include_str!("intents.rs"),
+            "dropped_text_never_becomes_a_dropped_file",
+        ),
+        (
+            Capability::Surface(SurfaceKind::Widget),
+            SURFACES,
+            "a_widget_keeps_what_the_application_sent",
+        ),
+        (Capability::Surface(SurfaceKind::Tile), SURFACES, "a_tile_keeps_its_state"),
+        (
+            Capability::Surface(SurfaceKind::LiveActivity),
+            SURFACES,
+            "an_ongoing_activity_shows_until_it_ends",
+        ),
+        (
+            Capability::Surface(SurfaceKind::JumpList),
+            SURFACES,
+            "the_jump_list_becomes_launcher_shortcuts",
+        ),
+        (Capability::Printing, SERVICES, "a_print_job_becomes_a_pdf"),
+        (Capability::Gamepad, INPUT, "a_controller_button_reaches_the_node_that_wants_it"),
+        (Capability::WebContent, GRAPHICS, "web_content_loads_in_a_web_view"),
+        (Capability::Camera, GRAPHICS, "an_allowed_camera_is_previewed"),
+        (Capability::Touch, POINTER, "fingers_are_touch_contacts_numbered_from_sixteen"),
+        (Capability::Pen, POINTER, "a_pen_reports_its_pressure_and_a_mouse_its_buttons"),
+        (Capability::Hover, REALIZATION, SUITES),
+        (Capability::Cursors, CONFORMANCE, "a_node_s_cursor_is_its_view_s_pointer_icon"),
+        (Capability::CommandShortcuts, REALIZATION, SUITES),
+    ];
+
+    // Plan 6.2: a capability answered without a test, a test for one never
+    // answered, and a device test that no run includes all fail here.
+    #[test]
+    fn every_capability_answered_has_a_test_and_every_test_a_capability() {
+        let everything = realized(&DeviceFacts::from_values(&[36, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]));
+        for capability in Capability::ALL {
+            assert_eq!(
+                everything.contains(capability),
+                WITNESSES.iter().any(|(witnessed, ..)| witnessed == capability),
+                "{capability:?}"
+            );
+        }
+        let suite = include_str!("device_tests/mod.rs");
+        for (capability, source, test) in WITNESSES {
+            assert!(source.contains(&format!("fn {test}(")), "{capability:?}: no test {test}");
+            if source.contains("Instrumentation") {
+                assert!(suite.contains(&format!("::{test}\"")), "{test} is in no run");
+            }
+        }
+    }
 
     #[test]
     fn capabilities_follow_the_device() {

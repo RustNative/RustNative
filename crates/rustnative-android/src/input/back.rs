@@ -7,7 +7,15 @@
 //! `OnBackInvokedDispatcher` on API 33+, with `OnBackAnimationCallback`'s
 //! progress on 34+, and `onBackPressed` before 33. With nothing to go back
 //! to, the claim is withdrawn and the system's own back (leaving the
-//! application, with its own predictive animation) happens instead.
+//! application in the background, with its own predictive animation)
+//! happens instead.
+//!
+//! Where the system's own back would finish the activity — every window
+//! but the launcher's, and that one before API 31 — the activity keeps the
+//! gesture, and back with nothing to go back to asks the window to close,
+//! which its components may refuse (`WindowRequests::keep_open`, L6-F38).
+//! A window the person removes from Recents is gone without being asked:
+//! Android offers no refusal there.
 
 use rustnative_core::WindowId;
 use rustnative_core::command::standard::BACK;
@@ -39,6 +47,23 @@ pub(crate) fn sync_back(registry: &mut WindowRegistry, window: WindowId) -> Resu
     Ok(())
 }
 
+/// Leaves the application running in the background, where that is what the
+/// system's own back does in `window` (`RnActivity.closesOnBack`).
+fn backgrounded(registry: &WindowRegistry, window: WindowId) -> Result<bool, Error> {
+    let Some(activity) =
+        registry.windows.get(&window).and_then(|runtime| runtime.activity.as_ref())
+    else {
+        return Ok(true);
+    };
+    Ok(call_static(
+        Class::Bridge,
+        "moveToBack",
+        "(Landroid/app/Activity;)Z",
+        &[Arg::Obj(activity)],
+    )?
+    .bool())
+}
+
 /// A phase of the system's back gesture.
 pub(crate) fn back(
     registry: &mut WindowRegistry,
@@ -58,6 +83,10 @@ pub(crate) fn back(
     };
     if changed {
         registry.render(window)?;
+    }
+    if !changed && phase == protocol::BACK_INVOKED && !backgrounded(registry, window)? {
+        // Nothing to go back to: back leaves the window.
+        return registry.close_requested(window);
     }
     registry.after_change(window)
 }

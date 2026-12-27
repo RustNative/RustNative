@@ -67,6 +67,7 @@ impl Platform for AndroidPlatform {
             )?;
             Ok((registry.flow(), ()))
         });
+        crate::entry::deliver_taps();
         backend.drain();
         if let Some(error) = backend.take_error() {
             return Err(error);
@@ -77,7 +78,7 @@ impl Platform for AndroidPlatform {
             crate::jni_host::best_effort(
                 crate::jni_host::Class::Bridge,
                 "scheduleIdle",
-                "()V",
+                "()Z",
                 &[],
             );
         }

@@ -100,8 +100,11 @@ impl Harness {
     /// Runs whatever is queued: the backend's work, and the looper's
     /// cross-thread tasks (a woken scheduler).
     pub(crate) fn pump(&self) {
-        crate::looper::run_pending();
-        self.backend.drain();
+        // Rounds, as the looper's turns: what one queues runs in the next.
+        for _ in 0..4 {
+            crate::looper::run_pending();
+            self.backend.drain();
+        }
     }
 
     /// Lays the views out now, so their geometry can be read.
@@ -271,15 +274,161 @@ pub(crate) fn java(class: Class, name: &str, signature: &str, args: &[Arg<'_>]) 
 
 impl Drop for Harness {
     fn drop(&mut self) {
-        RUNNING.with(|running| running.borrow_mut().take());
-        self.backend.stop();
+        // One launched since has stopped this one, and is the one running:
+        // stopping again would leave it without a backend.
+        let running = RUNNING.with(|running| {
+            running.borrow_mut().take_if(|running| std::rc::Rc::ptr_eq(running, &self.backend))
+        });
+        if let Some(running) = running {
+            running.stop();
+        }
     }
 }
 
 /// The instrumentation, for injecting input (instrumentation thread).
 pub(crate) struct Instrumentation(pub(crate) JavaRef);
 
+/// Puts a setting of the device back when it goes, however the test ends
+/// (L6-F48): a failed test left the person's phone dark, or its text large.
+pub(crate) struct Restore<'a> {
+    instrumentation: &'a Instrumentation,
+    command: String,
+}
+
+impl Drop for Restore<'_> {
+    fn drop(&mut self) {
+        if !self.command.is_empty() {
+            self.instrumentation.shell(&self.command);
+        }
+    }
+}
+
+/// Puts touch mode back when it goes, so that no later test depends on
+/// which ran before it.
+pub(crate) struct TouchMode<'a> {
+    instrumentation: &'a Instrumentation,
+    had: bool,
+}
+
+impl Drop for TouchMode<'_> {
+    fn drop(&mut self) {
+        if !self.instrumentation.put_touch_mode(self.had) {
+            rustnative_core::log::error("the touch mode was not put back");
+        }
+    }
+}
+
+/// Lets the keyboard see the test activity's keys again when it goes.
+pub(crate) struct PastKeyboard<'a>(&'a Instrumentation);
+
+impl Drop for PastKeyboard<'_> {
+    fn drop(&mut self) {
+        self.0.pass_keyboard(false);
+    }
+}
+
 impl Instrumentation {
+    /// Injected keys reach the test activity and not the keyboard until the
+    /// answer goes. A phone's keyboard that still held the field of an
+    /// earlier test took the key for that field, and showed itself.
+    pub(crate) fn past_keyboard(&self) -> PastKeyboard<'_> {
+        self.pass_keyboard(true);
+        PastKeyboard(self)
+    }
+
+    fn pass_keyboard(&self, pass: bool) {
+        let activity = on_main(test_activity);
+        let args = [Arg::Obj(&activity), Arg::Bool(pass)];
+        call(&self.0, "keysPassTheKeyboard", "(Landroid/app/Activity;Z)V", &args)
+            .expect("the window's flags");
+    }
+
+    /// Puts the test activity in touch mode or out of it until the answer
+    /// goes. In touch mode only what a tap can focus takes the focus: a
+    /// button does not.
+    ///
+    /// # Panics
+    ///
+    /// When its window does not follow.
+    pub(crate) fn touch_mode(&self, on: bool) -> TouchMode<'_> {
+        let had = on_main(|| {
+            java(
+                Class::Instrumentation,
+                "inTouchMode",
+                "(Landroid/app/Activity;)Z",
+                &[Arg::Obj(&test_activity())],
+            )
+            .bool()
+        });
+        let mode = TouchMode { instrumentation: self, had };
+        assert!(self.put_touch_mode(on), "the window's touch mode is not {on}");
+        mode
+    }
+
+    fn put_touch_mode(&self, on: bool) -> bool {
+        let activity = on_main(test_activity);
+        let args = [Arg::Obj(&activity), Arg::Bool(on)];
+        call(&self.0, "touchMode", "(Landroid/app/Activity;Z)Z", &args).is_ok_and(Ret::bool)
+    }
+
+    /// Taps `view` near its lower edge, as a finger does.
+    ///
+    /// # Panics
+    ///
+    /// When the tap cannot be sent.
+    pub(crate) fn tap(&self, view: &JavaRef) {
+        self.touch(view, false);
+    }
+
+    /// Drags a finger over `view` and back to where it went down.
+    ///
+    /// # Panics
+    ///
+    /// When the drag cannot be sent.
+    pub(crate) fn drag(&self, view: &JavaRef) {
+        self.touch(view, true);
+    }
+
+    fn touch(&self, view: &JavaRef, drag: bool) {
+        let args = [Arg::Obj(view), Arg::Bool(drag)];
+        call(&self.0, "tap", "(Landroid/view/View;Z)V", &args).expect("a touch");
+        self.wait_idle();
+    }
+
+    /// Sets `key` in the `settings` table `table` until the answer goes.
+    /// No shell reads the command ([`Self::shell`]): it is split at spaces,
+    /// so a value with `$` or `;` in it arrives as it is. One that is there
+    /// already is not written.
+    ///
+    /// # Panics
+    ///
+    /// When the device does not say what the setting is: it is not changed.
+    pub(crate) fn set(&self, table: &str, key: &str, value: &str) -> Restore<'_> {
+        let had = self.shell(&format!("settings get {table} {key}"));
+        if had.trim_end_matches(['\r', '\n']) == value {
+            return Restore { instrumentation: self, command: String::new() };
+        }
+        let command = crate::restore::setting(table, key, &had)
+            .unwrap_or_else(|| panic!("the device did not say what {table} {key} is"));
+        let restore = Restore { instrumentation: self, command };
+        self.shell(&format!("settings put {table} {key} {value}"));
+        restore
+    }
+
+    /// Turns night mode on or off until the answer goes.
+    ///
+    /// # Panics
+    ///
+    /// When the device does not say what the mode is: it is not changed.
+    pub(crate) fn night(&self, on: bool) -> Restore<'_> {
+        let had = self.shell("cmd uimode night");
+        let command = crate::restore::night(&had)
+            .unwrap_or_else(|| panic!("the device did not say its night mode: {had:?}"));
+        let restore = Restore { instrumentation: self, command };
+        self.shell(if on { "cmd uimode night yes" } else { "cmd uimode night no" });
+        restore
+    }
+
     /// Runs `command` as the shell user (`UiAutomation.executeShellCommand`)
     /// and returns its output.
     pub(crate) fn shell(&self, command: &str) -> String {

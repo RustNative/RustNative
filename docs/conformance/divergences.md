@@ -38,11 +38,7 @@ methods").
 
 | Backend | Suite | Kind | Why, and what closes it |
 | --- | --- | --- | --- |
-| android | `a_close_request_reaches_the_root` | platform | Android does not ask an activity before it finishes; the system's back is the navigation command (`BACK`), not a close request |
-| android | `a_drag_reports_its_movement` | unwritten | the driver must enter through RnPointer: a mouse MotionEvent (SOURCE_MOUSE) dispatched to the activity's window, not the pointer route below it; unverified until a device run |
-| android | `a_lifecycle_change_reaches_the_root` | unwritten | the driver must enter through RnActivity's onPause and onResume, which only the system calls; it needs the activity paused and resumed from outside (`am` from the device-test host) |
-| android | `a_resize_reaches_the_window_width` | unwritten | RnLayout.onSizeChanged reports every size change, so laying the root out at another size, or rotating the activity, drives it; the driver is not written |
-| android | `hovering_enters_the_node` | unwritten | the driver must enter through RnPointer: an ACTION_HOVER_MOVE MotionEvent (SOURCE_MOUSE) through dispatchGenericMotionEvent, not the pointer route below it; unverified until a device run |
+| android | `a_composition_commits_into_the_field` | platform | an Android keyboard composes every word it types, and the field reports each step as its text (`TextWatcher`): holding the change back until the commit would keep live text from the component |
 | linux | `a_composition_commits_into_the_field` | unwritten | the field is a GtkEntry, whose input-method context is private to its GtkText; driving it needs a test input-method module loaded through GTK_IM_MODULE |
 | terminal | `a_composition_commits_into_the_field` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `a_focus_move_commits_what_was_composed` | platform | a terminal's input method composes outside the application and sends only committed text |

@@ -5,7 +5,7 @@
 //! | [`AndroidClipboard`] | `ClipboardManager` (Android lets only the focused application read it) |
 //! | [`AndroidFileDialogs`] | the Storage Access Framework: `ACTION_OPEN_DOCUMENT`, `ACTION_CREATE_DOCUMENT`, `ACTION_OPEN_DOCUMENT_TREE`; the answer is a `content://` URI, read and written with [`read_document`] and [`write_document`] |
 //! | [`AndroidSystem`] | `ACTION_VIEW` for URLs; notifications on a channel, with actions returning as `Event::SurfaceAction`; the share sheet ([`AndroidSystem::share`]) |
-//! | [`AndroidHttp`] | `HttpsURLConnection` with the system trust store and the application's network security config; pins checked after the handshake, before a byte is written |
+//! | [`AndroidHttp`] | `HttpsURLConnection` with the system trust store and the application's network security config; pins checked in the handshake, on every hop, before a byte is written |
 //! | [`AndroidPrinting`] | a PDF (`PdfDocument`) written to a file, or handed to `PrintManager`'s print UI |
 //! | [`AndroidSerial`] | unavailable, saying why |
 //! | [`AndroidLocale`] | ICU (`android.icu`): `NumberFormat`, `DateFormat`, `Collator`, `UCharacter` |
@@ -26,8 +26,13 @@
 //! an activity or permissions result with a request code this module gave
 //! out, and resolves the waiting future ([`pending`]).
 
+mod answers;
+mod hosts;
 mod state_store;
 
+#[cfg(test)]
+pub(crate) use hosts::Verdict;
+pub(crate) use hosts::verdict;
 pub use state_store::FileStateStore;
 
 #[cfg(target_os = "android")]
@@ -80,19 +85,16 @@ pub(crate) use plumbing::*;
 
 #[cfg(target_os = "android")]
 mod plumbing {
-    use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicI32, Ordering};
 
     use rustnative_core::ServiceError;
 
+    use super::answers::Answers;
     use crate::jni_host::{Arg, Class, JavaRef, Ret, call_static};
 
     /// `RnServices.REQUEST_BASE`: request codes are this plus a token.
     const REQUEST_BASE: i32 = 0x5200;
-    /// Tokens wrap below this, so a request code stays a 16-bit one.
-    const TOKENS: i32 = 0x1000;
 
     /// What an activity answered.
     #[derive(Debug)]
@@ -103,36 +105,30 @@ mod plumbing {
         Answered,
     }
 
-    static PENDING: Mutex<Option<HashMap<i32, tokio::sync::oneshot::Sender<Answer>>>> =
-        Mutex::new(None);
-    static NEXT: AtomicI32 = AtomicI32::new(0);
+    static PENDING: Mutex<Option<Answers<tokio::sync::oneshot::Sender<Answer>>>> = Mutex::new(None);
 
     /// A token for an answer to come, and where it arrives.
-    pub(crate) fn pending() -> (i32, tokio::sync::oneshot::Receiver<Answer>) {
-        let token = NEXT.fetch_add(1, Ordering::Relaxed).rem_euclid(TOKENS);
+    pub(crate) fn pending() -> Result<(i32, tokio::sync::oneshot::Receiver<Answer>), ServiceError> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
-        with_pending(|pending| pending.insert(token, sender));
-        (token, receiver)
+        let token = with_pending(|pending| pending.ask(sender))
+            .ok_or_else(|| ServiceError::new("too many requests are waiting for an answer"))?;
+        Ok((token, receiver))
     }
 
     /// Forgets a token whose request never started.
     pub(crate) fn abandon(token: i32) {
-        with_pending(|pending| pending.remove(&token));
+        with_pending(|pending| pending.take(token));
     }
 
     fn with_pending<R>(
-        f: impl FnOnce(&mut HashMap<i32, tokio::sync::oneshot::Sender<Answer>>) -> R,
+        f: impl FnOnce(&mut Answers<tokio::sync::oneshot::Sender<Answer>>) -> R,
     ) -> R {
         let mut pending = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        f(pending.get_or_insert_with(HashMap::new))
+        f(pending.get_or_insert_with(Answers::default))
     }
 
     fn resolve(request: i32, answer: Answer) {
-        let token = request - REQUEST_BASE;
-        if !(0..TOKENS).contains(&token) {
-            return;
-        }
-        if let Some(sender) = with_pending(|pending| pending.remove(&token)) {
+        if let Some(sender) = with_pending(|pending| pending.take(request - REQUEST_BASE)) {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "the receiver may have hung up, and then no one is waiting for the answer"
@@ -165,23 +161,6 @@ mod plumbing {
     pub(crate) fn permissions_answered(request: i32, _permissions: &[String], _results: &[i32]) {
         resolve(request, Answer::Answered);
     }
-
-    /// Java answered work a service started (unused: services await their
-    /// own threads).
-    pub(crate) fn reply(_token: i64, _status: i32, _text: Option<String>, _bytes: Vec<u8>) {}
-
-    /// A service's timer fired (none schedules one).
-    #[allow(clippy::unnecessary_wraps, reason = "the timer contract can fail")]
-    pub(crate) const fn timer_fired(
-        _registry: &mut crate::registry::WindowRegistry,
-        _token: i64,
-    ) -> Result<(), crate::Error> {
-        Ok(())
-    }
-
-    /// The application context is recorded on the Java side
-    /// (`RnServices.init`).
-    pub(crate) fn set_context(_context: JavaRef) {}
 
     /// The application's private files directory.
     pub(crate) fn files_dir() -> Result<PathBuf, ServiceError> {

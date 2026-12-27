@@ -132,7 +132,7 @@ pub(crate) fn run(name: &str) -> bool {
     if let Some(handler) = handler {
         handler()
     } else {
-        crate::log::error(&format!(
+        rustnative_core::log::error(&format!(
             "job `{name}` ran, but no handler is registered (export_main!(main, work = …))"
         ));
         false

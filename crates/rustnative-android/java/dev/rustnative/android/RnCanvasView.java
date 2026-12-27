@@ -245,6 +245,11 @@ final class RnCanvasView extends View {
     }
 
     @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        return RnInput.touched(this, event) || super.onTouchEvent(event);
+    }
+
+    @Override
     public boolean onCheckIsTextEditor() {
         // A focused framework view is a custom text target (`RnInput`).
         return isFocused() && RnViews.tagOf(this) != null;

@@ -196,6 +196,12 @@ impl AndroidProject {
                 DATA_EXTRACTION_RULES.to_owned(),
             ));
         }
+        if self.instrumentation {
+            files.push((
+                "app/src/main/res/xml/rn_loopback_cleartext.xml".to_owned(),
+                LOOPBACK_CLEARTEXT.to_owned(),
+            ));
+        }
         if !self.widgets.is_empty() {
             files.push((
                 "app/src/main/res/layout/rn_widget.xml".to_owned(),
@@ -377,6 +383,9 @@ impl AndroidProject {
             out.push_str("        android:icon=\"@mipmap/ic_launcher\"\n");
         }
         out.push_str("        android:theme=\"@style/RnTheme\"\n        android:enableOnBackInvokedCallback=\"true\"\n        android:supportsRtl=\"true\"\n");
+        if self.instrumentation {
+            out.push_str("        android:networkSecurityConfig=\"@xml/rn_loopback_cleartext\"\n");
+        }
         if self.allow_backup {
             out.push_str("        android:allowBackup=\"true\">\n");
         } else {
@@ -433,7 +442,18 @@ impl AndroidProject {
             out.push_str("        <activity\n            android:name=\"dev.rustnative.android.RnTestActivity\"\n            android:exported=\"false\"\n");
             let _ = writeln!(out, "            android:configChanges=\"{CONFIG_CHANGES}\"");
             out.push_str("            android:windowSoftInputMode=\"adjustResize\" />\n");
+            let _ = writeln!(
+                out,
+                "        <provider\n            android:name=\"dev.rustnative.android.RnTestProvider\"\n            android:authorities=\"{}.rn.test\"\n            android:exported=\"false\" />",
+                xml(&self.application_id)
+            );
         }
+        // Where a tap on a notification, a widget, a tile, or a shortcut
+        // arrives: not exported, so no other application can forge one
+        // (L6-F57). It shows nothing and leaves no trace in Recents.
+        out.push_str("        <activity\n            android:name=\"dev.rustnative.android.RnSurfaceActivity\"\n            android:exported=\"false\"\n            android:theme=\"@android:style/Theme.NoDisplay\"\n            android:taskAffinity=\"\"\n            android:excludeFromRecents=\"true\"\n            android:noHistory=\"true\" />\n");
+        // What the package installer answers about an update (L6-F59).
+        out.push_str("        <receiver\n            android:name=\"dev.rustnative.android.RnUpdateReceiver\"\n            android:exported=\"false\" />\n");
         // Background work (`JobScheduler`), always present: the data
         // layer's constrained jobs run here.
         out.push_str("        <service\n            android:name=\"dev.rustnative.android.RnJobService\"\n            android:permission=\"android.permission.BIND_JOB_SERVICE\"\n            android:exported=\"false\" />\n");
@@ -479,6 +499,16 @@ fn theme(parent: &str) -> String {
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<resources>\n    <style name=\"RnTheme\" parent=\"{parent}\">\n        <item name=\"android:windowLightStatusBar\">?android:attr/isLightTheme</item>\n        <item name=\"android:statusBarColor\">@android:color/transparent</item>\n        <item name=\"android:navigationBarColor\">@android:color/transparent</item>\n    </style>\n</resources>\n"
     )
 }
+
+/// Plain HTTP to 127.0.0.1, where the device suite's own server listens;
+/// only a build with the instrumentation carries it.
+const LOOPBACK_CLEARTEXT: &str = "<?xml version=\"1.0\" encoding=\"utf-8\"?>
+<network-security-config>
+    <domain-config cleartextTrafficPermitted=\"true\">
+        <domain includeSubdomains=\"false\">127.0.0.1</domain>
+    </domain-config>
+</network-security-config>
+";
 
 /// Every domain excluded from cloud backup and from device-to-device
 /// transfer (Android 12 and later; earlier versions follow
@@ -757,8 +787,11 @@ mod tests {
         project.permissions = vec!["android.permission.CAMERA".into()];
         project.widgets = vec![AndroidWidget { id: "summary".into(), label: "Summary".into() }];
         project.tiles = vec![AndroidTile { id: "quick".into(), label: "Quick note".into() }];
+        let plain = project.manifest();
+        assert!(!plain.contains("networkSecurityConfig") && !plain.contains("RnTestActivity"));
         project.instrumentation = true;
         let manifest = project.manifest();
+        assert!(manifest.contains("android:networkSecurityConfig=\"@xml/rn_loopback_cleartext\""));
         assert!(manifest.contains("android:value=\"notes_app\""));
         assert!(manifest.contains("<data android:scheme=\"notes\" />"));
         assert!(manifest.contains("android.intent.action.SEND_MULTIPLE"));
@@ -776,8 +809,43 @@ mod tests {
         let files = project.files().expect("files");
         let strings = file(&files, "app/src/main/res/values/strings.xml");
         assert!(strings.contains("Notes &amp; More"));
+        let cleartext = file(&files, "app/src/main/res/xml/rn_loopback_cleartext.xml");
+        assert_eq!(cleartext.matches("cleartextTrafficPermitted=\"true\"").count(), 1);
+        assert!(cleartext.contains(">127.0.0.1</domain>"), "the suite's own server only");
         // The same input writes the same bytes.
         assert_eq!(files, project.files().expect("files"));
+    }
+
+    // L6-F57, L6-F59: a surface's action and an update's status arrive at
+    // components no other application can start.
+    #[test]
+    fn only_the_launcher_and_the_tiles_are_exported() {
+        let mut project = AndroidProject::new("dev.rustnative.notes", "Notes", "1.0.0", "notes");
+        project.widgets = vec![AndroidWidget { id: "summary".into(), label: "Summary".into() }];
+        project.tiles = vec![AndroidTile { id: "quick".into(), label: "Quick".into() }];
+        let manifest = project.manifest();
+        let named = |exported: &str| -> Vec<String> {
+            manifest
+                .split("android:name=\"dev.rustnative.android.")
+                .skip(1)
+                .filter(|rest| {
+                    let element = rest.split('>').next().unwrap_or_default();
+                    element.contains(&format!("android:exported=\"{exported}\""))
+                })
+                .map(|rest| rest.split('"').next().unwrap_or_default().to_owned())
+                .collect()
+        };
+        assert_eq!(named("true"), ["RnActivity", "RnTileService$Slot0"]);
+        let closed = named("false");
+        for component in
+            ["RnWindowActivity", "RnSurfaceActivity", "RnUpdateReceiver", "RnWidgetProvider$Slot0"]
+        {
+            assert!(closed.iter().any(|name| name == component), "{component}: {closed:?}");
+        }
+        assert!(
+            manifest.contains("android:permission=\"android.permission.BIND_QUICK_SETTINGS_TILE\""),
+            "only the system binds an exported tile"
+        );
     }
 
     #[test]

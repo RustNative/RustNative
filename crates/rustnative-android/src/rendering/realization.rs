@@ -17,8 +17,8 @@
 //!         └─ place every view in its container (in device pixels)
 //! ```
 //!
-//! The whole render runs with the views' listeners muted
-//! (`RnBridge.muted`), so nothing the framework sets echoes back.
+//! The whole render runs with the views muted (`echo`), so nothing the
+//! framework sets comes back as an event.
 
 use std::collections::{HashMap, HashSet};
 
@@ -30,6 +30,7 @@ use rustnative_core::{
 
 use super::{HostObject, NativeRegistry, controls, detach};
 use crate::Error;
+use crate::echo::Muted;
 use crate::jni_host::{Arg, Class, JavaRef, call_static};
 use crate::measure::{AndroidMeasurer, Measurements};
 use crate::styling::StyleSheet;
@@ -74,7 +75,11 @@ pub(crate) struct Renderer {
     /// Every virtual list's extents and visible range.
     pub(crate) virtual_lists: VirtualLists,
     /// Views a virtual list's removed rows left, for the rows this same
-    /// render inserts: keyed by the container's tag and the row's kind.
+    /// render inserts: keyed by the container's tag and the row's kind. Each
+    /// was undressed of its row's state as it was parked, outside every
+    /// mapper, and goes only to a node the same mappers apply to; one a
+    /// person or a screen reader is in, or that holds a surface, a secret or
+    /// a window of its own, is not here ([`controls::undress`]).
     pool: HashMap<(i32, i32), Vec<HostObject>>,
     /// Nodes removed this render, whose animations are over.
     pub(crate) removed_nodes: Vec<NodeId>,
@@ -84,6 +89,11 @@ pub(crate) struct Renderer {
     pub(crate) matched: Vec<rustnative_core::MatchedGeometry>,
     /// The portable accessibility model, applied to the views.
     pub(crate) accessibility: crate::accessibility::AccessibilityBridge,
+    /// Surfaces taken from their nodes, which are still in the tree
+    /// (`surface::withdraw`).
+    withdrawn: HashSet<NodeId>,
+    /// Views went into other containers since [`Self::leave_hidden`].
+    moved: bool,
 }
 
 impl std::fmt::Debug for Renderer {
@@ -120,6 +130,8 @@ impl Renderer {
             pending_transitions: Vec::new(),
             matched: Vec::new(),
             accessibility: crate::accessibility::AccessibilityBridge::default(),
+            withdrawn: HashSet::new(),
+            moved: false,
         }
     }
 
@@ -145,6 +157,10 @@ impl Renderer {
 
     /// Reconciles the views against `root`, then relayouts if the change
     /// could have moved anything. Returns whether it relaid out.
+    ///
+    /// `withdraw` runs once the next tree is known and before any view
+    /// hears of it: it takes back the surfaces that tree does not show, and
+    /// returns the nodes it told.
     pub(crate) fn render(
         &mut self,
         root: &rustnative_core::Node,
@@ -152,6 +168,7 @@ impl Renderer {
         direction: LayoutDirection,
         window_root: &JavaRef,
         size: Size,
+        withdraw: impl FnOnce(&TreeSnapshot, &NativeRegistry) -> Vec<NodeId>,
     ) -> Result<bool, Error> {
         let _muted = Muted::new();
         // Anchors are captured against the tree still on screen, before the
@@ -169,6 +186,7 @@ impl Renderer {
             rustnative_core::TreeError::DuplicateNodeId(id) => Error::DuplicateNodeId { node: id },
             rustnative_core::TreeError::TooDeep { limit } => Error::TreeTooDeep { limit },
         })?;
+        self.withdrawn.extend(withdraw(&self.snapshot, &self.registry));
         self.layout_cache.absorb(&self.snapshot, &diff);
         if !diff.invalidates_layout() {
             self.virtual_lists.forget_anchors();
@@ -187,12 +205,24 @@ impl Renderer {
 
         let mut touched_parents: HashSet<Option<NodeId>> = HashSet::new();
         let mut replaced = false;
+        // A node that stays may leave a container that goes or is replaced,
+        // and what is inside leaves the window with it, losing the keyboard
+        // and its surface. It is taken out first, and put where it belongs at
+        // its own operation, the last.
+        for operation in diff.operations() {
+            if let TreeOp::Move { id, parent, .. } = operation {
+                if diff.previous(*id).is_some_and(|old| old.parent != *parent) {
+                    self.reparent(*id, None, window_root)?;
+                    self.moved = true;
+                }
+            }
+        }
         for operation in diff.operations() {
             rustnative_core::perf::visit(1);
             match operation {
                 TreeOp::Insert(node) => {
                     touched_parents.insert(node.parent);
-                    if !self.reuse(node, window_root)? {
+                    if !self.reuse(node)? {
                         self.insert(node, window_root)?;
                     }
                 }
@@ -205,7 +235,9 @@ impl Renderer {
                         touched_parents.insert(node.parent);
                         self.replace(node, window_root)?;
                         replaced = true;
-                    } else if let Some(object) = self.registry.get(node.id) {
+                    } else if let Some(object) = self.registry.get_mut(node.id) {
+                        object.mappers.extend(crate::mappers::applying(node));
+                        let object = &*object;
                         crate::mappers::apply(
                             &object.view,
                             node,
@@ -223,7 +255,7 @@ impl Renderer {
                 TreeOp::Remove(node) => {
                     touched_parents.insert(node.parent);
                     if is_virtual_item(&self.snapshot, node) {
-                        self.park(node, window_root);
+                        self.park(node);
                     } else {
                         self.remove(node.id);
                     }
@@ -246,6 +278,7 @@ impl Renderer {
         for parent in touched_parents {
             self.reorder(parent, window_root)?;
         }
+        self.moved |= replaced;
         self.accessibility.commit(&self.snapshot, &diff, &self.registry, self.window, self.density);
         let relayout = diff.invalidates_layout() || replaced || direction_changed || restyle_all;
         if relayout {
@@ -267,13 +300,21 @@ impl Renderer {
     }
 
     /// Parks a removed virtual-list row's view for a row this render
-    /// inserts into the same list.
-    fn park(&mut self, node: &TreeNode, _window_root: &JavaRef) {
+    /// inserts into the same list, or removes it when it is not one to hand
+    /// on ([`controls::undress`]).
+    fn park(&mut self, node: &TreeNode) {
         let key = (
             self.container_tag(node.parent),
             self.registry.get(node.id).map_or(0, |object| object.java_kind),
         );
-        let Some(object) = self.registry.take(node.id) else { return };
+        if !self.registry.get(node.id).is_some_and(controls::undress) {
+            self.remove(node.id);
+            return;
+        }
+        let Some(mut object) = self.registry.take(node.id) else { return };
+        if !object.mappers.is_empty() {
+            strip(&mut object);
+        }
         self.layout.remove(&node.id);
         self.placed.remove(&node.id);
         self.animated.forget(node.id);
@@ -281,38 +322,45 @@ impl Renderer {
         self.pool.entry(key).or_default().push(object);
     }
 
-    /// Realizes `node` on a parked view of the same shape in the same list.
-    fn reuse(&mut self, node: &TreeNode, _window_root: &JavaRef) -> Result<bool, Error> {
+    /// Realizes `node` on a parked view of the same shape in the same list
+    /// that the same mappers have run on.
+    fn reuse(&mut self, node: &TreeNode) -> Result<bool, Error> {
         if node.foreign.is_some() || !is_virtual_item(&self.snapshot, node) {
             return Ok(false);
         }
         let key = (self.container_tag(node.parent), controls::java_kind(node));
-        let Some(index) = self.pool.get(&key).and_then(|parked| {
-            parked.iter().position(|object| !controls::needs_replacement(object, node))
+        let mappers = crate::mappers::applying(node);
+        let Some(parked) = self.pool.get_mut(&key) else { return Ok(false) };
+        let Some(index) = parked.iter().position(|object| {
+            object.mappers == mappers && !controls::needs_replacement(object, node)
         }) else {
             return Ok(false);
         };
-        let Some(object) = self.pool.get_mut(&key).map(|parked| parked.swap_remove(index)) else {
-            return Ok(false);
-        };
-        crate::mappers::apply(&object.view, node, crate::mappers::MappedProperty::Text, || {
-            controls::update(&object, node)
-        })?;
+        let object = parked.swap_remove(index);
+        let updated =
+            crate::mappers::apply(&object.view, node, crate::mappers::MappedProperty::Text, || {
+                controls::update(&object, node)
+            });
+        // Owned again, whether that worked or not.
         self.registry.adopt(node.id, object);
+        updated?;
         self.apply_appearance(node)?;
         Ok(true)
     }
 
     fn insert(&mut self, node: &TreeNode, window_root: &JavaRef) -> Result<(), Error> {
         let tag = self.registry.allocate_tag();
-        let object = if let Some(kind) = &node.foreign {
+        let mut object = if let Some(kind) = &node.foreign {
             crate::foreign::create(&self.activity, kind, node, self.window, tag)?
         } else {
             controls::create(&self.activity, node, self.window, tag)?
         };
-        controls::insert(&self.content_of(node.parent, window_root), &object.view, -1)?;
-        crate::mappers::apply(&object.view, node, crate::mappers::MappedProperty::Text, || Ok(()))?;
+        object.mappers = crate::mappers::applying(node);
+        let view = object.view.clone();
+        // Owned before it is in the window, whatever fails after this.
         self.registry.insert(node.id, object);
+        controls::insert(&self.content_of(node.parent, window_root), &view, -1)?;
+        crate::mappers::apply(&view, node, crate::mappers::MappedProperty::Text, || Ok(()))?;
         self.apply_appearance(node)
     }
 
@@ -321,18 +369,23 @@ impl Renderer {
     fn replace(&mut self, node: &TreeNode, window_root: &JavaRef) -> Result<(), Error> {
         let children: Vec<NodeId> =
             self.snapshot.children_of(node.id).map(|child| child.id).collect();
-        if let Some(old) = self.registry.remove(node.id) {
+        let old = self.registry.remove(node.id);
+        let replaced = self.insert(node, window_root).and_then(|()| {
+            let content = self.content_of(Some(node.id), window_root);
+            for child in children {
+                if let Some(object) = self.registry.get(child) {
+                    controls::insert(&content, &object.view, -1)?;
+                }
+            }
+            Ok(())
+        });
+        // Last, so its children go over without leaving the window; and
+        // also when that failed, since nothing owns it now.
+        if let Some(old) = old {
             detach(&old.view);
         }
-        self.insert(node, window_root)?;
-        let content = self.content_of(Some(node.id), window_root);
-        for child in children {
-            if let Some(object) = self.registry.get(child) {
-                controls::insert(&content, &object.view, -1)?;
-            }
-        }
         self.placed.remove(&node.id);
-        Ok(())
+        replaced
     }
 
     fn reparent(
@@ -394,13 +447,14 @@ impl Renderer {
             })?;
             object.style = Some(spec.digest);
         }
-        let object =
-            self.registry.get(node.id).map(|object| (object.view.clone(), object.java_kind));
-        let Some((view, java_kind)) = object else { return Ok(()) };
+        let object = self.registry.get(node.id).map(|object| {
+            (object.view.clone(), object.java_kind, std::rc::Rc::clone(&object.told))
+        });
+        let Some((view, java_kind, told)) = object else { return Ok(()) };
         crate::mappers::apply(&view, node, crate::mappers::MappedProperty::Visibility, || {
-            controls::set_visible(&view, !node.hidden)
+            told.visible(!node.hidden, |visible| controls::set_visible(&view, visible))
         })?;
-        controls::set_enabled(&view, !node.disabled)?;
+        told.enabled(!node.disabled, |enabled| controls::set_enabled(&view, enabled))?;
         self.apply_opacity(node.id)?;
         if let Some(object) = self.registry.get_mut(node.id) {
             if object.cursor != node.cursor {
@@ -425,10 +479,12 @@ impl Renderer {
                 )?;
             }
         }
-        if matches!(node.kind, NodeKind::Column | NodeKind::Row)
-            && java_kind == crate::protocol::CONTAINER
+        if java_kind == crate::protocol::CANVAS
+            || (matches!(node.kind, NodeKind::Column | NodeKind::Row)
+                && java_kind == crate::protocol::CONTAINER)
         {
-            controls::set_focusable(&view, node.accessibility.is_focusable() && !node.disabled)?;
+            let focusable = node.accessibility.is_focusable() && !node.disabled;
+            controls::set_focusable(&view, focusable, crate::input::takes_text(node, java_kind))?;
         }
         Ok(())
     }
@@ -501,7 +557,7 @@ impl Renderer {
             rustnative_core::perf::visit(1);
             let Some(object) = self.registry.get(node.id) else { continue };
             let rtl = direction_of(&self.snapshot, node.id, self.direction).is_rtl();
-            controls::set_direction(&object.view, rtl)?;
+            object.told.right_to_left(rtl, |rtl| controls::set_direction(&object.view, rtl))?;
             let Some(rect) = physical.get(&node.id).copied() else { continue };
             let shown = self.animated.rect_for(node.id, rect);
             let (left, top) = (to_px(shown.x, density), to_px(shown.y, density));
@@ -509,7 +565,7 @@ impl Renderer {
                 to_px(shown.x.saturating_add(shown.width), density),
                 to_px(shown.y.saturating_add(shown.height), density),
             );
-            controls::place(&object.view, left, top, (right - left).max(0), (bottom - top).max(0))?;
+            controls::place(object, left, top, (right - left).max(0), (bottom - top).max(0))?;
             self.placed.insert(node.id, rect);
             if let (Some(content), true) =
                 (&object.content, object.java_kind == crate::protocol::SCROLL)
@@ -587,6 +643,48 @@ impl Renderer {
         self.virtual_lists.take_changes()
     }
 
+    /// The nodes whose surface was taken back and that the tree shows
+    /// again: Android may have kept the surface, and then says nothing.
+    pub(crate) fn take_shown_again(&mut self) -> Vec<NodeId> {
+        let Self { withdrawn, snapshot, .. } = self;
+        withdrawn.retain(|id| snapshot.contains(*id));
+        let shown: Vec<NodeId> =
+            withdrawn.iter().copied().filter(|id| crate::surface::shown(snapshot, *id)).collect();
+        for id in &shown {
+            withdrawn.remove(id);
+        }
+        shown
+    }
+
+    /// Takes the focus from a view that went into something hidden: Android
+    /// takes it from what it hides, and not from what is moved there. Asked
+    /// once a render is over, when all is where it belongs and shown or
+    /// hidden as the tree says.
+    pub(crate) fn leave_hidden(&mut self, window_root: &JavaRef) -> Result<(), Error> {
+        if !std::mem::take(&mut self.moved) {
+            return Ok(());
+        }
+        call_static(
+            Class::Layout,
+            "leaveHidden",
+            "(Landroid/view/ViewGroup;)V",
+            &[Arg::Obj(window_root)],
+        )
+        .map(|_| ())
+    }
+
+    /// The node Android has the focus in, asked of its views.
+    pub(crate) fn focused(&self, window_root: &JavaRef) -> Result<Option<NodeId>, Error> {
+        let root = [Arg::Obj(window_root)];
+        let tag = call_static(Class::Views, "focusedTag", "(Landroid/view/View;)I", &root)?.int();
+        Ok(self.registry.node_for_tag(tag))
+    }
+
+    /// `id`'s surface came while the tree hides it: it is told when shown.
+    pub(crate) fn withhold(&mut self, id: NodeId) {
+        self.withdrawn.insert(id);
+    }
+
     /// The view realizing `id`.
     pub(crate) fn view(&self, id: NodeId) -> Option<&JavaRef> {
         self.registry.get(id).map(|object| &object.view)
@@ -603,36 +701,21 @@ impl Renderer {
     }
 }
 
-/// Mutes the views' listeners for as long as it lives.
-pub(crate) struct Muted {
-    previous: bool,
-}
-
-thread_local! {
-    static MUTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-impl Muted {
-    pub(crate) fn new() -> Self {
-        let previous = MUTED.with(|muted| muted.replace(true));
-        if !previous {
-            if let Err(error) = crate::jni_host::set_static_bool(Class::Bridge, "muted", true) {
-                crate::log::warn(&format!("RnBridge.muted = true failed ({error}); continuing"));
-            }
-        }
-        Self { previous }
-    }
-}
-
-impl Drop for Muted {
-    fn drop(&mut self) {
-        MUTED.with(|muted| muted.set(self.previous));
-        if !self.previous {
-            if let Err(error) = crate::jni_host::set_static_bool(Class::Bridge, "muted", false) {
-                crate::log::warn(&format!("RnBridge.muted = false failed ({error}); continuing"));
-            }
+/// Takes a row's look and visibility off its view, where a mapper may run
+/// instead of the code that writes the next row's over them.
+fn strip(object: &mut HostObject) {
+    if object.style.take().is_some() {
+        let host = crate::styling::StyleSpec::host_look();
+        if let Err(error) = apply_style(&object.view, object.java_kind, &host) {
+            rustnative_core::log::error(&format!(
+                "a row's look stayed on its view ({error}); continuing"
+            ));
         }
     }
+    if let Err(error) = controls::set_visible(&object.view, true) {
+        rustnative_core::log::error(&format!("a row's view stayed hidden ({error}); continuing"));
+    }
+    object.told = std::rc::Rc::default();
 }
 
 fn apply_style(

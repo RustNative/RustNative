@@ -1,8 +1,6 @@
 //! The clipboard, documents through the Storage Access Framework, URLs,
 //! notifications, and the share sheet.
 
-use std::sync::atomic::{AtomicI32, Ordering};
-
 use rustnative_core::{
     ClipboardService, FileDialogKind, FileDialogRequest, FileDialogService, ServiceError,
     SystemService, UrlPolicy,
@@ -51,7 +49,7 @@ impl FileDialogService for AndroidFileDialogs {
             .map(|extension| extension.trim_start_matches("*.").trim_start_matches('.').to_owned())
             .filter(|extension| !extension.is_empty() && extension != "*")
             .collect();
-        let (token, answer) = pending();
+        let (token, answer) = pending()?;
         let title = request.title.unwrap_or_default();
         let started = java(
             Class::Services,
@@ -123,9 +121,6 @@ pub struct AndroidSystem {
     url_policy: UrlPolicy,
 }
 
-/// Notification ids, so each notification is its own.
-static NOTIFICATION: AtomicI32 = AtomicI32::new(1);
-
 impl AndroidSystem {
     /// Notifications on `channel` (created on first use; its name is what
     /// the person sees in the application's notification settings) rather
@@ -155,7 +150,9 @@ impl AndroidSystem {
         body: &str,
         actions: &[(String, String)],
     ) -> Result<i32, ServiceError> {
-        let id = NOTIFICATION.fetch_add(1, Ordering::Relaxed);
+        let Ret::Int(id) = java(Class::Services, "nextNotification", "()I", &[])? else {
+            return Err(ServiceError::new("no notification id"));
+        };
         let flat: Vec<String> =
             actions.iter().flat_map(|(id, label)| [id.clone(), label.clone()]).collect();
         let channel = self.channel.clone().unwrap_or_else(|| "rustnative.default".to_owned());

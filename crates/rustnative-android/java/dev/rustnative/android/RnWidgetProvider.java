@@ -7,6 +7,9 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.widget.RemoteViews;
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 /**
  * A home-screen widget (`[[android.widgets]]`): its content is what the
@@ -25,8 +28,6 @@ public class RnWidgetProvider extends AppWidgetProvider {
     public static class Slot3 extends RnWidgetProvider {}
 
     static final Class<?>[] SLOTS = {Slot0.class, Slot1.class, Slot2.class, Slot3.class};
-    private static final String FIELD = "\u0001";
-    private static final String ITEM = "\u0002";
 
     private static SharedPreferences store(Context context) {
         return context.getSharedPreferences("rustnative.widgets", Context.MODE_PRIVATE);
@@ -47,8 +48,7 @@ public class RnWidgetProvider extends AppWidgetProvider {
 
     /** Stores widget {@code id}'s content and redraws every placed instance. False: undeclared. */
     static boolean update(Context context, String id, String title, String[] lines, String[] actions) {
-        String stored = title + FIELD + String.join(ITEM, lines) + FIELD + String.join(ITEM, actions);
-        store(context).edit().putString(id, stored).apply();
+        store(context).edit().putString(id, encode(title, lines, actions)).apply();
         for (Class<?> slot : SLOTS) {
             ComponentName component = new ComponentName(context, slot);
             if (id.equals(surfaceOf(context, component, false))) {
@@ -62,6 +62,51 @@ public class RnWidgetProvider extends AppWidgetProvider {
         return false;
     }
 
+    /**
+     * What a widget shows, as it is stored: a JSON object with
+     * {@code title}, {@code lines}, and {@code actions} (an array of
+     * {@code [id, label]}), so no text can be taken for structure (L6-F36).
+     */
+    static String encode(String title, String[] lines, String[] actions) {
+        JSONArray pairs = new JSONArray();
+        for (int i = 0; i + 1 < actions.length; i += 2) {
+            pairs.put(new JSONArray().put(actions[i]).put(actions[i + 1]));
+        }
+        try {
+            return new JSONObject().put("title", title)
+                .put("lines", new JSONArray(java.util.Arrays.asList(lines)))
+                .put("actions", pairs).toString();
+        } catch (JSONException impossible) {
+            // `put` refuses only a null name or a number that is not finite.
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    /**
+     * What {@link #encode} stored. Before L6-F36 the fields were joined by
+     * U+0001 and their items by U+0002; JSON never holds a raw control
+     * character, so a value with one is an older version's.
+     */
+    static JSONObject decode(String stored) {
+        try {
+            if (stored == null) {
+                return new JSONObject();
+            }
+            if (stored.indexOf('\u0001') < 0) {
+                return new JSONObject(stored);
+            }
+            String[] fields = stored.split("\u0001", -1);
+            return new JSONObject(encode(fields[0], items(fields, 1), items(fields, 2)));
+        } catch (JSONException damaged) {
+            return new JSONObject();
+        }
+    }
+
+    private static String[] items(String[] fields, int index) {
+        return index < fields.length && !fields[index].isEmpty()
+            ? fields[index].split("\u0002", -1) : new String[0];
+    }
+
     /** What widget {@code id} shows, as stored (tests read it back). */
     static String content(Context context, String id) {
         return store(context).getString(id, null);
@@ -73,24 +118,24 @@ public class RnWidgetProvider extends AppWidgetProvider {
         RemoteViews views = new RemoteViews(context.getPackageName(), layout);
         int root = android.R.id.background;
         views.removeAllViews(root);
-        String stored = content(context, id);
-        String[] fields = stored == null ? new String[] {"", "", ""} : stored.split(FIELD, -1);
-        views.addView(root, text(context, fields[0], 16));
-        if (fields.length > 1 && !fields[1].isEmpty()) {
-            for (String line : fields[1].split(ITEM, -1)) {
-                views.addView(root, text(context, line, 13));
-            }
+        JSONObject content = decode(content(context, id));
+        views.addView(root, text(context, content.optString("title"), 16));
+        JSONArray lines = content.optJSONArray("lines");
+        for (int i = 0; lines != null && i < lines.length(); i++) {
+            views.addView(root, text(context, lines.optString(i), 13));
         }
-        if (fields.length > 2 && !fields[2].isEmpty()) {
-            String[] actions = fields[2].split(ITEM, -1);
-            for (int i = 0; i + 1 < actions.length; i += 2) {
-                RemoteViews button = text(context, actions[i + 1], 14);
-                button.setOnClickPendingIntent(android.R.id.text1,
-                    RnServices.surfaceIntent("widget", id + "/" + actions[i], (id + actions[i]).hashCode()));
-                views.addView(root, button);
+        JSONArray actions = content.optJSONArray("actions");
+        for (int i = 0; actions != null && i < actions.length(); i++) {
+            JSONArray action = actions.optJSONArray(i);
+            if (action == null) {
+                continue;
             }
+            RemoteViews button = text(context, action.optString(1), 14);
+            button.setOnClickPendingIntent(android.R.id.text1,
+                RnSurfaceActivity.pending(context, "widget", id + "/" + action.optString(0)));
+            views.addView(root, button);
         }
-        views.setOnClickPendingIntent(root, RnServices.surfaceIntent("widget", id, id.hashCode()));
+        views.setOnClickPendingIntent(root, RnSurfaceActivity.pending(context, "widget", id));
         return views;
     }
 

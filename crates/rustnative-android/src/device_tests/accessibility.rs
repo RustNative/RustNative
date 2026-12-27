@@ -18,13 +18,15 @@ struct Form {
     volume: i64,
     pressed: u32,
     element: Option<String>,
+    /// Actions on the chart as a whole.
+    chart: u32,
 }
 
 impl Component for Form {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self { wifi: true, volume: 4, pressed: 0, element: None }
+        Self { wifi: true, volume: 4, pressed: 0, element: None, chart: 0 }
     }
     fn props(&self) -> &() {
         &()
@@ -64,6 +66,7 @@ impl Component for Form {
                 .with_accessibility(
                     AccessibilityInfo::new(AccessibilityRole::Status).live(LiveRegion::Polite),
                 ),
+                Node::label("whole", format!("Chart {}", self.chart)),
                 Node::canvas("chart", chart, LayoutStyle::default().height(SizeMode::Fixed(90)))
                     .with_accessibility(
                         AccessibilityInfo::new(AccessibilityRole::Canvas)
@@ -79,7 +82,13 @@ impl Component for Form {
                                 "bar-b",
                                 AccessibilityInfo::new(AccessibilityRole::Image)
                                     .name("Bar B")
-                                    .action(AccessibleActionKind::Invoke),
+                                    .action(AccessibleActionKind::Invoke)
+                                    .element(VirtualElement::new(
+                                        "bar-b-label",
+                                        AccessibilityInfo::new(AccessibilityRole::Label)
+                                            .name("Bar B's label"),
+                                        Rect::new(60, 20, 50, 20),
+                                    )),
                                 Rect::new(60, 20, 50, 60),
                             )),
                     ),
@@ -97,6 +106,8 @@ impl Component for Form {
                     self.pressed += 1;
                 } else if let Some(element) = element {
                     self.element = element.local_key();
+                } else {
+                    self.chart += 1;
                 }
             }
             _ => {}
@@ -107,6 +118,7 @@ impl Component for Form {
 /// One node of the dumped tree.
 #[derive(Debug, Clone)]
 struct A11y {
+    depth: usize,
     class: String,
     text: String,
     description: String,
@@ -114,6 +126,7 @@ struct A11y {
     flags: String,
     range: String,
     labelled_by: String,
+    bounds: String,
 }
 
 fn parse(dump: &str) -> Vec<A11y> {
@@ -121,6 +134,7 @@ fn parse(dump: &str) -> Vec<A11y> {
         .filter_map(|line| {
             let fields: Vec<&str> = line.split('\t').collect();
             (fields.len() >= 11).then(|| A11y {
+                depth: fields[0].parse().unwrap_or(0),
                 class: fields[1].to_owned(),
                 text: fields[2].to_owned(),
                 description: fields[3].to_owned(),
@@ -128,6 +142,7 @@ fn parse(dump: &str) -> Vec<A11y> {
                 flags: fields[5].to_owned(),
                 range: fields[6].to_owned(),
                 labelled_by: fields[8].to_owned(),
+                bounds: fields[10].to_owned(),
             })
         })
         .collect()
@@ -184,7 +199,10 @@ pub(super) fn the_tree_carries_the_portable_model(instrumentation: &Instrumentat
     );
     let bar = find(&tree, "Bar A");
     assert_eq!(bar.class, "android.widget.ImageView", "a virtual element, with its role: {bar:?}");
-    assert!(tree.iter().any(|node| node.description == "Bar B"));
+    // L6-F73: an element inside an element is found inside it.
+    let at = tree.iter().position(|node| node.description == "Bar B").expect("the second bar");
+    assert_eq!(tree[at + 1].description, "Bar B's label");
+    assert_eq!(tree[at + 1].depth, tree[at].depth + 1);
 }
 
 pub(super) fn a_screen_readers_actions_reach_the_component(instrumentation: &Instrumentation) {
@@ -232,60 +250,94 @@ pub(super) fn the_tree_is_served_to_a_running_talkback(instrumentation: &Instrum
         "com.google.android.marvin.talkback/com.google.android.marvin.talkback.TalkBackService";
     let installed = instrumentation.shell("pm list packages com.google.android.marvin.talkback");
     assert!(installed.contains("talkback"), "TalkBack is installed on this device");
-    let previous = instrumentation
-        .shell("settings get secure enabled_accessibility_services")
-        .trim()
-        .to_owned();
-    let _ = instrumentation
-        .shell(&format!("settings put secure enabled_accessibility_services {TALKBACK}"));
-    let _ = instrumentation.shell("settings put secure accessibility_enabled 1");
-    let restore = |instrumentation: &Instrumentation| {
-        let value = if previous.is_empty() || previous == "null" {
-            String::new()
-        } else {
-            previous.clone()
-        };
-        if value.is_empty() {
-            let _ = instrumentation.shell("settings delete secure enabled_accessibility_services");
-        } else {
-            let _ = instrumentation
-                .shell(&format!("settings put secure enabled_accessibility_services {value}"));
-        }
-    };
-    let running = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while !instrumentation.touch_exploration() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "TalkBack did not start exploring by touch"
-            );
-            std::thread::sleep(Duration::from_millis(200));
-        }
-        // TalkBack opens its own tutorial when it starts: the form comes
-        // back in front of it.
-        std::thread::sleep(Duration::from_secs(2));
-        instrumentation.bring_to_front();
-        launch_form();
-        let tree = the_tree(instrumentation);
-        assert!(find(&tree, "Settings").flags.contains('h'));
-        // ACTION_ACCESSIBILITY_FOCUS (64) on a virtual element: the
-        // provider moves TalkBack's focus there. TalkBack moves focus itself
-        // as windows change, so the focus is asked for until it holds.
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            assert!(
-                instrumentation.perform_accessibility_action("Bar A", 64, 0.0),
-                "Bar A took accessibility focus"
-            );
-            std::thread::sleep(Duration::from_millis(300));
-            if find(&the_tree(instrumentation), "Bar A").flags.contains('a') {
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline, "Bar A never held TalkBack's focus");
-        }
-    }));
-    restore(instrumentation);
-    if let Err(payload) = running {
-        std::panic::resume_unwind(payload);
+    // Put back in the other order: the service last.
+    let _service = instrumentation.set("secure", "enabled_accessibility_services", TALKBACK);
+    let _enabled = instrumentation.set("secure", "accessibility_enabled", "1");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !instrumentation.touch_exploration() {
+        assert!(std::time::Instant::now() < deadline, "TalkBack did not start exploring by touch");
+        std::thread::sleep(Duration::from_millis(200));
     }
+    // TalkBack opens its own tutorial when it starts: the form comes
+    // back in front of it.
+    std::thread::sleep(Duration::from_secs(2));
+    instrumentation.bring_to_front();
+    launch_form();
+    let tree = the_tree(instrumentation);
+    assert!(find(&tree, "Settings").flags.contains('h'));
+    // ACTION_ACCESSIBILITY_FOCUS (64) on a virtual element: the
+    // provider moves TalkBack's focus there. TalkBack moves focus itself
+    // as windows change, so the focus is asked for until it holds.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(
+            instrumentation.perform_accessibility_action("Bar A", 64, 0.0),
+            "Bar A took accessibility focus"
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        if find(&the_tree(instrumentation), "Bar A").flags.contains('a') {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "Bar A never held TalkBack's focus");
+    }
+}
+
+// A service keeps an element's number; one it still uses after the element
+// went acted on the whole chart.
+pub(super) fn an_action_on_an_element_that_is_gone_reaches_nothing(_: &Instrumentation) {
+    launch_form();
+    on_main(|| {
+        with_kept(|harness| {
+            let node = harness.node("chart").expect("the chart");
+            let (activity, tag) = harness.with_registry(|registry| {
+                let runtime = &registry.windows[&rustnative_core::WindowId::PRIMARY];
+                let renderer = runtime.renderer.as_ref().expect("its views");
+                (runtime.activity_id, renderer.registry.get(node).expect("its view").tag)
+            });
+            let act_on = |element| {
+                let event = crate::protocol::EV_ACCESSIBILITY;
+                crate::backend::view_event(activity, tag, event, 1, element, None);
+                harness.pump();
+                harness.text("whole").unwrap_or_default()
+            };
+            assert_eq!(act_on(9_999), "Chart 0", "an element that is not there");
+            assert_eq!(act_on(-1), "Chart 1", "the chart itself");
+        });
+    });
+}
+
+// An element's bounds are sent in pixels, and were sent again only when the
+// element changed.
+pub(super) fn elements_keep_their_place_when_the_density_changes(
+    instrumentation: &Instrumentation,
+) {
+    launch_form();
+    let width = || {
+        let tree = the_tree(instrumentation);
+        let edges = find(&tree, "Bar A").bounds.clone();
+        let edges: Vec<f32> = edges.split(' ').filter_map(|edge| edge.parse().ok()).collect();
+        edges[2] - edges[0]
+    };
+    let before = width();
+    // Half, so the bar stays inside its canvas.
+    on_main(|| {
+        with_kept(|harness| {
+            harness.with_registry(|registry| {
+                let primary = rustnative_core::WindowId::PRIMARY;
+                let runtime = registry.windows.get_mut(&primary).expect("the window");
+                runtime.density /= 2.0;
+                registry.render(primary).expect("rendered");
+            });
+        });
+    });
+    // The service hears of it a moment later.
+    let mut after = width();
+    for _ in 0..50 {
+        if (after - before / 2.0).abs() <= 1.0 {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        after = width();
+    }
+    panic!("{before} wide, then {after}");
 }

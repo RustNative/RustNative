@@ -162,17 +162,7 @@ pub(super) fn night_mode_reaches_the_environment_and_keeps_the_views(
         keep(harness);
         (identity, scheme)
     });
-    // The person's own setting (`yes`, `no`, `auto`, `custom`), put back
-    // exactly as it was.
-    let original = instrumentation
-        .shell("cmd uimode night")
-        .trim()
-        .rsplit(' ')
-        .next()
-        .unwrap_or("auto")
-        .to_owned();
-    let target = if before.1 == ColorScheme::Dark { "no" } else { "yes" };
-    let _ = instrumentation.shell(&format!("cmd uimode night {target}"));
+    let _night = instrumentation.night(before.1 != ColorScheme::Dark);
     let expected =
         if before.1 == ColorScheme::Dark { ColorScheme::Light } else { ColorScheme::Dark };
     instrumentation.wait_for("the scheme to change", Duration::from_secs(10), move || {
@@ -193,12 +183,10 @@ pub(super) fn night_mode_reaches_the_environment_and_keeps_the_views(
             .int()
         })
     });
-    let _ = instrumentation.shell(&format!("cmd uimode night {original}"));
     assert_eq!(before.0, after, "the same view, restyled in place");
 }
 
 pub(super) fn font_scale_reaches_the_environment_and_remeasures(instrumentation: &Instrumentation) {
-    let original = instrumentation.shell("settings get system font_scale").trim().to_owned();
     let height = on_main(|| {
         let harness =
             Harness::launch(Application::new(Styled, Window::new("Styled", Size::new(360, 400))));
@@ -206,7 +194,7 @@ pub(super) fn font_scale_reaches_the_environment_and_remeasures(instrumentation:
         keep(harness);
         height
     });
-    let _ = instrumentation.shell("settings put system font_scale 1.5");
+    let _scale = instrumentation.set("system", "font_scale", "1.5");
     let grown = std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0));
     let seen = std::sync::Arc::clone(&grown);
     instrumentation.wait_for(
@@ -225,9 +213,6 @@ pub(super) fn font_scale_reaches_the_environment_and_remeasures(instrumentation:
             })
         },
     );
-    let restore =
-        if original.is_empty() || original == "null" { "1.0".to_owned() } else { original };
-    let _ = instrumentation.shell(&format!("settings put system font_scale {restore}"));
     let grown = grown.load(std::sync::atomic::Ordering::Relaxed);
     assert!(grown > height, "the caption is measured larger at 1.5× ({height} → {grown})");
 }

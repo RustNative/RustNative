@@ -1,7 +1,9 @@
 //! What an intent brings the application: a deep link (`ACTION_VIEW` with
 //! one of its URL schemes, Milestone 30), content shared to it
-//! (`ACTION_SEND`, a share target, Milestone 57), or a tap on one of its
-//! surfaces (a widget, a tile, a notification).
+//! (`ACTION_SEND`, a share target, Milestone 57). Any application can send
+//! one. A tap on one of the application's own surfaces does not come this
+//! way but through `RnSurfaceActivity`, which only the application can
+//! reach (L6-F57).
 
 use rustnative_core::SharedContent;
 use rustnative_core::capability::SurfaceKind;
@@ -11,11 +13,10 @@ use rustnative_core::capability::SurfaceKind;
 pub(crate) enum Incoming {
     DeepLink(String),
     Share(SharedContent),
-    SurfaceAction(SurfaceKind, String),
     Nothing,
 }
 
-/// The surface a tap's `dev.rustnative.surface` extra names.
+/// The surface a tap came from, as `RnSurfaceActivity` names it.
 pub(crate) fn surface_kind(name: &str) -> SurfaceKind {
     match name {
         "widget" => SurfaceKind::Widget,
@@ -48,14 +49,26 @@ pub(crate) fn from_description(parts: &[String]) -> Incoming {
                 .collect();
             Incoming::Share(SharedContent { text, subject, items })
         }
-        Some("surface") => {
-            let surface = surface_kind(parts.get(1).map_or("", String::as_str));
-            Incoming::SurfaceAction(
-                surface,
-                parts.get(2).cloned().unwrap_or_else(|| "activate".to_owned()),
-            )
-        }
         _ => Incoming::Nothing,
+    }
+}
+
+/// What a drop carries, from the JSON object `RnDocuments.dropped` writes.
+/// A document is carried as the drop's file (Android hands content URIs,
+/// not paths). Text is only ever text, whatever it holds (L6-F36).
+pub(crate) fn drop_data(described: &str) -> rustnative_core::DragData {
+    let dropped: serde_json::Value = serde_json::from_str(described).unwrap_or_default();
+    let files: Vec<std::path::PathBuf> = dropped["documents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .map(std::path::PathBuf::from)
+        .collect();
+    let data = rustnative_core::DragData::new().with_files(files);
+    match dropped["text"].as_str().filter(|text| !text.is_empty()) {
+        Some(text) => data.with_text(text),
+        None => data,
     }
 }
 
@@ -77,6 +90,19 @@ pub(crate) fn read(intent: &crate::jni_host::JavaRef) -> Result<Incoming, crate:
 mod tests {
     use super::*;
 
+    // L6-F36: text and URIs were joined by U+0001, so dropped text that
+    // held one arrived as a file of the receiving application's own.
+    #[test]
+    fn dropped_text_never_becomes_a_dropped_file() {
+        let text = "a\u{1}/data/data/dev.app/files/secret";
+        let described = serde_json::json!({ "text": text, "documents": ["content://a/1"] });
+        let data = drop_data(&described.to_string());
+        assert_eq!(data.text(), Some(text));
+        assert_eq!(data.files(), [std::path::PathBuf::from("content://a/1")]);
+        assert_eq!(drop_data(""), rustnative_core::DragData::new());
+        assert!(drop_data(text).files().is_empty(), "what is not the object carries nothing");
+    }
+
     #[test]
     fn descriptions_become_what_the_application_hears() {
         let parts =
@@ -94,10 +120,8 @@ mod tests {
         assert_eq!(share.subject, None);
         assert_eq!(share.items.len(), 1);
         assert_eq!(share.items[0].mime_type, "image/png");
-        assert_eq!(
-            from_description(&parts(&["surface", "widget", "refresh"])),
-            Incoming::SurfaceAction(SurfaceKind::Widget, "refresh".into())
-        );
+        // L6-F57: an intent never brings a surface's action.
+        assert_eq!(from_description(&parts(&["surface", "widget", "refresh"])), Incoming::Nothing);
         assert_eq!(from_description(&parts(&[""])), Incoming::Nothing);
     }
 }

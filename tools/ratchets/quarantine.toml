@@ -203,3 +203,10 @@ job = "linux-ibus"
 owner = "omar"
 expires = 2027-01-31
 reason = "new (U43, the ibus-hangul probe): blocking after a green week"
+
+[[gate]]
+workflow = "ci.yml"
+job = "android-min-sdk"
+owner = "omar"
+expires = 2027-01-31
+reason = "new (U44, task 6.6): the device suite has not run on API 26 yet; blocking once the tests that need a newer Android say so and a run is green"

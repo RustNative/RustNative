@@ -4,15 +4,16 @@
 use std::time::Duration;
 
 use rustnative_core::{
-    AnimatedProperty, Application, Color, ColumnStyle, Component, ComponentContext, DrawList,
-    Event, HostContent, ItemExtent, LayoutStyle, Node, Paint, RectF, Size, SizeMode, Transition,
-    VirtualListStyle, VirtualRange, Window, WindowId,
+    AccessibilityInfo, AccessibilityRole, AnimatedProperty, Application, Color, ColumnStyle,
+    Component, ComponentContext, DrawList, Event, HostContent, ItemExtent, LayoutStyle, Node,
+    NodeKind, Paint, Rect, RectF, Size, SizeMode, Transition, VirtualElement, VirtualListStyle,
+    VirtualRange, Window, WindowId,
 };
 
 use raw_window_handle::HasWindowHandle as _;
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
-use crate::jni_host::{Arg, Class};
+use crate::jni_host::{Arg, Class, call};
 
 /// A box whose opacity transitions when clicked.
 struct Fader {
@@ -308,27 +309,46 @@ pub(super) fn a_native_surface_is_a_live_window_the_size_of_its_node(
     let handle = crate::native_surface(rustnative_core::SurfaceId::from_raw(raw))
         .expect("a live surface has a handle");
     assert!(handle.window_handle().is_ok(), "the handle is live");
+    // L6-F69: out of sight, Android takes the surface: the application hears
+    // of it, and of the new one when it is back.
+    let shows = |gone: bool| {
+        move || {
+            with_kept(|harness| {
+                harness.text("reported").is_some_and(|text| text.ends_with(" 0x0") == gone)
+            })
+        }
+    };
+    instrumentation.shell("input keyevent KEYCODE_HOME");
+    instrumentation.wait_for("the lost surface", Duration::from_secs(10), shows(true));
+    assert!(handle.window_handle().is_err(), "a lost surface's handle reports it");
+    instrumentation.bring_to_front();
+    instrumentation.wait_for("the new surface", Duration::from_secs(10), shows(false));
+    let handle = crate::native_surface(rustnative_core::SurfaceId::from_raw(raw))
+        .expect("the new surface has a handle");
     on_main(super::harness::stop_running);
     instrumentation.wait_idle();
     assert!(handle.window_handle().is_err(), "a released surface's handle reports it");
 }
 
-/// A web page.
-struct Page;
+/// A web page, from the suite's own server.
+struct Page {
+    port: u16,
+}
 
 impl Component for Page {
-    type Props = ();
+    type Props = u16;
     type Message = ();
-    fn new((): ()) -> Self {
-        Self
+    fn new(port: u16) -> Self {
+        Self { port }
     }
-    fn props(&self) -> &() {
-        &()
+    fn props(&self) -> &u16 {
+        &self.port
     }
-    fn set_props(&mut self, (): ()) {}
+    fn set_props(&mut self, port: u16) {
+        self.port = port;
+    }
     fn view(&self) -> Node {
-        let content =
-            HostContent::Web { url: "data:text/html,<title>Rust%20Native</title><p>Hello".into() };
+        let content = HostContent::Web { url: format!("http://127.0.0.1:{}/", self.port) };
         Node::foreign(
             "page",
             content.kind(),
@@ -338,9 +358,88 @@ impl Component for Page {
     fn update(&mut self, _event: Event) {}
 }
 
+/// Shows one piece of host content.
+struct Shown(HostContent);
+
+impl Component for Shown {
+    type Props = HostContent;
+    type Message = ();
+    fn new(content: HostContent) -> Self {
+        Self(content)
+    }
+    fn props(&self) -> &HostContent {
+        &self.0
+    }
+    fn set_props(&mut self, content: HostContent) {
+        self.0 = content;
+    }
+    fn view(&self) -> Node {
+        Node::foreign(
+            "shown",
+            self.0.kind(),
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(200)),
+        )
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+fn show(content: HostContent) -> String {
+    on_main(move || {
+        let harness = Harness::launch(Application::new(
+            Shown(content),
+            Window::new("Shown", Size::new(360, 400)),
+        ));
+        let class = harness.class_of("shown");
+        keep(harness);
+        class
+    })
+}
+
+pub(super) fn a_media_file_is_ready_to_play_in_a_video_view(instrumentation: &Instrumentation) {
+    // One second of silence: 8,000 samples of one byte.
+    let mut wav = b"RIFF\x64\x1f\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+    wav.extend(b"\x40\x1f\0\0\x40\x1f\0\0\x01\0\x08\0data\x40\x1f\0\0");
+    wav.resize(44 + 8_000, 0x80);
+    let file = crate::services::cache_dir().expect("a cache directory").join("suite.wav");
+    std::fs::write(&file, wav).expect("written");
+    let class = show(HostContent::Media { source: file.to_string_lossy().into_owned() });
+    assert_eq!(class, "android.widget.VideoView");
+    instrumentation.wait_for("the player to be ready", Duration::from_secs(15), || {
+        with_kept(|harness| {
+            let length = call(&harness.expect("shown"), "getDuration", "()I", &[]);
+            length.is_ok_and(|length| (900..=1_100).contains(&length.int()))
+        })
+    });
+}
+
+pub(super) fn an_allowed_camera_is_previewed(instrumentation: &Instrumentation) {
+    let package = super::services::package();
+    instrumentation.shell(&format!("pm grant {package} android.permission.CAMERA"));
+    let has = instrumentation.shell("pm list features").contains("android.hardware.camera");
+    // The context the answer comes from is the main thread's.
+    let claimed =
+        on_main(|| crate::capabilities::current().supports(rustnative_core::Capability::Camera));
+    assert_eq!(claimed, has, "claimed exactly where the device has one it may use");
+    if has {
+        assert_eq!(show(HostContent::Camera { device: 0 }), "android.view.TextureView");
+    }
+}
+
 pub(super) fn web_content_loads_in_a_web_view(instrumentation: &Instrumentation) {
-    on_main(|| {
-        keep(Harness::launch(Application::new(Page, Window::new("Page", Size::new(360, 400)))));
+    // The page then tries to leave for another application's scheme, which
+    // `RnBridge.nativeSource` refuses (L6-F44): the page stays.
+    let port = super::services::loopback(|_| {
+        super::services::answer(
+            "200 OK",
+            "Content-Type: text/html\r\n",
+            "<title>Rust Native</title><p>Hello<script>location = 'rustnativetest://x'</script>",
+        )
+    });
+    on_main(move || {
+        keep(Harness::launch(Application::new(
+            Page::new(port),
+            Window::new("Page", Size::new(360, 400)),
+        )));
     });
     assert_eq!(on_main(|| with_kept(|harness| harness.class_of("page"))), "android.webkit.WebView");
     instrumentation.wait_for("the page's title", Duration::from_secs(20), || {
@@ -357,5 +456,367 @@ pub(super) fn web_content_loads_in_a_web_view(instrumentation: &Instrumentation)
                     == Some("Rust Native")
             })
         })
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    let title = on_main(|| {
+        with_kept(|harness| {
+            java(
+                Class::Host,
+                "webTitle",
+                "(Landroid/view/View;)Ljava/lang/String;",
+                &[Arg::Obj(&harness.expect("page"))],
+            )
+            .string()
+        })
+    });
+    assert_eq!(title.as_deref(), Some("Rust Native"), "a refused navigation leaves the page");
+    // What is not the web, a document, or a path makes no view.
+    for (method, source) in
+        [("web", "file:///system/build.prop"), ("media", "file:///system/x.mp4")]
+    {
+        let made = on_main(move || {
+            java(
+                Class::Host,
+                method,
+                "(Landroid/app/Activity;Ljava/lang/String;)Landroid/view/View;",
+                &[Arg::Obj(&super::harness::test_activity()), Arg::Str(source)],
+            )
+            .obj()
+            .is_some()
+        });
+        assert!(!made, "{method} opened {source}");
+    }
+}
+
+/// A surface a click takes out of sight, moves, or takes out of the tree.
+struct Fleeting {
+    step: u32,
+    /// Each size reported, and whether, when a component heard of 0x0, the
+    /// handle was gone and Android still had the surface.
+    heard: Vec<String>,
+}
+
+thread_local! {
+    /// The surface's view, for its component to look at.
+    static SURFACE: std::cell::RefCell<Option<crate::jni_host::JavaRef>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Whether Android has a surface for the view in [`SURFACE`].
+fn android_has_it() -> bool {
+    let view = SURFACE.with(|view| view.borrow().clone()).expect("the surface's view");
+    java(
+        Class::Surface,
+        "surface",
+        "(Landroid/view/View;)Landroid/view/Surface;",
+        &[Arg::Obj(&view)],
+    )
+    .obj()
+    .is_some()
+}
+
+impl Component for Fleeting {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { step: 0, heard: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let surface = Node::native_surface(
+            "surface",
+            LayoutStyle::new().width(SizeMode::Fixed(120)).height(SizeMode::Fixed(80)),
+        );
+        let next = Node::button("next", "Next");
+        let heard = Node::label("heard", self.heard.join("\n"));
+        let children = match self.step {
+            // Also once more after it was hidden.
+            0 | 3 => vec![next, heard, Node::column("box", [surface])],
+            // Its container goes; it stays.
+            1 => vec![next, heard, surface],
+            // It is hidden by what it is in, and shown again.
+            2 => vec![next, heard, Node::column("box", [surface]).hidden(true)],
+            _ => vec![next, heard],
+        };
+        Node::column("root", children)
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { .. } => self.step += 1,
+            Event::SurfaceResized { surface, size, .. } => {
+                let live = crate::native_surface(surface).is_some();
+                self.heard.push(if size == Size::new(0, 0) {
+                    format!("lost, handle {live}, Android's {}", android_has_it())
+                } else {
+                    format!("drawn, handle {live}")
+                });
+            }
+            _ => {}
+        }
+    }
+}
+
+fn fleeting(instrumentation: &Instrumentation) {
+    on_main(|| {
+        keep(Harness::launch(Application::new(
+            Fleeting::new(()),
+            Window::new("Fleeting", Size::new(300, 300)),
+        )));
+        with_kept(|harness| {
+            SURFACE.with(|view| *view.borrow_mut() = Some(harness.expect("surface")));
+        });
+    });
+    instrumentation.wait_for("the surface", Duration::from_secs(10), || {
+        with_kept(|harness| harness.text("heard").is_some_and(|heard| heard.contains("drawn")))
+    });
+}
+
+/// The identity of `key`'s view.
+fn identity(harness: &Harness, key: &str) -> i32 {
+    java(Class::Probe, "identity", "(Landroid/view/View;)I", &[Arg::Obj(&harness.expect(key))])
+        .int()
+}
+
+// The component heard of a surface its own render hid only after Android
+// had taken it, from a queue that waits for the render.
+pub(super) fn a_surface_is_given_back_before_a_render_hides_it(instrumentation: &Instrumentation) {
+    fleeting(instrumentation);
+    let click = || {
+        on_main(|| {
+            with_kept(|harness| {
+                harness.click("next");
+                harness.text("heard").unwrap_or_default()
+            })
+        })
+    };
+    let lost = |heard: &str| heard.matches("lost").count();
+    // Moved out of a container that goes, it is the same surface.
+    let id = on_main(|| with_kept(|harness| surface_of(harness, "surface")));
+    let handle = crate::native_surface(id).expect("a live surface has a handle");
+    assert_eq!(lost(&click()), 0, "a surface that moved was lost");
+    instrumentation.wait_idle();
+    assert!(handle.window_handle().is_ok(), "a surface that moved is the same one");
+    // Hidden: told while Android has it, with its handle already gone.
+    let (heard, late, withheld) = on_main(move || {
+        with_kept(|harness| {
+            harness.click("next");
+            let heard = harness.text("heard").unwrap_or_default();
+            // That Android made it, heard of only now: not told while hidden.
+            let activity =
+                harness.with_registry(|registry| registry.windows[&WindowId::PRIMARY].activity_id);
+            let tag = i32::try_from(id.raw() & 0xffff_ffff).expect("a tag");
+            let created = crate::surface::CREATED;
+            let event = crate::protocol::EV_SURFACE;
+            crate::backend::view_event(activity, tag, event, created, (1 << 32) | 1, None);
+            harness.pump();
+            let late = harness.text("heard").unwrap_or_default();
+            (heard, late, crate::native_surface(id).is_none())
+        })
+    });
+    assert!(heard.ends_with("lost, handle false, Android's true"), "{heard}");
+    assert_eq!(late, heard, "a hidden node was given a surface");
+    assert!(withheld, "a hidden surface has a handle");
+    assert!(handle.window_handle().is_err());
+    // Shown again at once, or after Android made another: drawn again.
+    click();
+    instrumentation.wait_for("the surface again", Duration::from_secs(10), || {
+        with_kept(|harness| {
+            harness.text("heard").is_some_and(|heard| heard.ends_with("drawn, handle true"))
+        })
+    });
+    // Taken out of the tree: that is the notice, and the handle is gone.
+    let id = on_main(|| with_kept(|harness| surface_of(harness, "surface")));
+    let handle = crate::native_surface(id).expect("a live surface has a handle");
+    let before = lost(&on_main(|| with_kept(|harness| harness.text("heard").unwrap_or_default())));
+    assert_eq!(lost(&click()), before);
+    assert!(handle.window_handle().is_err(), "a removed surface's handle reports it");
+}
+
+/// The id a component knows `key`'s surface by.
+fn surface_of(harness: &Harness, key: &str) -> rustnative_core::SurfaceId {
+    let node = harness.node(key).expect("the node");
+    harness.with_registry(|registry| {
+        let runtime = &registry.windows[&WindowId::PRIMARY];
+        let object = runtime.renderer.as_ref().and_then(|renderer| renderer.registry.get(node));
+        crate::surface::surface_id(runtime.activity_id, object.expect("a view").tag)
+    })
+}
+
+// `surfaceDestroyed` can arrive while Rust is at work; Android frees the
+// surface when it returns.
+pub(super) fn a_surface_android_takes_is_released_while_rust_is_busy(
+    instrumentation: &Instrumentation,
+) {
+    fleeting(instrumentation);
+    on_main(|| {
+        with_kept(|harness| {
+            let id = surface_of(harness, "surface");
+            assert!(crate::native_surface(id).is_some());
+            harness.with_registry(|registry| {
+                let activity = registry.windows[&WindowId::PRIMARY].activity_id;
+                // The low half is the tag.
+                let tag = i32::try_from(id.raw() & 0xffff_ffff).expect("a tag");
+                let destroyed = crate::surface::DESTROYED;
+                crate::backend::view_event(
+                    activity,
+                    tag,
+                    crate::protocol::EV_SURFACE,
+                    destroyed,
+                    0,
+                    None,
+                );
+                assert!(crate::native_surface(id).is_none(), "released before Android has it");
+            });
+            harness.pump();
+            assert!(harness.text("heard").is_some_and(|heard| heard.contains("lost")));
+        });
+    });
+}
+
+/// A list whose rows are fields, each with a text of its own; the first ones
+/// are what may not be handed on.
+struct Fields(VirtualRange);
+
+impl Component for Fields {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(VirtualRange::EMPTY)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let rows = self.0.indices().map(|index| {
+            let row = Node::text_input(format!("row-{index}"), format!("text {index}"))
+                .masked(index == 2 || index == 504)
+                .with_item_index(index);
+            if index != 3 {
+                return row;
+            }
+            row.with_accessibility(AccessibilityInfo::new(AccessibilityRole::TextInput).element(
+                VirtualElement::new(
+                    "part",
+                    AccessibilityInfo::new(AccessibilityRole::Image).name("Part"),
+                    Rect::new(0, 0, 10, 10),
+                ),
+            ))
+        });
+        Node::virtual_list_with_layout(
+            "list",
+            VirtualListStyle::new(1_000, ItemExtent::Fixed(50)).overscan(0),
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(400)),
+            rows,
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::VisibleRangeChanged { range, .. } = event {
+            self.0 = range;
+        }
+    }
+}
+
+/// The mappers a test registers, gone when it ends however it ends.
+struct Mappers;
+
+impl Drop for Mappers {
+    fn drop(&mut self) {
+        crate::clear_mappers();
+    }
+}
+
+/// Scrolls [`Fields`] from its first rows to row 500.
+fn scroll_on(harness: &Harness) {
+    java(
+        Class::Views,
+        "scrollTo",
+        "(Landroid/view/View;II)V",
+        &[
+            Arg::Obj(&harness.expect("list")),
+            Arg::Int(0),
+            Arg::Int(crate::units::to_px(50 * 500, harness.density())),
+        ],
+    );
+    harness.pump();
+}
+
+// Review B2: what was in a field was left there where a mapper, and not the
+// framework, writes the next row's text.
+pub(super) fn a_row_whose_text_a_mapper_writes_is_handed_on_empty(_: &Instrumentation) {
+    on_main(|| {
+        let _mappers = Mappers;
+        // Writes nothing, so what is left is seen.
+        crate::register_mapper(
+            crate::MapperTarget::Kind(NodeKind::TextInput),
+            crate::MappedProperty::Text,
+            crate::MapperMode::Replace,
+            |_| {},
+        );
+        let harness = Harness::launch(Application::new(
+            Fields::new(()),
+            Window::new("F", Size::new(360, 600)),
+        ));
+        let first: Vec<_> = (0..7).map(|row| identity(&harness, &format!("row-{row}"))).collect();
+        scroll_on(&harness);
+        let mut handed_on = 0;
+        for key in (501..508).map(|row| format!("row-{row}")) {
+            if first.contains(&identity(&harness, &key)) {
+                handed_on += 1;
+                assert_eq!(harness.text(&key).as_deref(), Some(""), "{key}");
+            }
+        }
+        assert!(handed_on > 0, "a view is handed on");
+    });
+}
+
+// L6-F38: a row's view went to another row with what was put on it.
+pub(super) fn a_row_is_handed_on_with_nothing_of_the_last_one(_: &Instrumentation) {
+    on_main(|| {
+        let _mappers = Mappers;
+        crate::register_mapper(
+            crate::MapperTarget::Key("row-0".into()),
+            crate::MappedProperty::Style,
+            crate::MapperMode::Extend,
+            |context| {
+                crate::jni_host::best_effort(
+                    Class::Views,
+                    "setTooltip",
+                    "(Landroid/view/View;Ljava/lang/String;)V",
+                    &[Arg::Obj(&context.view.0), Arg::Str("row 0's")],
+                );
+            },
+        );
+        let harness = Harness::launch(Application::new(
+            Fields::new(()),
+            Window::new("F", Size::new(360, 600)),
+        ));
+        let rows = |from: i32| {
+            (from..from + 7)
+                .map(|row| identity(&harness, &format!("row-{row}")))
+                .collect::<Vec<_>>()
+        };
+        let first = rows(0);
+        // The person types in row 1.
+        java(
+            Class::Views,
+            "focus",
+            "(Landroid/view/View;)V",
+            &[Arg::Obj(&harness.expect("row-1"))],
+        );
+        scroll_on(&harness);
+        let second = rows(501);
+        assert!(!second.contains(&first[0]), "the view a mapper of row 0 alone ran on");
+        assert!(!second.contains(&first[1]), "the view the person is in");
+        assert!(!second.contains(&first[2]), "the view that held a secret");
+        assert!(!second.contains(&first[3]), "the view whose elements a service may know");
+        assert!(second.iter().any(|row| first.contains(row)), "the others are handed on");
+        for row in 501..508 {
+            let text = harness.text(&format!("row-{row}"));
+            assert_eq!(text, Some(format!("text {row}")));
+        }
     });
 }

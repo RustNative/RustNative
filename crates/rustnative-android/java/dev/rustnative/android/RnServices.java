@@ -28,14 +28,9 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
 import java.security.KeyStore;
-import java.security.MessageDigest;
-import java.security.cert.Certificate;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import javax.crypto.Cipher;
 import javax.crypto.KeyGenerator;
 import javax.crypto.SecretKey;
@@ -60,6 +55,12 @@ final class RnServices {
     private static Context context;
     /** The activity in front, for what needs one (file dialogs, permissions). */
     private static Activity top;
+    /**
+     * The activities the person can use, the last one resumed last: only
+     * from one of them may another be started. Side by side there are
+     * several, from Android 10 (main thread).
+     */
+    private static final ArrayList<Activity> RESUMED = new ArrayList<>();
 
     /** Records the application context and follows the activity in front. */
     static synchronized void init(Context application) {
@@ -71,8 +72,12 @@ final class RnServices {
             new Application.ActivityLifecycleCallbacks() {
                 @Override public void onActivityCreated(Activity activity, Bundle saved) { top = activity; }
                 @Override public void onActivityStarted(Activity activity) { top = activity; }
-                @Override public void onActivityResumed(Activity activity) { top = activity; }
-                @Override public void onActivityPaused(Activity activity) {}
+                @Override public void onActivityResumed(Activity activity) {
+                    top = activity;
+                    resumed(activity, true);
+                    RnUpdateReceiver.show(activity);
+                }
+                @Override public void onActivityPaused(Activity activity) { resumed(activity, false); }
                 @Override public void onActivityStopped(Activity activity) {}
                 @Override public void onActivitySaveInstanceState(Activity activity, Bundle out) {}
                 @Override public void onActivityDestroyed(Activity activity) {
@@ -81,6 +86,34 @@ final class RnServices {
                     }
                 }
             });
+    }
+
+    /** The activity in front, if any. It may be stopped. */
+    static Activity top() {
+        return top;
+    }
+
+    /** {@code activity} is resumed, or no longer. */
+    static void resumed(Activity activity, boolean on) {
+        RESUMED.remove(activity);
+        if (on) {
+            RESUMED.add(activity);
+        }
+    }
+
+    /** The resumed activity, the last one if there are several, or null (main thread). */
+    static Activity resumed() {
+        return RESUMED.isEmpty() ? null : RESUMED.get(RESUMED.size() - 1);
+    }
+
+    /** The resumed activity of {@code task}, or null (main thread). */
+    static Activity resumed(int task) {
+        for (Activity activity : RESUMED) {
+            if (activity.getTaskId() == task) {
+                return activity;
+            }
+        }
+        return null;
     }
 
     static Context context() {
@@ -110,7 +143,7 @@ final class RnServices {
         if (clip == null || clip.getItemCount() == 0) {
             return null;
         }
-        CharSequence text = clip.getItemAt(0).coerceToText(context);
+        CharSequence text = RnDocuments.textOf(context, clip.getItemAt(0));
         return text == null ? null : text.toString();
     }
 
@@ -187,13 +220,29 @@ final class RnServices {
             .setContentTitle(title)
             .setContentText(body)
             .setAutoCancel(true)
-            .setContentIntent(surfaceIntent("notification", "", id * 16));
+            .setContentIntent(RnSurfaceActivity.pending(context, "notification", ""));
         for (int i = 0; actions != null && i + 1 < actions.length; i += 2) {
             builder.addAction(new android.app.Notification.Action.Builder(null, actions[i + 1],
-                surfaceIntent("notification", actions[i], id * 16 + 1 + i / 2)).build());
+                RnSurfaceActivity.pending(context, "notification", actions[i])).build());
         }
         manager.notify(id, builder.build());
         return null;
+    }
+
+    /** Notification ids stay below this; an ongoing activity's are above it (`surfaces.rs`). */
+    private static final int NOTIFICATION_IDS = 0x4000_0000;
+
+    /**
+     * The next notification's id. The count outlives the process, as the
+     * notifications do: a new run's first one must not replace the last
+     * run's (L6-F72).
+     */
+    static synchronized int nextNotification() {
+        SharedPreferences store =
+            context.getSharedPreferences("rustnative.notifications", Context.MODE_PRIVATE);
+        int id = store.getInt("next", 1);
+        store.edit().putInt("next", id + 1 < NOTIFICATION_IDS ? id + 1 : 1).apply();
+        return id;
     }
 
     /** Ongoing: a notification that stays, with progress (−1: indeterminate). */
@@ -213,10 +262,10 @@ final class RnServices {
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setProgress(100, Math.max(0, progress), progress < 0)
-            .setContentIntent(surfaceIntent("ongoing", "", id * 16));
+            .setContentIntent(RnSurfaceActivity.pending(context, "ongoing", ""));
         for (int i = 0; actions != null && i + 1 < actions.length; i += 2) {
             builder.addAction(new android.app.Notification.Action.Builder(null, actions[i + 1],
-                surfaceIntent("ongoing", actions[i], id * 16 + 1 + i / 2)).build());
+                RnSurfaceActivity.pending(context, "ongoing", actions[i])).build());
         }
         try {
             manager.notify(id, builder.build());
@@ -243,24 +292,17 @@ final class RnServices {
         List<android.content.pm.ShortcutInfo> shortcuts = new ArrayList<>();
         int count = Math.min(labels.length, manager.getMaxShortcutCountPerActivity());
         for (int i = 0; i < count; i++) {
-            Intent intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-            if (intent == null) {
-                return "this application has no launcher activity";
-            }
-            intent.setAction(Intent.ACTION_VIEW);
-            intent.putExtra(RnIntents.EXTRA_SURFACE, "shortcut");
-            intent.putExtra(RnIntents.EXTRA_ACTION, arguments[i]);
             shortcuts.add(new android.content.pm.ShortcutInfo.Builder(context, "rustnative." + i)
                 .setShortLabel(labels[i])
                 .setRank(i)
-                .setIntent(intent)
+                .setIntent(RnSurfaceActivity.intent(context, "shortcut", arguments[i]))
                 .build());
         }
         try {
             manager.setDynamicShortcuts(shortcuts);
             return null;
         } catch (IllegalStateException e) {
-            return "the launcher is rate-limiting shortcut updates";
+            return "the launcher refused the shortcuts: " + e;
         }
     }
 
@@ -294,30 +336,35 @@ final class RnServices {
     }
 
     /**
-     * Hands an APK to the system package installer, which asks the person
-     * to confirm; an error message, or null once the session is committed.
+     * Installs an APK through the system package installer, which asks the
+     * person to confirm, and waits for the outcome, at most
+     * {@link RnUpdateReceiver#WAIT_MILLIS}: an error message, or null once
+     * it is installed (an application that replaced itself has usually
+     * ended by then). Never on the main thread, which has to show
+     * the confirmation ({@link RnUpdateReceiver}).
      */
     static String installPackage(byte[] apk) {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            return "an update is installed off the main thread: it waits for the person";
+        }
+        android.content.pm.PackageInstaller installer = context.getPackageManager().getPackageInstaller();
+        int id = -1;
         try {
-            android.content.pm.PackageInstaller installer = context.getPackageManager().getPackageInstaller();
-            android.content.pm.PackageInstaller.SessionParams params =
-                new android.content.pm.PackageInstaller.SessionParams(
-                    android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
-            params.setAppPackageName(context.getPackageName());
-            int id = installer.createSession(params);
+            RnUpdateReceiver.Outcome outcome = RnUpdateReceiver.open(context, installer);
+            id = outcome.session;
             try (android.content.pm.PackageInstaller.Session session = installer.openSession(id)) {
                 try (OutputStream out = session.openWrite("update.apk", 0, apk.length)) {
                     out.write(apk);
                     session.fsync(out);
                 }
-                Intent status = new Intent(context, RnActivity.class)
-                    .setAction("dev.rustnative.UPDATE_STATUS");
-                session.commit(PendingIntent.getActivity(context, id, status,
-                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE).getIntentSender());
+                session.commit(RnUpdateReceiver.status(context, id).getIntentSender());
             }
-            return null;
+            return outcome.await(installer, RnUpdateReceiver.WAIT_MILLIS);
         } catch (Exception e) {
+            RnUpdateReceiver.abandon(installer, id);
             return e.toString();
+        } finally {
+            RnUpdateReceiver.forget(id);
         }
     }
 
@@ -363,19 +410,6 @@ final class RnServices {
     private static int icon() {
         int icon = context.getApplicationInfo().icon;
         return icon != 0 ? icon : android.R.drawable.ic_dialog_info;
-    }
-
-    /** An intent that opens the launcher activity carrying a surface's action. */
-    static PendingIntent surfaceIntent(String surface, String action, int request) {
-        Intent intent = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
-        if (intent == null) {
-            intent = new Intent(context, RnActivity.class);
-        }
-        intent.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
-        intent.putExtra(RnIntents.EXTRA_SURFACE, surface);
-        intent.putExtra(RnIntents.EXTRA_ACTION, action);
-        return PendingIntent.getActivity(context, request, intent,
-            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
     }
 
     // ---- File dialogs: the Storage Access Framework. ----
@@ -427,10 +461,10 @@ final class RnServices {
 
     /** The document an activity result chose (its content URI), or null. */
     static String resultUri(Intent data) {
-        if (data == null || data.getData() == null) {
+        Uri uri = data == null ? null : RnDocuments.foreign(context, data.getData());
+        if (uri == null) {
             return null;
         }
-        Uri uri = data.getData();
         int flags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
         try {
             context.getContentResolver().takePersistableUriPermission(uri, flags & data.getFlags());
@@ -440,26 +474,14 @@ final class RnServices {
         return uri.toString();
     }
 
-    /** A content URI's bytes, or null. */
+    /** Another application's document's bytes, or null. */
     static byte[] readUri(String uri) {
-        try (InputStream in = context.getContentResolver().openInputStream(Uri.parse(uri))) {
-            return in == null ? null : drain(in);
-        } catch (Exception e) {
-            return null;
-        }
+        return RnDocuments.read(context, uri);
     }
 
-    /** Writes a content URI; an error message, or null. */
+    /** Writes another application's document; an error message, or null. */
     static String writeUri(String uri, byte[] bytes) {
-        try (OutputStream out = context.getContentResolver().openOutputStream(Uri.parse(uri), "wt")) {
-            if (out == null) {
-                return "the provider refused to open " + uri;
-            }
-            out.write(bytes);
-            return null;
-        } catch (Exception e) {
-            return e.toString();
-        }
+        return RnDocuments.write(context, uri, bytes);
     }
 
     // ---- Permissions. ----
@@ -670,210 +692,6 @@ final class RnServices {
         File file = secret(name);
         return !file.exists() || file.delete();
     }
-
-    // ---- HTTP: HttpsURLConnection with the system trust store. ----
-
-    /** A request in flight, then its response, read field by field from Rust. */
-    static final class Response {
-        volatile HttpURLConnection connection;
-        byte[] digest;
-        int status;
-        String[] headers;
-        byte[] body;
-        String error;
-        int limit;
-        long deadline;
-        boolean follow;
-        String[] requestHeaders;
-        String[] pinnedHosts;
-        volatile boolean timedOut;
-        Thread watchdog;
-    }
-
-    /** The milliseconds left before {@code deadline}, at least 1. */
-    private static int remaining(long deadline) {
-        return (int) Math.max(1, Math.min(Integer.MAX_VALUE, (deadline - System.nanoTime()) / 1_000_000L));
-    }
-
-    /** A connection to {@code url} carrying {@code headers} (name, value pairs). */
-    private static HttpURLConnection connect(URL url, String method, String[] headers, long deadline) throws java.io.IOException {
-        HttpURLConnection connection = (HttpURLConnection) url.openConnection();
-        connection.setRequestMethod(method);
-        connection.setConnectTimeout(remaining(deadline));
-        connection.setReadTimeout(remaining(deadline));
-        // Redirects are followed by `exchange`, which applies the policy
-        // (L3-F36): at most five, never https to http, no credentials to
-        // another origin.
-        connection.setInstanceFollowRedirects(false);
-        connection.setRequestProperty("User-Agent", "RustNative");
-        for (int i = 0; i + 1 < headers.length; i += 2) {
-            connection.addRequestProperty(headers[i], headers[i + 1]);
-        }
-        return connection;
-    }
-
-    private static boolean isCredential(String name) {
-        return name.equalsIgnoreCase("authorization") || name.equalsIgnoreCase("proxy-authorization") || name.equalsIgnoreCase("cookie");
-    }
-
-    private static boolean sameOrigin(URL a, URL b) {
-        int pa = a.getPort() == -1 ? a.getDefaultPort() : a.getPort();
-        int pb = b.getPort() == -1 ? b.getDefaultPort() : b.getPort();
-        return a.getProtocol().equalsIgnoreCase(b.getProtocol()) && a.getHost().equalsIgnoreCase(b.getHost()) && pa == pb;
-    }
-
-    /**
-     * Opens a connection. {@code headers} alternate name and value. When
-     * {@code pinned}, it connects now, records the SHA-256 of the peer's
-     * leaf certificate ({@link #digest}) for Rust to check before a byte of
-     * the request is written, and follows no redirects. A watchdog
-     * disconnects at the deadline, so the time limit is total (L3-F36).
-     */
-    static Response open(String method, String url, String[] headers, boolean pinned, int timeoutMillis, boolean follow, int limit, String[] pinnedHosts) {
-        Response response = new Response();
-        response.pinnedHosts = pinnedHosts;
-        response.limit = limit;
-        response.deadline = System.nanoTime() + timeoutMillis * 1_000_000L;
-        response.follow = follow && !pinned;
-        response.requestHeaders = headers;
-        response.watchdog = new Thread(() -> {
-            try {
-                Thread.sleep(timeoutMillis);
-            } catch (InterruptedException e) {
-                return;
-            }
-            response.timedOut = true;
-            HttpURLConnection connection = response.connection;
-            if (connection != null) {
-                connection.disconnect();
-            }
-        }, "rustnative-http-deadline");
-        response.watchdog.setDaemon(true);
-        response.watchdog.start();
-        try {
-            HttpURLConnection connection = connect(new URL(url), method, headers, response.deadline);
-            response.connection = connection;
-            if (pinned) {
-                if (!(connection instanceof javax.net.ssl.HttpsURLConnection)) {
-                    response.error = connection.getURL().getHost()
-                        + " is pinned, and cannot be reached over plain HTTP";
-                    response.watchdog.interrupt();
-                    return response;
-                }
-                connection.connect();
-                Certificate[] chain = ((javax.net.ssl.HttpsURLConnection) connection).getServerCertificates();
-                response.digest = MessageDigest.getInstance("SHA-256").digest(chain[0].getEncoded());
-            }
-        } catch (Exception e) {
-            response.error = response.timedOut ? "the request timed out" : "the request to " + url + " failed: " + e;
-            response.watchdog.interrupt();
-        }
-        return response;
-    }
-
-    /**
-     * Sends the body (if any) and reads the response, following redirects
-     * when the request does; closes the connection.
-     */
-    static void exchange(Response response, byte[] body) {
-        try {
-            String method = response.connection.getRequestMethod();
-            for (int followed = 0; ; followed++) {
-                HttpURLConnection connection = response.connection;
-                if (body.length > 0 || method.equals("POST") || method.equals("PUT") || method.equals("PATCH")) {
-                    connection.setDoOutput(true);
-                    try (OutputStream out = connection.getOutputStream()) {
-                        out.write(body);
-                    }
-                }
-                int status = connection.getResponseCode();
-                String location = connection.getHeaderField("Location");
-                boolean redirect = status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
-                if (response.follow && redirect && location != null) {
-                    if (followed >= 5) {
-                        throw new java.io.IOException("more than 5 redirects");
-                    }
-                    URL from = connection.getURL();
-                    URL to = new URL(from, location);
-                    if (!to.getProtocol().equals("http") && !to.getProtocol().equals("https")) {
-                        throw new java.io.IOException("a redirect to " + to.getProtocol() + ": is not followed");
-                    }
-                    if (from.getProtocol().equals("https") && to.getProtocol().equals("http")) {
-                        throw new java.io.IOException("a redirect from https to http is not followed");
-                    }
-                    // A pinned host is checked by Rust before a request is
-                    // written, which a hop here would skip (review N4).
-                    for (String pinnedHost : response.pinnedHosts) {
-                        if (pinnedHost.equalsIgnoreCase(to.getHost())) {
-                            throw new java.io.IOException("a redirect into pinned host " + to.getHost() + " is not followed");
-                        }
-                    }
-                    List<String> kept = new ArrayList<>();
-                    for (int i = 0; i + 1 < response.requestHeaders.length; i += 2) {
-                        if (sameOrigin(from, to) || !isCredential(response.requestHeaders[i])) {
-                            kept.add(response.requestHeaders[i]);
-                            kept.add(response.requestHeaders[i + 1]);
-                        }
-                    }
-                    response.requestHeaders = kept.toArray(new String[0]);
-                    if (status == 303 || ((status == 301 || status == 302) && method.equals("POST"))) {
-                        method = method.equals("HEAD") ? "HEAD" : "GET";
-                        body = new byte[0];
-                        // The body's own headers go with it (review N6).
-                        List<String> bodiless = new ArrayList<>();
-                        for (int i = 0; i + 1 < response.requestHeaders.length; i += 2) {
-                            if (!response.requestHeaders[i].toLowerCase(java.util.Locale.ROOT).startsWith("content-")) {
-                                bodiless.add(response.requestHeaders[i]);
-                                bodiless.add(response.requestHeaders[i + 1]);
-                            }
-                        }
-                        response.requestHeaders = bodiless.toArray(new String[0]);
-                    }
-                    connection.disconnect();
-                    response.connection = connect(to, method, response.requestHeaders, response.deadline);
-                    continue;
-                }
-                response.status = status;
-                List<String> pairs = new ArrayList<>();
-                for (Map.Entry<String, List<String>> entry : connection.getHeaderFields().entrySet()) {
-                    if (entry.getKey() == null) {
-                        continue;
-                    }
-                    for (String value : entry.getValue()) {
-                        pairs.add(entry.getKey());
-                        pairs.add(value);
-                    }
-                }
-                response.headers = pairs.toArray(new String[0]);
-                InputStream in = status >= 400 ? connection.getErrorStream() : connection.getInputStream();
-                response.body = in == null ? new byte[0] : drainWithin(in, response.limit, response.deadline);
-                return;
-            }
-        } catch (Exception e) {
-            response.error = response.timedOut
-                ? "the request timed out"
-                : "the request to " + response.connection.getURL() + " failed: " + e;
-        } finally {
-            response.connection.disconnect();
-            response.watchdog.interrupt();
-        }
-    }
-
-    /** Abandons a connection (a pin did not match). */
-    static void close(Response response) {
-        if (response.watchdog != null) {
-            response.watchdog.interrupt();
-        }
-        if (response.connection != null) {
-            response.connection.disconnect();
-        }
-    }
-
-    static byte[] digest(Response response) { return response.digest; }
-    static int status(Response response) { return response.status; }
-    static String[] headers(Response response) { return response.headers == null ? new String[0] : response.headers; }
-    static byte[] body(Response response) { return response.body == null ? new byte[0] : response.body; }
-    static String error(Response response) { return response.error; }
 
     // ---- Locale: ICU. ----
 
@@ -1101,23 +919,7 @@ final class RnServices {
         }
     }
 
-    /** {@link #drain}, failing past {@code limit} bytes or the deadline (L3-F36). */
-    private static byte[] drainWithin(InputStream in, int limit, long deadline) throws java.io.IOException {
-        ByteArrayOutputStream out = new ByteArrayOutputStream();
-        byte[] buffer = new byte[8192];
-        for (int read; (read = in.read(buffer)) > 0; ) {
-            if (out.size() + read > limit) {
-                throw new java.io.IOException("the response is larger than the request's limit of " + limit + " bytes");
-            }
-            if (System.nanoTime() > deadline) {
-                throw new java.io.IOException("the request timed out");
-            }
-            out.write(buffer, 0, read);
-        }
-        return out.toByteArray();
-    }
-
-    private static byte[] drain(InputStream in) throws java.io.IOException {
+    static byte[] drain(InputStream in) throws java.io.IOException {
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         byte[] buffer = new byte[8192];
         for (int read; (read = in.read(buffer)) > 0; ) {

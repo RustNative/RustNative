@@ -46,6 +46,8 @@ pub(crate) const EV_SURFACE: i32 = 11;
 pub(crate) const EV_PAGE: i32 = 12;
 pub(crate) const EV_ACCESSIBILITY: i32 = 13;
 pub(crate) const EV_DRAG: i32 = 14;
+/// A tap on a custom text target asked for the soft keyboard.
+pub(crate) const EV_KEYBOARD: i32 = 15;
 
 // Lifecycle (`RnBridge.nativeLifecycle`).
 pub(crate) const LC_START: i32 = 1;
@@ -144,6 +146,7 @@ mod tests {
             ("EV_PAGE", super::EV_PAGE.into()),
             ("EV_ACCESSIBILITY", super::EV_ACCESSIBILITY.into()),
             ("EV_DRAG", super::EV_DRAG.into()),
+            ("EV_KEYBOARD", super::EV_KEYBOARD.into()),
             ("LC_START", super::LC_START.into()),
             ("LC_RESUME", super::LC_RESUME.into()),
             ("LC_PAUSE", super::LC_PAUSE.into()),
@@ -166,6 +169,11 @@ mod tests {
             ("ST_BORDER", super::ST_BORDER.into()),
             ("ST_RADIUS", super::ST_RADIUS.into()),
             ("ST_ELEVATION", super::ST_ELEVATION.into()),
+            ("SOURCE_WEB", crate::sources::Source::Web as i64),
+            ("SOURCE_DOCUMENT", crate::sources::Source::Document as i64),
+            ("SOURCE_FILE", crate::sources::Source::File as i64),
+            ("PIN_NONE", crate::services::Verdict::Unpinned as i64),
+            ("PIN_ALLOWED", crate::services::Verdict::Allowed as i64),
             ("STATE_NORMAL", 0),
             ("STATE_HOVERED", 1),
             ("STATE_FOCUSED", 2),

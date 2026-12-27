@@ -5,6 +5,8 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import java.util.ArrayList;
+import java.util.List;
 
 /**
  * A container whose children are placed exactly where the portable layout
@@ -38,7 +40,7 @@ public class RnLayout extends ViewGroup {
         setClipToPadding(true);
     }
 
-    /** Makes this the root of window {@code window}. */
+    /** Makes this the root the activity Rust numbered {@code window} shows. */
     void becomeRoot(long window) {
         this.window = window;
         this.root = true;
@@ -74,25 +76,56 @@ public class RnLayout extends ViewGroup {
         }
     }
 
-    /** Inserts {@code child} at {@code index} (or at the end). */
+    /** Inserts {@code child} at {@code index} (or at the end), from wherever it is. */
     static void insert(ViewGroup parent, View child, int index) {
         ViewGroup old = (ViewGroup) child.getParent();
-        if (old == parent) {
-            int current = parent.indexOfChild(child);
-            if (current == index || (index < 0 && current == parent.getChildCount() - 1)) {
-                return;
-            }
-            parent.removeViewInLayout(child);
-        } else if (old != null) {
-            old.removeView(child);
+        int end = parent.getChildCount() - (old == parent ? 1 : 0);
+        int at = index < 0 || index > end ? end : index;
+        if (old == parent && parent.indexOfChild(child) == at) {
+            return;
         }
-        if (child.getLayoutParams() == null || !(child.getLayoutParams() instanceof Params)) {
+        if (!(child.getLayoutParams() instanceof Params)) {
             child.setLayoutParams(new Params());
         }
-        if (index < 0 || index > parent.getChildCount()) {
-            parent.addView(child);
-        } else {
-            parent.addView(child, index);
+        if (old instanceof RnLayout && parent instanceof RnLayout && child.isAttachedToWindow()
+            && old.getRootView() == parent.getRootView()) {
+            ((RnLayout) parent).take((RnLayout) old, child, at);
+            return;
+        }
+        if (old != null) {
+            old.removeView(child);
+        }
+        parent.addView(child, at);
+    }
+
+    /**
+     * Moves {@code child} here from {@code old} within the window: a view
+     * that leaves its window, as {@code removeView} has it do, loses the
+     * keyboard and its surface.
+     */
+    private void take(RnLayout old, View child, int at) {
+        boolean focused = child.hasFocus();
+        old.detachViewFromParent(child);
+        if (focused) {
+            // The way to the focused view no longer leads through old;
+            // attaching it here says where it leads now.
+            old.clearChildFocus(child);
+        }
+        attachViewToParent(child, at, child.getLayoutParams());
+        old.requestLayout();
+        old.invalidate();
+        requestLayout();
+        invalidate();
+    }
+
+    /** Takes the focus from a view of {@code root} that is hidden, or in something hidden. */
+    static void leaveHidden(ViewGroup root) {
+        View focused = root.findFocus();
+        for (View at = focused; at != null && at != root; at = (View) at.getParent()) {
+            if (at.getVisibility() != VISIBLE) {
+                focused.clearFocus();
+                return;
+            }
         }
     }
 
@@ -175,6 +208,58 @@ public class RnLayout extends ViewGroup {
         return super.dispatchGenericMotionEvent(event);
     }
 
+    /**
+     * Tab moves in the order of the tree, as on every other backend: down
+     * one column and then the next. Android's own search sorts by position
+     * and would go across them.
+     */
+    @Override
+    public View focusSearch(View focused, int direction) {
+        if (root && (direction == FOCUS_FORWARD || direction == FOCUS_BACKWARD)) {
+            List<View> stops = new ArrayList<>();
+            addStops(this, stops);
+            int count = stops.size();
+            int at = focused == null ? -1 : stops.indexOf(focused);
+            boolean forward = direction == FOCUS_FORWARD;
+            int next = forward ? at + 1 : at < 0 ? count - 1 : at - 1;
+            if (count > 0 && (focused == null || at >= 0)) {
+                if (next >= 0 && next < count) {
+                    return stops.get(next);
+                }
+                if (getContext() instanceof RnActivity) {
+                    return stops.get(forward ? 0 : count - 1);
+                }
+                // In a host's screen, past the end is the host's next view.
+            }
+        }
+        return super.focusSearch(focused, direction);
+    }
+
+    /** Adds what can take focus at or under {@code view}, in tree order. */
+    private static void addStops(View view, List<View> stops) {
+        if (view.getVisibility() != VISIBLE) {
+            return;
+        }
+        boolean stop = view.isFocusable() && view.isEnabled() && view.getWidth() > 0
+            && view.getHeight() > 0;
+        int descendants = view instanceof ViewGroup
+            ? ((ViewGroup) view).getDescendantFocusability() : FOCUS_BLOCK_DESCENDANTS;
+        if (stop && descendants != FOCUS_AFTER_DESCENDANTS) {
+            stops.add(view);
+        }
+        if (descendants == FOCUS_BLOCK_DESCENDANTS) {
+            return;
+        }
+        int before = stops.size();
+        ViewGroup group = (ViewGroup) view;
+        for (int i = 0; i < group.getChildCount(); i++) {
+            addStops(group.getChildAt(i), stops);
+        }
+        if (stop && descendants == FOCUS_AFTER_DESCENDANTS && stops.size() == before) {
+            stops.add(view);
+        }
+    }
+
     @Override
     protected ViewGroup.LayoutParams generateDefaultLayoutParams() {
         return new Params();
@@ -194,6 +279,11 @@ public class RnLayout extends ViewGroup {
     public boolean dispatchHoverEvent(android.view.MotionEvent event) {
         // A screen reader exploring by touch reaches virtual elements here.
         return RnAccess.dispatchHover(this, event) || super.dispatchHoverEvent(event);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        return RnInput.touched(this, event) || super.onTouchEvent(event);
     }
 
     @Override

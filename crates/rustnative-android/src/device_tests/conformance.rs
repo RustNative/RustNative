@@ -2,7 +2,11 @@
 //! (`docs/conformance/new-backend-checklist.md`): cursors per node,
 //! per-property mappers, and the panic policy at the JNI boundary.
 
-use rustnative_core::{Application, Component, Cursor, Event, Node, NodeKind, Size, Window};
+use rustnative_core::{
+    AccessibilityInfo, AccessibilityRole, Application, CalendarDate, ColumnStyle, Component,
+    ComponentContext, Cursor, DrawList, Event, ImageData, InputInterest, LayoutStyle, Node,
+    NodeKind, Overflow, Rect, Size, SizeMode, VirtualElement, Window, WindowId, WindowRequests,
+};
 
 use super::harness::{Harness, Instrumentation, java, on_main};
 use crate::jni_host::{Arg, Class};
@@ -67,8 +71,18 @@ pub(super) fn a_node_s_cursor_is_its_view_s_pointer_icon(_: &Instrumentation) {
     });
 }
 
+/// The mappers a test registers, gone when it ends however it ends (L6-F48).
+struct Mappers;
+
+impl Drop for Mappers {
+    fn drop(&mut self) {
+        crate::clear_mappers();
+    }
+}
+
 pub(super) fn mappers_extend_and_replace_what_the_backend_applies(_: &Instrumentation) {
     on_main(|| {
+        let _mappers = Mappers;
         register_mapper(
             MapperTarget::Kind(NodeKind::Button),
             MappedProperty::Text,
@@ -106,7 +120,296 @@ pub(super) fn mappers_extend_and_replace_what_the_backend_applies(_: &Instrument
         assert_eq!(tooltip.as_deref(), Some("added by a mapper"));
         assert_eq!(harness.text("count").as_deref(), Some("drawn my way"), "replaced");
         assert_eq!(crate::active_mappers().len(), 2, "the inspector lists both");
-        crate::clear_mappers();
+    });
+}
+
+/// Every kind of view the churn makes, there or not.
+struct Mounted(bool);
+
+impl Component for Mounted {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(false)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let fixed = LayoutStyle::new().width(SizeMode::Fixed(40)).height(SizeMode::Fixed(40));
+        let mut children = vec![Node::button("switch", "Switch")];
+        if self.0 {
+            children.push(Node::column(
+                "mounted",
+                vec![
+                    Node::label("label", "A label"),
+                    Node::button("button", "A button").with_cursor(Cursor::Pointer),
+                    Node::link("link", "A link"),
+                    Node::text_input("field", "text"),
+                    Node::text_input("secret", "text").masked(true),
+                    Node::multiline_text("notes", "One\nTwo"),
+                    Node::checkbox("check", "A check", true),
+                    Node::toggle("toggle", "A toggle", true),
+                    Node::radio("radio", "A radio", true),
+                    Node::slider("slider", 4, 0, 10),
+                    Node::progress("progress", Some(40)),
+                    Node::spinner("spinner", 4, 0, 10),
+                    Node::select("select", ["One", "Two"], Some(0)),
+                    Node::date_picker("date", CalendarDate::new(2026, 10, 6).unwrap_or_default()),
+                    Node::list_box("list", ["One", "Two"], None),
+                    Node::separator("separator"),
+                    Node::tab_bar("tabs", ["One", "Two"], 0, LayoutStyle::new()),
+                    Node::image(
+                        "image",
+                        ImageData::rgba(1, 1, vec![1, 2, 3, 255], false).expect("an image"),
+                    ),
+                    Node::canvas("canvas", DrawList::new(), fixed).with_accessibility(
+                        AccessibilityInfo::new(AccessibilityRole::Canvas).element(
+                            VirtualElement::new(
+                                "element",
+                                AccessibilityInfo::new(AccessibilityRole::Image).name("Inside"),
+                                Rect::new(0, 0, 10, 10),
+                            ),
+                        ),
+                    ),
+                    Node::native_surface("surface", fixed),
+                    Node::row("row", [Node::label("inner", "Inside")])
+                        .with_input(InputInterest::new().drop_target()),
+                    Node::column_with_layout(
+                        "scroll",
+                        [Node::label("deep", "Inside")],
+                        fixed,
+                        ColumnStyle::default().overflow(Overflow::Scroll),
+                    ),
+                ],
+            ));
+        }
+        Node::column("root", children)
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.0 = !self.0;
+        }
+    }
+}
+
+// Plan 6.3: a hundred mounts and unmounts, after ten to warm the caches,
+// leave no JNI global reference and no view behind.
+pub(super) fn a_hundred_mounts_leave_no_reference_and_no_view(instrumentation: &Instrumentation) {
+    on_main(|| {
+        super::harness::keep(Harness::launch(Application::new(
+            Mounted(false),
+            Window::new("Mounted", Size::new(360, 700)),
+        )));
+    });
+    let cycle = |watched: bool| {
+        on_main(move || {
+            super::harness::with_kept(|harness| {
+                harness.click("switch");
+                harness.settle();
+                if watched {
+                    let mounted = harness.expect("mounted");
+                    java(Class::Probe, "watch", "(Landroid/view/View;)V", &[Arg::Obj(&mounted)]);
+                }
+                harness.click("switch");
+                harness.settle();
+            });
+        });
+        // The looper runs what the views posted, which may hold them.
+        instrumentation.wait_idle();
+    };
+    let globals = || on_main(crate::jni_host::counts::globals);
+    for _ in 0..10 {
+        cycle(false);
+    }
+    let children = || {
+        on_main(|| {
+            super::harness::with_kept(|harness| {
+                let root = harness.expect("root");
+                java(Class::Probe, "children", "(Landroid/view/View;)I", &[Arg::Obj(&root)]).int()
+            })
+        })
+    };
+    let (before, shown) = (globals(), children());
+    for _ in 0..100 {
+        cycle(true);
+    }
+    assert_eq!(globals(), before, "global references piled up");
+    assert_eq!(children(), shown, "views were left in the window");
+    // The column and at least the view of each kind in it, each time.
+    let watched = java(Class::Probe, "watched", "()I", &[]).int();
+    assert!(watched >= 100 * 23, "only {watched} views were watched");
+    // Off the main thread, which may still have a view on its stack.
+    let leaked = java(Class::Probe, "leaked", "()I", &[]).int();
+    assert_eq!(leaked, 0, "views nothing shows are still held");
+}
+
+/// Opens a second window when asked.
+struct Opener {
+    windows: Option<WindowRequests>,
+}
+
+struct Second;
+
+impl Component for Second {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("second", "The second window")
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+impl Component for Opener {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { windows: None }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::button("open", "Open")
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.windows = Some(context.windows());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        if let (Event::Click { .. }, Some(windows)) = (event, &self.windows) {
+            windows.open(Second, Window::new("Second", Size::new(300, 200)), None);
+        }
+    }
+}
+
+// L6-F42: a closed window leaves nothing behind.
+pub(super) fn a_second_window_is_an_activity_until_it_closes(instrumentation: &Instrumentation) {
+    /// The windows other than the primary one: how many, and how many shown.
+    fn others() -> (usize, usize) {
+        super::harness::with_kept(|harness| {
+            harness.with_registry(|registry| {
+                let others = registry.windows.iter().filter(|(id, _)| **id != WindowId::PRIMARY);
+                others.fold((0, 0), |(all, shown), (_, runtime)| {
+                    (all + 1, shown + usize::from(runtime.renderer.is_some()))
+                })
+            })
+        })
+    }
+    on_main(|| {
+        super::harness::keep(Harness::launch(Application::new(
+            Opener::new(()),
+            Window::new("Opener", Size::new(360, 400)),
+        )));
+        super::harness::with_kept(|harness| harness.click("open"));
+    });
+    let soon = std::time::Duration::from_secs(10);
+    instrumentation.wait_for("the second window's activity", soon, || others() == (1, 1));
+    on_main(|| {
+        super::harness::with_kept(|harness| {
+            harness.with_registry(|registry| {
+                let ids = registry.with_application(|application| application.window_ids());
+                let second = ids.into_iter().find(|id| *id != WindowId::PRIMARY);
+                registry
+                    .close_requested(second.expect("the second window"))
+                    .expect("asked to close");
+            });
+        });
+    });
+    instrumentation.wait_for("the window to go", soon, || others() == (0, 0));
+    instrumentation.bring_to_front();
+}
+
+/// Keeps its window whenever that is asked to close, and asks again itself.
+struct Stays {
+    windows: Option<WindowRequests>,
+    asked: u32,
+}
+
+impl Component for Stays {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { windows: None, asked: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "root",
+            [Node::button("quit", "Quit"), Node::label("asked", format!("{}", self.asked))],
+        )
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.windows = Some(context.windows());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        let Some(windows) = &self.windows else { return };
+        match event {
+            Event::Click { .. } => windows.quit(),
+            Event::WindowCloseRequested { window } => {
+                self.asked += 1;
+                windows.keep_open(window);
+                // An end, for a build that never leaves the loop.
+                if self.asked < 1_000 {
+                    windows.quit();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// L6-F38: a window its component keeps is not closed; and one that asks
+// again each time leaves the looper its other turns.
+pub(super) fn a_refused_close_keeps_the_window_and_the_looper_running(_: &Instrumentation) {
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            Stays::new(()),
+            Window::new("Stays", Size::new(320, 240)),
+        ));
+        harness.click("quit");
+        let asked = harness.text("asked").and_then(|asked| asked.parse::<u32>().ok());
+        let asked = asked.expect("a number");
+        assert!(asked > 0, "the component was asked");
+        assert!(asked < 1_000, "asked {asked} times in one turn");
+        assert!(!harness.ended().0, "and the window stayed");
+    });
+}
+
+// An activity outlives its application, and its last callbacks come when
+// another one runs: window ids begin again in each.
+pub(super) fn an_activity_let_go_reaches_no_other_application(_: &Instrumentation) {
+    use crate::protocol::{LC_DESTROY, LC_DESTROY_FINISHING, LC_STOP};
+    let activity = |harness: &Harness| {
+        harness.with_registry(|registry| registry.windows[&WindowId::PRIMARY].activity_id)
+    };
+    on_main(move || {
+        let harness = launch();
+        let old = activity(&harness);
+        drop(harness);
+        let harness = launch();
+        for step in [LC_STOP, LC_DESTROY, LC_DESTROY_FINISHING] {
+            crate::backend::lifecycle(old, step, 0);
+        }
+        harness.pump();
+        assert!(!harness.ended().0, "another application ended");
+        assert!(harness.view("go").is_some(), "or lost its views");
+        harness.with_registry(|registry| {
+            assert!(!registry.windows[&WindowId::PRIMARY].backgrounded, "or heard it is unseen");
+        });
     });
 }
 

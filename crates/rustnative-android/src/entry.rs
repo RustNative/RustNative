@@ -12,10 +12,12 @@
 use std::cell::RefCell;
 use std::sync::OnceLock;
 
-use rustnative_core::WindowId;
+use rustnative_core::capability::SurfaceKind;
+use rustnative_core::{Event, WindowId};
 
 use crate::backend::{Work, post};
 use crate::jni_host::{Arg, Class, JavaRef, call_static};
+use crate::lifecycle::{Arrival, arriving};
 
 static MAIN: OnceLock<Option<fn()>> = OnceLock::new();
 
@@ -29,6 +31,7 @@ pub(crate) struct Pending {
 thread_local! {
     static PENDING: RefCell<Option<Pending>> = const { RefCell::new(None) };
     static CONTEXT: RefCell<Option<JavaRef>> = const { RefCell::new(None) };
+    static TAPS: RefCell<Vec<(SurfaceKind, String)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Records the application's `main` (from `JNI_OnLoad`).
@@ -44,14 +47,36 @@ pub(crate) fn set_main(main: Option<fn()>) {
 pub(crate) fn init(context: JavaRef) {
     rustnative_core::log::set_error_log(crate::log::error);
     crate::looper::install();
-    CONTEXT.with(|slot| *slot.borrow_mut() = Some(context.clone()));
-    crate::services::set_context(context);
+    CONTEXT.with(|slot| *slot.borrow_mut() = Some(context));
 }
 
 /// The application context, once the library is loaded.
 #[allow(dead_code, reason = "read by the services and the library-only mode")]
 pub(crate) fn application_context() -> Option<JavaRef> {
     CONTEXT.with(|slot| slot.borrow().clone())
+}
+
+/// A tap on one of the application's surfaces (`RnBridge.nativeSurface`):
+/// delivered to the running application, or kept for the one the launcher
+/// is about to start in this process.
+pub(crate) fn surface_tapped(surface: SurfaceKind, action: String) {
+    if crate::backend::current().is_some_and(|backend| !backend.is_finished()) {
+        post(surface_action(surface, action));
+    } else {
+        TAPS.with(|taps| taps.borrow_mut().push((surface, action)));
+    }
+}
+
+/// Delivers the taps that came before the application started.
+pub(crate) fn deliver_taps() {
+    for (surface, action) in TAPS.with(|taps| std::mem::take(&mut *taps.borrow_mut())) {
+        post(surface_action(surface, action));
+    }
+}
+
+const fn surface_action(surface: SurfaceKind, action: String) -> Work {
+    let window = WindowId::PRIMARY;
+    Work::Event(window, Event::SurfaceAction { window, surface, action })
 }
 
 /// The activity `main`'s `run` attaches to, taken by `run`.
@@ -85,33 +110,33 @@ pub(crate) fn activity_created(
             // The application ended and the person opened it again in the
             // same process: a fresh start.
             backend.stop();
-        } else {
+        }
+    }
+    let running = crate::backend::current().is_some();
+    match arriving(window_raw, running, crate::backend::window_opened_as(window_raw)) {
+        Arrival::Start => {}
+        Arrival::Attach(window) => {
             // A window's activity, or one the system recreated: attach it to
             // the running application.
-            let window = if window_raw == 0 {
-                Some(WindowId::PRIMARY)
-            } else {
-                crate::backend::window_id(window_raw)
-            };
-            let Some(window) = window else {
-                crate::jni_host::best_effort(
-                    Class::Bridge,
-                    "finishWindow",
-                    "(Landroid/app/Activity;)V",
-                    &[Arg::Obj(&activity)],
-                );
-                return;
-            };
             post(Work::Call(Box::new(move |registry| {
                 if let Err(error) =
                     registry.attach_activity(window, activity, root, intent.as_ref())
                 {
-                    crate::log::error(&format!(
+                    rustnative_core::log::error(&format!(
                         "attaching an activity to window {} failed: {error}",
                         window.get()
                     ));
                 }
             })));
+            return;
+        }
+        Arrival::Replace => {
+            crate::jni_host::best_effort(
+                Class::Bridge,
+                "replaceWithLauncher",
+                "(Landroid/app/Activity;)V",
+                &[Arg::Obj(&activity)],
+            );
             return;
         }
     }
@@ -120,13 +145,15 @@ pub(crate) fn activity_created(
     });
     match MAIN.get().copied().flatten() {
         Some(main) => main(),
-        None => crate::log::error(
+        None => rustnative_core::log::error(
             "this library exports no main (`export_main!` without one): nothing to show",
         ),
     }
     if take_pending().is_some() {
         // `main` returned without `run`: there is nothing to show.
-        crate::log::error("the application's main returned without calling AndroidPlatform::run");
+        rustnative_core::log::error(
+            "the application's main returned without calling AndroidPlatform::run",
+        );
         crate::jni_host::best_effort(
             Class::Bridge,
             "finishWindow",

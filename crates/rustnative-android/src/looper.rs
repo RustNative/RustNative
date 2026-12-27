@@ -58,7 +58,7 @@ pub(crate) fn install() {
     let mut ends = [0 as c_int; 2];
     // SAFETY: `ends` is two writable ints, as `pipe2` requires.
     if unsafe { libc::pipe2(ends.as_mut_ptr(), libc::O_NONBLOCK | libc::O_CLOEXEC) } != 0 {
-        crate::log::error("the main-thread wake pipe could not be created");
+        rustnative_core::log::error("the main-thread wake pipe could not be created");
         return;
     }
     // SAFETY: called on a thread with a looper (the main thread); the
@@ -67,7 +67,7 @@ pub(crate) fn install() {
     let added = unsafe {
         let looper = ALooper_forThread();
         if looper.is_null() {
-            crate::log::error("the main thread has no looper");
+            rustnative_core::log::error("the main thread has no looper");
             return;
         }
         ALooper_acquire(looper);
@@ -81,7 +81,7 @@ pub(crate) fn install() {
         )
     };
     if added != 1 {
-        crate::log::error("the wake pipe could not be registered with the main looper");
+        rustnative_core::log::error("the wake pipe could not be registered with the main looper");
         return;
     }
     WRITE_END.store(ends[1], Ordering::Release);
@@ -142,11 +142,15 @@ pub(crate) fn on_main<R: Send + 'static>(task: impl FnOnce() -> R + Send + 'stat
 /// suite's harness does while the test holds the main thread.
 #[cfg(feature = "device-tests")]
 pub(crate) fn run_pending() {
-    loop {
-        let task = QUEUE.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
-        let Some(task) = task else { break };
+    for task in waiting() {
         crate::jni_host::guard("looper", task);
     }
+}
+
+/// What is queued now. What these tasks queue wakes the looper again, so
+/// tasks that queue more for ever leave it its other messages.
+fn waiting() -> VecDeque<Task> {
+    std::mem::take(&mut *QUEUE.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
 /// The looper's callback: drains the pipe and runs what was queued.
@@ -157,9 +161,7 @@ unsafe extern "C" fn woken(fd: c_int, _events: c_int, _data: *mut c_void) -> c_i
         // SAFETY: `fd` is the pipe's read end and `sink` is writable for its
         // length; the pipe is non-blocking.
         while unsafe { libc::read(fd, sink.as_mut_ptr().cast(), sink.len()) } > 0 {}
-        loop {
-            let task = QUEUE.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
-            let Some(task) = task else { break };
+        for task in waiting() {
             // Each task in its own boundary: one that panics does not strand
             // the ones queued behind it.
             crate::jni_host::guard("looper task", task);

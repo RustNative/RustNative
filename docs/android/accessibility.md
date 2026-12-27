@@ -21,7 +21,8 @@ virtual elements are virtual views of an `AccessibilityNodeProvider`.
 | automation id | `setViewIdResourceName`, the node's key (what UI Automator and Espresso find it by) |
 | live region | `accessibilityLiveRegion`, and an announcement for an assertive change |
 | hidden | `IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS` |
-| virtual elements | an `AccessibilityNodeProvider`'s virtual views, explored by touch |
+| virtual elements | an `AccessibilityNodeProvider`'s virtual views, explored by touch; each keeps its id while its key is there, and an element inside another is found inside it |
+| a masked text input | Android's password field: a service hears that it is one, not what it holds |
 | actions a service performs | the native control's own action first (a `SeekBar` sets its progress), else `Event::AccessibilityAction` |
 
 ## Verified how

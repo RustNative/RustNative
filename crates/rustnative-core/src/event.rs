@@ -363,6 +363,13 @@ pub enum Event {
     /// Content another application shared with this one through the host's
     /// share sheet (an Android share target, an iOS share extension).
     /// Delivered to the primary window's root component.
+    ///
+    /// Treat it as the sender's claim. On Android an item is an address,
+    /// read with this application's permissions: a sender can name one it
+    /// may not read itself but this application may (a contact, a photo).
+    /// Only Android 15's `ComponentCaller` can tell, so show the person
+    /// what arrived before sending it on. The application's own files are
+    /// never among the items.
     ShareReceived {
         /// What was shared.
         share: SharedContent,

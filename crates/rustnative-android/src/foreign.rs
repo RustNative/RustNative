@@ -138,7 +138,7 @@ pub(crate) fn create(
                 &[Arg::Obj(activity), Arg::Int(i32::try_from(device).unwrap_or(0))],
             )?,
         };
-        made.obj().ok_or_else(|| unavailable("the host made no view for it"))?
+        made.obj().ok_or_else(|| unavailable("its source is not one host content may load"))?
     } else {
         let factory = FACTORIES.with(|factories| {
             factories.borrow().get(kind).map(|registration| match &registration.factory {
@@ -180,5 +180,7 @@ pub(crate) fn create(
         style: None,
         drop: false,
         cursor: None,
+        told: std::rc::Rc::default(),
+        mappers: std::collections::BTreeSet::new(),
     })
 }

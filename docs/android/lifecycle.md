@@ -31,6 +31,7 @@ attach to it and detach from it:
 | its `onStart` after a stop | `WindowLifecycle::Foregrounded` to that window |
 | `onSaveInstanceState` | state flushed: the process may be killed next |
 | primary `onDestroy`, finishing | `Lifecycle::Terminating`; the application ends |
+| back in a window it would leave | the window is asked first (`Event::WindowCloseRequested`; `WindowRequests::keep_open` keeps it) |
 | another window's `onDestroy`, finishing | the window closes (`Application::close_window`) |
 | `onDestroy`, not finishing | the window's views go; the window stays for the next activity |
 | `onConfigurationChanged` | host traits re-read; the window relaid out |

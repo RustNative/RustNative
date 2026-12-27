@@ -98,7 +98,7 @@ store brings back what was flushed (see Lifecycle).
 | Link | a `TextView` in the theme's link colour, with the link role |
 | Image | `ImageView` over a `Bitmap` |
 | Canvas | `RnCanvasView`, replaying the draw list on `android.graphics.Canvas`; text through `StaticLayout` |
-| Web content (host content) | `WebView` |
+| Web content (host content) | `WebView`; `http` and `https` only, for the page and whatever it links to |
 | A native surface | `RnSurfaceView` (a `SurfaceView`); its `Surface` is an `ANativeWindow` in `raw-window-handle` form |
 | Foreign | the application's own `View` (`register_foreign`, `register_foreign_class`) |
 | Virtual list | the visible range only; rows leaving it give their views to rows entering it |
@@ -135,8 +135,14 @@ shortcuts list shows them). Game controllers are `KeyEvent` buttons and
 them. The soft keyboard is the system's: platform text fields keep their
 own, and a focused canvas or column with the text-input role is a custom
 text target whose `InputConnection` reports composition as on the desktops.
+A platform text field reports each step of a composition as its text
+(`Event::TextChanged`), not only the committed text: an Android keyboard
+composes every word it types. This is a declared gap
+([`conformance/divergences.md`](conformance/divergences.md)).
 Drag and drop is `View.OnDragListener` on nodes that accept drops; dropped
-files arrive as `content://` URIs.
+files arrive as `content://` URIs. Tab goes through the controls in the
+tree's order, down one column and then the next, not in the order of their
+places on screen.
 
 **Back.** System back — the button, the gesture, a keyboard's `Escape` —
 invokes the standard `BACK` command while a component declares it enabled,
@@ -165,12 +171,13 @@ politely or assertively. The device suite reads the tree back through
 | primary `onPause` | state flushed, then `Lifecycle::Suspending` |
 | `onSaveInstanceState` | state flushed (the process may be killed next) |
 | primary `onDestroy`, finishing | `Lifecycle::Terminating`; the application ends |
+| back in a window it would leave | `Event::WindowCloseRequested`, which `WindowRequests::keep_open` answers no to |
 | another window's `onDestroy`, finishing | that window closes |
 | `onConfigurationChanged` | host traits re-read, the window relaid out, the same views kept |
 | `onTrimMemory` under pressure, `onLowMemory` | `Lifecycle::LowMemory` |
 | multi-window, a fold | `keys::WINDOW_MODE`, `keys::POSTURE` |
 | a deep link (`ACTION_VIEW` with one of `url-schemes`) | `Event::DeepLink` |
-| a share (`ACTION_SEND` of one of `share-types`) | `Event::ShareReceived` |
+| a share (`ACTION_SEND` of one of `share-types`) | `Event::ShareReceived`, with the text and the `content://` items other applications serve; an item naming this application's own files is left out |
 
 Persisted state lives in `FileStateStore::for_application()`
 (`getFilesDir()/rustnative/state`), written crash-safely. A process the
@@ -184,7 +191,7 @@ See [`android/lifecycle.md`](android/lifecycle.md).
 | `AndroidClipboard` | `ClipboardManager` (Android lets only the focused application read it) |
 | `AndroidFileDialogs` | the Storage Access Framework (`ACTION_OPEN_DOCUMENT`, `ACTION_CREATE_DOCUMENT`, `ACTION_OPEN_DOCUMENT_TREE`); the answer is a `content://` URI, read and written with `read_document`/`write_document`, its grant persisted |
 | `AndroidSystem` | `ACTION_VIEW` for a URL the core's `UrlPolicy` allows (`http`, `https`, and `mailto` by default; `with_url_policy` widens it); notifications on channels, with actions returning as `Event::SurfaceAction`; the share sheet (`share`) |
-| `AndroidHttp` | `HttpsURLConnection`: the system's trust store, the application's network security config (cleartext refused by default), the system proxy; certificate pins checked after the handshake, before a byte is written |
+| `AndroidHttp` | `HttpsURLConnection`: the system's trust store, the application's network security config (cleartext refused by default), the system proxy; certificate pins checked in the handshake, by the host that was connected to, before a byte of the request is written; a client with pins refuses a URL whose host is not plain (`%`, `\`, a user name, a name not written `xn--…`), the redirects' included; it reuses only connections its own pins approved, and no `HttpResponseCache`, where one without pins does both as the platform does |
 | `AndroidLocale` | ICU (`android.icu`) |
 | `AndroidSecureStorage` | an AES-GCM key in the Android Keystore — `StrongBox` where the device has one, else the TEE — sealing values in the application's private files |
 | `AndroidPermissions` | runtime permissions in the five portable states ([`conformance/permissions.md`](conformance/permissions.md)) |
@@ -277,7 +284,8 @@ rustnative inspect --android tree  # then ask it anything `rustnative inspect` a
 rustnative dev android             # rebuild, reinstall, and restart on save, keeping state
 ```
 
-`--inspect` starts the inspection server inside the application, on the
+Only a debuggable build listens: any application on the device can start the
+launcher activity, so a release build ignores the request. `--inspect` starts the inspection server inside the application, on the
 device's loopback (port 7920); `inspect --android` forwards that port with
 `adb forward` and reads the endpoint and its token with `run-as`, so it
 works with debug builds (which `rustnative` gives `INTERNET`, for the
@@ -377,11 +385,20 @@ arrives:
 ```sh
 tools/android-device-test.sh            # every test, on every connected device
 tools/android-device-test.sh services   # the tests whose names contain "services"
+tools/android-device-test.sh services,-clipboard   # those, but for the clipboard's
 ```
 
-It keeps the screen on for the run, restores the device's settings
-afterwards (screen timeout, accessibility services), and exits non-zero on
-any failure. Host tests (`cargo test -p rustnative-android`) cover what
+On a person's own phone leave out what touches theirs: the clipboard
+(`-the_clipboard_round_trips`), the camera and permissions
+(`-an_allowed_camera`,`-permission_states`), another application
+(`-a_dismissed_document_picker`,`-a_native_surface_is_a_live_window`), and
+settings (`-night_mode_reaches`,`-font_scale_reaches`,`-running_talkback`).
+
+It keeps the screen on and CheckJNI on for the run, restores the device's
+settings afterwards however the run ends (screen timeout, accessibility
+services, font scale, night mode), and exits non-zero on any failure and
+on a run that did not complete (`--self-test` checks that verdict without a
+device). Host tests (`cargo test -p rustnative-android`) cover what
 needs no device.
 
 What needs a real process — and a person's gestures — runs on

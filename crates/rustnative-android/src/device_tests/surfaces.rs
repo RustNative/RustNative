@@ -1,12 +1,14 @@
 //! Surfaces beyond the window, and background work (Phase 6): what the
 //! application sends is read back from the system's own records.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use rustnative_core::surfaces::{
     JumpTask, OngoingActivity, SurfaceCommand, TileState, TrayMenuItem, WidgetContent,
 };
+use rustnative_core::{Application, Component, Event, Node, Size, Window};
 use rustnative_data::Constraints;
 
 use super::harness::{Instrumentation, java};
@@ -39,7 +41,116 @@ pub(super) fn a_widget_keeps_what_the_application_sent(_: &Instrumentation) {
     )
     .string()
     .unwrap_or_default();
-    assert_eq!(stored, "Today\u{1}3 tasks\u{2}1 overdue\u{1}open\u{2}Open");
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&stored).expect("an object"),
+        serde_json::json!({
+            "title": "Today",
+            "lines": ["3 tasks", "1 overdue"],
+            "actions": [["open", "Open"]],
+        }),
+    );
+}
+
+/// The surface actions [`Listener`] heard.
+static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+fn heard() -> Vec<String> {
+    HEARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
+}
+
+struct Listener;
+
+impl Component for Listener {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("listener", "Listening")
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::SurfaceAction { action, .. } = event {
+            HEARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(action);
+        }
+    }
+}
+
+// L6-F58: another application shares by address, and could name a file only
+// the receiver can read.
+pub(super) fn a_share_cannot_name_the_receivers_own_files(_: &Instrumentation) {
+    let shared = |uri: &str| {
+        java(Class::Probe, "shared", "(Ljava/lang/String;)[Ljava/lang/String;", &[Arg::Str(uri)])
+            .strings()
+    };
+    let file = crate::services::files_dir().expect("a files directory").join("suite.txt");
+    std::fs::write(&file, "private").expect("written");
+    let file = format!("file://{}", file.display());
+    assert!(shared(&file).is_empty(), "a file is no document");
+    assert!(crate::read_document(&file).is_err(), "nor is it read as one");
+    // A document of the application's own provider, in this profile and by
+    // the profile's number.
+    for user in ["", "0@"] {
+        let own = format!("content://{user}{}.rn.test/private", package());
+        assert!(shared(&own).is_empty(), "{own}");
+        assert!(crate::read_document(&own).is_err(), "{own}");
+    }
+    let document = "content://settings/system/font_scale";
+    assert_eq!(shared(document).first().map(String::as_str), Some(document));
+}
+
+// L6-F39: any application can start the launcher activity with the extra.
+pub(super) fn only_a_debuggable_build_is_inspected(_: &Instrumentation) {
+    let inspects =
+        |debuggable| java(Class::Probe, "inspects", "(Z)Z", &[Arg::Bool(debuggable)]).bool();
+    assert!(inspects(true));
+    assert!(!inspects(false));
+}
+
+// L6-F57: only the application's own components bring a surface's action.
+// Another application (here the shell) cannot start the one that does.
+pub(super) fn only_the_application_itself_can_tap_its_surfaces(instrumentation: &Instrumentation) {
+    HEARD.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    super::harness::on_main(|| {
+        let window = Window::new("Listener", Size::new(300, 200));
+        super::harness::keep(super::harness::Harness::launch(Application::new(Listener, window)));
+    });
+    // `am` runs as the shell, and says so on its own output when refused.
+    instrumentation.shell(&format!(
+        "am start -n {}/dev.rustnative.android.RnSurfaceActivity \
+         -a android.intent.action.VIEW \
+         -d rustnative-surface://tap?surface=notification&action=forged",
+        package()
+    ));
+    // Nor do the extras that once were a tap, on the launcher's activity,
+    // which anyone may start.
+    let activity = super::harness::on_main(super::harness::test_activity);
+    crate::jni_host::call(
+        &instrumentation.0,
+        "forgeOldTap",
+        "(Landroid/app/Activity;Ljava/lang/String;)V",
+        &[Arg::Obj(&activity), Arg::Str("forged")],
+    )
+    .expect("sent");
+    std::thread::sleep(Duration::from_secs(1));
+    super::harness::on_main(|| super::harness::with_kept(super::harness::Harness::pump));
+    assert_eq!(heard(), Vec::<String>::new(), "a forged tap reached the application");
+    let tapped = crate::jni_host::call(
+        &instrumentation.0,
+        "tapSurface",
+        "(Ljava/lang/String;Ljava/lang/String;)Z",
+        &[Arg::Str("notification"), Arg::Str("archive")],
+    );
+    assert!(tapped.is_ok_and(crate::jni_host::Ret::bool), "the application came forward");
+    wait("the application's own tap", || {
+        super::harness::on_main(|| super::harness::with_kept(super::harness::Harness::pump));
+        heard() == ["archive"]
+    });
+    super::harness::on_main(super::harness::stop_running);
 }
 
 pub(super) fn a_tile_keeps_its_state(_: &Instrumentation) {

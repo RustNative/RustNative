@@ -11,7 +11,9 @@
 //! 2. **Local references** are created only inside [`with_env`], which runs
 //!    its closure in a JNI local frame and pops it on return, so no call
 //!    leaks locals into the frame of the Java callback that started the
-//!    work — however many views one render touches.
+//!    work — however many views one render touches. A loop over an array
+//!    deletes each element's reference as it goes: the frame has room for
+//!    64, not for a list's rows.
 //! 3. **Threads.** The main thread is a Java thread, attached for its life
 //!    by the runtime. Any other thread that calls Java is attached as a
 //!    daemon for its life on its first call ([`with_env`] does it), so a
@@ -97,10 +99,11 @@ pub(crate) enum Class {
     Host,
     Input,
     Jobs,
+    Http,
 }
 
 impl Class {
-    pub(crate) const ALL: [Self; 19] = [
+    pub(crate) const ALL: [Self; 20] = [
         Self::Bridge,
         Self::Views,
         Self::Layout,
@@ -120,6 +123,7 @@ impl Class {
         Self::Host,
         Self::Input,
         Self::Jobs,
+        Self::Http,
     ];
 
     /// The class's JNI name.
@@ -144,17 +148,58 @@ impl Class {
             Self::Host => "dev/rustnative/android/RnHost",
             Self::Input => "dev/rustnative/android/RnInput",
             Self::Jobs => "dev/rustnative/android/RnJobService",
+            Self::Http => "dev/rustnative/android/RnHttp",
         }
     }
 }
 
 /// A Java object Rust holds: a global reference, deleted on drop.
 #[derive(Clone)]
-pub(crate) struct JavaRef(GlobalRef);
+pub(crate) struct JavaRef {
+    global: GlobalRef,
+    #[cfg(feature = "device-tests")]
+    _counted: std::sync::Arc<counts::Global>,
+}
+
+/// What the device suite counts to see that nothing piles up (plan 6.3).
+#[cfg(feature = "device-tests")]
+pub(crate) mod counts {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static MADE: AtomicU64 = AtomicU64::new(0);
+    static GONE: AtomicU64 = AtomicU64::new(0);
+    pub(super) static CALLS: AtomicU64 = AtomicU64::new(0);
+
+    /// One global reference, made and deleted with its [`super::JavaRef`].
+    pub(super) struct Global;
+
+    impl Global {
+        pub(super) fn made() -> std::sync::Arc<Self> {
+            MADE.fetch_add(1, Ordering::Relaxed);
+            std::sync::Arc::new(Self)
+        }
+    }
+
+    impl Drop for Global {
+        fn drop(&mut self) {
+            GONE.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// The global references Rust holds now.
+    pub(crate) fn globals() -> u64 {
+        MADE.load(Ordering::Relaxed) - GONE.load(Ordering::Relaxed)
+    }
+
+    /// The calls Rust has made to the host library so far.
+    pub(crate) fn calls() -> u64 {
+        CALLS.load(Ordering::Relaxed)
+    }
+}
 
 impl JavaRef {
     pub(crate) fn as_obj(&self) -> &JObject<'static> {
-        self.0.as_obj()
+        self.global.as_obj()
     }
 }
 
@@ -187,10 +232,6 @@ pub(crate) enum Arg<'a> {
 pub(crate) enum Ret {
     Void,
     Bool(bool),
-    #[cfg_attr(
-        not(feature = "device-tests"),
-        allow(dead_code, reason = "read by the device suite")
-    )]
     Int(i32),
     Long(i64),
     Float(f32),
@@ -207,7 +248,6 @@ impl Ret {
     pub(crate) fn bool(self) -> bool {
         matches!(self, Self::Bool(true))
     }
-    #[cfg(feature = "device-tests")]
     pub(crate) fn int(self) -> i32 {
         if let Self::Int(value) = self { value } else { 0 }
     }
@@ -275,6 +315,8 @@ pub(crate) fn call_static(
     signature: &str,
     args: &[Arg<'_>],
 ) -> Result<Ret, Error> {
+    #[cfg(feature = "device-tests")]
+    counts::CALLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let class_ref = class(class_id)?;
     with_env(|env| {
         let values = to_values(env, args)?;
@@ -292,7 +334,7 @@ pub(crate) fn call_static(
 /// The counterpart of the Windows backend's `best_effort`.
 pub(crate) fn best_effort(class_id: Class, name: &str, signature: &str, args: &[Arg<'_>]) {
     if let Err(error) = call_static(class_id, name, signature, args) {
-        crate::log::warn(&format!(
+        rustnative_core::log::error(&format!(
             "{}.{name} failed ({error}); continuing",
             short(class_id.name())
         ));
@@ -332,24 +374,6 @@ pub(crate) fn construct(class: &str, signature: &str, args: &[Arg<'_>]) -> Resul
     })
 }
 
-/// Calls static method `name` of any `class` (a JNI class name), for the
-/// device suite.
-#[cfg(feature = "device-tests")]
-pub(crate) fn call_static_of(
-    class: &str,
-    name: &str,
-    signature: &str,
-    args: &[Arg<'_>],
-) -> Result<Ret, Error> {
-    with_env(|env| {
-        let values = to_values(env, args)?;
-        let borrowed: Vec<JValue<'_, '_>> = values.iter().map(JValueOwned::borrow).collect();
-        let result = env.call_static_method(class, name, signature, &borrowed);
-        let value = checked(env, result, || format!("{class}.{name}"))?;
-        from_value(env, value, signature)
-    })
-}
-
 /// Whether `a` and `b` are the same Java object, for the device suite.
 #[cfg(feature = "device-tests")]
 pub(crate) fn same_object(a: &JavaRef, b: &JavaRef) -> bool {
@@ -358,17 +382,6 @@ pub(crate) fn same_object(a: &JavaRef, b: &JavaRef) -> bool {
             .map_err(|error| jni_error("IsSameObject", &error))
     })
     .unwrap_or(false)
-}
-
-/// Sets static field `name` (a `boolean`) of `class`.
-pub(crate) fn set_static_bool(class_id: Class, name: &str, value: bool) -> Result<(), Error> {
-    let class_ref = class(class_id)?;
-    with_env(|env| {
-        let jclass: &JClass<'_> = <&JClass<'_>>::from(class_ref.as_obj());
-        let result =
-            env.set_static_field(jclass, (jclass, name, "Z"), JValue::Bool(u8::from(value)));
-        checked(env, result, || format!("{}.{name}", short(class_id.name())))
-    })
 }
 
 /// Turns a JNI result into ours, clearing and describing a pending
@@ -474,9 +487,12 @@ fn to_values<'local>(
                     env.set_object_array_element(
                         &array,
                         jsize::try_from(index).unwrap_or(jsize::MAX),
-                        string,
+                        &string,
                     )
                     .map_err(|e| jni_error("SetObjectArrayElement", &e))?;
+                    // The array holds it now; the frame's references would
+                    // otherwise grow with the list (L6-F45).
+                    env.delete_local_ref(string).map_err(|e| jni_error("DeleteLocalRef", &e))?;
                 }
                 JValueOwned::Object(array.into())
             }
@@ -529,7 +545,12 @@ fn from_value(env: &mut JNIEnv<'_>, value: JValueOwned<'_>, signature: &str) -> 
 
 /// A global reference to `object` (rule 1).
 pub(crate) fn global(env: &mut JNIEnv<'_>, object: &JObject<'_>) -> Result<JavaRef, Error> {
-    env.new_global_ref(object).map(JavaRef).map_err(|e| jni_error("NewGlobalRef", &e))
+    let global = env.new_global_ref(object).map_err(|e| jni_error("NewGlobalRef", &e))?;
+    Ok(JavaRef {
+        global,
+        #[cfg(feature = "device-tests")]
+        _counted: counts::Global::made(),
+    })
 }
 
 pub(crate) fn read_string(env: &mut JNIEnv<'_>, string: &JString<'_>) -> Option<String> {
@@ -579,9 +600,15 @@ pub(crate) fn read_strings(env: &mut JNIEnv<'_>, array: &JObjectArray<'_>) -> Ve
     let length = env.get_array_length(array).unwrap_or(0);
     let mut out = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
     for index in 0..length {
-        let element = env.get_object_array_element(array, index).ok();
-        let text = element.and_then(|element| read_string(env, &JString::from(element)));
+        let element = env.get_object_array_element(array, index).ok().map(JString::from);
+        let text = element.as_ref().and_then(|element| read_string(env, element));
         out.push(text.unwrap_or_default());
+        if let Some(element) = element {
+            // One reference at a time, however long the array (L6-F45).
+            if env.delete_local_ref(element).is_err() {
+                break;
+            }
+        }
     }
     out
 }
@@ -624,13 +651,15 @@ pub(crate) fn release_native_window(window: *mut std::ffi::c_void) {
 /// (`rustnative_core::panic::guarded`, rule 6). A panic is handed to the
 /// backend's panic policy and the entry returns its type's zero; with no
 /// backend to apply a policy (a panic before one exists), a
-/// `java.lang.Error` describing it is left pending for the Java caller.
+/// `java.lang.Error` that names the entry is left pending for the Java
+/// caller. What the panic said is in the log alone: the runtime prints an
+/// uncaught error as it is, with a URL's secrets in it.
 pub(crate) fn guard<R: Default>(entry: &'static str, body: impl FnOnce() -> R) -> R {
     match rustnative_core::panic::guarded(entry, crate::backend::contains_panics(), body) {
         Ok(value) => value,
         Err(message) => {
-            let text = format!("a panic reached the JNI boundary in {entry}: {message}");
-            crate::log::error(&text);
+            let place = format!("a panic reached the JNI boundary in {entry}");
+            rustnative_core::log::error(&format!("{place}: {message}"));
             if !crate::backend::panicked(message) {
                 #[expect(
                     clippy::let_underscore_must_use,
@@ -642,7 +671,7 @@ pub(crate) fn guard<R: Default>(entry: &'static str, body: impl FnOnce() -> R) -
                         clippy::let_underscore_must_use,
                         reason = "a failure to throw leaves the log line above as the record"
                     )]
-                    let _ = env.throw_new("java/lang/Error", &text);
+                    let _ = env.throw_new("java/lang/Error", &place);
                     Ok(())
                 });
             }

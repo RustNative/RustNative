@@ -50,6 +50,68 @@
 //! #[cfg(target_os = "android")]
 //! rustnative_android::export_main!(main);
 //! ```
+//!
+//! # Migration notes (2026-12, `U44`)
+//!
+//! - **A surface's taps arrive only through the application's own
+//!   components**, never as extras of the exported launcher activity
+//!   (`RnActivity.EXTRA_SURFACE`, `EXTRA_ACTION`, and `EXTRA_WINDOW` are
+//!   gone). A notification, widget, or shortcut an earlier version
+//!   published only opens the application until it is published again; an
+//!   old widget shows its title.
+//! - **`read_document` and `write_document`** refuse what is not a
+//!   `content://` URI and what the application's own providers serve, and
+//!   `Event::ShareReceived` carries no such item: another application could
+//!   name the receiver's private files. Each item has its own type.
+//! - **`AndroidUpdater::install`** waits
+//!   for the installer's answer, so it takes as long as the person does:
+//!   call it on a thread of its own. On the main thread it is an error, and
+//!   an update that was not installed is one too, a declined one and one
+//!   nobody confirmed in 10 minutes included. It ends sessions with the
+//!   package installer that the application opened to update itself.
+//! - **Host content** (`HostContent::Web`, `HostContent::Media`) loads only
+//!   `http`, `https`, a `content://` document, or (media) a file's path;
+//!   `file:`, `data:`, `javascript:` and the rest show nothing, and a page
+//!   cannot navigate to them.
+//! - **Inspection** listens only in a debuggable build.
+//! - **HTTP**: every hop of a pinned request checks its pins in the TLS
+//!   handshake, before a header is sent, and a pinned host's redirect is
+//!   handed back instead of followed. The certificate is held to the pins
+//!   of the host that was connected to. A client with pins refuses a URL
+//!   whose host is not a plain name before connecting: one with `%`, `\`
+//!   or a user name in it, and an international one that is not written as
+//!   `xn--…`. A GET or HEAD with a body is an error; `HttpURLConnection`
+//!   silently made it a POST. A request's own `User-Agent` replaces the
+//!   default one. A client with pins shares its connections with its clones
+//!   alone, so keep one and clone it, and does not use the application's
+//!   `HttpResponseCache`.
+//! - **A window can refuse to close** (`WindowRequests::keep_open`): back in
+//!   a window that would leave the screen asks it first. The person can
+//!   still dismiss a task from Recents, which Android does not let an
+//!   application refuse.
+//! - **[`SurfaceHandle`]** is `Clone` and no longer `Copy`: it holds
+//!   the `ANativeWindow`, so it does not dangle. When the surface goes
+//!   (each time the activity stops, and when the node or what it is in is
+//!   hidden) the node hears `Event::SurfaceResized` with a size of 0 × 0
+//!   and the handle reports `HandleError::Unavailable`: stop presenting,
+//!   and take the handle of the next surface.
+//! - **`register_mapper`**: a virtual list hands a row's view on only to a
+//!   row the same mappers apply to, emptied and undressed outside them.
+//! - **Tab** follows the tree's order, not the positions on screen.
+//! - **Focus events** say where the focus went, once for each move: also
+//!   when a render hid or replaced what had it, which was silent. A
+//!   container that is focusable hears them too. A focus that leaves and
+//!   returns before the application's turn is no move. Without a touch
+//!   screen in use, Android gives the focus to the first control itself,
+//!   and that is said too.
+//! - **A tap** gives the focus to a focusable column or row that does not
+//!   scroll, or canvas, with the text-input role, unless that is read-only,
+//!   and shows the keyboard. It takes the touches that nothing inside it
+//!   takes. Only a tap shows the keyboard there: a focus that arrives
+//!   otherwise no longer does.
+//! - **A secret** is typed into `Node::text_input(..).masked(true)`, not into
+//!   a column or canvas of your own: a keyboard takes what is typed there
+//!   for ordinary text, and may learn it.
 #![deny(missing_docs)]
 // The portable half (mapping tables, unit and style computation) is what
 // the Android build calls; on another host only its tests do.
@@ -69,6 +131,8 @@ mod accessibility;
 mod canvas;
 mod capabilities;
 pub mod crash;
+#[cfg(any(target_os = "android", test))]
+mod echo;
 mod environment;
 mod error;
 mod host_traits;
@@ -81,6 +145,7 @@ mod pixels;
 mod platform;
 mod posture;
 mod protocol;
+mod sources;
 mod styling;
 mod surface;
 mod units;
@@ -100,6 +165,8 @@ mod foreign;
 mod idle;
 #[cfg(target_os = "android")]
 mod inspect;
+#[cfg(test)]
+mod java_rules;
 #[cfg(target_os = "android")]
 mod jni_host;
 #[cfg(target_os = "android")]
@@ -112,12 +179,15 @@ mod measure;
 mod registry;
 #[cfg(target_os = "android")]
 mod rendering;
+#[cfg(any(test, all(target_os = "android", feature = "device-tests")))]
+mod restore;
 mod services;
 #[cfg(target_os = "android")]
 mod surfaces;
 #[cfg(target_os = "android")]
 mod timers;
 
+pub use accessibility::{SpokenWords, set_spoken_words};
 pub use error::{Error, NativeContext};
 #[cfg(target_os = "android")]
 pub use foreign::{ForeignView, Ownership, register_foreign, register_foreign_class};
@@ -241,7 +311,7 @@ pub mod __private {
         fn report(self) {
             if let Err(error) = self {
                 #[cfg(target_os = "android")]
-                crate::log::error(&format!("the application's main failed: {error}"));
+                rustnative_core::log::error(&format!("the application's main failed: {error}"));
                 #[cfg(not(target_os = "android"))]
                 let _ = error;
             }

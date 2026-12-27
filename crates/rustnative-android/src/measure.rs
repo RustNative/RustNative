@@ -101,7 +101,9 @@ impl AndroidMeasurer<'_> {
         )
         .map_or_else(
             |error| {
-                crate::log::warn(&format!("measuring a node of kind {kind} failed: {error}"));
+                rustnative_core::log::error(&format!(
+                    "measuring a node of kind {kind} failed: {error}"
+                ));
                 Vec::new()
             },
             Ret::ints,

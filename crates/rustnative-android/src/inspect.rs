@@ -1,8 +1,10 @@
 //! The Android backend's answers to the inspection protocol (`PLAN.md`
 //! Milestone 44), and the in-application overlay.
 //!
-//! Inspection starts when the launch intent carries
-//! `dev.rustnative.inspect` (`rustnative run android --inspect` adds it):
+//! Inspection starts when the launch intent of a debuggable application
+//! carries `dev.rustnative.inspect` (`rustnative run android --inspect` adds
+//! it). Any application can start the launcher activity with that extra, so
+//! one built for release ignores it (`RnIntents.inspect`, L6-F39). Then
 //! the server listens on the device's loopback on [`PORT`], the endpoint
 //! (with its token) is written to `getFilesDir()/rustnative/inspect.json`,
 //! and `rustnative inspect --android` forwards the port with `adb forward`
@@ -153,16 +155,13 @@ impl InspectBackend for AndroidInspect<'_> {
     }
 }
 
-/// Answers the inspector's pending requests for `window`, finishing the
-/// activity if the inspector asked the application to quit; whether any
+/// Answers the inspector's pending requests for `window`; whether any
 /// request was answered (the tree may have changed). Then brings the
-/// overlay in line with the application's overlay mode.
+/// overlay in line with the application's overlay mode. A request to quit
+/// is `WindowRegistry::after_change`'s to carry out.
 pub(crate) fn poll(registry: &mut WindowRegistry, window: WindowId) -> bool {
     let inspect = AndroidInspect { windows: &registry.windows };
-    let (answered, quit) = registry.with_application(|application| {
-        let answered = application.poll_inspection(&inspect);
-        (answered, application.take_quit_request())
-    });
+    let answered = registry.with_application(|application| application.poll_inspection(&inspect));
     // Every node's window rectangle is a walk of the whole tree, so it is
     // taken only while an overlay is shown (L3-F30): with none, an empty
     // map answers whether one is.
@@ -175,17 +174,7 @@ pub(crate) fn poll(registry: &mut WindowRegistry, window: WindowId) -> bool {
     });
     if let Some(runtime) = registry.windows.get_mut(&window) {
         if let Err(error) = sync_overlay(runtime, list.as_ref()) {
-            crate::log::warn(&format!("the inspection overlay: {error}"));
-        }
-        if quit {
-            if let Some(activity) = &runtime.activity {
-                crate::jni_host::best_effort(
-                    Class::Bridge,
-                    "finish",
-                    "(Landroid/app/Activity;)V",
-                    &[Arg::Obj(activity)],
-                );
-            }
+            rustnative_core::log::error(&format!("the inspection overlay: {error}"));
         }
     }
     answered
@@ -255,11 +244,11 @@ pub(crate) fn enable_from_intent(
                     "inspection listening on {} (rustnative inspect --android)",
                     endpoint.addr
                 )),
-                Err(error) => crate::log::warn(&format!(
+                Err(error) => rustnative_core::log::error(&format!(
                     "inspection is listening, but its endpoint was not written: {error}"
                 )),
             }
         }
-        Err(error) => crate::log::error(&format!("inspection could not start: {error}")),
+        Err(error) => rustnative_core::log::error(&format!("inspection could not start: {error}")),
     }
 }

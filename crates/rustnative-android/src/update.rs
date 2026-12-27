@@ -127,16 +127,43 @@ impl AndroidUpdater {
     }
 
     /// Reads an application update's APK from `download` (stopped one byte
-    /// past the signed size), verifies it, and hands it to the system
-    /// package installer, which asks the person to confirm. The
+    /// past the signed size), verifies it, and installs it through the
+    /// system package installer, which asks the person to confirm. The
     /// application declares `android.permission.REQUEST_INSTALL_PACKAGES`,
     /// and the person allows "install unknown apps" for it the first time.
+    ///
+    /// It returns when the installer has answered, so it waits for the
+    /// person: call it on a thread of its own, never the main one. The
+    /// question is shown while the application is in front: at once, or
+    /// when the person comes back to it. A person who declines ends the
+    /// wait, and one who has not answered 10 minutes after the package was
+    /// handed over ends it too: the update is withdrawn, and `install`
+    /// returns an error; ask again when it suits them. A question that was
+    /// lost, as when the person left through the launcher, is asked again
+    /// a few seconds after they are back.
+    ///
+    /// That error does not prove that the update was not installed: a
+    /// person who confirms in the last moment may have set the system to
+    /// work, which then finishes. Compare the version that runs next before
+    /// offering the update again.
+    ///
+    /// Before it opens a session of its own, `install` ends the
+    /// application's other ones that would replace the application itself,
+    /// also those its own Java code, or another process of it, opened: let
+    /// this alone install its updates. An update whose
+    /// process ended is withdrawn when its question arrives, or by the next
+    /// `install`.
+    ///
+    /// `Ok` means installed — and since Android ends an application it
+    /// replaces, a successful update usually ends the process first
+    /// (L6-F59).
     ///
     /// # Errors
     ///
     /// The installation came from Google Play ([`UpdateError::Forbidden`]),
-    /// as [`Installation::read_package`], or the installer refused the
-    /// session.
+    /// as [`Installation::read_package`], or the update was not installed
+    /// ([`UpdateError::Io`], saying why: declined, not confirmed in
+    /// time, blocked, invalid, called on the main thread, …).
     #[cfg(target_os = "android")]
     pub fn install(
         &self,

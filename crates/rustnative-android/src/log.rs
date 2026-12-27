@@ -1,4 +1,8 @@
 //! The platform log (`logcat`), under the tag `RustNative`.
+//!
+//! Errors reach it through [`rustnative_core::log::error`], which takes a
+//! URL's secrets out of them; [`error`] is what that writes with
+//! (`entry::init`), and is called only before then.
 
 #[cfg(target_os = "android")]
 mod platform {
@@ -24,15 +28,6 @@ mod platform {
 pub(crate) fn info(message: &str) {
     #[cfg(target_os = "android")]
     platform::write(4, message);
-    #[cfg(not(target_os = "android"))]
-    let _ = message;
-}
-
-/// Logs `message` at warning priority.
-#[allow(dead_code, reason = "used by the Android build")]
-pub(crate) fn warn(message: &str) {
-    #[cfg(target_os = "android")]
-    platform::write(5, message);
     #[cfg(not(target_os = "android"))]
     let _ = message;
 }

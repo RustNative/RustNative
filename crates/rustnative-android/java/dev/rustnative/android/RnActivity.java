@@ -17,32 +17,61 @@ import android.window.OnBackInvokedDispatcher;
  * One window of a Rust Native application.
  *
  * <p>The launcher activity is window 0 until Rust names it (the primary
- * window); another window opens as another instance of this class, carrying
- * its window id in {@link #EXTRA_WINDOW}. The activity owns nothing of the
+ * window); another window opens as an {@link RnWindowActivity}, which is not
+ * exported and names its window. This one is exported, so it reads nothing
+ * from its intent but what any application may send ({@link RnIntents}). The
+ * activity owns nothing of the
  * application: it forwards its lifecycle, input, and results to Rust, and
  * hosts the {@link RnLayout} Rust realizes the window's tree into. The
  * application outlives it — a configuration change is handled in place, and
  * an activity the system recreates reattaches to the same application.
  */
 public class RnActivity extends Activity {
-    /** The window an activity shows (absent for the launcher activity). */
-    public static final String EXTRA_WINDOW = "dev.rustnative.window";
-    /** The title of a window opened by the application. */
-    public static final String EXTRA_TITLE = "dev.rustnative.title";
-
+    /**
+     * The number Rust gave this activity when it attached it to a window,
+     * and hears it by (0: not attached). No other activity of the process
+     * ever has it, so what this one says late, once Rust let it go, reaches
+     * no window and no application that came after (`registry.rs`).
+     */
     long window;
     RnLayout root;
     private boolean backHandled;
-    private Object backCallback;
+    /**
+     * Whether the system's own back would finish this activity. It then
+     * comes to Rust instead, which asks the window's components first
+     * (L6-F38). The launcher's activity is only moved to the background,
+     * from API 31.
+     */
+    boolean closesOnBack;
+    /** What the system calls when back is invoked, from API 33 (null: its own back). */
+    Object backCallback;
     /** The options menu Rust describes, as parallel arrays (`RnMenus`). */
     RnMenus.Model menu;
+
+    /** The window this activity shows: the primary one. */
+    long requestedWindow() {
+        return 0;
+    }
+
+    /** The title of the window, or null for the application's own. */
+    String requestedTitle() {
+        return null;
+    }
+
+    /** Whether Rust hands this activity to the device suite. */
+    boolean hostsSuite() {
+        return false;
+    }
 
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         RnBridge.load(this);
-        window = getIntent().getLongExtra(EXTRA_WINDOW, 0);
-        String title = getIntent().getStringExtra(EXTRA_TITLE);
+        long requested = requestedWindow();
+        closesOnBack = Build.VERSION.SDK_INT < 31 || requested != 0
+            || !getIntent().hasCategory(Intent.CATEGORY_LAUNCHER);
+        syncBack();
+        String title = requestedTitle();
         if (title != null) {
             setTitle(title);
         }
@@ -62,10 +91,10 @@ public class RnActivity extends Activity {
         }
         root = new RnLayout(this);
         setContentView(root);
-        RnBridge.nativeCreate(this, window, root, saved != null, getIntent());
+        RnBridge.nativeCreate(this, requested, root, saved != null, getIntent());
     }
 
-    /** Rust names the window this activity shows once it is attached. */
+    /** Rust attached this activity to its window, as number {@code window}. */
     void attach(long window) {
         this.window = window;
         root.becomeRoot(window);
@@ -202,30 +231,59 @@ public class RnActivity extends Activity {
         RnBridge.nativePermissions(request, permissions, results);
     }
 
+    /** The first Tab lands where the tree begins, wherever that is on screen. */
+    @Override
+    public boolean onKeyDown(int code, KeyEvent event) {
+        boolean back = event.hasModifiers(KeyEvent.META_SHIFT_ON);
+        if (code == KeyEvent.KEYCODE_TAB && (back || event.hasNoModifiers())
+            && getCurrentFocus() == null) {
+            int direction = back ? android.view.View.FOCUS_BACKWARD : android.view.View.FOCUS_FORWARD;
+            android.view.View first = root.focusSearch(null, direction);
+            if (first != null && first.requestFocus(direction)) {
+                return true;
+            }
+        }
+        return super.onKeyDown(code, event);
+    }
+
     // ---- Back. ----
 
     /**
      * Whether the application handles back right now. While it does, the
      * system's back gesture is the application's (with its predictive
-     * progress); while it does not, the system's own back happens.
+     * progress); while it does not, the system's own back happens, unless
+     * that would finish the activity.
      */
     void setBackHandled(boolean handled) {
-        if (handled == backHandled) {
-            return;
-        }
         backHandled = handled;
-        if (Build.VERSION.SDK_INT < 33) {
+        syncBack();
+    }
+
+    private void syncBack() {
+        boolean wanted = backHandled || closesOnBack;
+        if (Build.VERSION.SDK_INT < 33 || wanted == (backCallback != null)) {
             return;
         }
         OnBackInvokedDispatcher dispatcher = getOnBackInvokedDispatcher();
-        if (handled) {
+        if (wanted) {
             Object callback = Build.VERSION.SDK_INT >= 34 ? animated() : simple();
             dispatcher.registerOnBackInvokedCallback(OnBackInvokedDispatcher.PRIORITY_DEFAULT,
                 (OnBackInvokedCallback) callback);
             backCallback = callback;
-        } else if (backCallback != null) {
+        } else {
             dispatcher.unregisterOnBackInvokedCallback((OnBackInvokedCallback) backCallback);
             backCallback = null;
+        }
+    }
+
+    /**
+     * Hands a phase of back to Rust. With no application behind this
+     * activity nobody would answer, so back does what it does elsewhere:
+     * it leaves.
+     */
+    private void back(int phase, float progress, int edge) {
+        if (!RnBridge.nativeBack(window, phase, progress, edge) && phase == Rn.BACK_INVOKED) {
+            finish();
         }
     }
 
@@ -233,7 +291,7 @@ public class RnActivity extends Activity {
         return new OnBackInvokedCallback() {
             @Override
             public void onBackInvoked() {
-                RnBridge.nativeBack(window, Rn.BACK_INVOKED, 1f, 0);
+                back(Rn.BACK_INVOKED, 1f, 0);
             }
         };
     }
@@ -242,23 +300,23 @@ public class RnActivity extends Activity {
         return new OnBackAnimationCallback() {
             @Override
             public void onBackStarted(BackEvent event) {
-                RnBridge.nativeBack(window, Rn.BACK_STARTED, event.getProgress(),
+                back(Rn.BACK_STARTED, event.getProgress(),
                     event.getSwipeEdge() == BackEvent.EDGE_RIGHT ? 2 : 1);
             }
 
             @Override
             public void onBackProgressed(BackEvent event) {
-                RnBridge.nativeBack(window, Rn.BACK_PROGRESSED, event.getProgress(), 0);
+                back(Rn.BACK_PROGRESSED, event.getProgress(), 0);
             }
 
             @Override
             public void onBackCancelled() {
-                RnBridge.nativeBack(window, Rn.BACK_CANCELLED, 0f, 0);
+                back(Rn.BACK_CANCELLED, 0f, 0);
             }
 
             @Override
             public void onBackInvoked() {
-                RnBridge.nativeBack(window, Rn.BACK_INVOKED, 1f, 0);
+                back(Rn.BACK_INVOKED, 1f, 0);
             }
         };
     }
@@ -267,8 +325,8 @@ public class RnActivity extends Activity {
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
         // Before API 33 there is no callback: the key arrives here.
-        if (backHandled && Build.VERSION.SDK_INT < 33) {
-            RnBridge.nativeBack(window, Rn.BACK_INVOKED, 1f, 0);
+        if ((backHandled || closesOnBack) && Build.VERSION.SDK_INT < 33) {
+            back(Rn.BACK_INVOKED, 1f, 0);
             return;
         }
         super.onBackPressed();

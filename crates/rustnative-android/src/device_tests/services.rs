@@ -115,8 +115,9 @@ pub(super) fn secure_storage_round_trips_in_the_keystore(instrumentation: &Instr
 }
 
 pub(super) fn http_honours_the_platform_policy_and_pins(_: &Instrumentation) {
-    // The network security config's default: no cleartext to any host.
-    let error = block_on(AndroidHttp::new().execute(HttpRequest::get("http://127.0.0.1:9/")))
+    // The network security config's default: no cleartext to any host (the
+    // suite's own config allows 127.0.0.1 alone).
+    let error = block_on(AndroidHttp::new().execute(HttpRequest::get("http://localhost:9/")))
         .expect_err("cleartext");
     assert!(error.to_string().to_lowercase().contains("cleartext"), "{error}");
     // A pinned host is never reached over plain HTTP.
@@ -135,7 +136,318 @@ pub(super) fn http_honours_the_platform_policy_and_pins(_: &Instrumentation) {
         let error = block_on(pinned.execute(HttpRequest::get("https://example.com/")))
             .expect_err("a wrong pin");
         assert!(error.to_string().contains("matches none of its pins"), "{error}");
+        // L6-F33: with the pin the server's certificate has, a request with a
+        // body is answered; with a wrong one, refused as one without is.
+        let post = || {
+            HttpRequest::new(rustnative_core::Method::Post, "https://example.com/")
+                .body(b"a body".to_vec())
+        };
+        let right = rustnative_core::CertificatePins::new()
+            .pin("example.com", shown(&error))
+            .expect("a host");
+        let answer = block_on(AndroidHttp::new().with_pins(right).execute(post()));
+        assert!(answer.expect("a pinned request with a body").status() >= 200);
+        let refused = block_on(pinned.execute(post())).expect_err("a wrong pin");
+        assert!(refused.to_string().contains("matches none of its pins"), "{refused}");
     }
+}
+
+/// The digest a refusal names, of the certificate that was shown.
+fn shown(error: &rustnative_core::ServiceError) -> [u8; 32] {
+    let error = error.to_string();
+    let digest = error.rsplit(' ').next().unwrap_or_default();
+    let digest: Vec<u8> = digest
+        .as_bytes()
+        .chunks_exact(2)
+        .filter_map(|pair| u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok())
+        .collect();
+    digest.try_into().unwrap_or_else(|_| panic!("no digest in: {error}"))
+}
+
+/// Trusts the suite's TLS server until it goes, however the test ends.
+struct Trusted;
+
+impl Trusted {
+    fn new() -> Self {
+        java(Class::Probe, "tlsTrusted", "(Z)V", &[Arg::Bool(true)]);
+        Self
+    }
+}
+
+impl Drop for Trusted {
+    fn drop(&mut self) {
+        java(Class::Probe, "tlsTrusted", "(Z)V", &[Arg::Bool(false)]);
+    }
+}
+
+// L6-F33: a certificate from a trusted authority, but not the pinned one.
+// The server is the witness: it says what it was sent.
+pub(super) fn a_server_without_the_pinned_certificate_is_sent_nothing(_: &Instrumentation) {
+    use rustnative_core::{CertificatePins, Method};
+    let port = match java(Class::Probe, "tlsServer", "()I", &[]) {
+        crate::jni_host::Ret::Int(port) => port,
+        other => panic!("no port: {other:?}"),
+    };
+    let _trusted = Trusted::new();
+    let received = || {
+        java(Class::Probe, "tlsReceived", "()Ljava/lang/String;", &[]).string().unwrap_or_default()
+    };
+    let url = format!("https://localhost:{port}/private");
+    let secret = |method, url: &str| {
+        HttpRequest::new(method, url).header("X-Secret", "s3cret").expect("a header")
+    };
+    // Unpinned, it is a server like any other, and hears the request.
+    let unpinned = secret(Method::Get, &url).redirects(rustnative_core::services::Redirects::Stop);
+    block_on(AndroidHttp::new().execute(unpinned)).expect("an answer");
+    assert!(received().contains("s3cret"), "the server says what it hears");
+
+    let wrong = AndroidHttp::new()
+        .with_pins(CertificatePins::new().pin("localhost", [0; 32]).expect("a host"));
+    let refused = block_on(wrong.execute(secret(Method::Get, &url))).expect_err("a wrong pin");
+    let digest = shown(&refused);
+    let sending = secret(Method::Post, &url).body(b"s3cret".to_vec());
+    shown(&block_on(wrong.execute(sending)).expect_err("a wrong pin"));
+    // The spellings Android's own client reads as the same host.
+    for spelled in ["%6Cocalhost", "ｌocalhost", "localhost.", "LOCALHOST", "x@localhost"] {
+        let url = format!("https://{spelled}:{port}/private");
+        block_on(wrong.execute(secret(Method::Get, &url))).expect_err(spelled);
+    }
+    let split = format!("https://localhost:{port}\\.example/");
+    block_on(wrong.execute(secret(Method::Get, &split))).expect_err("a backslash");
+    // Led there by a host without pins, under its name and under another.
+    for host in ["localhost", "%6Cocalhost"] {
+        let location = format!("Location: https://{host}:{port}/private\r\n");
+        let from = loopback(move |_| answer("302 Found", &location, ""));
+        let first = format!("http://127.0.0.1:{from}/");
+        block_on(wrong.execute(HttpRequest::get(first))).expect_err(host);
+    }
+    assert_eq!(received(), "", "nothing reached a server without the pinned certificate");
+
+    // The pinned certificate is answered, and its redirect is the answer:
+    // what was meant for this host does not go on to another.
+    let right = AndroidHttp::new()
+        .with_pins(CertificatePins::new().pin("LOCALHOST.", digest).expect("a host"));
+    let moved = block_on(right.execute(secret(Method::Get, &url))).expect("an answer");
+    assert_eq!(moved.status(), 302);
+    assert!(received().contains("s3cret"));
+    // The next request is held to its own pins, not to that connection's.
+    shown(&block_on(wrong.execute(secret(Method::Get, &url))).expect_err("a wrong pin"));
+    assert_eq!(received(), "");
+}
+
+/// The application's cache of HTTP answers, until it goes.
+struct Cache;
+
+impl Cache {
+    fn new() -> Self {
+        java(Class::Probe, "httpCache", "(Z)V", &[Arg::Bool(true)]);
+        Self
+    }
+}
+
+impl Drop for Cache {
+    fn drop(&mut self) {
+        java(Class::Probe, "httpCache", "(Z)V", &[Arg::Bool(false)]);
+    }
+}
+
+// Re-review R1: with a verifier for each request, no connection was used
+// twice, not even by a client without pins, whose cached answers failed.
+pub(super) fn a_connection_is_reused_only_under_the_pins_that_approved_it(_: &Instrumentation) {
+    use rustnative_core::CertificatePins;
+    let port = java(Class::Probe, "tlsServer", "()I", &[]).int();
+    let _trusted = Trusted::new();
+    let url = format!("https://localhost:{port}/");
+    let get = |client: &AndroidHttp| {
+        let request = HttpRequest::get(&url).redirects(rustnative_core::services::Redirects::Stop);
+        block_on(client.execute(request))
+    };
+    let made = || java(Class::Probe, "tlsConnections", "()I", &[]).int();
+    let received = || {
+        java(Class::Probe, "tlsReceived", "()Ljava/lang/String;", &[]).string().unwrap_or_default()
+    };
+    let pinned = |digest| {
+        AndroidHttp::new()
+            .with_pins(CertificatePins::new().pin("localhost", digest).expect("a host"))
+    };
+
+    let plain = AndroidHttp::new();
+    for _ in 0..2 {
+        get(&plain).expect("an answer");
+    }
+    assert_eq!(made(), 1, "two requests without pins share a connection");
+    let wrong = pinned([0; 32]);
+    received();
+    let digest = shown(&get(&wrong).expect_err("a wrong pin"));
+    let right = pinned(digest);
+    for client in [&right, &right.clone()] {
+        assert_eq!(get(client).expect("an answer").status(), 302);
+    }
+    assert_eq!(made(), 1, "a client with pins reuses its own, and not one made without pins");
+    // Both connections are open, and neither was let through by these.
+    received();
+    shown(&get(&wrong).expect_err("a wrong pin"));
+    assert_eq!((made(), received().as_str()), (0, ""), "sent over another's connection");
+    get(&pinned(digest)).expect("an answer");
+    assert_eq!(made(), 1, "another client with the same pins makes its own");
+
+    // The application's cache answers a client without pins, and no other.
+    let _cache = Cache::new();
+    get(&plain).expect("an answer");
+    received();
+    get(&plain).expect("a cached answer");
+    assert_eq!(received(), "", "the cache answered");
+    get(&right).expect("an answer");
+    assert_ne!(received(), "", "a client with pins hears the server");
+}
+
+// Re-review R2: the person left for the launcher, came back through the
+// icon, and was never asked again.
+pub(super) fn an_updates_question_is_asked_again_when_it_was_lost(
+    instrumentation: &Instrumentation,
+) {
+    let activity = super::harness::on_main(super::harness::test_activity);
+    let seen = call(
+        &instrumentation.0,
+        "lostQuestion",
+        "(Landroid/app/Activity;)[Ljava/lang/String;",
+        &[Arg::Obj(&activity)],
+    )
+    .expect("the update was opened")
+    .strings();
+    assert_eq!(
+        seen,
+        ["1", "1", "1", "2", "2", "0"],
+        "shown; back just now; under the dialog; back for good; accepted; declined"
+    );
+}
+
+pub(super) fn an_update_that_ends_says_how(instrumentation: &Instrumentation) {
+    let ended = call(&instrumentation.0, "endedUpdates", "()[Ljava/lang/String;", &[])
+        .expect("the updates were opened")
+        .strings();
+    assert_eq!(
+        ended,
+        [
+            "the installation was declined: said",
+            "the installer ended the update without saying why",
+            "0"
+        ],
+        "declined; gone without a word; sessions left by a process that is gone"
+    );
+}
+
+// Re-review R3: side by side, the other window's pause left none in front.
+pub(super) fn the_window_still_in_front_counts(_: &Instrumentation) {
+    let front = super::harness::on_main(|| {
+        java(
+            Class::Instrumentation,
+            "front",
+            "(Landroid/app/Activity;)Ljava/lang/String;",
+            &[Arg::Obj(&super::harness::test_activity())],
+        )
+        .string()
+    });
+    assert_eq!(
+        front.as_deref(),
+        Some("false true true"),
+        "beside another; the other paused; none resumed"
+    );
+}
+
+// L6-F59: an update that arrives while the person is elsewhere.
+pub(super) fn an_updates_question_waits_for_an_activity_and_not_for_ever(
+    instrumentation: &Instrumentation,
+) {
+    let activity = super::harness::on_main(super::harness::test_activity);
+    let seen = call(
+        &instrumentation.0,
+        "unansweredUpdate",
+        "(Landroid/app/Activity;)[Ljava/lang/String;",
+        &[Arg::Obj(&activity)],
+    )
+    .expect("the update was opened")
+    .strings();
+    assert_eq!(
+        seen,
+        ["0", "1", "1", "nobody confirmed the update in time", "0"],
+        "asked while paused, once resumed, resumed again; the outcome; earlier sessions left"
+    );
+}
+
+/// A server on 127.0.0.1 that answers each request by its path, for as long
+/// as the suite's process lives.
+pub(super) fn loopback(answer: impl Fn(&str) -> Vec<u8> + Send + 'static) -> u16 {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let port = listener.local_addr().expect("an address").port();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut request = [0_u8; 4096];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let head = String::from_utf8_lossy(&request[..read]).into_owned();
+            if let Err(error) = stream.write_all(&answer(head.split(' ').nth(1).unwrap_or("/"))) {
+                rustnative_core::log::error(&format!(
+                    "the suite's server could not answer: {error}"
+                ));
+            }
+        }
+    });
+    port
+}
+
+/// An HTTP answer that closes its connection.
+pub(super) fn answer(status: &str, headers: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+// `HttpRequest::redirected` answers a request that follows none itself, so a
+// client that asked it for the policy went one hop and no further.
+pub(super) fn redirects_are_followed_as_far_as_the_request_allows(_: &Instrumentation) {
+    let port = loopback(|path| match path {
+        "/1" => answer("302 Found", "Location: /2\r\n", ""),
+        "/2" => answer("302 Found", "Location: /3\r\n", ""),
+        "/3" => answer("302 Found", "Location: /end\r\n", ""),
+        "/end" => answer("200 OK", "", "the end"),
+        _ => answer("302 Found", "Location: /round\r\n", ""),
+    });
+    let get = |path: &str| HttpRequest::get(format!("http://127.0.0.1:{port}{path}"));
+    let client = AndroidHttp::new();
+    let end = block_on(client.execute(get("/1"))).expect("an answer");
+    assert_eq!((end.status(), end.body_bytes()), (200, b"the end".as_slice()));
+    let stop = get("/1").redirects(rustnative_core::services::Redirects::Stop);
+    assert_eq!(block_on(client.execute(stop)).expect("an answer").status(), 302);
+    block_on(client.execute(get("/round"))).expect_err("a circle");
+}
+
+/// The real client, against the suite's own server.
+struct Loopback(u16);
+
+impl rustnative_conformance::services::ServiceHost for Loopback {
+    fn services(&self) -> rustnative_core::Services {
+        rustnative_core::Services::default().with_http(std::sync::Arc::new(AndroidHttp::new()))
+    }
+    fn block_on<F: Future>(&self, future: F) -> F::Output {
+        block_on(future)
+    }
+    fn http_origin(&self) -> Option<String> {
+        Some(format!("http://127.0.0.1:{}", self.0))
+    }
+}
+
+pub(super) fn the_client_keeps_the_conformance_suites_http_promises(_: &Instrumentation) {
+    let port = loopback(|path| match path {
+        "/conformance/moved" => answer("302 Found", "Location: /conformance/echo\r\n", ""),
+        _ => answer("200 OK", "X-Conformance: yes\r\n", "hello"),
+    });
+    assert_eq!(
+        rustnative_conformance::services::http(&Loopback(port)),
+        rustnative_conformance::services::Outcome::Passed
+    );
 }
 
 pub(super) fn icu_formats_collates_and_cases(_: &Instrumentation) {
@@ -184,8 +496,20 @@ pub(super) fn images_decode_and_downscale(_: &Instrumentation) {
     let _ = AndroidConditions.charging();
 }
 
+pub(super) fn a_share_opens_the_share_sheet(instrumentation: &Instrumentation) {
+    call(&instrumentation.0, "watchChoosers", "()V", &[]).expect("watching");
+    AndroidSystem::default().share("hello", Some("Suite")).expect("offered");
+    let opened = call(&instrumentation.0, "choosers", "()I", &[]).expect("counted").int();
+    assert_eq!(opened, 1);
+}
+
 pub(super) fn a_print_job_becomes_a_pdf(_: &Instrumentation) {
     let output = cache_dir().expect("a cache directory").join("suite.pdf");
+    // What an earlier run printed must not pass for this one's (L6-F48).
+    match std::fs::remove_file(&output) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => panic!("{error}"),
+        _ => {}
+    }
     let job = PrintJob {
         title: "Suite".into(),
         pages: vec![vec!["Line one".into(), "Line two".into()], vec!["Page two".into()]],
@@ -226,7 +550,8 @@ pub(super) fn a_dismissed_document_picker_answers_none(instrumentation: &Instrum
         filters: vec![("Text".into(), vec!["txt".into()])],
         owner: None,
     };
-    let picker = std::thread::spawn(move || block_on(AndroidFileDialogs.show(request)));
+    let (answered, answer) = std::sync::mpsc::channel();
+    std::thread::spawn(move || answered.send(block_on(AndroidFileDialogs.show(request))));
     // The picker is another application's activity: wait for it, then back out.
     let until = std::time::Instant::now() + Duration::from_secs(15);
     loop {
@@ -248,11 +573,15 @@ pub(super) fn a_dismissed_document_picker_answers_none(instrumentation: &Instrum
         reason = "the test asserts on the effect below, not on what the call returns"
     )]
     let _ = call(&instrumentation.0, "sendKeyDownUpSync", "(I)V", &[Arg::Int(4)]);
-    let chosen = picker.join().expect("the picker thread").expect("answered");
+    // Bounded: a picker that never answers fails here, not the whole run.
+    let chosen = answer
+        .recv_timeout(Duration::from_secs(15))
+        .expect("the picker answered in time")
+        .expect("answered");
     assert_eq!(chosen, None, "backing out chooses nothing");
     instrumentation.bring_to_front();
 }
 
-fn package() -> String {
+pub(super) fn package() -> String {
     java(Class::Services, "packageName", "()Ljava/lang/String;", &[]).string().unwrap_or_default()
 }
