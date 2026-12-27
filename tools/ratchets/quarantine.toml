@@ -162,10 +162,10 @@ reason = "new (U47, task 8.3): blocking after a green week"
 [[gate]]
 workflow = "ci.yml"
 job = "deploy-exports"
-step = "ZAP baseline (report only)"
+step = "ZAP baseline, nothing of medium risk or higher"
 owner = "omar"
 expires = 2027-01-31
-reason = "report only (U47, task 8.3): blocking once its first reports have been read and its findings fixed or accepted"
+reason = "new (U47, task 8.3): fails on medium or higher, and has never run; blocking after its first green run, its findings fixed or accepted (tools/gate/zap-accepted.toml)"
 
 [[gate]]
 workflow = "ci.yml"

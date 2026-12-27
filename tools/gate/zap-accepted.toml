@@ -1,0 +1,9 @@
+# What the ZAP baseline scan (CI's `deploy-exports` job, Task 8.3) may find in
+# the exported notes server although its risk is medium or higher. Each entry
+# is a finding somebody judged, with the reason; `tools/gate/zap.py` fails on
+# every other one, and on an entry that the scan no longer finds.
+#
+# [[accepted]]
+# alert = "10038-1"   # the report's `alertRef`
+# owner = "omar"
+# reason = "why this is not a weakness of the server"

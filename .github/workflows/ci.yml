@@ -1183,13 +1183,17 @@ jobs:
         run: |
           sudo install -D target/release/server-demo /opt/server-demo/server-demo
           systemd-analyze verify "./$DEMO/deploy/server-demo.service"
-      - name: ZAP baseline (report only)
+      # `-I`: a warning is no failure of the scan itself. What the risks are
+      # is read from the report; what was judged and accepted is in
+      # `tools/gate/zap-accepted.toml`.
+      - name: ZAP baseline, nothing of medium risk or higher
         continue-on-error: true
         run: |
           # The image's own user writes the report.
           mkdir -m 777 zap
           docker run --rm --network host -v "$PWD/zap:/zap/wrk" ghcr.io/zaproxy/zaproxy:2.16.1 \
-            zap-baseline.py -t http://127.0.0.1:8080/ -r report.html
+            zap-baseline.py -t http://127.0.0.1:8080/ -I -r report.html -J report.json
+          python3 -I tools/gate/zap.py zap/report.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:

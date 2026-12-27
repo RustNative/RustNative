@@ -232,6 +232,8 @@ ci_scripts() {
         "$PYTHON" -I tools/gate/ran.py --lint &&
         "$PYTHON" -I tools/gate/mutants.py --self-test &&
         "$PYTHON" -I tools/gate/coverage.py --self-test &&
+        "$PYTHON" -I tools/gate/zap.py --self-test &&
+        "$PYTHON" -I tools/gate/zap.py --lint &&
         whole_pushes
 }
 
