@@ -1290,6 +1290,7 @@ impl AppService {
         result
     }
 
+    #[cfg(feature = "serve")]
     /// What `handler` answers to `request`, which asks to switch protocols;
     /// one that panics is a `500` like any other, and not a connection that
     /// ends without a word (`L9-F8`).
