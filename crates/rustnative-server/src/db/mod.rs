@@ -1218,12 +1218,12 @@ mod tests {
             };
             assert_eq!(db.run(count).await.unwrap(), 1, "the outer one committed");
             assert_eq!(another, "waits", "another database has a queue of its own");
-            // Nor is a mark left by work that panics.
+            // Nor is a mark left by work that panics: on the database's own
+            // thread, the next work's is the only one.
             let work = |_: &rusqlite::Transaction<'_>| -> Result<(), DbError> { panic!("work") };
             assert!(db.transaction(&scope, work).await.is_err());
-            let after = db.clone();
-            let _writing = db.writer().unwrap();
-            assert_eq!(db.run(move |_| Ok(asked_here(&after))).await.unwrap(), "waits");
+            let marks = db.write(|_| Ok(WRITING.with_borrow(Vec::len))).await.unwrap();
+            assert_eq!(marks, 1);
         });
     }
 
