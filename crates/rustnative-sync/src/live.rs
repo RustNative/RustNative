@@ -47,7 +47,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use rustnative_core::panic::catch_async;
 use rustnative_core::wire::{WireKeys, WireKind, WireNode};
-use rustnative_core::{Component, ComponentTree, Control, Event, Node};
+use rustnative_core::{Component, ComponentTree, Composition, Control, Event, InputRequest, Node};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Notify, mpsc as async_mpsc, oneshot, watch};
@@ -136,6 +136,39 @@ pub enum WireEvent {
         /// `collapse`, `increment`, `decrement`, `scroll_into_view`, or `focus`.
         action: String,
     },
+    /// What an input method, or the keyboard, says of the text a person is
+    /// entering in a node that takes raw text itself (a canvas editor), and
+    /// so the text itself, which `Debug` prints. The session's core makes
+    /// what components hear of it, as of a native host's
+    /// ([`rustnative_core::Composition`]).
+    Composition {
+        /// The node's wire key.
+        target: String,
+        /// The step.
+        composition: WireComposition,
+    },
+}
+
+/// A step of [`WireEvent::Composition`]: [`rustnative_core::Composition`] on
+/// the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WireComposition {
+    /// An input method began to compose.
+    Started,
+    /// The text not yet committed changed.
+    Updated {
+        /// All of it.
+        text: String,
+        /// How many of its characters are before the caret.
+        cursor: usize,
+    },
+    /// Text to insert: what was composed, or typed with nothing composed.
+    Committed {
+        /// The text.
+        text: String,
+    },
+    /// The composition ended with no text.
+    Cancelled,
 }
 
 /// The action `name` stands for: one with no payload, which a browser
@@ -180,6 +213,7 @@ impl WireEvent {
             Self::Click { .. }
             | Self::VisibleRangeChanged { .. }
             | Self::KeyDown { .. }
+            | Self::Composition { .. }
             | Self::AccessibilityAction { .. } => None,
         }
     }
@@ -233,6 +267,26 @@ impl WireEvent {
                     action: action_name(action)?.to_owned(),
                 }
             }
+            Event::Composition { target, composition } => Self::Composition {
+                target: key(target.as_ref()?)?,
+                composition: match composition {
+                    Composition::Started => WireComposition::Started,
+                    Composition::Updated { text, cursor } => {
+                        WireComposition::Updated { text: text.clone(), cursor: *cursor }
+                    }
+                    // Its text follows as `TextInput`, which is sent instead:
+                    // the session's core makes both of one.
+                    Composition::Committed { text } if !text.is_empty() => return None,
+                    Composition::Committed { text } => {
+                        WireComposition::Committed { text: text.clone() }
+                    }
+                    Composition::Cancelled => WireComposition::Cancelled,
+                },
+            },
+            Event::TextInput { target, text } => Self::Composition {
+                target: key(target.as_ref()?)?,
+                composition: WireComposition::Committed { text: text.clone() },
+            },
             _ => return None,
         })
     }
@@ -252,6 +306,7 @@ impl WireEvent {
             | Self::SelectionChanged { target, .. }
             | Self::TabSelected { target, .. }
             | Self::DateChanged { target, .. }
+            | Self::Composition { target, .. }
             | Self::VisibleRangeChanged { target, .. } => &[target],
             Self::KeyDown { target, .. } => &[target.as_deref().unwrap_or_default()],
             Self::AccessibilityAction { target, element, action } => &[target, element, action],
@@ -301,12 +356,26 @@ impl WireEvent {
                     action: action_from_name(&action)?,
                 }
             }
+            Self::Composition { target, composition } => Event::Composition {
+                target: Some(node(&target)?),
+                composition: match composition {
+                    WireComposition::Started => Composition::Started,
+                    // A place in the text, whatever the client wrote.
+                    WireComposition::Updated { text, cursor } => {
+                        let cursor = cursor.min(text.chars().count());
+                        Composition::Updated { text, cursor }
+                    }
+                    WireComposition::Committed { text } => Composition::Committed { text },
+                    WireComposition::Cancelled => Composition::Cancelled,
+                },
+            },
         })
     }
 }
 
-/// What a browser knows of the page it shows a session in: the host traits
-/// a native backend feeds its tree, as the browser measures them.
+/// What a client knows of the window or page it shows a session in: the host
+/// traits a native backend feeds its tree, as a browser measures them, or as
+/// a native client's host reports them ([`LiveClient::report_host`]).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HostFacts {
     /// The viewport's width and height, in CSS pixels (the window's size
@@ -319,7 +388,7 @@ pub struct HostFacts {
     /// ([`ServerFrame::Watch`]), by wire key.
     pub sizes: Vec<(String, u32, u32)>,
     /// The node that has the focus, by wire key, if one of the session's
-    /// has. A page sends its facts on every welcome, so a session's tree
+    /// has. A client sends its facts on every welcome, so a session's tree
     /// knows it however it began: over the server's markup, resumed, or
     /// made anew. Absent from an older page: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -330,7 +399,7 @@ pub struct HostFacts {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum ClientFrame {
-    /// The page's host facts, when they change; the latest wins, so they are
+    /// The client's host facts, when they change; the latest wins, so they are
     /// not numbered as events are.
     Host(HostFacts),
     /// The first frame: the session to resume, and the sealed state to
@@ -450,11 +519,21 @@ pub enum ServerFrame {
         sealed: Option<String>,
     },
     /// The nodes whose laid-out size a component reads (container-relative
-    /// decisions), by wire key, sent when they change: the browser reports
+    /// decisions), by wire key, sent when they change: the client reports
     /// their sizes in [`ClientFrame::Host`].
     Watch {
         /// The watched nodes' wire keys.
         keys: Vec<String>,
+    },
+    /// Where a node that draws its own text draws the text being typed
+    /// ([`rustnative_core::InputRequest::SetCaretArea`]), sent when it
+    /// changes: the browser's input method shows its candidates there.
+    Caret {
+        /// The node's wire key.
+        target: String,
+        /// The caret in the node's own coordinates: left, top, width,
+        /// height.
+        area: (i32, i32, i32, i32),
     },
     /// The key combinations the session's enabled commands answer, sent
     /// when they change: the browser keeps them from its own defaults and
@@ -1297,7 +1376,7 @@ fn root_snapshot(tree: &ComponentTree) -> Option<Value> {
         .and_then(|root| root.state)
 }
 
-/// Feeds a browser's host facts to the session's tree, as a native backend
+/// Feeds a client's host facts to the session's tree, as a native backend
 /// feeds its own: the window's size classes, the safe area, the sizes of
 /// the nodes a component reads, and the focus.
 fn apply_host(tree: &mut ComponentTree, keys: &WireKeys, facts: HostFacts) {
@@ -1313,8 +1392,6 @@ fn apply_host(tree: &mut ComponentTree, keys: &WireKeys, facts: HostFacts) {
         Some((keys.node(&key)?, rustnative_core::Size::new(width, height)))
     }));
     tree.adopt_focus(facts.focused.and_then(|key| keys.node(&key)));
-    // As for an event: the browser has the pointer and the input method.
-    drop(tree.take_input_requests());
 }
 
 /// One session's thread: owns the tree, applies events, pumps tasks, and
@@ -1347,6 +1424,10 @@ fn run_session<A: LiveApp>(
     let mut shortcuts_sent: Option<Vec<(rustnative_core::KeyCode, rustnative_core::KeyModifiers)>> =
         None;
     let mut watch_sent: Option<Vec<String>> = None;
+    // Where the session's own editors draw the text being typed, and what
+    // this connection knows of it.
+    let mut carets = BTreeMap::new();
+    let mut carets_sent = carets.clone();
     // The sealed state the client has from this connection.
     let mut sealed_sent: Option<String> = None;
     // An event of this connection was not taken, so none after it is: the
@@ -1402,10 +1483,12 @@ fn run_session<A: LiveApp>(
                         Some(Event::KeyDown { target, key, modifiers })
                             if tree.handle_shortcut(key, modifiers, target) => {}
                         Some(event) => {
+                            // The facts that say where the focus is may come
+                            // after the text entered there.
+                            if let Event::Composition { target, .. } = &event {
+                                tree.adopt_focus(*target);
+                            }
                             tree.dispatch(event);
-                            // The person's own machine has the input method
-                            // and the pointer: nothing here acts on these.
-                            drop(tree.take_input_requests());
                         }
                         None => {}
                     }
@@ -1420,6 +1503,7 @@ fn run_session<A: LiveApp>(
                 last = None;
                 shortcuts_sent = None;
                 watch_sent = None;
+                carets_sent.clear();
                 sealed_sent = None;
                 refused = false;
             }
@@ -1507,6 +1591,22 @@ fn run_session<A: LiveApp>(
             if outbound.is_some() {
                 last = Some(view);
                 acknowledged_sent = acknowledged;
+            }
+        }
+        InputRequest::caret_areas(tree.take_input_requests(), &keys, &mut carets);
+        if carets_sent != carets {
+            if let Some(sender) = &outbound {
+                for (target, area) in &carets {
+                    if carets_sent.get(target) != Some(area) {
+                        #[expect(
+                            clippy::let_underscore_must_use,
+                            reason = "a connection that is gone is found as the next frame is sent"
+                        )]
+                        let _ =
+                            sender.send(ServerFrame::Caret { target: target.clone(), area: *area });
+                    }
+                }
+                carets_sent.clone_from(&carets);
             }
         }
         // The nodes a component reads the size of, when they change.
@@ -2212,12 +2312,35 @@ struct ClientState {
     waiting: Vec<WireEvent>,
     /// How many events were refused.
     refused: u64,
+    /// What the host says of itself, and where the focus is; none until one
+    /// of them was said.
+    host: Option<HostFacts>,
+    /// What this connection was not told of them yet, oldest first: every
+    /// move of the focus, with the last event before it, and the sizes of
+    /// the time until the next one. Each is sent after
+    /// that event, so the session hears a field's last text, then that the
+    /// focus left it, then the click that took it.
+    moves: Vec<(u64, HostFacts)>,
+    /// The last event before they changed last.
+    host_after: u64,
+    /// The last event that was sent on any connection, whether or not it
+    /// arrived.
+    told: u64,
+    /// The nodes the session reads the size of, by wire key.
+    watched: Vec<String>,
 }
 
 /// The most events a client keeps for a server that has not answered them
 /// (`L7-F16`): what it sends at once after a reconnect, which so stays under
 /// [`MAX_CLIENT_FRAMES_PER_SECOND`].
 pub const MAX_UNACKNOWLEDGED: usize = 128;
+
+/// The most moves of the focus a client keeps while it has no connection:
+/// past it the one before the last is not told.
+const MAX_MOVES: usize = 64;
+
+/// The most bytes of text a client joins into one event.
+const MAX_JOINED: usize = 4096;
 
 impl ClientState {
     /// The server says which session this connection is. Another than the
@@ -2227,11 +2350,48 @@ impl ClientState {
         if self.session.as_ref().is_some_and(|before| *before != session) {
             self.unacknowledged.clear();
             self.waiting.clear();
+            self.moves.clear();
         }
         self.session = Some(session);
         self.secret = Some(secret);
         self.connected = true;
         self.sent = 0;
+        // Its tree may be a new one.
+        if self.moves.is_empty() {
+            self.moves.extend(self.host.clone().map(|facts| (self.host_after, facts)));
+        }
+    }
+
+    /// Changes the host facts; whether that changed anything.
+    fn host(&mut self, change: impl FnOnce(&mut HostFacts)) -> bool {
+        // The window's size until the host reports one: of the size class a
+        // session's tree has without any.
+        let before = self.host.clone();
+        let facts = self.host.get_or_insert_with(|| HostFacts {
+            viewport: (600, 600),
+            safe_area: (0, 0, 0, 0),
+            sizes: Vec::new(),
+            focused: None,
+        });
+        change(facts);
+        let facts = facts.clone();
+        if before.as_ref() == Some(&facts) {
+            return false;
+        }
+        self.host_after = self.sequence;
+        match self.moves.last_mut() {
+            // A change that moves no focus is told with the last move: sizes
+            // have no place among the events, and would push out the moves
+            // that are kept.
+            Some((_, last)) if last.focused == facts.focused => *last = facts,
+            _ => {
+                if self.moves.len() == MAX_MOVES {
+                    self.moves.pop();
+                }
+                self.moves.push((self.host_after, facts));
+            }
+        }
+        true
     }
 
     /// Takes what a frame answers.
@@ -2264,6 +2424,9 @@ impl ClientState {
     /// Takes `event` to send: the one place an event is kept, so nothing
     /// grows with what is done while the server is away.
     fn send(&mut self, event: WireEvent) {
+        if self.join(&event) {
+            return;
+        }
         // One right after another for the same control replaces it.
         if self.unacknowledged.last().is_some_and(|(_, last)| event.replaces(last)) {
             self.unacknowledged.pop();
@@ -2282,6 +2445,7 @@ impl ClientState {
                     WireEvent::AccessibilityAction { target, action, .. } => {
                         format!("{action} on {target}")
                     }
+                    WireEvent::Composition { target, .. } => format!("text for {target}"),
                     _ => "a key".to_owned(),
                 };
                 rustnative_core::log::error(&format!(
@@ -2292,17 +2456,77 @@ impl ClientState {
         }
     }
 
-    /// The events not yet sent on this connection.
+    /// What the event `back` from the last one says of text in `node`, if no
+    /// connection was given it.
+    fn untold(&mut self, node: &str, back: usize) -> Option<(u64, &mut WireComposition)> {
+        match self.unacknowledged.iter_mut().nth_back(back)? {
+            (sequence, WireEvent::Composition { target, composition })
+                if *sequence > self.told && target == node =>
+            {
+                Some((*sequence, composition))
+            }
+            _ => None,
+        }
+    }
+
+    /// Takes `event` into the text before it, which no connection was given;
+    /// whether nothing of it is left to send. What is typed or composed while
+    /// the server is away is one event for each stay in a node, and not one
+    /// for each letter:
+    ///
+    /// - of a composition the session has not heard begin, it is told only
+    ///   what came of it, and of one that goes on only how it is now;
+    /// - text is added to text, if no move of the focus parts them.
+    fn join(&mut self, event: &WireEvent) -> bool {
+        let WireEvent::Composition { target, composition } = event else { return false };
+        let updated = matches!(self.untold(target, 0), Some((_, WireComposition::Updated { .. })));
+        let open = usize::from(updated);
+        let begun = matches!(self.untold(target, open), Some((_, WireComposition::Started)));
+        let (gone, more) = match composition {
+            WireComposition::Started => return false,
+            WireComposition::Updated { .. } => (open, ""),
+            WireComposition::Cancelled => (if begun { open + 1 } else { 0 }, ""),
+            WireComposition::Committed { text } => {
+                (if begun { open + 1 } else { 0 }, text.as_str())
+            }
+        };
+        self.unacknowledged.truncate(self.unacknowledged.len() - gone);
+        if more.is_empty() {
+            // One that came to nothing, and that nobody heard begin.
+            return begun && !matches!(composition, WireComposition::Updated { .. });
+        }
+        let left = self
+            .moves
+            .iter()
+            .rfind(|(_, facts)| facts.focused.as_ref() != Some(target))
+            .map_or(0, |(after, _)| *after);
+        match self.untold(target, 0) {
+            Some((sequence, WireComposition::Committed { text }))
+                if sequence > left && !text.is_empty() && text.len() + more.len() < MAX_JOINED =>
+            {
+                text.push_str(more);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The events not yet sent on this connection, and the changes of the
+    /// host facts among them.
     fn unsent(&mut self) -> Vec<ClientFrame> {
         let sent = std::mem::replace(&mut self.sent, self.sequence);
-        self.unacknowledged
-            .iter()
-            .filter(|(sequence, _)| *sequence > sent)
-            .map(|(sequence, event)| ClientFrame::Event {
-                event: event.clone(),
-                sequence: *sequence,
-            })
-            .collect()
+        self.told = self.sequence;
+        let mut moves = std::mem::take(&mut self.moves).into_iter().peekable();
+        let mut frames = Vec::new();
+        for (sequence, event) in self.unacknowledged.iter().filter(|(sequence, _)| *sequence > sent)
+        {
+            while let Some((_, facts)) = moves.next_if(|(after, _)| after < sequence) {
+                frames.push(ClientFrame::Host(facts));
+            }
+            frames.push(ClientFrame::Event { event: event.clone(), sequence: *sequence });
+        }
+        frames.extend(moves.map(|(_, facts)| ClientFrame::Host(facts)));
+        frames
     }
 
     /// The new values of controls that the server has not answered, oldest
@@ -2418,12 +2642,17 @@ impl LiveClient {
                                 redirect = (!to.is_empty()).then_some(to);
                                 break;
                             }
-                            // This client never asks for elements, and a native
-                            // client's keys reach the server as they are.
+                            Ok(ServerFrame::Watch { keys }) => {
+                                inner.state.lock().unwrap_or_else(PoisonError::into_inner).watched = keys;
+                                inner.changed.send_modify(|version| *version += 1);
+                            }
+                            // This client never asks for elements, a native
+                            // client's keys reach the server as they are, and
+                            // its host draws no caret of a session's.
                             Ok(
                                 ServerFrame::Dom { .. }
                                 | ServerFrame::Shortcuts { .. }
-                                | ServerFrame::Watch { .. },
+                                | ServerFrame::Caret { .. },
                             ) => {}
                             // Of a later build: a frame, or a control in the
                             // tree, this one does not know. What was shown
@@ -2457,7 +2686,22 @@ impl LiveClient {
     /// With [`MAX_UNACKNOWLEDGED`] events the server has not answered, the
     /// last value of each control waits for room, and anything else done (a
     /// click) is refused: [`refused`](Self::refused) counts it.
+    ///
+    /// [`Event::FocusGained`] and [`Event::FocusLost`] go too: the session's
+    /// components hear them, in their place among the events.
     pub fn send(&self, event: &Event) {
+        if let Event::FocusGained { target } | Event::FocusLost { target } = event {
+            let target = rustnative_core::wire::arrived_key(*target);
+            let gained = matches!(event, Event::FocusGained { .. });
+            self.host(|facts| {
+                if gained {
+                    facts.focused = target;
+                } else if facts.focused == target {
+                    facts.focused = None;
+                }
+            });
+            return;
+        }
         let Some(wire) = WireEvent::from_event(event) else { return };
         let shows = wire.value_of().is_some();
         let refused = {
@@ -2470,6 +2714,40 @@ impl LiveClient {
             self.inner.changed.send_modify(|version| *version += 1);
         }
         self.inner.unsent.notify_one();
+    }
+
+    fn host(&self, change: impl FnOnce(&mut HostFacts)) {
+        if self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).host(change) {
+            self.inner.unsent.notify_one();
+        }
+    }
+
+    /// Tells the session what only the host of this client knows: the
+    /// window's width and height, the insets of its safe area (top, end,
+    /// bottom, start), and the laid-out size of each node of
+    /// [`watched`](Self::watched), by its key there. Call it when one of
+    /// them changes; what the session knows already is not sent again.
+    ///
+    /// Until it is called the session's window is of the medium size class
+    /// with no insets, and no node has a size.
+    pub fn report_host(
+        &self,
+        viewport: (u32, u32),
+        safe_area: (i32, i32, i32, i32),
+        sizes: Vec<(String, u32, u32)>,
+    ) {
+        self.host(|facts| {
+            *facts = HostFacts { viewport, safe_area, sizes, focused: facts.focused.take() };
+        });
+    }
+
+    /// The nodes whose laid-out size the session reads, by wire key:
+    /// [`rustnative_core::wire::arrived_key`] is the key of a node of
+    /// [`view`](Self::view). [`changed`](Self::changed) answers when they
+    /// change.
+    #[must_use]
+    pub fn watched(&self) -> Vec<String> {
+        self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).watched.clone()
     }
 
     /// How many events were refused since the client connected, because the
@@ -3380,7 +3658,12 @@ mod tests {
         let sent: Vec<_> = state.unsent().into_iter().map(|frame| format!("{frame:?}")).collect();
         assert!(sent[0].contains("Ada") && sent[1].contains("London"), "{sent:?}");
         assert_eq!((sent.len(), state.waiting.len()), (2, 0));
-        const { assert!(super::MAX_UNACKNOWLEDGED < super::MAX_CLIENT_FRAMES_PER_SECOND as usize) };
+        const {
+            assert!(
+                super::MAX_UNACKNOWLEDGED + super::MAX_MOVES
+                    < super::MAX_CLIENT_FRAMES_PER_SECOND as usize
+            );
+        };
     }
 
     /// A client with no connection, in `state`.
@@ -3392,6 +3675,199 @@ mod tests {
                 unsent: Notify::new(),
             }),
         }
+    }
+
+    // U41b: what the session hears of the focus keeps its place among the
+    // events, and a new connection is told it all again.
+    #[test]
+    fn the_focus_is_told_between_the_events_before_and_after_it() {
+        let kinds = |state: &mut ClientState| -> Vec<&'static str> {
+            let kind = |frame| match frame {
+                super::ClientFrame::Host(_) => "host",
+                super::ClientFrame::Event { event: WireEvent::Click { .. }, .. } => "click",
+                _ => "text",
+            };
+            state.unsent().into_iter().map(kind).collect()
+        };
+        let mut state = ClientState::default();
+        state.welcome("first".into(), "secret".into());
+        assert!(kinds(&mut state).is_empty(), "nothing is known of the host");
+        state.send(typed("name", "Ada"));
+        assert!(state.host(|facts| facts.focused = Some("name".into())));
+        state.send(click());
+        assert_eq!(kinds(&mut state), ["text", "host", "click"]);
+        assert!(!state.host(|facts| facts.focused = Some("name".into())), "it is known");
+        assert_eq!(kinds(&mut state), [] as [&str; 0]);
+        state.welcome("first".into(), "secret".into());
+        assert_eq!(kinds(&mut state), ["text", "host", "click"], "a resume");
+        state.welcome("second".into(), "secret".into());
+        assert_eq!(kinds(&mut state), ["host"], "another session's tree is a new one");
+
+        // Before the host says how large its window is, the session's tree is
+        // as it was made.
+        let said = SizeClass::of(state.host.unwrap().viewport.0);
+        assert_eq!(said, rustnative_core::environment::SizeClasses::default().width);
+    }
+
+    // U41b review, L3, L4: with no connection the focus leaves a field and
+    // comes back between two texts, and the session was told of the last move
+    // alone; and every letter was an event of the few that are kept.
+    #[test]
+    fn what_is_typed_offline_is_one_text_for_each_stay_in_the_editor() {
+        use super::WireComposition;
+        let text = |target: &str, text: &str| WireEvent::Composition {
+            target: target.into(),
+            composition: WireComposition::Committed { text: text.into() },
+        };
+        let sent = |state: &mut ClientState| -> Vec<String> {
+            let brief = |frame| match frame {
+                super::ClientFrame::Host(facts) => format!("focus {:?}", facts.focused),
+                super::ClientFrame::Event {
+                    event:
+                        WireEvent::Composition {
+                            composition: WireComposition::Committed { text }, ..
+                        },
+                    sequence,
+                } => format!("{sequence} {text}"),
+                _ => "another".to_owned(),
+            };
+            state.unsent().into_iter().map(brief).collect()
+        };
+        let mut state = ClientState::default();
+        state.host(|facts| facts.focused = Some("notes".into()));
+        for letter in ["a", "b"] {
+            state.send(text("notes", letter));
+        }
+        state.host(|facts| facts.focused = None);
+        state.host(|facts| facts.viewport = (800, 600));
+        state.host(|facts| facts.focused = Some("notes".into()));
+        for letter in ["c", "d"] {
+            state.send(text("notes", letter));
+        }
+        state.send(text("title", "e"));
+        state.welcome("first".into(), "secret".into());
+        let notes = "focus Some(\"notes\")";
+        assert_eq!(sent(&mut state), [notes, "1 ab", "focus None", notes, "2 cd", "3 e"]);
+
+        // What a connection was given is not added to: it may have arrived.
+        state.send(text("title", "f"));
+        assert_eq!(sent(&mut state), ["4 f"]);
+        // A resume says once where the focus is.
+        state.welcome("first".into(), "secret".into());
+        assert_eq!(sent(&mut state), ["1 ab", notes, "2 cd", "3 e", "4 f"]);
+
+        // Nothing grows with what is done while the server is away.
+        for _ in 0..super::MAX_MOVES {
+            state.host(|facts| facts.focused = None);
+            state.host(|facts| facts.focused = Some("title".into()));
+        }
+        assert_eq!(state.moves.len(), super::MAX_MOVES);
+        assert_eq!(state.moves.last().unwrap().1.focused.as_deref(), Some("title"));
+        for _ in 0..2 * super::MAX_JOINED {
+            state.send(text("title", "g"));
+        }
+        assert!(state.unacknowledged.len() < 8, "{}", state.unacknowledged.len());
+        assert_eq!(state.refused, 0);
+    }
+
+    // U41b re-review, R1: a word that is composed was an event for each letter
+    // and two more, and 30 of them passed the bound: 18 arrived.
+    #[test]
+    fn what_is_composed_offline_is_one_text_for_each_stay_in_the_editor() {
+        use super::WireComposition::{self, Cancelled, Committed, Started, Updated};
+        let step = |composition: WireComposition| WireEvent::Composition {
+            target: "notes".into(),
+            composition,
+        };
+        let now = |text: &str| Updated { text: text.into(), cursor: text.chars().count() };
+        let done = |text: &str| Committed { text: text.into() };
+        let compose = |state: &mut ClientState, word: &str| {
+            state.send(step(Started));
+            let mut shown = String::new();
+            for letter in word.chars() {
+                shown.push(letter);
+                state.send(step(now(&shown)));
+            }
+        };
+        let kept = |state: &ClientState| -> Vec<WireComposition> {
+            let of = |(_, event): &(u64, WireEvent)| match event {
+                WireEvent::Composition { composition, .. } => composition.clone(),
+                other => panic!("{other:?}"),
+            };
+            state.unacknowledged.iter().map(of).collect()
+        };
+        let mut state = ClientState::default();
+        state.host(|facts| facts.focused = Some("notes".into()));
+        for word in 0..30 {
+            compose(&mut state, "hello");
+            // The keyboard's coming resizes the window, and moves no focus.
+            state.host(|facts| facts.viewport = (600, 400 + word));
+            state.send(step(done("hello")));
+            state.send(step(done(" ")));
+        }
+        assert_eq!((kept(&state), state.refused), (vec![done(&"hello ".repeat(30))], 0));
+        // One that comes to nothing is nothing.
+        for end in [Cancelled, done("")] {
+            compose(&mut state, "oh");
+            state.send(step(end));
+            assert_eq!(kept(&state).len(), 1);
+        }
+
+        // Of one that goes on the session is told how it is.
+        compose(&mut state, "wor");
+        assert_eq!(kept(&state)[1..], [Started, now("wor")]);
+        assert_eq!(state.moves.len(), 1, "sizes push out no move of the focus");
+        assert_eq!(state.moves[0].1.viewport, (600, 429), "and the last is told");
+        state.welcome("first".into(), "secret".into());
+        assert_eq!(state.unsent().len(), 4, "the text, the composition, and the host");
+        // It has heard this one begin, so it hears it end.
+        state.send(step(now("worl")));
+        state.send(step(now("world")));
+        state.send(step(done("world")));
+        state.host(|facts| facts.viewport = (600, 1));
+        state.send(step(done("!")));
+        assert_eq!(kept(&state)[1..], [Started, now("wor"), now("world"), done("world!")]);
+        let sent: Vec<u64> = state
+            .unsent()
+            .iter()
+            .filter_map(|frame| match frame {
+                super::ClientFrame::Event { sequence, .. } => Some(*sequence),
+                _ => None,
+            })
+            .collect();
+        assert!(sent.len() == 2 && sent[0] < sent[1], "{sent:?}");
+        state.send(step(Cancelled));
+        assert_eq!(kept(&state).last(), Some(&Cancelled), "nor is the end of one taken back");
+    }
+
+    // U41b: the session's core makes one `TextInput` of what is committed, so
+    // the client sends one of the two its own core made.
+    #[test]
+    fn composed_text_crosses_once_and_its_caret_stays_in_it() {
+        use rustnative_core::Composition;
+        let editor = Node::column("editor", []);
+        let keys = rustnative_core::wire::WireKeys::of(&editor);
+        let target = Some(editor.id());
+        let step = |composition| Event::Composition { target, composition };
+        let crosses = |event: &Event| {
+            let wire = WireEvent::from_event(event)?;
+            let text = serde_json::to_string(&wire).unwrap();
+            serde_json::from_str::<WireEvent>(&text).unwrap().into_event(&keys)
+        };
+        for same in [
+            step(Composition::Started),
+            step(Composition::Updated { text: "にほ".into(), cursor: 1 }),
+            step(Composition::Cancelled),
+            step(Composition::Committed { text: String::new() }),
+        ] {
+            assert_eq!(crosses(&same), Some(same.clone()));
+        }
+        let committed = step(Composition::Committed { text: "日本".into() });
+        assert_eq!(crosses(&committed), None);
+        assert_eq!(crosses(&Event::TextInput { target, text: "日本".into() }), Some(committed));
+        let past = step(Composition::Updated { text: "か".into(), cursor: 9 });
+        let end = step(Composition::Updated { text: "か".into(), cursor: 1 });
+        assert_eq!(crosses(&past), Some(end), "a component may cut the text there");
     }
 
     // L7-F16: every control's new value shows at once, waits past the bound,
@@ -3484,7 +3960,7 @@ mod tests {
                         "date": rustnative_core::CalendarDate::new(2026, 12, 25),
                         "first": 0, "last_exclusive": 1, "key": rustnative_core::KeyCode::Enter,
                         "modifiers": rustnative_core::KeyModifiers::default(),
-                        "element": "bar", "action": "invoke",
+                        "element": "bar", "action": "invoke", "composition": "Started",
                     });
                     serde_json::from_value::<WireEvent>(event).ok()
                 })

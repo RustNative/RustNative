@@ -1922,3 +1922,156 @@ async fn a_live_client_clicks_a_nested_components_button() {
     })
     .await;
 }
+
+/// A field, and an editor that draws its own text: what it hears, how wide
+/// it is, and its window's class are on the screen.
+struct Editor {
+    heard: Vec<String>,
+    input: Option<rustnative_core::InputRequests>,
+}
+
+impl Component for Editor {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { heard: Vec::new(), input: None }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("root", [])
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
+        use rustnative_core::{AccessibilityInfo, AccessibilityRole};
+        self.input = Some(context.input());
+        let window = context.env(&rustnative_core::environment::keys::SIZE_CLASS).width;
+        let editor = context.container_classes("editor").map(|classes| classes.width);
+        Node::column(
+            "root",
+            [
+                Node::label("heard", self.heard.join(", ")),
+                Node::label("sizes", format!("{window:?} {editor:?}")),
+                Node::text_input("name", ""),
+                Node::column("editor", [])
+                    .with_accessibility(AccessibilityInfo::new(AccessibilityRole::TextInput)),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        use rustnative_core::Composition;
+        self.heard.push(match event {
+            Event::FocusGained { target } => format!("in {}", target.local_key().unwrap()),
+            Event::FocusLost { target } => format!("out {}", target.local_key().unwrap()),
+            Event::TextChanged { value, .. } => value,
+            Event::TextInput { text, .. } => {
+                self.input.as_ref().unwrap().set_caret_area(
+                    "editor",
+                    rustnative_core::Rect::new(
+                        12 * i32::try_from(self.heard.len()).unwrap(),
+                        3,
+                        2,
+                        20,
+                    ),
+                );
+                format!("text {text}")
+            }
+            Event::Composition { composition: Composition::Started, .. } => "start".into(),
+            Event::Composition { composition: Composition::Updated { text, cursor }, .. } => {
+                format!("{text}|{cursor}")
+            }
+            Event::Composition { composition: Composition::Committed { .. }, .. } => "end".into(),
+            _ => return,
+        });
+    }
+}
+
+struct EditorApp;
+
+impl LiveApp for EditorApp {
+    type Root = Editor;
+    fn root(&self, _: Option<Value>) -> Editor {
+        Editor::new(())
+    }
+}
+
+async fn editor_server() -> (std::sync::Arc<LiveServer<EditorApp>>, String) {
+    let server = LiveServer::new(EditorApp, Duration::from_secs(30));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    tokio::spawn(std::sync::Arc::clone(&server).serve(listener));
+    (server, url)
+}
+
+// U41b: a native client told its session nothing of the focus, its window or
+// its nodes' sizes, and no text typed outside a native field.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_hears_the_focus_the_sizes_and_the_text_of_a_native_client() {
+    use rustnative_core::Composition;
+    let (server, url) = editor_server().await;
+    let client = LiveClient::connect(&url);
+    until("the nodes to measure", || client.watched() == ["editor"]).await;
+    let sizes = || label(&client, "sizes").unwrap_or_default();
+    until("a screen with no sizes", || sizes() == "Medium None").await;
+
+    let (name, editor) = (NodeId::from_key("name"), NodeId::from_key("editor"));
+    let step = |composition| Event::Composition { target: Some(editor), composition };
+    for event in [
+        Event::FocusGained { target: name },
+        Event::TextChanged { target: name, value: "Ada".into() },
+        Event::FocusLost { target: name },
+        Event::FocusGained { target: editor },
+        step(Composition::Started),
+        step(Composition::Updated { text: "に".into(), cursor: 1 }),
+        // What the client's own core makes of a commit.
+        step(Composition::Committed { text: "日本".into() }),
+        Event::TextInput { target: Some(editor), text: "日本".into() },
+        Event::TextInput { target: Some(editor), text: "a".into() },
+    ] {
+        client.send(&event);
+        tokio::time::sleep(Duration::from_millis(40)).await;
+    }
+    let heard = "in name, Ada, out name, in editor, start, に|1, end, text 日本, text a";
+    until("what was done", || label(&client, "heard").as_deref() == Some(heard)).await;
+
+    client.report_host((1280, 800), (0, 0, 0, 0), vec![("editor".into(), 700, 300)]);
+    until("the sizes", || sizes() == "Expanded Some(Medium)").await;
+    assert_eq!(label(&client, "heard").as_deref(), Some(heard), "the focus did not move");
+
+    // The same session on a new connection knows where the focus is.
+    server.drop_connections();
+    until("the reconnect", || client.is_connected()).await;
+    client.send(&Event::FocusLost { target: editor });
+    let heard = format!("{heard}, out editor");
+    until("the focus leaving", || label(&client, "heard").as_deref() == Some(&*heard)).await;
+}
+
+// L6-F66, U41b: a session's caret requests were dropped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_page_is_told_the_caret_a_session_names_on_every_connection() {
+    let (_server, url) = editor_server().await;
+    let mut page = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut page, "welcome").await.unwrap();
+    // The text may be there before the facts that say where the focus is.
+    for sequence in 1..=2 {
+        let composition = json!({ "Committed": { "text": "a" } });
+        let event =
+            json!({ "event": "composition", "target": "editor", "composition": composition });
+        send(&mut page, sequence, event).await;
+        let caret = next_frame(&mut page, "caret").await.unwrap();
+        // One event before the first: the focus.
+        let left = 12 * sequence;
+        assert_eq!(
+            caret,
+            json!({ "frame": "caret", "target": "editor", "area": [left, 3, 2, 20] })
+        );
+    }
+    drop(page);
+    let hello = json!({
+        "frame": "hello", "session": welcome["session"], "secret": welcome["secret"],
+    });
+    let mut page = raw_hello(&url, hello).await;
+    assert_eq!(next_frame(&mut page, "welcome").await.unwrap()["session"], welcome["session"]);
+    assert_eq!(next_frame(&mut page, "caret").await.unwrap()["area"], json!([24, 3, 2, 20]));
+}

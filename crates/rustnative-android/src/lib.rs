@@ -59,6 +59,15 @@
 //! `AccessibilityManager.interrupt()` is called once for the announcements
 //! made together, before the first assertive one.
 //!
+//! # Migration note (2026-12, `U41b`)
+//!
+//! A custom text target (a canvas editor) hears a soft keyboard's deletions,
+//! which reached no component before: one `Backspace` for each character that
+//! goes, an extended grapheme cluster. The keyboard is told the text typed
+//! since the caret last moved, so it corrects words there too: the old word
+//! goes by Backspaces and the new one is typed. An editor whose `Backspace`
+//! removes one `char` leaves the rest of an emoji behind.
+//!
 //! # Migration notes (2026-12, `U44`)
 //!
 //! - **A surface's taps arrive only through the application's own

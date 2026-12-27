@@ -11,7 +11,10 @@ route_script_kb = { max = 140, tolerance = 0.05 }            # 132.6
 # The browser runtime alone, as shipped: what every island page shares.
 # The limit is the next half KB above the measured size: one byte under a
 # limit, the next honest change would fail for nothing.
-runtime_js_kb = { max = 138.5, tolerance = 0 }               # 138.14
+# 139.5: raw-text editors, which a browser gives no input method of its own:
+# composing, what a keyboard changes of the text it typed (Hangul on an iPhone,
+# a corrected word), and text composed without a connection (U41b).
+runtime_js_kb = { max = 139.5, tolerance = 0 }               # 139.44
 # What ten unrelated routes with a heavy module add to it: nothing, since
 # each route loads only its own modules.
 unrelated_routes_script_growth_kb = { max = 0, tolerance = 0 }  # 0

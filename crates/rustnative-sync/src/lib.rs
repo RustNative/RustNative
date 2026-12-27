@@ -30,9 +30,16 @@
 //! - `live::HostFacts` has a new field, `focused`: the wire key of the node
 //!   the browser has focused (U36). Code that builds one names it; a page
 //!   from before sends none. A session's components now hear
-//!   `Event::FocusGained` and `Event::FocusLost` from a browser. A native
-//!   `live::LiveClient` reports no focus yet: do not validate on
-//!   `FocusLost` alone.
+//!   `Event::FocusGained` and `Event::FocusLost` from a browser.
+//! - A native `live::LiveClient` tells its session the focus too (U41b), from
+//!   the events `LiveClient::send` is given, and the window's and the nodes'
+//!   sizes if the host calls `LiveClient::report_host`. It hears every move of
+//!   the focus among the other events, also those of a time without a
+//!   connection, and what was typed then in a raw-text node as one text for
+//!   each stay there. A browser sends `KeyDown` of `Backspace` from such a
+//!   node whether or not it is a declared shortcut.
+//!   `live::WireEvent::Composition` and `live::ServerFrame::Caret` are new
+//!   variants: an exhaustive `match` names them.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

@@ -1450,7 +1450,17 @@ impl<S: ClientLogic, const PERSIST: bool> Component for Client<S, PERSIST> {
         }
         let services = context.services().clone();
         for effect in self.fx.take() {
-            // Pointer capture is the tree's own input request.
+            // The caret's place and pointer capture are the tree's own input
+            // requests.
+            if effect.kind == "setCaretArea" {
+                let area = serde_json::from_value::<(String, i32, i32, i32, i32)>(effect.args);
+                if let Ok((key, x, y, width, height)) = area {
+                    context
+                        .input()
+                        .set_caret_area(key, rustnative_core::Rect::new(x, y, width, height));
+                }
+                continue;
+            }
             if matches!(effect.kind, "capturePointer" | "releasePointer") {
                 let key =
                     effect.args.get(0).and_then(serde_json::Value::as_str).unwrap_or_default();

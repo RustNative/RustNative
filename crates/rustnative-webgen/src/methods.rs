@@ -121,6 +121,10 @@ pub fn capability_signature(method: &str, message: &Ty) -> Option<(&'static str,
         "capabilities" => ("capabilities", vec![reply()]),
         "capture_pointer" => ("capturePointer", vec![Ty::Str, Ty::Int(IntK::U32)]),
         "release_pointer" => ("releasePointer", vec![Ty::Str, Ty::Int(IntK::U32)]),
+        "set_caret_area" => {
+            let length = || Ty::Int(IntK::I32);
+            ("setCaretArea", vec![Ty::Str, length(), length(), length(), length()])
+        }
         _ => return None,
     })
 }

@@ -13,28 +13,26 @@ import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.TextAttribute;
 import java.lang.ref.WeakReference;
 
 /**
  * An input method for a custom text target (`input/text.rs`): a focused
  * framework view that is not a native text field — a canvas a text editor
  * draws, say. The soft keyboard's composition and commits arrive as
- * {@link RnBridge#nativeText}; the platform's own text fields keep theirs.
+ * {@link RnBridge#nativeText}; the platform's own text fields keep theirs, a
+ * password's among them, so no secret's text is kept or told here.
+ * What it is told of the text around the caret is what {@link RnTyped} has.
  */
 final class RnInput extends BaseInputConnection implements ViewTreeObserver.OnPreDrawListener {
-    static final int COMPOSE = 1;
-    static final int COMMIT = 2;
-    static final int CANCEL = 3;
-
     /** The connection being typed through. */
     static WeakReference<RnInput> current = new WeakReference<>(null);
 
     private final View view;
     private final RnViews.Tag tag;
-    /** What the input method is composing; empty while it is not. */
-    private String composed = "";
-    /** The view's {@link RnViews.Tag#ended} when that was said. */
-    private int said;
+    private final RnTyped typed;
+    /** How many batches of changes the input method has open. */
+    private int batches;
     /** What says a frame is about to be drawn, while the input method follows the caret. */
     ViewTreeObserver watched;
     /** What the input method was last told of the caret. */
@@ -44,6 +42,12 @@ final class RnInput extends BaseInputConnection implements ViewTreeObserver.OnPr
         super(view, false);
         this.view = view;
         this.tag = tag;
+        this.typed = new RnTyped(new RnTyped.Target() {
+            @Override
+            public void hears(int step, String text, int count) {
+                RnBridge.nativeText(tag.window, tag.tag, step, text, count);
+            }
+        }, tag.typing);
     }
 
     /** The connection a framework view offers while it is a text target. */
@@ -54,6 +58,8 @@ final class RnInput extends BaseInputConnection implements ViewTreeObserver.OnPr
         }
         info.inputType = InputType.TYPE_CLASS_TEXT;
         info.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN;
+        info.initialSelStart = 0;
+        info.initialSelEnd = 0;
         RnInput input = new RnInput(view, tag);
         current = new WeakReference<>(input);
         return input;
@@ -220,12 +226,12 @@ final class RnInput extends BaseInputConnection implements ViewTreeObserver.OnPr
      * Gives {@code view} a new connection, if it is the one being typed in.
      * What its connections were composing has ended and is not theirs to give
      * any more: each finishes when the system closes it, which may be after
-     * the focus is back here (L6-F67).
+     * the focus is back here (L6-F67). {@link RnTyped} sees it by the count.
      */
     static void restart(View view) {
         RnViews.Tag tag = RnViews.tagOf(view);
         if (tag != null) {
-            tag.ended++;
+            tag.typing.ended++;
         }
         InputMethodManager manager = (InputMethodManager)
             view.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -243,45 +249,118 @@ final class RnInput extends BaseInputConnection implements ViewTreeObserver.OnPr
         }
     }
 
+    /**
+     * What was typed in {@code view} is no longer what is before its caret:
+     * a key or a press moved it, or the component changed its text.
+     */
+    static void startAgain(View view) {
+        RnInput input = current.get();
+        if (input != null && input.view == view && input.typed.startAgain()) {
+            input.tellText();
+        }
+    }
+
+    /**
+     * The input method asked to change a text that it may not, or that is not
+     * there any more ({@link RnTyped#startsOver}): it gets a new connection,
+     * and what it still says through this one goes nowhere.
+     */
+    private void startOver() {
+        if (typed.startsOver()) {
+            restart(view);
+            // Where the system makes no new one, this goes on, from no text.
+            if (current.get() != this) {
+                typed.close();
+            }
+        }
+    }
+
+    /** Tells the input method where in the text it may ask for the caret now is. */
+    private boolean tellText() {
+        if (typed.closed()) {
+            return true;
+        }
+        InputMethodManager manager = (InputMethodManager)
+            view.getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+        if (batches == 0 && manager != null) {
+            int caret = typed.caret();
+            int composed = typed.composedAt();
+            manager.updateSelection(view, caret, caret, composed, composed < 0 ? -1 : caret);
+        }
+        return true;
+    }
+
+    @Override
+    public boolean beginBatchEdit() {
+        batches++;
+        return true;
+    }
+
+    @Override
+    public boolean endBatchEdit() {
+        if (batches > 0 && --batches == 0) {
+            tellText();
+        }
+        return batches > 0;
+    }
+
+    @Override
+    public CharSequence getTextBeforeCursor(int length, int flags) {
+        String text = typed.text();
+        return text.substring(Math.max(0, text.length() - Math.max(0, length)));
+    }
+
     @Override
     public boolean setComposingText(CharSequence text, int newCursorPosition) {
-        composed = text.toString();
-        said = tag.ended;
-        // In code points, as `Composition::Updated` counts, not UTF-16 units.
-        int end = composed.codePointCount(0, composed.length());
-        RnBridge.nativeText(tag.window, tag.tag, COMPOSE, composed, newCursorPosition > 0 ? end : 0);
-        return true;
+        typed.compose(text.toString(), newCursorPosition > 0);
+        return tellText();
+    }
+
+    @Override
+    public boolean setComposingRegion(int start, int end) {
+        boolean composes = typed.composeAgain(start, end);
+        if (!composes && start != end) {
+            startOver();
+        }
+        tellText();
+        return composes;
     }
 
     @Override
     public boolean commitText(CharSequence text, int newCursorPosition) {
-        composed = "";
-        RnBridge.nativeText(tag.window, tag.tag, COMMIT, text.toString(), text.length());
-        return true;
+        typed.commit(text.toString());
+        return tellText();
+    }
+
+    /** From Android 14 on: a correction taken from the keyboard, say. */
+    @Override
+    public boolean replaceText(int start, int end, CharSequence text, int newCursorPosition,
+        TextAttribute attribute) {
+        boolean replaces = typed.replace(start, end, text.toString());
+        if (!replaces) {
+            startOver();
+        }
+        tellText();
+        return replaces;
     }
 
     @Override
     public boolean finishComposingText() {
-        // The composing text stays as it is, now ordinary text: a keyboard
-        // does this when the person taps elsewhere in the text, or goes on.
-        String text = said == tag.ended ? composed : "";
-        composed = "";
-        // With none left (or none ever) this ends a session that has nothing
-        // to give; core drops it when there is no session.
-        RnBridge.nativeText(tag.window, tag.tag, text.isEmpty() ? CANCEL : COMMIT, text,
-            text.length());
-        return true;
+        // A keyboard does this when the person taps elsewhere in the text, or
+        // goes on.
+        typed.finish();
+        return tellText();
     }
 
     @Override
     public boolean deleteSurroundingText(int before, int after) {
-        // A backspace with nothing composing: the key the target hears.
-        for (int i = 0; i < before; i++) {
-            view.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN,
-                android.view.KeyEvent.KEYCODE_DEL));
-            view.dispatchKeyEvent(new android.view.KeyEvent(android.view.KeyEvent.ACTION_UP,
-                android.view.KeyEvent.KEYCODE_DEL));
-        }
-        return true;
+        typed.delete(before, after);
+        return tellText();
+    }
+
+    @Override
+    public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+        typed.deleteCodePoints(before, after);
+        return tellText();
     }
 }

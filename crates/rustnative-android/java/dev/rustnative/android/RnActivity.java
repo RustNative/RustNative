@@ -213,7 +213,8 @@ public class RnActivity extends Activity {
         if (event.getKeyCode() != KeyEvent.KEYCODE_BACK
             && RnBridge.nativeKey(window, event.getAction(), event.getKeyCode(),
                 event.getMetaState(), event.getUnicodeChar(), event.getRepeatCount(),
-                event.getSource())) {
+                event.getSource(),
+                event.isSystem() || KeyEvent.isModifierKey(event.getKeyCode()))) {
             return true;
         }
         return super.dispatchKeyEvent(event);

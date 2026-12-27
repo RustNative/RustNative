@@ -689,6 +689,7 @@ impl WindowRegistry {
             return self.render(window);
         }
         crate::accessibility::after_render(self, window)?;
+        crate::input::after_render(self, window)?;
         self.report_container_sizes(window)?;
         crate::animation::after_render(self, window)?;
         self.report_ranges(window)?;

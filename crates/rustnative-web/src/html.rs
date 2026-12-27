@@ -285,9 +285,9 @@ mod tests {
     fn the_runtime_refuses_the_same_tags() {
         let line = crate::runtime::RUNTIME_JS
             .lines()
-            .find(|line| line.starts_with("const REFUSED_TAGS = new Set(["))
+            .find(|line| line.starts_with("const REFUSED_TAGS = new Set(\""))
             .expect("rn.js names its refused tags");
-        let names: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        let names: Vec<&str> = line.split('"').nth(1).unwrap().split(' ').collect();
         assert_eq!(names, REFUSED_TAGS);
     }
 

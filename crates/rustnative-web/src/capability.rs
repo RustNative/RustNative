@@ -32,6 +32,7 @@
 //! | `vibrate` | Vibration | nothing |
 //! | `online` | `online`/`offline` | always online |
 //! | `capture_pointer`, `release_pointer` | pointer capture | the tree's input requests |
+//! | `set_caret_area` | where the input method shows its candidates | the tree's input requests |
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -382,6 +383,20 @@ impl<M: Send + 'static> Effects<M> {
     /// Ends [`Self::capture_pointer`].
     pub fn release_pointer(&mut self, key: impl Into<String>, pointer_id: u32) {
         self.push("releasePointer", json!([key.into(), pointer_id]), |_| None);
+    }
+
+    /// Says where node `key`, which draws its own text, draws the text being
+    /// typed, in the node's own coordinates: the input method shows its
+    /// candidates there ([`rustnative_core::InputRequests::set_caret_area`]).
+    pub fn set_caret_area(
+        &mut self,
+        key: impl Into<String>,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+    ) {
+        self.push("setCaretArea", json!([key.into(), x, y, width, height]), |_| None);
     }
 }
 

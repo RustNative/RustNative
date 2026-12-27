@@ -287,7 +287,7 @@ mod tests {
 #[doc(hidden)]
 pub mod host {
     use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::collections::{BTreeMap, HashMap};
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::{Arc, Mutex, PoisonError};
@@ -368,6 +368,9 @@ pub mod host {
         tree: ComponentTree,
         executor: HostExecutor,
         options: Value,
+        /// Where the component's own editors draw the text being typed: left,
+        /// top, width and height, by node key.
+        carets: BTreeMap<String, (i32, i32, i32, i32)>,
     }
 
     #[derive(Default)]
@@ -437,7 +440,9 @@ pub mod host {
         // reads the view either way.
         drop(tree.render());
         let options = json!({ "scope": input.get("scope"), "flow": input.get("flow") });
-        HOST.with(|host| *host.borrow_mut() = Some(Host { tree, executor, options }));
+        HOST.with(|host| {
+            *host.borrow_mut() = Some(Host { tree, executor, options, carets: BTreeMap::new() });
+        });
         1
     }
 
@@ -448,9 +453,6 @@ pub mod host {
             HOST.with(|host| {
                 if let Some(host) = host.borrow_mut().as_mut() {
                     host.tree.dispatch(event);
-                    // The browser captures pointers and composes on its own
-                    // page's terms.
-                    drop(host.tree.take_input_requests());
                 }
             });
         }
@@ -488,9 +490,18 @@ pub mod host {
     #[must_use]
     pub fn view() -> usize {
         let encoded = HOST.with(|host| {
-            let host = host.borrow();
-            host.as_ref()
-                .map(|host| crate::live::encode(&host.tree.unresolved_view(), &host.options))
+            let mut host = host.borrow_mut();
+            host.as_mut().map(|host| {
+                let view = host.tree.unresolved_view();
+                let mut encoded = crate::live::encode(&view, &host.options);
+                let requests = host.tree.take_input_requests();
+                if !(host.carets.is_empty() && requests.is_empty()) {
+                    let keys = rustnative_core::wire::WireKeys::of(&view);
+                    rustnative_core::InputRequest::caret_areas(requests, &keys, &mut host.carets);
+                    encoded["carets"] = json!(host.carets.iter().collect::<Vec<_>>());
+                }
+                encoded
+            })
         });
         let bytes = serde_json::to_vec(&encoded.unwrap_or(Value::Null)).unwrap_or_default();
         let length = bytes.len();

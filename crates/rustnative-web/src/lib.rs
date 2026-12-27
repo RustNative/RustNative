@@ -59,6 +59,23 @@
 //!
 //! # Migration notes
 //!
+//! From the versions before layer-solidity U41b:
+//!
+//! - **A focusable node with the accessibility role `TextInput` that is no
+//!   text control hears `Event::Composition` and `Event::TextInput`** in a
+//!   browser, where it heard keys only. An editor that inserts the character
+//!   of each `KeyDown` inserts it twice if it takes `TextInput` as well: take
+//!   text from `TextInput`, and only commands from `KeyDown`.
+//! - **Its `Backspace` must remove one character as a person counts them** (an
+//!   extended grapheme cluster): a keyboard that replaces what it typed is
+//!   heard as a `Backspace` for each, and then the new text. One that removes
+//!   a `char` leaves part of an accented letter or an emoji behind.
+//! - Arrows, Home, End, Page Up and Page Down, Enter, Backspace, Delete and
+//!   Ctrl+A in such a node no longer do what the browser does with them.
+//! - `Effects::set_caret_area` is new, and a WebAssembly or Live component's
+//!   `InputRequests::set_caret_area`, which was dropped, moves the input
+//!   method's candidates.
+//!
 //! From the versions before layer-solidity U41:
 //!
 //! - **Effects answer with a `Result`.** `store`, `db_put` and `cache_put`

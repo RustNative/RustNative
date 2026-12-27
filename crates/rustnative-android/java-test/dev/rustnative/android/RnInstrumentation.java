@@ -425,6 +425,51 @@ public class RnInstrumentation extends Instrumentation {
     }
 
     /**
+     * Does {@code what} as a keyboard would, through one connection to
+     * {@code view}, and says what text it then finds before the caret.
+     */
+    static String type(android.view.View view, String what, String text, int first, int second) {
+        switch (what) {
+            case "connect":
+                held = RnInput.connect(view, new android.view.inputmethod.EditorInfo());
+                break;
+            case "current":
+                held = RnInput.current.get();
+                break;
+            case "commit":
+                held.commitText(text, 1);
+                break;
+            case "compose":
+                held.setComposingText(text, 1);
+                break;
+            case "delete":
+                held.deleteSurroundingText(first, second);
+                break;
+            case "replace":
+                // Of the class: before Android 14 the interface has none.
+                ((RnInput) held).replaceText(first, second, text, 1, null);
+                break;
+            case "delete points":
+                held.deleteSurroundingTextInCodePoints(first, second);
+                break;
+            case "compose again":
+                held.setComposingRegion(first, second);
+                break;
+            case "finish":
+                held.finishComposingText();
+                break;
+            default:
+                break;
+        }
+        return held.getTextBeforeCursor(1_000, 0).toString();
+    }
+
+    /** Which connection is the last one made: another number is another one. */
+    static int connection() {
+        return System.identityHashCode(RnInput.current.get());
+    }
+
+    /**
      * What an input method is told of a custom text target's caret, on
      * screen: left, top, bottom; empty if the target would not say.
      */

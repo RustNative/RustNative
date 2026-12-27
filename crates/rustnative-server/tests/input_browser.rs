@@ -31,7 +31,10 @@ use serde_json::{Value, json};
 
 #[rustnative_web::client]
 pub mod pad {
-    use rustnative_core::{Composition, Event, LayoutStyle, Node, NodeId, SizeMode};
+    use rustnative_core::{
+        AccessibilityInfo, AccessibilityRole, Composition, Event, KeyCode, LayoutStyle, Node,
+        NodeId, SizeMode,
+    };
     use rustnative_web::Effects;
     use serde::{Deserialize, Serialize};
 
@@ -50,6 +53,9 @@ pub mod pad {
                     self.log.push("down".to_owned());
                     fx.capture_pointer("pad", pointer.pointer_id());
                 }
+                Event::PointerDown { target, .. } if target == NodeId::from_key("editor") => {
+                    self.log.push("press".to_owned());
+                }
                 Event::PointerMove { pointer, .. } if self.down => {
                     let position = pointer.position();
                     self.log.push(format!("move {} {}", position.x, position.y));
@@ -62,13 +68,17 @@ pub mod pad {
                 Event::TextChanged { target, value } if target == NodeId::from_key("ime") => {
                     self.text = value
                 }
+                Event::KeyDown { key: KeyCode::Backspace, .. } => self.log.push("back".to_owned()),
                 Event::Composition { composition: Composition::Updated { text, .. }, .. } => {
                     self.log.push(format!("composing {text}"));
                 }
                 Event::Composition { composition: Composition::Committed { text }, .. } => {
                     self.log.push(format!("committed {text}"));
                 }
-                Event::TextInput { text, .. } => self.log.push(format!("text {text}")),
+                Event::TextInput { text, .. } => {
+                    self.log.push(format!("text {text}"));
+                    fx.set_caret_area("editor", 40, 5, 1, 14);
+                }
                 _ => {}
             }
         }
@@ -81,6 +91,17 @@ pub mod pad {
                         "pad",
                         "Drag here",
                         LayoutStyle::new().width(SizeMode::Fixed(100)).height(SizeMode::Fixed(100)),
+                    ),
+                    // An editor that draws its own text.
+                    Node::label_with_layout(
+                        "editor",
+                        "",
+                        LayoutStyle::new().width(SizeMode::Fixed(100)).height(SizeMode::Fixed(30)),
+                    )
+                    .with_accessibility(
+                        AccessibilityInfo::new(AccessibilityRole::TextInput)
+                            .name("Notes")
+                            .focusable(true),
                     ),
                     Node::text_input("ime", self.text.clone()),
                 ],
@@ -330,6 +351,134 @@ fn state(page: &rustnative_web_testing::Page, island: usize) -> Value {
 
 fn ready(page: &rustnative_web_testing::Page) {
     page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+}
+
+// L6-F66, U41b: the same client logic in a native window names the caret to
+// the window's input method.
+#[test]
+fn a_client_components_caret_is_the_trees_own_request() {
+    use rustnative_core::{Composition, InputRequest, NodeId, Rect};
+    let mut tree =
+        rustnative_core::ComponentTree::new(Client::<pad::Pad>::new(pad::Pad::default()));
+    drop(tree.render());
+    let editor = NodeId::from_key("editor");
+    tree.dispatch(Event::FocusGained { target: editor });
+    let composition = Composition::Committed { text: "a".into() };
+    tree.dispatch(Event::Composition { target: Some(editor), composition });
+    drop(tree.render());
+    let caret = InputRequest::SetCaretArea { node: editor, area: Rect::new(40, 5, 1, 14) };
+    assert_eq!(tree.take_input_requests(), [caret]);
+}
+
+// U41b: composing in a node that draws its own text, with the browser's
+// `EditContext` and with the hidden field that stands in for it.
+#[test]
+fn an_editor_that_draws_its_own_text_is_composed_in_by_a_browser() {
+    let Some(browser) =
+        browser_or_skip("an_editor_that_draws_its_own_text_is_composed_in_by_a_browser")
+    else {
+        return;
+    };
+    let origin = serve();
+    let without = "delete HTMLElement.prototype.editContext; delete globalThis.EditContext;";
+    for (host, script) in [("EditContext", ""), ("a hidden field", without)] {
+        let page = browser.page().unwrap();
+        page.call("Emulation.setFocusEmulationEnabled", json!({ "enabled": true })).unwrap();
+        page.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": script })).unwrap();
+        page.goto(&format!("{origin}/input")).unwrap();
+        ready(&page);
+        let log =
+            || -> Vec<String> { serde_json::from_value(state(&page, 0)["log"].clone()).unwrap() };
+        let logged = |count: usize| {
+            let rt = rt();
+            let at_least =
+                format!("(async () => (await {rt}).islands[0].state.log.length >= {count})()");
+            page.wait_until(&at_least, WAIT).unwrap();
+        };
+
+        page.focus("#i0-editor").unwrap();
+        assert_eq!(page.eval("document.activeElement.id").unwrap(), "i0-editor", "{host}");
+        page.call("Input.insertText", json!({ "text": "a" })).unwrap();
+        logged(1);
+        assert_eq!(log(), ["text a"], "{host}: typed");
+        page.call(
+            "Input.imeSetComposition",
+            json!({ "text": "にほ", "selectionStart": 2, "selectionEnd": 2 }),
+        )
+        .unwrap();
+        logged(2);
+        page.call("Input.insertText", json!({ "text": "日本" })).unwrap();
+        page.wait_until(
+            &format!(
+                "(async () => (await {}).islands[0].state.log.at(-1) === 'text 日本')()",
+                rt()
+            ),
+            WAIT,
+        )
+        .unwrap();
+        let mut heard = log();
+        // A browser may show the final text as composed before it commits it.
+        heard.retain(|line| line != "composing 日本");
+        assert_eq!(heard, ["text a", "composing にほ", "committed 日本", "text 日本"], "{host}");
+
+        // The hidden field, where the browser shows the candidates, is at the
+        // caret the component names. An `EditContext`'s bounds cannot be read.
+        if host != "EditContext" {
+            let away = "(() => { const node = document.getElementById('i0-editor'); \
+                        const box = node.getBoundingClientRect(); \
+                        const at = node.shadowRoot.lastChild.getBoundingClientRect(); \
+                        return [at.x - box.x, at.y - box.y, at.height, \
+                                node.shadowRoot.lastChild.value]; })()";
+            assert_eq!(page.eval(away).unwrap(), json!([40, 5, 14, " a日本"]));
+        }
+
+        // One Backspace each: the key as a keyboard has it, and as a touch
+        // keyboard's change of the text, which the browser makes (I2).
+        page.press("Backspace").unwrap();
+        logged(heard.len() + 1);
+        let unnamed = |kind: &str| {
+            json!({
+                "type": kind, "key": "Unidentified", "windowsVirtualKeyCode": 229,
+                "commands": if kind == "keyUp" { json!([]) } else { json!(["deleteBackward"]) },
+            })
+        };
+        page.call("Input.insertText", json!({ "text": "b" })).unwrap();
+        page.call("Input.dispatchKeyEvent", unnamed("rawKeyDown")).unwrap();
+        page.call("Input.dispatchKeyEvent", unnamed("keyUp")).unwrap();
+        page.call("Input.insertText", json!({ "text": "c" })).unwrap();
+        page.wait_until(
+            &format!("(async () => (await {}).islands[0].state.log.at(-1) === 'text c')()", rt()),
+            WAIT,
+        )
+        .unwrap();
+        let before = log();
+        assert_eq!(before[before.len() - 4..], ["back", "text b", "back", "text c"], "{host}");
+
+        // A press in the editor while composing: the word is committed first,
+        // once, where the caret was; what is typed next is new text (R4).
+        page.call(
+            "Input.imeSetComposition",
+            json!({ "text": "か", "selectionStart": 1, "selectionEnd": 1 }),
+        )
+        .unwrap();
+        logged(before.len() + 1);
+        page.click("#i0-editor").unwrap();
+        logged(before.len() + 4);
+        assert_eq!(page.eval("document.activeElement.id").unwrap(), "i0-editor", "{host}");
+        page.call("Input.insertText", json!({ "text": "d" })).unwrap();
+        page.wait_until(
+            &format!("(async () => (await {}).islands[0].state.log.at(-1) === 'text d')()", rt()),
+            WAIT,
+        )
+        .unwrap();
+        assert_eq!(
+            log()[before.len()..],
+            ["composing か", "committed か", "text か", "press", "text d"],
+            "{host}: pressed while composing"
+        );
+        page.press("Tab").unwrap();
+        assert_eq!(page.eval("document.activeElement.id").unwrap(), "i0-ime", "{host}");
+    }
 }
 
 #[test]

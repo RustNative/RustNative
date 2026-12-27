@@ -4,7 +4,7 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
 use std::rc::Rc;
 use std::time::Duration;
@@ -136,6 +136,28 @@ pub enum InputRequest {
         /// `node`'s own coordinates.
         area: Rect,
     },
+}
+
+impl InputRequest {
+    /// Brings `carets` up to date for a peer that draws the tree elsewhere
+    /// (a browser): the areas `requests` name, as `(left, top, width,
+    /// height)` by the wire key of their node, without those of nodes that
+    /// are not in `keys`, what the peer has now. The other requests are for
+    /// the machine the tree is on: the peer's own host has the pointer and
+    /// the input method.
+    pub fn caret_areas(
+        requests: Vec<Self>,
+        keys: &crate::wire::WireKeys,
+        carets: &mut BTreeMap<String, (i32, i32, i32, i32)>,
+    ) {
+        for request in requests {
+            if let Self::SetCaretArea { node, area } = request {
+                let area = (area.x, area.y, area.width, area.height);
+                carets.insert(crate::wire::key_of(node), area);
+            }
+        }
+        carets.retain(|key, _| keys.node(key).is_some());
+    }
 }
 
 /// A component's handle for requesting pointer capture and answering drag

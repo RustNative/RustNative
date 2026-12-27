@@ -35,22 +35,37 @@ struct Recorder {
     input: Option<InputRequests>,
     /// Whether there is a button to give the focus to.
     other: bool,
+    /// Whether the pad and the editor have a size, and hear a press.
+    pressed: bool,
 }
 
 impl Component for Recorder {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self { seen: Vec::new(), depth: 2, input: None, other: false }
+        Self { seen: Vec::new(), depth: 2, input: None, other: false, pressed: false }
     }
     fn props(&self) -> &() {
         &()
     }
     fn set_props(&mut self, (): ()) {}
     fn view(&self) -> Node {
+        let place = |key: &str, interest: InputInterest| {
+            if self.pressed {
+                let sized = LayoutStyle::new().height(SizeMode::Fixed(60));
+                Node::column_with_layout(key, [], sized, ColumnStyle::default())
+                    .with_input(interest.pointer())
+            } else {
+                Node::column(key, []).with_input(interest)
+            }
+        };
         let mut children = vec![
-            Node::column("pad", []).with_input(InputInterest::new().gamepad()),
-            editor([]),
+            place("pad", InputInterest::new().gamepad()),
+            if self.pressed {
+                editor([]).with_input(InputInterest::new().pointer())
+            } else {
+                editor([])
+            },
             Node::label("seen", self.seen.join("\n")),
             Node::label("depth", format!("{}", self.depth)),
         ];
@@ -86,6 +101,7 @@ impl Component for Recorder {
                 });
             }
             Event::TextInput { text, .. } => self.seen.push(format!("text {text}")),
+            Event::PointerDown { .. } => self.seen.push("press".to_owned()),
             _ => {}
         }
     }
@@ -285,6 +301,164 @@ pub(super) fn an_input_method_composes_into_a_custom_text_target(
             #[allow(clippy::cast_possible_truncation, reason = "whole pixels")]
             let caret: Vec<i32> = caret.iter().map(|length| length.round() as i32).collect();
             assert_eq!(caret, [at[0] + px(14), at[1] + px(3), at[1] + px(23)]);
+        });
+    });
+}
+
+// U41b, I2 on Android: a keyboard's deletion never reached the application,
+// and was a key for each UTF-16 unit; and it was told of no text.
+pub(super) fn a_keyboard_deletes_one_character_with_each_backspace(_: &Instrumentation) {
+    launch();
+    on_main(|| {
+        with_kept(|harness| {
+            let editor = harness.expect("editor");
+            java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&editor)]);
+            harness.pump();
+            // What the keyboard finds before the caret, and what the
+            // component heard, since the last step.
+            let mut before = harness.text("seen").unwrap_or_default().len();
+            let mut heard = || {
+                harness.pump();
+                let seen = harness.text("seen").unwrap_or_default();
+                let new = seen.get(before..).unwrap_or(&seen).trim().to_owned();
+                before = seen.len();
+                new
+            };
+            let keyboard = |what: &str, text: &str, first: i32, second: i32| {
+                java(
+                    Class::Instrumentation,
+                    "type",
+                    "(Landroid/view/View;Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/String;",
+                    &[
+                        Arg::Obj(&editor),
+                        Arg::Str(what),
+                        Arg::Str(text),
+                        Arg::Int(first),
+                        Arg::Int(second),
+                    ],
+                )
+                .string()
+                .unwrap_or_default()
+            };
+            let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+            assert_eq!(keyboard("connect", "", 0, 0), "");
+            assert_eq!(keyboard("commit", &format!("a{family}"), 0, 0), format!("a{family}"));
+            assert_eq!(heard(), format!("text a{family}"));
+            let units = i32::try_from(family.encode_utf16().count()).expect("a few");
+            assert_eq!(keyboard("delete", "", units, 0), "a");
+            assert_eq!(heard(), "down Backspace");
+            assert_eq!(keyboard("commit", "e\u{301}\u{1F600}", 0, 0), "ae\u{301}\u{1F600}");
+            heard();
+            assert_eq!(keyboard("delete points", "", 3, 1), "a");
+            assert_eq!(heard(), "down Backspace\ndown Backspace\ndown Delete");
+            assert_eq!(keyboard("commit", " wrd", 0, 0), "a wrd");
+            heard();
+            assert_eq!(keyboard("compose again", "", 2, 5), "a wrd");
+            let three = "down Backspace\ndown Backspace\ndown Backspace";
+            assert_eq!(heard(), format!("{three}\ncompose\ncomposing wrd"));
+            assert_eq!(keyboard("commit", "word", 0, 0), "a word");
+            assert_eq!(heard(), "committed word\ntext word");
+            assert_eq!(keyboard("replace", "ward", 2, 6), "a ward");
+            assert_eq!(heard().lines().last(), Some("text ward"));
+            // A key that moves the caret: what was typed is not before it.
+            let key = crate::input::KeyFrame {
+                action: 0,
+                key_code: 21,
+                meta: 0,
+                unicode: 0,
+                repeat: 0,
+                source: 0,
+                aside: false,
+            };
+            harness
+                .with_registry(|registry| crate::input::key(registry, WindowId::PRIMARY, &key))
+                .expect("a key");
+            assert_eq!(heard(), "down ArrowLeft");
+            assert_eq!(keyboard("", "", 0, 0), "");
+            assert_eq!(keyboard("delete", "", 1, 0), "");
+            assert_eq!(heard(), "down Backspace", "what is not known goes too");
+            assert_eq!(keyboard("delete", "", 2, 0), "");
+            assert_eq!(heard(), "down Backspace", "two units may be one character");
+            // Shift and `KEYCODE_FOCUS`, a camera's; then Ctrl+V and a letter.
+            let ctrl = 0x1000;
+            for (code, meta, left) in [(59, 0, "ab"), (80, 0, "ab"), (50, ctrl, ""), (30, 0, "")] {
+                keyboard("commit", "ab", 0, 0);
+                java(
+                    Class::Probe,
+                    "key",
+                    "(Ldev/rustnative/android/RnActivity;II)Z",
+                    &[Arg::Obj(&super::harness::test_activity()), Arg::Int(code), Arg::Int(meta)],
+                );
+                harness.pump();
+                let text = keyboard("", "", 0, 0);
+                assert!(
+                    text.ends_with(left) && text.is_empty() == left.is_empty(),
+                    "{code}: {text}"
+                );
+            }
+            heard();
+        });
+    });
+}
+
+// U41b review 3, 1: a keyboard is not told that a place was refused, and put
+// "won" for "one" at the end of "one two".
+pub(super) fn a_keyboard_that_is_refused_a_place_starts_over_once(_: &Instrumentation) {
+    launch();
+    on_main(|| {
+        with_kept(|harness| {
+            let editor = harness.expect("editor");
+            java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&editor)]);
+            harness.pump();
+            let seen = || {
+                harness.pump();
+                harness.text("seen").unwrap_or_default()
+            };
+            let keyboard = |what: &str, text: &str, first: i32, second: i32| {
+                java(
+                    Class::Instrumentation,
+                    "type",
+                    "(Landroid/view/View;Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/String;",
+                    &[
+                        Arg::Obj(&editor),
+                        Arg::Str(what),
+                        Arg::Str(text),
+                        Arg::Int(first),
+                        Arg::Int(second),
+                    ],
+                )
+                .string()
+                .unwrap_or_default()
+            };
+            let connection = || java(Class::Instrumentation, "connection", "()I", &[]).int();
+            for refused in ["compose again", "replace"] {
+                keyboard("connect", "", 0, 0);
+                keyboard("commit", "one two", 0, 0);
+                let (typed, first) = (seen(), connection());
+                assert!(typed.ends_with("text one two"), "{typed}");
+                keyboard(refused, "won", 0, 3);
+                let second = connection();
+                assert_ne!(
+                    second, first,
+                    "a new connection, if the window has the focus: {refused}"
+                );
+                // The keyboard was not told, and goes on through the old one.
+                keyboard("compose", "won", 0, 0);
+                keyboard("finish", "", 0, 0);
+                keyboard("commit", "won", 0, 0);
+                keyboard("delete", "", 3, 0);
+                assert_eq!(seen(), typed, "what it still says changes nothing: {refused}");
+                // The new one knows of no text, and is not replaced for the
+                // same again.
+                assert_eq!(keyboard("current", "", 0, 0), "");
+                keyboard(refused, "won", 0, 3);
+                assert_eq!(connection(), second, "once: {refused}");
+                assert_eq!(seen(), typed);
+                assert_eq!(keyboard("commit", "x y", 0, 0), "x y");
+                assert_eq!(seen(), format!("{typed}\ntext x y"));
+                keyboard(refused, "z", 0, 1);
+                assert_ne!(connection(), second, "the text has changed since: {refused}");
+            }
         });
     });
 }
@@ -744,6 +918,80 @@ pub(super) fn a_new_activity_has_no_keyboard_of_the_last(instrumentation: &Instr
             assert_eq!(focused(harness), None, "nothing has the focus yet");
         });
     });
+}
+
+// U41b, R4 on Android: a press while a word was composed left it composing, and
+// the component heard the press and then the whole word, at the new caret.
+pub(super) fn a_press_commits_what_is_composed_before_it(_: &Instrumentation) {
+    for pressed in ["editor", "pad"] {
+        on_main(move || {
+            keep(Harness::launch(Application::new(
+                Recorder { pressed: true, ..Recorder::new(()) },
+                Window::new("Input", Size::new(360, 400)),
+            )));
+            with_kept(|harness| {
+                let editor = harness.expect("editor");
+                java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&editor)]);
+                harness.settle();
+                let seen = || {
+                    harness.pump();
+                    harness.text("seen").unwrap_or_default()
+                };
+                // Composes; with no text, the keyboard finishes what it composed.
+                let compose = |text: &str| {
+                    let held = java(
+                        Class::Instrumentation,
+                        "composeHeld",
+                        "(Landroid/view/View;Ljava/lang/String;)Z",
+                        &[Arg::Obj(&editor), Arg::Str(text)],
+                    );
+                    assert!(held.bool(), "the editor offers a connection");
+                };
+                // `ACTION_DOWN` and `ACTION_UP` of a mouse, with its first button.
+                let mouse = |action: i32, buttons: i32| {
+                    java(
+                        Class::Probe,
+                        "mouse",
+                        "(Ldev/rustnative/android/RnActivity;Landroid/view/View;FFIIJJ)Z",
+                        &[
+                            Arg::Obj(&super::harness::test_activity()),
+                            Arg::Obj(&harness.expect(pressed)),
+                            Arg::Float(0.0),
+                            Arg::Float(0.0),
+                            Arg::Int(action),
+                            Arg::Int(buttons),
+                            Arg::Long(1_000),
+                            Arg::Long(1_000),
+                        ],
+                    );
+                };
+                compose("word");
+                let composed = "compose\ncomposing word";
+                assert_eq!(seen(), composed);
+                // With nothing run in between, as a person may be that quick.
+                mouse(0, 1);
+                let once = format!("{composed}\ncommitted word\ntext word\npress");
+                assert_eq!(seen(), once, "pressed: {pressed}");
+                compose("");
+                assert_eq!(seen(), once, "the keyboard finishes it afterwards: {pressed}");
+                let text = java(
+                    Class::Instrumentation,
+                    "type",
+                    "(Landroid/view/View;Ljava/lang/String;Ljava/lang/String;II)Ljava/lang/String;",
+                    &[Arg::Obj(&editor), Arg::Str(""), Arg::Str(""), Arg::Int(0), Arg::Int(0)],
+                );
+                assert_eq!(text.string().as_deref(), Some(""), "nor is it told of it: {pressed}");
+                mouse(1, 0);
+                // What it composes next is a word of its own.
+                java(Class::Views, "focus", "(Landroid/view/View;)V", &[Arg::Obj(&editor)]);
+                harness.pump();
+                compose("next");
+                compose("");
+                let next = "compose\ncomposing next\ncommitted next\ntext next";
+                assert_eq!(seen(), format!("{once}\n{next}"), "and goes on: {pressed}");
+            });
+        });
+    }
 }
 
 /// A custom text target in a view that scrolls.

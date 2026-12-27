@@ -71,6 +71,10 @@ const FIRST_TOUCH: u32 = 16;
 /// One sample of a frame, in the root's pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Raw {
+    /// A press comes next. The caret of the custom text target in focus may
+    /// be about to move, wherever it lands: the press of another view takes
+    /// the focus later.
+    Press,
     /// A contact sample.
     Sample {
         phase: PointerPhase,
@@ -89,6 +93,17 @@ pub(crate) enum Raw {
     Left,
     /// A wheel at a point.
     Scroll { x: f32, y: f32, delta: WheelDelta },
+}
+
+/// What `frame` does, in its order: its samples ([`translate`]), and before
+/// them [`Raw::Press`] if one is a press, of a finger, also a second one, a
+/// pen, or any button.
+pub(crate) fn steps(frame: &PointerFrame, previous_buttons: i32, held: i32) -> Vec<Raw> {
+    let mut steps = translate(frame, previous_buttons, held);
+    if steps.iter().any(|raw| matches!(raw, Raw::Sample { phase: PointerPhase::Down, .. })) {
+        steps.insert(0, Raw::Press);
+    }
+    steps
 }
 
 fn kind_of(tool: i32) -> PointerKind {
@@ -302,7 +317,7 @@ mod platform {
         PointerKind, PointerPhase, WindowId, Winner,
     };
 
-    use super::{Capture, Raw, translate};
+    use super::{Capture, Raw};
     use crate::Error;
     use crate::input::PointerFrame;
     use crate::jni_host::{Arg, Class, call_static};
@@ -432,7 +447,7 @@ mod platform {
         runtime.input.pointer.buttons = held;
         let timestamp = runtime.input.pointer.timestamp(frame.time);
         let mut claimed = false;
-        for raw in translate(frame, previous, held) {
+        for raw in super::steps(frame, previous, held) {
             claimed |= route(registry, window, raw, timestamp)?;
         }
         Ok(claimed)
@@ -445,6 +460,10 @@ mod platform {
         timestamp: std::time::Duration,
     ) -> Result<bool, Error> {
         match raw {
+            Raw::Press => {
+                crate::input::platform::caret_moves(registry, window)?;
+                Ok(false)
+            }
             Raw::Left => {
                 set_hover(registry, window, None)?;
                 Ok(false)
@@ -841,6 +860,31 @@ mod tests {
         let moved =
             translate(&frame(ACTION_MOVE, 0, &[(0, 1, 1.0, 2.0), (3, 1, 31.0, 41.0)], 0), 0, 0);
         assert_eq!(moved.len(), 2);
+    }
+
+    // U41b, R4 on Android: what is composed is committed before each of these.
+    #[test]
+    fn a_press_is_one_of_any_finger_pen_or_button() {
+        let pressed = |frame: &PointerFrame, previous: i32| {
+            let held = held_buttons(frame, previous);
+            let steps = steps(frame, previous, held);
+            let press = steps.first() == Some(&Raw::Press);
+            assert_eq!(steps[usize::from(press)..], translate(frame, previous, held), "and once");
+            press
+        };
+        let finger = [(0, 1, 1.0, 2.0)];
+        let two = [(0, 1, 1.0, 2.0), (3, 1, 30.0, 40.0)];
+        assert!(pressed(&frame(ACTION_DOWN, 0, &finger, 0), 0));
+        assert!(pressed(&frame(ACTION_POINTER_DOWN, 1, &two, 0), 0), "a second finger");
+        assert!(pressed(&frame(ACTION_DOWN, 0, &[(0, TOOL_TYPE_STYLUS, 1.0, 2.0)], 0), 0));
+        let mouse = [(0, TOOL_TYPE_MOUSE, 1.0, 2.0)];
+        assert!(pressed(&frame(ACTION_DOWN, 0, &mouse, BUTTON_PRIMARY), 0));
+        let both = BUTTON_PRIMARY | BUTTON_SECONDARY;
+        assert!(pressed(&frame(ACTION_MOVE, 0, &mouse, both), BUTTON_PRIMARY), "another button");
+        assert!(!pressed(&frame(ACTION_MOVE, 0, &mouse, BUTTON_PRIMARY), BUTTON_PRIMARY));
+        assert!(!pressed(&frame(ACTION_MOVE, 0, &finger, 0), 0));
+        assert!(!pressed(&frame(ACTION_UP, 0, &finger, 0), 0));
+        assert!(!pressed(&frame(ACTION_HOVER_MOVE, 0, &mouse, 0), 0));
     }
 
     #[test]

@@ -1,9 +1,11 @@
 //! What the host library's Java must keep, read from its source: a test on
 //! any machine says so when a second path to something guarded appears, or
-//! when a method Rust calls by name is not the one Java has. No Java runs.
+//! when a method Rust calls by name is not the one Java has. Java runs in one
+//! test, where there is a JDK: `RnTyped` needs no Android but its ICU.
 #![expect(clippy::string_slice, reason = "every cut is at, or just past, an ASCII separator")]
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 /// Every file with `extension` under `directory`: its name and its text.
 fn sources(directory: &Path, extension: &str) -> Vec<(String, String)> {
@@ -366,4 +368,59 @@ fn every_native_method_is_registered_as_declared() {
         registered += 1;
     }
     assert_eq!(registered, bridge.matches("static native ").count(), "every native has a body");
+}
+
+// U41b, I2 on Android: what was typed is kept for the keyboard to ask for.
+#[test]
+fn only_views_that_hold_no_secret_keep_what_is_typed() {
+    let mut offer: Vec<String> = sources(&crate_directory().join("java"), "java")
+        .into_iter()
+        .filter(|(_, java)| code(java).contains("RnInput.connect("))
+        .map(|(name, _)| name)
+        .collect();
+    offer.sort();
+    // A masked field is a `TextInput`, Android's own `EditText`.
+    assert_eq!(offer, ["RnCanvasView", "RnLayout"]);
+}
+
+/// `tool` of the JDK in `JAVA_HOME`, or of the one on the path.
+fn jdk(tool: &str) -> Command {
+    let home = std::env::var_os("JAVA_HOME").filter(|home| !home.is_empty());
+    Command::new(home.map_or_else(|| tool.into(), |home| Path::new(&home).join("bin").join(tool)))
+}
+
+// U41b, I2, R4 and R5 on Android: `RnTypedCheck` has the cases, and
+// `RnTypedRandom` compares random work with a plain text. What is kept is
+// cut at a word or a character, and never to nothing; a deletion past it is a
+// key for every two units; and what was composed is not said again after a
+// press.
+#[test]
+fn what_was_typed_is_kept_and_deleted_by_whole_characters() {
+    let there = jdk("javac").arg("-version").output().is_ok_and(|ran| ran.status.success());
+    if !there {
+        assert!(std::env::var_os("RUSTNATIVE_JAVA_REQUIRED").is_none(), "no JDK");
+        eprintln!("skipped: no JDK (set JAVA_HOME)");
+        return;
+    }
+    let host = crate_directory().join("java-host");
+    let classes = std::env::temp_dir().join(format!("rustnative-typed-{}", std::process::id()));
+    let compiled = jdk("javac")
+        .args(["-encoding", "UTF-8", "-d"])
+        .arg(&classes)
+        .arg(host.join("android/icu/text/BreakIterator.java"))
+        .arg(host.join("dev/rustnative/android/RnTypedCheck.java"))
+        .arg(host.join("dev/rustnative/android/RnTypedRandom.java"))
+        .arg(crate_directory().join("java/dev/rustnative/android/RnTyped.java"))
+        .output()
+        .expect("javac runs");
+    let ran = jdk("java")
+        .args(["-Dstdout.encoding=UTF-8", "-cp"])
+        .arg(&classes)
+        .arg("dev.rustnative.android.RnTypedCheck")
+        .output()
+        .expect("java runs");
+    drop(std::fs::remove_dir_all(&classes));
+    assert!(compiled.status.success(), "{}", String::from_utf8_lossy(&compiled.stderr));
+    let said = [ran.stdout, ran.stderr].concat();
+    assert!(ran.status.success(), "{}", String::from_utf8_lossy(&said));
 }

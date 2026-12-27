@@ -79,6 +79,12 @@ final class RnProbe {
         return System.identityHashCode(view);
     }
 
+    /** Hands {@code activity} a press of a key, as its window does. */
+    static boolean key(RnActivity activity, int code, int meta) {
+        return activity.dispatchKeyEvent(new android.view.KeyEvent(0, 0,
+            android.view.KeyEvent.ACTION_DOWN, code, 0, meta));
+    }
+
     /**
      * Pastes {@code text} into {@code field} as its own Paste does. From
      * Android 12 on, what a paste hands the field can be handed to it

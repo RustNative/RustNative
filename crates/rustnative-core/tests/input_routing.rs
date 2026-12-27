@@ -286,3 +286,26 @@ fn input_at_a_disabled_or_hidden_node_never_reaches_update() {
     });
     assert_eq!(log.borrow().len(), 2, "a notification about a hidden node arrives");
 }
+
+// L6-F66, U41b: a tree a browser draws had its caret requests dropped.
+#[test]
+fn a_peer_is_told_the_last_caret_of_the_nodes_it_has_and_no_other_request() {
+    use std::collections::BTreeMap;
+
+    use rustnative_core::wire::WireKeys;
+    let editor = NodeId::from_key("editor");
+    let caret = |node, x| InputRequest::SetCaretArea { node, area: Rect::new(x, 2, 1, 14) };
+    let requests = vec![
+        caret(editor, 3),
+        InputRequest::CapturePointer { node: editor, pointer_id: 1 },
+        caret(NodeId::from_key("gone"), 5),
+        caret(editor, 9),
+    ];
+    let mut carets = BTreeMap::new();
+    let keys = WireKeys::of(&Node::column("editor", []));
+    InputRequest::caret_areas(requests, &keys, &mut carets);
+    assert_eq!(carets, BTreeMap::from([("editor".to_owned(), (9, 2, 1, 14))]));
+    let keys = WireKeys::of(&Node::column("other", []));
+    InputRequest::caret_areas(Vec::new(), &keys, &mut carets);
+    assert!(carets.is_empty(), "its node is gone");
+}

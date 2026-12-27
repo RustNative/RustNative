@@ -58,8 +58,8 @@ final class RnViews {
         long max;
         /** The date Rust last set, as yyyymmdd. */
         int date;
-        /** How often core ended what was composed here ({@link RnInput#restart}). */
-        int ended;
+        /** What the connections of keyboards to this view share. */
+        final RnTyped.Shared typing = new RnTyped.Shared();
         /** Where a finger went down on a custom text target, while it may be a tap. */
         float downX;
         float downY;

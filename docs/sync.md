@@ -251,9 +251,11 @@ Application::new(RemoteView::new(client), window)
 
   The state transfer is tested (`tests/live.rs`).
 - **Protocol.** WebSocket frames of JSON:
-  - client to server: `hello` and `event`;
+  - client to server: `hello`, `event`, and `host` (the window's size and
+    safe area, the sizes of the watched nodes, and the node in focus);
   - server to client: `welcome`, `tree`, `acknowledged` (events were
-    applied and the tree is as it was), and `drain`.
+    applied and the tree is as it was), `watch` (the nodes to measure),
+    `caret` (where an editor that draws its own text draws it), and `drain`.
   - **Migration (layer-solidity U01).** `hello` lost `snapshot` and gained
     `secret` and `sealed`; `welcome` gained `secret`; `tree` and `dom`
     gained `sealed`; `drain`'s `snapshot` became `sealed`. A server never
@@ -287,6 +289,23 @@ Application::new(RemoteView::new(client), window)
   - **Migration (layer-solidity U51).** While old and new instances run side
     by side in the deploy that brings this version, an old one can still lose
     acknowledged events, as before.
+  - **Migration (layer-solidity U41b).** A native `LiveClient` sends host
+    facts. Pass it every event as before: `send` takes
+    `Event::FocusGained` and `Event::FocusLost` now, and the session's
+    components hear them in their place among the other events, every one of
+    them, also those of a time without a connection (the last 64). What is
+    typed or composed then in one node that takes raw text is one event for
+    each stay in it (less than 4,096 bytes each); of a composition the session
+    heard begin it hears the last state and the end too. A session hears `Backspace` from a browser's raw-text editor whether
+    or not it is a declared shortcut, and what is pasted there. A host that
+    wants the session to lay out for its window calls
+    `LiveClient::report_host` with the window's size, its insets, and the
+    size of each node `LiveClient::watched` names; without it the session
+    keeps the medium size class it started with. `WireEvent::Composition` and
+    `ServerFrame::Caret` are new variants, which an exhaustive `match` has to
+    name. An older client passes over a `caret` frame, and an older server
+    acknowledges a `composition` event and does nothing. `LiveClient` passes
+    over `caret` too.
   - The browser client is built (Web milestone H): `LiveIsland` in the
     runtime, with reconnect and the automatic hand-over to the client
     module (`docs/web/wire-format.md`, `pages_in_a_browser`).

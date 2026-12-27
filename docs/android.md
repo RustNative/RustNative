@@ -135,6 +135,25 @@ shortcuts list shows them). Game controllers are `KeyEvent` buttons and
 them. The soft keyboard is the system's: platform text fields keep their
 own, and a focused canvas or column with the text-input role is a custom
 text target whose `InputConnection` reports composition as on the desktops.
+A press of the pointer, or any key that reaches the activity except a modifier
+by itself, a key that sets the keyboard (Caps Lock, the language key, Kana) and
+the system's keys, commits what is being composed there before
+the component hears of it. The keyboard is told what was typed since then: at
+most 99 UTF-16 units, past them the last word, or as many of its last
+characters as fit. A deletion is a `Backspace` for each character of that text.
+Past it nobody knows the characters, and an emoji has two units: there it is a
+`Backspace` for every two units the keyboard asks for, rounded up. So of plain
+letters it deletes fewer than were asked for, on purpose, rather than text
+nobody asked to delete. It is the same for a `Delete` after the caret. The
+keyboard may replace or compose again only what it is told of, and only up to
+the caret: "one" in `one two` it may not change. Asked for that, the target
+gives the keyboard a new connection, on which it knows of no text before the
+caret, and drops what it still says through the old one: the correction is not
+made, and the person sees their text as it was. Letters typed before the new
+connection is there are lost too. This happens once until the
+text or the caret changes. A keyboard that asks for the same again and goes on
+all the same has its text entered at the caret (`one twowon`).
+
 A platform text field reports each step of a composition as its text
 (`Event::TextChanged`), not only the committed text: an Android keyboard
 composes every word it types. This is a declared gap
@@ -400,7 +419,8 @@ settings afterwards however the run ends (screen timeout, accessibility
 services, font scale, night mode), and exits non-zero on any failure and
 on a run that did not complete (`--self-test` checks that verdict without a
 device). Host tests (`cargo test -p rustnative-android`) cover what
-needs no device.
+needs no device; one of them runs Java, with the JDK of `JAVA_HOME` or the
+path, and is skipped without one unless `RUSTNATIVE_JAVA_REQUIRED` is set.
 
 What needs a real process — and a person's gestures — runs on
 `examples/adoption-android`:

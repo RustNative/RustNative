@@ -75,7 +75,7 @@ fn methods() -> Vec<NativeMethod> {
         method("nativeResized", "(JII)V", native_resized as *mut c_void),
         method("nativeInsets", "(J[I)V", native_insets as *mut c_void),
         method("nativeViewEvent", "(JIIJJLjava/lang/String;)V", native_view_event as *mut c_void),
-        method("nativeKey", "(JIIIIII)Z", native_key as *mut c_void),
+        method("nativeKey", "(JIIIIIIZ)Z", native_key as *mut c_void),
         method("nativePointer", "(JII[I[I[FIIJ)Z", native_pointer as *mut c_void),
         method("nativeBack", "(JIFI)Z", native_back as *mut c_void),
         method("nativeGamepad", "(JIII[F)Z", native_gamepad as *mut c_void),
@@ -221,11 +221,20 @@ extern "system" fn native_key(
     unicode: jint,
     repeat: jint,
     source: jint,
+    aside: jboolean,
 ) -> jboolean {
     let taken = super::guard("nativeKey", || {
         crate::backend::key(
             window(window_id),
-            crate::input::KeyFrame { action, key_code, meta, unicode, repeat, source },
+            crate::input::KeyFrame {
+                action,
+                key_code,
+                meta,
+                unicode,
+                repeat,
+                source,
+                aside: aside == JNI_TRUE,
+            },
         )
     });
     if taken { JNI_TRUE } else { JNI_FALSE }

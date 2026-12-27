@@ -18,6 +18,24 @@
 
 "use strict";
 
+const { abs, floor, fround, imul, max: maxOf, min: minOf, tan, trunc } = Math;
+/** @param {string} id @returns {any} */
+const byId = (id) => document.getElementById(id);
+/// Whether the browser has the global `name`.
+/** @param {string} name */
+const has = (name) => name in globalThis;
+const json = JSON.stringify;
+/** @type {(value: any) => value is string} */
+const isText = (value) => typeof value === "string";
+/// The whole address of `url` on this page.
+/** @param {string} url */
+const local = (url) => new URL(url, location.href);
+/** @param {string} url */
+const fetchPage = (url) => fetch(url, { headers: { accept: "text/html" }, credentials: "same-origin" });
+/// Which modifier keys `event` says are held.
+/** @param {any} event */
+const modifiersOf = ({ shiftKey: shift, ctrlKey: ctrl, altKey: alt, metaKey: meta }) => ({ shift, ctrl, alt, meta });
+
 // ---------------------------------------------------------------- hash --
 
 /** @param {string} text */
@@ -25,13 +43,13 @@ export function cyrb53(text) {
   let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
   for (let i = 0; i < text.length; i++) {
     const ch = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
+    h1 = imul(h1 ^ ch, 2654435761);
+    h2 = imul(h2 ^ ch, 1597334677);
   }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507);
-  h1 ^= Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507);
-  h2 ^= Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  h1 = imul(h1 ^ (h1 >>> 16), 2246822507);
+  h1 ^= imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = imul(h2 ^ (h2 >>> 16), 2246822507);
+  h2 ^= imul(h1 ^ (h1 >>> 13), 3266489909);
   return 4294967296 * (2097151 & h2) + (h1 >>> 0);
 }
 
@@ -80,16 +98,16 @@ export function sub(a, b, kind) { return inRange(a - b, kind, "subtract"); }
 /** @param {any} a @param {any} b @param {string} kind */
 export function mul(a, b, kind) {
   const product = a * b;
-  if (Math.abs(product) > MAX_SAFE) panic("attempt to multiply with overflow");
+  if (abs(product) > MAX_SAFE) panic("attempt to multiply with overflow");
   return inRange(product, kind, "multiply");
 }
 /** @param {any} a @param {any} b @param {string} kind */
 export function div(a, b, kind) {
   if (b === 0) panic("attempt to divide by zero");
-  if (Math.abs(a) > 2147483647 || Math.abs(b) > 2147483647) {
+  if (abs(a) > 2147483647 || abs(b) > 2147483647) {
     return inRange(Number(BigInt(a) / BigInt(b)), kind, "divide");
   }
-  return inRange(Math.trunc(a / b), kind, "divide");
+  return inRange(trunc(a / b), kind, "divide");
 }
 /** @param {any} a @param {any} b @param {string} kind */
 export function rem(a, b, kind) {
@@ -120,11 +138,11 @@ export function castInt(value, kind, from) {
     if (Number.isNaN(value)) return 0;
     if (bits === 64) {
       const [min, max] = FULL[kind];
-      const truncated = Number.isFinite(value) ? BigInt(Math.trunc(value)) : value > 0 ? max : min;
+      const truncated = Number.isFinite(value) ? BigInt(trunc(value)) : value > 0 ? max : min;
       result = Number(truncated < min ? min : truncated > max ? max : truncated);
     } else {
       const range = RANGES[kind];
-      result = Math.min(range[1], Math.max(range[0], Math.trunc(value)));
+      result = minOf(range[1], maxOf(range[0], trunc(value)));
     }
   } else {
     if (from === "bool") value = value ? 1 : 0;
@@ -132,14 +150,14 @@ export function castInt(value, kind, from) {
     const wide = BigInt(value);
     result = Number(SIGNED[kind] ? BigInt.asIntN(bits, wide) : BigInt.asUintN(bits, wide));
   }
-  if (Math.abs(result) > MAX_SAFE) panic("attempt to cast with overflow");
+  if (abs(result) > MAX_SAFE) panic("attempt to cast with overflow");
   return result + 0;
 }
 
 /** @param {any} value @param {string} kind */
 export function castFloat(value, kind) {
   if (typeof value === "boolean") value = value ? 1 : 0;
-  return kind === "f32" ? Math.fround(value) : value;
+  return kind === "f32" ? fround(value) : value;
 }
 
 /** @param {any} value */
@@ -161,15 +179,15 @@ export function float(value, kind) {
     // At a power of two the interval above is twice as wide as below, so
     // where the nearest decimal of a length lies below and does not read
     // back, the next one up may. Elsewhere it is farther than the nearest.
-    const magnitude = Math.abs(value);
+    const magnitude = abs(value);
     const power = magnitude === 2 ** Math.round(Math.log2(magnitude));
     for (let precision = 1; precision <= 9; precision++) {
       text = value.toPrecision(precision);
-      if (Math.fround(Number(text)) === value) break;
-      if (power && Math.abs(Number(text)) < magnitude) {
-        const [digits, exponent] = Math.abs(Number(text)).toExponential(precision - 1).replace(".", "").split("e");
+      if (fround(Number(text)) === value) break;
+      if (power && abs(Number(text)) < magnitude) {
+        const [digits, exponent] = abs(Number(text)).toExponential(precision - 1).replace(".", "").split("e");
         const up = `${value < 0 ? "-" : ""}${Number(digits) + 1}e${Number(exponent) - precision + 1}`;
-        if (Math.fround(Number(up)) === value) { text = up; break; }
+        if (fround(Number(up)) === value) { text = up; break; }
       }
     }
     text = String(Number(text));
@@ -179,7 +197,7 @@ export function float(value, kind) {
     // one and Rust the one away from zero, as `toPrecision` does. A tie is
     // m / 2^s whose exact decimal has 17 or 18 digits (so s <= 25), written
     // in 16 or 17 digits; JavaScript has then picked an even last digit.
-    if (!Number.isInteger(value) && Math.abs(value) >= 2 ** -25) {
+    if (!Number.isInteger(value) && abs(value) >= 2 ** -25) {
       const digits = text.replace(/e.*|\D/g, "").replace(/^0+|0+$/g, "");
       if (digits.length >= 16 && digits.charCodeAt(digits.length - 1) % 2 === 0) {
         const away = value.toPrecision(digits.length);
@@ -216,7 +234,7 @@ export function fixed(value, precision) {
   if (!Number.isFinite(value)) return value > 0 ? "inf" : "-inf";
   const negative = value < 0 || Object.is(value, -0);
   const view = new DataView(new ArrayBuffer(8));
-  view.setFloat64(0, Math.abs(value));
+  view.setFloat64(0, abs(value));
   const bits = view.getBigUint64(0);
   const exponentBits = Number((bits >> 52n) & 0x7ffn);
   let mantissa = bits & 0xfffffffffffffn;
@@ -246,7 +264,7 @@ export function display(value, kind) {
   if (kind === "f64" || kind === "f32") return float(value, kind);
   if (typeof value === "number") return Number.isInteger(value) ? String(value + 0) : float(value, "f64");
   if (typeof value === "boolean") return value ? "true" : "false";
-  if (typeof value === "string") return value;
+  if (isText(value)) return value;
   if (value && typeof value === "object" && value.__display) return value.__display();
   return String(value);
 }
@@ -304,7 +322,7 @@ export function pad(text, spec, numeric) {
   const align = spec.align ?? (numeric ? ">" : "<");
   if (align === "<") return text + fill.repeat(missing);
   if (align === ">") return fill.repeat(missing) + text;
-  const left = Math.floor(missing / 2);
+  const left = floor(missing / 2);
   return fill.repeat(left) + text + fill.repeat(missing - left);
 }
 
@@ -365,7 +383,7 @@ export function isAlphanumeric(ch) { return isAlphabetic(ch) || isNumeric(ch); }
 export function compareStrings(a, b) {
   /** @type {any} */
   const left = [...a], right = [...b];
-  for (let i = 0; i < Math.min(left.length, right.length); i++) {
+  for (let i = 0; i < minOf(left.length, right.length); i++) {
     const difference = left[i].codePointAt(0) - right[i].codePointAt(0);
     if (difference !== 0) return difference < 0 ? -1 : 1;
   }
@@ -375,9 +393,9 @@ export function compareStrings(a, b) {
 /// `a.cmp(b)` for numbers, strings, booleans, and arrays of them.
 /** @param {any} a @param {any} b @returns {any} */
 export function cmp(a, b) {
-  if (typeof a === "string") return compareStrings(a, b);
+  if (isText(a)) return compareStrings(a, b);
   if (Array.isArray(a)) {
-    for (let i = 0; i < Math.min(a.length, b.length); i++) {
+    for (let i = 0; i < minOf(a.length, b.length); i++) {
       const order = cmp(a[i], b[i]);
       if (order !== 0) return order;
     }
@@ -411,7 +429,7 @@ export function parseFloat_(text, kind) {
   if (/^-?(inf|infinity)$/.test(lower)) value = lower.startsWith("-") ? -Infinity : Infinity;
   else if (/^-?nan$/.test(lower)) value = NaN;
   else value = Number(text);
-  return { Ok: kind === "f32" ? Math.fround(value) : value };
+  return { Ok: kind === "f32" ? fround(value) : value };
 }
 
 /** @param {string} text */
@@ -439,7 +457,7 @@ export function errorText(error) {
 export function clone(value) {
   if (value === null || typeof value !== "object") return value;
   if (typeof structuredClone === "function") return structuredClone(value);
-  return decoded(JSON.stringify(value));
+  return decoded(json(value));
 }
 
 /** @param {any} a @param {any} b @returns {any} */
@@ -500,7 +518,7 @@ export function debugError(error) {
 /// `a.abs_diff(b)`: beyond ±(2^53 − 1) an overflow, as in `rt` (L7-F12).
 /** @param {any} a @param {any} b @param {string} kind */
 export function absDiff(a, b, kind) {
-  const difference = Math.abs(a - b);
+  const difference = abs(a - b);
   if (difference > MAX_SAFE) panic("attempt to subtract with overflow");
   return castInt(difference, kind, "int");
 }
@@ -514,7 +532,7 @@ export function sum(values, kind) {
   const float = kind === "f32" || kind === "f64";
   let total = float ? -0 : 0;
   for (const value of values) {
-    total = !float ? add(total, value, kind) : kind === "f32" ? Math.fround(total + value) : total + value;
+    total = !float ? add(total, value, kind) : kind === "f32" ? fround(total + value) : total + value;
   }
   return total;
 }
@@ -571,7 +589,11 @@ export class It {
     return { next: () => { const x = this.next(); return x === END ? { done: true, value: undefined } : { done: false, value: x }; } };
   }
   /** @param {any} f */
-  map(f) { return new It(() => { const x = this.next(); return x === END ? END : f(x); }, () => { const x = this.back(); return x === END ? END : f(x); }, () => this.size()); }
+  map(f) {
+    /** @param {unknown} x */
+    const of = (x) => (x === END ? END : f(x));
+    return new It(() => of(this.next()), () => of(this.back()), () => this.size());
+  }
   /** @param {any} f */
   filter(f) {
     /** @param {() => any} step */
@@ -590,24 +612,22 @@ export class It {
   flatMap(f, option) {
     /** @param {unknown} x */
     const inner = (x) => { const y = f(x); return option ? it(y === null ? [] : [y]) : it(y); };
-    let front = /** @type {any} */ (null), rear = /** @type {any} */ (null);
-    const next = () => {
+    /// The inner iterators begun at the front and at the back.
+    /** @type {any[]} */
+    const begun = [null, null];
+    /** @param {number} at @param {"next" | "back"} way */
+    const pull = (at, way) => () => {
       for (;;) {
-        if (front) { const x = front.next(); if (x !== END) return x; front = null; }
-        const outer = this.next();
-        if (outer === END) { if (!rear) return END; const x = rear.next(); if (x === END) rear = null; return x; }
-        front = inner(outer);
+        if (begun[at]) { const x = begun[at][way](); if (x !== END) return x; begun[at] = null; }
+        const outer = this[way]();
+        if (outer !== END) { begun[at] = inner(outer); continue; }
+        const rest = begun[1 - at];
+        const x = rest ? rest[way]() : END;
+        if (x === END) begun[1 - at] = null;
+        return x;
       }
     };
-    const back = () => {
-      for (;;) {
-        if (rear) { const x = rear.back(); if (x !== END) return x; rear = null; }
-        const outer = this.back();
-        if (outer === END) { if (!front) return END; const x = front.back(); if (x === END) front = null; return x; }
-        rear = inner(outer);
-      }
-    };
-    return new It(next, back);
+    return new It(pull(0, "next"), pull(1, "back"));
   }
   enumerate() {
     let count = 0;
@@ -621,7 +641,7 @@ export class It {
   /** @param {any} n */
   skip(n) {
     const skipFront = () => { for (; n > 0; n--) if (this.next() === END) { n = 0; return; } };
-    const size = () => Math.max(0, this.size() - n);
+    const size = () => maxOf(0, this.size() - n);
     return new It(() => { skipFront(); return this.next(); }, () => (size() > 0 ? this.back() : END), size);
   }
   /** @param {any} n */
@@ -630,12 +650,12 @@ export class It {
       () => { if (n === 0) return END; n--; return this.next(); },
       () => {
         if (n === 0) return END;
-        const extra = Math.max(0, this.size() - n);
+        const extra = maxOf(0, this.size() - n);
         n--;
         for (let i = 0; i < extra; i++) if (this.back() === END) return END;
         return this.back();
       },
-      () => Math.min(n, this.size()),
+      () => minOf(n, this.size()),
     );
   }
   /** @param {any} step */
@@ -646,7 +666,7 @@ export class It {
     const nth = (pull, k) => { for (let i = 0; i < k; i++) if (pull() === END) return END; return pull(); };
     const size = () => {
       const n = this.size();
-      return first ? (n === 0 ? 0 : 1 + Math.floor((n - 1) / step)) : Math.floor(n / step);
+      return first ? (n === 0 ? 0 : 1 + floor((n - 1) / step)) : floor(n / step);
     };
     return new It(
       () => { const k = first ? 0 : step - 1; first = false; return nth(() => this.next(), k); },
@@ -680,27 +700,27 @@ export class It {
         const x = this.back(), y = b.back();
         return x === END || y === END ? END : [x, y];
       },
-      () => Math.min(this.size(), b.size()),
+      () => minOf(this.size(), b.size()),
     );
   }
   cloned() { return this.map(clone); }
   count() { let n = 0; while (this.next() !== END) n++; return n; }
-  last() { let last = null; for (let x = this.next(); x !== END; x = this.next()) last = x; return last; }
+  last() { let last = null; for (const x of this) last = x; return last; }
   /** @param {any} n */
   nth(n) { for (let i = 0; i < n; i++) if (this.next() === END) return null; const x = this.next(); return x === END ? null : x; }
   /** @param {any} f */
-  any(f) { for (let x = this.next(); x !== END; x = this.next()) if (f(x)) return true; return false; }
+  any(f) { for (const x of this) if (f(x)) return true; return false; }
   /** @param {any} f */
-  all(f) { for (let x = this.next(); x !== END; x = this.next()) if (!f(x)) return false; return true; }
+  all(f) { for (const x of this) if (!f(x)) return false; return true; }
   /** @param {any} f */
-  find(f) { for (let x = this.next(); x !== END; x = this.next()) if (f(x)) return x; return null; }
+  find(f) { for (const x of this) if (f(x)) return x; return null; }
   /** @param {any} f */
   position(f) { let i = 0; for (let x = this.next(); x !== END; x = this.next(), i++) if (f(x)) return i; return null; }
   /** @param {unknown} initial @param {any} f */
-  fold(initial, f) { let acc = initial; for (let x = this.next(); x !== END; x = this.next()) acc = f(acc, x); return acc; }
+  fold(initial, f) { let acc = initial; for (const x of this) acc = f(acc, x); return acc; }
   /** @param {any} f */
-  forEach(f) { for (let x = this.next(); x !== END; x = this.next()) f(x); }
-  collect() { const out = []; for (let x = this.next(); x !== END; x = this.next()) out.push(x); return out; }
+  forEach(f) { for (const x of this) f(x); }
+  collect() { return [...this]; }
 }
 
 /// An iterator over an array (read live, as a borrowed slice is), or
@@ -736,7 +756,7 @@ export function range(start, end, inclusive = false) {
   return new It(
     () => (front < rear ? front++ : END),
     () => (front < rear ? --rear : END),
-    () => Math.max(0, rear - front),
+    () => maxOf(0, rear - front),
   );
 }
 
@@ -746,7 +766,7 @@ export function range(start, end, inclusive = false) {
 /// with one key.
 /** @param {unknown} value */
 export function tag(value) {
-  if (typeof value === "string") return value;
+  if (isText(value)) return value;
   if (value && typeof value === "object") return Object.keys(value)[0];
   return null;
 }
@@ -771,7 +791,7 @@ export function round(value) { return value < 0 ? -Math.round(-value) : Math.rou
 /** @param {any} value */
 export function signum(value) { return Number.isNaN(value) ? NaN : value > 0 || Object.is(value, 0) ? 1 : -1; }
 /** @param {any} value */
-export function fract(value) { return value - Math.trunc(value); }
+export function fract(value) { return value - trunc(value); }
 // `f64::min`/`max`: for 0.0 and -0.0 Rust leaves either answer open; this
 // is what it gives on x86-64 (`minsd`/`maxsd`: the second operand when equal).
 /** @param {any} a @param {any} b */
@@ -803,7 +823,7 @@ export function clamp(value, min, max, float) {
     return value < min ? min : value > max ? max : value;
   }
   if (min > max) panic(`min > max. min = ${min}, max = ${max}`);
-  return Math.min(max, Math.max(min, value));
+  return minOf(max, maxOf(min, value));
 }
 
 /// A float as `{:?}` writes it: like `Display`, with `.0` on whole
@@ -814,7 +834,7 @@ export function debugFloat(value, kind = "f64") {
     const text = float(value, kind);
     return value === 0 ? text + ".0" : text;
   }
-  const magnitude = Math.abs(value);
+  const magnitude = abs(value);
   if (magnitude < 1e-4 || magnitude >= 1e16) {
     // `float`'s own digits, moved into exponent form without rounding again.
     /** @type {any} */
@@ -844,6 +864,13 @@ function exact(operation, a, b) {
 function bounds(kind) {
   return FULL[kind] ?? RANGES[kind].map(BigInt);
 }
+/// `result` of `operation`, which fits the type, as a number: an overflow
+/// beyond ±(2^53 − 1).
+/** @param {string} operation @param {bigint} result */
+function safe(operation, result) {
+  if (result > BigInt(MAX_SAFE) || result < -BigInt(MAX_SAFE)) panic(`attempt to ${WORDS[operation]} with overflow`);
+  return Number(result) + 0;
+}
 
 /// `a.checked_op(b)`: `null` where Rust's is `None` (beyond the type), and,
 /// as `rt::Checked` makes it in Rust, an overflow where the result fits the
@@ -853,9 +880,7 @@ export function checked(operation, a, b, kind) {
   if (operation in WORDS) {
     const result = exact(operation, a, b);
     const [min, max] = bounds(kind);
-    if (result < min || result > max) return null;
-    if (result > BigInt(MAX_SAFE) || result < -BigInt(MAX_SAFE)) panic(`attempt to ${WORDS[operation]} with overflow`);
-    return Number(result) + 0;
+    return result < min || result > max ? null : safe(operation, result);
   }
   try { return OPERATIONS[operation](a, b, kind); } catch (error) { if (error instanceof Panic) return null; throw error; }
 }
@@ -865,16 +890,14 @@ export function checked(operation, a, b, kind) {
 /** @param {string} operation @param {unknown} a @param {unknown} b @param {string} kind */
 export function saturating(operation, a, b, kind) {
   const [min, max] = bounds(kind);
-  let result = exact(operation, a, b);
-  result = result < min ? min : result > max ? max : result;
-  if (result > BigInt(MAX_SAFE) || result < -BigInt(MAX_SAFE)) panic(`attempt to ${WORDS[operation]} with overflow`);
-  return Number(result) + 0;
+  const result = exact(operation, a, b);
+  return safe(operation, result < min ? min : result > max ? max : result);
 }
 
 /** @param {unknown} a @param {any} b @param {string} kind */
 export function remEuclid(a, b, kind) {
   const r = rem(a, b, kind);
-  return r < 0 ? add(r, Math.abs(b), kind) : r;
+  return r < 0 ? add(r, abs(b), kind) : r;
 }
 
 /// `Iterator::step_by`: every `step`th item from the first; a zero step is
@@ -923,7 +946,7 @@ export function product(values, kind) {
   const float = kind === "f32" || kind === "f64";
   let total = 1;
   for (const value of values) {
-    total = !float ? mul(total, value, kind) : kind === "f32" ? Math.fround(total * value) : total * value;
+    total = !float ? mul(total, value, kind) : kind === "f32" ? fround(total * value) : total * value;
   }
   return total;
 }
@@ -959,7 +982,7 @@ export function insets(top, end, bottom, start) { return { top, end, bottom, sta
 export function constrain(constraints, field, value) {
   /** @type {Record<string, any>} */
   const next = { ...constraints };
-  value = Math.max(0, value);
+  value = maxOf(0, value);
   if (field === "min_width" || field === "min_height") {
     next[field] = value;
     const max = field === "min_width" ? "max_width" : "max_height";
@@ -973,7 +996,7 @@ export function constrain(constraints, field, value) {
 
 /** @param {any} placement @param {any} rows @param {number} columns */
 export function span(placement, rows, columns) {
-  return { ...placement, row_span: Math.max(1, rows), column_span: Math.max(1, columns) };
+  return { ...placement, row_span: maxOf(1, rows), column_span: maxOf(1, columns) };
 }
 
 /** @param {any} role */
@@ -984,8 +1007,8 @@ export function a11yOf(role) {
 
 /** @param {any} info @param {number} min @param {number} max @param {any} current */
 export function a11yRange(info, min, max, current) {
-  const low = Math.min(min, max), high = Math.max(max, min);
-  info.value = { range: [Math.fround(min), Math.fround(max), Math.fround(Math.min(Math.max(current, low), high)), 1] };
+  const low = minOf(min, max), high = maxOf(max, min);
+  info.value = { range: [fround(min), fround(max), fround(minOf(maxOf(current, low), high)), 1] };
   return info;
 }
 
@@ -1006,16 +1029,13 @@ export function dateText(value) {
 
 // ------------------------------------------- CSS (mirror of css.rs) ----
 
-/** @param {any} value */
-function roundHalfAway(value) { return value < 0 ? -Math.round(-value) : Math.round(value); }
-
 /// A number with at most three decimals and no trailing zeros.
 /** @param {any} value */
 export function fixed3(value) {
-  const milli = roundHalfAway(value * 1000);
+  const milli = round(value * 1000);
   const sign = milli < 0 ? "-" : "";
-  const magnitude = Math.abs(milli);
-  const whole = Math.floor(magnitude / 1000);
+  const magnitude = abs(milli);
+  const whole = floor(magnitude / 1000);
   const fraction = magnitude % 1000;
   if (fraction === 0) return sign + whole;
   return sign + whole + "." + String(fraction).padStart(3, "0").replace(/0+$/, "");
@@ -1039,17 +1059,11 @@ function insetCss(property, value) {
   return `${property}-block:${value.top}px ${value.bottom}px;${property}-inline:${value.start}px ${value.end}px;`;
 }
 
-/** @param {any} value */
-function mode(value) {
-  if (value === "Auto" || value === "Fill") return value;
-  return { Fixed: value.Fixed };
-}
-
 // A fixed size in CSS pixels, saturating at i32::MAX as `SizeMode::px`
 // does, so a size past it reads as css.rs writes it.
 /** @param {any} fixed */
 function px(fixed) {
-  return Math.min(fixed, 2147483647);
+  return minOf(fixed, 2147483647);
 }
 
 /** @param {string} property @param {any} size */
@@ -1073,7 +1087,7 @@ function crossAxis(property, size, alignment) {
 /** @param {any} layout @param {any} flow @param {any} container */
 export function layoutCss(layout, flow, container) {
   let out = "";
-  const width = mode(layout.width), height = mode(layout.height);
+  const { width, height } = layout;
   if (flow.t === "column") {
     out += mainAxis("height", height);
     out += crossAxis("width", width, layout.align_self ?? flow.a);
@@ -1086,7 +1100,7 @@ export function layoutCss(layout, flow, container) {
     }
     const placement = layout.grid;
     if (placement) {
-      out += `grid-area:${placement.row + 1} / ${placement.column + 1} / span ${Math.max(1, placement.row_span)} / span ${Math.max(1, placement.column_span)};`;
+      out += `grid-area:${placement.row + 1} / ${placement.column + 1} / span ${maxOf(1, placement.row_span)} / span ${maxOf(1, placement.column_span)};`;
     }
   } else {
     out += height.Fixed !== undefined ? `flex:0 0 auto;height:${px(height.Fixed)}px;` : "flex:1 0 auto;";
@@ -1101,15 +1115,15 @@ export function layoutCss(layout, flow, container) {
   if (container.t === "linear") {
     const style = container.style;
     out += insetCss("padding", style.padding);
-    out += `gap:${Math.max(0, style.gap)}px;align-items:${ALIGN[style.align_items]};overflow:${OVERFLOW[style.overflow]};`;
+    out += `gap:${maxOf(0, style.gap)}px;align-items:${ALIGN[style.align_items]};overflow:${OVERFLOW[style.overflow]};`;
   } else if (container.t === "grid") {
     const grid = container.grid;
     /** @param {any[]} list */
-    const tracks = (list) => list.map((/** @type {any} */ track) => (track === "Auto" ? "auto" : track.Fixed !== undefined ? `${Math.max(0, track.Fixed)}px` : `${track.Fraction}fr`)).join(" ");
+    const tracks = (list) => list.map((/** @type {any} */ track) => (track === "Auto" ? "auto" : track.Fixed !== undefined ? `${maxOf(0, track.Fixed)}px` : `${track.Fraction}fr`)).join(" ");
     if (grid.columns.length) out += `grid-template-columns:${tracks(grid.columns)};`;
     if (grid.rows.length) out += `grid-template-rows:${tracks(grid.rows)};`;
     out += insetCss("padding", grid.padding);
-    out += `gap:${Math.max(0, grid.gap)}px;`;
+    out += `gap:${maxOf(0, grid.gap)}px;`;
   }
   return out;
 }
@@ -1141,7 +1155,7 @@ const STATE_SELECTORS = [["hover", ":hover"], ["focus", ":focus"], ["active", ":
 /** @param {unknown} style @param {any} states @param {any} opacity @param {any} cursor */
 export function visualRules(style, states, opacity, cursor) {
   let normal = visualDeclarations(style);
-  if (Math.abs(Math.fround(opacity) - 1) > 1.1920929e-7) normal += `opacity:${fixed3(opacity)};`;
+  if (abs(fround(opacity) - 1) > 1.1920929e-7) normal += `opacity:${fixed3(opacity)};`;
   if (cursor) normal += `cursor:${CURSORS[cursor]};`;
   let rules = normal ? `&{${normal}}` : "";
   for (const [state, selector] of STATE_SELECTORS) {
@@ -1163,7 +1177,7 @@ function implies(condition, other) {
 
 /** @param {any} condition */
 function conditionKey(condition) {
-  return JSON.stringify([condition.state ?? null, condition.scheme ?? null, condition.min ?? null, condition.dir ?? null, condition.motion ?? null, condition.pointer ?? null]);
+  return json([condition.state ?? null, condition.scheme ?? null, condition.min ?? null, condition.dir ?? null, condition.motion ?? null, condition.pointer ?? null]);
 }
 
 /** @type {any[]} */
@@ -1193,7 +1207,7 @@ function conjoin(a, b) {
   const out = {};
   for (const part of CONDITION_PARTS) {
     const x = a[part] ?? null, y = b[part] ?? null;
-    if (part === "min") out.min = x === null ? y : y === null ? x : Math.max(x, y);
+    if (part === "min") out.min = x === null ? y : y === null ? x : maxOf(x, y);
     else if (x !== null && y !== null && x !== y) return null;
     else out[part] = x ?? y;
   }
@@ -1274,8 +1288,8 @@ export function nodeRules(layout, flow, sets, display) {
   if (contextual.length === 0) return null;
   let rules = "";
   for (const condition of conjunctions(contextual.map((entry) => entry.c))) {
-    let width = sizeValueOf(mode(layout.width));
-    let height = sizeValueOf(mode(layout.height));
+    let width = sizeValueOf(layout.width);
+    let height = sizeValueOf(layout.height);
     let alignSelf = layout.align_self ?? null;
     /** @type {any} */
     let shown;
@@ -1341,17 +1355,17 @@ const URL_SCHEMES = ["http", "https", "mailto", "tel"];
 /// with no control character and no space at either end. Otherwise null.
 /** @param {string} text */
 export function safeUrl(text) {
-  if (typeof text !== "string" || /[\u0000-\u001f\u007f-\u009f]/.test(text) || text.startsWith(" ") || text.endsWith(" ")) return null;
+  if (!isText(text) || /[\u0000-\u001f\u007f-\u009f]/.test(text) || text.startsWith(" ") || text.endsWith(" ")) return null;
   const at = text.search(/[:/?#]/);
   if (at < 0 || text[at] !== ":") return text;
   return URL_SCHEMES.includes(text.slice(0, at).toLowerCase()) ? text : null;
 }
 
-const ADDRESS_ATTRIBUTES = new Set(["href", "src", "action", "formaction", "xlink:href", "poster", "cite", "background", "ping", "manifest", "data", "codebase"]);
+const ADDRESS_ATTRIBUTES = new Set("href src action formaction xlink:href poster cite background ping manifest data codebase".split(" "));
 
 /// What attribute `name` of a `tag` element may be set to, or null to
 /// leave it out — `html::attribute`.
-const REFUSED_TAGS = new Set(["script", "style", "base", "meta", "link", "iframe", "frame", "frameset", "object", "embed", "applet", "portal", "noscript", "template", "animate", "set", "animatemotion", "animatetransform", "discard"]);
+const REFUSED_TAGS = new Set("script style base meta link iframe frame frameset object embed applet portal noscript template animate set animatemotion animatetransform discard".split(" "));
 
 /// The tag an element is created as — `html::tag_of`: `span` for a tag
 /// that is not a plain name or that runs, loads, or animates by itself.
@@ -1379,35 +1393,10 @@ function setAttr(element, name, value) {
 const NATIVE_FOCUSABLE = new Set(["button", "input", "select", "textarea", "a"]);
 const FORM_CONTROLS = new Set(["button", "input", "select", "textarea"]);
 
-/** @param {string} tag @param {string} type @param {unknown} sized */
-function nativeRole(tag, type, sized) {
-  switch (tag) {
-    case "span": case "label": return "Label";
-    case "button": return "Button";
-    case "input":
-      return (/** @type {any} */ ({ checkbox: "CheckBox", radio: "RadioButton", range: "Slider", number: "SpinButton" }))[type] ?? "TextInput";
-    case "textarea": return "TextInput";
-    case "progress": return "ProgressBar";
-    case "select": return sized ? "List" : "ComboBox";
-    case "hr": return "Separator";
-    case "a": return "Link";
-    case "img": return "Image";
-    case "ul": return "List";
-    case "li": return "ListItem";
-    case "dialog": return "Dialog";
-    case "h1": case "h2": case "h3": case "h4": case "h5": case "h6": return "Heading" + tag[1];
-    default: return "None";
-  }
-}
-
+/// The ARIA role of a framework role: its name in lower case, but for these
+/// (`dom::aria_role`).
 /** @type {Record<string, any>} */
-const ARIA_ROLES = {
-  Button: "button", TextInput: "textbox", Group: "group", CheckBox: "checkbox", RadioButton: "radio", Slider: "slider",
-  ProgressBar: "progressbar", List: "list", ListItem: "listitem", TabList: "tablist", Tab: "tab", TabPanel: "tabpanel",
-  Heading: "heading", Image: "img", Canvas: "img", Link: "link", Dialog: "dialog", Toolbar: "toolbar", Menu: "menu",
-  MenuItem: "menuitem", Tree: "tree", TreeItem: "treeitem", Table: "table", Cell: "cell", Status: "status",
-  ComboBox: "combobox", SpinButton: "spinbutton", Separator: "separator", Alert: "alert",
-};
+const ARIA_ROLES = { None: null, Label: null, ScrollView: null, TextInput: "textbox", RadioButton: "radio", Image: "img", Canvas: "img" };
 
 /// A node's gesture policy as the page states it (`data-gestures`), when it
 /// takes pointer input or gestures itself — the browser's side of the
@@ -1463,19 +1452,21 @@ export class Realizer {
 
   /** @param {any} node @param {unknown} flow */
   placed(node, flow) {
+    /** @param {any} element @param {string} kind @param {string} native @param {any} [text] */
+    const leaf = (element, kind, native, text = null) => this.decorate(element, node, flow, kind, { t: "none" }, native, text);
     switch (node.kind) {
       case "label": {
         const level = node.a11y.role === "Heading" && node.a11y.level >= 1 && node.a11y.level <= 6 ? node.a11y.level : 0;
         const element = el(level ? "h" + level : "span", {}, node.text);
-        return this.decorate(element, node, flow, "rn-label", { t: "none" }, level ? "Heading" + level : "Label", node.text);
+        return leaf(element, "rn-label", level ? "Heading" + level : "Label", node.text);
       }
       case "button": {
         const element = el("button", { type: "button" }, node.text);
-        return this.decorate(element, node, flow, "rn-button", { t: "none" }, "Button", node.text);
+        return leaf(element, "rn-button", "Button", node.text);
       }
       case "input": {
         const element = el("input", { type: node.masked ? "password" : "text", name: node.k, value: node.value });
-        return this.decorate(element, node, flow, "rn-input", { t: "none" }, "TextInput", null);
+        return leaf(element, "rn-input", "TextInput");
       }
       case "tabs": {
         const id = this.elementId(node.k);
@@ -1484,17 +1475,17 @@ export class Realizer {
           const selected = index === node.selected;
           element.c.push(el("button", { type: "button", role: "tab", id: `${id}.${index}`, "aria-selected": selected, tabindex: selected ? 0 : -1, "data-i": index }, label));
         });
-        return this.decorate(element, node, flow, "rn-tabs", { t: "none" }, "TabList", null);
+        return leaf(element, "rn-tabs", "TabList");
       }
       case "control": return this.control(node, flow);
       case "canvas": {
         const element = el("div", {}, node.svg);
-        return this.decorate(element, node, flow, "rn-canvas", { t: "none" }, "None", null);
+        return leaf(element, "rn-canvas", "None");
       }
       case "surface": {
         const element = el("div");
         if (node.foreign) setAttr(element, "data-foreign", node.foreign);
-        return this.decorate(element, node, flow, "rn-surface", { t: "none" }, "None", null);
+        return leaf(element, "rn-surface", "None");
       }
       case "grid": {
         const element = el("div");
@@ -1527,14 +1518,14 @@ export class Realizer {
       classes = kind + " rn-vlist";
       const { item_count: count, extent: { Fixed, Estimated }, overscan } = node.virt, extent = Fixed ?? Estimated;
       const [axis, property] = node.virt.axis === "Horizontal" ? ["row", "width"] : ["column", "height"];
-      const first = realized.length ? Math.min(...realized) : 0;
-      const end = realized.length ? Math.max(...realized) + 1 : 0;
-      const total = Math.min(extent * count, 2 ** 53), long = total > LONGEST;
-      const [start, stop] = [first, end].map((index) => Math.min(extent * index, total));
+      const first = realized.length ? minOf(...realized) : 0;
+      const end = realized.length ? maxOf(...realized) + 1 : 0;
+      const total = minOf(extent * count, 2 ** 53), long = total > LONGEST;
+      const [start, stop] = [first, end].map((index) => minOf(extent * index, total));
       // A longer list's spacers are cut, and its items are placed from an
       // origin in its content (`scrolledTo`).
-      const origin = long ? Math.max(0, Math.floor(start / 2 ** 20) - 1) * 2 ** 20 : 0;
-      const after = Math.min(total - stop, long ? Math.max(0, LONGEST - (stop - origin)) : total);
+      const origin = long ? maxOf(0, floor(start / 2 ** 20) - 1) * 2 ** 20 : 0;
+      const after = minOf(total - stop, long ? maxOf(0, LONGEST - (stop - origin)) : total);
       /** @param {number} length */
       const spacer = (length) => el("div", { "aria-hidden": true, class: `rn rn-spacer ${this.sheet.layout(`${property}:${length}px;`) ?? ""}` });
       element.c.push(spacer(start - origin), ...items, spacer(after));
@@ -1551,8 +1542,8 @@ export class Realizer {
   /** @param {any} node @param {unknown} flow */
   control(node, flow) {
     const control = node.control;
-    const kind = typeof control === "string" ? control : Object.keys(control)[0];
-    const data = typeof control === "string" ? {} : control[kind];
+    const kind = /** @type {string} */ (tag(control));
+    const data = isText(control) ? {} : control[kind];
     /** @param {HTMLElement} element @param {unknown} native */
     const decorate = (element, native) => this.decorate(element, node, flow, "rn-control", { t: "none" }, native, null);
     switch (kind) {
@@ -1581,7 +1572,7 @@ export class Realizer {
       }
       case "Select": return decorate(options(el("select"), data.options, data.selected), "ComboBox");
       case "ListBox": {
-        const select = el("select", { size: Math.min(10, Math.max(2, data.items.length)) });
+        const select = el("select", { size: minOf(10, maxOf(2, data.items.length)) });
         return decorate(options(select, data.items, data.selected), "List");
       }
       case "DatePicker": {
@@ -1635,9 +1626,6 @@ export class Realizer {
     }
     const policy = gesturePolicy(node.input);
     if (policy) setAttr(element, "data-gestures", policy);
-    if (element.t === "input" || element.t === "select") {
-      native = nativeRole(element.t, getAttr(element, "type"), getAttr(element, "size") !== null);
-    }
     this.accessibility(element, node, native, visibleText);
     return element;
   }
@@ -1670,16 +1658,18 @@ export class Realizer {
   /** @param {any} element @param {any} node @param {unknown} native @param {string} visibleText */
   accessibility(element, node, native, visibleText) {
     const a11y = node.a11y;
+    /** @param {string} name @param {unknown} value */
+    const set = (name, value) => { if (value != null) setAttr(element, name, String(value)); };
     const role = roleKey(a11y);
     const unnamedGroup = a11y.role === "Group" && (a11y.name == null);
     if (role !== native && !unnamedGroup) {
       const name = ARIA_ROLES[a11y.role];
-      if (name) setAttr(element, "role", name);
-      if (a11y.role === "Heading") setAttr(element, "aria-level", String(a11y.level));
+      set("role", name === undefined ? a11y.role.toLowerCase() : name);
+      if (a11y.role === "Heading") set("aria-level", a11y.level);
     }
     if (a11y.name != null && visibleText !== a11y.name && element.t !== "img") setAttr(element, "aria-label", a11y.name);
-    if (a11y.desc != null) setAttr(element, "aria-description", a11y.desc);
-    if (a11y.auto != null) setAttr(element, "data-automation-id", a11y.auto);
+    set("aria-description", a11y.desc);
+    set("data-automation-id", a11y.auto);
     const nativelyFocusable = NATIVE_FOCUSABLE.has(element.t);
     if (a11y.focusable && !nativelyFocusable && getAttr(element, "tabindex") === null) setAttr(element, "tabindex", "0");
     else if (!a11y.focusable && nativelyFocusable && !["input", "select", "textarea"].includes(element.t)) setAttr(element, "tabindex", "-1");
@@ -1687,28 +1677,25 @@ export class Realizer {
       || (element.t === "input" && ["range", "number", "text", "password", "date"].includes(getAttr(element, "type")));
     if (a11y.value && !nativeValue) {
       if (a11y.value.range) {
-        setAttr(element, "aria-valuemin", fixed3(a11y.value.range[0]));
-        setAttr(element, "aria-valuemax", fixed3(a11y.value.range[1]));
-        setAttr(element, "aria-valuenow", fixed3(a11y.value.range[2]));
-      } else if (a11y.value.text !== undefined) {
-        setAttr(element, "aria-valuetext", a11y.value.text);
-      }
+        set("aria-valuemin", fixed3(a11y.value.range[0]));
+        set("aria-valuemax", fixed3(a11y.value.range[1]));
+        set("aria-valuenow", fixed3(a11y.value.range[2]));
+      } else set("aria-valuetext", a11y.value.text);
     }
     const nativeCheck = element.t === "input" && ["checkbox", "radio"].includes(getAttr(element, "type"));
-    if (a11y.checked && !nativeCheck) setAttr(element, "aria-checked", a11y.checked);
-    if (a11y.expanded != null) setAttr(element, "aria-expanded", String(a11y.expanded));
-    if (a11y.selected != null) setAttr(element, "aria-selected", String(a11y.selected));
-    if (a11y.readonly) FORM_CONTROLS.has(element.t) ? setAttr(element, "readonly", "") : setAttr(element, "aria-readonly", "true");
-    if (a11y.required) FORM_CONTROLS.has(element.t) ? setAttr(element, "required", "") : setAttr(element, "aria-required", "true");
-    if (a11y.busy) setAttr(element, "aria-busy", "true");
-    if (a11y.live) setAttr(element, "aria-live", a11y.live);
-    if (a11y.position) { setAttr(element, "aria-posinset", String(a11y.position[0])); setAttr(element, "aria-setsize", String(a11y.position[1])); }
-    const label = a11y.labelledby ? this.related(a11y.labelledby) : null;
-    if (label) setAttr(element, "aria-labelledby", label);
-    const described = (a11y.describedby || []).map((/** @type {string} */ key) => this.related(key)).filter((/** @type {unknown} */ id) => id);
-    if (described.length) setAttr(element, "aria-describedby", described.join(" "));
-    const controls = (a11y.controls || []).map((/** @type {string} */ key) => this.related(key)).filter((/** @type {unknown} */ id) => id);
-    if (controls.length) setAttr(element, "aria-controls", controls.join(" "));
+    if (a11y.checked && !nativeCheck) set("aria-checked", a11y.checked);
+    set("aria-expanded", a11y.expanded);
+    set("aria-selected", a11y.selected);
+    if (a11y.readonly) FORM_CONTROLS.has(element.t) ? set("readonly", "") : set("aria-readonly", true);
+    if (a11y.required) FORM_CONTROLS.has(element.t) ? set("required", "") : set("aria-required", true);
+    if (a11y.busy) set("aria-busy", true);
+    if (a11y.live) set("aria-live", a11y.live);
+    if (a11y.position) { set("aria-posinset", a11y.position[0]); set("aria-setsize", a11y.position[1]); }
+    /** @param {string[]} [keys] */
+    const ids = (keys = []) => keys.map((key) => this.related(key)).filter(Boolean).join(" ") || null;
+    set("aria-labelledby", a11y.labelledby && ids([a11y.labelledby]));
+    set("aria-describedby", ids(a11y.describedby));
+    set("aria-controls", ids(a11y.controls));
   }
 }
 
@@ -1762,15 +1749,15 @@ function scrolledTo(list) {
   const [count = 0, extent = 0, overscan = 0, origin = 0] = numbers.map(Number);
   const [side, view] = axis === "row" ? /** @type {const} */ (["scrollLeft", list.clientWidth]) : /** @type {const} */ (["scrollTop", list.clientHeight]);
   // Right to left, `scrollLeft` runs from zero down (L7-F30).
-  const at = () => Math.abs(list[side]);
+  const at = () => abs(list[side]);
   let [offset, stood] = places.get(list) ?? [origin + at(), at()];
   if (list.getClientRects().length) {
     if (stood == null) {
-      offset = Math.min(offset, count * extent - view);
+      offset = minOf(offset, count * extent - view);
       list[side] = (offset - origin) * (axis === "row" && getComputedStyle(list).direction === "rtl" ? -1 : 1);
       stood = at();
     }
-    offset = Math.max(0, offset + at() - stood);
+    offset = maxOf(0, offset + at() - stood);
     places.set(list, [offset, at()]);
   }
   return { count, extent, overscan, view, offset };
@@ -1818,7 +1805,7 @@ const scrolled = new WeakSet();
 function standing(list) {
   scrolledTo(list);
   const now = places.get(list) ?? [0], was = owed.lists[list.id];
-  return was && (now[1] ? Math.abs(now[1] - (was[1] ?? 0)) < 1 : !scrolled.has(list)) ? was : now;
+  return was && (now[1] ? abs(now[1] - (was[1] ?? 0)) < 1 : !scrolled.has(list)) ? was : now;
 }
 
 /// Notes where the lists of the island `scope` are, and with `put` gives
@@ -1842,15 +1829,15 @@ export function visibleRange(list) {
   const { count, extent, overscan, view, offset } = scrolledTo(list);
   if (!(count > 0) || !(extent > 0)) return null;
   /** @param {number} pixel */
-  const itemAt = (pixel) => Math.min(count - 1, Math.floor(pixel / extent));
-  return { first: Math.max(0, itemAt(offset) - overscan), last_exclusive: Math.min(count, itemAt(offset + Math.max(1, view) - 1) + 1 + overscan) };
+  const itemAt = (pixel) => minOf(count - 1, floor(pixel / extent));
+  return { first: maxOf(0, itemAt(offset) - overscan), last_exclusive: minOf(count, itemAt(offset + maxOf(1, view) - 1) + 1 + overscan) };
 }
 
 /// Normalizes an element to its serialized form (the form the Rust side's
 /// JSON has): no empty attribute or child lists, no undefined key.
 /** @param {any} element */
 export function normalize(element) {
-  if (typeof element === "string") return element;
+  if (isText(element)) return element;
   /** @type {Record<string, any>} */
   const out = { t: element.t };
   if (element.k != null) out.k = element.k;
@@ -1913,10 +1900,10 @@ export function virtualList(key, list, layoutStyle, children) { const node = col
 /** @param {string} kind @param {any} data */
 function normalized(kind, data) {
   if (kind === "Slider" || kind === "Spinner") {
-    const min = Math.min(data.min, data.max), max = Math.max(data.min, data.max);
-    return { ...data, value: Math.min(Math.max(data.value, min), max), min, max };
+    const min = minOf(data.min, data.max), max = maxOf(data.min, data.max);
+    return { ...data, value: minOf(maxOf(data.value, min), max), min, max };
   }
-  if (kind === "Progress" && data.percent != null) return { ...data, percent: Math.min(data.percent, 100) };
+  if (kind === "Progress" && data.percent != null) return { ...data, percent: minOf(data.percent, 100) };
   const list = kind === "Select" ? data.options : kind === "ListBox" ? data.items : null;
   if (list && data.selected != null && data.selected >= list.length) return { ...data, selected: null };
   return data;
@@ -1925,8 +1912,8 @@ function normalized(kind, data) {
 /// A control node, with the accessibility `Control::accessibility` gives it.
 /** @param {string} key @param {any} value @param {unknown} layoutStyle */
 export function control(key, value, layoutStyle) {
-  const kind = typeof value === "string" ? value : Object.keys(value)[0];
-  const data = typeof value === "string" ? {} : normalized(kind, value[kind]);
+  const kind = /** @type {string} */ (tag(value));
+  const data = isText(value) ? {} : normalized(kind, value[kind]);
   /** @type {Record<string, any>} */
   const roles = { Checkbox: "CheckBox", Toggle: "CheckBox", Radio: "RadioButton", Slider: "Slider", Progress: "ProgressBar", Select: "ComboBox", ListBox: "List", DatePicker: "TextInput", MultilineText: "TextInput", Spinner: "SpinButton", Separator: "Separator", Link: "Link", Image: "Image" };
   const info = a11y(roles[kind], !["Progress", "Separator", "Image"].includes(kind));
@@ -1935,7 +1922,7 @@ export function control(key, value, layoutStyle) {
   if (kind === "Checkbox") { info.name = data.label; info.checked = on(data.checked); }
   else if (kind === "Toggle") { info.name = data.label; info.checked = on(data.on); }
   else if (kind === "Radio") { info.name = data.label; info.checked = on(data.selected); }
-  else if (kind === "Slider" || kind === "Spinner") info.value = { range: [Math.fround(data.min), Math.fround(data.max), Math.fround(data.value), 1] };
+  else if (kind === "Slider" || kind === "Spinner") info.value = { range: [fround(data.min), fround(data.max), fround(data.value), 1] };
   else if (kind === "Progress") { if (data.percent != null) info.value = { range: [0, 100, data.percent, 1] }; else info.busy = true; }
   else if (kind === "Select") { if (data.selected != null) info.value = { text: data.options[data.selected] }; }
   else if (kind === "ListBox") { if (data.selected != null) info.value = { text: data.items[data.selected] }; }
@@ -1943,7 +1930,7 @@ export function control(key, value, layoutStyle) {
   else if (kind === "MultilineText") info.value = { text: data.value };
   else if (kind === "Link") info.name = data.text;
   const node = base("control", key, layoutStyle, info);
-  node.control = typeof value === "string" ? value : { [kind]: data };
+  node.control = isText(value) ? value : { [kind]: data };
   return node;
 }
 
@@ -1983,7 +1970,7 @@ export function withStyle(node, style) { node.style = style; return node; }
 /** @param {any} node @param {any} state @param {unknown} style */
 export function withStateStyle(node, state, style) { node.states = node.states ?? { hover: null, focus: null, active: null, disabled: null }; node.states[state] = style; return node; }
 /** @param {any} node @param {any} value */
-export function withOpacity(node, value) { node.opacity = Math.fround(Math.min(1, Math.max(0, value))); return node; }
+export function withOpacity(node, value) { node.opacity = fround(minOf(1, maxOf(0, value))); return node; }
 /** @param {any} node @param {unknown} cursor */
 export function withCursor(node, cursor) { node.cursor = cursor; return node; }
 /** @param {any} node @param {unknown} input */
@@ -2009,7 +1996,7 @@ const census = { created: 0 };
 /// Creates the DOM for an element.
 /** @param {any} element @param {boolean} [svg] */
 export function create(element, svg = false) {
-  if (typeof element === "string") return document.createTextNode(element);
+  if (isText(element)) return document.createTextNode(element);
   if ((element.a || []).some((/** @type {any} */ [name]) => name === "id")) census.created++;
   const tag = tagOf(element.t);
   const inSvg = svg || tag === "svg";
@@ -2041,14 +2028,14 @@ function isSecret(element, name) {
 /// Whether `element` has a password input in it, empty or not.
 /** @param {any} element @returns {boolean} */
 function hasSecret(element) {
-  return typeof element !== "string" && (isSecret(element, "value") || (element.c || []).some(hasSecret));
+  return !isText(element) && (isSecret(element, "value") || (element.c || []).some(hasSecret));
 }
 
 /// Gives the password inputs of adopted markup their values, which the
 /// markup leaves out; one that was typed in meanwhile keeps what it holds.
 /** @param {any} dom @param {any} element */
 export function fillSecrets(dom, element) {
-  if (typeof element === "string") return;
+  if (isText(element)) return;
   if (isSecret(element, "value")) {
     if (dom.value === "") dom.value = getAttr(element, "value") ?? "";
     return;
@@ -2063,7 +2050,7 @@ function nodesOf(dom) { return [...dom.childNodes].filter((node) => node.nodeTyp
 
 /** @param {any} old @param {any} next */
 function sameNode(old, next) {
-  if (typeof old === "string" || typeof next === "string") return typeof old === typeof next;
+  if (isText(old) || isText(next)) return typeof old === typeof next;
   return old.t === next.t && (old.k ?? null) === (next.k ?? null);
 }
 
@@ -2071,7 +2058,7 @@ function sameNode(old, next) {
 /// in its place.
 /** @param {any} dom @param {any} old @param {any} next @param {boolean} [svg] */
 export function patch(dom, old, next, svg = false) {
-  if (typeof next === "string") {
+  if (isText(next)) {
     if (old !== next) dom.nodeValue = next;
     return dom;
   }
@@ -2133,7 +2120,7 @@ function setValueKeepingSelection(dom, value) {
   dom.value = value;
   if (focused) {
     // May fail: not a text control.
-    try { dom.setSelectionRange(Math.min(start, value.length), Math.min(end, value.length)); } catch {}
+    try { dom.setSelectionRange(minOf(start, value.length), minOf(end, value.length)); } catch {}
   }
 }
 
@@ -2144,12 +2131,12 @@ function patchChildren(parent, old, next, svg) {
   /** @type {Map<any, any>} */
   const byKey = new Map();
   old.forEach((/** @type {any} */ child, /** @type {number} */ index) => {
-    if (typeof child !== "string" && child.k != null) byKey.set(child.k, index);
+    if (!isText(child) && child.k != null) byKey.set(child.k, index);
   });
   const used = new Set();
   const placed = next.map((/** @type {any} */ child, /** @type {any} */ position) => {
     let match = -1;
-    if (typeof child !== "string" && child.k != null) {
+    if (!isText(child) && child.k != null) {
       const index = byKey.get(child.k);
       if (index !== undefined && !used.has(index) && sameNode(old[index], child)) match = index;
     } else if (position < old.length && !used.has(position) && sameNode(old[position], child)
@@ -2208,7 +2195,7 @@ function staying(places, held) {
 /// place, never what is there: that may be what a person typed.
 /** @param {any} dom @param {any} element @param {string} [path] @returns {any} */
 export function mismatch(dom, element, path = "") {
-  if (typeof element === "string") {
+  if (isText(element)) {
     return dom && dom.nodeType === 3 && dom.nodeValue === element ? null : `${path}: text`;
   }
   if (!dom || dom.nodeType !== 1 || dom.localName !== element.t) return `${path}: <${element.t}>`;
@@ -2235,7 +2222,7 @@ const inserted = new Set();
 
 /** @param {any} sheet */
 function applySheet(sheet) {
-  if (typeof document === "undefined") return;
+  if (!has("document")) return;
   if (!styles) {
     styles = new CSSStyleSheet();
     document.adoptedStyleSheets = [...document.adoptedStyleSheets, styles];
@@ -2290,17 +2277,17 @@ export function pointerOf(event, element, samples = true) {
   /** @type {any} */
   let tilt = null;
   if (pen && typeof event.altitudeAngle === "number") {
-    tilt = [Math.fround(event.altitudeAngle), Math.fround(((event.azimuthAngle % tau) + tau) % tau)];
+    tilt = [fround(event.altitudeAngle), fround(((event.azimuthAngle % tau) + tau) % tau)];
   } else if (pen && (event.tiltX || event.tiltY)) {
     const [x, y] = [event.tiltX * Math.PI / 180, event.tiltY * Math.PI / 180];
-    const azimuth = ((Math.atan2(Math.tan(y), Math.tan(x)) % tau) + tau) % tau;
-    tilt = [Math.fround(Math.atan(1 / Math.hypot(Math.tan(x), Math.tan(y)))), Math.fround(azimuth)];
+    const azimuth = ((Math.atan2(tan(y), tan(x)) % tau) + tau) % tau;
+    tilt = [fround(Math.atan(1 / Math.hypot(tan(x), tan(y)))), fround(azimuth)];
   }
   /** @param {unknown} list */
   const more = (list) => samples && typeof list === "function" ? list.call(event).map((/** @type {unknown} */ sample) => pointerOf(sample, element, false)) : [];
   return {
     tilt,
-    roll: pen && event.twist ? Math.fround((event.twist * Math.PI) / 180) : null,
+    roll: pen && event.twist ? fround((event.twist * Math.PI) / 180) : null,
     hover: null,
     coalesced: more(event.getCoalescedEvents),
     predicted: more(event.getPredictedEvents),
@@ -2309,8 +2296,8 @@ export function pointerOf(event, element, samples = true) {
     position: { x: Math.round(event.clientX - box.left), y: Math.round(event.clientY - box.top) },
     button: changed ? POINTER_BUTTONS[event.button] ?? null : null,
     buttons: event.buttons & 31,
-    modifiers: { shift: event.shiftKey, ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey },
-    pressure: event.pointerType === "pen" ? Math.fround(Math.min(1, Math.max(0, event.pressure))) : null,
+    modifiers: modifiersOf(event),
+    pressure: event.pointerType === "pen" ? fround(minOf(1, maxOf(0, event.pressure))) : null,
     region: null,
   };
 }
@@ -2346,6 +2333,23 @@ function place(host, of) {
 /** @type {Map<any, any>} */
 const topics = new Map();
 
+/// Whether a person's text goes to `element` itself, a canvas editor: it says
+/// it is a text input, is none of the browser's, and takes text now.
+/** @param {any} element @returns {boolean} */
+const typedIn = (element) => Boolean(element?.matches?.("[role=textbox]:not(a,button,input,textarea,[aria-readonly=true],[aria-disabled=true])"));
+
+/// `text` in the pieces a Backspace takes, which are a person's characters
+/// (grapheme clusters), or code points in a browser that cannot tell them.
+/// The space an input method's text begins with (`fill`) is one of its own,
+/// whatever joins it; one that was typed after it is not.
+/** @param {string} text @returns {string[]} */
+const letters = (text) => {
+  const own = text[0] === " " ? " " : "";
+  const rest = text.slice(own.length);
+  const { Segmenter } = /** @type {any} */ (Intl);
+  return [...own, ...(Segmenter ? Array.from(new Segmenter().segment(rest), (/** @type {any} */ { segment }) => segment) : rest)];
+};
+
 /// An island on the page, wherever its logic runs: its element, which of
 /// its nodes an event is for, and what the person does there as the
 /// framework's events, each given to `dispatch`.
@@ -2374,6 +2378,23 @@ class Host {
     this.held = new Set();
     /** @type {Map<number, any>} */
     this.captures = new Map();
+    // Where an input method is composing, and what (`compositionBegan`).
+    /** @type {any} */
+    this.composing = null;
+    // The text the browser's input method edits for the node `editor`
+    // (`edit`): an `EditContext`, or a field nobody sees.
+    /** @type {any} */
+    this.buffer = null;
+    /** @type {any} */
+    this.editor = null;
+    // What of it the component has been told, the space before it included.
+    this.typed = "";
+    // What `editor` showed last, and whether it was told of text since.
+    this.drew = "";
+    this.wrote = false;
+    // Where the nodes that draw their own text draw it (`caret`).
+    /** @type {Map<string, number[]>} */
+    this.carets = new Map();
   }
 
   /// Keeps `release` to call when the host ends, or calls it at once if it
@@ -2425,11 +2446,179 @@ class Host {
   /// `root` is the island's element now.
   /** @param {HTMLElement} root */
   replace(root) {
-    if (root === this.root) return;
+    if (root === this.root) { this.edit(); return; }
     root.setAttribute("data-rn-i", String(this.index));
     if (this.root.parentNode) this.root.replaceWith(root);
     this.root = root;
     this.listen();
+  }
+
+  /// Gives the node in focus the browser's input method, and its keyboard
+  /// on a touch screen, if a person types in it (`typedIn`): through an
+  /// `EditContext`, or where there is none a field nobody sees in the node's
+  /// shadow, whose events are the node's. And ends a composition in a node
+  /// that is gone or no longer takes text.
+  /** @this {any} */
+  edit() {
+    const at = this.composing;
+    if (at?.raw && !(at.element.isConnected && typedIn(at.element))) {
+      this.finish("");
+      this.drop(at.element);
+    }
+    const element = this.root.getRootNode?.().activeElement;
+    const found = typedIn(element) && this.keyOf(element);
+    if (!found) return;
+    const drew = element.textContent + element.ariaValueText;
+    // One that another host left is that host's: it tells this one nothing.
+    if (!this.buffer || this.editor !== element) {
+      if ("editContext" in element) {
+        this.buffer = element.editContext = new (/** @type {any} */ (globalThis)).EditContext();
+        this.on("compositionstart", () => this.compositionBegan(element), {}, this.buffer);
+        this.on("textupdate", () => this.look(), {}, this.buffer);
+        this.on("compositionend", () => this.finish(), {}, this.buffer);
+      } else {
+        if (!element.shadowRoot) {
+          const field = create(el("textarea", { spellcheck: false, autocorrect: "off", autocapitalize: "off" }));
+          // What was typed does not stay in the page when the focus leaves,
+          // whether or not a host still listens.
+          field.onblur = () => { field.value = ""; };
+          field.style.cssText = "position:fixed;opacity:0;width:1px;padding:0;border:0;font-size:16px";
+          element.attachShadow({ mode: "open", delegatesFocus: true }).append(document.createElement("slot"), field);
+        }
+        this.buffer = element.shadowRoot.lastChild;
+      }
+      this.editor = element;
+      this.fill();
+    } else if (drew !== this.drew) {
+      // Text that is not what was typed: the input method's is of another
+      // place.
+      if (!this.wrote) this.fill();
+      this.wrote = this.unacknowledged?.length > 0;
+    }
+    this.drew = drew;
+    // The input method shows its candidates at the caret the component
+    // names (`InputRequest::SetCaretArea`), or else at the node.
+    const box = element.getBoundingClientRect();
+    const [x, y, width, height] = this.carets.get(found.key) ?? [0, 0, box.width, box.height];
+    const caret = new DOMRect(box.x + x, box.y + y, width, height);
+    const field = this.buffer;
+    if (field.updateText) {
+      field.updateControlBounds(box);
+      field.updateSelectionBounds(caret);
+      return;
+    }
+    field.ariaLabel = element.ariaLabel;
+    field.ariaLabelledByElements = element.ariaLabelledByElements;
+    Object.assign(field.style, { left: `${caret.x}px`, top: `${caret.y}px`, height: `${height}px` });
+    field.focus();
+  }
+
+  /** @param {any} element */
+  drop(element) {
+    this.buffer = null;
+    if (element.editContext) element.editContext = null;
+  }
+
+  /// The input method starts from nothing: what is before the caret is no
+  /// longer what was typed last. A space, which the component is never told
+  /// of, is there for a Backspace to take: a keyboard that finds nothing
+  /// before the caret may say nothing of the key. `kept` of what was typed
+  /// stays.
+  fill(kept = "") {
+    const { buffer } = this;
+    if (!buffer || this.composing) return;
+    const text = this.typed = " " + kept;
+    if (buffer.updateText) {
+      buffer.updateText(0, buffer.text.length, text);
+      buffer.updateSelection(text.length, text.length);
+    } else {
+      // The caret goes to the end of a value that is another.
+      buffer.value = "";
+      buffer.value = text;
+    }
+  }
+
+  /// Tells the component how the input method changed its text: a Backspace
+  /// for each character that is gone, then the new text, or what is composed
+  /// of it. So a keyboard that corrects a word, or replaces a letter by the
+  /// syllable it became, does to the component's text what it did to its own.
+  /** @this {any} */
+  look() {
+    const { buffer, typed, composing: at } = this;
+    const found = buffer && typedIn(this.editor) && this.keyOf(this.editor);
+    if (!found) return;
+    const text = buffer.text ?? buffer.value;
+    let kept = typed;
+    let gone = 0;
+    if (!text.startsWith(typed)) {
+      const [old, now] = [typed, text].map(letters);
+      let same = 0;
+      while (old[same] === now[same]) same++;
+      kept = old.slice(0, same).join("");
+      gone = old.length - same;
+    }
+    const rest = text.slice(kept.length);
+    this.typed = at ? kept : text;
+    this.wrote = true;
+    if (gone) {
+      if (at) { this.step("Cancelled"); at.text = ""; }
+      for (; gone; gone--) this.say("KeyDown", found.key, { key: "Backspace", modifiers: { shift: false, ctrl: false, alt: false, meta: false } });
+      if (at) this.step("Started");
+    }
+    if (!at) {
+      if (rest) this.say("TextInput", found.key, { text: rest });
+      this.trim();
+    } else if (rest !== at.text) {
+      this.step({ Updated: { text: at.text = rest, cursor: [...text.slice(kept.length, buffer.selectionStart)].length } });
+    }
+  }
+
+  /// Keeps the input method's text short, and its space before it: past 99
+  /// units the word being typed stays with the spaces after it, or the last
+  /// 30 characters of that, so that no cut falls in a character.
+  trim() {
+    const { typed } = this;
+    if (typed[0] !== " " || typed.length > 99) this.fill(letters((/** @type {any} */ (/[^ ]* *$/.exec(typed)))[0]).slice(-30).join(""));
+  }
+
+  /// The caret of node `key` is at `area` in it: left, top, width, height.
+  /** @param {string} key @param {number[]} area */
+  caret(key, area) { this.carets.set(key, area); this.edit(); }
+
+  /// An input method began to compose in `element`. What it says makes the
+  /// sessions core makes of it (`rustnative_core::Composition`): a client
+  /// module has no core. A field of the browser's own owns its input, and
+  /// nothing is kept or said of what is composed there.
+  /** @param {any} element */
+  compositionBegan(element) {
+    this.finish();
+    const found = this.keyOf(element);
+    if (!found) return;
+    this.composing = { ...found, raw: typedIn(element), text: "" };
+    this.step("Started");
+    // The page may have scrolled since the focus came.
+    this.edit();
+  }
+
+  /** @this {any} @param {string} type @param {string | null} target @param {object} [more] */
+  say(type, target, more) { this.dispatch({ type, target, ...more }); }
+
+  /** @this {any} @param {unknown} composition */
+  step(composition) {
+    if (this.composing.raw) this.say("Composition", this.composing.key, { composition });
+  }
+
+  /// The composition is over, with `text`, or what there was of it: the
+  /// focus left.
+  /** @param {string} [text] */
+  finish(text) {
+    const at = this.composing;
+    if (!at) return;
+    text ??= at.text;
+    this.step(text && typedIn(at.element) ? { Committed: { text } } : "Cancelled");
+    this.composing = null;
+    this.typed += text;
+    this.trim();
   }
 
   /// Shows the values of the last render again.
@@ -2440,7 +2629,7 @@ class Host {
   // the person's change (a controlled input).
   /** @param {any} dom @param {any} element */
   syncControlled(dom, element) {
-    if (!dom || typeof element === "string") return;
+    if (!dom || isText(element)) return;
     if (element.t === "input") {
       const type = getAttr(element, "type");
       if (type === "checkbox" || type === "radio") {
@@ -2476,8 +2665,15 @@ class Host {
     return null;
   }
 
-  /** @param {string} type @param {(event: any) => void} handler @param {any} [options] */
-  on(type, handler, options = {}) { this.root.addEventListener(type, handler, { ...options, signal: this.listening.signal }); }
+  /// `handler` for `type` in the island, or at `to`, until the host ends.
+  /** @param {string} type @param {(event: any) => void} handler @param {any} [options] @param {any} [to] */
+  on(type, handler, options = {}, to = this.root) { to.addEventListener(type, handler, { ...options, signal: this.listening.signal }); }
+
+  /// `handler` for `type` in one of the island's nodes, with the node.
+  /** @param {string} type @param {(found: any, event: any) => void} handler @param {any} [options] */
+  at(type, handler, options) {
+    this.on(type, (event) => { const found = this.keyOf(event.target); if (found) handler(found, event); }, options);
+  }
 
   /// `type`'s handler: the key, unless an input method is composing with it.
   /** @this {any} @param {string} type */
@@ -2485,7 +2681,19 @@ class Host {
     return (/** @type {any} */ event) => {
       if (event.isComposing || event.keyCode === 229) return;
       const found = this.keyOf(event.target);
-      this.dispatch({ type, target: found ? found.key : null, key: keyCode(event), modifiers: { shift: event.shiftKey, ctrl: event.ctrlKey, alt: event.altKey, meta: event.metaKey } }, event);
+      const unheard = this.dispatch({ type, target: found?.key ?? null, key: keyCode(event), modifiers: modifiersOf(event) }, event);
+      // The keys that edit or move the caret are the component's, not the
+      // input method's text's. A Backspace a session has no command for is
+      // left to that text, and so told as any other (`look`). Off a Mac back,
+      // forward, home and another tab are the browser's. On a Mac these
+      // letters with Ctrl move and delete in any field, also in one nobody
+      // sees; H is its Backspace.
+      const { key, altKey, ctrlKey, metaKey } = event;
+      const mac = /^(Mac|iP)/.test(navigator.platform);
+      if (type !== "KeyDown" || !typedIn(event.target) || !(/^(Arrow|Back|Del|En|Home|Page)/.test(key) || (ctrlKey || metaKey) && (mac && !metaKey ? /^[abdefhknopt]$/i : /^a$/i).test(key))) return;
+      const left = altKey && /^[AH]/.test(key) || ctrlKey && key[0] === "P" ? !mac : unheard && /^(Backspace|h)$/i.test(key);
+      if (!left) event.preventDefault();
+      this.fill();
     };
   }
 
@@ -2500,7 +2708,7 @@ class Host {
       const action = preferred.find((/** @type {string} */ name) => declared.includes(name));
       const name = element.getAttribute("data-element");
       const at = name.lastIndexOf("~");
-      if (action) this.dispatch({ type: "AccessibilityAction", target: name.slice(0, at), element: name.slice(at + 1), action });
+      if (action) this.say("AccessibilityAction", name.slice(0, at), { element: name.slice(at + 1), action });
       return Boolean(action);
     };
     /** @param {any} target */
@@ -2512,34 +2720,47 @@ class Host {
       if (virtual) { activate(virtual); return; }
       const found = this.keyOf(event.target);
       if (!found) return;
-      if (found.tab !== undefined) { this.dispatch({ type: "TabSelected", target: found.key, index: found.tab }); return; }
+      if (found.tab !== undefined) { this.say("TabSelected", found.key, { index: found.tab }); return; }
       const element = found.element;
       if (["input", "select", "textarea"].includes(element.localName)) return;
       if (element.localName === "a" && element.getAttribute("href") === "#") event.preventDefault();
-      this.dispatch({ type: "Click", target: found.key });
+      this.say("Click", found.key);
     });
-    this.on("input", (/** @type {Event} */ event) => {
-      const found = this.keyOf(event.target);
-      if (!found) return;
+    this.at("input", (/** @type {any} */ found) => {
       const { type, value } = found.element;
-      if (["textarea", "text", "search", "email", "password"].includes(type)) { this.dispatch({ type: "TextChanged", target: found.key, value }); return; }
+      if (typedIn(found.element)) this.look();
+      if (["textarea", "text", "search", "email", "password"].includes(type)) { this.say("TextChanged", found.key, { value }); return; }
       const number = type === "date" ? null : said(found.element);
-      if (number != null) this.dispatch({ type: "ValueChanged", target: found.key, value: number });
+      if (number != null) this.say("ValueChanged", found.key, { value: number });
     });
     this.on("focusout", (/** @type {any} */ event) => {
       // Left with what no event says, it shows its value again.
       if (said(event.target) === null) this.later(() => this.putBack(), 0);
+      this.finish();
+      this.drop(event.target);
     });
-    this.on("change", (/** @type {Event} */ event) => {
-      const found = this.keyOf(event.target);
-      if (!found) return;
+    this.on("focusin", () => this.edit());
+    this.on("compositionstart", (/** @type {any} */ { target }) => this.compositionBegan(target));
+    this.on("compositionend", () => { this.look(); this.finish(); });
+    // A press may move the caret: what is composed is committed first, where
+    // it was, and what the input method still says of it is of no node.
+    this.on("pointerdown", () => {
+      const at = this.composing;
+      if (at?.raw) { this.finish(); this.drop(at.element); this.edit(); } else this.fill();
+    });
+    // The hidden field takes text, and none of the browser's own commands.
+    // Safari deletes what is composed (`deleteByComposition`) to commit it.
+    this.on("beforeinput", (/** @type {any} */ event) => {
+      if (typedIn(event.target) && !/^(insert(T|Rep|Com|FromC)|delete([CW]|ByCo))/.test(event.inputType)) event.preventDefault();
+    });
+    this.at("change", (/** @type {any} */ found) => {
       const { type, value, checked, localName } = found.element;
       const target = found.key;
-      if (type === "checkbox" || type === "radio") this.dispatch({ type: "Toggled", target, on: checked });
-      else if (localName === "select") this.dispatch({ type: "SelectionChanged", target, index: value === "" ? null : Number(value) });
+      if (type === "checkbox" || type === "radio") this.say("Toggled", target, { on: checked });
+      else if (localName === "select") this.say("SelectionChanged", target, { index: value === "" ? null : Number(value) });
       else if (type === "date") {
         const date = said(found.element);
-        if (date) this.dispatch({ type: "DateChanged", target, date });
+        if (date) this.say("DateChanged", target, { date });
       }
     });
     const down = this.key("KeyDown");
@@ -2554,7 +2775,7 @@ class Host {
     // A node whose gestures win (`data-gestures="exclusive"`) keeps the
     // host's long-press menu from taking its long press.
     this.on("contextmenu", (/** @type {any} */ event) => {
-      if (event.target.closest && event.target.closest("[data-gestures=exclusive]")) event.preventDefault();
+      if (event.target.closest?.("[data-gestures=exclusive]")) event.preventDefault();
     });
     // A virtual list asks for the items its viewport now shows. `scroll`
     // does not bubble, so it is caught on the way down.
@@ -2567,10 +2788,11 @@ class Host {
       const range = found && visibleRange(list);
       if (!range) return;
       const last = ranges.get(found.key);
-      if (last && last.first === range.first && last.last_exclusive === range.last_exclusive) return;
+      if (last?.first === range.first && last.last_exclusive === range.last_exclusive) return;
       ranges.set(found.key, range);
-      this.dispatch({ type: "VisibleRangeChanged", target: found.key, range });
+      this.say("VisibleRangeChanged", found.key, { range });
     }, { capture: true, passive: true });
+    this.edit();
   }
 }
 
@@ -2609,7 +2831,7 @@ export class Island extends Host {
   /** @param {unknown} [fresh] */
   attach(fresh = false) {
     if (this.ended) return;
-    if (this.persist) this.saved = JSON.stringify(this.kept());
+    if (this.persist) this.saved = json(this.kept());
     const element = this.realize();
     const difference = fresh ? "fresh" : mismatch(this.root, element);
     if (difference) {
@@ -2625,19 +2847,19 @@ export class Island extends Host {
     this.tree = element;
     this.masked ||= hasSecret(element);
     if (this.masked) this.keep();
-    if (this.module.init) this.run(() => this.step(this.module.init(this.state, this.fx())));
+    if (this.module.init) this.run(() => this.keepState(this.module.init(this.state, this.fx())));
     // The person may be in one of its fields already (they typed before the
     // page's code arrived), and `focusin` has come and gone: every kind of
     // island hears where the focus is here, as it takes over.
     const found = this.keyOf(/** @type {any} */ (this.root.getRootNode()).activeElement);
-    if (found) this.dispatch({ type: "FocusGained", target: found.key });
+    if (found) this.say("FocusGained", found.key);
   }
 
   /// Keeps the state a step returns: `update`, `message` and `init` take
   /// the state as a `&mut` cell and give back what it holds after the call
   /// (`*self = ..` replaces it).
   /** @param {unknown} next */
-  step(next) { if (next !== undefined) this.state = next; }
+  keepState(next) { if (next !== undefined) this.state = next; }
 
   fx() {
     const queue = this.effects;
@@ -2658,13 +2880,18 @@ export class Island extends Host {
     this.schedule();
   }
 
-  /** @param {unknown} event */
-  dispatch(event) { this.run(() => this.step(this.module.update(this.state, event, this.fx()))); }
+  /** @param {any} event */
+  dispatch(event) {
+    this.run(() => this.keepState(this.module.update(this.state, event, this.fx())));
+    // The text a composition ends with is typed text, as core has it.
+    const text = event.composition?.Committed?.text;
+    if (text) this.say("TextInput", event.target, { text });
+  }
 
   /** @param {unknown} message */
   deliver(message) {
     if (!this.module.message) return;
-    this.run(() => this.step(this.module.message(this.state, message, this.fx())));
+    this.run(() => this.keepState(this.module.message(this.state, message, this.fx())));
   }
 
   /** @this {any} */
@@ -2701,7 +2928,7 @@ export class Island extends Host {
     if (!this.persist) return;
     // May fail: storage refused.
     try {
-      const now = JSON.stringify(this.kept());
+      const now = json(this.kept());
       if (this.masked) localStorage.removeItem(this.persist);
       else if (now !== this.saved) { localStorage.setItem(this.persist, now); this.saved = now; }
     } catch {}
@@ -2715,40 +2942,30 @@ export class Island extends Host {
     super.listen();
     const on = this.on.bind(this);
     on("keyup", this.key("KeyUp"));
-    on("focusin", (/** @type {Event} */ event) => { const found = this.keyOf(event.target); if (found) this.dispatch({ type: "FocusGained", target: found.key }); });
-    on("focusout", (/** @type {Event} */ event) => { const found = this.keyOf(event.target); if (found) this.dispatch({ type: "FocusLost", target: found.key }); });
+    this.at("focusin", (/** @type {any} */ { key }) => this.say("FocusGained", key));
+    this.at("focusout", (/** @type {any} */ { key }) => this.say("FocusLost", key));
+    // Within a tab bar the pointer is the browser's.
+    /** @param {string} type @param {(found: any, event: any) => void} handler @param {any} [options] */
+    const pointed = (type, handler, options) => this.at(type, (/** @type {any} */ found, /** @type {any} */ event) => { if (found.tab === undefined) handler(found, event); }, options);
     // Pointers: a captured pointer's events keep coming to the node that
     // captured it, wherever the pointer goes.
     for (const [type, name] of [["pointerdown", "PointerDown"], ["pointermove", "PointerMove"], ["pointerup", "PointerUp"], ["pointercancel", "PointerCancel"]]) {
-      on(type, (/** @type {Event} */ event) => {
-        const found = this.keyOf(event.target);
-        if (found && found.tab === undefined) this.dispatch({ type: name, target: found.key, pointer: pointerOf(event, found.element) });
-      });
+      pointed(type, ({ key, element }, event) => this.say(name, key, { pointer: pointerOf(event, element) }));
     }
-    /** @param {string} name */
-    const crossing = (name) => (/** @type {any} */ event) => {
-      const found = this.keyOf(event.target);
-      if (!found || found.tab !== undefined || (event.relatedTarget && found.element.contains(event.relatedTarget))) return;
-      this.dispatch({ type: name, target: found.key });
-    };
-    on("pointerover", crossing("PointerEnter"));
-    on("pointerout", crossing("PointerLeave"));
-    on("wheel", (/** @type {any} */ event) => {
-      const found = this.keyOf(event.target);
-      if (!found || found.tab !== undefined) return;
+    for (const [type, name] of [["pointerover", "PointerEnter"], ["pointerout", "PointerLeave"]]) {
+      pointed(type, ({ key, element }, { relatedTarget }) => { if (!relatedTarget || !element.contains(relatedTarget)) this.say(name, key); });
+    }
+    pointed("wheel", (found, event) => {
       // Lines are in 1/120ths of a notch; a page is three lines.
       const scale = event.deltaMode === 0 ? 1 : event.deltaMode === 1 ? 120 : 360;
       /** @type {Record<string, any>} */
       const amount = { x: Math.round(event.deltaX * scale), y: Math.round(event.deltaY * scale) };
-      this.dispatch({ type: "Wheel", target: found.key, delta: event.deltaMode === 0 ? { Pixels: amount } : { Lines: amount } });
+      this.say("Wheel", found.key, { delta: event.deltaMode === 0 ? { Pixels: amount } : { Lines: amount } });
     }, { passive: true });
-    // No composition events: a browser composes only in its own text
-    // controls, which own their input (`rustnative_core::Composition`), and
-    // what became of it arrives as `TextChanged`.
     /** @param {any} make */
     const clipboard = (make) => (/** @type {Event} */ event) => {
       const found = this.keyOf(event.target);
-      this.dispatch({ type: "Clipboard", target: found ? found.key : null, action: make(event) });
+      this.say("Clipboard", found?.key ?? null, { action: make(event) });
     };
     on("copy", clipboard(() => "Copy"));
     on("cut", clipboard(() => "Cut"));
@@ -2758,7 +2975,7 @@ export class Island extends Host {
 
 function csrfToken() {
   if (config.csrf) return config.csrf;
-  const match = (config.dev ? /(?:^|;\s*)dev-csrf=([^;]+)/ : /(?:^|;\s*)__Host-csrf=([^;]+)/).exec(typeof document === "undefined" ? "" : document.cookie);
+  const match = (config.dev ? /(?:^|;\s*)dev-csrf=([^;]+)/ : /(?:^|;\s*)__Host-csrf=([^;]+)/).exec(!has("document") ? "" : document.cookie);
   return match ? match[1] : null;
 }
 
@@ -2787,7 +3004,7 @@ export async function callServer(path, input) {
   /** @type {any} */
   let response;
   try {
-    response = await fetch(`${config.base}/_fn/${path}`, { method: "POST", headers, body: JSON.stringify(input), credentials: "same-origin" });
+    response = await fetch(`${config.base}/_fn/${path}`, { method: "POST", headers, body: json(input), credentials: "same-origin" });
   } catch (error) {
     return { Err: { Transport: String(error && /** @type {any} */ (error).message || error) } };
   }
@@ -2801,11 +3018,11 @@ export async function callServer(path, input) {
     // Once for each version: a page that still has it after a reload (a
     // cached one) would reload for ever (L7-F16), and so would two that
     // instances of the server answer with in turn.
-    if (body && body.error === "version" && typeof location !== "undefined") {
+    if (body && body.error === "version" && has("location")) {
       try {
         const reloaded = decoded(sessionStorage.getItem("rn:reloads") || "[]");
         if (!reloaded.includes(config.version)) {
-          sessionStorage.setItem("rn:reloads", JSON.stringify([...reloaded, config.version]));
+          sessionStorage.setItem("rn:reloads", json([...reloaded, config.version]));
           location.reload();
         }
       // May fail: storage refused: the call's error says it.
@@ -2837,12 +3054,10 @@ export function perform(island, kind, args) {
     case "after": island.later(() => reply(args[1]), args[0]); break;
     case "navigate": navigate(args[0]); break;
     case "back": history.back(); break;
-    case "focus": { const target = document.getElementById(island.scope + args[0]); if (target) target.focus(); break; }
+    case "focus": byId(island.scope + args[0])?.focus(); break;
     case "copy": navigator.clipboard?.writeText(args[0]).catch(() => {}); break;
-    case "store": settle(args[2], reply, () => localStorage.setItem(args[0], JSON.stringify(args[1]))); break;
-    case "load": settle(args[1], reply, () => decoded(/** @type {any} */ (localStorage.getItem(args[0])))); break;
     case "notify":
-      if (typeof Notification !== "undefined" && Notification.permission === "granted") new Notification(args[0], { body: args[1] });
+      if (has("Notification") && Notification.permission === "granted") new Notification(args[0], { body: args[1] });
       break;
     case "publish": {
       topics.set(args[0], args[1]);
@@ -2857,9 +3072,9 @@ export function perform(island, kind, args) {
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       break;
     }
-    case "js": settle(args[3], reply, async () => (await import(args[0]))[args[1]](args[2])); break;
+    case "setCaretArea": island.caret(args[0], args.slice(1)); break;
     case "capturePointer": case "releasePointer": {
-      const target = document.getElementById(island.scope + args[0]);
+      const target = byId(island.scope + args[0]);
       try {
         if (kind === "capturePointer") {
           target?.setPointerCapture(args[1]);
@@ -2873,7 +3088,8 @@ export function perform(island, kind, args) {
       break;
     }
     default:
-      if (capabilityEffects[kind]) capabilityEffects[kind](island, args, reply);
+      if (asked[kind]) settle(args.at(-1), reply, () => asked[kind](args, island));
+      else if (capabilityEffects[kind]) capabilityEffects[kind](island, args, reply);
       else if (extraEffects[kind]) extraEffects[kind](island, args, reply);
       else console.error("rn: unknown effect", kind);
   }
@@ -2932,7 +3148,7 @@ function permissionName(state) {
 
 /** @param {any} name */
 async function queryPermission(name) {
-  if (name === "notifications" && typeof Notification !== "undefined") return permissionName(Notification.permission);
+  if (name === "notifications" && has("Notification")) return permissionName(Notification.permission);
   try { return permissionName((await navigator.permissions.query({ name })).state); } catch { return "Unsupported"; }
 }
 
@@ -2972,12 +3188,12 @@ function probeSensor(name) {
 /// What this browser can do, in this security context, under this page's
 /// permissions policy: the effect names the application can use.
 export async function caps() {
-  const secure = typeof isSecureContext !== "undefined" && isSecureContext;
+  const secure = has("isSecureContext") && isSecureContext;
   /** @type {any} */
-  const nav = typeof navigator !== "undefined" ? navigator : {};
+  const nav = has("navigator") ? navigator : {};
   const storage = (() => { try { localStorage.setItem("rn:probe", "1"); localStorage.removeItem("rn:probe"); return true; } catch { return false; } })();
   /** @type {any} */
-  const policy = typeof document !== "undefined" ? document.permissionsPolicy ?? document.featurePolicy : null;
+  const policy = has("document") ? document.permissionsPolicy ?? document.featurePolicy : null;
   /** @param {string} feature */
   const allowed = (feature) => !policy || policy.allowsFeature(feature);
   let bluetooth = false;
@@ -2987,81 +3203,122 @@ export async function caps() {
   const sensor = secure && allowed("accelerometer") && (await probeSensor("accelerometer") || await probeSensor("ambient-light"));
   /** @type {Record<string, any>} */
   const have = {
-    fetch: typeof fetch === "function",
+    fetch: has("fetch"),
     store: storage,
     load: storage,
-    db_put: typeof indexedDB !== "undefined",
-    db_get: typeof indexedDB !== "undefined",
-    cache_put: secure && typeof caches !== "undefined",
-    cache_get: secure && typeof caches !== "undefined",
+    db_put: has("indexedDB"),
+    db_get: has("indexedDB"),
+    cache_put: secure && has("caches"),
+    cache_get: secure && has("caches"),
     copy: secure && Boolean(nav.clipboard && nav.clipboard.writeText),
     read_clipboard: secure && Boolean(nav.clipboard && nav.clipboard.readText) && allowed("clipboard-read"),
-    notify: typeof Notification !== "undefined",
+    notify: has("Notification"),
     permission: Boolean(nav.permissions),
     request_permission: Boolean(nav.permissions),
     share: secure && typeof nav.share === "function" && allowed("web-share"),
     locate: secure && Boolean(nav.geolocation) && allowed("geolocation"),
-    open_file: typeof document !== "undefined",
-    save_file: typeof document !== "undefined",
-    download: typeof document !== "undefined",
-    socket_open: typeof WebSocket !== "undefined",
-    worker: typeof Worker !== "undefined",
+    open_file: has("document"),
+    save_file: has("document"),
+    download: has("document"),
+    socket_open: has("WebSocket"),
+    worker: has("Worker"),
     vibrate: typeof nav.vibrate === "function",
     online: true,
     media: secure && Boolean(nav.mediaDevices && nav.mediaDevices.getUserMedia) && (allowed("camera") || allowed("microphone")),
     bluetooth,
     sensor,
-    history: typeof history !== "undefined",
+    history: has("history"),
     service_worker: secure && Boolean(nav.serviceWorker),
   };
   return Object.keys(have).filter((name) => have[name]).sort();
 }
 
-/** @param {string} url @param {any} init @param {unknown} answer @param {(answer?: any) => any} reply */
-const http = (url, init, answer, reply) => settle(answer, reply, async () => {
+/** @param {string} url @param {any} init */
+async function http(url, init) {
   /** @type {Record<string, any>} */
   const headers = { ...init.headers };
-  const target = new URL(url, location.href);
+  const target = local(url);
   const token = target.origin === location.origin && csrfToken();
   if (token) headers["x-csrf-token"] = token;
   const response = await fetch(target, { ...init, headers, credentials: "same-origin" });
   if (!response.ok) throw response.status;
   return response.text();
-});
+}
 
 /// Where `key` of object store `store` is kept: each part escaped, so
 /// ("a/b", "c") and ("a", "b/c") never share a name, as natively (L7-F9).
 /** @param {...any} parts */
 const dbName = (...parts) => parts.map((part) => part.replace(/[%/]/g, encodeURIComponent)).join("/");
 
+/// The effects that answer once, with what they give or how they failed
+/// (`settle`): the message to answer with is their last argument.
 /** @type {Record<string, any>} */
-const capabilityEffects = {
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  httpGet(island, [url, answer], reply) { http(url, { method: "GET" }, answer, reply); },
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  httpPost(island, [url, body, answer], reply) {
+const asked = {
+  store: (/** @type {any[]} */ [name, value]) => localStorage.setItem(name, json(value)),
+  load: (/** @type {any[]} */ [name]) => decoded(/** @type {any} */ (localStorage.getItem(name))),
+  js: async (/** @type {any[]} */ [url, name, input]) => (await import(url))[name](input),
+  httpGet: (/** @type {any[]} */ [url]) => http(url, { method: "GET" }),
+  httpPost(/** @type {any[]} */ [url, body]) {
     let json = true;
     try { decoded(body); } catch { json = false; }
-    http(url, { method: "POST", body, headers: { "content-type": json ? "application/json" : "text/plain" } }, answer, reply);
+    return http(url, { method: "POST", body, headers: { "content-type": json ? "application/json" : "text/plain" } });
   },
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  share(island, [title, text, url, answer], reply) {
-    settle(answer, reply, () => { need(navigator.share); return navigator.share({ title, text, url: url || undefined }).then(() => null); });
+  share: (/** @type {any[]} */ [title, text, url]) => { need(navigator.share); return navigator.share({ title, text, url: url || undefined }).then(() => null); },
+  locate: async () => {
+    need(navigator.geolocation);
+    const { coords } = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject));
+    return { latitude: coords.latitude, longitude: coords.longitude, accuracy: coords.accuracy };
   },
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  locate(island, [answer], reply) {
-    settle(answer, reply, async () => {
-      need(navigator.geolocation);
-      const { coords } = await new Promise((resolve, reject) => navigator.geolocation.getCurrentPosition(resolve, reject));
-      return { latitude: coords.latitude, longitude: coords.longitude, accuracy: coords.accuracy };
+  openFile: async (/** @type {any[]} */ [accept]) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    if (accept) input.accept = accept;
+    const file = await new Promise((resolve) => {
+      input.onchange = () => resolve(/** @type {any} */ (input.files)[0]);
+      input.oncancel = () => resolve(null);
+      input.click();
     });
+    return file ? { name: file.name, text: await file.text() } : null;
   },
+  saveFile: async (/** @type {any[]} */ [name, text], /** @type {Island} */ island) => {
+    if (typeof showSaveFilePicker !== "function") { perform(island, "download", [name, text]); return; }
+    const writable = await (await showSaveFilePicker({ suggestedName: name })).createWritable();
+    await writable.write(text);
+    await writable.close();
+  },
+  dbPut: (/** @type {any[]} */ [store, key, value]) => database("readwrite", (/** @type {any} */ kv) => kv.put(clone(value), dbName(store, key))).then(() => null),
+  dbGet: (/** @type {any[]} */ [store, key]) => database("readonly", (/** @type {any} */ kv) => kv.get(dbName(store, key))),
+  cachePut: async (/** @type {any[]} */ [url]) => (await caches.open("rn-data")).add(url),
+  cacheGet: async (/** @type {any[]} */ [url]) => (await caches.match(url))?.text(),
+  readClipboard: () => { need(navigator.clipboard?.readText); return navigator.clipboard.readText(); },
+  worker: (/** @type {any[]} */ [url, input], /** @type {Island} */ island) => new Promise((resolve, reject) => {
+      const worker = new Worker(local(url), { type: "module" });
+      /** @param {(value: any) => any} then */
+      const end = (then) => (/** @type {Event} */ event) => { stop(); then(event); };
+      const stop = island.hold(() => worker.terminate());
+      worker.onmessage = end((/** @type {any} */ message) => resolve(message.data));
+      worker.onerror = end((/** @type {any} */ error) => reject(error.message || "the worker failed"));
+      worker.postMessage(input);
+    }),
+  media: async (/** @type {any[]} */ [audio, video]) => {
+    need(navigator.mediaDevices?.getUserMedia);
+    const tracks = (await navigator.mediaDevices.getUserMedia({ audio, video })).getTracks();
+    return tracks.map((track) => { track.stop(); return track.kind; });
+  },
+  bluetooth: async (/** @type {any[]} */ [service]) => {
+    need(navigator.bluetooth);
+    return (await navigator.bluetooth.requestDevice({ filters: [{ services: [service] }] })).name || "";
+  },
+};
+
+/** @type {Record<string, any>} */
+const capabilityEffects = {
   /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   permission(island, [name, answer], reply) { queryPermission(name).then((state) => reply(answer(state))); },
   /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   async requestPermission(island, [name, answer], reply) {
     try {
-      if (name === "notifications" && typeof Notification !== "undefined") await Notification.requestPermission();
+      if (name === "notifications" && has("Notification")) await Notification.requestPermission();
       else if (name === "geolocation") await new Promise((resolve) => navigator.geolocation.getCurrentPosition(resolve, resolve));
       else if (name === "camera" || name === "microphone") {
         const stream = await navigator.mediaDevices.getUserMedia(name === "camera" ? { video: true } : { audio: true });
@@ -3071,49 +3328,12 @@ const capabilityEffects = {
     } catch {}
     reply(answer(await queryPermission(name)));
   },
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  openFile(island, [accept, answer], reply) {
-    settle(answer, reply, async () => {
-      const input = document.createElement("input");
-      input.type = "file";
-      if (accept) input.accept = accept;
-      const file = await new Promise((resolve) => {
-        input.onchange = () => resolve(/** @type {any} */ (input.files)[0]);
-        input.oncancel = () => resolve(null);
-        input.click();
-      });
-      return file ? { name: file.name, text: await file.text() } : null;
-    });
-  },
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  saveFile(island, [name, text, answer], reply) {
-    settle(answer, reply, async () => {
-      if (typeof showSaveFilePicker !== "function") { perform(island, "download", [name, text]); return; }
-      const writable = await (await showSaveFilePicker({ suggestedName: name })).createWritable();
-      await writable.write(text);
-      await writable.close();
-    });
-  },
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  dbPut(island, [store, key, value, answer], reply) {
-    settle(answer, reply, () => database("readwrite", (/** @type {any} */ kv) => kv.put(clone(value), dbName(store, key))).then(() => null));
-  },
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  dbGet(island, [store, key, answer], reply) { settle(answer, reply, () => database("readonly", (/** @type {any} */ kv) => kv.get(dbName(store, key)))); },
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  cachePut(island, [url, answer], reply) { settle(answer, reply, async () => (await caches.open("rn-data")).add(url)); },
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  cacheGet(island, [url, answer], reply) { settle(answer, reply, async () => (await caches.match(url))?.text()); },
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  readClipboard(island, [answer], reply) {
-    settle(answer, reply, () => { need(navigator.clipboard?.readText); return navigator.clipboard.readText(); });
-  },
   /** @param {any} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   socketOpen(island, [name, url, answer], reply) {
     island.sockets = island.sockets || {};
     /** @type {any} */
     let socket;
-    try { socket = new WebSocket(new URL(url, location.href)); } catch (error) { reply(answer({ Failed: errorOf(error) })); return; }
+    try { socket = new WebSocket(local(url)); } catch (error) { reply(answer({ Failed: errorOf(error) })); return; }
     island.sockets[name] = socket;
     const drop = island.hold(() => socket.close());
     socket.onopen = () => reply(answer("Opened"));
@@ -3125,41 +3345,14 @@ const capabilityEffects = {
   socketSend(island, [name, text]) { island.sockets?.[name]?.send(text); },
   /** @param {any} island @param {unknown} arg1 */
   socketClose(island, [name]) { island.sockets?.[name]?.close(); },
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  worker(island, [url, input, answer], reply) {
-    settle(answer, reply, () => new Promise((resolve, reject) => {
-      const worker = new Worker(new URL(url, location.href), { type: "module" });
-      /** @param {(value: any) => any} then */
-      const end = (then) => (/** @type {Event} */ event) => { stop(); then(event); };
-      const stop = island.hold(() => worker.terminate());
-      worker.onmessage = end((/** @type {any} */ message) => resolve(message.data));
-      worker.onerror = end((/** @type {any} */ error) => reject(error.message || "the worker failed"));
-      worker.postMessage(input);
-    }));
-  },
   /** @param {Island} island @param {unknown} arg1 */
   vibrate(island, [milliseconds]) { if (typeof navigator.vibrate === "function") navigator.vibrate(milliseconds); },
   /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   online(island, [answer], reply) {
     const tell = () => reply(answer(navigator.onLine));
     tell();
-    window.addEventListener("online", tell, { signal: island.listening.signal });
-    window.addEventListener("offline", tell, { signal: island.listening.signal });
-  },
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  media(island, [audio, video, answer], reply) {
-    settle(answer, reply, async () => {
-      need(navigator.mediaDevices?.getUserMedia);
-      const tracks = (await navigator.mediaDevices.getUserMedia({ audio, video })).getTracks();
-      return tracks.map((track) => { track.stop(); return track.kind; });
-    });
-  },
-  /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
-  bluetooth(island, [service, answer], reply) {
-    settle(answer, reply, async () => {
-      need(navigator.bluetooth);
-      return (await navigator.bluetooth.requestDevice({ filters: [{ services: [service] }] })).name || "";
-    });
+    island.on("online", tell, {}, window);
+    island.on("offline", tell, {}, window);
   },
   /** @param {Island} island @param {unknown} arg1 @param {(answer?: any) => any} reply */
   sensor(island, [name, answer], reply) {
@@ -3225,44 +3418,47 @@ export class LiveIsland extends Host {
     // room.
     /** @type {Map<string, any>} */
     this.waiting = new Map();
-    /** @type {any} */
-    this.composing = null;
     // The last frame's root element, as the server sent it.
     /** @type {any} */
     this.shown = null;
     // Lets the client module take over, once it has loaded.
     /** @type {any} */
     this.ready = null;
+    // The number of the last event any connection was given, and the host
+    // facts for the next one, each with the number of the event it follows.
+    this.told = 0;
+    /** @type {any[]} */
+    this.moves = [];
     this.hold(() => this.socket?.close());
     this.retries = 0;
     this.frames = 0;
     this.welcomed = false;
-    this.resized = () => this.reportHost();
   }
 
   /// Takes its place on the page.
   begin() {
     this.listen();
+    this.on("resize", () => this.reportHost(), {}, globalThis);
     this.connect();
     if (this.spec.m) this.handoff(2000);
   }
 
   connect() {
     if (this.ended) return;
-    const url = new URL(this.spec.url, location.href);
+    const url = local(this.spec.url);
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     const socket = new WebSocket(url);
     this.socket = socket;
     this.welcomed = false;
     socket.onopen = () => {
-      socket.send(JSON.stringify({ frame: "hello", session: this.session, secret: this.secret, sealed: this.sealed, dom: { scope: this.scope, flow: this.flow } }));
+      socket.send(json({ frame: "hello", session: this.session, secret: this.secret, sealed: this.sealed, dom: { scope: this.scope, flow: this.flow } }));
     };
     socket.onmessage = (message) => { if (this.socket === socket && !this.ended) this.receive(decoded(message.data)); };
     socket.onclose = () => {
       if (this.socket !== socket || this.ended) return;
       this.socket = null;
       tell("rn:live-disconnected", { island: this.index });
-      const delay = Math.min(5000, 100 * 2 ** Math.min(this.retries++, 6));
+      const delay = minOf(5000, 100 * 2 ** minOf(this.retries++, 6));
       this.later(() => this.connect(), delay);
     };
   }
@@ -3290,7 +3486,7 @@ export class LiveIsland extends Host {
     const ids = new Set(events.filter((event) => VALUES.includes(event.event)).map((event) => this.scope + event.target));
     // A tick in one radio unticks the others of its group.
     for (const id of [...ids]) {
-      const control = /** @type {any} */ (document.getElementById(id));
+      const control = byId(id);
       if (control?.type === "radio") for (const radio of document.getElementsByName(control.name)) ids.add(radio.id);
     }
     const composed = this.composed();
@@ -3320,6 +3516,13 @@ export class LiveIsland extends Host {
     this.syncControlled(this.root, element);
   }
 
+  /** @param {string} [text] */
+  finish(text) {
+    // What a frame said meanwhile, once the text's own event is sent.
+    if (this.composing) this.later(() => { this.putBack(); this.takeOver(); }, 0);
+    super.finish(text);
+  }
+
   /// The control an input method is composing in, if it is still there.
   composed() { return this.composing?.element.isConnected ? this.composing : null; }
 
@@ -3332,11 +3535,13 @@ export class LiveIsland extends Host {
         if (this.session !== null && this.session !== frame.session) {
           this.unacknowledged = [];
           this.waiting.clear();
+          this.moves = [];
           this.owed = true;
         }
         this.session = frame.session;
         this.welcomed = true;
-        for (const [event, sequence] of this.unacknowledged) this.socket.send(JSON.stringify({ frame: "event", event, sequence }));
+        // A move of the focus comes after the event it followed.
+        for (const [event, sequence] of [...this.unacknowledged, ...this.moves.splice(0)].sort((a, b) => a[1] - b[1])) this.post(event, sequence);
         this.secret = frame.secret;
         this.retries = 0;
         /** @type {any} */
@@ -3373,6 +3578,9 @@ export class LiveIsland extends Host {
         if (this.owed) this.putBack();
         this.takeOver();
         break;
+      case "caret":
+        this.caret(frame.target, frame.area);
+        break;
       case "shortcuts":
         this.shortcuts = frame.keys || [];
         break;
@@ -3391,7 +3599,7 @@ export class LiveIsland extends Host {
 
   /// Watches the elements of the nodes the session reads the size of.
   observe() {
-    if (typeof ResizeObserver === "undefined") return;
+    if (!has("ResizeObserver")) return;
     if (!this.resizer) {
       const resizer = new ResizeObserver(() => this.reportHost());
       this.resizer = resizer;
@@ -3399,67 +3607,90 @@ export class LiveIsland extends Host {
     }
     this.resizer.disconnect();
     for (const key of this.watched || []) {
-      const element = document.getElementById(this.scope + key);
+      const element = byId(this.scope + key);
       if (element) this.resizer.observe(element);
     }
     this.reportHost();
   }
 
-  /// Sends the page's host facts — the viewport, the safe area, the
-  /// watched nodes' sizes, and which node has the focus — once per frame,
-  /// and only when they changed; again to each session it is welcomed to,
-  /// whose tree may be a new one.
+  /// Sends `event`, or the host facts that followed it (`frame`), if there
+  /// is a session to send it to.
+  /** @param {any} event @param {number} sequence */
+  post(event, sequence) {
+    if (!this.welcomed || this.socket?.readyState !== 1) return false;
+    this.told = sequence;
+    this.socket.send(json(event.frame ? event : { frame: "event", event, sequence }));
+    return true;
+  }
+
+  /// Sends the host facts once per frame.
   reportHost() {
-    if (this.hostScheduled || typeof requestAnimationFrame === "undefined") return;
+    if (this.hostScheduled || !has("requestAnimationFrame")) return;
     this.hostScheduled = true;
-    requestAnimationFrame(() => {
-      this.hostScheduled = false;
-      if (this.ended || !this.socket || this.socket.readyState !== 1) return;
-      if (!this.safeProbe) {
-        const probe = document.createElement("div");
-        probe.setAttribute("aria-hidden", "true");
-        probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)";
-        document.body.appendChild(probe);
-        this.safeProbe = probe;
-        this.hold(() => probe.remove());
-      }
-      const inset = getComputedStyle(this.safeProbe);
-      /** @param {any} value */
-      const px = (value) => Math.round(parseFloat(value) || 0);
-      const [left, right] = [px(inset.paddingLeft), px(inset.paddingRight)];
-      const rtl = getComputedStyle(this.root).direction === "rtl";
-      const sizes = (this.watched || []).flatMap((/** @type {string} */ key) => {
-        const element = document.getElementById(this.scope + key);
-        if (!element) return [];
-        const box = element.getBoundingClientRect();
-        return [[key, Math.round(box.width), Math.round(box.height)]];
-      });
-      /** @type {Record<string, any>} */
-      const facts = {
-        viewport: [Math.round(innerWidth), Math.round(innerHeight)],
-        safe_area: [px(inset.paddingTop), rtl ? left : right, px(inset.paddingBottom), rtl ? right : left],
-        sizes,
-        focused: this.keyOf(document.activeElement)?.key ?? null,
-      };
-      const text = JSON.stringify(facts);
-      if (text === this.lastHost) return;
-      this.lastHost = text;
-      this.socket.send(JSON.stringify({ frame: "host", ...facts }));
+    requestAnimationFrame(() => { this.hostScheduled = false; this.tellHost(); });
+  }
+
+  /// Sends the page's host facts — the viewport, the safe area, the
+  /// watched nodes' sizes, and which node has the focus — if they changed;
+  /// again to each session it is welcomed to, whose tree may be a new one.
+  /// With no connection they wait among the events, in their place.
+  tellHost() {
+    if (this.ended || !has("getComputedStyle")) return;
+    if (!this.safeProbe) {
+      const probe = document.createElement("div");
+      probe.setAttribute("aria-hidden", "true");
+      probe.style.cssText = "position:fixed;visibility:hidden;pointer-events:none;padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)";
+      document.body.appendChild(probe);
+      this.safeProbe = probe;
+      this.hold(() => probe.remove());
+    }
+    const inset = getComputedStyle(this.safeProbe);
+    /** @param {any} value */
+    const px = (value) => Math.round(parseFloat(value) || 0);
+    const [left, right] = [px(inset.paddingLeft), px(inset.paddingRight)];
+    const rtl = getComputedStyle(this.root).direction === "rtl";
+    const sizes = (this.watched || []).flatMap((/** @type {string} */ key) => {
+      const element = byId(this.scope + key);
+      if (!element) return [];
+      const box = element.getBoundingClientRect();
+      return [[key, Math.round(box.width), Math.round(box.height)]];
     });
+    /** @type {Record<string, any>} */
+    const facts = {
+      frame: "host",
+      viewport: [Math.round(innerWidth), Math.round(innerHeight)],
+      safe_area: [px(inset.paddingTop), rtl ? left : right, px(inset.paddingBottom), rtl ? right : left],
+      sizes,
+      focused: this.keyOf(document.activeElement)?.key ?? null,
+    };
+    const text = json(facts);
+    if (text === this.lastHost) return;
+    this.lastHost = text;
+    if (this.post(facts, this.sequence)) return;
+    // A change that moves no focus is told with the last move: sizes have no
+    // place among the events, and would push out the moves that are kept.
+    const last = this.moves.at(-1);
+    if (last?.[0].focused === facts.focused) { last[0] = facts; return; }
+    if (this.moves.length > 63) this.moves.pop();
+    this.moves.push([facts, this.sequence]);
   }
 
   /// Sends the server `event` (`WireEvent`'s names are the framework's).
-  /** @param {any} arg0 @param {any} from */
+  /// Whether it is a key, `from` the keyboard, that was not sent.
+  /** @param {any} arg0 @param {any} [from] @returns {any} */
   dispatch({ type, range, ...event }, from) {
-    if (type === "KeyDown") {
+    // Text typed without composing it is a composition of one step: the
+    // session's core makes the `TextInput` of both.
+    if (type === "TextInput") return this.say("Composition", event.target, { composition: { Committed: { text: event.text } } });
+    if (type === "KeyDown" && from) {
       // Only a key the session's commands answer: kept from the browser's
       // own default (Ctrl+S saving the page) and routed to the command on
       // the server, from the focused node.
       /** @param {unknown} a @param {unknown} b */
-      const same = (a, b) => JSON.stringify(a).toLowerCase() === JSON.stringify(b).toLowerCase();
+      const same = (a, b) => json(a).toLowerCase() === json(b).toLowerCase();
       /** @param {any} modifiers */
       const held = (modifiers) => Object.keys(event.modifiers).every((name) => Boolean(modifiers[name]) === event.modifiers[name]);
-      if (!(this.shortcuts || []).some((/** @type {any} */ [key, modifiers]) => same(key, event.key) && held(modifiers))) return;
+      if (!(this.shortcuts || []).some((/** @type {any} */ [key, modifiers]) => same(key, event.key) && held(modifiers))) return true;
       from.preventDefault();
     }
     const sent = { event: type.replace(/\B[A-Z]/g, "_$&").toLowerCase(), ...event, ...range };
@@ -3473,9 +3704,27 @@ export class LiveIsland extends Host {
     // The whole new value of a control: one right after another for the
     // same control replaces it in the resend queue, which so stays short.
     const whole = event.event === "visible_range_changed" || VALUES.includes(event.event);
-    const [last] = this.unacknowledged[this.unacknowledged.length - 1] ?? [];
-    if (whole && last && last.event === event.event && last.target === event.target) this.unacknowledged.pop();
-    if (this.unacknowledged.length < UNACKNOWLEDGED) { this.push(event); return; }
+    const { composition, target } = event;
+    const queue = this.unacknowledged;
+    // What the event `back` from the end says of composing in the same node,
+    // if no connection was given it.
+    /** @param {number} back */
+    const unsent = (back) => { const [last, at] = queue.at(-back) ?? []; return at > this.told && last.target === target && last.composition; };
+    // Of a composition a session has not heard begin it is told only what
+    // came of it, and of one that goes on only how it is now.
+    const open = unsent(1)?.Updated ? 1 : 0;
+    if (composition?.Updated) queue.length -= open;
+    else if (composition && unsent(open + 1) === "Started") {
+      queue.length -= open + 1;
+      if (composition === "Cancelled") return;
+    }
+    // Text after text is one, if no move of the focus parts them.
+    const before = unsent(1)?.Committed;
+    const text = composition?.Committed?.text;
+    const last = queue.at(-1);
+    if (before && text && before.text.length + text.length < 4096 && !this.moves.some(([facts, after]) => after >= last[1] && facts.focused !== target)) { before.text += text; return; }
+    if (whole && last?.[0].event === event.event && last[0].target === target) queue.pop();
+    if (queue.length < UNACKNOWLEDGED) { this.push(event); return; }
     // Past the bound a control's value waits, the last one only, and what
     // else is done is not sent: the page has to say so.
     if (whole) {
@@ -3492,21 +3741,22 @@ export class LiveIsland extends Host {
   push(event) {
     const sequence = ++this.sequence;
     this.unacknowledged.push([event, sequence]);
-    if (this.welcomed && this.socket && this.socket.readyState === 1) this.socket.send(JSON.stringify({ frame: "event", event, sequence }));
+    this.post(event, sequence);
   }
 
   listen() {
     super.listen();
-    addEventListener("resize", this.resized, { signal: this.listening.signal });
-    this.on("compositionstart", (/** @type {Event} */ event) => { this.composing = this.keyOf(event.target); });
-    this.on("compositionend", () => {
-      this.composing = null;
-      // What a frame said meanwhile, once the text's own event is sent.
-      this.later(() => { this.putBack(); this.takeOver(); }, 0);
+    // The session hears where the focus is, in its place among the events.
+    for (const type of ["focusin", "focusout"]) this.on(type, () => this.tellHost());
+    // An island hears a paste as `Clipboard`, which a session is not sent.
+    // In parts, which each fit a frame.
+    this.on("paste", (/** @type {any} */ event) => {
+      if (!typedIn(event.target)) return;
+      event.preventDefault();
+      this.fill();
+      const target = this.keyOf(event.target)?.key;
+      for (const text of event.clipboardData.getData("text/plain").match(/[^]{1,40000}/gu) ?? []) this.say("TextInput", target, { text });
     });
-    // The session hears where the focus is.
-    this.on("focusin", this.resized);
-    this.on("focusout", this.resized);
   }
 
   /// `Auto` mode: loads the client module, which takes over from the
@@ -3539,7 +3789,11 @@ export class LiveIsland extends Host {
       if (!place(island, page)) return;
       island.attach();
       // With no session yet no server has what was done, and none will.
-      if (this.session === null) for (const event of undone) island.dispatch(asDone.get(event));
+      // Text is typed text to it, as core has a commit of no composition.
+      if (this.session === null) for (const event of undone) {
+        const text = event.composition?.Committed?.text;
+        if (text) island.say("TextInput", event.target, { text }); else island.dispatch(asDone.get(event));
+      }
       tell("rn:handoff", { island: this.index });
     };
     this.takeOver();
@@ -3586,9 +3840,9 @@ function said({ type, value }) {
 /// value.
 /** @param {any} element @param {Set<string>} ids @returns {any} */
 function echo(element, ids) {
-  if (typeof element === "string" || ids.size === 0) return element;
+  if (isText(element) || ids.size === 0) return element;
   const id = getAttr(element, "id");
-  const control = ids.has(id) ? /** @type {any} */ (document.getElementById(id)) : null;
+  const control = ids.has(id) ? byId(id) : null;
   /** @param {any} of @param {string} name @param {string | null} value */
   const having = (of, name, value) => ({ ...of, a: [...(of.a || []).filter((/** @type {any} */ [other]) => other !== name), ...(value === null ? [] : [[name, value]])] });
   if (control && element.t === "textarea") return { ...element, c: [control.value] };
@@ -3656,18 +3910,17 @@ export async function serviceRequest(request) {
   try {
     switch (request.kind) {
       case "fetch": {
-        const target = new URL(request.url, typeof location !== "undefined" ? location.href : self.location.href);
+        const target = local(request.url);
         const headers = Object.fromEntries(request.headers || []);
-        const origin = typeof location !== "undefined" ? location.origin : self.location.origin;
-        if (target.origin === origin && request.method !== "GET" && request.method !== "HEAD") {
-          const token = typeof document !== "undefined" ? csrfToken() : null;
+        if (target.origin === location.origin && request.method !== "GET" && request.method !== "HEAD") {
+          const token = csrfToken();
           if (token) headers["x-csrf-token"] = token;
         }
         const body = request.method === "GET" || request.method === "HEAD" ? undefined : textBytes(request.body);
         // The request's limits (L3-F36): one deadline, a body cap, and
         // whether redirects are followed (the browser's own limit is 20;
         // with "manual" the answer is the opaque redirect: status 0).
-        const signal = request.timeout ? AbortSignal.timeout(Math.min(request.timeout, 2147483647)) : undefined;
+        const signal = request.timeout ? AbortSignal.timeout(minOf(request.timeout, 2147483647)) : undefined;
         const response = await fetch(target, { method: request.method, headers, body, credentials: "same-origin", signal, redirect: request.redirect || "follow" });
         const bytes = await readLimited(response, request.limit);
         return { status: response.status, headers: [...response.headers], body: bytesText(bytes) };
@@ -3700,7 +3953,7 @@ export async function loadSubtree(url, wake, failed) {
   const read = (pointer, length) => utf8.decoder.decode(new Uint8Array(exports.memory.buffer, pointer, length));
   /** @param {unknown} value */
   const write = (value) => {
-    const bytes = utf8.encoder.encode(JSON.stringify(value));
+    const bytes = utf8.encoder.encode(json(value));
     const pointer = exports.rn_alloc(bytes.length);
     new Uint8Array(exports.memory.buffer, pointer, bytes.length).set(bytes);
     return bytes.length;
@@ -3805,7 +4058,8 @@ export class WasmIsland extends Island {
   }
 
   realize() {
-    const { element, rules } = this.latest ?? this.subtree.view();
+    const { element, rules, carets } = this.latest ?? this.subtree.view();
+    this.carets = new Map(carets);
     this.latest = null;
     applySheet({ entries: () => rules || [] });
     return element;
@@ -3821,7 +4075,7 @@ export class WasmIsland extends Island {
     super.render();
     const delay = this.subtree.deadline();
     this.timer?.();
-    if (delay >= 0) this.timer = this.later(() => this.schedule(), Math.max(0, delay));
+    if (delay >= 0) this.timer = this.later(() => this.schedule(), maxOf(0, delay));
   }
 }
 
@@ -3848,7 +4102,7 @@ export class WorkerIsland extends WasmIsland {
         this.latest = data.view;
         if (!this.tree) { this.attach(); /** @type {any} */ (resolve)(); } else this.schedule();
       };
-      this.worker.postMessage({ type: "init", url: new URL(this.spec.m, location.href).href, component: this.spec.component, props: this.spec.s, scope: this.scope, flow: this.flow });
+      this.worker.postMessage({ type: "init", url: local(this.spec.m).href, component: this.spec.component, props: this.spec.s, scope: this.scope, flow: this.flow });
     });
   }
 
@@ -3877,7 +4131,7 @@ export function wasmWorker() {
     self.postMessage({ type: "view", view: subtree.view(), seen });
     const delay = subtree.deadline();
     clearTimeout(timer);
-    if (delay >= 0) timer = setTimeout(() => tick(false), Math.max(0, delay));
+    if (delay >= 0) timer = setTimeout(() => tick(false), maxOf(0, delay));
   };
   // A resume (negative delay) is a task of its own and at most one is
   // outstanding; immediate wakes coalesce into the next tick. A delayed
@@ -3929,7 +4183,7 @@ function stateOf(module, saved, now) {
 /** @param {any} [restored] */
 export async function start(restored = null) {
   const of = page;
-  const data = document.getElementById("rn-data");
+  const data = byId("rn-data");
   if (!data) return true;
   /** @type {any} */
   const declared = decoded(data.textContent ?? "");
@@ -4024,11 +4278,11 @@ function anchor(hash) {
   let decoded = name;
   // May fail: a `%` of its own.
   try { decoded = decodeURIComponent(name); } catch {}
-  return document.getElementById(name) ?? document.getElementById(decoded);
+  return byId(name) ?? byId(decoded);
 }
 
 function arrivedByHistory() {
-  const entries = typeof performance !== "undefined" && performance.getEntriesByType ? performance.getEntriesByType("navigation") : [];
+  const entries = has("performance") && performance.getEntriesByType ? performance.getEntriesByType("navigation") : [];
   return entries.length > 0 && entries[0].type === "back_forward";
 }
 
@@ -4093,7 +4347,7 @@ function forgetOtherOwners() {
 /// page's policy allows it with no nonce.
 /** @param {string} text */
 function adoptCss(text) {
-  if (adopted.has(text) || typeof CSSStyleSheet === "undefined") return;
+  if (adopted.has(text) || !has("CSSStyleSheet")) return;
   adopted.add(text);
   const sheet = new CSSStyleSheet();
   sheet.replaceSync(text);
@@ -4108,7 +4362,7 @@ const pageSheets = new Map();
 
 /** @param {any[]} texts */
 function adoptPageCss(texts) {
-  if (typeof CSSStyleSheet === "undefined") return;
+  if (!has("CSSStyleSheet")) return;
   const keep = new Set(texts);
   const stale = new Set();
   for (const [text, sheet] of pageSheets) if (!keep.has(text)) { stale.add(sheet); pageSheets.delete(text); }
@@ -4144,7 +4398,7 @@ export async function go(url, push = true) {
   // `fx.navigate` carries application data: a `javascript:` address must
   // not reach `location.assign` (L7-F1).
   if (safeUrl(url) === null) return;
-  const target = new URL(url, location.href);
+  const target = local(url);
   if (target.origin !== location.origin) { location.assign(target.href); return; }
   const journey = ++journeys;
   /** @type {any} */
@@ -4154,7 +4408,7 @@ export async function go(url, push = true) {
     // A page fetched ahead is for one navigation: its body is read once.
     const early = prefetched.get(target.href);
     prefetched.delete(target.href);
-    response = (early && await early) || await fetch(target.href, { headers: { accept: "text/html" }, credentials: "same-origin" });
+    response = (early && await early) || await fetchPage(target.href);
     if ((response.headers.get("content-type") || "").includes("text/html")) text = await response.text();
   // May fail: the browser goes there itself, and says what is wrong.
   } catch {}
@@ -4233,18 +4487,18 @@ let observer = null;
 function prefetch(link) {
   if (!link || !link.href || link.target || link.hasAttribute("download")) return;
   if (navigator.connection && navigator.connection.saveData) return;
-  const url = new URL(link.href, location.href);
+  const url = local(link.href);
   url.hash = "";
   if (url.origin !== location.origin || url.href === new URL(location.href).href || prefetched.has(url.href) || prefetches >= PREFETCH_LIMIT) return;
   prefetches++;
-  prefetched.set(url.href, fetch(url.href, { headers: { accept: "text/html" }, credentials: "same-origin" }).catch(() => null));
+  prefetched.set(url.href, fetchPage(url.href).catch(() => null));
   // Used soon or not at all: the page may have changed since (L7-F16).
   setTimeout(() => prefetched.delete(url.href), 30000);
   tell("rn:prefetch", { url: url.href });
 }
 
 function watchLinks() {
-  if (typeof IntersectionObserver === "undefined") return;
+  if (!has("IntersectionObserver")) return;
   observer?.disconnect();
   observer = new IntersectionObserver((entries) => {
     for (const entry of entries) if (entry.isIntersecting) { prefetch(entry.target); observer.unobserve(entry.target); }
@@ -4268,7 +4522,7 @@ function navigation() {
     if (!link || link.target || link.hasAttribute("download")) return;
     const href = link.getAttribute("href");
     if (!href || href.startsWith("#")) return;
-    const url = new URL(link.href, location.href);
+    const url = local(link.href);
     if (url.origin !== location.origin) return;
     event.preventDefault();
     go(url.href, true);
@@ -4301,7 +4555,7 @@ function attributeName(field) {
 function parseAttribute(value, like) {
   if (typeof like === "number") return value === null ? like : Number(value);
   if (typeof like === "boolean") return value !== null && value !== "false";
-  if (typeof like === "string") return value ?? "";
+  if (isText(like)) return value ?? "";
   try { return value === null ? like : decoded(value); } catch { return like; }
 }
 
@@ -4378,7 +4632,7 @@ export async function defineElement(tag, make, initial, fns = {}, css = "") {
 
 /** @type {Record<string, any>} */
 const vitals = { lcp: null, cls: 0, inp: null, ready: null };
-if (typeof PerformanceObserver !== "undefined" && typeof document !== "undefined") {
+if (has("PerformanceObserver") && has("document")) {
   /** @param {string} type @param {any} take @param {any} [options] */
   const observe = (type, take, options = {}) => {
     // May fail: not measured here.
@@ -4386,7 +4640,7 @@ if (typeof PerformanceObserver !== "undefined" && typeof document !== "undefined
   };
   observe("largest-contentful-paint", (/** @type {any} */ entry) => { vitals.lcp = entry.renderTime || entry.loadTime || entry.startTime; });
   observe("layout-shift", (/** @type {any} */ entry) => { if (!entry.hadRecentInput) vitals.cls += entry.value; });
-  observe("event", (/** @type {any} */ entry) => { if (entry.interactionId) vitals.inp = Math.max(vitals.inp ?? 0, entry.duration); }, { durationThreshold: 16 });
+  observe("event", (/** @type {any} */ entry) => { if (entry.interactionId) vitals.inp = maxOf(vitals.inp ?? 0, entry.duration); }, { durationThreshold: 16 });
   document.addEventListener("rn:ready", () => { vitals.ready ??= performance.now(); });
 }
 
@@ -4412,7 +4666,7 @@ export function applyTokens(tokens) {
 /// `(await import(runtime)).inspect("realized")`.
 /** @param {any} request */
 export async function inspect(request) {
-  const kind = typeof request === "string" ? request : request && request.request;
+  const kind = isText(request) ? request : request && request.request;
   const elements = () => islands.filter(Boolean).flatMap((island) =>
     [...document.querySelectorAll(`[id^="${island.scope}"]`)].map((element) => [island, element]));
   switch (kind) {
@@ -4433,7 +4687,7 @@ export async function inspect(request) {
       });
     case "lifetimes": {
       const live = elements().length;
-      return { created: Math.max(census.created, live), destroyed: Math.max(0, census.created - live), live, recent: [] };
+      return { created: maxOf(census.created, live), destroyed: maxOf(0, census.created - live), live, recent: [] };
     }
     case "capabilities": {
       const table = decoded(await (await fetch(`${config.assets}inspect.json`)).text());
@@ -4465,7 +4719,7 @@ let developing = false;
 /// Under `rustnative dev web`: a rebuild reloads the page with its islands'
 /// state; a failed one shows its errors over the page until fixed.
 function development() {
-  if (!config.dev || developing || typeof EventSource === "undefined") return;
+  if (!config.dev || developing || !has("EventSource")) return;
   developing = true;
   const events = new EventSource("/_rn/dev");
   let connected = false;
@@ -4476,8 +4730,8 @@ function development() {
   });
   events.addEventListener("reload", reloadKeepingState);
   events.addEventListener("error", (/** @type {any} */ event) => {
-    if (typeof event.data !== "string") return;
-    let overlay = document.getElementById("rn-dev-overlay");
+    if (!isText(event.data)) return;
+    let overlay = byId("rn-dev-overlay");
     if (!overlay) {
       overlay = document.createElement("pre");
       overlay.id = "rn-dev-overlay";
@@ -4491,10 +4745,15 @@ ${event.data}`;
   });
 }
 
-function reloadKeepingState() {
+/// Keeps the page's state for the reload to come.
+function saveForReload() {
   saveEntry();
-  // May fail: the state starts again.
+  // May fail: storage refused: the state starts again.
   try { sessionStorage.setItem("rn:restore", current); } catch {}
+}
+
+function reloadKeepingState() {
+  saveForReload();
   location.reload();
 }
 
@@ -4520,30 +4779,31 @@ function restoring(id) {
 /// waiting worker (`rn:update`), and has the worker deliver calls queued
 /// offline whenever the page is online.
 function serviceWorker() {
-  if (!config.sw || typeof navigator === "undefined" || !navigator.serviceWorker || registration) return;
+  const worker = has("navigator") && navigator.serviceWorker;
+  if (!config.sw || !worker || registration) return;
   const announce = () => {
     document.documentElement.setAttribute("data-rn-update", "");
     tell("rn:update");
   };
-  navigator.serviceWorker.register(config.sw, { scope: `${config.base}/` }).then((found) => {
+  worker.register(config.sw, { scope: `${config.base}/` }).then((found) => {
     registration = found;
-    if (found.waiting && navigator.serviceWorker.controller) announce();
+    if (found.waiting && worker.controller) announce();
     found.addEventListener("updatefound", () => {
       const next = found.installing;
-      if (next) next.addEventListener("statechange", () => { if (next.state === "installed" && navigator.serviceWorker.controller) announce(); });
+      if (next) next.addEventListener("statechange", () => { if (next.state === "installed" && worker.controller) announce(); });
     });
   }, (error) => console.error("rn: the service worker did not register", error));
-  navigator.serviceWorker.addEventListener("controllerchange", () => { if (updating) location.reload(); });
+  worker.addEventListener("controllerchange", () => { if (updating) location.reload(); });
   // A call queued for an earlier build never runs: the worker tells the
   // open pages once (`rn:stale-calls`, its address and body in `detail`),
   // or, with none open, this page when it starts and asks for the queue
   // (below), so the page may tell the person. So too for a call that may or
   // may not have taken effect (`rn:unknown-calls`).
-  navigator.serviceWorker.addEventListener("message", (event) => {
+  worker.addEventListener("message", (event) => {
     const { type, url, body } = event.data ?? {};
     if (type === "rn:stale-calls" || type === "rn:unknown-calls") tell(type, { url, body });
   });
-  const replay = () => { if (navigator.serviceWorker.controller) navigator.serviceWorker.controller.postMessage("rn:replay"); };
+  const replay = () => { if (worker.controller) worker.controller.postMessage("rn:replay"); };
   window.addEventListener("online", replay);
   if (navigator.onLine) replay();
 }
@@ -4564,14 +4824,12 @@ export async function checkUpdate() {
 export function applyUpdate() {
   if (!registration || !registration.waiting) return false;
   updating = true;
-  saveEntry();
-  // May fail: storage refused: the state starts again.
-  try { sessionStorage.setItem("rn:restore", current); } catch {}
+  saveForReload();
   registration.waiting.postMessage("rn:apply-update");
   return true;
 }
 
-if (typeof document !== "undefined" && document.getElementById("rn-data")) {
+if (has("document") && byId("rn-data")) {
   owe(history.state?.rn);
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => { start(); });
   else start();

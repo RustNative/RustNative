@@ -105,11 +105,22 @@ origin is refused).
 | Frame | From | Fields |
 |---|---|---|
 | `hello` | browser | `session` (to resume, or `null`), `secret` (the session's, from its `welcome`), `sealed` (the last sealed state, to start from if the server no longer has the session), `dom` (`{scope, flow}`: send elements) |
-| `event` | browser | `event` (`click`, `text_changed`, `toggled`, `value_changed`, `selection_changed`, `tab_selected`, `date_changed`, `visible_range_changed`, `key_down` for a declared shortcut, `accessibility_action`, with `target` the element id without the scope), `sequence` |
+| `event` | browser | `event` (`click`, `text_changed`, `toggled`, `value_changed`, `selection_changed`, `tab_selected`, `date_changed`, `visible_range_changed`, `key_down` for a declared shortcut, and `Backspace` in a node that draws its own text, `accessibility_action`, `composition` (`"Started"`, `{"Updated": {text, cursor}}`, `{"Committed": {text}}` or `"Cancelled"`: text entered in a node that draws its own), with `target` the element id without the scope), `sequence` |
 | `welcome` | server | `session`, `secret` (a resume must present it) |
 | `dom` | server | `element` (the subtree's element), `rules` (the `(class, rule)` pairs it needs), `acknowledged` (the last event applied), `snapshot` (what `LiveApp::handoff` gives `Auto` mode's client module, `null` by default; never read back), `sealed` |
 | `acknowledged` | server | `acknowledged`, `snapshot`, `sealed`: events were applied and the subtree looks as it did. Here and in `dom`, `sealed` is absent while it is the one this connection was sent last |
+| `caret` | server | `target`, `area` (`[left, top, width, height]` in the node): where a node that draws its own text draws the text being typed. Sent when it changes, and again on every connection |
 | `drain` | server | `to`, `after_ms`, `sealed`, `acknowledged`: this instance is going away |
+
+A `host` frame is sent in its place among the events: every move of the focus
+is one, and those of a time without a connection (the last 64) come after the
+events they followed; sizes that changed meanwhile come with the move before
+them. Text committed then for one node, with no move of the
+focus between, is joined into one `composition` event of less than 4,096
+characters. Of text composed then the session is told only that: a
+composition it has not heard begin sends what came of it, nothing if it was
+cancelled, and one that goes on its `"Started"` and its last `Updated`. One it
+has heard begin it hears end.
 
 A dropped connection reconnects with its session id and secret and, once
 welcomed to the same session, resends the events not yet acknowledged; in a

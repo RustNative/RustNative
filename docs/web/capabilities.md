@@ -22,9 +22,60 @@ island's root:
 
 An input method composes in the browser's own text controls, which own
 their input: a component hears `TextChanged`, and no `Composition` or
-`TextInput`. A node that takes raw text itself (a canvas editor) hears keys
-only in a browser; composing in one needs an editing host the runtime does
-not make yet.
+`TextInput`.
+
+A node that takes raw text itself (a canvas editor) is composed in too, if
+its accessibility role is `TextInput` and it is focusable. While it has the
+focus the runtime gives it the browser's input method, and a touch screen's
+keyboard: through the browser's `EditContext`, or where there is none
+(Firefox, Safari) through a field nobody sees in the node's shadow root. The
+component hears `Composition` and then `TextInput`, by the core's rule
+(`rustnative_core::Composition`): once for each text, and a composition that
+the focus leaves is committed as it was. Such a node hears both `KeyDown` and
+`TextInput` for a letter: take characters from `TextInput`, and only commands
+(arrows, Backspace) from `KeyDown`.
+
+A keyboard also changes text it typed before: Hangul on an iPhone replaces a
+letter by the syllable it became, macOS a letter by the accented one chosen
+from its menu, and most touch keyboards a word by its correction. The
+component hears a `KeyDown` of `Backspace`, with no modifier, for each
+character that goes, and then the new text. So **its Backspace must remove one
+character as a person counts them**, an extended grapheme cluster (é, 한, a
+whole emoji): the runtime counts them so (with `Intl.Segmenter`; a browser
+without it counts code points), and a component that removes one `char` leaves
+the rest of such a character behind. The keyboard is shown the text typed
+since the caret may last have moved: since a key that moves it or edits, a
+press of the pointer, the focus's coming, or a change of what the node shows
+that no typing made. Past 99 UTF-16 units it is shown the word being typed
+alone, with the spaces after it, or the last 30 characters of that: it corrects
+no word before that one. When the focus leaves, nothing of it stays in the
+page. A Backspace past that text is a `Backspace` too. So a mark
+typed right after such a start (a vowel sign after a press of the pointer) and
+then replaced by another takes with it the character it joined, which the
+keyboard does not type again.
+
+A press of the pointer commits what is being composed, before the
+`PointerDown`.
+
+The keys that edit or move the caret, and Ctrl+A or Cmd+A, are kept from the
+browser in such a node: arrows and Page Down do not scroll the page. Off a Mac
+Alt with an arrow or Home, and Ctrl with Page Up or Page Down, stay the
+browser's (back, forward, home, another tab); the component hears those keys
+too, and tells them by their modifiers. On a Mac Ctrl with B, F, A, E, P, N,
+D, H, K, T or O moves the caret or deletes in any text field: in such a node
+the component hears the key, and the browser does nothing with it.
+
+In a Live subtree a key reaches the server only if it is a declared shortcut,
+so an editor there declares the keys it edits with. Backspace is the
+exception: it always arrives, without its modifiers if it is not declared.
+Pasted text arrives there as `TextInput`, in parts of at most 40,000
+characters; past 128 parts not yet acknowledged the rest is refused
+(`rn:live-refused`). Text dropped on such a node arrives nowhere, in any subtree.
+
+`fx.set_caret_area(key, x, y, width, height)`, or
+`InputRequests::set_caret_area` in a WebAssembly or Live subtree, says where
+the node draws the text being typed, in its own coordinates. The input method
+shows its candidates there; without it, at the node.
 
 An island that takes over markup in which a node has the focus already hears
 `FocusGained` for it first, and a Live session is told the same on every
@@ -109,6 +160,7 @@ is not there), and `Ok(None)` means only that nothing was stored or chosen.
 | `vibrate` | Vibration | nothing |
 | `online` | `online`/`offline` | always online |
 | `capture_pointer`, `release_pointer` | pointer capture | the tree's input requests |
+| `set_caret_area` | where the input method shows its candidates | the tree's input requests |
 
 `fx.capabilities(reply)` (and `rn.caps()` in the runtime) answers which of
 them this browser has, in this security context, under this page's

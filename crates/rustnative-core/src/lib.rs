@@ -446,6 +446,12 @@
 //!   [`LiveAnnouncements::next_deadline`], and starts with a new
 //!   `LiveAnnouncements` when it makes a window's native views again.
 //!
+//! # Migration note (2026-12, `U41b`)
+//!
+//! A backend whose peer draws the tree elsewhere (a browser) no longer drops
+//! what `ComponentTree::take_input_requests` answers:
+//! [`InputRequest::caret_areas`] keeps what the peer is to be told of it.
+//!
 //! # Migration note (2026-12, `U46`)
 //!
 //! [`StateStore::update`] is a new required method: see [`persistence`].

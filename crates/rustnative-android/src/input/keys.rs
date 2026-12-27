@@ -94,9 +94,88 @@ pub(crate) const fn modifiers(meta: i32) -> KeyModifiers {
     }
 }
 
+/// Whether a key only sets what the keys after it type: a lock, or a key that
+/// changes the language, the script or the symbols. Android calls neither a
+/// modifier nor its own. The Yen and Ro keys of a Japanese keyboard type, and
+/// are none of these.
+const fn sets_the_keyboard(key_code: i32) -> bool {
+    matches!(
+        key_code,
+        94 | 95 // PICTSYMBOLS, SWITCH_CHARSET
+        | 115 | 116 | 143 // CAPS_LOCK, SCROLL_LOCK, NUM_LOCK
+        | 204 // LANGUAGE_SWITCH, a Korean keyboard's too
+        | 211
+            ..=215 // ZENKAKU_HANKAKU, EISU, MUHENKAN, HENKAN, KATAKANA_HIRAGANA
+        | 218 // KANA
+    )
+}
+
+/// What a key does before and besides reaching its node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum KeyStep {
+    /// The caret of the custom text target in focus may be about to move.
+    CaretMoves,
+    /// A command's shortcut may take the key: nothing after this then.
+    Shortcut,
+    /// The node in focus hears it.
+    Heard,
+}
+
+/// What `frame` does, in its order.
+///
+/// Any press may edit or move the caret of what takes the text: what a key
+/// does there the component decides (Ctrl+V, Tab, a letter the keyboard left
+/// to the activity). So after each one, what the keyboard typed is no longer
+/// known to be before the caret (`RnTyped`), but for those `aside` and those
+/// that only set the keyboard.
+pub(crate) fn steps(frame: &super::KeyFrame) -> Vec<KeyStep> {
+    let pressed = frame.action == 0;
+    let mut steps = Vec::with_capacity(3);
+    if pressed && !frame.aside && !sets_the_keyboard(frame.key_code) {
+        steps.push(KeyStep::CaretMoves);
+    }
+    if pressed && frame.repeat == 0 {
+        steps.push(KeyStep::Shortcut);
+    }
+    steps.push(KeyStep::Heard);
+    steps
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // U41b, I2 on Android: only the keys of a list counted, and not Ctrl+V.
+    #[test]
+    fn any_key_may_move_the_caret_before_it_is_heard_but_a_modifier() {
+        use KeyStep::{CaretMoves, Heard, Shortcut};
+        let key = |key_code: i32, meta: i32| crate::input::KeyFrame {
+            action: 0,
+            key_code,
+            meta,
+            unicode: 0,
+            repeat: 0,
+            source: 0,
+            aside: false,
+        };
+        let ctrl_v = key(50, META_CTRL_ON);
+        for pressed in [ctrl_v, key(21, 0), key(KEYCODE_A, 0), key(KEYCODE_TAB, 0), key(67, 0)] {
+            assert_eq!(steps(&pressed), [CaretMoves, Shortcut, Heard], "{pressed:?}");
+        }
+        let held = crate::input::KeyFrame { repeat: 1, ..ctrl_v };
+        assert_eq!(steps(&held), [CaretMoves, Heard], "held down");
+        let shift = crate::input::KeyFrame { aside: true, ..key(59, 0) };
+        assert_eq!(steps(&shift), [Shortcut, Heard]);
+        for code in [94, 95, 115, 116, 143, 204, 211, 212, 213, 214, 215, 218] {
+            assert_eq!(steps(&key(code, 0)), [Shortcut, Heard], "{code}");
+        }
+        // The Yen and Ro keys, and `KEYCODE_ASSIST` after `KEYCODE_KANA`.
+        for code in [216, 217, 219] {
+            assert_eq!(steps(&key(code, 0)), [CaretMoves, Shortcut, Heard], "{code}");
+        }
+        let released = crate::input::KeyFrame { action: 1, ..ctrl_v };
+        assert_eq!(steps(&released), [Heard]);
+    }
 
     #[test]
     fn the_key_table_is_what_the_documentation_says() {

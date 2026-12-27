@@ -520,6 +520,7 @@ pub mod gestures {
                 }
                 Event::Composition { composition: Composition::Committed { text }, .. } => {
                     self.log.push(format!("committed {text}"));
+                    fx.set_caret_area("pad", self.x, 2, 1, 14);
                 }
                 Event::Clipboard { action: ClipboardAction::Paste { text }, .. } => {
                     self.log.push(format!("paste {}", text.unwrap_or_default()));

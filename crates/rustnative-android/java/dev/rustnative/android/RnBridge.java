@@ -252,9 +252,12 @@ public final class RnBridge {
     /** A view event ({@code Rn.EV_*}) on the view tagged {@code tag}. */
     static native void nativeViewEvent(long window, int tag, int event, long a, long b, String text);
 
-    /** A key event; returns whether the framework took it. */
+    /**
+     * A key event; returns whether the framework took it. {@code aside}: a
+     * modifier by itself, or a key of the system's, which is of no text.
+     */
     static native boolean nativeKey(long window, int action, int keyCode, int meta, int unicode,
-        int repeat, int source);
+        int repeat, int source, boolean aside);
 
     /**
      * A pointer event on the window's root, before any view sees it: the
@@ -273,8 +276,8 @@ public final class RnBridge {
     static native boolean nativeGamepad(long window, int device, int keyCode, int action,
         float[] axes);
 
-    /** A custom text target's input method step: 1 compose, 2 commit, 3 cancel. */
-    static native void nativeText(long window, int tag, int step, String text, int cursor);
+    /** A custom text target's input method step ({@link RnTyped}): its number, text, and count. */
+    static native void nativeText(long window, int tag, int step, String text, int count);
 
     /** A back gesture's phase ({@code Rn.BACK_*}); whether an application is there to take it. */
     static native boolean nativeBack(long window, int phase, float progress, int edge);

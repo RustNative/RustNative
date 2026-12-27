@@ -13,7 +13,10 @@ pub enum KeyCode {
     Tab,
     /// The Escape key.
     Escape,
-    /// The Backspace key.
+    /// The Backspace key: what is before the caret goes, one character as a
+    /// person counts them (an extended grapheme cluster: an accented letter,
+    /// a syllable, a whole emoji), or the selection. A node that takes raw
+    /// text hears one for each character that a keyboard replaces.
     Backspace,
     /// The left arrow key.
     ArrowLeft,

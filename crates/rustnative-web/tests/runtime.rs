@@ -869,6 +869,544 @@ process.stdout.write(JSON.stringify([
     assert_eq!(run_node(script, &Value::Null), json!([expected, expected, expected]));
 }
 
+/// A page of one node that a person types in, without a browser. `modern`: it
+/// has `EditContext`. `ime` changes the input method's text as a keyboard
+/// does, and tells of it as each kind of browser does.
+const EDITOR_PAGE: &str = r#"
+import * as rn from "./rn.mjs";
+const on_a = (platform) => { Object.defineProperty(globalThis, "navigator", { value: { platform }, configurable: true }); };
+on_a("Win32");
+globalThis.DOMRect = class { constructor(x, y, width, height) { Object.assign(this, { x, y, width, height }); } };
+globalThis.CSSStyleSheet = class {};
+const listeners = () => {
+  const handlers = {};
+  return {
+    addEventListener: (type, handler, { signal } = {}) => { (handlers[type] ??= []).push((event) => { if (!signal?.aborted) handler(event); }); },
+    fire: (type, event = {}) => { for (const handler of handlers[type] ?? []) handler(event); },
+  };
+};
+globalThis.EditContext = class {
+  text = "";
+  selectionStart = 0;
+  constructor() { Object.assign(this, listeners()); }
+  updateText(start, end, text) { this.text = this.text.slice(0, start) + text + this.text.slice(end); }
+  updateSelection(start) { this.selectionStart = start; }
+  updateControlBounds() {}
+  updateSelectionBounds(rect) { this.caret = [rect.x, rect.y, rect.width, rect.height]; }
+};
+const element = (name) => ({
+  localName: name, nodeType: 1, style: {}, childNodes: [], attributes: {}, textContent: "",
+  setAttribute(key, value) { this.attributes[key] = value; },
+  getAttribute(key) { return this.attributes[key] ?? null; },
+  append(...nodes) { this.childNodes.push(...nodes); },
+  get lastChild() { return this.childNodes.at(-1); },
+  focus() { this.focused = true; },
+  remove() {},
+});
+globalThis.document = { createElement: element, getElementById: () => null, adoptedStyleSheets: [], body: { appendChild() {} } };
+const page = (modern) => {
+  const root = { nodeType: 3, nodeValue: "shown", parentNode: null, contains: () => true, ...listeners() };
+  const node = {
+    ...element("div"), id: "i0-editor", parentNode: root, isConnected: true, takes: true,
+    ariaLabel: "Notes", ariaLabelledByElements: ["a heading"],
+    matches(selector) { return this.takes && !/not\((.*)\)/.exec(selector)[1].split(",").includes(this.localName); },
+    getBoundingClientRect: () => ({ x: 100, y: 200, width: 300, height: 150 }),
+    attachShadow() { return this.shadowRoot = element("shadow"); },
+    ...(modern && { editContext: null }),
+  };
+  root.getRootNode = () => ({ activeElement: node });
+  // Whether the browser's own answer to the event was prevented.
+  const on = (type, event = {}) => {
+    let prevented = false;
+    // The hidden field has lost the focus by then.
+    if (type === "focusout") node.shadowRoot?.lastChild.onblur?.();
+    root.fire(type, { target: node, preventDefault() { prevented = true; }, ...event });
+    return prevented;
+  };
+  const buffer = () => modern ? node.editContext : node.shadowRoot.lastChild;
+  const text = () => buffer().text ?? buffer().value;
+  let from = 0;
+  const put = (text, caret = text.length) => {
+    const to = buffer();
+    if (modern) to.text = text; else to.value = text;
+    to.selectionStart = caret;
+    if (modern) to.fire("textupdate"); else on("input");
+  };
+  const step = (type) => { if (modern) buffer().fire(type); else on(type); };
+  const ime = {
+    type: (typed) => put(text() + typed),
+    // `back` units before the caret, or what there is of them, give way.
+    // Where there is nothing to do nothing is said.
+    replace: (back, typed) => { if (text() || typed) put(text().slice(0, Math.max(0, text().length - back)) + typed); },
+    // Composes, from `back` units before the caret.
+    start: (back = 0) => { from = text().length - back; step("compositionstart"); },
+    update: (typed, caret = typed.length) => put(text().slice(0, from) + typed, from + caret),
+    end: () => step("compositionend"),
+  };
+  const press = (key, held = {}) => on("keydown", { key, code: "", keyCode: 0, shiftKey: false, ctrlKey: false, altKey: false, metaKey: false, ...held });
+  return { root, node, on, press, buffer, text, ime };
+};
+const island = (root, heard) => {
+  const made = new rn.Island(0, { update: (_, event) => { heard.push(event); } }, null, root, { t: "root" });
+  made.realize = () => "shown";
+  made.schedule = () => {};
+  made.attach();
+  return made;
+};
+"#;
+
+/// Runs `script` with [`EDITOR_PAGE`].
+fn in_an_editor(script: &str) -> Value {
+    run_node(&format!("{EDITOR_PAGE}{script}"), &Value::Null)
+}
+
+fn step(composition: &Value) -> Value {
+    json!({ "type": "Composition", "composition": composition })
+}
+
+fn typed(text: &str) -> Value {
+    json!({ "type": "TextInput", "text": text })
+}
+
+fn pressed(key: &str) -> Value {
+    json!({
+        "type": "KeyDown", "key": key,
+        "modifiers": { "shift": false, "ctrl": false, "alt": false, "meta": false },
+    })
+}
+
+/// L6-F66, U41b: a node that draws its own text is composed in and typed in
+/// where the browser has an `EditContext` and where a hidden field stands in
+/// for one, alike: the core's sessions, the caret's place, and what a loss of
+/// focus or of the right to type ends. (Nothing composed in such a node
+/// arrived at all.)
+#[test]
+fn a_node_that_draws_its_own_text_is_typed_and_composed_in_alike_either_way() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+const out = {};
+for (const modern of [true, false]) {
+  const { root, node, on, buffer, ime } = page(modern);
+  const heard = [];
+  const host = island(root, heard);
+  const did = (act) => { heard.length = 0; act(); return heard.map(({ target, ...event }) => event); };
+  const caret = () => {
+    if (modern) return buffer().caret;
+    const { left, top, height } = buffer().style;
+    return [parseFloat(left), parseFloat(top), 1, parseFloat(height)];
+  };
+  const said = {};
+  said.corner = caret();
+  host.caret("editor", [12, 30, 1, 20]);
+  said.caret = caret();
+  said.composed = did(() => { ime.start(); ime.update("に"); ime.update("𠮷野", 2); ime.end(); });
+  said.typed = did(() => { ime.type("a"); ime.type("b"); });
+  said.cancelled = did(() => { ime.start(); ime.update("か"); ime.update(""); ime.end(); });
+  said.left = did(() => { ime.start(); ime.update("か"); on("focusout"); });
+  on("focusin");
+  said.refused = did(() => { ime.start(); ime.update("か"); node.takes = false; host.edit(); });
+  node.takes = true;
+  host.edit();
+  said.again = did(() => ime.type("a"));
+  if (!modern) {
+    const field = buffer();
+    said.field = [field.localName, field.focused, field.ariaLabel, field.ariaLabelledByElements];
+  }
+  out[modern ? "edit_context" : "hidden_field"] = said;
+}
+// A button that says it is a text box is the browser's.
+out.others = ["button", "a"].map((name) => {
+  const { root, node, on } = page(true);
+  node.localName = name;
+  island(root, []);
+  return node.editContext;
+});
+// Where the server, and a WebAssembly module, say the caret is.
+const live = new rn.LiveIsland({ i: 0, s: null }, { nodeType: 3 });
+live.root.getRootNode = () => ({ activeElement: null });
+live.receive({ frame: "caret", target: "editor", area: [12, 30, 1, 20] });
+const subtree = new rn.WasmIsland({ i: 0, component: "notes", s: null }, { nodeType: 3 });
+subtree.latest = { element: "shown", carets: [["editor", [1, 2, 3, 4]]] };
+subtree.realize();
+out.told = [[...live.carets], [...subtree.carets]];
+process.stdout.write(JSON.stringify(out));
+"#;
+    let updated =
+        |text: &str, cursor: usize| step(&json!({ "Updated": { "text": text, "cursor": cursor } }));
+    let committed = |text: &str| step(&json!({ "Committed": { "text": text } }));
+    let started = step(&json!("Started"));
+    let cancelled = step(&json!("Cancelled"));
+    let heard = |corner: Value| {
+        json!({
+            "corner": corner,
+            "caret": [112, 230, 1, 20],
+            // The cursor counts characters.
+            "composed": [
+                started, updated("に", 1), updated("𠮷野", 1), committed("𠮷野"), typed("𠮷野"),
+            ],
+            "typed": [typed("a"), typed("b")],
+            "cancelled": [started, updated("か", 1), updated("", 0), cancelled],
+            // What the person composed is theirs, before the focus goes.
+            "left": [
+                started, updated("か", 1), committed("か"), typed("か"), { "type": "FocusLost" },
+            ],
+            "refused": [started, updated("か", 1), cancelled],
+            "again": [typed("a")],
+        })
+    };
+    let mut hidden = heard(json!([100, 200, 1, 150]));
+    // It has the focus and the node's name.
+    hidden["field"] = json!(["textarea", true, "Notes", ["a heading"]]);
+    assert_eq!(
+        in_an_editor(script),
+        json!({
+            "edit_context": heard(json!([100, 200, 300, 150])),
+            "hidden_field": hidden,
+            "others": [null, null],
+            "told": [[["editor", [12, 30, 1, 20]]], [["editor", [1, 2, 3, 4]]]],
+        })
+    );
+}
+
+/// U41b review, I2: a keyboard that changes text it typed before (a syllable
+/// that grows, an accent, a corrected word) changes the component's the same
+/// way, a Backspace for each character it takes. (Its text was empty after
+/// every letter: Hangul on an iPhone was "ㅎ하", and Backspace on some
+/// Android keyboards nothing.)
+#[test]
+fn a_keyboard_that_changes_what_it_typed_changes_the_components_text() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+const out = [];
+for (const modern of [true, false]) {
+  const { root, node, on, press, buffer, text, ime } = page(modern);
+  const heard = [];
+  const host = island(root, heard);
+  // From an empty text, each time.
+  const did = (act) => { on("pointerdown"); heard.length = 0; act(); return heard.map(({ target, ...event }) => event); };
+  const said = {};
+  said.hangul = did(() => { ime.type("ㅎ"); ime.replace(1, "하"); ime.replace(1, "한"); });
+  said.accent = did(() => { ime.type("e"); ime.replace(1, "é"); });
+  said.corrected = did(() => { ime.type("teh"); ime.replace(3, "the "); });
+  said.surrounding = did(() => { ime.type("abc"); ime.replace(2, ""); });
+  said.past = did(() => { ime.type("a"); ime.replace(9, ""); ime.replace(9, ""); ime.replace(1, ""); ime.type("b"); });
+  said.characters = did(() => { ime.type("👩‍👧"); ime.replace(5, ""); ime.type("e\u0301"); ime.replace(2, ""); });
+  said.mark = did(() => { ime.type("\u0301"); ime.replace(1, ""); });
+  // A space the person typed is theirs, and may be marked.
+  said.space = did(() => { ime.type(" \u0301"); ime.replace(2, ""); });
+  // Past the limit the word being typed is still there to correct, and no cut
+  // is in a character.
+  said.word = did(() => { ime.type("word ".repeat(19) + "correctd"); ime.replace(8, "corrected"); }).slice(1);
+  said.spaced = did(() => { ime.type("word ".repeat(18) + "correctd  "); ime.replace(10, "corrected  "); }).slice(1);
+  said.marked = did(() => { ime.type("कि".repeat(50)); ime.replace(1, "ी"); }).slice(1);
+  // A word that was typed is composed again.
+  said.recomposed = did(() => { ime.type("hello"); ime.start(5); ime.update("hell"); ime.update("help"); ime.end(); ime.type(" "); });
+  // The input method's text after what may have moved the caret.
+  const after = (act) => { on("pointerdown"); ime.type("e"); act(); return text(); };
+  const patched = (content) => { node.textContent = content; host.edit(); };
+  said.text = {
+    typed: after(() => {}),
+    key: after(() => press("ArrowLeft")),
+    all: after(() => press("a", { ctrlKey: true })),
+    letter: after(() => press("a")),
+    pointer: after(() => on("pointerdown")),
+    focus: after(() => { on("focusout"); on("focusin"); }),
+    echo: after(() => patched("e")),
+    other: after(() => { patched("ee"); patched("something else"); }),
+    long: after(() => ime.type("a".repeat(100))),
+    composing: after(() => { ime.start(); ime.update("か"); patched("e か"); patched("another"); }),
+  };
+  ime.end();
+  // A press commits what is composed where it was, and what the input method
+  // says of it after that goes nowhere.
+  const old = buffer();
+  said.press = did(() => {
+    ime.start(); ime.update("hello");
+    on("pointerdown");
+    if (modern) { old.text = " hello x"; old.fire("textupdate"); old.fire("compositionend"); } else ime.end();
+    ime.type("b");
+  }).map(({ type, text, composition }) => text ?? composition ?? type);
+  // The browser's own shortcuts are left to it, off a Mac, and the caret may
+  // have moved all the same.
+  const shortcuts = () => [["ArrowLeft", { altKey: true }], ["Home", { altKey: true }], ["PageDown", { ctrlKey: true }], ["ArrowLeft", { ctrlKey: true }], ["Backspace", { altKey: true }]]
+    .map(([key, held]) => { ime.type("e"); return [press(key, held), text()]; });
+  // On a Mac these with Ctrl move and delete in any field. With Cmd as well
+  // they are the system's (full screen).
+  const letters = (more) => [..."bfaepndhktoB"].filter((key) => { ime.type("e"); return press(key, { ctrlKey: true, ...more }) && text() === " "; }).join("");
+  said.windows = shortcuts();
+  said.windowsLetters = letters();
+  on_a("MacIntel");
+  said.mac = shortcuts();
+  said.macLetters = [letters(), letters({ metaKey: true })];
+  on_a("Win32");
+  said.pressed = did(() => { said.prevented = [press("Backspace"), press("Enter"), press("a")]; });
+  said.refused = ["insertText", "insertReplacementText", "deleteContentBackward", "historyUndo", "insertFromPaste", "insertParagraph", "formatBold",
+    "insertFromComposition", "deleteByComposition", "deleteByCut", "deleteByDrag"]
+    .filter((inputType) => on("beforeinput", { inputType }));
+  // What was typed does not stay in the page when the focus leaves, also once
+  // the host has ended.
+  const left = () => { ime.type("typed"); const old = buffer(); on("focusout"); return modern ? node.editContext : old.value; };
+  said.left = [left() || null];
+  on("focusin");
+  ime.type("e");
+  const field = buffer();
+  host.end();
+  on("focusout");
+  if (!modern) said.left.push(field.value || null); else said.left.push(null);
+  out.push(said);
+}
+process.stdout.write(JSON.stringify(out));
+"#;
+    let back = || pressed("Backspace");
+    let started = step(&json!("Started"));
+    let expected = json!({
+        "hangul": [typed("ㅎ"), back(), typed("하"), back(), typed("한")],
+        "accent": [typed("e"), back(), typed("é")],
+        "corrected": [typed("teh"), back(), back(), typed("he ")],
+        "surrounding": [typed("abc"), back(), back()],
+        // What was there before it is asked for a character at a time.
+        "past": [typed("a"), back(), back(), back(), back(), typed("b")],
+        "characters": [typed("👩‍👧"), back(), typed("e\u{301}"), back()],
+        "mark": [typed("\u{301}"), back()],
+        "space": [typed(" \u{301}"), back()],
+        "word": [back(), typed("ed")],
+        "spaced": [back(), back(), back(), typed("ed  ")],
+        "marked": [back(), typed("की")],
+        "recomposed": [
+            typed("hello"), started, step(&json!("Cancelled")), back(), started,
+            step(&json!("Cancelled")), back(), started, composing("p"), step(&json!({ "Committed": { "text": "p" } })), typed("p"), typed(" "),
+        ],
+        "text": {
+            "typed": " e", "key": " ", "all": " ", "letter": " e", "pointer": " ", "focus": " ",
+            "echo": " e", "other": " ", "long": format!(" {}", "a".repeat(30)), "composing": " eか",
+        },
+        "press": [
+            "Started", { "Updated": { "text": "hello", "cursor": 5 } },
+            { "Committed": { "text": "hello" } }, "hello", "PointerDown", "b",
+        ],
+        "windows": [[false, " "], [false, " "], [false, " "], [true, " "], [true, " "]],
+        "mac": [[true, " "], [true, " "], [true, " "], [true, " "], [true, " "]],
+        "windowsLetters": "a",
+        "macLetters": ["bfaepndhktoB", "a"],
+        "left": [null, null],
+        "pressed": [pressed("Backspace"), pressed("Enter"), {
+            "type": "KeyDown", "key": { "Character": "a" },
+            "modifiers": { "shift": false, "ctrl": false, "alt": false, "meta": false },
+        }],
+        "prevented": [true, true, false],
+        "refused": [
+            "historyUndo", "insertFromPaste", "insertParagraph", "formatBold", "deleteByCut", "deleteByDrag",
+        ],
+    });
+    assert_eq!(in_an_editor(script), json!([expected, expected]));
+}
+
+/// What is composed is `text`, with the caret after it.
+fn composing(text: &str) -> Value {
+    step(&json!({ "Updated": { "text": text, "cursor": text.chars().count() } }))
+}
+
+/// U41b review, I1, L2 to L4: the editor of a Live subtree. A client module
+/// that takes over is typed in at once (the text went to the session that had
+/// ended); a session is sent the Backspace a keyboard's change makes, a paste,
+/// each move of the focus in its place, and what is typed with no connection
+/// as one text for each stretch.
+#[test]
+fn a_live_editor_sends_what_is_typed_and_gives_it_to_the_client_module_that_takes_over() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+globalThis.addEventListener = () => {};
+globalThis.requestAnimationFrame = () => {};
+globalThis.innerWidth = globalThis.innerHeight = 600;
+globalThis.getComputedStyle = () => ({});
+const out = [];
+for (const modern of [true, false]) {
+  const { root, node, on, press, buffer, ime } = page(modern);
+  document.activeElement = node;
+  const live = new rn.LiveIsland({ i: 0, s: null }, root);
+  live.listen();
+  const wire = [];
+  const socket = { readyState: 1, close() {}, send: (text) => { wire.push(JSON.parse(text)); } };
+  const said = {};
+  const brief = ({ frame, event, focused, sequence }) => frame === "host" ? `focus ${focused}` : `${sequence} ${event.key ?? JSON.stringify(event.composition)}`;
+  const sent = () => wire.splice(0).map(brief);
+  const leave = () => { document.activeElement = null; on("focusout"); };
+  const enter = () => { document.activeElement = node; on("focusin"); };
+  // No connection yet.
+  ime.type("a"); ime.type("b");
+  leave(); enter();
+  ime.type("c"); ime.type("d");
+  live.socket = socket;
+  live.receive({ frame: "welcome", session: "s", secret: "t" });
+  said.waited = sent();
+  live.tellHost();
+  said.known = sent();
+  // Each text is sent as it is typed, and none is joined to one that was.
+  ime.type("e"); leave(); enter(); ime.type("f");
+  said.connected = sent();
+  live.socket = null;
+  ime.type("g"); ime.type("h");
+  said.lost = live.unacknowledged.slice(-2).map(([event, sequence]) => brief({ event, sequence }));
+  live.socket = socket;
+  live.receive({ frame: "welcome", session: "another", secret: "t" });
+  sent();
+  ime.replace(1, "H");
+  // The session has no command for the first, which changes the text instead.
+  // Nor for a Mac's Ctrl+H, which is one. Ctrl+D deletes what is after the
+  // caret: of that the field has nothing.
+  said.kept = [press("Backspace")];
+  on_a("MacIntel");
+  said.kept.push(press("h", { ctrlKey: true }), press("d", { ctrlKey: true }));
+  on_a("Win32");
+  ime.replace(1, "");
+  live.shortcuts = [["Backspace", { shift: false, ctrl: false, alt: false, meta: false }]];
+  said.kept.push(press("Backspace"), on("paste", { clipboardData: { getData: () => "x\ny" } }));
+  said.edited = sent();
+  on("paste", { clipboardData: { getData: () => "z".repeat(90000) } });
+  said.parts = wire.splice(0).map(({ event }) => event.composition.Committed.text.length);
+  // The client module takes over in the editor.
+  const old = buffer();
+  live.end();
+  const heard = [];
+  island(root, heard);
+  heard.length = 0;
+  ime.type("i");
+  ime.start(); ime.update("j"); ime.end();
+  if (modern) { old.text = " k"; old.fire("textupdate"); old.fire("compositionstart"); }
+  said.after = [heard.map(({ type, text }) => text ?? type), sent(), live.composing];
+  out.push(said);
+}
+process.stdout.write(JSON.stringify(out));
+"#;
+    let text = |sequence: usize, text: &str| {
+        format!("{sequence} {}", json!({ "Committed": { "text": text } }))
+    };
+    let expected = json!({
+        "waited": [text(1, "ab"), "focus null", "focus editor", text(2, "cd")],
+        "known": ["focus editor"],
+        "connected": [text(3, "e"), "focus null", "focus editor", text(4, "f")],
+        "lost": [text(4, "f"), text(5, "gh")],
+        "edited": [
+            "6 Backspace", text(7, "H"), "8 Backspace", "9 Backspace", text(10, "x\ny"),
+        ],
+        "kept": [false, false, true, true, true],
+        "parts": [40000, 40000, 10000],
+        "after": [["i", "Composition", "Composition", "Composition", "j"], [], null],
+    });
+    assert_eq!(in_an_editor(script), json!([expected, expected]));
+}
+
+/// U41b re-review, R1, R3, R6: with no connection a composed word is part of
+/// one text, sizes push out no move of the focus, and a client module that
+/// takes over before there was a session hears typed text. (A word was an
+/// event for each letter and two more, and of 30 words 18 were kept.)
+#[test]
+fn what_is_composed_offline_is_one_text_for_each_stay_in_the_editor() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+let resized = 0;
+globalThis.addEventListener = (type) => { resized += type === "resize"; };
+globalThis.requestAnimationFrame = () => {};
+globalThis.innerWidth = globalThis.innerHeight = 600;
+globalThis.getComputedStyle = () => ({});
+globalThis.location = { href: "http://site/" };
+globalThis.WebSocket = class { close() {} };
+let refused = 0;
+document.dispatchEvent = ({ type }) => { refused += type === "rn:live-refused"; };
+const out = [];
+for (const modern of [true, false]) {
+  const { root, node, on, press, ime } = page(modern);
+  document.activeElement = node;
+  const live = new rn.LiveIsland({ i: 0, s: null, url: "/live" }, root);
+  resized = 0;
+  live.begin();
+  // As when its root is another.
+  live.listen();
+  const wire = [];
+  const socket = { readyState: 1, close() {}, send: (text) => { wire.push(JSON.parse(text)); } };
+  const brief = ({ frame, event, focused, sequence }) => frame === "host" ? `focus ${focused}` : event.composition ?? event.key;
+  const kept = () => live.unacknowledged.map(([event]) => brief({ event }));
+  const leave = () => { document.activeElement = null; on("focusout"); };
+  const enter = () => { document.activeElement = node; on("focusin"); };
+  const compose = (word) => { ime.start(); for (let end = 1; end <= word.length; end++) ime.update(word.slice(0, end)); };
+  const said = { listeners: resized };
+  live.tellHost();
+  for (let word = 0; word < 30; word++) {
+    compose("hello");
+    // The keyboard's coming resizes the page, and moves no focus.
+    innerHeight = 400 + word; live.tellHost();
+    ime.end(); ime.type(" ");
+  }
+  said.words = [kept(), refused];
+  compose("oh"); ime.update(""); ime.end();
+  said.nothing = kept().length;
+  leave(); enter();
+  for (let size = 0; size < 70; size++) { innerWidth = size; live.tellHost(); }
+  ime.type("b"); leave(); enter();
+  compose("wor");
+  said.moves = live.moves.map(([facts]) => brief(facts));
+  said.width = live.moves[2][0].viewport[0];
+  live.socket = socket;
+  live.receive({ frame: "welcome", session: "s", secret: "t" });
+  said.sent = wire.splice(0).map(brief).slice(1);
+  // It has heard this one begin, so it hears it end.
+  live.socket = null;
+  ime.update("worl"); ime.update("world"); ime.end();
+  innerHeight = 1; live.tellHost();
+  ime.type("!");
+  said.heard = kept().slice(-4);
+  live.end();
+
+  // A client module that takes over with no session before it.
+  const second = page(modern);
+  document.activeElement = second.node;
+  const early = new rn.LiveIsland({ i: 0, s: null, m: "data:text/javascript,export default () => globalThis.module" }, second.root);
+  early.listen();
+  second.ime.type("a");
+  second.ime.start(); second.ime.update("b"); second.ime.end();
+  const heard = [];
+  globalThis.module = { name: "pad", update: (_, event) => { heard.push(event.text ?? event.type); } };
+  rn.Island.prototype.realize = () => "shown";
+  rn.Island.prototype.schedule = () => {};
+  await early.load();
+  said.early = heard;
+  out.push(said);
+}
+process.stdout.write(JSON.stringify(out));
+process.exit();
+"#;
+    let done = |text: &str| json!({ "Committed": { "text": text } });
+    let now = |text: &str| json!({ "Updated": { "text": text, "cursor": text.len() } });
+    let words = "hello ".repeat(30);
+    let expected = json!({
+        "listeners": 1,
+        "words": [[done(&words)], 0],
+        "nothing": 1,
+        "moves": ["focus editor", "focus null", "focus editor", "focus null", "focus editor"],
+        // The last of the 70 sizes, with the move they came after.
+        "width": 69,
+        "sent": [
+            done(&words), "focus null", "focus editor", done("b"), "focus null", "focus editor",
+            "Started", now("wor"),
+        ],
+        "heard": ["Started", now("wor"), now("world"), done("world!")],
+        "early": ["FocusGained", "ab"],
+    });
+    assert_eq!(in_an_editor(script), json!([expected, expected]));
+}
+
 /// U36 M6: a shortcut is the same key on every layout.
 #[test]
 fn a_key_held_with_a_command_modifier_is_the_latin_letter_of_its_key() {

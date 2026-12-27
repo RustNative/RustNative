@@ -12,7 +12,7 @@ keywords = ["gui", "android", "native", "mobile", "framework"]
 categories = ["gui", "os"]
 # The Java host library the backend ships with: `rustnative build android`
 # copies it into the generated Gradle project.
-include = ["src/**/*", "java/**/*", "java-test/**/*", "Cargo.toml", "LICENSE-*"]
+include = ["src/**/*", "java/**/*", "java-test/**/*", "java-host/**/*", "Cargo.toml", "LICENSE-*"]
 
 [lints]
 workspace = true
