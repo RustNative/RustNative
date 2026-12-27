@@ -19,7 +19,6 @@
 8 crates/rustnative-core/tests/inspection.rs
 3 crates/rustnative-core/tests/panic_containment.rs
 2 crates/rustnative-data/tests/persistence.rs
-3 crates/rustnative-durable/tests/queues.rs
 2 crates/rustnative-headless/tests/incremental_budget.rs
 2 crates/rustnative-server/tests/accept_errors.rs
 1 crates/rustnative-server/tests/app.rs

@@ -71,7 +71,7 @@ async fn a_failing_database_is_an_error_not_an_unknown_name() {
         ("ALTER TABLE users RENAME TO gone", 500, None),
         ("ALTER TABLE gone RENAME TO users", 303, Some("/")),
     ] {
-        db.get().unwrap().execute_batch(sql).unwrap();
+        db.writer().unwrap().execute_batch(sql).unwrap();
         let request = http::Request::post("/sign-in")
             .header("content-type", "application/x-www-form-urlencoded")
             .header("cookie", "__Host-csrf=t")

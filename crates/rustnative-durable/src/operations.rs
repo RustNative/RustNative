@@ -17,8 +17,9 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use crate::clock::{WallClock, ms};
 use crate::supervise::unwound;
 use rustnative_core::panic::catch_async;
 use rustnative_core::{HttpRequest, HttpService, Method};
@@ -124,22 +125,18 @@ struct Entry {
     ended: Arc<AtomicU64>,
 }
 
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
-}
-
 /// The server's running operations.
 #[derive(Clone)]
 pub struct Operations {
     entries: Arc<Mutex<HashMap<String, Entry>>>,
     keep: Duration,
+    clock: WallClock,
 }
 
 impl Default for Operations {
     fn default() -> Self {
-        Self { entries: Arc::default(), keep: Duration::from_secs(3600) }
+        let keep = Duration::from_secs(3600);
+        Self { entries: Arc::default(), keep, clock: WallClock::SYSTEM }
     }
 }
 
@@ -148,6 +145,14 @@ impl Operations {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Uses `clock` (milliseconds since the epoch) instead of the system's,
+    /// for tests of how long a finished operation is kept.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<AtomicU64>) -> Self {
+        self.clock = WallClock::given(clock);
+        self
     }
 
     /// Keeps a finished operation for `keep` (default an hour).
@@ -173,6 +178,7 @@ impl Operations {
         let reporter = Reporter { state: Arc::clone(&state), cancelled: Arc::clone(&cancelled) };
         let future = work(reporter);
         let (finished, ending) = (Arc::clone(&state), Arc::clone(&ended));
+        let clock = self.clock.clone();
         let task = tokio::spawn(async move {
             let outcome = catch_async(future).await;
             let mut state = finished.lock().unwrap_or_else(PoisonError::into_inner);
@@ -185,12 +191,12 @@ impl Operations {
                     }
                 };
             }
-            ending.store(now_ms(), Ordering::SeqCst);
+            ending.store(clock.now(), Ordering::SeqCst);
         })
         .abort_handle();
         let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
         // Forget what finished long enough ago.
-        let before = now_ms().saturating_sub(u64::try_from(self.keep.as_millis()).unwrap_or(0));
+        let before = self.clock.now().saturating_sub(ms(self.keep));
         entries.retain(|_, entry| {
             let ended = entry.ended.load(Ordering::SeqCst);
             ended == 0 || ended > before
@@ -220,7 +226,7 @@ impl Operations {
         let mut state = entry.state.lock().unwrap_or_else(PoisonError::into_inner);
         if !state.is_finished() {
             *state = RemoteState::Cancelled;
-            entry.ended.store(now_ms(), Ordering::SeqCst);
+            entry.ended.store(self.clock.now(), Ordering::SeqCst);
         }
         Some(state.clone())
     }

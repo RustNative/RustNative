@@ -18,7 +18,8 @@ use rustnative_core::scheduler::{BoxedTask, SleepFuture};
 use rustnative_core::{
     Executor, ExecutorHandle, HttpRequest, HttpResponse, HttpService, ManualExecutor, ServiceError,
 };
-use rustnative_observe::{Flushed, Level, OtlpExporter, Telemetry, Tracer};
+use rustnative_observe::memory::MemoryExporter;
+use rustnative_observe::{Exporter as _, Flushed, Level, OtlpExporter, Telemetry, Tracer};
 use tokio::sync::oneshot;
 
 /// What a collector says to its request `number` (from 0), at `path`.
@@ -364,6 +365,89 @@ fn retry_after_is_kept_to_up_to_a_limit() {
         executor.advance(Duration::from_secs(1));
         assert_eq!(busy.times().len(), 2, "{asked}");
     }
+}
+
+// U48 review M2: the header's other form, by the collector's own clock.
+#[test]
+fn retry_after_may_be_a_date() {
+    let executor = ManualExecutor::new();
+    let busy = Collector::with(&executor, |_, number| {
+        let headers = [
+            ("Date", "Tue, 29 Feb 2000 23:59:30 GMT"),
+            ("Retry-After", "Wed, 01 Mar 2000 00:01:30 GMT"),
+        ];
+        let headers = headers.map(|(name, value)| (name.to_owned(), value.to_owned())).to_vec();
+        if number == 0 { HttpResponse::new(503, headers, Vec::new()) } else { status(200) }
+    });
+    let (_otlp, tracer) = otlp(busy.clone(), &Telemetry::granted(), &executor, 1);
+    spans(&tracer, 1);
+    executor.run_until_stalled();
+    executor.advance(Duration::from_secs(119));
+    assert_eq!(busy.times().len(), 1, "asked before two minutes were over");
+    executor.advance(Duration::from_secs(1));
+    assert_eq!(busy.times().len(), 2);
+}
+
+/// Takes no more than three spans in a request, and never one named "huge".
+struct Small(Arc<Collector>);
+
+#[async_trait::async_trait]
+impl HttpService for Small {
+    async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
+        let body = String::from_utf8(request.body_bytes().to_vec()).unwrap();
+        self.0.execute(request).await?;
+        let large = body.matches("traceId").count() > 3 || body.contains("huge");
+        Ok(status(if large { 413 } else { 200 }))
+    }
+}
+
+// U48 re-review R14: one record too large took the whole batch with it.
+#[test]
+fn a_batch_that_is_too_large_goes_again_in_halves() {
+    let executor = ManualExecutor::new();
+    let collector = Collector::answering(&executor, &[]);
+    let http = Arc::new(Small(collector.clone()));
+    let (otlp, tracer) = otlp(http, &Telemetry::granted(), &executor, 16);
+    for at in 0..16 {
+        drop(tracer.span(if at == 5 { "huge" } else { "work" }, None));
+    }
+    let flushed = flush(&otlp, &executor).lock().unwrap().clone().expect("in no time");
+    assert_eq!((flushed.accepted, flushed.refused, flushed.held), (15, 1, 0));
+    assert_eq!(otlp.lost(), 1);
+    let requests = collector.bodies("/v1/traces").len();
+    assert!(requests <= 16, "halved, not cut into single ones at once: {requests}");
+}
+
+// U48 review L10
+#[test]
+fn a_record_made_under_a_consent_withdrawn_since_is_not_held_under_the_next() {
+    let executor = ManualExecutor::new();
+    let collector = Collector::answering(&executor, &[]);
+    let telemetry = Telemetry::granted();
+    let (otlp, _tracer) = otlp(collector, &telemetry, &executor, 10);
+    let kept = MemoryExporter::default();
+    spans(&Tracer::new("app", &telemetry, vec![Box::new(kept.clone())]), 1);
+    let earlier = telemetry.given().unwrap();
+    telemetry.set_consent(false);
+    telemetry.set_consent(true);
+    // As from a tracer that looked just before the withdrawal.
+    otlp.span("app", &earlier, &kept.spans()[0]);
+    assert_eq!(*flush(&otlp, &executor).lock().unwrap(), Some(accepted(0)));
+    otlp.span("app", &telemetry.given().unwrap(), &kept.spans()[0]);
+    assert_eq!(*flush(&otlp, &executor).lock().unwrap(), Some(accepted(1)));
+}
+
+// U51 O3: the two choices have the same number, and the exporter goes by its
+// own: withdrawing the tracer's would not have stopped what is held.
+#[test]
+fn a_record_made_under_another_choice_than_the_exporters_is_not_sent() {
+    let executor = ManualExecutor::new();
+    let collector = Collector::answering(&executor, &[]);
+    let (otlp, _tracer) = otlp(collector.clone(), &Telemetry::granted(), &executor, 10);
+    spans(&Tracer::new("app", &Telemetry::granted(), vec![Box::new(otlp.clone())]), 2);
+    assert_eq!(*flush(&otlp, &executor).lock().unwrap(), Some(accepted(0)));
+    assert_eq!(collector.bodies("/v1/traces").len(), 0);
+    assert_eq!(otlp.lost(), 2, "and it says so");
 }
 
 /// An executor that notes when it is dropped.

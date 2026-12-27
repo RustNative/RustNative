@@ -288,14 +288,23 @@ impl Admin {
         self
     }
 
-    /// Runs `work` on the database's own threads, not the one answering
-    /// requests.
+    /// Runs `work`, which reads, on the database's own threads, not the one
+    /// answering requests.
     async fn run(
         self,
         work: impl FnOnce(&Self, &mut Connection) -> Result<Response, ServerError> + Send + 'static,
     ) -> Result<Response, ServerError> {
         let db = self.db.clone();
         db.run(move |connection| Ok(work(&self, connection))).await?
+    }
+
+    /// [`Self::run`], with the connection that writes, in its turn.
+    async fn write(
+        self,
+        work: impl FnOnce(&Self, &mut Connection) -> Result<Response, ServerError> + Send + 'static,
+    ) -> Result<Response, ServerError> {
+        let db = self.db.clone();
+        db.write(move |connection| Ok(work(&self, connection))).await?
     }
 
     fn table(&self, connection: &Connection, name: &str) -> Result<(&str, &Table), ServerError> {
@@ -604,7 +613,7 @@ impl Admin {
         let (name, table) = self.table(connection, name)?;
         let key = Self::key_column(name, table);
         write(
-            connection.transaction().map_err(failed)?,
+            connection.transaction_with_behavior(TransactionBehavior::Immediate).map_err(failed)?,
             visit,
             &Change {
                 action: "delete",
@@ -702,7 +711,7 @@ impl ServerApp {
                     async move {
                         let visit = Visit::new(prefix, &who)?;
                         admin
-                            .run(move |admin, connection| {
+                            .write(move |admin, connection| {
                                 admin.save(connection, &visit, &table, None, &fields)
                             })
                             .await
@@ -741,7 +750,7 @@ impl ServerApp {
                         let id = row_id(id)?;
                         let visit = Visit::new(prefix, &who)?;
                         admin
-                            .run(move |admin, connection| {
+                            .write(move |admin, connection| {
                                 admin.save(connection, &visit, &table, Some(&id), &fields)
                             })
                             .await
@@ -761,7 +770,7 @@ impl ServerApp {
                         let id = row_id(id)?;
                         let visit = Visit::new(prefix, &who)?;
                         admin
-                            .run(move |admin, connection| {
+                            .write(move |admin, connection| {
                                 admin.delete(connection, &visit, &table, &id)
                             })
                             .await

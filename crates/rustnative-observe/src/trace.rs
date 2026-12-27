@@ -218,9 +218,9 @@ struct TracerInner {
     telemetry: Telemetry,
     exporters: Vec<Box<dyn Exporter>>,
     left_out: AtomicU64,
-    /// The keys left out under the consent of this number, each named in a
-    /// log record once.
-    named: Mutex<(u64, BTreeSet<&'static str>)>,
+    /// The keys left out under this consent, each named in a log record
+    /// once.
+    named: Mutex<(Option<Consent>, BTreeSet<&'static str>)>,
     lost: AtomicU64,
 }
 
@@ -288,8 +288,8 @@ impl Tracer {
         self.inner.left_out.fetch_add(1, Ordering::Relaxed);
         let first = {
             let mut named = self.inner.named.lock().unwrap_or_else(PoisonError::into_inner);
-            if named.0 != consent {
-                *named = (consent, BTreeSet::new());
+            if named.0.as_ref() != Some(&consent) {
+                *named = (Some(consent), BTreeSet::new());
             }
             named.1.insert(key)
         };
@@ -306,7 +306,7 @@ impl Tracer {
 
     /// The consent a record made now is made under; none when nothing
     /// would be exported.
-    fn consent(&self) -> Option<u64> {
+    fn consent(&self) -> Option<Consent> {
         self.inner.telemetry.given().filter(|_| !self.inner.exporters.is_empty())
     }
 
@@ -375,9 +375,7 @@ impl Tracer {
         fields: &[(&'static str, Value)],
         span: Option<&SpanContext>,
     ) {
-        if self.consent().is_none() {
-            return;
-        }
+        let Some(consent) = self.consent() else { return };
         let record = LogRecord {
             time_ns: now_ns(),
             level,
@@ -391,7 +389,7 @@ impl Tracer {
             span_id: span.map(|span| span.span_id.clone()),
         };
         for exporter in &self.inner.exporters {
-            exporter.log(self.inner.service, &record);
+            exporter.log(self.inner.service, &consent, &record);
         }
         for (key, _) in fields {
             if !self.exports(key) {
@@ -403,7 +401,7 @@ impl Tracer {
 
 /// A span being recorded, and the consent it began under.
 struct Recording {
-    consent: u64,
+    consent: Consent,
     /// Begun while a panic unwound, so in a destructor: ending during the
     /// same one is no sign that this span's code panicked.
     unwinding: bool,
@@ -495,9 +493,9 @@ impl Drop for ActiveSpan {
             record.error = Some("panicked".to_owned());
         }
         let tracer = &self.tracer.inner;
-        if tracer.telemetry.given() == Some(consent) {
+        if consent.is_current() {
             for exporter in &tracer.exporters {
-                exporter.span(tracer.service, &record);
+                exporter.span(tracer.service, &consent, &record);
             }
         }
     }
@@ -607,6 +605,37 @@ pub struct Telemetry {
     watchers: Arc<Mutex<Vec<Weak<dyn Watcher>>>>,
 }
 
+/// One consent: from when the person agreed until they withdraw it. A record
+/// carries the one it was made under, so an exporter that keeps records
+/// cannot ask anyone else's choice about it.
+#[derive(Debug, Clone)]
+pub struct Consent {
+    changes: Arc<AtomicU64>,
+    number: u64,
+}
+
+impl Consent {
+    /// Whether it is still in force. Once withdrawn it never is again: when
+    /// they agree once more, that is another one.
+    #[must_use]
+    pub fn is_current(&self) -> bool {
+        self.changes.load(Ordering::SeqCst) == self.number
+    }
+
+    /// Whether it was given in `telemetry`, now or before.
+    pub(crate) fn is_of(&self, telemetry: &Telemetry) -> bool {
+        Arc::ptr_eq(&self.changes, &telemetry.changes)
+    }
+}
+
+impl PartialEq for Consent {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.changes, &other.changes) && self.number == other.number
+    }
+}
+
+impl Eq for Consent {}
+
 /// Something that holds records under a consent, and hears when the choice
 /// changes.
 pub(crate) trait Watcher: Send + Sync {
@@ -657,12 +686,14 @@ impl Telemetry {
     /// Whether they agreed.
     #[must_use]
     pub fn consented(&self) -> bool {
-        self.given().is_some()
+        self.changes.load(Ordering::SeqCst) % 2 == 1
     }
 
-    /// Which consent is in force, if any.
-    pub(crate) fn given(&self) -> Option<u64> {
-        Some(self.changes.load(Ordering::SeqCst)).filter(|changes| changes % 2 == 1)
+    /// The consent in force, if any.
+    #[must_use]
+    pub fn given(&self) -> Option<Consent> {
+        let number = self.changes.load(Ordering::SeqCst);
+        (number % 2 == 1).then(|| Consent { changes: Arc::clone(&self.changes), number })
     }
 
     /// The choice, to persist.

@@ -73,6 +73,20 @@
 //! - **[`Metrics`]** refuses a wrong name where it was written into the
 //!   text ([`MetricError`]). Names are `&'static str`, a value of your own
 //!   goes in a label, and a histogram leaves out a value that is not finite.
+//!
+//! # Migration (layer solidity, U51)
+//!
+//! - **[`Exporter::span`] and [`Exporter::log`]** take the [`Consent`] the
+//!   record was made under, after the service. One that sends or writes at
+//!   once can ignore it; one that keeps records keeps it with each, and asks
+//!   [`Consent::is_current`] before the record goes out.
+//! - **`StdoutExporter`** is made with [`StdoutExporter::new`], which can
+//!   fail. It and [`FileExporter`] write on a thread of their own: a line is
+//!   in the file after `flush(limit)`, or once the exporter is dropped, not
+//!   when the span ends. Call `flush` before `std::process::exit`.
+//! - **[`OtlpExporter`]** loses the records of a tracer that was given
+//!   another [`Telemetry`] than it was.
+//! - **A second `FileExporter`** on a file that one has open is an error.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
@@ -89,5 +103,6 @@ pub mod trace;
 pub use export::{Exporter, FileExporter, Flushed, OtlpExporter, StdoutExporter};
 pub use metrics::{Counter, Histogram, MetricError, Metrics};
 pub use trace::{
-    ActiveSpan, Level, LogRecord, SpanContext, SpanKind, SpanRecord, Telemetry, TracedHttp, Tracer,
+    ActiveSpan, Consent, Level, LogRecord, SpanContext, SpanKind, SpanRecord, Telemetry,
+    TracedHttp, Tracer,
 };

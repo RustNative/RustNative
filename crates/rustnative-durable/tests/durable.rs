@@ -248,7 +248,7 @@ impl Actor for Document {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn an_actor_backed_session_serializes_and_persists() {
     let db = Db::memory("actors", 2).unwrap();
     let system = LocalActorSystem::<Document>::new(db, Duration::from_millis(100)).unwrap();
@@ -278,7 +278,7 @@ async fn an_actor_backed_session_serializes_and_persists() {
 
 // --- Supervision and operations ---------------------------------------------
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_failing_worker_is_restarted_by_its_policy() {
     let tries = Arc::new(AtomicU32::new(0));
     let policy = SupervisionPolicy::RestartWithBackoff {
@@ -327,7 +327,7 @@ fn operations_app(operations: &Operations) -> InProcess {
     InProcess(app.into_service())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_client_follows_and_cancels_a_server_operation() {
     let operations = Operations::new();
     let http = operations_app(&operations);
@@ -383,7 +383,7 @@ async fn an_operation_answer_that_does_not_decode_is_not_quoted() {
 
 // L9-F29, Task 0.18: an operation's id is unguessable, and only its owner
 // can read or cancel it.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn another_user_can_neither_read_nor_cancel_an_operation() {
     let operations = Operations::new();
     let http = operations_app(&operations);
@@ -402,8 +402,24 @@ async fn another_user_can_neither_read_nor_cancel_an_operation() {
     assert_eq!(operations.state("eve", &endless), None);
 }
 
+// E.4 (U24)
+#[tokio::test(start_paused = true)]
+async fn a_finished_operation_is_kept_for_as_long_as_the_clock_says() {
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let operations = Operations::new().with_clock(Arc::clone(&clock)).keep(Duration::from_secs(60));
+    let done = operations.start("ada", "Export", |_| async { Ok(json!(1)) });
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let start = || operations.start("ada", "Export", |_| async { Ok(json!(2)) });
+    clock.fetch_add(59_999, Ordering::SeqCst);
+    start();
+    assert!(operations.state("ada", &done).is_some(), "within the minute");
+    clock.fetch_add(1, Ordering::SeqCst);
+    start();
+    assert_eq!(operations.state("ada", &done), None);
+}
+
 // A panicking operation finishes as failed, so its follower returns.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_panicking_operation_fails() {
     let operations = Operations::new();
     let id = operations.start("ada", "Export", |_| async { panic!("a bug") });

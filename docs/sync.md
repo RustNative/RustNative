@@ -56,20 +56,47 @@ notes.sync(&transport).await?; // push what changed, pull what others changed
   what a replica pulls.
 - **Paged pulls.** A pull returns at most `PAGE` (1000) changes; `sync`
   pulls until nothing more is waiting.
-- **Restarts.** The server has an epoch, chosen when it starts. A replica
+- **Restarts.** The server's records have an epoch. A replica
   whose cursor is from another epoch reads everything again. It keeps its
   own writes not yet accepted (and sends them as usual) and drops its
   copies of what the new server lacks: those may be another principal's,
   older than what was lost, or deleted since, so sending them back would
-  hand over ownership, roll back, or resurrect. The server keeps its
-  records in memory only, so a restart loses what it held; persisting it
-  is still open.
-- **Server push.** `SyncServer::subscribe` signals every accepted write.
-  Over HTTP, `GET /_sync/wait?since=N&epoch=E` long-polls for it, as a
-  signed-in principal (`SyncedCollection::cursor` and `epoch` give `N` and
-  `E`). It answers at once when the server is in another epoch. It tells
-  any signed-in waiter the server-wide write count, and any write wakes
-  every waiter.
+  hand over ownership, roll back, or resurrect.
+  - In memory (the default) each start is a new epoch, with no records.
+  - `SyncServer::with_database(db)` (`server` feature, after the
+    collections are declared) keeps records, owners, and the epoch in the
+    server's `Db`: a restart loses nothing and resets no replica, and a
+    write sent again after one keeps its first owner. A push is stored
+    whole or refused whole, in memory too. A server that has accepted
+    writes in memory cannot be given one: that is an error. Several servers may share the database; each
+    wakes only those who wait at itself, so a waiter at another one hears
+    when its wait ends (25 s). After a backup is put back, delete the row
+    of `_sync_server` before the start, so that replicas read again. A
+    collection cannot change between `Access::Owner` and the others while
+    it has a store: its records would mix, so that is refused.
+- **Numbers.** Records are numbered per collection, and under
+  `Access::Owner` per principal in it. Under `Access::Rule` principals
+  share one numbering, so a gap says that something was written which this
+  one may not read; not what, or whose.
+- **Server push.** `HttpSync::wait(collection, cursor, epoch)`
+  (`POST /_sync/wait`) ends when that collection has something new that the
+  principal may read, when the server is in another epoch, or after 25 s.
+  It answers `Waited { epoch, sequence }`: sync when either differs from
+  what was asked. The sequence is lower when the records are an older copy
+  than the replica has read. In process, `SyncServer::subscribe(principal, collection)`
+  and `newest`.
+- **A clock that is behind.** Under `LastWriterWins` an edit loses to any
+  with a later stamp. A device moves its clock past every stamp it is sent,
+  within its drift bound (60 s); one further behind adopts none, and its
+  edits lose until its clock is set. `SyncReport::skewed` counts the stamps
+  it refused: tell the person to check the clock.
+- **Migration (layer-solidity U51).** `SyncServer::push` and `pull` return
+  a `Result` (a database can fail; nothing was stored then).
+  `SyncServer::sequence` is gone. `subscribe` takes the principal and the
+  collection, and `HttpSync::wait` the collection. `/_sync/wait` was a
+  `GET` that answered a number: a client from before gets an error there,
+  and its pushes and pulls work as they did. Replicas of a server that
+  restarts into this version read everything again, as after any restart.
 - **Schema versions.**
   - Records carry the version they were written at.
   - `Record::upgrade` brings an older record up to date, on the server and
@@ -118,7 +145,8 @@ Application::new(RemoteView::new(client), window)
   any tree. A thread per session means a ceiling: `set_max_sessions`
   (default 1,024) bounds how many a server holds, and a connection past it
   is closed — the page keeps its server-rendered content — while a
-  reconnect to a held session always gets in. Clicks, text, toggles,
+  reconnect to a held session always gets in. (The thread of a session just
+  let go or replaced may take some seconds to end, and is not counted.) Clicks, text, toggles,
   values, and a virtual list's scrolled range travel; other events stay in
   the browser.
 - **Events.** Events travel back numbered, and each tree says the last
@@ -139,17 +167,79 @@ Application::new(RemoteView::new(client), window)
   backend and wire, so a client naming a disabled "Delete" never reaches
   `update`.
 - **Reconnection.** The client reconnects with its session id and secret.
-  Within the grace period the tree is still there, and nothing is lost.
-  After it, the client offers the sealed state it last received, and the
+  Within the grace period the tree is still there, and nothing is lost. A
+  client that was on another instance meanwhile brings that one's newer
+  seal, and goes on from it instead of the tree that waited; that one goes
+  only once the other has started, and a task still running in it is
+  stopped. Which seal is newer goes by the last event in it, by the client's
+  own number, and not by what a clock or a task changed since: so every event
+  the client was told of is there wherever it comes back to, while a change a
+  clock or a task made may not be. Two pages that use one session at once can
+  still undo each other's events. After the grace
+  period, the client offers the sealed state it last received, and the
   new session starts from that. The root component's `inspect` supplies
   the state; `LiveServer::seal_snapshots(sealer, lifetime)` (`server`
   feature, a `rustnative_server::auth::session::Sealer` with the
   deployment's key) seals it with AES-256-GCM, bound to the session, its
-  secret, and an expiry. Without a key no state leaves the server, and a
-  session the server no longer holds starts fresh.
+  secret, and an expiry. An instance that never saw the session, or was
+  restarted, opens any seal of it once within `lifetime` (use 120 s or so),
+  so a client can go back that far. Without a key no state leaves the
+  server, and a session the server no longer holds starts fresh. When no seal
+  can be made (the system gives no random numbers), events are acknowledged
+  all the same and the error log says so: until the next seal, the client's
+  own lacks them. An event numbered 2^31 or higher closes its connection; no
+  client counts that far.
+- **What a seal costs.** Each answer to an event has a new one, though the
+  event changed nothing, since the seal names the event. It holds the whole
+  state: a third more than its JSON, plus some 270 bytes, and one use of the
+  key. Measured, for one event:
+
+  | State | Answer without a key | Answer with one | At 60 events a second |
+  | --- | --- | --- | --- |
+  | 10 kB | 58 bytes | 14 kB | 0.8 MB/s |
+  | 100 kB | 58 bytes | 138 kB | 8.3 MB/s |
+
+  So keep what `inspect` gives small for a component whose events are frequent
+  (a slider, a text field).
+- **What must count once.** A client can carry its own session on in more
+  than one place, and from one state as often as it asks, for as long as an
+  instance holds the session: each answer there gives that state a new seal,
+  which another instance opens. A payment or a voucher therefore belongs in the application's database,
+  with a rule that holds there, and not in a component's state. This is so with
+  `seal_snapshots_once` too.
+- **A seal used once.** `seal_snapshots_once(sealer, lifetime, db)` records
+  the seals used in the server's `Db`. A resume alone uses nothing up: the
+  same seal opens again, on any instance, until the client does something.
+  So a connection that fails right after a resume, a drain, or a crash loses
+  no state. The first event uses the seal up, with every one that lacks
+  that event, in one step before it is applied; where another instance was first, that session
+  ends and its client starts fresh. A session that ends records the seal
+  that followed its last event, so no older one opens. It is not the last
+  seal made: what a clock or a task changed after the event may never have
+  reached the client, whose own seal then still opens, without that change.
+  Records go some minutes
+  after the seals they name have expired (the instances' clocks may differ),
+  and a client that did nothing leaves none.
+
+  Two limits stay. State is lost when an event was answered, even one that
+  changed nothing or could not be read, and the client never received that
+  answer (the server was killed, or the connection failed), once the grace
+  period is over: the seal it has is used up. And a client can go back to an older seal of a session whose
+  instance still holds it or was killed; while one holds it, again with each
+  newer seal it gets there. While the database cannot be
+  read, a session to be resumed starts fresh; where the instance holds an
+  older state of it, the connection is closed instead, and the client tries
+  again with its seal; if the database stays away until that state's grace
+  period is over, the client starts fresh after all. While it cannot be written, a
+  resumed session takes no event: its connection is closed, and the client,
+  which still has the event, tries again.
 - **Deployment draining.** `LiveServer::drain(new_url, pause)` sends each
   client its sealed state and the new address. The clients move to the new
-  instance (which must share the key) without losing state.
+  instance (which must share the key) without losing state. With
+  `seal_snapshots_once` and thousands of sessions some last seals may stay
+  unrecorded (logged), so an older one opens once, and the application's own
+  `Db::writer` calls may meet their limit meanwhile. Nothing waits for these
+  records: give the process some seconds before it exits.
 - **Render mode per subtree.** `Subtree` has four modes:
   - `Static`: rendered once.
   - `ServerInteractive`.
@@ -194,6 +284,9 @@ Application::new(RemoteView::new(client), window)
     is acknowledged, and is named by its number on standard error in a
     development run. A client takes `acknowledged` from any frame that has
     it, one it cannot read otherwise too.
+  - **Migration (layer-solidity U51).** While old and new instances run side
+    by side in the deploy that brings this version, an old one can still lose
+    acknowledged events, as before.
   - The browser client is built (Web milestone H): `LiveIsland` in the
     runtime, with reconnect and the automatic hand-over to the client
     module (`docs/web/wire-format.md`, `pages_in_a_browser`).

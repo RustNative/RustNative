@@ -22,7 +22,7 @@ use rustnative_core::{
     ManualClock, Node, Offloaded, Resumed, Scheduler, Services, Theme,
 };
 use rustnative_server::db::Db;
-use rustnative_server::jobs::{Job, JobContext, Jobs, Schedule};
+use rustnative_server::jobs::{Job, JobContext, Jobs, LeaseLost, Schedule, heartbeat_until};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
@@ -129,7 +129,7 @@ async fn a_payload_that_does_not_decode_is_not_quoted_in_the_jobs_error() {
     let db = Db::memory("jobs-odd-payload", 2).unwrap();
     let jobs = Jobs::new(db.clone()).unwrap().register::<Typed>();
     jobs.enqueue(&Typed { count: 1 }, None).unwrap();
-    db.get().unwrap().execute(r#"UPDATE _jobs SET payload = '{"count":"secret"}'"#, []).unwrap();
+    db.writer().unwrap().execute(r#"UPDATE _jobs SET payload = '{"count":"secret"}'"#, []).unwrap();
     jobs.work_until_idle().await.unwrap();
     let error = jobs.inspect().unwrap().remove(0).last_error.unwrap();
     assert!(error.contains("Data error at line 1") && !error.contains("secret"), "{error}");
@@ -609,6 +609,29 @@ async fn a_renewal_waits_out_a_write_transaction_shorter_than_the_lease() {
     clean();
 }
 
+// U14 review, minor: an inherited lease that had run out was renewed, or its
+// work begun, when the runtime happened to look at that first: another worker
+// may hold the item by then.
+#[tokio::test(start_paused = true)]
+async fn a_lease_that_ran_out_already_begins_neither_the_work_nor_a_renewal() {
+    let hold = Duration::from_secs(8);
+    let renewals = Arc::new(AtomicU32::new(0));
+    // Which of them it looks at first was left to chance.
+    for _ in 0..64 {
+        let count = Arc::clone(&renewals);
+        let renew = move || {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(1)
+        };
+        let ended = tokio::time::Instant::now();
+        let ran = heartbeat_until(async { "ran" }, hold, ended, renew).await;
+        assert_eq!(ran.map(|(output, _)| output), Err(LeaseLost));
+    }
+    // The clock moves only once no renewal runs.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(renewals.load(Ordering::SeqCst), 0);
+}
+
 static STUCK_FINISHED: AtomicU32 = AtomicU32::new(0);
 static STUCK_STOPPED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 static STUCK_STARTED: Mutex<Option<std::time::Instant>> = Mutex::new(None);
@@ -672,4 +695,46 @@ async fn a_worker_that_cannot_renew_stops_the_job_before_its_lease_runs_out() {
         stopped - started
     );
     clean();
+}
+
+#[derive(Serialize, Deserialize)]
+struct Leased;
+
+static LEASED_UNTIL: AtomicU64 = AtomicU64::new(0);
+
+#[async_trait::async_trait]
+impl Job for Leased {
+    const KIND: &'static str = "leased";
+    async fn run(&self, context: &JobContext) -> Result<(), String> {
+        let db = context.db.get().map_err(|error| error.to_string())?;
+        let until = db.query_row("SELECT run_at FROM _jobs", [], |row| row.get::<_, i64>(0));
+        LEASED_UNTIL.store(u64::try_from(until.unwrap()).unwrap(), Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+// U51 D2: the clock was read before the wait for the writer, so a long wait
+// left a lease that another worker could take over at once.
+#[test]
+fn the_wait_for_the_writer_does_not_come_off_a_jobs_lease() {
+    let db = Db::memory("jobs-late-claim", 4).unwrap();
+    let clock = Arc::new(AtomicU64::new(1_000));
+    let jobs = Jobs::new(db.clone())
+        .unwrap()
+        .register::<Leased>()
+        .lease(Duration::from_secs(30))
+        .with_clock(Arc::clone(&clock));
+    jobs.enqueue(&Leased, None).unwrap();
+    let held = db.writer().unwrap();
+    let worker = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(jobs.work_one()).unwrap()
+    });
+    while db.writers_waiting() == 0 {
+        std::thread::yield_now();
+    }
+    clock.store(1_050, Ordering::SeqCst);
+    drop(held);
+    assert!(worker.join().unwrap());
+    assert_eq!(LEASED_UNTIL.load(Ordering::SeqCst), 1_080, "a lease of 30 s from the claim");
 }

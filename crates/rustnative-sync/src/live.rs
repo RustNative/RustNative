@@ -20,8 +20,11 @@
 //!   Sealed state is AES-256-GCM under the deployment's key
 //!   (`LiveServer::seal_snapshots`, `server` feature), bound to the
 //!   session, its secret, and an expiry: a client can carry it but never
-//!   read, forge, or reuse it for another session. Without a key no state
-//!   leaves the server, and such a session starts fresh.
+//!   read, forge, or reuse it for another session. With a database
+//!   (`LiveServer::seal_snapshots_once`) each seal is acted on once among all
+//!   the instances; a state may have several seals, and each of them can be.
+//!   Without a key no state leaves the server, and such a session starts
+//!   fresh.
 //! - [`LiveServer::drain`] (a deploy) sends every client its sealed state
 //!   and where to reconnect; the clients move to the new instance without
 //!   losing state.
@@ -652,18 +655,91 @@ struct SessionHandle {
     secret: String,
     /// The client address that created it, for the per-client ceiling.
     client: Option<IpAddr>,
+    /// When the seal it was resumed from expires, in seconds since the Unix
+    /// epoch (0: it was not).
+    expires: u64,
     /// The connection attached last.
     attachment: u64,
     /// The version of the last state its thread sealed.
     issued: Arc<AtomicU64>,
+    /// The version of the seal that followed its last event: the oldest one
+    /// with all of them in it.
+    settled: Arc<AtomicU64>,
     /// Its frames this second, across every connection attached to it, so
     /// a reconnect does not reset the rate.
     frames: FrameWindow,
 }
 
+/// A connection that is to attach to a session: its number, where the frames
+/// for it go, and how its browser gets the tree.
+struct Arrival {
+    attachment: u64,
+    outbound: async_mpsc::UnboundedSender<ServerFrame>,
+    browser: Option<(BrowserEncoding, Value)>,
+}
+
+/// The session a connection attached to.
+struct Joined {
+    id: String,
+    secret: String,
+    commands: mpsc::Sender<Command>,
+    frames: FrameWindow,
+    /// Whether its thread still ran.
+    alive: bool,
+}
+
+impl SessionHandle {
+    /// Attaches a connection, in place of the one before. The handle names it
+    /// and its thread is told in one step, under the lock on `sessions`: of
+    /// two that come at once both take the same one for the last.
+    fn attach(&mut self, id: &str, arrival: Arrival) -> Joined {
+        let Arrival { attachment, outbound, browser } = arrival;
+        self.attachment = attachment;
+        self.detached_at = None;
+        Joined {
+            id: id.to_owned(),
+            secret: self.secret.clone(),
+            alive: self.commands.send(Command::Attach(attachment, outbound, browser)).is_ok(),
+            commands: self.commands.clone(),
+            frames: Arc::clone(&self.frames),
+        }
+    }
+
+    /// The oldest seal still accepted once the session is let go, and until
+    /// when that is remembered: as long as any of its seals may live.
+    fn floor(&self, lifetime: Duration) -> (u64, Instant) {
+        let sealed_before = Duration::from_secs(self.expires.saturating_sub(unix_now()));
+        (self.settled.load(Ordering::SeqCst), Instant::now() + lifetime.max(sealed_before))
+    }
+}
+
 /// A session's frames in the current second: when the second began, and
 /// how many.
 type FrameWindow = Arc<Mutex<(Instant, u32)>>;
+
+/// Attaches a connection to session `id`, if it is among `sessions`, for the
+/// client that has its `secret`. Not for one with a seal that is newer than
+/// what is held (`offered`, its version): that client went on from here on
+/// another instance, and what is held lacks what it did there. And `Ok(None)`
+/// where a later connection has the session: this one, held up since its hello,
+/// is to be closed, and not that.
+fn attach_held(
+    sessions: &mut HashMap<String, SessionHandle>,
+    id: &str,
+    secret: &str,
+    offered: Option<u64>,
+    arrival: Arrival,
+) -> Result<Option<Joined>, Arrival> {
+    let held = sessions.get_mut(id).filter(|held| same_secret(&held.secret, secret));
+    let Some(held) = held else { return Err(arrival) };
+    if arrival.attachment < held.attachment {
+        return Ok(None);
+    }
+    if offered.is_some_and(|offered| offered > held.issued.load(Ordering::SeqCst)) {
+        return Err(arrival);
+    }
+    Ok(Some(held.attach(id, arrival)))
+}
 
 /// The address a client's sessions count against: an IPv6 address by its
 /// /64, which one host is commonly given whole, and an IPv4 address a
@@ -705,11 +781,214 @@ type Sealer = rustnative_server::auth::session::Sealer;
 #[derive(Clone)]
 enum Sealer {}
 
-/// How a server seals state: its key, and how long a seal stays good.
+/// How a server seals state: its key, how long a seal stays good, and where
+/// the seals used are recorded (none: each instance knows its own only).
 #[derive(Clone)]
 struct Seal {
     sealer: Sealer,
     lifetime: Duration,
+    used: Option<Used>,
+}
+
+/// The database in which every instance records the seals it used up.
+#[cfg(feature = "server")]
+#[derive(Clone)]
+struct Used(rustnative_server::db::Db);
+
+#[cfg(not(feature = "server"))]
+#[derive(Clone)]
+enum Used {}
+
+/// What a version says of the state it numbers: the last event acknowledged
+/// with it, by its client's number, times this; and one for each seal since,
+/// which a clock or a task made.
+///
+/// So the higher of two versions has every event its client was told of, though
+/// more than one instance holds the session. A client numbers what it does
+/// once, sends it again until it is answered, and has a seal with each answer.
+/// When it comes to an instance with a seal, that one has gone at least as far
+/// by events (it got all those before too, or goes on from the seal instead),
+/// however many seals its clock made. The events are not counted: a value that
+/// a newer one replaced on its way is never sent again, and only one instance
+/// had it.
+///
+/// Where the seals used are recorded, that holds as well: the instance that
+/// made a session asks nobody before it goes on with it, so another may have
+/// taken an event meanwhile. The record then only keeps a seal from being acted
+/// on twice, and with it all that are older.
+const LEAP: u64 = 1 << 32;
+
+/// No event has this number, nor a higher one: its version would not fit what
+/// SQLite stores ([`LEAP`] times it is 2^63).
+const EVENTS: u64 = 1 << 31;
+
+/// How long a seal's record is asked for, or tried again while the database
+/// is locked.
+#[cfg(feature = "server")]
+const RECORD_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a record is kept after its seal has expired, in seconds: the clock
+/// of another instance may be behind the one that deletes it, and the seal
+/// still open there.
+#[cfg(feature = "server")]
+const CLOCKS_APART: i64 = 300;
+
+/// Whether the database was only busy, so that another try may do.
+#[cfg(feature = "server")]
+fn is_locked(error: &rustnative_server::db::DbError) -> bool {
+    use rustnative_server::db::{DbError, rusqlite::ErrorCode};
+    matches!(error, DbError::Sqlite(error) if matches!(
+        error.sqlite_error_code(),
+        Some(ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked)
+    ))
+}
+
+#[cfg(feature = "server")]
+impl Used {
+    fn new(db: rustnative_server::db::Db) -> Result<Self, rustnative_server::db::DbError> {
+        db.writer()?.execute_batch(
+            "CREATE TABLE IF NOT EXISTS _live_seals (
+                session TEXT PRIMARY KEY, floor INTEGER NOT NULL, expires INTEGER NOT NULL
+            ) WITHOUT ROWID;
+            CREATE INDEX IF NOT EXISTS _live_seals_expires ON _live_seals (expires);",
+        )?;
+        Ok(Self(db))
+    }
+
+    /// Whether the seal `version` of `session` opens: it was not used up, nor
+    /// any after it. An error when the database could not say. Asking uses up
+    /// nothing.
+    async fn opens(&self, session: &str, version: u64) -> Result<bool, String> {
+        let Ok(version) = i64::try_from(version) else { return Ok(false) };
+        let asked = async {
+            loop {
+                let session = session.to_owned();
+                let used = self.0.run(move |connection| {
+                    let used = "SELECT 1 FROM _live_seals WHERE session = ?1 AND floor > ?2";
+                    Ok(connection.prepare(used)?.exists((session, version))?)
+                });
+                match used.await {
+                    Err(error) if is_locked(&error) => {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                    used => return used.map(|used| !used),
+                }
+            }
+        };
+        match tokio::time::timeout(RECORD_WAIT, asked).await {
+            Ok(opens) => opens.map_err(|error| error.to_string()),
+            Err(_) => Err("the database did not answer in time".to_owned()),
+        }
+    }
+
+    /// Runs `write` as one transaction, given the time now, after deleting
+    /// the records of seals that expired some minutes ago. On the session's
+    /// own thread, which may wait.
+    fn write<T>(
+        &self,
+        write: impl Fn(
+            &rustnative_server::db::rusqlite::Transaction<'_>,
+            i64,
+        ) -> rustnative_server::db::rusqlite::Result<T>,
+    ) -> Result<T, rustnative_server::db::DbError> {
+        use rustnative_server::db::rusqlite::TransactionBehavior::Immediate;
+        let once = || -> Result<T, rustnative_server::db::DbError> {
+            let mut connection = self.0.writer()?;
+            let transaction = connection.transaction_with_behavior(Immediate)?;
+            let now = seconds(unix_now());
+            let expired = "DELETE FROM _live_seals WHERE expires <= ?1";
+            transaction.execute(expired, [now.saturating_sub(CLOCKS_APART)])?;
+            let done = write(&transaction, now)?;
+            transaction.commit()?;
+            Ok(done)
+        };
+        let began = Instant::now();
+        loop {
+            match once() {
+                Err(error) if is_locked(&error) && began.elapsed() < RECORD_WAIT => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                done => return done,
+            }
+        }
+    }
+
+    /// Uses up the seal `version` of `session`, and each before it: no
+    /// instance opens them after that. The version the session goes on from;
+    /// `None` when another instance was first. The record is kept for as long
+    /// as such a seal may live: one sealed before (`expires`), or now.
+    ///
+    /// That version names `event`, which the session takes next, and is past
+    /// any that a clock made of the same seal elsewhere.
+    fn take(
+        &self,
+        session: &str,
+        version: u64,
+        event: u64,
+        expires: u64,
+        lifetime: Duration,
+    ) -> Result<Option<u64>, String> {
+        let event = event.max(version / LEAP + 1);
+        if event >= EVENTS {
+            return Ok(None);
+        }
+        let next = event * LEAP;
+        let taken = self.write(|transaction, now| {
+            let expires = seconds(expires).max(now.saturating_add(seconds(lifetime.as_secs())));
+            transaction.execute(
+                "INSERT INTO _live_seals (session, floor, expires) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (session) DO UPDATE
+                 SET floor = excluded.floor, expires = max(expires, excluded.expires)
+                 WHERE floor <= ?4",
+                (session, seconds(next), expires, seconds(version)),
+            )
+        });
+        match taken {
+            Ok(1) => Ok(Some(next)),
+            Ok(_) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    /// Records that `session` ended here, and that seal `version` followed its
+    /// last event, so that no instance opens an older one.
+    fn ended(&self, session: &str, version: u64, expires: u64, lifetime: Duration) {
+        let recorded = self.write(|transaction, now| {
+            let expires = seconds(expires).max(now.saturating_add(seconds(lifetime.as_secs())));
+            transaction.execute(
+                "INSERT INTO _live_seals (session, floor, expires) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (session) DO UPDATE
+                 SET floor = max(floor, excluded.floor), expires = max(expires, excluded.expires)",
+                (session, seconds(version), expires),
+            )
+        });
+        if let Err(error) = recorded {
+            rustnative_core::log::error(&format!(
+                "the last seal of a live session was not recorded: {error}"
+            ));
+        }
+    }
+}
+
+/// A count, as SQLite stores it.
+#[cfg(feature = "server")]
+fn seconds(count: u64) -> i64 {
+    i64::try_from(count).unwrap_or(i64::MAX)
+}
+
+#[cfg(not(feature = "server"))]
+impl Used {
+    fn opens(&self, _: &str, _: u64) -> std::future::Ready<Result<bool, String>> {
+        match *self {}
+    }
+
+    fn take(&self, _: &str, _: u64, _: u64, _: u64, _: Duration) -> Result<Option<u64>, String> {
+        match *self {}
+    }
+
+    fn ended(&self, _: &str, _: u64, _: u64, _: Duration) {
+        match *self {}
+    }
 }
 
 /// Sealed state, inside its seal: the state and the session it belongs to.
@@ -730,6 +1009,7 @@ struct Opened {
     session: String,
     secret: String,
     version: u64,
+    expires: u64,
     state: Value,
     /// The seal it came in, which stays the session's latest until its
     /// state changes.
@@ -771,6 +1051,7 @@ impl Seal {
             session: opened.session,
             secret: opened.secret,
             version: opened.version,
+            expires: opened.expires,
             state: opened.state,
             sealed: sealed.to_owned(),
         })
@@ -797,31 +1078,183 @@ impl Seal {
     }
 }
 
+/// A line of the error log that clients can cause again and again: it is
+/// written once a minute at most, and says how many were left out.
+struct Seldom {
+    said: Option<Instant>,
+    left_out: u64,
+}
+
+impl Seldom {
+    const EVERY: Duration = Duration::from_secs(60);
+
+    fn due(&mut self, now: Instant) -> bool {
+        let due = self.said.is_none_or(|said| now.saturating_duration_since(said) >= Self::EVERY);
+        if due {
+            self.said = Some(now);
+        }
+        due
+    }
+
+    /// It happened: how many were left out before it, if it is to be said.
+    fn again(&mut self, now: Instant) -> Option<u64> {
+        if self.due(now) {
+            return Some(std::mem::take(&mut self.left_out));
+        }
+        self.left_out += 1;
+        None
+    }
+
+    /// It did not happen: how many were left out, if that is still to be said.
+    fn over(&mut self, now: Instant) -> Option<u64> {
+        (self.left_out > 0 && self.due(now)).then(|| std::mem::take(&mut self.left_out))
+    }
+
+    /// Writes `what` and `why` in `line`, if it is to be said now.
+    fn say(line: &Mutex<Self>, what: &str, why: &str) {
+        let again = line.lock().unwrap_or_else(PoisonError::into_inner).again(Instant::now());
+        if let Some(count) = again {
+            let more = match count {
+                0 => String::new(),
+                _ => format!(" ({count} more since this was last said)"),
+            };
+            rustnative_core::log::error(&format!("{what}{more}: {why}"));
+        }
+    }
+
+    /// `line` has no more to say, since now `well`: writes how many were left
+    /// out of it, if that is still to be said.
+    fn rest(line: &Mutex<Self>, well: &str, missed: &str) {
+        let rest = line.lock().unwrap_or_else(PoisonError::into_inner).over(Instant::now());
+        if let Some(count) = rest {
+            rustnative_core::log::error(&format!("{well}; {count} more {missed} before that"));
+        }
+    }
+}
+
+/// An event that was not taken, since its session's seal could not be used
+/// up. A client tries again 50 ms after its connection was closed.
+static NOT_TAKEN: Mutex<Seldom> = Mutex::new(Seldom { said: None, left_out: 0 });
+
+/// A client was sent away since nobody could say whether its seal opens. It
+/// tries again as soon.
+static NOT_ASKED: Mutex<Seldom> = Mutex::new(Seldom { said: None, left_out: 0 });
+
+/// A client got a fresh session for the same reason.
+static NOT_RESUMED: Mutex<Seldom> = Mutex::new(Seldom { said: None, left_out: 0 });
+
+/// A state for which no seal could be made.
+static NOT_SEALED: Mutex<Seldom> = Mutex::new(Seldom { said: None, left_out: 0 });
+
 /// The session a session's thread seals its state for, and its last seal.
 struct Sealing {
     seal: Seal,
     session: String,
     secret: String,
-    /// The last version sealed, shared with the session's handle.
+    /// The last version sealed, and the one that followed the last event,
+    /// both shared with the session's handle.
     issued: Arc<AtomicU64>,
-    /// The state last sealed, and its seal: an unchanged state is not
-    /// sealed again (each seal spends a random nonce under the key).
-    last: Option<(Value, String)>,
+    settled: Arc<AtomicU64>,
+    /// The state last sealed, its seal, and that one's version: a state is not
+    /// sealed again (each seal spends a random nonce under the key) that is as
+    /// it was, unless the version has to name another event ([`LEAP`]).
+    last: Option<(Value, String, u64)>,
+    /// When the seal it was resumed from expires (0: it was not).
+    expires: u64,
+    /// Whether the seals before this session are used up. One resumed from a
+    /// seal begins with the first event: until then the seal opens again.
+    begun: bool,
+    /// An event was applied, and no seal has followed it yet. Where the state
+    /// is as it was, the last seal has the event in it: the next one may be a
+    /// clock's (or of a task the event began, which looks the same).
+    applied: bool,
+    /// The seal that followed the last event here, which no record names yet:
+    /// those before it must not open once the session has ended. Those after
+    /// it may never have reached the client (a clock went on, into a dead
+    /// connection), so it is not one of them that is recorded.
+    unrecorded: Option<u64>,
 }
 
 impl Sealing {
-    fn seal(sealing: Option<&mut Self>, state: Option<Value>) -> Option<String> {
-        let (sealing, state) = (sealing?, state?);
-        if let Some((last, sealed)) = &sealing.last {
-            if *last == state {
-                return Some(sealed.clone());
-            }
+    /// Before event number `event` is acknowledged, whether or not it can be
+    /// read: uses up the seal the session was resumed from. `false` when another
+    /// instance did so first, and the session is that one's; an error when the
+    /// database could not say. (An unreadable one too: its answer has a seal
+    /// that names it, and a state used up elsewhere must not get a new number.)
+    /// Without a database it only notes that there is an event.
+    fn begin(&mut self, event: u64) -> Result<bool, String> {
+        if let Some(used) = self.seal.used.as_ref().filter(|_| !self.begun) {
+            let version = self.issued.load(Ordering::SeqCst);
+            let lifetime = self.seal.lifetime;
+            let taken = used.take(&self.session, version, event, self.expires, lifetime)?;
+            let Some(next) = taken else { return Ok(false) };
+            // The seal that follows the event is `next`, as at any instance
+            // that took no more: the end of this session voids none of those.
+            self.issued.store(next - 1, Ordering::SeqCst);
+            // The client is due another seal.
+            self.last = None;
+            self.begun = true;
+            Seldom::rest(&NOT_TAKEN, "live sessions take events again", "were not taken");
         }
-        let version = sealing.issued.fetch_add(1, Ordering::SeqCst) + 1;
-        let sealed =
-            sealing.seal.seal(&sealing.session, &sealing.secret, version, state.clone())?;
-        sealing.last = Some((state, sealed.clone()));
+        self.applied = true;
+        Ok(true)
+    }
+
+    /// The seal of `state`, with every event up to number `acknowledged` in it:
+    /// the last one, if it says that. `None` without a key, and when none can be
+    /// made, which is logged: the client keeps the one it has, and what it did
+    /// since is not in that.
+    fn seal(sealing: Option<&mut Self>, state: Option<Value>, acknowledged: u64) -> Option<String> {
+        let (sealing, state) = (sealing?, state?);
+        let same = sealing
+            .last
+            .as_ref()
+            .filter(|(last, _, version)| version / LEAP >= acknowledged && *last == state);
+        let (version, sealed) = if let Some((_, sealed, version)) = same {
+            (*version, sealed.clone())
+        } else {
+            match sealing.next(&state, acknowledged) {
+                Ok((version, sealed)) => {
+                    sealing.last = Some((state, sealed.clone(), version));
+                    (version, sealed)
+                }
+                Err(why) => {
+                    let what = "a live session's state has no seal, and its client keeps an older";
+                    Seldom::say(&NOT_SEALED, what, why);
+                    return None;
+                }
+            }
+        };
+        if std::mem::take(&mut sealing.applied) {
+            sealing.settled.store(version, Ordering::SeqCst);
+            sealing.unrecorded = Some(version);
+        }
         Some(sealed)
+    }
+
+    /// A new seal, of `state`, and its version ([`LEAP`] says which); none past
+    /// the last one ([`EVENTS`]).
+    fn next(&mut self, state: &Value, acknowledged: u64) -> Result<(u64, String), &'static str> {
+        let after = self.issued.load(Ordering::SeqCst).checked_add(1);
+        let named = after.zip(acknowledged.checked_mul(LEAP));
+        let version = named.map(|(after, event)| after.max(event));
+        let version = version.filter(|version| version / LEAP < EVENTS);
+        let version = version.ok_or("the session has no version left")?;
+        let sealed = self
+            .seal
+            .seal(&self.session, &self.secret, version, state.clone())
+            .ok_or("the operating system gave no random numbers")?;
+        self.issued.store(version, Ordering::SeqCst);
+        Seldom::rest(&NOT_SEALED, "live sessions' states are sealed again", "were not said");
+        Ok((version, sealed))
+    }
+
+    /// Records the seal that followed the last event, once the session has
+    /// ended: a client that did nothing here leaves no record.
+    fn ended(&self) {
+        if let Some((used, version)) = self.seal.used.as_ref().zip(self.unrecorded) {
+            used.ended(&self.session, version, self.expires, self.seal.lifetime);
+        }
     }
 }
 
@@ -837,12 +1270,13 @@ pub struct LiveServer<A: LiveApp> {
     /// How state is sealed for a client to carry (none: it is not).
     seal: Mutex<Option<Seal>>,
     /// For each session this instance held and let go, the oldest version
-    /// of its sealed state still accepted (its last), and until when that
-    /// is remembered (its seals' lifetime). Taken inside `sessions`.
+    /// of its sealed state still accepted (the one that followed its last
+    /// event), and until when that is remembered (its seals' lifetime).
+    /// Taken inside `sessions`.
     floors: Mutex<HashMap<String, (u64, Instant)>>,
     encoding: Mutex<Option<BrowserEncoding>>,
-    /// The most sessions held at once: each owns a thread, so this is the
-    /// thread ceiling too ([`Self::set_max_sessions`]).
+    /// The most sessions held at once: each owns a thread, so this bounds the
+    /// threads too, but for those about to end ([`Self::set_max_sessions`]).
     max_sessions: std::sync::atomic::AtomicUsize,
     /// The most connections served at once, with or without a session
     /// ([`Self::set_max_connections`]), and how many are.
@@ -888,8 +1322,8 @@ fn apply_host(tree: &mut ComponentTree, keys: &WireKeys, facts: HostFacts) {
 fn run_session<A: LiveApp>(
     app: &A,
     snapshot: Option<Value>,
-    mut sealing: Option<Sealing>,
-    commands: &mpsc::Receiver<Command>,
+    sealing: &mut Option<Sealing>,
+    commands: mpsc::Receiver<Command>,
 ) {
     let mut tree = ComponentTree::new(app.root(snapshot));
     #[expect(
@@ -915,6 +1349,9 @@ fn run_session<A: LiveApp>(
     let mut watch_sent: Option<Vec<String>> = None;
     // The sealed state the client has from this connection.
     let mut sealed_sent: Option<String> = None;
+    // An event of this connection was not taken, so none after it is: the
+    // client sends them all again when it has reconnected.
+    let mut refused = false;
     loop {
         // The client's commands are this loop's input: read before every
         // pump. A pump stops on its own budget (L3-F22), so with tasks still
@@ -922,13 +1359,44 @@ fn run_session<A: LiveApp>(
         let wait = if tree.has_ready_tasks() { Duration::ZERO } else { Duration::from_millis(25) };
         let command = commands.recv_timeout(wait);
         match command {
+            // No seal could name it, so it is not taken, nor any after it: the
+            // connection is closed. No client counts that far.
+            Ok(Command::Event(_, sequence)) if sequence >= EVENTS => {
+                (refused, outbound) = (true, None);
+                continue;
+            }
             Ok(Command::Event(event, sequence)) => {
                 // Events are resent after a reconnect; each is applied once.
-                if sequence > acknowledged {
+                if sequence > acknowledged && !refused {
                     // An event this side cannot read, or has no node or
                     // action for, is acknowledged and dropped, so the client
                     // stops resending it and lets its control go.
-                    match event.and_then(|event| event.into_event(&keys)) {
+                    let event = event.and_then(|event| event.into_event(&keys));
+                    if let Some(sealing) = sealing.as_mut() {
+                        match sealing.begin(sequence) {
+                            Ok(true) => {}
+                            // The client comes back with a seal that opens no
+                            // more, and starts fresh: the commands end before
+                            // the connection does, so this session is let go
+                            // by then.
+                            Ok(false) => {
+                                drop(commands);
+                                return;
+                            }
+                            // Nothing is lost: the client reconnects to this
+                            // session, and sends the event again.
+                            Err(error) => {
+                                Seldom::say(
+                                    &NOT_TAKEN,
+                                    "a live session takes no event before its seal is used up",
+                                    &error,
+                                );
+                                (refused, outbound) = (true, None);
+                                continue;
+                            }
+                        }
+                    }
+                    match event {
                         // A shortcut goes to its command, routed from focus;
                         // a key no command takes is an ordinary key event.
                         Some(Event::KeyDown { target, key, modifiers })
@@ -953,6 +1421,7 @@ fn run_session<A: LiveApp>(
                 shortcuts_sent = None;
                 watch_sent = None;
                 sealed_sent = None;
+                refused = false;
             }
             // Only the connection still attached detaches: one replaced by a
             // resume leaves its successor attached.
@@ -977,7 +1446,7 @@ fn run_session<A: LiveApp>(
                     let _ = sender.send(ServerFrame::Drain {
                         to,
                         after_ms,
-                        sealed: Sealing::seal(sealing.as_mut(), root_snapshot(&tree)),
+                        sealed: Sealing::seal(sealing.as_mut(), root_snapshot(&tree), acknowledged),
                         acknowledged,
                     });
                 }
@@ -1004,7 +1473,7 @@ fn run_session<A: LiveApp>(
             if let Some(sender) = &outbound {
                 let state = root_snapshot(&tree);
                 let snapshot = state.as_ref().and_then(|state| app.handoff(state));
-                let sealed = Sealing::seal(sealing.as_mut(), state)
+                let sealed = Sealing::seal(sealing.as_mut(), state, acknowledged)
                     .filter(|sealed| sealed_sent.as_ref() != Some(sealed));
                 if sealed.is_some() {
                     sealed_sent.clone_from(&sealed);
@@ -1100,106 +1569,283 @@ impl<A: LiveApp> LiveServer<A> {
     ///
     /// A resume from sealed state is the same session (its id and secret),
     /// and each seal is numbered: an instance holding the session, or that
-    /// held it within `lifetime`, opens only its latest seal, so a client
-    /// cannot roll it back or fork it there. An instance that never saw the
-    /// session accepts any unexpired seal of it once, so keep `lifetime`
-    /// short — the drain pause plus the grace period, minutes rather than
-    /// hours. State is sealed only when it changed; rotate the key with
-    /// `Sealer::with_previous_keys` well before 2^32 seals under one key.
+    /// held it within `lifetime`, opens none older than the seal that followed
+    /// its last event, so a client cannot roll it back or fork it there. (A
+    /// newer one, of an instance the client was on meanwhile, takes the place
+    /// of the session it holds. A seal's number names the last event in it, so
+    /// every event the client was told of is in the newer; what a clock or a
+    /// task changed since may not be. Two pages that use one session at once
+    /// can still undo each other's events.) An instance that never saw the
+    /// session, or that started since, accepts any unexpired seal of it
+    /// once, so keep `lifetime` short: the drain pause plus the grace
+    /// period, minutes rather than hours (120 s, say: a client can go back
+    /// that far).
+    ///
+    /// So a client can carry its own session on in more than one place, and
+    /// from one state as often as it asks, for as long as an instance holds the
+    /// session: each answer there gives that state a new seal. What must count
+    /// once, a payment or a voucher, belongs in the application's database and
+    /// not in a component's state.
+    ///
+    /// State is sealed when it changed and with the answer to each event, also
+    /// one that changed nothing: its seal names it. A seal holds the whole
+    /// state, and is a third larger than its JSON, plus some 270 bytes: with
+    /// 10 kB of state each event's answer has 14 kB, with 100 kB it has 138 kB.
+    /// Keep what `inspect` gives small for a component whose events are
+    /// frequent (a slider, a text field).
+    ///
+    /// Rotate the key with `Sealer::with_previous_keys` well before 2^32 seals
+    /// under one key. When no seal can be made (the system gives no random
+    /// numbers), events are acknowledged all the same, and that is logged:
+    /// until the next seal the client's own lacks them. An event numbered 2^31
+    /// or higher closes its connection; no client counts that far.
     #[cfg(feature = "server")]
     pub fn seal_snapshots(
         &self,
         sealer: rustnative_server::auth::session::Sealer,
         lifetime: Duration,
     ) {
-        *self.seal.lock().unwrap_or_else(PoisonError::into_inner) = Some(Seal { sealer, lifetime });
+        *self.seal.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Seal { sealer, lifetime, used: None });
     }
 
-    /// A new session for `client`: the session `opened` sealed, if this
-    /// instance does not hold it and the seal is its latest seen here, and
-    /// otherwise a fresh one. Its id, its secret, its commands, and its
-    /// frame window; `None` at a ceiling, or when the random source or the
-    /// thread fails. The ceilings are checked and the session recorded
-    /// under one lock, so hellos arriving together cannot pass them.
-    fn start_session(
+    /// [`Self::seal_snapshots`], with the seals used recorded in `db`: among
+    /// all the instances that share the database, and across their restarts,
+    /// each seal is acted on once.
+    ///
+    /// A resume does not use its seal up: until the client does something the
+    /// same seal opens again, on any instance, so a connection that fails
+    /// right after it, a drain or a crash costs nothing. The first event
+    /// does, with every seal that lacks it, in one step before it is applied.
+    /// Where another instance was first, the session ends, and its client
+    /// starts fresh. A session that ends records the seal that followed its
+    /// last event, so none opens an older one. (Not the last it made: what a
+    /// clock or a task changed later may never have reached the client.)
+    ///
+    /// While the database cannot be read no seal opens, and such a session
+    /// starts fresh, or, where this instance holds an older state of it, has
+    /// its connection closed for the client to try again (once that state's
+    /// grace period is over, it starts fresh too); while it cannot be written a
+    /// resumed session takes no event, and closes its connection for the
+    /// client to try again.
+    ///
+    /// Two limits stay. State is lost when an event was answered, even one that
+    /// changed nothing or could not be read, and the client never received that
+    /// answer, once the grace period is over: the seal it has is used up. And a client may still go back, within `lifetime`, to an older seal
+    /// of a session whose instance holds it or was killed: a session leaves its
+    /// record when it ends, not with each seal. While an instance holds it,
+    /// the client can do so again with each newer seal it gets there, so what
+    /// must count once belongs in the application's database here too.
+    ///
+    /// # Errors
+    ///
+    /// The table cannot be made; seals are used as before.
+    #[cfg(feature = "server")]
+    pub fn seal_snapshots_once(
+        &self,
+        sealer: rustnative_server::auth::session::Sealer,
+        lifetime: Duration,
+        db: rustnative_server::db::Db,
+    ) -> Result<(), rustnative_server::db::DbError> {
+        let used = Some(Used::new(db)?);
+        *self.seal.lock().unwrap_or_else(PoisonError::into_inner) =
+            Some(Seal { sealer, lifetime, used });
+        Ok(())
+    }
+
+    /// Attaches a connection of `client` to a new session: the one `opened`
+    /// sealed, if the seal is its latest seen here and no instance used it up,
+    /// and otherwise a fresh one. `None` at a ceiling, while the instance
+    /// drains, or when the random source or the thread fails. The ceilings are
+    /// checked and the session recorded under one lock, so hellos arriving
+    /// together cannot pass them; and one whose session another of them has
+    /// started meanwhile attaches to that, as if it came a moment later (or is
+    /// closed, if that one's hello was the later).
+    ///
+    /// Where this instance holds an older state of the session, the one that
+    /// goes on from the seal takes its place, in one step once its thread
+    /// runs: until then, and whenever this fails, the held one stays as it is.
+    /// `None` too, then, when nobody can say whether the seal opens: the client
+    /// keeps it, and a fresh session would take it away.
+    async fn start_session(
         &self,
         opened: Option<Opened>,
         client: Option<IpAddr>,
-    ) -> Option<(String, String, mpsc::Sender<Command>, FrameWindow)> {
+        arrival: Arrival,
+    ) -> Option<Joined> {
         let fresh = (token()?, token()?);
-        let (sender, receiver) = mpsc::channel();
-        let issued = Arc::new(AtomicU64::new(0));
-        let frames = Arc::new(Mutex::new((Instant::now(), 0)));
-        let (id, secret, resumed) = {
-            let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        // Asked before the session has a place, and nothing is used up: no
+        // one waits for the database with a session half made.
+        let opens = match (&opened, seal.as_ref().and_then(|seal| seal.used.as_ref())) {
+            (Some(opened), Some(used)) => {
+                let opens = used.opens(&opened.session, opened.version).await;
+                if opens.is_ok() {
+                    let well = "the seals of live sessions are looked up again";
+                    Seldom::rest(&NOT_ASKED, well, "clients were sent away");
+                    Seldom::rest(&NOT_RESUMED, well, "sessions started without their state");
+                }
+                opens
+            }
+            _ => Ok(true),
+        };
+        let sent_away = |why: &str| {
+            let what = "a live client is to try again, as its seal cannot be looked up";
+            Seldom::say(&NOT_ASKED, what, why);
+        };
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        // `drain` says so before it takes the sessions it tells: one that is
+        // added after that would hear of nothing.
+        if self.draining.load(Ordering::SeqCst) {
+            return None;
+        }
+        let arrival = match &opened {
+            None => arrival,
+            Some(Opened { session, secret, version, .. }) => {
+                match attach_held(&mut sessions, session, secret, Some(*version), arrival) {
+                    Ok(joined) => return joined,
+                    Err(arrival) => arrival,
+                }
+            }
+        };
+        let (opened, unasked) = match opens {
+            Ok(opens) => (opened.filter(|_| opens), None),
+            Err(why)
+                if opened.as_ref().is_some_and(|opened| sessions.contains_key(&opened.session)) =>
+            {
+                drop(sessions);
+                sent_away(&why);
+                return None;
+            }
+            Err(why) => (None, Some(why)),
+        };
+        // One held with this secret is older than the seal, or the connection
+        // would be attached to it.
+        let floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
+        let opened = opened.filter(|opened| match sessions.get(&opened.session) {
+            Some(held) => same_secret(&held.secret, &opened.secret),
+            None => floors.get(&opened.session).is_none_or(|(floor, _)| opened.version >= *floor),
+        });
+        drop(floors);
+        // It is still its client's one session: no more are held than before,
+        // and its frames count on.
+        let held = opened.as_ref().and_then(|opened| sessions.get(&opened.session));
+        let (client, frames, expires) = if let Some(held) = held {
+            (held.client, Arc::clone(&held.frames), held.expires)
+        } else {
             let own = client.map_or(0, |client| {
                 sessions.values().filter(|handle| handle.client == Some(client)).count()
             });
             if sessions.len() >= self.max_sessions.load(Ordering::SeqCst)
                 || own >= self.max_sessions_per_client.load(Ordering::SeqCst)
             {
+                drop(sessions);
+                if let Some(why) = unasked {
+                    sent_away(&why);
+                }
                 return None;
             }
-            let floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
-            let current = |opened: &Opened| {
-                !sessions.contains_key(&opened.session)
-                    && floors.get(&opened.session).is_none_or(|(floor, _)| opened.version >= *floor)
-            };
-            let started = match opened.filter(current) {
-                Some(opened) => {
-                    issued.store(opened.version, Ordering::SeqCst);
-                    (opened.session, opened.secret, Some((opened.state, opened.sealed)))
-                }
-                None => (fresh.0, fresh.1, None),
-            };
-            drop(floors);
-            sessions.insert(
-                started.0.clone(),
-                SessionHandle {
-                    commands: sender.clone(),
-                    detached_at: None,
-                    secret: started.1.clone(),
-                    client,
-                    attachment: 0,
-                    issued: Arc::clone(&issued),
-                    frames: Arc::clone(&frames),
-                },
-            );
-            started
+            (client, Arc::new(Mutex::new((Instant::now(), 0))), 0)
         };
+        let (id, secret, resumed, version, expires) = match opened {
+            Some(opened) => (
+                opened.session,
+                opened.secret,
+                Some((opened.state, opened.sealed, opened.version)),
+                opened.version,
+                opened.expires.max(expires),
+            ),
+            None => (fresh.0, fresh.1, None, 0, 0),
+        };
+        let issued = Arc::new(AtomicU64::new(version));
+        let settled = Arc::new(AtomicU64::new(version));
+        let (commands, receiver) = mpsc::channel();
+        let mut handle = SessionHandle {
+            commands,
+            detached_at: None,
+            secret: secret.clone(),
+            client,
+            expires,
+            attachment: 0,
+            issued: Arc::clone(&issued),
+            settled: Arc::clone(&settled),
+            frames,
+        };
+        let joined = handle.attach(&id, arrival);
         let app = Arc::clone(&self.app);
-        let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let sealing = seal.map(|seal| Sealing {
+        let mut sealing = seal.map(|seal| Sealing {
             seal,
             session: id.clone(),
-            secret: secret.clone(),
+            secret,
             issued,
+            settled,
+            begun: resumed.is_none(),
             last: resumed.clone(),
+            expires,
+            applied: false,
+            unrecorded: None,
         });
-        let snapshot = resumed.map(|(state, _)| state);
+        let snapshot = resumed.map(|(state, ..)| state);
         // One thread per session, named for a profiler; the ceilings above
-        // keep their number at or under `max_sessions`.
-        let spawned = std::thread::Builder::new()
-            .name("rustnative-live".to_owned())
-            .spawn(move || run_session(&*app, snapshot, sealing, &receiver));
+        // bound their number ([`Self::set_max_sessions`]).
+        let spawned =
+            std::thread::Builder::new().name("rustnative-live".to_owned()).spawn(move || {
+                run_session(&*app, snapshot, &mut sealing, receiver);
+                if let Some(sealing) = &sealing {
+                    sealing.ended();
+                }
+            });
         if spawned.is_err() {
-            self.sessions.lock().unwrap_or_else(PoisonError::into_inner).remove(&id);
             return None;
         }
-        Some((id, secret, sender, frames))
+        if let Some(held) = sessions.insert(id, handle) {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the session thread may already have stopped, and then the command has nothing to act on"
+            )]
+            let _ = held.commands.send(Command::Stop);
+        }
+        drop(sessions);
+        if let Some(why) = unasked {
+            let what = "a live session starts again without its state";
+            Seldom::say(&NOT_RESUMED, what, &why);
+        }
+        Some(joined)
+    }
+
+    /// How long a seal made now lives; none are made without a key.
+    fn seal_lifetime(&self) -> Option<Duration> {
+        let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner);
+        seal.as_ref().map(|seal| seal.lifetime)
+    }
+
+    /// Connection `attachment` is done with session `id`, which waits for the
+    /// next one for the grace period; or is let go, when its thread has ended.
+    /// Nothing changes when another connection has taken the session over.
+    fn leave(&self, id: &str, attachment: u64, commands: &mpsc::Sender<Command>) {
+        let ended = commands.send(Command::Detach(Some(attachment))).is_err();
+        let lifetime = self.seal_lifetime();
+        let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(handle) = sessions.get_mut(id).filter(|handle| handle.attachment == attachment)
+        else {
+            return;
+        };
+        handle.detached_at = Some(Instant::now());
+        if ended {
+            if let Some(floor) = lifetime.map(|lifetime| handle.floor(lifetime)) {
+                let mut floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
+                floors.insert(id.to_owned(), floor);
+            }
+            sessions.remove(id);
+        }
     }
 
     /// Stops sessions detached longer than the grace period.
-    /// Its last seal stays the oldest this instance opens for it, for as
-    /// long as its seals live.
+    /// The seal that followed a session's last event stays the oldest this
+    /// instance opens for it, for as long as its seals live.
     fn reap(&self) {
         let grace = self.grace;
-        let lifetime = self
-            .seal
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_ref()
-            .map(|seal| seal.lifetime);
+        let lifetime = self.seal_lifetime();
         let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         let mut floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
@@ -1210,8 +1856,7 @@ impl<A: LiveApp> LiveServer<A> {
                 #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
                 let _ = handle.commands.send(Command::Stop);
                 if let Some(lifetime) = lifetime {
-                    floors
-                        .insert(id.clone(), (handle.issued.load(Ordering::SeqCst), now + lifetime));
+                    floors.insert(id.clone(), handle.floor(lifetime));
                 }
             }
             !expired
@@ -1228,6 +1873,11 @@ impl<A: LiveApp> LiveServer<A> {
     /// Sets the most sessions held at once (default [`DEFAULT_MAX_SESSIONS`]).
     /// A connection that would start one more is closed without a session;
     /// a reconnect to a session the server still holds is always accepted.
+    ///
+    /// Each session has a thread, and one let go or replaced keeps its own a
+    /// little longer: until it is done with what it is at, and with
+    /// `seal_snapshots_once` has written its record (some seconds at most).
+    /// By so many there may be more threads than `max`.
     pub fn set_max_sessions(&self, max: usize) {
         self.max_sessions.store(max, Ordering::SeqCst);
     }
@@ -1349,67 +1999,75 @@ impl<A: LiveApp> LiveServer<A> {
         self.reap();
         let send =
             |frame: &ServerFrame| Message::Text(serde_json::to_string(frame).unwrap_or_default());
-        if self.draining.load(Ordering::SeqCst) {
-            // The client's own sealed state goes back as it came: only the
-            // instance it moves to opens it.
+        // The client's own sealed state goes back as it came: only the instance
+        // it moves to opens it.
+        let elsewhere = |sealed| {
             let to = self.drain_to.lock().unwrap_or_else(PoisonError::into_inner).clone();
+            send(&ServerFrame::Drain { to, after_ms: 0, sealed, acknowledged: 0 })
+        };
+        if self.draining.load(Ordering::SeqCst) {
             #[expect(
                 clippy::let_underscore_must_use,
                 reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
             )]
-            let _ = sink
-                .send(send(&ServerFrame::Drain { to, after_ms: 0, sealed, acknowledged: 0 }))
-                .await;
+            let _ = sink.send(elsewhere(sealed)).await;
             return;
         }
         let attachment = self.next.fetch_add(1, Ordering::SeqCst);
-        // A resume needs the id and the secret its creator was sent; an id
-        // alone, guessed or observed, resumes nothing.
-        let existing = session.as_ref().zip(secret.as_ref()).and_then(|(id, secret)| {
-            let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-            let handle =
-                sessions.get_mut(id).filter(|handle| same_secret(&handle.secret, secret))?;
-            handle.attachment = attachment;
-            handle.detached_at = None;
-            Some((id.clone(), secret.clone(), handle.commands.clone(), Arc::clone(&handle.frames)))
-        });
-        let (id, secret, commands, rate) = if let Some(existing) = existing {
-            existing
-        } else {
-            // Only state this deployment sealed for this very session and
-            // secret becomes a session's state; anything else starts fresh.
-            let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            let opened = seal.zip(sealed).zip(session.zip(secret)).and_then(
-                |((seal, sealed), (session, secret))| seal.open(&sealed, &session, &secret),
-            );
-            let Some(started) = self.start_session(opened, client) else {
-                // At a ceiling: no new thread. The page keeps its
-                // server-rendered content and retries later.
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
-                )]
-                let _ = sink.send(Message::Close(None)).await;
-                return;
-            };
-            if let Some(handle) =
-                self.sessions.lock().unwrap_or_else(PoisonError::into_inner).get_mut(&started.0)
-            {
-                handle.attachment = attachment;
-            }
-            started
-        };
-        let (outbound, mut frames) = async_mpsc::unbounded_channel();
         let encoding = dom.and_then(|options| {
             let encoding = self.encoding.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
             Some((encoding, options))
         });
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the session thread may already have stopped, and then the command has nothing to act on"
-        )]
-        let _ = commands.send(Command::Attach(attachment, outbound, encoding));
+        let (outbound, mut frames) = async_mpsc::unbounded_channel();
+        let arrival = Arrival { attachment, outbound, browser: encoding };
+        // Only state this deployment sealed for this very session and secret
+        // becomes a session's state; anything else starts fresh.
+        let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        let opened = seal
+            .zip(sealed.as_deref())
+            .zip(session.as_ref().zip(secret.as_ref()))
+            .and_then(|((seal, sealed), (session, secret))| seal.open(sealed, session, secret));
+        // A resume needs the id and the secret its creator was sent; an id
+        // alone, guessed or observed, resumes nothing.
+        let held = match session.as_ref().zip(secret.as_ref()) {
+            Some((id, secret)) => {
+                let offered = opened.as_ref().map(|opened| opened.version);
+                let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
+                attach_held(&mut sessions, id, secret, offered, arrival)
+            }
+            None => Err(arrival),
+        };
+        let joined = match held {
+            Ok(joined) => joined,
+            Err(arrival) => self.start_session(opened, client, arrival).await,
+        };
+        let Some(Joined { id, secret, commands, frames: rate, alive }) = joined else {
+            // The drain began after this hello was read. Or at a ceiling, while
+            // its seal cannot be looked up, or behind a later connection: no
+            // new thread. The page keeps its server-rendered content and
+            // retries later.
+            let draining = self.draining.load(Ordering::SeqCst);
+            let last = if draining { elsewhere(sealed) } else { Message::Close(None) };
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+            )]
+            let _ = sink.send(last).await;
+            return;
+        };
+        // Its thread has ended (another instance was first, or it panicked):
+        // the client comes back, and gets the state its seal has, if it opens.
+        if !alive {
+            self.leave(&id, attachment, &commands);
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+            )]
+            let _ = sink.send(Message::Close(None)).await;
+            return;
+        }
         if sink.send(send(&ServerFrame::Welcome { session: id.clone(), secret })).await.is_err() {
+            self.leave(&id, attachment, &commands);
             return;
         }
         loop {
@@ -1467,20 +2125,7 @@ impl<A: LiveApp> LiveServer<A> {
         }
         // Only if this connection is still the one attached: a resume that
         // replaced it keeps the session.
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the session thread may already have stopped, and then the command has nothing to act on"
-        )]
-        let _ = commands.send(Command::Detach(Some(attachment)));
-        if let Some(handle) = self
-            .sessions
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get_mut(&id)
-            .filter(|handle| handle.attachment == attachment)
-        {
-            handle.detached_at = Some(Instant::now());
-        }
+        self.leave(&id, attachment, &commands);
     }
 
     /// Drops every connection (as a network failure would); the sessions
@@ -1498,9 +2143,18 @@ impl<A: LiveApp> LiveServer<A> {
     /// Drains the instance for a deploy: every session is sent its state
     /// and told to reconnect to `to` after `after`, and stops; new
     /// connections are sent there too.
+    ///
+    /// With `seal_snapshots_once` each session whose client did something then
+    /// writes one record, in the queue of the database's writers. Of
+    /// thousands of sessions some may not get their turn in the five to ten
+    /// seconds they try: that is logged, and an older seal of such a session still
+    /// opens, once. Meanwhile the application's own `Db::writer` calls may
+    /// meet their limit. Nothing waits for these records: give the process
+    /// some seconds before it exits.
     pub fn drain(&self, to: &str, after: Duration) {
-        self.draining.store(true, Ordering::SeqCst);
+        // Where to go first: whoever finds the instance draining says it.
         to.clone_into(&mut self.drain_to.lock().unwrap_or_else(PoisonError::into_inner));
+        self.draining.store(true, Ordering::SeqCst);
         let after_ms = u64::try_from(after.as_millis()).unwrap_or(u64::MAX);
         for (_, handle) in self.sessions.lock().unwrap_or_else(PoisonError::into_inner).drain() {
             #[expect(
@@ -2152,10 +2806,524 @@ mod tests {
     };
 
     use super::{
-        Arc, Changed, ClientInner, ClientModules, ClientState, HostFacts, LiveClient, Mutex,
-        Notify, PoisonError, RenderMode, Subtree, SubtreeProps, WireEvent, WireNode, apply_host,
-        watch,
+        Arc, Changed, ClientInner, ClientModules, ClientState, Command, HostFacts, LiveApp,
+        LiveClient, Mutex, Notify, PoisonError, RenderMode, ServerFrame, Subtree, SubtreeProps,
+        Value, WireEvent, WireNode, apply_host, async_mpsc, mpsc, run_session, watch,
     };
+
+    struct Plain;
+
+    impl Component for Plain {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("plain", "Plain")
+        }
+        fn update(&mut self, _: Event) {}
+    }
+
+    impl LiveApp for Plain {
+        type Root = Self;
+        fn root(&self, _: Option<Value>) -> Self {
+            Self
+        }
+    }
+
+    // U51 L1, third review 3: a drained session without a connection waited for
+    // one that was attaching, for as long as an old connection had its commands.
+    #[test]
+    fn a_drained_session_ends_though_an_old_connection_lingers() {
+        let (commands, taken) = mpsc::channel();
+        commands.send(Command::Drain("ws://new".into(), 5)).unwrap();
+        let (ended, end) = mpsc::channel();
+        std::thread::spawn(move || {
+            run_session(&Plain, None, &mut None, taken);
+            ended.send(())
+        });
+        let waited = end.recv_timeout(std::time::Duration::from_secs(10));
+        assert_eq!(waited, Ok(()), "it waits for a connection that never comes");
+        drop(commands);
+    }
+
+    // U51 third review 3: one that attached as the drain began is told.
+    #[tokio::test]
+    async fn a_client_that_has_just_attached_is_told_of_the_drain() {
+        let server = super::LiveServer::new(Plain, std::time::Duration::from_secs(30));
+        let (outbound, mut frames) = async_mpsc::unbounded_channel();
+        let arrival = super::Arrival { attachment: 1, outbound, browser: None };
+        server.start_session(None, None, arrival).await.unwrap();
+        server.drain("ws://new", std::time::Duration::ZERO);
+        let mut told = None;
+        while let Some(frame) = frames.recv().await {
+            if let ServerFrame::Drain { to, .. } = frame {
+                told = Some(to);
+            }
+        }
+        assert_eq!(told.as_deref(), Some("ws://new"));
+    }
+
+    // U51 third review 3: and one whose hello was read before the drain began,
+    // and that finds no session after it, is not only closed.
+    #[test]
+    fn a_client_whose_hello_the_drain_overtook_is_told_of_it() {
+        use tokio_tungstenite::WebSocketStream;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        let server = super::LiveServer::new(Plain, std::time::Duration::from_secs(30));
+        let come = || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            runtime.unwrap().block_on(async {
+                let (near, far) = tokio::io::duplex(1 << 12);
+                let mut client = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+                let hello = serde_json::json!({ "frame": "hello", "session": null, "dom": {} });
+                let hello = super::Message::Text(hello.to_string());
+                futures_util::SinkExt::send(&mut client, hello).await.unwrap();
+                server
+                    .accept(WebSocketStream::from_raw_socket(far, Role::Server, None).await)
+                    .await;
+                match futures_util::StreamExt::next(&mut client).await {
+                    Some(Ok(super::Message::Text(told))) => told,
+                    _ => String::new(),
+                }
+            })
+        };
+        let told = std::thread::scope(|scope| {
+            // It is held up where it reads the browser's encoding, after it has
+            // its number.
+            let encoding = server.encoding.lock().unwrap();
+            let hello = scope.spawn(come);
+            while server.next.load(super::Ordering::SeqCst) == 1 {
+                std::thread::yield_now();
+            }
+            server.drain("ws://new", std::time::Duration::ZERO);
+            drop(encoding);
+            hello.join().unwrap()
+        });
+        assert!(told.contains("ws://new"), "it is only closed: {told:?}");
+    }
+
+    // U51 T1: a database in memory answers at once that it is locked.
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_seals_record_is_tried_again_while_the_database_is_locked() {
+        use rustnative_server::db::{Db, rusqlite};
+        let used = super::Used::new(Db::memory("live-seals-locked", 2).unwrap()).unwrap();
+        let tries = std::cell::Cell::new(0);
+        let recorded = used.write(|_, _| {
+            tries.set(tries.get() + 1);
+            if tries.get() > 2 {
+                return Ok(());
+            }
+            let locked = rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_LOCKED);
+            Err(rusqlite::Error::SqliteFailure(locked, None))
+        });
+        assert!(recorded.is_ok(), "{recorded:?}");
+        assert_eq!(tries.get(), 3);
+        // Nothing else is worth another try.
+        let refused = used.write(|_, _| {
+            tries.set(tries.get() + 1);
+            Err::<(), _>(rusqlite::Error::InvalidQuery)
+        });
+        assert!(refused.is_err());
+        assert_eq!(tries.get(), 4);
+    }
+
+    // U51 R4: the clock of the instance that deletes may be ahead of the one
+    // that is offered the seal.
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_seals_record_outlives_it_by_as_much_as_clocks_differ() {
+        use rustnative_server::db::Db;
+        let used = super::Used::new(Db::memory("live-seals-clocks", 2).unwrap()).unwrap();
+        let now = super::seconds(super::unix_now());
+        used.write(|db, _| {
+            for (session, expired) in [("lately", now - 60), ("long ago", now - 3600)] {
+                let row = "INSERT INTO _live_seals VALUES (?1, 1, ?2)";
+                db.execute(row, (session, expired))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        used.ended("ended", 1, 0, std::time::Duration::from_secs(120));
+        let left: Vec<String> = used
+            .write(|db, _| {
+                let left = "SELECT session FROM _live_seals ORDER BY session";
+                db.prepare(left)?.query_map([], |row| row.get(0))?.collect()
+            })
+            .unwrap();
+        assert_eq!(left, ["ended", "lately"]);
+    }
+
+    // U51 R5
+    #[test]
+    fn a_line_said_seldom_says_how_many_were_left_out() {
+        use super::Seldom;
+        let mut line = Seldom { said: None, left_out: 0 };
+        let start = std::time::Instant::now();
+        let after = |seconds| start + std::time::Duration::from_secs(seconds);
+        assert_eq!(line.over(start), None);
+        let said = [0, 1, 59, 60, 61, 200].map(|seconds| line.again(after(seconds)));
+        assert_eq!(said, [Some(0), None, None, Some(2), None, Some(1)]);
+        // Those after the last line are told of too, when it is over.
+        assert_eq!(line.again(after(201)), None);
+        assert_eq!([202, 260, 400].map(|seconds| line.over(after(seconds))), [None, Some(1), None]);
+    }
+
+    /// What [`super::LiveServer::seal_snapshots`] seals with here.
+    #[cfg(feature = "server")]
+    fn seal(used: Option<super::Used>) -> super::Seal {
+        let key = rustnative_server::config::Secret::new([7; 32]);
+        let sealer = rustnative_server::auth::session::Sealer::new(&key);
+        super::Seal { sealer, lifetime: std::time::Duration::from_secs(120), used }
+    }
+
+    /// The sealing of a session that began here, up to version `issued`.
+    #[cfg(feature = "server")]
+    fn sealing(issued: u64) -> super::Sealing {
+        super::Sealing {
+            seal: seal(None),
+            session: "one".to_owned(),
+            secret: "secret".to_owned(),
+            issued: Arc::new(issued.into()),
+            settled: Arc::new(issued.into()),
+            last: None,
+            expires: 0,
+            begun: true,
+            applied: false,
+            unrecorded: None,
+        }
+    }
+
+    /// The error log of these tests: each looks for lines of its own.
+    #[cfg(feature = "server")]
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    #[cfg(feature = "server")]
+    fn logged(what: &str) -> usize {
+        rustnative_core::log::set_error_log(|line| LINES.lock().unwrap().push(line.to_owned()));
+        LINES.lock().unwrap().iter().filter(|line| line.contains(what)).count()
+    }
+
+    // U51 re-review 2: of two hellos with one seal the second, which had found
+    // no session either, got an empty one and took the client's state with it.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn a_hello_whose_session_another_has_just_started_joins_it() {
+        use rustnative_server::db::Db;
+        let arrival = |attachment| {
+            let (outbound, frames) = async_mpsc::unbounded_channel();
+            (super::Arrival { attachment, outbound, browser: None }, frames)
+        };
+        for db in [None, Some(Db::memory("live-seals-hellos", 2).unwrap())] {
+            let server = super::LiveServer::new(Plain, std::time::Duration::from_secs(30));
+            let used = db.clone().map(|db| super::Used::new(db).unwrap());
+            *server.seal.lock().unwrap() = Some(seal(used));
+            let opened = |secret: &str, version| {
+                let state = Value::from(version);
+                let sealed = seal(None).seal("one", secret, version, state)?;
+                seal(None).open(&sealed, "one", secret)
+            };
+            let (first, _first) = arrival(1);
+            let (second, mut frames) = arrival(2);
+            let first = server.start_session(opened("secret", 7), None, first).await.unwrap();
+            let second = server.start_session(opened("secret", 7), None, second).await.unwrap();
+            assert_eq!((&*first.id, &*second.id), ("one", "one"), "the second starts afresh");
+            assert_eq!(server.sessions(), 1);
+            assert!(matches!(frames.recv().await, Some(ServerFrame::Tree { .. })));
+            // Not one with another secret.
+            let (other, _other) = arrival(3);
+            let other = server.start_session(opened("another", 7), None, other).await.unwrap();
+            assert_eq!(server.sessions.lock().unwrap()["one"].secret, "secret");
+            assert_ne!(other.secret, "secret");
+            // As a moment later, nobody has to be asked.
+            if let Some(db) = db {
+                db.writer().unwrap().execute_batch("DROP TABLE _live_seals").unwrap();
+                let (third, _third) = arrival(4);
+                let third = server.start_session(opened("secret", 7), None, third).await;
+                assert_eq!(third.expect("it is sent away").id, "one");
+            }
+        }
+    }
+
+    // U51 third review 2: of two hellos that waited for the database the older,
+    // whose connection was dead, came second and took the session from the other.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn an_older_hello_does_not_push_out_a_newer_one() {
+        let server = super::LiveServer::new(Plain, std::time::Duration::from_secs(30));
+        *server.seal.lock().unwrap() = Some(seal(None));
+        let mut frames = Vec::new();
+        for (attachment, joins) in [(2, true), (1, false), (3, true)] {
+            let sealed = seal(None).seal("one", "secret", 7, Value::Null).unwrap();
+            let opened = seal(None).open(&sealed, "one", "secret");
+            let (outbound, of_this_one) = async_mpsc::unbounded_channel();
+            frames.push(of_this_one);
+            let arrival = super::Arrival { attachment, outbound, browser: None };
+            let joined = server.start_session(opened, None, arrival).await;
+            assert_eq!(joined.is_some(), joins, "connection {attachment}");
+            let named = server.sessions.lock().unwrap()["one"].attachment;
+            assert_eq!(named, attachment.max(2), "after connection {attachment}");
+        }
+        assert_eq!(server.sessions(), 1);
+        assert!(matches!(frames[2].recv().await, Some(ServerFrame::Tree { .. })));
+    }
+
+    // U51 re-review 4: those left out after the last line were never told of.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn clients_sent_away_are_told_of_once_their_seals_are_looked_up() {
+        use rustnative_server::db::Db;
+        assert_eq!(logged("before that"), 0);
+        for line in [&super::NOT_ASKED, &super::NOT_RESUMED] {
+            line.lock().unwrap().left_out = 3;
+        }
+        let server = super::LiveServer::new(Plain, std::time::Duration::from_secs(30));
+        let db = Db::memory("live-seals-rest", 2).unwrap();
+        *server.seal.lock().unwrap() = Some(seal(Some(super::Used::new(db).unwrap())));
+        let sealed = seal(None).seal("one", "secret", 7, Value::Null).unwrap();
+        let (outbound, _frames) = async_mpsc::unbounded_channel();
+        let arrival = super::Arrival { attachment: 1, outbound, browser: None };
+        let opened = seal(None).open(&sealed, "one", "secret");
+        server.start_session(opened, None, arrival).await.unwrap();
+        assert_eq!(logged("3 more clients were sent away before that"), 1);
+        assert_eq!(logged("3 more sessions started without their state before that"), 1);
+    }
+
+    /// A count, which a click makes one more.
+    #[cfg(feature = "server")]
+    struct Tally(u64);
+
+    #[cfg(feature = "server")]
+    impl Component for Tally {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self(0)
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::button("pay", self.0.to_string())
+        }
+        fn update(&mut self, _: Event) {
+            self.0 += 1;
+        }
+        fn inspect(&self) -> Option<Value> {
+            Some(self.0.into())
+        }
+    }
+
+    #[cfg(feature = "server")]
+    impl LiveApp for Tally {
+        type Root = Self;
+        fn root(&self, _: Option<Value>) -> Self {
+            Self(0)
+        }
+    }
+
+    // U51 re-review 3, third review 1: a version counted the seals, or the
+    // events, that an instance had: one that had more of either was the newer,
+    // though the client had gone on elsewhere. (Numbers may be left out: a
+    // value that a newer one replaced is not sent again.)
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_version_names_the_last_event_in_the_state() {
+        let (commands, taken) = mpsc::channel();
+        let (before, _before) = async_mpsc::unbounded_channel();
+        let (after, mut frames) = async_mpsc::unbounded_channel();
+        commands.send(Command::Attach(1, before, None)).unwrap();
+        commands.send(Command::Detach(None)).unwrap();
+        for sequence in [1, 5] {
+            commands.send(Command::Event(Some(click()), sequence)).unwrap();
+        }
+        commands.send(Command::Attach(2, after, None)).unwrap();
+        commands.send(Command::Stop).unwrap();
+        run_session(&Tally(0), None, &mut Some(sealing(0)), taken);
+        let Ok(ServerFrame::Tree { sealed: Some(sealed), .. }) = frames.try_recv() else {
+            panic!("no tree with a seal");
+        };
+        let opened = seal(None).open(&sealed, "one", "secret").unwrap();
+        assert_eq!(opened.state, 2);
+        assert_eq!(opened.version, 5 * super::LEAP, "it does not name the event");
+    }
+
+    // U51 fourth review 1: the numbers through the record, up to the last one.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn a_record_names_the_event_that_used_the_seal_up() {
+        use super::{EVENTS, LEAP};
+        let db = rustnative_server::db::Db::memory("live-seals-names", 2).unwrap();
+        let used = super::Used::new(db).unwrap();
+        let lifetime = std::time::Duration::from_secs(120);
+        let take = |session, version, event| used.take(session, version, event, 0, lifetime);
+        assert_eq!(take("one", LEAP + 5, 7), Ok(Some(7 * LEAP)));
+        assert_eq!(used.opens("one", LEAP + 9).await, Ok(false), "a clock's, of the same seal");
+        assert_eq!(used.opens("one", 7 * LEAP).await, Ok(true), "another's with that event");
+        assert_eq!(take("one", LEAP + 5, 8), Ok(None), "twice");
+        // A client that counts from one again gets past the clock's too.
+        assert_eq!(take("again", 2 * LEAP + 5, 1), Ok(Some(3 * LEAP)));
+
+        let last = EVENTS - 1;
+        assert_eq!(take("last", (last - 1) * LEAP + 5, last), Ok(Some(last * LEAP)));
+        assert_eq!(used.opens("last", (last - 1) * LEAP + 5).await, Ok(false));
+        assert_eq!(used.opens("last", last * LEAP).await, Ok(true));
+        assert_eq!(take("last", last * LEAP, last), Ok(None), "past the last");
+        assert_eq!(used.opens("last", last * LEAP).await, Ok(true), "nothing was recorded");
+        used.ended("last", last * LEAP + 9, 0, lifetime);
+        assert_eq!(used.opens("last", last * LEAP + 8).await, Ok(false));
+        assert_eq!(used.opens("last", last * LEAP + 9).await, Ok(true));
+    }
+
+    // U51 fourth review 1: versions of before counted the seals, and one leap
+    // for each resume; both kinds meet while a deploy goes on. No seal is acted
+    // on twice, whichever instance was first.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn seals_and_records_from_before_open_once() {
+        use super::LEAP;
+        let db = rustnative_server::db::Db::memory("live-seals-before", 2).unwrap();
+        let used = super::Used::new(db).unwrap();
+        let lifetime = std::time::Duration::from_secs(120);
+        // It ended at an instance from before, with its eighth seal.
+        used.ended("ended", 8, 0, lifetime);
+        assert_eq!(used.opens("ended", 7).await, Ok(false));
+        assert_eq!(used.opens("ended", 8).await, Ok(true));
+        assert_eq!(used.take("ended", 8, 6, 0, lifetime), Ok(Some(6 * LEAP)));
+        assert_eq!(used.take("ended", 8, 6, 0, lifetime), Ok(None), "twice");
+        // One used the eighth up, and went on to its third seal after it.
+        used.ended("resumed", 8 + LEAP, 0, lifetime);
+        assert_eq!(used.take("resumed", 8, 6, 0, lifetime), Ok(None), "twice");
+        assert_eq!(used.take("resumed", 11 + LEAP, 6, 0, lifetime), Ok(Some(6 * LEAP)));
+        assert_eq!(used.opens("resumed", 12 + LEAP).await, Ok(false), "what it seals after that");
+    }
+
+    // U51 fourth review 1: two instances took one event, and one of them, whose
+    // answer was lost, ended: its record voided the seal of the other.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn the_end_of_a_session_voids_no_seal_with_the_same_events_in_it() {
+        use super::LEAP;
+        let db = rustnative_server::db::Db::memory("live-seals-same", 2).unwrap();
+        let used = super::Used::new(db).unwrap();
+        let mut resumed =
+            super::Sealing { seal: seal(Some(used.clone())), begun: false, ..sealing(LEAP) };
+        assert_eq!(resumed.begin(2), Ok(true));
+        assert!(super::Sealing::seal(Some(&mut resumed), Some(Value::Null), 2).is_some());
+        resumed.ended();
+        assert_eq!(used.opens("one", 2 * LEAP).await, Ok(true), "the answered event is lost");
+        assert_eq!(used.opens("one", LEAP).await, Ok(false));
+    }
+
+    // U51 fourth review 1: a client that numbers its events from one again has
+    // one seal for more than one of them. What a clock changes after those is
+    // not what followed the last, and voids it at no instance.
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn a_seal_that_answers_a_second_event_is_the_one_that_followed_it() {
+        use super::{LEAP, Sealing};
+        let db = rustnative_server::db::Db::memory("live-seals-again", 2).unwrap();
+        let used = super::Used::new(db).unwrap();
+        let mut again = Sealing { seal: seal(Some(used.clone())), ..sealing(3 * LEAP) };
+        assert_eq!(again.begin(1), Ok(true));
+        let first = Sealing::seal(Some(&mut again), Some(Value::Null), 1);
+        assert_eq!(again.begin(2), Ok(true));
+        assert_eq!(Sealing::seal(Some(&mut again), Some(Value::Null), 2), first);
+        assert_ne!(Sealing::seal(Some(&mut again), Some(Value::Bool(true)), 2), first);
+        again.ended();
+        assert_eq!(used.opens("one", 3 * LEAP + 1).await, Ok(true), "the client's seal is void");
+        assert_eq!(again.settled.load(super::Ordering::SeqCst), 3 * LEAP + 1);
+    }
+
+    // U51 re-review 6: an event was acknowledged without a seal, and nothing
+    // said so. (Here since no version is left; there is no making the system's
+    // random numbers fail.)
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_state_that_cannot_be_sealed_is_said_once() {
+        let line = "no seal, and its client keeps an older: the session has no version";
+        assert_eq!(logged(line), 0);
+        let mut sealing = sealing(0);
+        let mut seal_after = |event: u64, state: u64| {
+            assert_eq!(sealing.begin(event), Ok(true));
+            super::Sealing::seal(Some(&mut sealing), Some(state.into()), event)
+        };
+        let last = super::EVENTS - 1;
+        assert!(seal_after(last, 1).is_some(), "the last version is one");
+        assert_eq!(seal_after(last + 1, 2), None, "a version past the last");
+        assert_eq!(seal_after(last + 1, 2), None, "a version past the last");
+        assert_eq!(logged(line), 1);
+        assert_eq!(sealing.settled.load(super::Ordering::SeqCst), last * super::LEAP);
+    }
+
+    // U51 re-review 5: a connection took its number and attached in two steps,
+    // so of two at once the handle could name one while the thread served the
+    // other. The first is held up where it reads the browser's encoding, which
+    // was between the two steps; some rounds, as it may not have got there yet.
+    #[test]
+    fn the_connection_a_session_names_is_the_one_its_thread_serves() {
+        use std::sync::atomic::AtomicU64;
+
+        use tokio_tungstenite::WebSocketStream;
+        use tokio_tungstenite::tungstenite::protocol::Role;
+
+        let server = super::LiveServer::new(Plain, std::time::Duration::from_secs(30));
+        server.set_browser_encoding(Arc::new(|_, _| Value::Null));
+        let (commands, taken) = mpsc::channel();
+        let handle = super::SessionHandle {
+            commands,
+            detached_at: None,
+            secret: "secret".to_owned(),
+            client: None,
+            expires: 0,
+            attachment: 0,
+            issued: Arc::new(AtomicU64::new(0)),
+            settled: Arc::new(AtomicU64::new(0)),
+            frames: Arc::new(Mutex::new((std::time::Instant::now(), 0))),
+        };
+        server.sessions.lock().unwrap().insert("one".to_owned(), handle);
+        let come = |dom: Value| {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+            runtime.unwrap().block_on(async {
+                let (near, far) = tokio::io::duplex(1 << 12);
+                let mut client = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+                let hello = serde_json::json!({
+                    "frame": "hello", "session": "one", "secret": "secret", "dom": dom,
+                });
+                let hello = super::Message::Text(hello.to_string());
+                futures_util::SinkExt::send(&mut client, hello).await.unwrap();
+                drop(client);
+                let socket = WebSocketStream::from_raw_socket(far, Role::Server, None).await;
+                server.accept(socket).await;
+            });
+        };
+        for round in 0..100 {
+            std::thread::scope(|scope| {
+                let encoding = server.encoding.lock().unwrap();
+                let next = server.next.load(super::Ordering::SeqCst);
+                scope.spawn(|| come(serde_json::json!({})));
+                while server.next.load(super::Ordering::SeqCst) == next {
+                    std::thread::yield_now();
+                }
+                scope.spawn(|| come(Value::Null)).join().unwrap();
+                drop(encoding);
+            });
+            let told = taken.try_iter().filter_map(|command| match command {
+                Command::Attach(attachment, ..) => Some(attachment),
+                _ => None,
+            });
+            let named = server.sessions.lock().unwrap()["one"].attachment;
+            assert_eq!(Some(named), told.last(), "round {round}: it serves another than it names");
+        }
+    }
 
     fn click() -> WireEvent {
         WireEvent::Click { target: "pay".into() }

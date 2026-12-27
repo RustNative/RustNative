@@ -66,7 +66,7 @@ pub struct Credentials {
 ///
 /// The database refused.
 pub fn migrate(db: &Db) -> Result<(), DbError> {
-    db.get()?.execute_batch(
+    db.writer()?.execute_batch(
         "CREATE TABLE IF NOT EXISTS accounts (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             name TEXT NOT NULL UNIQUE,
@@ -92,7 +92,7 @@ async fn sign_up(
     let hash = password::hash(&credentials.password).map_err(ServerError::internal)?;
     let stored = name.clone();
     let id = db
-        .run(move |connection| {
+        .write(move |connection| {
             // No account administers by signing up; see the module notes.
             connection.execute(
                 "INSERT INTO accounts (name, password_hash) VALUES (?1, ?2)",

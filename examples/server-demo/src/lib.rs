@@ -130,7 +130,7 @@ impl Job for IndexNote {
         let id = self.id;
         context
             .db
-            .run(move |connection| {
+            .write(move |connection| {
                 query!("UPDATE notes SET indexed = 1 WHERE id = ?", id).execute(connection)
             })
             .await
@@ -162,7 +162,7 @@ pub fn migrations() -> Migrations {
 ///
 /// The database cannot be opened or migrated.
 pub fn database(db: &Db) -> Result<(), DbError> {
-    let mut connection = db.get()?;
+    let mut connection = db.writer()?;
     migrations().apply(&mut connection)?;
     let users: i64 = connection.query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))?;
     if users == 0 {
@@ -317,7 +317,7 @@ pub fn app(db: &Db, jobs: &Jobs, key: [u8; 32]) -> Result<ServerApp, DbError> {
                     }
                     let title = new.title.clone();
                     let id = db
-                        .run(move |connection| {
+                        .write(move |connection| {
                             query!("INSERT INTO notes (owner, title) VALUES (?, ?)", user.id, title).execute(connection)?;
                             Ok(connection.last_insert_rowid())
                         })

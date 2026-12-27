@@ -43,7 +43,9 @@ static ALLOCATOR: Counting = Counting;
 
 /// A tracer with an exporter and no consent.
 fn off() -> Tracer {
-    Tracer::new("app", &Telemetry::default(), vec![Box::new(StdoutExporter)])
+    let telemetry = Telemetry::default();
+    let stdout = StdoutExporter::new().expect("a thread");
+    Tracer::new("app", &telemetry, vec![Box::new(stdout)])
 }
 
 const REQUESTS: usize = 20;

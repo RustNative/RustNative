@@ -55,6 +55,8 @@ pub mod live;
 pub mod mqtt;
 #[cfg(feature = "net")]
 pub mod replica;
+#[cfg(feature = "net")]
+mod store;
 
 #[cfg(feature = "net")]
 pub use channel::{Channel, LocalHub, Presence};
@@ -63,5 +65,5 @@ pub use crdt::{Crdt, GCounter, LwwMap, LwwRegister, OrSet, PnCounter, Rga};
 #[cfg(feature = "net")]
 pub use replica::{
     Access, Change, ConflictPolicy, Filter, InMemory, Operation, Pull, PullReply, Push, PushReply,
-    Record, SyncError, SyncReport, SyncServer, SyncTransport, SyncedCollection,
+    Record, SyncError, SyncReport, SyncServer, SyncTransport, SyncedCollection, Wait, Waited,
 };

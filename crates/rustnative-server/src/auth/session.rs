@@ -335,7 +335,7 @@ impl DatabaseEnded {
     ///
     /// The table cannot be made.
     pub fn new(db: crate::db::Db) -> Result<Self, crate::db::DbError> {
-        db.get()?.execute_batch(
+        db.writer()?.execute_batch(
             "CREATE TABLE IF NOT EXISTS _ended_sessions (key TEXT PRIMARY KEY, until INTEGER NOT NULL) WITHOUT ROWID;
              CREATE INDEX IF NOT EXISTS _ended_sessions_until ON _ended_sessions (until);",
         )?;
@@ -346,7 +346,7 @@ impl DatabaseEnded {
 #[cfg(feature = "db")]
 impl EndedSessions for DatabaseEnded {
     fn end(&self, key: &str, until: u64) -> Result<(), ServerError> {
-        let connection = self.0.get()?;
+        let connection = self.0.writer()?;
         let until = i64::try_from(until).unwrap_or(i64::MAX);
         let now = i64::try_from(now().unwrap_or_default()).unwrap_or_default();
         connection

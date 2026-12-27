@@ -23,6 +23,7 @@
 #![deny(missing_docs)]
 
 pub mod actor;
+mod clock;
 pub mod edge;
 #[cfg(feature = "local")]
 pub mod events;

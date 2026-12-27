@@ -9,6 +9,7 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -56,6 +57,23 @@ trait Queue {
     fn rows(&self) -> i64;
     /// The database.
     fn db(&self) -> &Db;
+}
+
+/// A wall clock that goes with tokio's paused one: `per_second` is the unit
+/// it counts in. The queues' leases are read against the first, and renewed
+/// by the second.
+fn ticking(per_second: u64) -> Arc<AtomicU64> {
+    const STEP: u64 = 10;
+    let start = 1_000_000_000 * per_second;
+    let clock = Arc::new(AtomicU64::new(start));
+    let ticks = Arc::clone(&clock);
+    tokio::spawn(async move {
+        for step in 1..=u64::MAX {
+            tokio::time::sleep(Duration::from_millis(STEP)).await;
+            ticks.store(start + step * STEP * per_second / 1000, Ordering::SeqCst);
+        }
+    });
+    clock
 }
 
 /// Three attempts each, then dead.
@@ -113,8 +131,7 @@ async fn a_dead_workers_lease_expires(queue: &dyn Queue, lease: Duration) {
 async fn a_live_item_past_its_lease_is_not_taken(queue: &dyn Queue, runs_for: Duration) {
     queue.push("slow", Item::Slow);
     let other_worker = async {
-        let deadline = tokio::time::Instant::now() + runs_for + Duration::from_millis(500);
-        while tokio::time::Instant::now() < deadline {
+        for _ in 0..(runs_for.as_millis() + 500) / 50 {
             tokio::time::sleep(Duration::from_millis(50)).await;
             queue.work().await;
         }
@@ -204,7 +221,7 @@ impl Queue for Events {
     }
     fn push_undecodable(&self, id: &str) {
         self.db
-            .get()
+            .writer()
             .unwrap()
             .execute("INSERT INTO _events (id, envelope) VALUES (?1, 'not an envelope')", [id])
             .unwrap();
@@ -230,7 +247,7 @@ impl Queue for Events {
         rustnative_durable::events::CLAIM
     }
     fn fill_history(&self, count: usize) {
-        let connection = self.db.get().unwrap();
+        let connection = self.db.writer().unwrap();
         for index in 0..count {
             connection
                 .execute(
@@ -273,7 +290,7 @@ fn a_dead_letter_that_does_not_decode_is_not_quoted() {
     let queue = events("events-odd-letter", |runner| runner);
     queue
         .db
-        .get()
+        .writer()
         .unwrap()
         .execute(
             "INSERT INTO _dead_letters (id, envelope, error) VALUES ('a', '\"typed\"', '')",
@@ -284,10 +301,11 @@ fn a_dead_letter_that_does_not_decode_is_not_quoted() {
     assert!(error.contains("Data error at line 1") && !error.contains("typed"), "{error}");
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn events_lease_expires_when_the_runner_dies() {
     let lease = Duration::from_secs(1);
-    a_dead_workers_lease_expires(&events("q-events-lease", |r| r.lease(lease)), lease).await;
+    let queue = events("q-events-lease", |r| r.lease(lease).with_clock(ticking(1000)));
+    a_dead_workers_lease_expires(&queue, lease).await;
 }
 
 #[test]
@@ -369,7 +387,7 @@ impl Queue for JobQueue {
     }
     fn push_undecodable(&self, id: &str) {
         self.db
-            .get()
+            .writer()
             .unwrap()
             .execute(
                 "INSERT INTO _jobs (kind, payload, idempotency_key, max_attempts, run_at)
@@ -383,7 +401,7 @@ impl Queue for JobQueue {
     }
     fn expedite(&self) {
         self.db
-            .get()
+            .writer()
             .unwrap()
             .execute("UPDATE _jobs SET run_at = 0 WHERE status = 'queued'", [])
             .unwrap();
@@ -411,7 +429,7 @@ impl Queue for JobQueue {
         rustnative_server::jobs::CLAIM
     }
     fn fill_history(&self, count: usize) {
-        let connection = self.db.get().unwrap();
+        let connection = self.db.writer().unwrap();
         for _ in 0..count {
             connection
                 .execute(
@@ -449,10 +467,11 @@ async fn jobs_dead_letter_an_undecodable_row() {
     an_undecodable_row_is_dead_lettered_and_the_rest_run(&jobs("q-jobs-garbage", |j| j)).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn jobs_lease_expires_when_the_worker_dies() {
     let lease = Duration::from_secs(6);
-    a_dead_workers_lease_expires(&jobs("q-jobs-lease", |j| j.lease(lease)), lease).await;
+    let queue = jobs("q-jobs-lease", |j| j.lease(lease).with_clock(ticking(1)));
+    a_dead_workers_lease_expires(&queue, lease).await;
 }
 
 #[test]
@@ -472,15 +491,16 @@ async fn jobs_finished_rows_are_deleted_after_retention() {
 const EVENTS_SLOW: Duration = Duration::from_millis(3000);
 const JOBS_SLOW: Duration = Duration::from_millis(9000);
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn events_keep_a_live_events_lease() {
-    let queue = events("q-events-renewal", |r| r.lease(Duration::from_secs(1)));
+    let queue =
+        events("q-events-renewal", |r| r.lease(Duration::from_secs(1)).with_clock(ticking(1000)));
     a_live_item_past_its_lease_is_not_taken(&queue, EVENTS_SLOW).await;
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn jobs_keep_a_live_jobs_lease() {
-    let queue = jobs("q-jobs-renewal", |j| j.lease(Duration::from_secs(6)));
+    let queue = jobs("q-jobs-renewal", |j| j.lease(Duration::from_secs(6)).with_clock(ticking(1)));
     a_live_item_past_its_lease_is_not_taken(&queue, JOBS_SLOW).await;
 }
 
@@ -505,52 +525,63 @@ impl EventHandler for Stalls {
 
 // U14 review round 4: when a run's lease is lost while one batch is being
 // handled, the run stops: no later batch is handled on the lapsed lease.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[tokio::test(start_paused = true)]
 async fn a_lost_lease_ends_the_run_before_the_next_batch() {
-    let path =
-        std::env::temp_dir().join(format!("rustnative-events-lost-{}.db", std::process::id()));
-    let path = path.to_str().unwrap().to_owned();
-    let clean = || {
-        for suffix in ["", "-wal", "-shm"] {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best-effort cleanup: the path may already be gone"
-            )]
-            let _ = std::fs::remove_file(format!("{path}{suffix}"));
-        }
-    };
-    clean();
     let handler = Arc::new(Stalls::default());
-    let runner = EventRunner::new(Db::open(&path, 2).unwrap(), handler.clone(), 10, 5)
-        .unwrap()
-        .lease(Duration::from_secs(1));
+    let db = Db::memory("q-events-lost", 2).unwrap();
+    let runner =
+        EventRunner::new(db.clone(), handler.clone(), 10, 5).unwrap().lease(Duration::from_secs(1));
     for id in ["first", "second"] {
         runner.publish(&EventEnvelope::new(id, "test", "item", json!({}))).unwrap();
     }
     // `first` failed before, so it runs in a batch of its own, ahead of
     // the batch that holds `second`.
-    let db = Db::open(&path, 1).unwrap();
-    db.get().unwrap().execute("UPDATE _events SET attempts = 1 WHERE id = 'first'", []).unwrap();
-    let running = tokio::spawn({
-        let runner = runner.clone();
-        async move { runner.run_batch().await }
-    });
+    db.writer().unwrap().execute("UPDATE _events SET attempts = 1 WHERE id = 'first'", []).unwrap();
+    let running = tokio::spawn(async move { runner.run_batch().await });
     while handler.handled.lock().unwrap().is_empty() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
+        tokio::task::yield_now().await;
     }
-    // A write transaction elsewhere, for longer than the lease: no renewal.
-    let blocking = {
-        let path = path.clone();
-        tokio::task::spawn_blocking(move || {
-            let connection = rustnative_server::db::rusqlite::Connection::open(&path).unwrap();
-            connection.execute_batch("BEGIN IMMEDIATE").unwrap();
-            std::thread::sleep(Duration::from_secs(3));
-            connection.execute_batch("COMMIT").unwrap();
-        })
-    };
-    tokio::time::timeout(Duration::from_secs(10), running).await.unwrap().unwrap().unwrap();
-    blocking.await.unwrap();
+    // The whole lease passes at once, as for a process that was suspended:
+    // no renewal came in time.
+    tokio::time::advance(Duration::from_secs(1)).await;
+    running.await.unwrap().unwrap();
     assert_eq!(*handler.handled.lock().unwrap(), ["first"], "no batch after the lost lease");
-    drop((runner, db));
-    clean();
+}
+
+/// Notes until when the event it handles is leased.
+struct Leased(Db, AtomicU64);
+
+#[async_trait::async_trait]
+impl EventHandler for Leased {
+    async fn handle(&self, _: &[EventEnvelope], _: &RequestScope) -> BatchResult {
+        let until = "SELECT next_at FROM _events";
+        let until: i64 = self.0.get().unwrap().query_row(until, [], |row| row.get(0)).unwrap();
+        self.1.store(u64::try_from(until).unwrap(), Ordering::SeqCst);
+        BatchResult::default()
+    }
+}
+
+// U51 D2: the clock was read before the wait for the writer, so a long wait
+// left a lease that another runner could take over at once.
+#[test]
+fn the_wait_for_the_writer_does_not_come_off_an_events_lease() {
+    let db = Db::memory("q-events-late-claim", 4).unwrap();
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let handler = Arc::new(Leased(db.clone(), AtomicU64::new(0)));
+    let runner = EventRunner::new(db.clone(), handler.clone(), 10, 5)
+        .unwrap()
+        .with_clock(Arc::clone(&clock));
+    runner.publish(&EventEnvelope::new("late", "test", "item", json!({}))).unwrap();
+    let held = db.writer().unwrap();
+    let running = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(runner.run_batch()).unwrap()
+    });
+    while db.writers_waiting() == 0 {
+        std::thread::yield_now();
+    }
+    clock.fetch_add(50_000, Ordering::SeqCst);
+    drop(held);
+    assert_eq!(running.join().unwrap(), 1);
+    assert_eq!(handler.1.load(Ordering::SeqCst), 1_110_000, "a minute from the claim");
 }

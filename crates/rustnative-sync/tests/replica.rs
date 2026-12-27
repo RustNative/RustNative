@@ -198,12 +198,12 @@ async fn clients_at_different_schema_versions_share_data() {
 #[tokio::test]
 async fn the_server_pushes_a_signal_when_something_changes() {
     let server = server(ConflictPolicy::LastWriterWins);
-    let mut changed = server.lock().unwrap().subscribe();
+    let changed = server.lock().unwrap().subscribe("ada", "notes").unwrap();
     let transport = InMemory::new(Arc::clone(&server), "ada");
     let mut writer = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
     writer.put(&note("n1", "ada", "hi")).unwrap();
     writer.sync(&transport).await.unwrap();
-    assert_eq!(changed.recv().await.unwrap(), 1, "a waiting replica wakes and syncs");
+    assert!(changed.has_changed().unwrap(), "a waiting replica wakes and syncs");
 }
 
 #[tokio::test]

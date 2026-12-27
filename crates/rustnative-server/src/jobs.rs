@@ -393,6 +393,9 @@ impl std::fmt::Display for LeaseLost {
 
 impl std::error::Error for LeaseLost {}
 
+/// The least that [`heartbeat`] keeps a lease for.
+const SHORTEST_HOLD: Duration = Duration::from_millis(4);
+
 /// Runs `work` while keeping its lease, which holds for `hold` after each
 /// successful renewal: how a queue keeps an item that a worker is still
 /// working on, so that only an item whose worker died is claimed again.
@@ -416,13 +419,15 @@ pub async fn heartbeat<T>(
     hold: Duration,
     renew: impl Fn() -> Result<usize, DbError> + Send + Sync + 'static,
 ) -> Result<T, LeaseLost> {
-    let held_until = tokio::time::Instant::now() + hold;
+    // Not less than `heartbeat_until` holds for, or it is over at once.
+    let held_until = tokio::time::Instant::now() + hold.max(SHORTEST_HOLD);
     heartbeat_until(work, hold, held_until, renew).await.map(|(output, _)| output)
 }
 
 /// [`heartbeat`] for a lease already held: `held_until` is when it runs
 /// out as of now (a queue that runs several items on one lease passes on
-/// the expiry the previous item left). Also answers that expiry.
+/// the expiry the previous item left). Also answers that expiry. When it has
+/// run out already, neither `work` nor `renew` is begun.
 ///
 /// # Errors
 ///
@@ -433,11 +438,15 @@ pub async fn heartbeat_until<T>(
     held_until: tokio::time::Instant,
     renew: impl Fn() -> Result<usize, DbError> + Send + Sync + 'static,
 ) -> Result<(T, tokio::time::Instant), LeaseLost> {
-    let hold = hold.max(Duration::from_millis(4));
+    let hold = hold.max(SHORTEST_HOLD);
     let mut held_until = held_until;
     // Give up this long before the lease would run out, so a worker never
     // works on past the moment another may claim the item.
     let margin = hold / 8;
+    // Asked of the clock: a timer that has passed may not say so at once.
+    if tokio::time::Instant::now() >= held_until - margin {
+        return Err(LeaseLost);
+    }
     let renew = Arc::new(renew);
     let (results, mut renewed) = tokio::sync::mpsc::unbounded_channel();
     let mut work = std::pin::pin!(work);
@@ -451,8 +460,19 @@ pub async fn heartbeat_until<T>(
     let mut in_flight = false;
     loop {
         tokio::select! {
-            output = &mut work => return Ok((output, held_until)),
+            // In this order: a renewal that came in time counts, and past
+            // the limit neither the work goes on nor a renewal begins.
+            biased;
+            Some((started, answer)) = renewed.recv() => {
+                in_flight = false;
+                match answer {
+                    Ok(0) => return Err(LeaseLost),
+                    Ok(_) => held_until = started + hold,
+                    Err(_) => {}
+                }
+            }
             () = tokio::time::sleep_until(held_until - margin) => return Err(LeaseLost),
+            output = &mut work => return Ok((output, held_until)),
             _ = ticks.tick(), if !in_flight => {
                 in_flight = true;
                 let (renew, results) = (Arc::clone(&renew), results.clone());
@@ -481,14 +501,6 @@ pub async fn heartbeat_until<T>(
                     let _ = results.send((started, answer));
                 };
                 tokio::task::spawn_blocking(move || catch(false, renewal));
-            }
-            Some((started, answer)) = renewed.recv() => {
-                in_flight = false;
-                match answer {
-                    Ok(0) => return Err(LeaseLost),
-                    Ok(_) => held_until = started + hold,
-                    Err(_) => {}
-                }
             }
         }
     }
@@ -536,7 +548,7 @@ impl Jobs {
     /// The table cannot be created.
     pub fn new(db: Db) -> Result<Self, DbError> {
         {
-            let connection = db.get()?;
+            let connection = db.writer()?;
             connection.execute_batch(
                 "CREATE TABLE IF NOT EXISTS _jobs (
                     id INTEGER PRIMARY KEY,
@@ -649,7 +661,8 @@ impl Jobs {
     }
 
     /// Enqueues `job`; with an `idempotency_key` already used, does
-    /// nothing. Returns whether a job was added.
+    /// nothing. Returns whether a job was added. It waits its turn among the
+    /// database's writers ([`Db::writer`]), so drop a writer held here first.
     ///
     /// # Errors
     ///
@@ -668,7 +681,7 @@ impl Jobs {
         key: Option<&str>,
         at: u64,
     ) -> Result<bool, DbError> {
-        self.enqueue_on(&*self.db.get()?, kind, payload, key, at)
+        self.enqueue_on(&*self.db.writer()?, kind, payload, key, at)
     }
 
     fn enqueue_on(
@@ -692,34 +705,31 @@ impl Jobs {
     /// Enqueues any scheduled work due by `now`. Each schedule's next
     /// firing is stored, and advanced with a compare-and-set, so two
     /// workers enqueue a firing once and a busy worker skips none.
-    fn enqueue_scheduled(&self, now: u64) -> Result<(), DbError> {
+    fn enqueue_scheduled(&self) -> Result<(), DbError> {
         for (name, kind, schedule, payload) in &self.schedules {
-            let mut connection = self.db.get()?;
-            let next = connection.query_row(
+            let next = self.db.get()?.query_row(
                 "SELECT next FROM _job_schedules WHERE name = ?1",
                 [name],
                 |row| row.get::<_, i64>(0),
             );
             match next {
-                // Not due: no write lock is taken.
-                Ok(next) if next > as_i64(now) => continue,
-                Ok(_) => {}
-                Err(rusqlite::Error::QueryReturnedNoRows) => {
-                    connection.execute(
-                        "INSERT OR IGNORE INTO _job_schedules (name, next) VALUES (?1, ?2)",
-                        rusqlite::params![
-                            name,
-                            as_i64(schedule.next_after(now.saturating_sub(60)))
-                        ],
-                    )?;
-                }
+                // Not due: it does not wait among the writers.
+                Ok(next) if next > as_i64(self.now()) => continue,
+                Ok(_) | Err(rusqlite::Error::QueryReturnedNoRows) => {}
                 Err(error) => return Err(error.into()),
             }
-            // Due: the advance and the firing's job commit together, so a
-            // crash between them loses no firing, and two workers enqueue
-            // it once.
+            // Due, or new: the advance and the firing's job commit together,
+            // so a crash between them loses no firing, and two workers
+            // enqueue it once.
+            let mut connection = self.db.writer()?;
             let transaction =
                 connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            // Read once it may write: it may have waited for that.
+            let now = self.now();
+            transaction.execute(
+                "INSERT OR IGNORE INTO _job_schedules (name, next) VALUES (?1, ?2)",
+                rusqlite::params![name, as_i64(schedule.next_after(now.saturating_sub(60)))],
+            )?;
             let due: i64 = transaction.query_row(
                 "SELECT next FROM _job_schedules WHERE name = ?1",
                 [name],
@@ -746,13 +756,11 @@ impl Jobs {
     ///
     /// SQLite refused.
     pub async fn work_one(&self) -> Result<bool, DbError> {
-        let now = self.now();
-        self.enqueue_scheduled(now)?;
+        self.enqueue_scheduled()?;
         let lease = crate::random_token(16);
         let lease_secs = self.lease.as_secs().max(1);
         let claimed = {
-            let connection = self.db.get()?;
-            let row = connection.query_row(CLAIM, [as_i64(now)], |row| {
+            let row = self.db.get()?.query_row(CLAIM, [as_i64(self.now())], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, String>(1)?,
@@ -766,11 +774,18 @@ impl Jobs {
                 Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(false),
                 Err(error) => return Err(error.into()),
             };
-            let taken = connection.execute(
+            let mut connection = self.db.writer()?;
+            let transaction =
+                connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            // Read once it may write (U51 D2): the wait for that, behind this
+            // process's writers and other ones', would come off the lease.
+            let now = self.now();
+            let taken = transaction.execute(
                 "UPDATE _jobs SET status = 'running', attempts = attempts + 1, run_at = ?3, lease = ?4
                  WHERE id = ?1 AND status IN ('queued', 'running') AND run_at <= ?2",
                 rusqlite::params![row.0, as_i64(now), as_i64(now + lease_secs), lease],
             )?;
+            transaction.commit()?;
             // Another worker took it first: something is still due.
             if taken == 0 {
                 return Ok(true);
@@ -788,10 +803,10 @@ impl Jobs {
                         catch_async(runner(payload, JobContext { db: self.db.clone(), attempt }));
                     let (db, clock, token) = (self.db.clone(), self.clock.clone(), lease.clone());
                     let renew = move || {
-                        let now = clock
-                            .as_ref()
-                            .map_or_else(system_now, |clock| clock.load(Ordering::SeqCst));
                         db.reserved(|connection| {
+                            let now = clock
+                                .as_ref()
+                                .map_or_else(system_now, |clock| clock.load(Ordering::SeqCst));
                             connection.execute(
                                 "UPDATE _jobs SET run_at = ?3 WHERE id = ?1 AND lease = ?2",
                                 rusqlite::params![id, token, as_i64(now + lease_secs)],
@@ -822,8 +837,8 @@ impl Jobs {
                 None => Err(format!("no job kind {kind:?} is registered")),
             }
         };
+        let connection = self.db.writer()?;
         let now = as_i64(self.now());
-        let connection = self.db.get()?;
         match result {
             Ok(()) => {
                 connection.execute(
@@ -867,7 +882,7 @@ impl Jobs {
     pub async fn work_until_idle(&self) -> Result<(), DbError> {
         while self.work_one().await? {}
         let before = self.now().saturating_sub(self.retain.as_secs());
-        self.db.get()?.execute(
+        self.db.writer()?.execute(
             "DELETE FROM _jobs WHERE status = 'done' AND finished_at <= ?1",
             [as_i64(before)],
         )?;

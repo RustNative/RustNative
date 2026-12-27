@@ -48,7 +48,7 @@ impl Job for Mail {
 #[tokio::test]
 async fn jobs_v2_still_run_and_migrations_still_apply_once() {
     let db = Db::memory("formats-jobs-v2", 2).unwrap();
-    db.get().unwrap().execute_batch(include_str!("fixtures/formats/jobs-v2.sql")).unwrap();
+    db.writer().unwrap().execute_batch(include_str!("fixtures/formats/jobs-v2.sql")).unwrap();
     let clock = Arc::new(AtomicU64::new(2_000));
     let jobs = Jobs::new(db.clone()).unwrap().with_clock(clock).register::<Mail>();
     jobs.work_until_idle().await.unwrap();
@@ -68,7 +68,7 @@ async fn jobs_v2_still_run_and_migrations_still_apply_once() {
         note("0001_create_notes", "notes_again"),
         note("0002_create_tags", "tags"),
     ]);
-    let mut connection = db.get().unwrap();
+    let mut connection = db.writer().unwrap();
     assert_eq!(Migrations::applied(&connection).unwrap(), ["0001_create_notes"]);
     assert_eq!(migrations.apply(&mut connection).unwrap(), ["0002_create_tags"]);
 }
@@ -78,7 +78,7 @@ async fn jobs_v2_still_run_and_migrations_still_apply_once() {
 #[test]
 fn migrations_v2_still_verify_what_ran() {
     let db = Db::memory("formats-migrations-v2", 1).unwrap();
-    let mut connection = db.get().unwrap();
+    let mut connection = db.writer().unwrap();
     connection.execute_batch(include_str!("fixtures/formats/migrations-v2.sql")).unwrap();
     let with = |up: &str| {
         Migrations(vec![Migration {

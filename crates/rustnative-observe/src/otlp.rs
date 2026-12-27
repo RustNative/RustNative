@@ -25,7 +25,7 @@ use rustnative_core::{
 use serde_json::{Value, json};
 
 use crate::export::{Exporter, lost_record};
-use crate::trace::{Level, LogRecord, SpanKind, SpanRecord, Telemetry, Watcher, now_ns};
+use crate::trace::{Consent, Level, LogRecord, SpanKind, SpanRecord, Telemetry, Watcher, now_ns};
 
 /// How long a record waits for others before a batch that is not full is
 /// sent, and the longest first wait after a failure.
@@ -168,14 +168,14 @@ fn attribute_bytes(values: &BTreeMap<String, Value>) -> usize {
 
 /// About how many bytes `span` comes to in a body: its text, and what the
 /// ids, times and field names take.
-fn span_bytes(span: &SpanRecord) -> usize {
+pub(crate) fn span_bytes(span: &SpanRecord) -> usize {
     320 + text_bytes(&span.name)
         + span.error.as_ref().map_or(0, |error| text_bytes(error))
         + attribute_bytes(&span.attributes)
 }
 
 /// About how many bytes `log` comes to in a body.
-fn log_bytes(log: &LogRecord) -> usize {
+pub(crate) fn log_bytes(log: &LogRecord) -> usize {
     256 + text_bytes(&log.body) + attribute_bytes(&log.attributes)
 }
 
@@ -301,7 +301,7 @@ struct Flush {
 #[derive(Default)]
 struct State {
     /// The consent everything here was recorded under.
-    consent: Option<u64>,
+    consent: Option<Consent>,
     spans: Queue<SpanRecord>,
     logs: Queue<LogRecord>,
     next: u64,
@@ -406,7 +406,7 @@ const LOGS: Signal<LogRecord> = Signal {
 
 /// Records on their way. They are still in the queue.
 struct Batch {
-    consent: Option<u64>,
+    consent: Option<Consent>,
     /// The number of its last record; none for a report alone.
     last: Option<u64>,
     count: usize,
@@ -451,14 +451,20 @@ impl Shared {
         self.executor.lock().unwrap_or_else(PoisonError::into_inner).as_deref().map(ask)
     }
 
-    fn hold<T>(&self, signal: &Signal<T>, service: &'static str, record: &T)
+    fn hold<T>(&self, signal: &Signal<T>, service: &'static str, consent: &Consent, record: &T)
     where
         T: Clone,
     {
         let bytes = (signal.bytes)(record);
         let waker = {
             let mut state = self.held();
-            if state.consent.is_none() {
+            // Made under one that was withdrawn since, or there is none.
+            if state.consent.as_ref() != Some(consent) {
+                // Or under another choice than the one this goes by, which
+                // would not hear that it was withdrawn.
+                if !consent.is_of(&self.telemetry) {
+                    state.lost += 1;
+                }
                 return;
             }
             let before = state.ready(self.size);
@@ -486,14 +492,20 @@ impl Shared {
     }
 
     /// The next request's records and body; none when there is nothing to
-    /// send any more. `failing` is as for [`Queue::batch`].
-    fn batch<T>(&self, signal: &Signal<T>, failing: Option<u64>) -> Option<(Batch, Value)> {
+    /// send any more. `most` records, and `failing` is as for
+    /// [`Queue::batch`].
+    fn batch<T>(
+        &self,
+        signal: &Signal<T>,
+        most: usize,
+        failing: Option<u64>,
+    ) -> Option<(Batch, Value)> {
         let (consent, last, records, told) = {
             let mut state = self.held();
-            let (last, records) = (signal.queue)(&mut state).batch(self.size, failing);
+            let (last, records) = (signal.queue)(&mut state).batch(self.size.min(most), failing);
             let tell = signal.lost.is_some() && (!records.is_empty() || state.owes_report());
             let told = if tell { state.unreported.clone() } else { BTreeMap::new() };
-            (state.consent, last, records, told)
+            (state.consent.clone(), last, records, told)
         };
         if records.is_empty() && told.is_empty() {
             return None;
@@ -641,9 +653,11 @@ impl Watcher for Shared {
     }
 }
 
-/// When a signal may be sent next.
-#[derive(Default)]
+/// When a signal may be sent next, and how much of it.
 struct Lane {
+    /// The most records in a request: fewer after one was too large for the
+    /// collector, and an eighth more after each that it answers.
+    most: usize,
     /// Until when a part of a batch waits for more.
     linger: Option<Duration>,
     failures: u32,
@@ -659,6 +673,12 @@ struct Failing {
     /// When it first failed.
     since: Duration,
     tries: u32,
+}
+
+impl Default for Lane {
+    fn default() -> Self {
+        Self { most: usize::MAX, linger: None, failures: 0, failing: None, retry: None }
+    }
 }
 
 struct Retry {
@@ -762,7 +782,7 @@ impl Sender {
         lane.retry = None;
         let failing = lane.failing.take();
         let end = failing.as_ref().map(|failing| failing.last);
-        let Some((batch, body)) = self.shared.batch(signal, end) else { return };
+        let Some((batch, body)) = self.shared.batch(signal, lane.most, end) else { return };
         let request =
             HttpRequest::new(Method::Post, format!("{}/v1/{}", self.endpoint, signal.path))
                 .body(body.to_string().into_bytes())
@@ -774,6 +794,7 @@ impl Sender {
         let (failure, asked) = match &answer {
             Ok(response) if (200..300).contains(&response.status()) => {
                 lane.failures = 0;
+                lane.most = lane.most.saturating_add(lane.most / 8 + 1);
                 let rejected = rejected(response, signal.rejected).min(batch.count);
                 if rejected > 0 {
                     self.shared.held().failed("the collector rejected a part of a batch");
@@ -785,9 +806,18 @@ impl Sender {
             Ok(response) if matches!(response.status(), 429 | 502 | 503 | 504) => {
                 (format!("the collector answered {}", response.status()), retry_after(response))
             }
+            // Too large: the half of it may not be, and goes at once. One
+            // record alone is refused, below.
+            Ok(response) if response.status() == 413 && batch.count > 1 => {
+                lane.failures = 0;
+                lane.most = batch.count / 2;
+                lane.retry = Some(Retry { at: Duration::ZERO, not_before: Duration::ZERO });
+                return;
+            }
             // Anything else would be refused again; the next batch may not.
             Ok(response) => {
                 lane.failures = 0;
+                lane.most = lane.most.saturating_add(lane.most / 8 + 1);
                 let failure = format!("the collector refused the batch: {}", response.status());
                 self.shared.held().failed(&failure);
                 self.shared.settle(signal, &batch, Fate::Refused);
@@ -837,12 +867,46 @@ async fn answer(http: &dyn HttpService, request: HttpRequest) -> Result<HttpResp
     .await
 }
 
-/// The `Retry-After` of `response`, in seconds. Its other form, a date, is
-/// not read: the wait is then the exporter's own.
+/// The `Retry-After` of `response`: seconds, or a date. A date is read by the
+/// `Date` the response was sent at, so that this machine's clock may be
+/// wrong, and by that clock when there is none.
 fn retry_after(response: &HttpResponse) -> Option<Duration> {
-    let (_, value) =
-        response.headers().iter().find(|(name, _)| name.eq_ignore_ascii_case("retry-after"))?;
-    value.trim().parse().ok().map(Duration::from_secs)
+    let header = |wanted: &str| {
+        let mut headers = response.headers().iter();
+        headers.find(|(name, _)| name.eq_ignore_ascii_case(wanted)).map(|(_, value)| value.trim())
+    };
+    let asked = header("retry-after")?;
+    if let Ok(seconds) = asked.parse() {
+        return Some(Duration::from_secs(seconds));
+    }
+    let until = http_date(asked)?;
+    let now = header("date").and_then(http_date).unwrap_or_else(|| now_ns() / 1_000_000_000);
+    Some(Duration::from_secs(until.saturating_sub(now)))
+}
+
+/// The seconds since 1970 of a date as HTTP writes it: `Sun, 06 Nov 1994
+/// 08:49:37 GMT`. The two older forms, which no server may send any more,
+/// are not read.
+fn http_date(text: &str) -> Option<u64> {
+    const MONTHS: [&str; 12] =
+        ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let mut words = text.split(' ').skip(1);
+    let day: u64 = words.next()?.parse().ok().filter(|day| (1..=31).contains(day))?;
+    let month = words.next()?;
+    let month = u64::try_from(MONTHS.iter().position(|name| *name == month)?).ok()?;
+    let year: u64 = words.next()?.parse().ok().filter(|year| (1970..=9999).contains(year))?;
+    let mut time = words.next()?.split(':').map(|part| part.parse::<u64>().ok());
+    let mut part = |below: u64| time.next()?.filter(|part| *part < below);
+    // A leap second is written as 60.
+    let seconds = part(24)? * 3600 + part(60)? * 60 + part(61)?;
+    if time.next().is_some() || words.next() != Some("GMT") || words.next().is_some() {
+        return None;
+    }
+    // Years that begin in March end with the leap day.
+    let (year, month) = if month < 2 { (year - 1, month + 10) } else { (year, month - 2) };
+    let days = year * 365 + year / 4 - year / 100 + year / 400 + (month * 153 + 2) / 5 + day - 1;
+    // 719468 days from March of year 0 to 1970.
+    Some(days.checked_sub(719_468)? * 86_400 + seconds)
 }
 
 /// How many records a `200` says were not taken (OTLP's partial success).
@@ -867,14 +931,18 @@ fn rejected(response: &HttpResponse, field: &str) -> usize {
 ///
 /// **Failures.** After a network failure or a 429, 502, 503 or 504 a batch
 /// is tried again, after a wait that doubles from five seconds to five
-/// minutes, shortened by up to half at random. `Retry-After` in seconds
-/// lengthens it, up to the same five minutes. A batch is sent again as it
-/// was, without later records, and is given up once it has failed for half
-/// an hour and sixteen times: after 30 to 75 minutes by the waits, however
-/// often [`Self::flush`] cuts one short. Any other answer refuses the batch
-/// at once. Either way it is lost, and the next one goes on. A request
-/// that arrived but was not answered is sent again: the collector may see a
-/// batch twice.
+/// minutes, shortened by up to half at random. `Retry-After`, in seconds or
+/// as a date, lengthens it, up to the same five minutes. A batch is sent
+/// again as it was, without later records, and is given up once it has
+/// failed for half an hour and sixteen times: after 30 to 75 minutes by the
+/// waits, however often [`Self::flush`] cuts one short. Any other answer
+/// refuses the batch at once. Either way it is lost, and the next one goes
+/// on. A request that arrived but was not answered is sent again: the
+/// collector may see a batch twice.
+///
+/// A batch that is too large for the collector (413) is no failure: half of
+/// it goes at once, the rest after it, and requests grow again slowly. One
+/// record that is too large alone is refused.
 ///
 /// **One task and two queues** serve every service that shares the exporter:
 /// a request for spans that hangs until the client's own time limit holds up
@@ -948,6 +1016,10 @@ impl OtlpExporter {
     /// `size` records at a time, on `executor`, whose clock it goes by. An
     /// application's is `TokioExecutor::shared()`, which also runs services
     /// that need Tokio's I/O.
+    ///
+    /// `telemetry` is the one its tracers were given: it drops what it holds
+    /// when consent is withdrawn there. A record made under another one is
+    /// lost.
     #[must_use]
     pub fn new(
         http: Arc<dyn HttpService>,
@@ -1035,7 +1107,8 @@ impl OtlpExporter {
     }
 
     /// How many records were lost: there was no room, the collector refused
-    /// them or failed on them too often, or the exporter's task has ended.
+    /// them or failed on them too often, the exporter's task has ended, or
+    /// their tracer goes by another [`Telemetry`].
     /// Records dropped because consent was withdrawn are not counted.
     #[must_use]
     pub fn lost(&self) -> u64 {
@@ -1044,10 +1117,41 @@ impl OtlpExporter {
 }
 
 impl Exporter for OtlpExporter {
-    fn span(&self, service: &'static str, span: &SpanRecord) {
-        self.inner.shared.hold(&SPANS, service, span);
+    fn span(&self, service: &'static str, consent: &Consent, span: &SpanRecord) {
+        self.inner.shared.hold(&SPANS, service, consent, span);
     }
-    fn log(&self, service: &'static str, log: &LogRecord) {
-        self.inner.shared.hold(&LOGS, service, log);
+    fn log(&self, service: &'static str, consent: &Consent, log: &LogRecord) {
+        self.inner.shared.hold(&LOGS, service, consent, log);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // U48 review M2
+    #[test]
+    fn an_http_date_is_read_and_nothing_like_one() {
+        for (text, seconds) in [
+            ("Thu, 01 Jan 1970 00:00:00 GMT", 0),
+            ("Sun, 06 Nov 1994 08:49:37 GMT", 784_111_777),
+            ("Tue, 29 Feb 2000 23:59:59 GMT", 951_868_799),
+            ("Fri, 01 Jan 2100 00:00:00 GMT", 4_102_444_800),
+        ] {
+            assert_eq!(http_date(text), Some(seconds), "{text}");
+        }
+        for text in [
+            "",
+            "soon",
+            "Sun, 06 Nov 1994 08:49:37",
+            "Sun, 06 Nov 1994 08:49:37 CET",
+            "Sun, 06 Nov 1994 24:00:00 GMT",
+            "Sun, 00 Nov 1994 08:49:37 GMT",
+            "Sun, 06 Nov 1969 08:49:37 GMT",
+            "Sunday, 06-Nov-94 08:49:37 GMT",
+            "Sun Nov  6 08:49:37 1994",
+        ] {
+            assert_eq!(http_date(text), None, "{text}");
+        }
     }
 }

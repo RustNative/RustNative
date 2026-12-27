@@ -19,7 +19,9 @@
 //! Migration: `wns_request`, `apns_request`, and `fcm_request` return
 //! [`PushError`] (they returned `ServiceError`), and a [`Vapid`] refuses an
 //! endpoint outside [`WEB_PUSH_PROVIDERS`] unless
-//! [`with_hosts`](Vapid::with_hosts) admits it.
+//! [`with_hosts`](Vapid::with_hosts) admits it. `with_hosts` returns a
+//! `Result` (2026-12): it refuses a pattern that is no DNS name, or that
+//! covers a whole top-level domain (`*.com`).
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes128Gcm, Nonce};
@@ -97,10 +99,9 @@ const WNS_HOSTS: [&str; 1] = ["*.notify.windows.com"];
 /// to a URL the server did not configure calls it first, so the credential
 /// goes to no other host and never in the clear.
 ///
-/// The URL must have no user info, no port but 443, a DNS name (not an IP
-/// address) without a trailing dot, and no whitespace, control character,
-/// or backslash anywhere, so no parser downstream reads another host out of
-/// it.
+/// The URL must have no user info, no port but 443, a [`dns_name`], and no
+/// whitespace, control character, or backslash anywhere, so no parser
+/// downstream reads another host out of it.
 fn admitted_origin<S: AsRef<str>>(url: &str, hosts: &[S]) -> Result<String, PushError> {
     let refuse = || error(format!("{url:?} is not an https URL on an allowed push host"));
     if url.chars().any(|character| character.is_whitespace() || character.is_control())
@@ -123,15 +124,7 @@ fn admitted_origin<S: AsRef<str>>(url: &str, hosts: &[S]) -> Result<String, Push
         None => authority,
     }
     .to_ascii_lowercase();
-    let label = |label: &str| {
-        (1..=63).contains(&label.len())
-            && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            && !label.starts_with('-')
-            && !label.ends_with('-')
-    };
-    // Labels, and a last one that is not all digits: no IPv4 form.
-    let last = host.rsplit('.').next().unwrap_or_default();
-    if !host.split('.').all(label) || last.bytes().all(|byte| byte.is_ascii_digit()) {
+    if !dns_name(&host) {
         return Err(refuse());
     }
     let admitted = hosts.iter().any(|pattern| {
@@ -144,6 +137,22 @@ fn admitted_origin<S: AsRef<str>>(url: &str, hosts: &[S]) -> Result<String, Push
         }
     });
     if admitted { Ok(format!("https://{host}")) } else { Err(refuse()) }
+}
+
+/// Whether `host` is a DNS name in ASCII (an international one as `xn--`),
+/// without a trailing dot, and not an IP address.
+fn dns_name(host: &str) -> bool {
+    let label = |label: &str| {
+        (1..=63).contains(&label.len())
+            && label.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    // Labels, and a last one that is not all digits: no IPv4 form.
+    let last = host.rsplit('.').next().unwrap_or_default();
+    host.len() <= 253
+        && host.split('.').all(label)
+        && !last.bytes().all(|byte| byte.is_ascii_digit())
 }
 
 /// Whether `value` is one path segment of `allowed` bytes that starts with
@@ -227,10 +236,30 @@ impl Vapid {
     /// in [`WEB_PUSH_PROVIDERS`]) in place of the browsers' push services:
     /// for an application with its own push service. Chain
     /// [`WEB_PUSH_PROVIDERS`] in to keep the browsers' too.
-    #[must_use]
-    pub fn with_hosts(mut self, hosts: impl IntoIterator<Item = impl Into<String>>) -> Self {
+    ///
+    /// A subscription's endpoint comes from whoever subscribes, so a pattern
+    /// must cover hosts of one owner: `*.co.uk` would admit anyone's, and is
+    /// not recognized here.
+    ///
+    /// # Errors
+    ///
+    /// A pattern is not a DNS name, with or without `*.` before it, or its
+    /// `*.` is before a top-level domain alone.
+    pub fn with_hosts(
+        mut self,
+        hosts: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Result<Self, PushError> {
         self.hosts = hosts.into_iter().map(Into::into).collect();
-        self
+        let wrong = |pattern: &&String| match pattern.strip_prefix("*.") {
+            Some(domain) => !dns_name(domain) || !domain.contains('.'),
+            None => !dns_name(pattern),
+        };
+        match self.hosts.iter().find(wrong) {
+            Some(pattern) => Err(error(format!(
+                "{pattern:?} is not a host, or \"*.\" and a domain of at least two labels"
+            ))),
+            None => Ok(self),
+        }
     }
 
     fn signing_key(&self) -> Result<SigningKey, PushError> {

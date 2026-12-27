@@ -158,7 +158,8 @@ each protection and the test that holds it.
 | Piece | What it is |
 |---|---|
 | `Db` | A SQLite connection pool (bundled SQLite), in WAL mode. `run` moves work to the blocking pool, at most the pool's size at once. `get` never waits: with every pooled connection in use it opens one more, and returns an error if SQLite cannot. |
-| `Db::transaction(scope, …)` | Commits only while the request is still live. Takes the write lock at its start. One process's transactions queue in order, for as long as their requests live, and hold up no read |
+| `Db::transaction(scope, …)` | Commits only while the request is still live. Takes the write lock at its start. One process's writes queue in order, for as long as their requests live, and hold up no read |
+| `Db::write(…)`, `Db::writer()` | The connection that writes, in the same queue: for one statement in async code, and for synchronous code, which waits at most 5 seconds. A connection from `Db::run` or `Db::get` only reads |
 | `query!("SELECT …", args)` | Checked against `migrations/*.up.sql` at compile time. The row type is inferred. The crate needs a `build.rs` that watches `migrations` |
 | `Migrations` | Up and down migrations, applied in their own transactions, with `pending` as the dry run. An applied migration edited since is refused |
 | `schema::diff`, `squash` | The next migration from `schema.toml`, with rename detection (`C38`) |
@@ -243,11 +244,29 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   build does not start without one.
 - `Db::transaction` takes the write lock at its start. Use `Db::run` to only
   read.
-- `Db::transaction`s of one `Db` run one at a time, in order. A caller waits
+- `Db::get` and `Db::run` only read, and SQLite refuses a write through them
+  ("attempt to write a readonly database"). Write through `Db::write` in
+  async code (`db.run(…)` becomes `db.write(…)`), `Db::transaction`, or, in
+  synchronous code, `Db::writer` (`migrations.apply(&mut db.writer()?)`).
+  Drop a writer before you ask for another, or enqueue a job: a second one on
+  the same thread is refused at once, where it waited for itself.
+- The writes of one `Db`, transactions among them, run one at a time, in
+  order. A caller waits
   as long as its request lives, where it failed with "database is locked"
   after 5 seconds. One whose request has ended does not run its work, which
   ran and was rolled back. One awaited inside another's work on the same
-  database is refused.
+  database is refused. Another process on the file has a queue of its own:
+  between processes SQLite's lock decides, and a write that does not get it
+  in 5 seconds fails. Give a file with many writers one process.
+- The work of `Db::write` and `Db::transaction` runs on one thread of the
+  database's own, not on the runtime's blocking pool: a pool full of tasks
+  that wait for the writer no longer keeps the writer from starting. Inside
+  it `Handle::current()` still answers the caller's runtime. A runtime that
+  shuts down does not wait for it. `Db::writers_waiting` is how many wait.
+- `Migrations::pending` and `Migrations::applied` write nothing, so they work
+  on a connection from `Db::get`, on a database without migrations too.
+- `Vapid::with_hosts` returns a `Result`, and refuses a pattern that is not
+  a DNS name or covers a top-level domain (`*.com`).
 - `DbError::Cancelled` reads "the request ended; nothing was written".
 - `RowPolicies`: a rule returns a `Condition`
   (`Condition::raw_sql("owner = ?", [id.into()])`), and `select` takes
@@ -393,7 +412,10 @@ removes or changes in other tables, and what a trigger writes.
 ## Push
 
 - **Web Push** (`Vapid`): the payload is encrypted with `aes128gcm`, and
-  the request carries a VAPID ES256 token.
+  the request carries a VAPID ES256 token. It is sent only to the browsers'
+  push services, or to the hosts of `Vapid::with_hosts`: exact names, or
+  `*.` and a domain of at least two labels. Name a domain whose hosts are all
+  yours; `*.co.uk` would be anyone's.
 - **WNS, APNs, and FCM**: request builders for each service's documented
   format (`C54-1`).
 
@@ -418,7 +440,9 @@ removes or changes in other tables, and what a trigger writes.
   (`docs/observability.md`).
 
   ```rust
-  let tracer = Tracer::new("notes", &Telemetry::granted(), vec![Box::new(StdoutExporter)]);
+  let telemetry = Telemetry::granted();
+  let stdout = StdoutExporter::new()?;
+  let tracer = Tracer::new("notes", &telemetry, vec![Box::new(stdout)]);
   let (before, after) = middleware(tracer, Caller::Untrusted);
   let app = ServerApp::new().before(before).after(after);
   ```

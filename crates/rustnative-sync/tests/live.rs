@@ -534,6 +534,11 @@ async fn raw_hello(url: &str, hello: Value) -> Socket {
 
 /// The next server frame whose `frame` is `kind`, within ten seconds.
 async fn next_frame(socket: &mut Socket, kind: &str) -> Option<Value> {
+    frame_where(socket, |frame| frame["frame"] == kind).await
+}
+
+/// The next server frame that is `wanted`, within ten seconds.
+async fn frame_where(socket: &mut Socket, wanted: impl Fn(&Value) -> bool) -> Option<Value> {
     use futures_util::StreamExt;
     use tokio_tungstenite::tungstenite::Message;
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -542,7 +547,7 @@ async fn next_frame(socket: &mut Socket, kind: &str) -> Option<Value> {
         match tokio::time::timeout(left, socket.next()).await {
             Ok(Some(Ok(Message::Text(text)))) => {
                 let frame: Value = serde_json::from_str(&text).unwrap();
-                if frame["frame"] == kind {
+                if wanted(&frame) {
                     return Some(frame);
                 }
             }
@@ -572,7 +577,8 @@ async fn an_event_that_changes_nothing_on_screen_is_acknowledged() {
     let answer = next_frame(&mut socket, "acknowledged").await.expect("the event is answered");
     assert_eq!(answer["acknowledged"], 7);
     assert_eq!(answer["snapshot"], json!({ "count": 0, "name": "" }));
-    assert!(answer.get("sealed").is_none(), "the client has this state");
+    // An answer has a seal of its own: it names the event.
+    assert!(answer["sealed"].is_string() && answer["sealed"] != tree["sealed"]);
     // Nor with a number out of range, or an event only a later build has.
     let unreadable = [
         json!({ "event": "value_changed", "target": "count", "value": 1e22 }),
@@ -592,13 +598,14 @@ async fn an_event_that_changes_nothing_on_screen_is_acknowledged() {
         .unwrap();
     let answer = next_frame(&mut socket, "acknowledged").await.expect("the frame is answered");
     assert_eq!(answer["acknowledged"], 11);
+    assert!(answer["sealed"].is_string());
     // A new connection may be another client's: it is sent all.
     drop(socket);
     let hello =
         json!({ "frame": "hello", "session": welcome["session"], "secret": welcome["secret"] });
     let mut socket = raw_hello(&url, hello).await;
     let again = next_frame(&mut socket, "tree").await.unwrap();
-    assert_eq!(again["sealed"], tree["sealed"]);
+    assert_eq!(again["sealed"], answer["sealed"]);
 }
 
 /// A tree frame's text at `key`.
@@ -844,7 +851,15 @@ async fn long_offline_typing_arrives_within_the_frame_rate() {
 /// A server holding a disconnected session for `grace`, sealing with the
 /// test deployment's key.
 async fn server_with_grace(grace: Duration) -> (std::sync::Arc<LiveServer<CounterApp>>, String) {
-    let server = LiveServer::new(CounterApp, grace);
+    server_for(CounterApp, grace).await
+}
+
+/// [`server_with_grace`], of `app`.
+async fn server_for<A: LiveApp>(
+    app: A,
+    grace: Duration,
+) -> (std::sync::Arc<LiveServer<A>>, String) {
+    let server = LiveServer::new(app, grace);
     server.seal_snapshots(sealer(), Duration::from_secs(120));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}", listener.local_addr().unwrap());
@@ -930,6 +945,769 @@ async fn an_older_seal_cannot_roll_a_session_back() {
     let mut latest = raw_hello(&new_url, resume_hello(&welcome, &two)).await;
     let tree = next_frame(&mut latest, "tree").await.unwrap();
     assert_eq!(frame_text(&tree, "count").as_deref(), Some("Count 2"), "the latest still opens");
+}
+
+/// [`server_with_grace`], which records the seals it opens in `db`.
+async fn server_on(
+    db: &rustnative_server::db::Db,
+    grace: Duration,
+) -> (std::sync::Arc<LiveServer<CounterApp>>, String) {
+    let (server, url) = server_with_grace(grace).await;
+    server.seal_snapshots_once(sealer(), Duration::from_secs(120), db.clone()).unwrap();
+    (server, url)
+}
+
+/// What `count` shows first, and the seal sent with it, to a client that
+/// comes to `url` with `sealed`.
+async fn resumed_at(url: &str, welcome: &Value, sealed: &Value) -> (Socket, String, Value) {
+    let mut socket = raw_hello(url, resume_hello(welcome, sealed)).await;
+    let tree = next_frame(&mut socket, "tree").await.unwrap();
+    (socket, frame_text(&tree, "count").unwrap(), tree["sealed"].clone())
+}
+
+/// A database in a file of its own, whose writers wait for each other in
+/// SQLite as an application's do.
+fn on_file(name: &str) -> rustnative_server::db::Db {
+    let folder = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("{name}-{}", std::process::id()));
+    drop(std::fs::remove_dir_all(&folder));
+    std::fs::create_dir_all(&folder).unwrap();
+    rustnative_server::db::Db::open(folder.join("app.db").to_str().unwrap(), 4).unwrap()
+}
+
+/// The one number `sql` answers.
+fn number(db: &rustnative_server::db::Db, sql: &str) -> i64 {
+    db.get().unwrap().query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+const RECORDS: &str = "SELECT count(*) FROM _live_seals";
+
+// L9-F58: an instance that never saw the session opened its seals again.
+// U51 L1, L3: then the resume used the seal up, before the client had
+// another, so what failed right after it lost the state.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seal_opens_until_the_first_event_and_nowhere_after_it() {
+    let db = on_file("live-seals-once");
+    let grace = Duration::from_secs(30);
+    let (_first, first) = server_on(&db, grace).await;
+    let mut socket = raw_hello(&first, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let mut sequence = 0;
+    let one = click_to(&mut socket, 1, &mut sequence).await;
+    let two = click_to(&mut socket, 2, &mut sequence).await;
+
+    // A connection that comes to nothing, on an instance that then drains.
+    let (gone, url) = server_on(&db, grace).await;
+    let (socket_gone, count, same) = resumed_at(&url, &welcome, &two).await;
+    assert_eq!((count.as_str(), &same), ("Count 2", &two), "it has no other to give");
+    drop(socket_gone);
+    gone.drain("ws://elsewhere", Duration::ZERO);
+
+    let (_second, second) = server_on(&db, grace).await;
+    let (mut slower, count, _) = resumed_at(&second, &welcome, &two).await;
+    assert_eq!(count, "Count 2", "the resume before it used the seal up");
+    let (_third, third) = server_on(&db, grace).await;
+    let (mut faster, count, _) = resumed_at(&third, &welcome, &two).await;
+    assert_eq!(count, "Count 2", "the resume before it used the seal up");
+    assert_eq!(number(&db, RECORDS), 0, "a resume leaves no record");
+
+    // The first event is where one of them has the session.
+    let mut from = 0;
+    let next = click_to(&mut faster, 3, &mut from).await;
+    assert!(next.is_string() && next != two, "the client is given another for the one used up");
+    send(&mut slower, 1, json!({ "event": "click", "target": "increment" })).await;
+    assert!(ended_within(&mut slower, Duration::from_secs(10)).await, "both went on from it");
+    let (_socket, count, _) = resumed_at(&second, &welcome, &two).await;
+    assert_eq!(count, "Count 0", "it starts fresh");
+
+    // None older than the one used up opens, nor that one.
+    let (_fourth, fourth) = server_on(&db, grace).await;
+    for used in [&two, &one] {
+        let (_socket, count, _) = resumed_at(&fourth, &welcome, used).await;
+        assert_eq!(count, "Count 0", "used up, or older than one that is");
+    }
+    let (_held, count, _) = resumed_at(&fourth, &welcome, &next).await;
+    assert_eq!(count, "Count 3", "the latest opens");
+
+    // The first holds the session too, and takes events: what it seals has as
+    // many in it as that one, and opens. But each is acted on once, and only
+    // one of the two.
+    let three = click_to(&mut socket, 3, &mut sequence).await;
+    let (_fifth, fifth) = server_on(&db, grace).await;
+    let (mut there, count, _) = resumed_at(&fifth, &welcome, &three).await;
+    assert_eq!(count, "Count 3");
+    let four = click_to(&mut there, 4, &mut sequence).await;
+    let (_sixth, sixth) = server_on(&db, grace).await;
+    for used in [&three, &next] {
+        let (_socket, count, _) = resumed_at(&sixth, &welcome, used).await;
+        assert_eq!(count, "Count 0", "both were acted on");
+    }
+    let (_held, count, _) = resumed_at(&sixth, &welcome, &four).await;
+    assert_eq!(count, "Count 4");
+
+    // A database that cannot say opens none.
+    let (_seventh, seventh) = server_on(&db, grace).await;
+    db.writer().unwrap().execute_batch("ALTER TABLE _live_seals RENAME TO away").unwrap();
+    let (_socket, count, _) = resumed_at(&seventh, &welcome, &four).await;
+    assert_eq!(count, "Count 0");
+}
+
+// U51 L1: while the seal cannot be used up nothing is applied, and nothing
+// is lost.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_event_waits_with_the_client_while_the_database_cannot_be_written() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let db = on_file("live-seals-unsure");
+    let (_old, old) = server_on(&db, Duration::from_secs(30)).await;
+    let mut socket = raw_hello(&old, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let one = click_to(&mut socket, 1, &mut 0).await;
+
+    let (_new, new) = server_on(&db, Duration::from_secs(30)).await;
+    let (mut held, _, _) = resumed_at(&new, &welcome, &one).await;
+    db.writer().unwrap().execute_batch("ALTER TABLE _live_seals RENAME TO away").unwrap();
+    // The second is not taken either: it would answer for the first. They go
+    // together, before the server can close.
+    for sequence in [1, 2] {
+        let event = json!({ "event": "click", "target": "increment" });
+        let frame = json!({ "frame": "event", "sequence": sequence, "event": event });
+        held.feed(Message::Text(frame.to_string())).await.unwrap();
+    }
+    held.flush().await.unwrap();
+    assert!(ended_within(&mut held, Duration::from_secs(10)).await, "applied, or left waiting");
+    db.writer().unwrap().execute_batch("ALTER TABLE away RENAME TO _live_seals").unwrap();
+    let (mut again, count, _) = resumed_at(&new, &welcome, &one).await;
+    assert_eq!(count, "Count 1", "the session is still held, as it was");
+    let mut from = 0;
+    click_to(&mut again, 2, &mut from).await;
+    click_to(&mut again, 3, &mut from).await;
+}
+
+// L9-F58: a session that ended says which seal was its last.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_that_ended_leaves_no_older_seal_to_open() {
+    let db = on_file("live-seals-ended");
+    let (old, url) = server_on(&db, Duration::from_secs(30)).await;
+    // U51 L2: one that did nothing leaves nothing.
+    let mut idle = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+    assert!(next_frame(&mut idle, "tree").await.unwrap()["sealed"].is_string());
+    let mut socket = raw_hello(&url, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let mut sequence = 0;
+    let one = click_to(&mut socket, 1, &mut sequence).await;
+    let two = click_to(&mut socket, 2, &mut sequence).await;
+    let expired = "INSERT INTO _live_seals VALUES ('expired', 1, 1)";
+    db.writer().unwrap().execute_batch(expired).unwrap();
+    old.drain("ws://elsewhere", Duration::ZERO);
+    let session = welcome["session"].as_str().unwrap();
+    let last = format!("SELECT count(*) FROM _live_seals WHERE session = '{session}'");
+    until("the last seal on record", || number(&db, &last) > 0).await;
+    let left = "SELECT count(*) FROM _live_seals WHERE session = 'expired'";
+    assert_eq!(number(&db, left), 0, "it deletes what has expired");
+    let (_new, url) = server_on(&db, Duration::from_secs(30)).await;
+    let (_socket, count, _) = resumed_at(&url, &welcome, &one).await;
+    assert_eq!(count, "Count 0", "no way back");
+    let (_socket, count, _) = resumed_at(&url, &welcome, &two).await;
+    assert_eq!(count, "Count 2");
+    assert_eq!(number(&db, RECORDS), 1, "a client that did nothing left a record");
+}
+
+/// A counter and a slider beside a clock, which goes on when the test says so
+/// and not by an event.
+struct Clocked {
+    count: i64,
+    level: i64,
+    now: u64,
+    clock: tokio::sync::watch::Receiver<u64>,
+    snapshot: Option<Value>,
+}
+
+impl Component for Clocked {
+    type Props = Option<Value>;
+    type Message = u64;
+    fn new(_: Option<Value>) -> Self {
+        unreachable!("only ever a root")
+    }
+    fn props(&self) -> &Option<Value> {
+        &self.snapshot
+    }
+    fn set_props(&mut self, _: Option<Value>) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "clocked",
+            [
+                Node::label("count", format!("Count {}", self.count)),
+                Node::label("clock", format!("Clock {}", self.now)),
+                Node::label("shown", format!("Level {}", self.level)),
+                Node::slider("level", self.level, 0, 9),
+                Node::button("increment", "Add one"),
+            ],
+        )
+    }
+    fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, u64>) -> Node {
+        let (mut clock, shown) = (self.clock.clone(), self.now);
+        context.spawn(async move {
+            let later = clock.wait_for(|now| *now > shown).await.map(|now| *now);
+            match later {
+                Ok(now) => now,
+                Err(_) => std::future::pending().await,
+            }
+        });
+        self.view()
+    }
+    fn message(&mut self, now: u64) {
+        self.now = now;
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { target } if target == NodeId::from_key("increment") => self.count += 1,
+            Event::ValueChanged { value, .. } => self.level = value,
+            _ => {}
+        }
+    }
+    fn inspect(&self) -> Option<Value> {
+        Some(json!({ "count": self.count, "level": self.level, "now": self.now }))
+    }
+}
+
+struct ClockedApp(tokio::sync::watch::Receiver<u64>);
+
+impl LiveApp for ClockedApp {
+    type Root = Clocked;
+    fn root(&self, snapshot: Option<Value>) -> Clocked {
+        let state = snapshot.clone().unwrap_or_default();
+        Clocked {
+            count: state["count"].as_i64().unwrap_or(0),
+            level: state["level"].as_i64().unwrap_or(0),
+            now: state["now"].as_u64().unwrap_or(0),
+            clock: self.0.clone(),
+            snapshot,
+        }
+    }
+}
+
+// U51 R1: a session's end recorded the last seal it made. What a clock had
+// sealed, into a connection that was dead, voided the seal the client had,
+// with every event in it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seal_with_every_event_in_it_opens_though_later_ones_were_made() {
+    let db = on_file("live-seals-clock");
+    let (tick, clock) = tokio::sync::watch::channel(0);
+    let on = async |grace| {
+        let (server, url) = server_for(ClockedApp(clock.clone()), grace).await;
+        server.seal_snapshots_once(sealer(), Duration::from_secs(120), db.clone()).unwrap();
+        (server, url)
+    };
+    let (old, old_url) = on(Duration::ZERO).await;
+    let mut socket = raw_hello(&old_url, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let one = click_to(&mut socket, 1, &mut 0).await;
+    // Read here only to know that they were sealed: the client has `one`.
+    for now in 1..=2 {
+        tick.send(now).unwrap();
+        let tree = next_frame(&mut socket, "tree").await.unwrap();
+        assert_eq!(frame_text(&tree, "clock"), Some(format!("Clock {now}")));
+        assert!(tree["sealed"].is_string() && tree["sealed"] != one);
+    }
+    drop(socket);
+    until("the session's end", || old.sessions() == 0).await;
+    until("the last seal on record", || number(&db, RECORDS) == 1).await;
+    let (_new, url) = on(Duration::from_secs(30)).await;
+    let (_socket, count, _) = resumed_at(&url, &welcome, &one).await;
+    assert_eq!(count, "Count 1", "the record names a seal the client never had");
+    let (_socket, count, _) = resumed_at(&old_url, &welcome, &one).await;
+    assert_eq!(count, "Count 1", "the instance goes by a seal the client never had");
+}
+
+// U51 re-review 1: after an event that changed nothing, the next seal a clock
+// made was taken for the one that followed it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clock_after_an_event_that_changed_nothing_voids_no_seal() {
+    let db = on_file("live-seals-nothing");
+    let (tick, clock) = tokio::sync::watch::channel(0);
+    let on = async |grace| {
+        let (server, url) = server_for(ClockedApp(clock.clone()), grace).await;
+        server.seal_snapshots_once(sealer(), Duration::from_secs(120), db.clone()).unwrap();
+        (server, url)
+    };
+    let (old, old_url) = on(Duration::ZERO).await;
+    let mut socket = raw_hello(&old_url, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let one = click_to(&mut socket, 1, &mut 0).await;
+    send(&mut socket, 2, json!({ "event": "click", "target": "count" })).await;
+    let answer = next_frame(&mut socket, "acknowledged").await.unwrap();
+    assert_eq!(answer["acknowledged"], 2);
+    let two = &answer["sealed"];
+    assert!(two.is_string() && *two != one, "it names the event");
+    // Read here only to know that it was sealed: the client has `two`.
+    tick.send(1).unwrap();
+    assert!(next_frame(&mut socket, "tree").await.unwrap()["sealed"].is_string());
+    drop(socket);
+    until("the session's end", || old.sessions() == 0).await;
+    until("the last seal on record", || number(&db, RECORDS) == 1).await;
+    let (_new, url) = on(Duration::from_secs(30)).await;
+    let (_socket, count, _) = resumed_at(&url, &welcome, two).await;
+    assert_eq!(count, "Count 1", "the record names a seal from after every event");
+    let (_socket, count, _) = resumed_at(&old_url, &welcome, two).await;
+    assert_eq!(count, "Count 1", "the instance goes by a seal from after every event");
+}
+
+// U51 R2: an instance that still held the session took its client back as it
+// was, without what the client had done on another one meanwhile.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_client_that_was_elsewhere_meanwhile_goes_on_from_what_it_did_there() {
+    for db in [None, Some(on_file("live-seals-back"))] {
+        let on = async || {
+            let (server, url) = server_with_grace(Duration::from_secs(30)).await;
+            if let Some(db) = &db {
+                let lifetime = Duration::from_secs(120);
+                server.seal_snapshots_once(sealer(), lifetime, db.clone()).unwrap();
+            }
+            (server, url)
+        };
+        let ((first, first_url), (_second, second_url)) = (on().await, on().await);
+        let mut socket = raw_hello(&first_url, json!({ "frame": "hello", "session": null })).await;
+        let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+        let one = click_to(&mut socket, 1, &mut 0).await;
+        drop(socket);
+        let (mut there, count, _) = resumed_at(&second_url, &welcome, &one).await;
+        assert_eq!(count, "Count 1");
+        let two = click_to(&mut there, 2, &mut 0).await;
+        drop(there);
+
+        // It takes the place of the one held here, also where there is no
+        // other.
+        first.set_max_sessions(1);
+        first.set_max_sessions_per_client(1);
+        let (mut back, count, _) = resumed_at(&first_url, &welcome, &two).await;
+        assert_eq!(count, "Count 2", "the click on the other instance is lost");
+        assert_eq!(first.sessions(), 1, "the one it held went");
+        // And its own seals are not older than that one's.
+        let three = click_to(&mut back, 3, &mut 0).await;
+        let (_third, third_url) = on().await;
+        let (_socket, count, _) = resumed_at(&third_url, &welcome, &three).await;
+        assert_eq!(count, "Count 3");
+    }
+}
+
+// U51 R2: the session held here went before anything knew that the newer seal
+// opens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_session_goes_only_when_another_takes_its_place() {
+    let db = on_file("live-seals-held");
+    let grace = Duration::from_secs(30);
+    let (first, first_url) = server_on(&db, grace).await;
+    let mut socket = raw_hello(&first_url, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let mut sequence = 0;
+    let one = click_to(&mut socket, 1, &mut sequence).await;
+    let two = click_to(&mut socket, 2, &mut sequence).await;
+    drop(socket);
+    let (_second, second_url) = server_on(&db, grace).await;
+    let (mut there, _, _) = resumed_at(&second_url, &welcome, &two).await;
+    let three = click_to(&mut there, 3, &mut 0).await;
+
+    // Nobody can say whether it opens: the client is to try again.
+    db.writer().unwrap().execute_batch("ALTER TABLE _live_seals RENAME TO away").unwrap();
+    let mut refused = raw_hello(&first_url, resume_hello(&welcome, &three)).await;
+    assert!(ended_within(&mut refused, Duration::from_secs(10)).await, "it started afresh");
+    assert_eq!(first.sessions(), 1);
+    let (_socket, count, _) = resumed_at(&first_url, &welcome, &one).await;
+    assert_eq!(count, "Count 2", "the tree held here is lost, or an older seal opens");
+    db.writer().unwrap().execute_batch("ALTER TABLE away RENAME TO _live_seals").unwrap();
+
+    // Used up on another instance: as where no session is held.
+    let (_third, third_url) = server_on(&db, grace).await;
+    let (mut there, _, _) = resumed_at(&third_url, &welcome, &three).await;
+    let four = click_to(&mut there, 4, &mut 0).await;
+    let (_fresh, count, _) = resumed_at(&first_url, &welcome, &three).await;
+    assert_eq!((count.as_str(), first.sessions()), ("Count 0", 2));
+
+    let (_back, count, _) = resumed_at(&first_url, &welcome, &four).await;
+    assert_eq!((count.as_str(), first.sessions()), ("Count 4", 2));
+}
+
+// U51 R2, without a database: a clock's seals had the numbers of the ones
+// that followed a click on another instance.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_click_after_a_resume_is_newer_than_any_seal_a_clock_made_elsewhere() {
+    let (tick, clock) = tokio::sync::watch::channel(0);
+    let on = async |grace| {
+        let (server, url) = server_for(ClockedApp(clock.clone()), grace).await;
+        server.seal_snapshots(sealer(), Duration::from_secs(120));
+        (server, url)
+    };
+    let sealed_by_the_clock = async |socket: &mut Socket, ticks: std::ops::Range<u64>| {
+        for now in ticks {
+            tick.send(now).unwrap();
+            while frame_text(&next_frame(socket, "tree").await.unwrap(), "clock")
+                != Some(format!("Clock {now}"))
+            {}
+        }
+    };
+    let grace = Duration::from_secs(30);
+    let ((_a, a), (_b, b), (_c, c)) = (on(grace).await, on(grace).await, on(grace).await);
+    let mut socket = raw_hello(&a, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let one = click_to(&mut socket, 1, &mut 0).await;
+    // What the clock sealed never reached the client, here or on `b`.
+    sealed_by_the_clock(&mut socket, 1..5).await;
+    let (mut idle, _, _) = resumed_at(&b, &welcome, &one).await;
+    sealed_by_the_clock(&mut idle, 5..9).await;
+    drop((socket, idle));
+
+    let (mut there, _, _) = resumed_at(&c, &welcome, &one).await;
+    let two = click_to(&mut there, 2, &mut 1).await;
+    let (_back, count, _) = resumed_at(&a, &welcome, &two).await;
+    assert_eq!(count, "Count 2", "the click is lost where the session began");
+    let (_back, count, _) = resumed_at(&b, &welcome, &two).await;
+    assert_eq!(count, "Count 2", "the click is lost where the session was resumed before");
+
+    // What was sealed before that opens no more, once the session has ended.
+    let (last, url) = on(Duration::ZERO).await;
+    let (mut socket, _, _) = resumed_at(&url, &welcome, &two).await;
+    let three = click_to(&mut socket, 3, &mut 2).await;
+    drop(socket);
+    until("the session's end", || last.sessions() == 0).await;
+    for older in [&one, &two] {
+        let (_socket, count, _) = resumed_at(&url, &welcome, older).await;
+        assert_eq!(count, "Count 0", "a seal from before the last event opens");
+    }
+    let (_socket, count, _) = resumed_at(&url, &welcome, &three).await;
+    assert_eq!(count, "Count 3");
+}
+
+// U51 fourth review 1: with a database the versions counted seals still, and an
+// instance that had taken one event, whose answer was lost, kept the client
+// from three that another had answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_one_instance_answered_is_there_on_another_that_holds_the_session() {
+    for db in [None, Some(on_file("live-seals-between"))] {
+        let on = async || {
+            let (server, url) = server_with_grace(Duration::from_secs(30)).await;
+            if let Some(db) = &db {
+                let lifetime = Duration::from_secs(120);
+                server.seal_snapshots_once(sealer(), lifetime, db.clone()).unwrap();
+            }
+            (server, url)
+        };
+        let ((_a, a), (_b, b)) = (on().await, on().await);
+        let mut sequence = 0;
+        let mut socket = raw_hello(&a, json!({ "frame": "hello", "session": null })).await;
+        let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+        let one = click_to(&mut socket, 1, &mut sequence).await;
+        drop(socket);
+        let (mut dead, _, _) = resumed_at(&b, &welcome, &one).await;
+        click_to(&mut dead, 2, &mut 1).await;
+        drop(dead);
+        let (mut back, count, _) = resumed_at(&a, &welcome, &one).await;
+        assert_eq!(count, "Count 1");
+        for count in 2..=3 {
+            click_to(&mut back, count, &mut sequence).await;
+        }
+        let four = click_to(&mut back, 4, &mut sequence).await;
+        drop(back);
+        let (_there, count, _) = resumed_at(&b, &welcome, &four).await;
+        assert_eq!(count, "Count 4", "two answered clicks are lost");
+    }
+}
+
+// U51 fourth review 1: an event that nobody can read is answered, and so named
+// by a seal; an instance that had not used its own up would give the old state
+// a new number, for as long as the client asks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unreadable_event_gives_a_used_state_no_new_seal() {
+    let db = on_file("live-seals-unread");
+    let grace = Duration::from_secs(30);
+    let ((_a, a), (_b, b), (_c, c)) =
+        (server_on(&db, grace).await, server_on(&db, grace).await, server_on(&db, grace).await);
+    let mut socket = raw_hello(&a, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let one = click_to(&mut socket, 1, &mut 0).await;
+    let (mut idle, _, _) = resumed_at(&b, &welcome, &one).await;
+    let (mut there, _, _) = resumed_at(&c, &welcome, &one).await;
+    click_to(&mut there, 2, &mut 1).await;
+    send(&mut idle, 9, json!("folded")).await;
+    let answer = next_frame(&mut idle, "acknowledged").await;
+    assert_eq!(answer, None, "the session is another instance's");
+}
+
+// U51 fourth review 3: the number of an event times 2^32 has to fit what SQLite
+// stores.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_event_numbered_past_the_last_is_not_taken_and_the_last_one_is() {
+    let last = (1_u64 << 31) - 1;
+    for db in [None, Some(on_file("live-seals-last"))] {
+        let on = async || {
+            let (server, url) = server_with_grace(Duration::from_secs(30)).await;
+            if let Some(db) = &db {
+                let lifetime = Duration::from_secs(120);
+                server.seal_snapshots_once(sealer(), lifetime, db.clone()).unwrap();
+            }
+            (server, url)
+        };
+        let ((_a, a), (_b, b), (_c, c)) = (on().await, on().await, on().await);
+        let mut socket = raw_hello(&a, json!({ "frame": "hello", "session": null })).await;
+        let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+        let one = click_to(&mut socket, 1, &mut 0).await;
+        for past in [last + 1, u64::MAX] {
+            let (mut socket, _, _) = resumed_at(&a, &welcome, &one).await;
+            send(&mut socket, past, json!({ "event": "click", "target": "increment" })).await;
+            let ends = Duration::from_secs(10);
+            assert!(ended_within(&mut socket, ends).await, "event {past} is answered");
+        }
+        let (mut there, count, _) = resumed_at(&b, &welcome, &one).await;
+        assert_eq!(count, "Count 1", "the event was applied");
+        let two = click_to(&mut there, 2, &mut (last - 1)).await;
+        let (_socket, count, _) = resumed_at(&c, &welcome, &two).await;
+        assert_eq!(count, "Count 2", "the last number is one");
+        if let Some(db) = &db {
+            assert_eq!(
+                number(db, "SELECT floor FROM _live_seals"),
+                i64::try_from(last << 32).unwrap()
+            );
+            let (_fresh, d) = on().await;
+            let (_socket, count, _) = resumed_at(&d, &welcome, &one).await;
+            assert_eq!(count, "Count 0", "it is used up");
+        }
+    }
+}
+
+// U51 re-review 3, without a database: an instance that had taken an event
+// too, and whose clock went on, held a newer number than the one with more
+// events.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_seal_with_more_events_is_newer_however_far_a_clock_went_elsewhere() {
+    let (tick, clock) = tokio::sync::watch::channel(0);
+    let (_still, no_clock) = tokio::sync::watch::channel(0);
+    let on = async |clock: &tokio::sync::watch::Receiver<u64>| {
+        server_for(ClockedApp(clock.clone()), Duration::from_secs(30)).await
+    };
+    let ((_a, a), (_b, b), (_c, c)) = (on(&no_clock).await, on(&clock).await, on(&no_clock).await);
+    let mut socket = raw_hello(&a, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let one = click_to(&mut socket, 1, &mut 0).await;
+    drop(socket);
+    // The second click is applied on `b`, and its answer is lost.
+    let (mut dead, _, _) = resumed_at(&b, &welcome, &one).await;
+    click_to(&mut dead, 2, &mut 1).await;
+    for now in 1..=3 {
+        tick.send(now).unwrap();
+        next_frame(&mut dead, "tree").await.unwrap();
+    }
+    drop(dead);
+    // So the client sends it again on `c`, and goes on there.
+    let (mut there, _, _) = resumed_at(&c, &welcome, &one).await;
+    let mut sequence = 1;
+    click_to(&mut there, 2, &mut sequence).await;
+    let three = click_to(&mut there, 3, &mut sequence).await;
+    drop(there);
+    let (_back, count, _) = resumed_at(&b, &welcome, &three).await;
+    assert_eq!(count, "Count 3", "the third click is lost");
+}
+
+// U51 third review 1, without a database: an event that changed nothing was
+// acknowledged without a seal, and a clock's next one counted it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clock_after_an_event_that_changed_nothing_does_not_outrun_a_click_elsewhere() {
+    let (tick, clock) = tokio::sync::watch::channel(0);
+    let (_still, no_clock) = tokio::sync::watch::channel(0);
+    let grace = Duration::from_secs(30);
+    let (_a, a) = server_for(ClockedApp(clock), grace).await;
+    let (_c, c) = server_for(ClockedApp(no_clock), grace).await;
+    let mut socket = raw_hello(&a, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let mut latest = click_to(&mut socket, 1, &mut 0).await;
+    send(&mut socket, 2, json!({ "event": "click", "target": "count" })).await;
+    let answer = next_frame(&mut socket, "acknowledged").await.unwrap();
+    assert_eq!(answer["acknowledged"], 2);
+    if answer["sealed"].is_string() {
+        latest = answer["sealed"].clone();
+    }
+    // This one is sealed into a dead connection.
+    tick.send(1).unwrap();
+    next_frame(&mut socket, "tree").await.unwrap();
+    drop(socket);
+    let (mut there, _, _) = resumed_at(&c, &welcome, &latest).await;
+    let two = click_to(&mut there, 2, &mut 2).await;
+    drop(there);
+    let (_back, count, _) = resumed_at(&a, &welcome, &two).await;
+    assert_eq!(count, "Count 2", "the acknowledged click is lost");
+}
+
+/// A client as the two real ones are: it numbers its events once, sends again
+/// what was not answered, and lets a value go that a newer one replaces.
+#[derive(Default)]
+struct Person {
+    welcome: Value,
+    sealed: Value,
+    acknowledged: u64,
+    sequence: u64,
+    unanswered: Vec<(u64, Value)>,
+    /// What it shows: the count and the level.
+    shown: [String; 2],
+}
+
+impl Person {
+    /// Does `event`: its number.
+    fn does(&mut self, event: Value) -> u64 {
+        let is_value = |event: &Value| event["event"] == "value_changed";
+        if is_value(&event) && self.unanswered.last().is_some_and(|(_, last)| is_value(last)) {
+            self.unanswered.pop();
+        }
+        self.sequence += 1;
+        self.unanswered.push((self.sequence, event));
+        self.sequence
+    }
+
+    /// Reads until a frame at which `until`, and takes what comes, unless it is
+    /// lost on the way.
+    async fn reads(&mut self, socket: &mut Socket, lost: bool, until: impl Fn(&Value) -> bool) {
+        loop {
+            let frame = frame_where(socket, |_| true).await.expect("the server answers");
+            if !lost {
+                self.takes(&frame);
+            }
+            if until(&frame) {
+                return;
+            }
+        }
+    }
+
+    fn takes(&mut self, frame: &Value) {
+        if frame["sealed"].is_string() {
+            self.sealed = frame["sealed"].clone();
+        }
+        let done = frame["acknowledged"].as_u64().unwrap_or(0).max(self.acknowledged);
+        self.acknowledged = done;
+        self.unanswered.retain(|(sequence, _)| *sequence > done);
+        if frame["frame"] == "tree" {
+            self.shown = ["count", "shown"].map(|key| frame_text(frame, key).unwrap());
+        }
+    }
+
+    /// Sends event `sequence`, and reads its answer.
+    async fn sends(&mut self, socket: &mut Socket, lost: bool, sequence: u64, event: Value) {
+        send(socket, sequence, event).await;
+        let answers = |frame: &Value| frame["acknowledged"].as_u64().is_some_and(|n| n >= sequence);
+        self.reads(socket, lost, answers).await;
+    }
+}
+
+// U51 R2 and what the reviews after it found, without a database: whatever a
+// client does, whatever is lost on the way, and wherever it comes back to of
+// two instances that both hold its session, what it did is there. (The seed is
+// one at which each earlier rule for a version's number fails early.)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn nothing_acknowledged_is_lost_between_two_instances_whatever_happens() {
+    let mut instances = Vec::new();
+    for _ in 0..2 {
+        let (tick, clock) = tokio::sync::watch::channel(0);
+        let (server, url) = server_for(ClockedApp(clock), Duration::from_secs(30)).await;
+        instances.push((tick, server, url));
+    }
+    let mut random = 11_856_u64;
+    let mut below = |bound: usize| {
+        random =
+            random.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+        usize::try_from(random >> 33).unwrap() % bound
+    };
+    let mut at = 0;
+    let mut socket =
+        raw_hello(&instances[at].2, json!({ "frame": "hello", "session": null })).await;
+    let mut person =
+        Person { welcome: next_frame(&mut socket, "welcome").await.unwrap(), ..Person::default() };
+    person.reads(&mut socket, false, |frame| frame["frame"] == "tree").await;
+    let (mut clicks, mut level) = (0, 0);
+    // The answers of this connection are lost; nothing reaches the server.
+    let (mut lost, mut away) = (false, false);
+    for step in 1..=300_u64 {
+        match below(12) {
+            what @ 0..=5 => {
+                let event = match what {
+                    0 | 1 => {
+                        clicks += 1;
+                        json!({ "event": "click", "target": "increment" })
+                    }
+                    2 | 3 => json!({ "event": "click", "target": "count" }),
+                    _ => {
+                        level = step % 3;
+                        json!({ "event": "value_changed", "target": "level", "value": level })
+                    }
+                };
+                let sequence = person.does(event.clone());
+                if !away {
+                    person.sends(&mut socket, lost, sequence, event).await;
+                }
+            }
+            6 | 7 if away => {}
+            6 | 7 => {
+                instances[at].0.send(step).unwrap();
+                let clock = Some(format!("Clock {step}"));
+                let ticked =
+                    |frame: &Value| frame["frame"] == "tree" && frame_text(frame, "clock") == clock;
+                person.reads(&mut socket, lost, ticked).await;
+            }
+            8 => lost = true,
+            9 => (lost, away) = (true, true),
+            _ => {
+                at = below(2);
+                (lost, away) = (false, false);
+                let hello = resume_hello(&person.welcome, &person.sealed);
+                socket = raw_hello(&instances[at].2, hello).await;
+                let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+                let session = &person.welcome["session"];
+                assert_eq!(&welcome["session"], session, "step {step}: it starts afresh");
+                person.reads(&mut socket, false, |frame| frame["frame"] == "tree").await;
+                for (sequence, event) in person.unanswered.clone() {
+                    person.sends(&mut socket, false, sequence, event).await;
+                }
+            }
+        }
+        if !lost {
+            let done = [format!("Count {clicks}"), format!("Level {level}")];
+            assert_eq!(person.shown, done, "step {step}: something it did is lost");
+        }
+    }
+}
+
+// U51 L4: the record of a used seal went before the seal had expired, where
+// the instance that opened it seals for a shorter time.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_used_seal_is_remembered_for_as_long_as_it_lives() {
+    let db = on_file("live-seals-expiry");
+    let (old, old_url) = server_with_grace(Duration::from_secs(30)).await;
+    old.seal_snapshots_once(sealer(), Duration::from_secs(3600), db.clone()).unwrap();
+    let mut socket = raw_hello(&old_url, json!({ "frame": "hello", "session": null })).await;
+    let welcome = next_frame(&mut socket, "welcome").await.unwrap();
+    let one = click_to(&mut socket, 1, &mut 0).await;
+
+    // This one seals for two minutes.
+    let (_new, url) = server_on(&db, Duration::from_secs(30)).await;
+    let (mut moved, _, _) = resumed_at(&url, &welcome, &one).await;
+    click_to(&mut moved, 2, &mut 0).await;
+    let lives = "SELECT expires - CAST(strftime('%s', 'now') AS INTEGER) FROM _live_seals";
+    let lives = number(&db, lives);
+    assert!(lives > 3000, "the hour's seal is forgotten after {lives} s");
+}
+
+// U51 L5: a client gone before it was welcomed left a session that nobody
+// had, and that no grace period ended.
+#[tokio::test]
+async fn a_client_gone_before_its_welcome_leaves_a_session_that_ends() {
+    use futures_util::SinkExt;
+    use tokio_tungstenite::WebSocketStream;
+    use tokio_tungstenite::tungstenite::Message;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+    let server = LiveServer::new(CounterApp, Duration::ZERO);
+    let (near, far) = tokio::io::duplex(4096);
+    let mut client = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+    let hello = json!({ "frame": "hello", "session": null });
+    client.send(Message::Text(hello.to_string())).await.unwrap();
+    drop(client);
+    server.accept(WebSocketStream::from_raw_socket(far, Role::Server, None).await).await;
+    until("the session's end", || server.sessions() == 0).await;
 }
 
 // U01 review m4: a client presenting its own id and secret with another

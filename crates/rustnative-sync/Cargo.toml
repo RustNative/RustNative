@@ -47,6 +47,6 @@ server = ["net", "dep:rustnative-server", "dep:hyper", "dep:hyper-util", "dep:ht
 [dev-dependencies]
 serde_json = "1"
 proptest = "1"
-tokio = { workspace = true, features = ["rt-multi-thread"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "test-util"] }
 # The tests seal live state as a deployment does (the `server` feature).
 rustnative-sync = { path = ".", features = ["server"] }

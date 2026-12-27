@@ -15,20 +15,40 @@
 //! A storage read that fails is an error, never an empty value: an actor
 //! that cannot read its state does not start, so it cannot overwrite the
 //! state it could not read.
+//!
+//! **Alarms and storage, in `LocalActorSystem`.** What [`Actor::alarm`]
+//! stores, and the alarm it sets, are written with the end of the alarm, in
+//! one transaction: an alarm that is delivered again finds the state as it
+//! was before the delivery that did not finish, so its effect on the state
+//! happens once. An effect outside (a mail, a request) may happen again;
+//! give it a key made from the state. Migration (2026-12): a write in
+//! `alarm` was durable when `put` returned, and an alarm that was handled
+//! but could not be cleared was handled again on top of it. At the edge,
+//! whose store has no transactions, that is still so.
+//!
+//! An alarm that is not handled (its handler panics, its storage cannot be
+//! read, its end cannot be stored) waits 2, 4, 8, … seconds, an hour at
+//! most, before it is delivered again; setting it starts over (migration,
+//! 2026-12: it was delivered again by the next `fire_alarms`).
 
 #[cfg(feature = "local")]
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 #[cfg(feature = "local")]
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::atomic::AtomicU64;
+#[cfg(feature = "local")]
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
+use crate::clock::{WallClock, ms_i64};
 #[cfg(feature = "local")]
 use crate::supervise::unwound;
 #[cfg(feature = "local")]
 use rustnative_core::panic::catch_async;
 #[cfg(feature = "local")]
 use rustnative_server::db::{Db, DbError, add_missing_columns};
+#[cfg(feature = "local")]
+use rustnative_server::jobs::Jobs;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 #[cfg(feature = "local")]
@@ -114,7 +134,12 @@ impl Storage {
             .transpose()
     }
 
-    /// Stores a value, durably, before returning.
+    /// Stores a value, durably, before returning. In [`Actor::alarm`] of a
+    /// `LocalActorSystem` the write waits for the alarm's end, with which it
+    /// is stored: until then only the actor reads it, and it is gone if the
+    /// handler panics, the end cannot be stored, or the process stops. So do
+    /// nothing there that relies on it being stored, such as a request to
+    /// another server that names it.
     ///
     /// # Errors
     ///
@@ -137,7 +162,7 @@ impl SqliteBackend {
     ///
     /// The tables cannot be created.
     pub fn new(db: Db) -> Result<Self, DbError> {
-        let connection = db.get()?;
+        let connection = db.writer()?;
         connection.execute_batch(
             "CREATE TABLE IF NOT EXISTS _actor_storage (actor TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY (actor, key));
              CREATE TABLE IF NOT EXISTS _actor_alarms (actor TEXT PRIMARY KEY, at INTEGER NOT NULL);",
@@ -148,45 +173,97 @@ impl SqliteBackend {
         add_missing_columns(
             &connection,
             "_actor_alarms",
-            &[("lease_until", "INTEGER NOT NULL DEFAULT 0")],
+            &[
+                ("lease_until", "INTEGER NOT NULL DEFAULT 0"),
+                // Whose the lease is, and how often in a row its holder did
+                // not handle the alarm.
+                ("lease", "TEXT"),
+                ("failures", "INTEGER NOT NULL DEFAULT 0"),
+            ],
         )?;
         drop(connection);
         Ok(Self(db))
     }
 
     fn run(&self, sql: &str, params: impl rusqlite::Params) -> Result<usize, DbError> {
-        Ok(self.0.get()?.execute(sql, params)?)
+        Ok(self.0.writer()?.execute(sql, params)?)
     }
 
-    /// The alarm set for `at` was handled: delete it, unless the actor set
-    /// another meanwhile.
-    fn finish_alarm(&self, actor: &str, at: i64) {
-        // A row that cannot be deleted keeps its lease and fires again once
-        // the lease runs out: delivery stays at least once, and the failure
-        // is said rather than dropped.
-        if let Err(error) = self.run(
+    /// Whether the alarm set for `at` is still to be handled.
+    fn has_alarm(&self, actor: &str, at: i64) -> Result<bool, DbError> {
+        Ok(self.0.get()?.query_row(
+            "SELECT EXISTS (SELECT 1 FROM _actor_alarms WHERE actor = ?1 AND at = ?2)",
+            rusqlite::params![actor, at],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// The alarm set for `at` was handled: clears it and stores what its
+    /// handler did, both or neither. `false`, and neither, when another
+    /// delivery of it finished first.
+    fn finish_alarm(&self, actor: &str, at: i64, done: &Unsaved) -> Result<bool, DbError> {
+        let mut connection = self.0.writer()?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let cleared = transaction.execute(
             "DELETE FROM _actor_alarms WHERE actor = ?1 AND at = ?2",
             rusqlite::params![actor, at],
-        ) {
-            rustnative_core::log::error(&format!(
-                "rustnative-durable: actors: the handled alarm of {actor} at {at} was not cleared ({error}); it fires again"
-            ));
+        )?;
+        if cleared == 0 {
+            return Ok(false);
         }
+        for (key, value) in &done.values {
+            transaction.execute(PUT, rusqlite::params![actor, key, value])?;
+        }
+        if let Some(next) = done.alarm {
+            transaction.execute(SET_ALARM, rusqlite::params![actor, next])?;
+        }
+        transaction.commit()?;
+        Ok(true)
     }
 
-    /// The alarm set for `at` was not handled: deliver it again.
-    fn release_alarm(&self, actor: &str, at: i64) {
+    /// `firing` was not handled: the alarm is delivered again, at once when
+    /// it never reached its actor, else after a wait that doubles. Nothing
+    /// changes when its lease ran out and the alarm is another delivery's.
+    fn release_alarm(&self, actor: &str, firing: &Firing, reached: bool, clock: &WallClock) {
+        let wait = if reached { ms_i64(Jobs::backoff(firing.failures + 1)) } else { 0 };
+        let released = self.0.writer().and_then(|connection| {
+            let until = clock.now_i64().saturating_add(wait);
+            Ok(connection.execute(
+                "UPDATE _actor_alarms
+                 SET lease = NULL, lease_until = ?4, failures = failures + ?5
+                 WHERE actor = ?1 AND at = ?2 AND lease = ?3",
+                rusqlite::params![actor, firing.at, firing.lease, until, reached],
+            )?)
+        });
         // A lease that cannot be released runs out on its own, and the
-        // alarm is delivered again then rather than now.
-        if let Err(error) = self.run(
-            "UPDATE _actor_alarms SET lease_until = 0 WHERE actor = ?1 AND at = ?2",
-            rusqlite::params![actor, at],
-        ) {
+        // alarm is delivered again then.
+        if let Err(error) = released {
             rustnative_core::log::error(&format!(
-                "rustnative-durable: actors: the alarm of {actor} at {at} was not released ({error}); it fires again when its lease runs out"
+                "rustnative-durable: actors: the alarm of {actor} at {} was not released ({error}); it fires again when its lease runs out",
+                firing.at
             ));
         }
     }
+}
+
+#[cfg(feature = "local")]
+const PUT: &str = "INSERT INTO _actor_storage (actor, key, value) VALUES (?1, ?2, ?3)
+    ON CONFLICT (actor, key) DO UPDATE SET value = excluded.value";
+#[cfg(feature = "local")]
+const SET_ALARM: &str = "INSERT INTO _actor_alarms (actor, at) VALUES (?1, ?2)
+    ON CONFLICT (actor) DO UPDATE
+    SET at = excluded.at, lease = NULL, lease_until = 0, failures = 0";
+
+/// One delivery of an alarm.
+#[cfg(feature = "local")]
+struct Firing {
+    /// What the alarm was set for.
+    at: i64,
+    /// The token its lease is held by.
+    lease: String,
+    /// How many deliveries before it were not handled.
+    failures: u32,
 }
 
 #[cfg(feature = "local")]
@@ -205,47 +282,77 @@ impl Backend for SqliteBackend {
     }
 
     fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError> {
-        self.0
-            .get()?
-            .execute(
-                "INSERT INTO _actor_storage (actor, key, value) VALUES (?1, ?2, ?3)
-                 ON CONFLICT (actor, key) DO UPDATE SET value = excluded.value",
-                rusqlite::params![actor, key, value],
-            )
-            .map_err(DbError::from)?;
+        self.run(PUT, rusqlite::params![actor, key, value])?;
         Ok(())
     }
 
     fn set_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
-        self.0
-            .get()?
-            .execute(
-                "INSERT INTO _actor_alarms (actor, at) VALUES (?1, ?2)
-                 ON CONFLICT (actor) DO UPDATE SET at = excluded.at, lease_until = 0",
-                rusqlite::params![actor, at],
-            )
-            .map_err(DbError::from)?;
+        self.run(SET_ALARM, rusqlite::params![actor, at])?;
         Ok(())
     }
 }
 
-/// Milliseconds since the epoch.
-pub(crate) fn now_ms() -> i64 {
-    i64::try_from(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_millis()))
-        .unwrap_or(i64::MAX)
+/// What an alarm's handler stored, and the alarm it set.
+#[cfg(feature = "local")]
+#[derive(Default)]
+struct Unsaved {
+    values: BTreeMap<String, String>,
+    alarm: Option<i64>,
+}
+
+/// The storage of one actor id: SQLite's, but what the actor stores while it
+/// handles an alarm waits for the alarm's end. Every [`Storage`] of the actor
+/// goes through it, one kept from [`Actor::start`] too.
+#[cfg(feature = "local")]
+struct ActorStore {
+    sqlite: Arc<SqliteBackend>,
+    /// Some while an alarm is handled.
+    unsaved: Mutex<Option<Unsaved>>,
+}
+
+#[cfg(feature = "local")]
+impl ActorStore {
+    fn unsaved(&self) -> MutexGuard<'_, Option<Unsaved>> {
+        self.unsaved.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+#[cfg(feature = "local")]
+impl Backend for ActorStore {
+    fn get(&self, actor: &str, key: &str) -> Result<Option<String>, StorageError> {
+        let unsaved = self.unsaved().as_ref().and_then(|unsaved| unsaved.values.get(key).cloned());
+        if unsaved.is_some() { Ok(unsaved) } else { self.sqlite.get(actor, key) }
+    }
+
+    fn put(&self, actor: &str, key: &str, value: &str) -> Result<(), StorageError> {
+        if let Some(unsaved) = self.unsaved().as_mut() {
+            unsaved.values.insert(key.to_owned(), value.to_owned());
+            return Ok(());
+        }
+        self.sqlite.put(actor, key, value)
+    }
+
+    fn set_alarm(&self, actor: &str, at: i64) -> Result<(), StorageError> {
+        if let Some(unsaved) = self.unsaved().as_mut() {
+            unsaved.alarm = Some(at);
+            return Ok(());
+        }
+        self.sqlite.set_alarm(actor, at)
+    }
 }
 
 /// What an actor can reach while handling a message.
 pub struct ActorContext {
     id: ActorId,
     storage: Storage,
+    clock: WallClock,
 }
 
 impl ActorContext {
     /// The context of actor `id`, with `storage`.
     #[must_use]
     pub const fn new(id: ActorId, storage: Storage) -> Self {
-        Self { id, storage }
+        Self { id, storage, clock: WallClock::SYSTEM }
     }
 
     /// Its identity.
@@ -267,8 +374,8 @@ impl ActorContext {
     ///
     /// The store refused.
     pub fn set_alarm(&self, delay: Duration) -> Result<(), StorageError> {
-        let delay = i64::try_from(delay.as_millis()).unwrap_or(i64::MAX);
-        self.storage.backend.set_alarm(&self.id, now_ms().saturating_add(delay))
+        let at = self.clock.now_i64().saturating_add(ms_i64(delay));
+        self.storage.backend.set_alarm(&self.id, at)
     }
 }
 
@@ -293,7 +400,8 @@ pub trait Actor: Send + 'static {
     /// Handles one message. No other message is handled meanwhile.
     async fn handle(&mut self, message: Self::Message, context: &ActorContext) -> Self::Reply;
 
-    /// The alarm fired.
+    /// The alarm fired. In `LocalActorSystem`, what this stores is written
+    /// when it returns, together with the end of the alarm.
     async fn alarm(&mut self, _context: &ActorContext) {}
 }
 
@@ -303,8 +411,7 @@ type Envelope<A> = (<A as Actor>::Message, oneshot::Sender<Result<<A as Actor>::
 #[cfg(feature = "local")]
 enum Input<A: Actor> {
     Message(Envelope<A>),
-    /// The alarm set for this time.
-    Alarm(i64),
+    Alarm(Firing),
 }
 
 /// An actor id's mailbox, and its turn: the lock each instance of the id
@@ -334,6 +441,7 @@ pub struct LocalActorSystem<A: Actor> {
     idle: Duration,
     mailbox: usize,
     actors: usize,
+    clock: WallClock,
 }
 
 #[cfg(feature = "local")]
@@ -346,6 +454,7 @@ impl<A: Actor> Clone for LocalActorSystem<A> {
             idle: self.idle,
             mailbox: self.mailbox,
             actors: self.actors,
+            clock: self.clock.clone(),
         }
     }
 }
@@ -364,7 +473,23 @@ impl<A: Actor> LocalActorSystem<A> {
     /// The tables cannot be created.
     pub fn new(db: Db, idle: Duration) -> Result<Self, DbError> {
         let backend = Arc::new(SqliteBackend::new(db.clone())?);
-        Ok(Self { backend, db, running: Arc::default(), idle, mailbox: 1024, actors: 10_000 })
+        Ok(Self {
+            backend,
+            db,
+            running: Arc::default(),
+            idle,
+            mailbox: 1024,
+            actors: 10_000,
+            clock: WallClock::SYSTEM,
+        })
+    }
+
+    /// Uses `clock` (milliseconds since the epoch) instead of the system's,
+    /// for tests of alarms.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<AtomicU64>) -> Self {
+        self.clock = WallClock::given(clock);
+        self
     }
 
     /// At most `mailbox` messages wait for one actor, and at most `actors`
@@ -389,15 +514,18 @@ impl<A: Actor> LocalActorSystem<A> {
         let turn = running.get(id).map_or_else(Arc::default, |slot| Arc::clone(&slot.turn));
         let (sender, receiver) = mpsc::channel::<Input<A>>(self.mailbox);
         running.insert(id.to_owned(), Slot { sender: sender.clone(), turn: Arc::clone(&turn) });
-        let backend: Arc<dyn Backend> = self.backend.clone();
-        let context = ActorContext::new(id.to_owned(), Storage::new(backend, id));
+        let sqlite = Arc::clone(&self.backend);
+        let store = Arc::new(ActorStore { sqlite, unsaved: Mutex::default() });
+        let backend: Arc<dyn Backend> = store.clone();
+        let mut context = ActorContext::new(id.to_owned(), Storage::new(backend, id));
+        context.clock = self.clock.clone();
         let task = ActorTask {
             context,
             receiver,
             running: Arc::clone(&self.running),
             sender: sender.clone(),
             turn,
-            alarms: Arc::clone(&self.backend),
+            store,
             idle: self.idle,
         };
         tokio::spawn(catch_async(task.run()));
@@ -440,43 +568,73 @@ impl<A: Actor> LocalActorSystem<A> {
     }
 
     /// Delivers the alarms that are due; call it on a timer. An alarm is
-    /// deleted once its actor has handled it, so one that a crash
-    /// interrupts is delivered again, and one the actor sets again while
-    /// handling is kept. Returns how many it delivered.
+    /// deleted once its actor has handled it, together with what the actor
+    /// stored meanwhile, so one that a crash interrupts is delivered again
+    /// on the state before it, and one the actor sets again while handling
+    /// is kept. One that its actor does not handle waits longer each time
+    /// (see the module). Returns how many it delivered.
     ///
     /// # Errors
     ///
     /// SQLite refused.
     pub fn fire_alarms(&self) -> Result<usize, DbError> {
-        let now = now_ms();
-        let due: Vec<(String, i64)> = {
+        let now = self.clock.now_i64();
+        let due: Vec<(String, i64, u32)> = {
             let connection = self.db.get()?;
             let mut statement = connection.prepare(
-                "SELECT actor, at FROM _actor_alarms WHERE at <= ?1 AND lease_until <= ?1",
+                "SELECT actor, at, failures FROM _actor_alarms WHERE at <= ?1 AND lease_until <= ?1",
             )?;
-            let rows = statement.query_map([now], |row| Ok((row.get(0)?, row.get(1)?)))?;
+            let rows =
+                statement.query_map([now], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
         let mut delivered = 0;
-        for (actor, at) in due {
-            let claimed = self.db.get()?.execute(
-                "UPDATE _actor_alarms SET lease_until = ?4
-                 WHERE actor = ?1 AND at = ?2 AND lease_until <= ?3",
-                rusqlite::params![actor, at, now, now.saturating_add(ALARM_LEASE_MS)],
-            )?;
-            if claimed == 0 {
+        for (actor, at, failures) in due {
+            let firing = Firing { at, lease: rustnative_server::random_token(16), failures };
+            if !self.claim_alarm(&actor, &firing)? {
                 continue;
             }
-            let sent = self
-                .mailbox(&actor)
-                .is_ok_and(|mailbox| mailbox.try_send(Input::Alarm(at)).is_ok());
-            if sent {
-                delivered += 1;
-            } else {
-                self.backend.release_alarm(&actor, at);
+            let unsent = match self.mailbox(&actor) {
+                Ok(mailbox) => match mailbox.try_send(Input::Alarm(firing)) {
+                    Ok(()) => None,
+                    Err(
+                        mpsc::error::TrySendError::Full(input)
+                        | mpsc::error::TrySendError::Closed(input),
+                    ) => Some(input),
+                },
+                Err(_) => Some(Input::Alarm(firing)),
+            };
+            match unsent {
+                None => delivered += 1,
+                Some(Input::Alarm(firing)) => {
+                    self.backend.release_alarm(&actor, &firing, false, &self.clock);
+                }
+                Some(Input::Message(_)) => {}
             }
         }
         Ok(delivered)
+    }
+
+    /// Takes the lease of an alarm that is due, from the time it is written:
+    /// the clock is read once this may write, not before it waited for that.
+    fn claim_alarm(&self, actor: &str, firing: &Firing) -> Result<bool, DbError> {
+        let mut connection = self.db.writer()?;
+        let transaction =
+            connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let now = self.clock.now_i64();
+        let claimed = transaction.execute(
+            "UPDATE _actor_alarms SET lease = ?3, lease_until = ?5
+             WHERE actor = ?1 AND at = ?2 AND lease_until <= ?4",
+            rusqlite::params![
+                actor,
+                firing.at,
+                firing.lease,
+                now,
+                now.saturating_add(ALARM_LEASE_MS)
+            ],
+        )?;
+        transaction.commit()?;
+        Ok(claimed == 1)
     }
 }
 
@@ -488,7 +646,7 @@ struct ActorTask<A: Actor> {
     running: Mailboxes<A>,
     sender: mpsc::Sender<Input<A>>,
     turn: Arc<tokio::sync::Mutex<()>>,
-    alarms: Arc<SqliteBackend>,
+    store: Arc<ActorStore>,
     idle: Duration,
 }
 
@@ -523,7 +681,49 @@ impl<A: Actor> ActorTask<A> {
         drop(turn);
     }
 
+    /// It was not handled, and is delivered again.
+    fn release(&self, firing: &Firing) {
+        self.store.sqlite.release_alarm(&self.context.id, firing, true, &self.context.clock);
+    }
+
+    /// Whether the alarm is still to be handled. A slow one may have been
+    /// sent again when its lease ran out, and be done by now.
+    fn is_due(&self, firing: &Firing) -> bool {
+        let (id, at) = (&self.context.id, firing.at);
+        self.store.sqlite.has_alarm(id, at).unwrap_or_else(|error| {
+            rustnative_core::log::error(&format!(
+                "rustnative-durable: actors: the alarm of {id} at {at} was not read ({error}); it fires again"
+            ));
+            self.release(firing);
+            false
+        })
+    }
+
+    /// Runs the alarm; `false` when the instance is to be started again from
+    /// storage.
+    async fn alarm(&self, instance: &mut A, firing: &Firing) -> bool {
+        let (id, sqlite, at) = (&self.context.id, &self.store.sqlite, firing.at);
+        *self.store.unsaved() = Some(Unsaved::default());
+        let handled = catch_async(instance.alarm(&self.context)).await;
+        let done = self.store.unsaved().take().unwrap_or_default();
+        if handled.is_ok() {
+            match sqlite.finish_alarm(id, at, &done) {
+                Ok(true) => return true,
+                // Another process handled it meanwhile.
+                Ok(false) => return false,
+                Err(error) => rustnative_core::log::error(&format!(
+                    "rustnative-durable: actors: the end of the alarm of {id} at {at} was not stored ({error}), nor what it did; it fires again"
+                )),
+            }
+        }
+        self.release(firing);
+        false
+    }
+
     async fn handle(&self, actor: &mut Option<A>, input: Input<A>) {
+        if matches!(&input, Input::Alarm(firing) if !self.is_due(firing)) {
+            return;
+        }
         if actor.is_none() {
             match A::start(&self.context.id, &self.context.storage) {
                 Ok(started) => *actor = Some(started),
@@ -536,7 +736,7 @@ impl<A: Actor> ActorTask<A> {
                             )]
                             let _ = reply.send(Err(error.to_string()));
                         }
-                        Input::Alarm(at) => self.alarms.release_alarm(&self.context.id, at),
+                        Input::Alarm(firing) => self.release(&firing),
                     }
                     return;
                 }
@@ -558,13 +758,9 @@ impl<A: Actor> ActorTask<A> {
                 let _ =
                     reply.send(handled.map_err(|payload| unwound(&*payload, "the actor panicked")));
             }
-            Input::Alarm(at) => {
-                let handled = catch_async(instance.alarm(&self.context)).await;
-                if handled.is_ok() {
-                    self.alarms.finish_alarm(&self.context.id, at);
-                } else {
+            Input::Alarm(firing) => {
+                if !self.alarm(instance, &firing).await {
                     *actor = None;
-                    self.alarms.release_alarm(&self.context.id, at);
                 }
             }
         }

@@ -9,15 +9,16 @@
 )]
 
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 
 use rustnative_sync::replica::{Access, Operation};
 use rustnative_sync::{
     Change, ConflictPolicy, Hlc, HlcClock, InMemory, Pull, PullReply, Push, Record, SyncError,
-    SyncServer, SyncedCollection,
+    SyncServer, SyncedCollection, Wait, Waited,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Note {
@@ -115,19 +116,22 @@ fn a_forged_base_does_not_win_under_server_authority() {
     let server = server(ConflictPolicy::ServerAuthority, Access::Owner);
     let mut server = server.lock().unwrap();
     let push = |changes| Push { changes, versions: BTreeMap::new(), epoch: 0 };
-    let first = server.push("ada", push(vec![change("n1", "v1", Hlc::default(), 0)]));
+    let first = server.push("ada", push(vec![change("n1", "v1", Hlc::default(), 0)])).unwrap();
     let current = first.accepted[0].sequence;
-    let second = server.push("ada", push(vec![change("n1", "v2", Hlc::default(), current)]));
+    let second =
+        server.push("ada", push(vec![change("n1", "v2", Hlc::default(), current)])).unwrap();
     assert_eq!(second.accepted.len(), 0, "a push from another epoch is not trusted");
 
-    let epoch = match server.pull("ada", &pull(0, 0)) {
+    let epoch = match server.pull("ada", &pull(0, 0)).unwrap() {
         PullReply::Changes { epoch, .. } => epoch,
         PullReply::NeedsUpgrade { .. } => unreachable!(),
     };
     let push = |changes| Push { changes, versions: BTreeMap::new(), epoch };
-    let accepted = server.push("ada", push(vec![change("n1", "v2", Hlc::default(), current)]));
+    let accepted =
+        server.push("ada", push(vec![change("n1", "v2", Hlc::default(), current)])).unwrap();
     assert_eq!(accepted.accepted.len(), 1, "a write based on the current copy is accepted");
-    let forged = server.push("ada", push(vec![change("n1", "stale", Hlc::default(), u64::MAX)]));
+    let forged =
+        server.push("ada", push(vec![change("n1", "stale", Hlc::default(), u64::MAX)])).unwrap();
     assert_eq!(forged.accepted.len(), 0, "a base the server never issued is refused");
     assert_eq!(forged.refused[0].value.as_ref().unwrap()["text"], "v2");
 }
@@ -148,32 +152,144 @@ async fn a_forged_stamp_wins_for_the_drift_bound_at_most() {
             .collection::<Note>(ConflictPolicy::LastWriterWins, 1, Access::Owner),
     ));
     let forged = Hlc { wall: u64::MAX - 1, counter: u32::MAX, replica: 666 };
-    let reply = server.lock().unwrap().push(
-        "ada",
-        Push {
-            changes: vec![change("n1", "forged", forged, 0)],
-            versions: BTreeMap::new(),
-            epoch: 0,
-        },
-    );
+    let reply = server
+        .lock()
+        .unwrap()
+        .push(
+            "ada",
+            Push {
+                changes: vec![change("n1", "forged", forged, 0)],
+                versions: BTreeMap::new(),
+                epoch: 0,
+            },
+        )
+        .unwrap();
     let kept = reply.accepted[0].stamp;
     assert_eq!(kept.wall, 1_700_000_000_000 + 60_000, "clamped to now plus the bound");
 
+    // Two devices whose clocks are right, and which have not seen the forged
+    // stamp: one that had would write past it, and win whatever the time.
     let link = InMemory::new(Arc::clone(&server), "ada");
-    let mut ada = SyncedCollection::<Note>::new(Arc::new(HlcClock::with_clock(
-        1,
-        Arc::new(time.clone()),
-        epoch,
-    )));
-    // A writer that has not seen the forged stamp writes before it...
-    ada.put(&note("n1", "within the bound")).unwrap();
-    assert_eq!(ada.sync(&link).await.unwrap().refused, 1, "inside the bound it still wins");
+    let device = |id| {
+        let clock = HlcClock::with_clock(id, Arc::new(time.clone()), epoch);
+        SyncedCollection::<Note>::new(Arc::new(clock))
+    };
+    let (mut early, mut late) = (device(1), device(2));
+    time.advance(std::time::Duration::from_secs(59));
+    early.put(&note("n1", "within the bound")).unwrap();
+    assert_eq!(early.sync(&link).await.unwrap().refused, 1, "inside the bound it still wins");
 
-    time.advance(std::time::Duration::from_secs(61));
-    ada.put(&note("n1", "after the bound")).unwrap();
-    let report = ada.sync(&link).await.unwrap();
+    time.advance(std::time::Duration::from_secs(2));
+    late.put(&note("n1", "after the bound")).unwrap();
+    let report = late.sync(&link).await.unwrap();
     assert_eq!(report.sent, 1, "once the bound has passed, an honest write wins");
-    assert_eq!(ada.get("n1").unwrap().text, "after the bound");
+    assert_eq!(late.get("n1").unwrap().text, "after the bound");
+}
+
+// U11 review r1: the documented limit of last writer wins.
+#[tokio::test]
+async fn a_device_far_behind_loses_until_its_clock_is_set_and_hears_that_it_is() {
+    let time = rustnative_core::ManualClock::new();
+    let now = std::time::Duration::from_secs(1_700_000_000);
+    let clock = |id, behind| {
+        HlcClock::with_clock(
+            id,
+            Arc::new(time.clone()),
+            now.saturating_sub(std::time::Duration::from_secs(behind)),
+        )
+    };
+    for (behind, sent, skewed) in [(59, 1, 0), (61, 0, 1)] {
+        let server =
+            Arc::new(Mutex::new(SyncServer::new().with_clock(clock(0, 0)).collection::<Note>(
+                ConflictPolicy::LastWriterWins,
+                1,
+                Access::Owner,
+            )));
+        let link = InMemory::new(server, "ada");
+        let mut right = SyncedCollection::<Note>::new(Arc::new(clock(1, 0)));
+        right.put(&note("n1", "first")).unwrap();
+        right.sync(&link).await.unwrap();
+        let mut slow = SyncedCollection::<Note>::new(Arc::new(clock(2, behind)));
+        let report = slow.sync(&link).await.unwrap();
+        assert_eq!(report.skewed, skewed, "{behind} s behind");
+        slow.put(&note("n1", "written later")).unwrap();
+        assert_eq!(slow.sync(&link).await.unwrap().sent, sent, "{behind} s behind");
+    }
+}
+
+// L9-F27, the rest: neither what wakes a waiter, nor what it is answered,
+// nor a cursor or a sequence tells of a write the principal may not read.
+#[test]
+fn no_principal_hears_of_a_write_it_may_not_read() {
+    let push = |id: &str| Push {
+        changes: vec![change(id, "x", Hlc::default(), 0)],
+        versions: BTreeMap::new(),
+        epoch: 0,
+    };
+    let own: Access = Access::Rule(Arc::new(|principal: &str, owner: &str, _| principal == owner));
+    for access in [Access::Owner, own] {
+        let server = server(ConflictPolicy::LastWriterWins, access.clone());
+        let mut server = server.lock().unwrap();
+        let epoch = server.epoch();
+        let wait = Wait { collection: "notes".into(), since: 0, epoch };
+        let mut woken = server.subscribe("alice", "notes").unwrap();
+        let mut stranger = server.subscribe("mallory", "notes").unwrap();
+        for id in ["a", "b", "c"] {
+            assert_eq!(server.push("alice", push(id)).unwrap().accepted.len(), 1);
+        }
+        assert!(woken.has_changed().unwrap(), "{access:?}: alice is told");
+        woken.mark_unchanged();
+        assert_eq!(server.newest("alice", &wait).unwrap(), Waited { epoch, sequence: 3 });
+        assert_eq!(
+            server.newest("mallory", &wait).unwrap(),
+            Waited { epoch, sequence: 0 },
+            "{access:?}: mallory has nothing new"
+        );
+        match server.pull("mallory", &pull(0, epoch)).unwrap() {
+            PullReply::Changes { changes, cursor, more, .. } => {
+                assert_eq!((changes.len(), cursor, more), (0, 0, false), "{access:?}");
+            }
+            PullReply::NeedsUpgrade { .. } => unreachable!(),
+        }
+        if matches!(access, Access::Owner) {
+            assert!(!stranger.has_changed().unwrap(), "nothing wakes mallory");
+            stranger.mark_unchanged();
+            let first = server.push("mallory", push("m")).unwrap();
+            assert_eq!(first.accepted[0].sequence, 1, "numbered in a namespace of its own");
+        }
+        assert!(server.subscribe("alice", "unserved").is_none());
+    }
+}
+
+// U51 S4: in memory a push was kept up to where it failed.
+#[test]
+fn a_push_whose_merge_panics_is_kept_in_no_part() {
+    let merge = |server: &Value, client: &Value| {
+        assert_ne!(client["text"], "bad", "the application's merge fails");
+        json!({ "id": server["id"], "text": client["text"] })
+    };
+    let server = server(ConflictPolicy::Merge(Arc::new(merge)), Access::Owner);
+    let mut server = server.lock().unwrap();
+    let mut push = |changes: &[(&str, &str)]| {
+        let changes = changes.iter().map(|(id, text)| change(id, text, Hlc::default(), 0));
+        let push = Push { changes: changes.collect(), versions: BTreeMap::new(), epoch: 0 };
+        let pushed = catch_unwind(AssertUnwindSafe(|| server.push("ada", push)));
+        let accepted = pushed.map(|reply| reply.unwrap().accepted).ok();
+        let stored = match server.pull("ada", &pull(0, server.epoch())).unwrap() {
+            PullReply::Changes { changes, .. } => changes,
+            PullReply::NeedsUpgrade { .. } => unreachable!(),
+        };
+        (accepted, stored)
+    };
+    assert_eq!(push(&[("n2", "x")]).1.len(), 1);
+    let (accepted, stored) = push(&[("n1", "x"), ("n2", "bad")]);
+    assert_eq!((accepted, stored.len()), (None, 1), "n1 was kept without n2");
+    // A push settles its own writes in turn, two of one record too.
+    let (accepted, stored) = push(&[("n1", "x"), ("n1", "y"), ("n2", "z")]);
+    let sequences: Vec<_> = accepted.unwrap().iter().map(|change| change.sequence).collect();
+    assert_eq!(sequences, [2, 3, 4]);
+    let texts: Vec<_> = stored.iter().map(|change| change.value.clone().unwrap()).collect();
+    assert_eq!(texts, [json!({ "id": "n1", "text": "y" }), json!({ "id": "n2", "text": "z" })]);
 }
 
 // L9-F28; review I1: after a restart a replica sends only its own writes
@@ -212,7 +328,12 @@ async fn a_restarted_server_does_not_leave_clients_blind() {
     }
     bob.sync(&bob_link).await.unwrap();
     assert_eq!(alice.list(), bob.list(), "both mirror the new server");
-    assert_eq!(server.lock().unwrap().sequence(), 1, "the new server holds bob's write only");
+    match server.lock().unwrap().pull("bob", &pull(0, 0)).unwrap() {
+        PullReply::Changes { changes, .. } => {
+            assert_eq!(changes.len(), 1, "the new server holds bob's write only");
+        }
+        PullReply::NeedsUpgrade { .. } => unreachable!(),
+    }
 }
 
 // L9-F34: a pull is paged; a replica still receives everything.
@@ -226,7 +347,7 @@ async fn a_pull_is_paged_and_a_replica_still_receives_everything() {
     }
     assert_eq!(writer.sync(&link).await.unwrap().sent, 2_500);
 
-    match server.lock().unwrap().pull("ada", &pull(0, 0)) {
+    match server.lock().unwrap().pull("ada", &pull(0, 0)).unwrap() {
         PullReply::Changes { changes, more, .. } => {
             assert!(changes.len() <= 1_000, "one page: {}", changes.len());
             assert!(more);

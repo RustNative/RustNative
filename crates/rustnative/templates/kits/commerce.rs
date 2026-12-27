@@ -37,7 +37,7 @@ impl Store {
 ///
 /// The database refused.
 pub fn migrate(db: &Db) -> Result<(), DbError> {
-    db.get()?.execute_batch(
+    db.writer()?.execute_batch(
         "CREATE TABLE IF NOT EXISTS entitlements (
             account INTEGER NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
             product TEXT NOT NULL,
@@ -73,7 +73,7 @@ async fn checkout(
         return Err(ServerError::bad_request("The receipt did not validate"));
     }
     let stored = receipt.clone();
-    db.run(move |connection| {
+    db.write(move |connection| {
         connection.execute(
             "INSERT INTO entitlements (account, product, transaction_id) VALUES (?1, ?2, ?3)",
             (account.id, &stored.product, &stored.transaction),

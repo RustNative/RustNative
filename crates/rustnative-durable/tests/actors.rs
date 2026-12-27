@@ -9,7 +9,8 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustnative_durable::{Actor, ActorContext, LocalActorSystem, Storage, StorageError};
@@ -110,7 +111,7 @@ fn stored(db: &Db, actor: &str) -> Option<String> {
 async fn an_undecodable_value_is_an_error_not_an_empty_state() {
     let db = Db::memory("actors-undecodable", 2).unwrap();
     let system = LocalActorSystem::<Counter>::new(db.clone(), Duration::from_secs(1)).unwrap();
-    db.get()
+    db.writer()
         .unwrap()
         .execute(
             "INSERT INTO _actor_storage (actor, key, value) VALUES ('a', 'count', '\"many\"')",
@@ -126,16 +127,21 @@ async fn an_undecodable_value_is_an_error_not_an_empty_state() {
 
 // L9-F30, L9-F56: an alarm is deleted only once it is handled, and only if
 // the actor did not set another meanwhile.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn an_interrupted_alarm_fires_again_and_a_reset_one_is_kept() {
     let db = Db::memory("actors-alarms", 2).unwrap();
-    let system = LocalActorSystem::<Counter>::new(db.clone(), Duration::from_secs(5)).unwrap();
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let system = LocalActorSystem::<Counter>::new(db.clone(), Duration::from_secs(5))
+        .unwrap()
+        .with_clock(Arc::clone(&clock));
     system.ask("a", 7).await.unwrap();
     assert_eq!(system.fire_alarms().unwrap(), 1);
     assert_eq!(system.fire_alarms().unwrap(), 0, "being delivered: not delivered twice");
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    // Handled after the alarm that is before it in the mailbox.
+    assert_eq!(system.ask("a", 1).await.unwrap(), 8, "the state survived the restart");
+    clock.fetch_add(2000, Ordering::SeqCst);
     assert_eq!(system.fire_alarms().unwrap(), 1, "its handler crashed: delivered again");
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(system.ask("a", 1).await.unwrap(), 9);
     assert_eq!(ALARMS.load(Ordering::SeqCst), 2);
     let at: i64 = db
         .get()
@@ -144,11 +150,210 @@ async fn an_interrupted_alarm_fires_again_and_a_reset_one_is_kept() {
         .unwrap();
     assert!(at > 0, "the alarm set while handling is kept");
     assert_eq!(system.fire_alarms().unwrap(), 0, "and it is not due");
-    assert_eq!(system.ask("a", 1).await.unwrap(), 8, "the state survived the restart");
+}
+
+/// How often a [`Reminder`]'s alarm was handled, for each id.
+static HANDLED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Sets its alarm so many seconds from now, and answers how many it counted.
+/// Its storage is the one it was started with.
+struct Reminder(Storage);
+
+#[async_trait::async_trait]
+impl Actor for Reminder {
+    type Message = Option<u64>;
+    type Reply = u32;
+
+    fn start(_: &str, storage: &Storage) -> Result<Self, StorageError> {
+        Ok(Self(storage.clone()))
+    }
+
+    async fn handle(&mut self, after: Option<u64>, context: &ActorContext) -> u32 {
+        if let Some(seconds) = after {
+            context.set_alarm(Duration::from_secs(seconds)).unwrap();
+        }
+        self.0.get("count").unwrap().unwrap_or_default()
+    }
+
+    async fn alarm(&mut self, context: &ActorContext) {
+        HANDLED.lock().unwrap().push(context.id().to_owned());
+        let count = self.0.get::<u32>("count").unwrap().unwrap_or_default() + 1;
+        self.0.put("count", &count).unwrap();
+        assert_eq!(context.storage().get("count").unwrap(), Some(count), "it reads its own write");
+        if count < 3 {
+            context.set_alarm(Duration::from_secs(1)).unwrap();
+        }
+    }
+}
+
+fn handled(id: &str) -> usize {
+    HANDLED.lock().unwrap().iter().filter(|handled| *handled == id).count()
+}
+
+/// Reminders in a database of their own, at a time the test moves.
+fn reminders(name: &str) -> (LocalActorSystem<Reminder>, Db, Arc<AtomicU64>) {
+    let (db, clock) = (Db::memory(name, 2).unwrap(), Arc::new(AtomicU64::new(1_000_000)));
+    let system = LocalActorSystem::new(db.clone(), Duration::from_secs(5)).unwrap();
+    (system.with_clock(Arc::clone(&clock)), db, clock)
+}
+
+// E.4 (U24)
+#[tokio::test(start_paused = true)]
+async fn an_alarm_fires_when_the_clock_says_so() {
+    let (system, _db, clock) = reminders("actors-clock");
+    system.ask("clock", Some(3600)).await.unwrap();
+    clock.fetch_add(3_599_999, Ordering::SeqCst);
+    assert_eq!(system.fire_alarms().unwrap(), 0);
+    clock.fetch_add(1, Ordering::SeqCst);
+    assert_eq!(system.fire_alarms().unwrap(), 1);
+    assert_eq!(system.ask("clock", None).await.unwrap(), 1);
+}
+
+// U22 fix round 1: the alarm was handled, could not be cleared, and was
+// handled again on top of what it had stored.
+#[tokio::test(start_paused = true)]
+async fn an_alarm_whose_end_is_not_stored_changed_nothing() {
+    let (system, db, clock) = reminders("actors-alarm-once");
+    system.ask("once", Some(0)).await.unwrap();
+    db.writer()
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER stuck BEFORE DELETE ON _actor_alarms
+             BEGIN SELECT RAISE(ABORT, 'no room'); END",
+        )
+        .unwrap();
+    assert_eq!(system.fire_alarms().unwrap(), 1);
+    assert_eq!(system.ask("once", None).await.unwrap(), 0, "its write went with its end");
+    db.writer().unwrap().execute_batch("DROP TRIGGER stuck").unwrap();
+    clock.fetch_add(2000, Ordering::SeqCst);
+    assert_eq!(system.fire_alarms().unwrap(), 1, "delivered again");
+    assert_eq!(system.ask("once", None).await.unwrap(), 1, "counted once");
+    assert_eq!(handled("once"), 2);
+    assert_eq!(system.fire_alarms().unwrap(), 0, "the one it set is a second away");
+    clock.fetch_add(1000, Ordering::SeqCst);
+    assert_eq!(system.fire_alarms().unwrap(), 1, "and was stored with its count");
+}
+
+// A46: its lease ran out while it waited in the mailbox, so it was sent
+// twice.
+#[tokio::test(start_paused = true)]
+async fn an_alarm_sent_twice_is_handled_once() {
+    let (system, _db, clock) = reminders("actors-alarm-twice");
+    system.ask("twice", Some(0)).await.unwrap();
+    assert_eq!(system.fire_alarms().unwrap(), 1);
+    clock.fetch_add(60_000, Ordering::SeqCst);
+    assert_eq!(system.fire_alarms().unwrap(), 1, "the lease ran out");
+    assert_eq!(system.ask("twice", None).await.unwrap(), 1);
+    assert_eq!(handled("twice"), 1);
+}
+
+/// Sets its alarm when asked to; the alarm always panics, that of `held`
+/// once [`HELD`] lets it.
+struct Stubborn;
+
+static HELD: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
+static PANICKED: AtomicU32 = AtomicU32::new(0);
+
+#[async_trait::async_trait]
+impl Actor for Stubborn {
+    type Message = bool;
+    type Reply = ();
+
+    fn start(_: &str, _: &Storage) -> Result<Self, StorageError> {
+        Ok(Self)
+    }
+
+    async fn handle(&mut self, set: bool, context: &ActorContext) {
+        if set {
+            context.set_alarm(Duration::ZERO).unwrap();
+        }
+    }
+
+    async fn alarm(&mut self, context: &ActorContext) {
+        if context.id() == "held" {
+            HELD.acquire().await.unwrap().forget();
+            PANICKED.fetch_add(1, Ordering::SeqCst);
+        }
+        panic!("a bug in the alarm");
+    }
+}
+
+fn stubborn(db: &Db, clock: &Arc<AtomicU64>) -> LocalActorSystem<Stubborn> {
+    let system = LocalActorSystem::new(db.clone(), Duration::from_secs(3600)).unwrap();
+    system.with_clock(Arc::clone(clock))
+}
+
+// U51 A1: it was delivered again by every `fire_alarms`.
+#[tokio::test(start_paused = true)]
+async fn an_alarm_whose_handler_always_panics_waits_longer_each_time() {
+    let db = Db::memory("actors-alarm-loop", 2).unwrap();
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let system = stubborn(&db, &clock);
+    system.ask("loops", true).await.unwrap();
+    assert_eq!(system.fire_alarms().unwrap(), 1);
+    for wait in [2000, 4000, 8000] {
+        // Answered behind the alarm, which has panicked by then.
+        system.ask("loops", false).await.unwrap();
+        clock.fetch_add(wait - 1, Ordering::SeqCst);
+        assert_eq!(system.fire_alarms().unwrap(), 0, "delivered again within {wait} ms");
+        clock.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(system.fire_alarms().unwrap(), 1, "not delivered after {wait} ms");
+    }
+    system.ask("loops", true).await.unwrap();
+    assert_eq!(system.fire_alarms().unwrap(), 1, "one that is set starts over");
+}
+
+// U51 A1: the end of a delivery whose lease ran out freed the lease of the
+// one after it, and a third was sent beside that.
+#[tokio::test(start_paused = true)]
+async fn a_delivery_that_lost_its_lease_does_not_free_another_ones() {
+    let db = Db::memory("actors-alarm-token", 2).unwrap();
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    // As in two processes.
+    let (slow, next) = (stubborn(&db, &clock), stubborn(&db, &clock));
+    slow.ask("held", true).await.unwrap();
+    assert_eq!(slow.fire_alarms().unwrap(), 1);
+    // Both wait in turn, so the first to panic is the first delivery.
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    clock.fetch_add(60_000, Ordering::SeqCst);
+    assert_eq!(next.fire_alarms().unwrap(), 1, "the lease ran out");
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+    }
+    HELD.add_permits(1);
+    // Answered behind the alarm.
+    slow.ask("held", false).await.unwrap();
+    assert_eq!(PANICKED.load(Ordering::SeqCst), 1);
+    clock.fetch_add(30_000, Ordering::SeqCst);
+    assert_eq!(slow.fire_alarms().unwrap(), 0, "sent beside the one that holds it");
+}
+
+// U51 D2: the clock was read once, before the wait for the writer.
+#[tokio::test(start_paused = true)]
+async fn the_wait_for_the_writer_does_not_come_off_an_alarms_lease() {
+    let (system, db, clock) = reminders("actors-late-claim");
+    system.ask("late", Some(0)).await.unwrap();
+    let held = db.writer().unwrap();
+    let runtime = tokio::runtime::Handle::current();
+    let firing = std::thread::spawn(move || {
+        let _runtime = runtime.enter();
+        system.fire_alarms().unwrap()
+    });
+    while db.writers_waiting() == 0 {
+        std::thread::yield_now();
+    }
+    clock.fetch_add(50_000, Ordering::SeqCst);
+    drop(held);
+    assert_eq!(firing.join().unwrap(), 1);
+    let until = "SELECT lease_until FROM _actor_alarms";
+    let until: i64 = db.get().unwrap().query_row(until, [], |row| row.get(0)).unwrap();
+    assert_eq!(until, 1_110_000, "a minute from the claim");
 }
 
 // Task 8.5, L9-F30: a full mailbox and the actor limit refuse at once.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_full_mailbox_and_the_actor_limit_refuse_rather_than_queue() {
     let db = Db::memory("actors-limits", 2).unwrap();
     let system = LocalActorSystem::<Counter>::new(db, Duration::from_secs(5)).unwrap().limits(1, 1);

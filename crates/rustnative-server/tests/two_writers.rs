@@ -24,7 +24,7 @@ const ROUNDS: i64 = 10;
 /// lock, for longer than the other process waits for it.
 fn open(path: &str) -> Db {
     let db = Db::open(path, 1).unwrap();
-    db.get().unwrap().execute_batch("PRAGMA synchronous = OFF").unwrap();
+    db.writer().unwrap().execute_batch("PRAGMA synchronous = OFF").unwrap();
     db
 }
 
@@ -71,7 +71,7 @@ async fn two_processes_write_at_once_without_an_error_or_a_lost_write() {
     std::fs::create_dir_all(&folder).unwrap();
     let path = folder.join("app.db");
     let db = open(path.to_str().unwrap());
-    db.get()
+    db.writer()
         .unwrap()
         .execute_batch("CREATE TABLE counter (n INTEGER NOT NULL); INSERT INTO counter VALUES (0);")
         .unwrap();

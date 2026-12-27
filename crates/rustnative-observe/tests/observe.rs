@@ -27,7 +27,7 @@ use rustnative_observe::metrics::MAX_SERIES;
 use rustnative_observe::server::{Caller, RequestSpan, middleware};
 use rustnative_observe::trace::MAX_TEXT;
 use rustnative_observe::{
-    Exporter, FileExporter, Flushed, Level, LogRecord, Metrics, OtlpExporter, SpanContext,
+    Consent, Exporter, FileExporter, Flushed, Level, LogRecord, Metrics, OtlpExporter, SpanContext,
     SpanKind, SpanRecord, Telemetry, TracedHttp, Tracer,
 };
 use rustnative_server::local::InProcess;
@@ -570,10 +570,10 @@ impl HttpService for Forbidden {
 struct Untouchable;
 
 impl Exporter for Untouchable {
-    fn span(&self, _: &'static str, _: &SpanRecord) {
+    fn span(&self, _: &'static str, _: &Consent, _: &SpanRecord) {
         panic!("exported without consent")
     }
-    fn log(&self, _: &'static str, _: &LogRecord) {
+    fn log(&self, _: &'static str, _: &Consent, _: &LogRecord) {
         panic!("exported without consent")
     }
 }
@@ -597,6 +597,7 @@ async fn no_exporter_is_reached_without_consent() {
     tracer.log(Level::Info, "off", &[], None);
     telemetry.set_consent(true);
     drop(early);
+    let given = telemetry.given().unwrap();
     // Begun with consent, ended without it.
     let late = tracer.span("ended after", None);
     telemetry.set_consent(false);
@@ -604,14 +605,15 @@ async fn no_exporter_is_reached_without_consent() {
     // Handed to the collector's exporter by something other than a tracer.
     let kept = MemoryExporter::default();
     drop(self::tracer("app", &kept).span("direct", None));
-    otlp.span("app", &kept.spans()[0]);
+    otlp.span("app", &given, &kept.spans()[0]);
+    file.span("app", &given, &kept.spans()[0]);
     assert_eq!(otlp.flush(Duration::from_secs(1)).await, Flushed::default());
     // Were anything held, it would be sent within the minute.
     executor.run_until_stalled();
     executor.advance(Duration::from_secs(60));
 
-    let written = std::fs::metadata(&path).unwrap().len();
     drop((tracer, file));
+    let written = std::fs::metadata(&path).unwrap().len();
     std::fs::remove_file(&path).unwrap();
     assert_eq!(written, 0, "no file write either");
 }
@@ -622,11 +624,14 @@ fn a_log_file_is_replaced_when_full_and_counts_what_it_could_not_write() {
     let directory = std::env::temp_dir().join(format!("rn-observe-file-{}", std::process::id()));
     std::fs::create_dir_all(&directory).unwrap();
     let path = directory.join("app.log");
+    let telemetry = Telemetry::granted();
     let file = Arc::new(FileExporter::open(&path, 1000).unwrap());
-    let tracer = Tracer::new("app", &Telemetry::granted(), vec![Box::new(Arc::clone(&file))]);
+    let written = || assert!(file.flush(Duration::from_secs(60)));
+    let tracer = Tracer::new("app", &telemetry, vec![Box::new(Arc::clone(&file))]);
     for _ in 0..100 {
         tracer.log(Level::Info, "a line", &[], None);
     }
+    written();
     let old = directory.join("app.log.1");
     let size = |path| std::fs::metadata(path).unwrap().len();
     assert!(size(&path) <= 1000 && size(&old) <= 1000, "{} and {}", size(&path), size(&old));
@@ -640,11 +645,13 @@ fn a_log_file_is_replaced_when_full_and_counts_what_it_could_not_write() {
     for _ in 0..100 {
         tracer.log(Level::Info, "a line", &[], None);
     }
+    assert!(!file.flush(Duration::from_secs(60)), "it says that some are missing");
     let lost = file.lost();
     // Room again: the next line says how many are missing, and only it.
     std::fs::remove_dir_all(&old).unwrap();
     tracer.log(Level::Info, "back", &[], None);
     tracer.log(Level::Info, "after", &[], None);
+    written();
     let text = std::fs::read_to_string(&path).unwrap();
     let told: Vec<_> = text.lines().filter(|line| line.contains("telemetry.lost")).collect();
     assert_eq!(told.len(), 1, "{text}");
@@ -661,8 +668,9 @@ fn a_line_an_earlier_process_did_not_finish_spoils_no_other() {
     let path = std::env::temp_dir().join(format!("rn-observe-torn-{}", std::process::id()));
     std::fs::write(&path, "{\"service\":\"app\"}\n{\"service\":").unwrap();
     for body in ["first", "second"] {
+        let telemetry = Telemetry::granted();
         let file = FileExporter::open(&path, 1 << 20).unwrap();
-        let tracer = Tracer::new("app", &Telemetry::granted(), vec![Box::new(file)]);
+        let tracer = Tracer::new("app", &telemetry, vec![Box::new(file)]);
         tracer.log(Level::Info, body, &[], None);
     }
     let text = std::fs::read_to_string(&path).unwrap();
@@ -670,6 +678,21 @@ fn a_line_an_earlier_process_did_not_finish_spoils_no_other() {
     let whole = |line: &&str| serde_json::from_str::<serde_json::Value>(line).is_ok();
     let count = text.lines().filter(whole).count();
     assert_eq!((count, text.lines().count()), (3, 4), "one line is not whole: {text}");
+}
+
+// U48 review L3: the two replaced the file under each other.
+#[test]
+fn a_file_another_exporter_writes_to_is_refused() {
+    let name = format!("rn-observe-claimed-{}", std::process::id());
+    let path = std::env::temp_dir().join(&name);
+    let first = FileExporter::open(&path, 1 << 20).unwrap();
+    // By another way to it, too.
+    let around = std::env::temp_dir().join(".").join(&name);
+    let refused = [&path, &around].map(|path| FileExporter::open(path, 1 << 20).is_err());
+    drop(first);
+    let after = FileExporter::open(&path, 1 << 20).is_ok();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!((refused, after), ([true, true], true), "until the first is gone");
 }
 
 // U48 review L1, L2: a rotated log stays as private as it was, and what is
@@ -685,8 +708,9 @@ fn a_replaced_log_keeps_its_permissions_and_a_link_is_not_replaced() {
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
     symlink(&path, &link).unwrap();
     let fill = |path: &std::path::Path| {
+        let telemetry = Telemetry::granted();
         let file = FileExporter::open(path, 300).unwrap();
-        let tracer = Tracer::new("app", &Telemetry::granted(), vec![Box::new(file)]);
+        let tracer = Tracer::new("app", &telemetry, vec![Box::new(file)]);
         for _ in 0..10 {
             tracer.log(Level::Info, "a line", &[], None);
         }

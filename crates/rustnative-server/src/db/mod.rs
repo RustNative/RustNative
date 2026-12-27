@@ -3,23 +3,35 @@
 //! ([`crate::query!`]), migrations with up and down paths and a dry run,
 //! and migrations generated from model changes ([`schema`], `C38`).
 //!
-//! Blocking database work runs on the runtime's blocking pool
-//! ([`Db::run`]), never on the thread answering requests.
+//! Blocking database work never runs on the thread answering requests:
+//! reads run on the runtime's blocking pool ([`Db::run`]), writes on one
+//! thread of the database's own ([`Db::write`], [`Db::transaction`]).
+//!
+//! SQLite has one writer at a time, and its wait for the lock is no queue:
+//! a writer passed over for 5 seconds fails. So the writers of one [`Db`]
+//! queue here, in the order they asked: [`Db::transaction`], [`Db::write`]
+//! and, for synchronous code, [`Db::writer`]. A connection from
+//! [`Db::get`] or [`Db::run`] only reads (`PRAGMA query_only`), so no write
+//! goes past the queue. Other processes on the file are not in it: a write
+//! waits up to 5 seconds for theirs, and then fails.
 
 pub(crate) mod ident;
 pub mod migrate;
 pub mod policy;
 pub mod schema;
 
-use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::time::Duration;
 
 pub use rusqlite;
 use rusqlite::types::{ToSqlOutput, Value};
 use rusqlite::{Connection, OpenFlags, ToSql};
 use rustnative_core::panic::{catch, is_cancellation, panic_message};
+use tokio::sync::oneshot;
 
 use crate::scope::RequestScope;
 
@@ -41,6 +53,14 @@ pub enum DbError {
 impl std::fmt::Display for DbError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            // SQLite says the same of a connection that may not write and of
+            // a file that cannot be written.
+            Self::Sqlite(error) if is_read_only(error) => write!(
+                formatter,
+                "{error}: a connection from Db::get or Db::run only reads, so write through \
+                 Db::write, Db::transaction or Db::writer; if this was one of those, the \
+                 database file is read-only"
+            ),
             Self::Sqlite(error) => write!(formatter, "{error}"),
             Self::Cancelled => formatter.write_str("the request ended; nothing was written"),
             Self::Task(error) => write!(formatter, "database task: {error}"),
@@ -50,6 +70,14 @@ impl std::fmt::Display for DbError {
 }
 
 impl std::error::Error for DbError {}
+
+/// Whether this is the plain code, which a `query_only` connection answers:
+/// the extended ones name another cause (a file moved away, a directory
+/// that cannot be written).
+fn is_read_only(error: &rusqlite::Error) -> bool {
+    matches!(error, rusqlite::Error::SqliteFailure(failure, _)
+        if failure.extended_code == rusqlite::ffi::SQLITE_READONLY)
+}
 
 impl From<rusqlite::Error> for DbError {
     fn from(error: rusqlite::Error) -> Self {
@@ -74,14 +102,105 @@ struct Pool {
     running: Arc<tokio::sync::Semaphore>,
     /// One permit for each connection that may be out at once.
     out: Arc<tokio::sync::Semaphore>,
-    /// One permit, for the transaction that writes. SQLite's own wait for
-    /// its lock is no queue: a writer passed over for [`BUSY_TIMEOUT`] fails.
-    writer: Arc<tokio::sync::Semaphore>,
+    writers: Mutex<Writers>,
+    /// To the thread that queued writes run on, once there is one.
+    thread: Mutex<Option<mpsc::Sender<Work>>>,
     /// Beside the pool, for lease bookkeeping only (see [`Db::reserved`]).
     reserved: Mutex<Connection>,
 }
 
-/// How long a statement waits for another writer before it fails.
+/// The writers of one database, one at a time and in the order they asked.
+#[derive(Default)]
+struct Writers {
+    /// One of them has the [`Turn`].
+    taken: bool,
+    /// The turn is being given to the next, on some thread.
+    passing: bool,
+    /// It came back while it was being given.
+    returned: bool,
+    waiting: VecDeque<Start>,
+}
+
+/// Begins the next writer's work, elsewhere. It is given the turn, not told
+/// to come and take it, so no writer waits for a task that nobody polls
+/// (one on a thread which itself waits for the turn).
+type Start = Box<dyn FnOnce(Turn) + Send>;
+
+/// One queued write.
+type Work = Box<dyn FnOnce() + Send>;
+
+/// The right to write; dropped, it goes to the next in the queue.
+struct Turn(Arc<Pool>);
+
+impl Pool {
+    fn writers(&self) -> std::sync::MutexGuard<'_, Writers> {
+        self.writers.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Calls `start` with the turn: now, or when those before it are done.
+    fn in_turn(self: &Arc<Self>, start: Start) {
+        let mut writers = self.writers();
+        if writers.taken {
+            writers.waiting.push_back(start);
+            return;
+        }
+        writers.taken = true;
+        drop(writers);
+        start(Turn(Arc::clone(self)));
+    }
+
+    /// Runs `work` on the database's own thread, which the first of it
+    /// starts. A turn given to work that must first get a thread of the
+    /// runtime's blocking pool would be kept from everyone while that pool
+    /// is full, of tasks that may themselves wait for the turn.
+    ///
+    /// The thread ends with the pool, which has the only sender.
+    fn on_its_thread(&self, work: Work) -> std::io::Result<()> {
+        let mut thread = self.thread.lock().unwrap_or_else(PoisonError::into_inner);
+        let sender = if let Some(sender) = &*thread {
+            sender.clone()
+        } else {
+            let (sender, queued) = mpsc::channel::<Work>();
+            std::thread::Builder::new().name("rustnative-db-writer".to_owned()).spawn(
+                move || {
+                    for work in queued {
+                        // The work answers for its own panic; one of what it
+                        // leaves behind must not end the thread.
+                        drop(catch(false, work));
+                    }
+                },
+            )?;
+            thread.insert(sender).clone()
+        };
+        drop(thread);
+        sender.send(work).map_err(|_| std::io::Error::other("the thread that writes is gone"))
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        let mut writers = self.0.writers();
+        // A loop, not a call inside this one for each writer that is gone.
+        writers.returned = true;
+        if writers.passing {
+            return;
+        }
+        while writers.returned {
+            let Some(next) = writers.waiting.pop_front() else {
+                writers.taken = false;
+                return;
+            };
+            (writers.passing, writers.returned) = (true, false);
+            drop(writers);
+            next(Self(Arc::clone(&self.0)));
+            writers = self.0.writers();
+            writers.passing = false;
+        }
+    }
+}
+
+/// How long a statement waits for another process's writer before it fails,
+/// and [`Db::writer`] for its turn.
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// How many connections [`Db::get`] opens past the pool's size. Each is a
@@ -90,24 +209,36 @@ const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 const BEYOND: usize = 64;
 
 thread_local! {
-    /// The database whose [`Db::transaction`] runs its work on this thread:
-    /// the address of its pool, or 0.
-    static WRITING: Cell<usize> = const { Cell::new(0) };
+    /// The databases this thread is writing to: the addresses of their pools.
+    static WRITING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Marks this thread, until dropped, in [`WRITING`].
-struct Writing;
+/// Marks this thread, until dropped, in [`WRITING`]. It stays on its thread.
+struct Writing(usize, PhantomData<*const ()>);
 
 impl Writing {
+    /// Refuses a write inside another one's work on the same database, which
+    /// would wait for itself.
+    fn check(database: usize) -> Result<(), DbError> {
+        if WRITING.with_borrow(|writing| writing.contains(&database)) {
+            return Err(DbError::Refused(
+                "a write inside another one's work on the same database would wait for itself; \
+                 write through the connection or transaction that is open"
+                    .to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
     fn to(database: usize) -> Self {
-        WRITING.set(database);
-        Self
+        WRITING.with_borrow_mut(|writing| writing.push(database));
+        Self(database, PhantomData)
     }
 }
 
 impl Drop for Writing {
     fn drop(&mut self) {
-        WRITING.set(0);
+        WRITING.with_borrow_mut(|writing| writing.retain(|database| *database != self.0));
     }
 }
 
@@ -131,8 +262,11 @@ impl std::fmt::Debug for Db {
 /// rolled back.
 pub struct Pooled {
     connection: Option<Connection>,
+    /// Whether it may write, which a pooled one may not.
+    writes: bool,
     pool: Arc<Pool>,
-    _out: tokio::sync::OwnedSemaphorePermit,
+    /// None for the one that writes, which there is always room for.
+    _out: Option<tokio::sync::OwnedSemaphorePermit>,
 }
 
 impl std::ops::Deref for Pooled {
@@ -158,12 +292,39 @@ impl Drop for Pooled {
             if !connection.is_autocommit() && connection.execute_batch("ROLLBACK").is_err() {
                 return;
             }
+            if self.writes && connection.pragma_update(None, "query_only", true).is_err() {
+                return;
+            }
             let mut idle = self.pool.idle.lock().unwrap_or_else(PoisonError::into_inner);
             // One opened past the pool's size is closed, not kept.
             if idle.len() < self.pool.size {
                 idle.push(connection);
             }
         }
+    }
+}
+
+/// The connection that writes, from [`Db::writer`]. The next writer waits
+/// until it is dropped. It cannot be sent to another thread, so a task that
+/// can (one given to `tokio::spawn`, a request's handler) cannot hold it
+/// over an `.await`.
+pub struct Writer {
+    // In the order they are dropped: the rollback, then the turn.
+    connection: Pooled,
+    _turn: Turn,
+    _writing: Writing,
+}
+
+impl std::ops::Deref for Writer {
+    type Target = Connection;
+    fn deref(&self) -> &Connection {
+        &self.connection
+    }
+}
+
+impl std::ops::DerefMut for Writer {
+    fn deref_mut(&mut self) -> &mut Connection {
+        &mut self.connection
     }
 }
 
@@ -235,10 +396,13 @@ impl Db {
             if !mode.eq_ignore_ascii_case("wal") && !mode.eq_ignore_ascii_case("memory") {
                 return Err(DbError::Task(format!("the database stayed in journal mode {mode}")));
             }
+            // Writers have a queue: see `Db::writer`.
+            connection.pragma_update(None, "query_only", true)?;
             Ok(connection)
         });
         let idle = (0..size).map(|_| open()).collect::<Result<Vec<_>, _>>()?;
         let reserved = open()?;
+        reserved.pragma_update(None, "query_only", false)?;
         // Short: a renewal that finds the database busy retries soon, and
         // gives up only when its lease is about to run out.
         reserved.busy_timeout(Duration::from_millis(250))?;
@@ -249,13 +413,16 @@ impl Db {
                 size,
                 running: Arc::new(tokio::sync::Semaphore::new(size)),
                 out: Arc::new(tokio::sync::Semaphore::new(size.saturating_add(BEYOND))),
-                writer: Arc::new(tokio::sync::Semaphore::new(1)),
+                writers: Mutex::default(),
+                thread: Mutex::default(),
                 reserved: Mutex::new(reserved),
             }),
         })
     }
 
-    /// Borrows a connection. When every pooled one is in use this opens
+    /// Borrows a connection to read with; [`Self::writer`] borrows one that
+    /// writes (migration, 2026-12: this one could, past the queue of the
+    /// others; now SQLite refuses it). When every pooled one is in use this opens
     /// another, closed when it is dropped, rather than wait for one: so it
     /// neither blocks the async worker it is called on nor deadlocks a
     /// caller that already holds a connection (`L9-F40`; it used to wait).
@@ -263,10 +430,6 @@ impl Db {
     /// The statements run on the calling thread. From async code prefer
     /// [`Self::run`], which moves them to the blocking pool and runs at most
     /// the pool's size at once.
-    ///
-    /// There is one writer at a time. A write on a connection had here while
-    /// the caller itself holds a write transaction on another waits for it
-    /// for 5 seconds, and then fails: write through the transaction.
     ///
     /// # Errors
     ///
@@ -282,13 +445,69 @@ impl Db {
                 self.pool.size.saturating_add(BEYOND)
             ))
         })?;
+        self.connection(Some(out))
+    }
+
+    fn connection(
+        &self,
+        out: Option<tokio::sync::OwnedSemaphorePermit>,
+    ) -> Result<Pooled, DbError> {
         let idle = || self.pool.idle.lock().unwrap_or_else(PoisonError::into_inner).pop();
         let connection = match idle() {
             Some(connection) => connection,
             // One may have come back while the open failed.
             None => (self.pool.open)().or_else(|error| idle().ok_or(error))?,
         };
-        Ok(Pooled { connection: Some(connection), pool: Arc::clone(&self.pool), _out: out })
+        let pool = Arc::clone(&self.pool);
+        Ok(Pooled { connection: Some(connection), writes: false, pool, _out: out })
+    }
+
+    /// This database, as [`WRITING`] names it.
+    fn address(&self) -> usize {
+        Arc::as_ptr(&self.pool).addr()
+    }
+
+    /// How many writes wait for their turn now: a number to watch, since one
+    /// that stays high says that some write takes long.
+    #[must_use]
+    pub fn writers_waiting(&self) -> usize {
+        self.pool.writers().waiting.len()
+    }
+
+    /// A connection that may write, for who has the turn. There is one at a
+    /// time, so the limit on readers does not hold it up.
+    fn writable(&self) -> Result<Pooled, DbError> {
+        let mut connection = self.connection(None)?;
+        connection.writes = true;
+        connection.pragma_update(None, "query_only", false)?;
+        Ok(connection)
+    }
+
+    /// Borrows the connection that writes, for synchronous code: a queue's
+    /// `enqueue`, a schema made at the start. It waits, on the calling
+    /// thread, for its turn after the writes asked for before it, as
+    /// [`Self::transaction`] and [`Self::write`] do without a thread: from
+    /// async code prefer those. Drop it before asking for anything else that
+    /// writes.
+    ///
+    /// # Errors
+    ///
+    /// Its turn did not come in 5 seconds (`SQLITE_BUSY`), this thread is
+    /// writing to this database already ([`DbError::Refused`]: that would
+    /// wait for itself), or SQLite could not open a connection.
+    pub fn writer(&self) -> Result<Writer, DbError> {
+        let database = self.address();
+        Writing::check(database)?;
+        let (give, given) = mpsc::sync_channel(1);
+        // One that gave up waiting drops the turn, which passes it on.
+        self.pool.in_turn(Box::new(move |turn| drop(give.send(turn))));
+        let turn = given.recv_timeout(BUSY_TIMEOUT).map_err(|_| {
+            DbError::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                Some("another writer of this database held it for 5 seconds".to_owned()),
+            ))
+        })?;
+        Ok(Writer { connection: self.writable()?, _turn: turn, _writing: Writing::to(database) })
     }
 
     /// Runs `work` on the connection reserved beside the pool: how a queue
@@ -299,8 +518,10 @@ impl Db {
         work(&self.pool.reserved.lock().unwrap_or_else(PoisonError::into_inner))
     }
 
-    /// Runs `work` with a connection on the blocking pool, at most the
-    /// pool's size at once; the rest wait without blocking a thread.
+    /// Runs `work` with a connection to read with on the blocking pool, at
+    /// most the pool's size at once; the rest wait without blocking a
+    /// thread. [`Self::write`] is the one that writes (migration, 2026-12:
+    /// this one could; now SQLite refuses it).
     ///
     /// # Errors
     ///
@@ -330,6 +551,84 @@ impl Db {
         .map_err(|error| DbError::Task(error.to_string()))?
     }
 
+    /// Runs `work` with the connection that writes, on the database's own
+    /// thread, in its turn (see [`Self::transaction`], which queues with it): for one
+    /// statement, or work that has its own transactions. When the caller is
+    /// dropped before its turn, as a request that ended drops its handler,
+    /// `work` does not run.
+    ///
+    /// # Errors
+    ///
+    /// `work` failed, or this is awaited inside another write's work, as for
+    /// [`Self::transaction`].
+    pub async fn write<T, F>(&self, work: F) -> Result<T, DbError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T, DbError> + Send + 'static,
+    {
+        self.queued(&RequestScope::default(), work).await
+    }
+
+    /// Runs `work` once those who asked to write before it are done, unless
+    /// `scope` has ended or the caller is gone by then.
+    async fn queued<T, F>(&self, scope: &RequestScope, work: F) -> Result<T, DbError>
+    where
+        T: Send + 'static,
+        F: FnOnce(&mut Connection) -> Result<T, DbError> + Send + 'static,
+    {
+        let database = self.address();
+        Writing::check(database)?;
+        let (say, mut said) = oneshot::channel();
+        // Set by the first of the two: the work that begins, or the caller
+        // that says its request ended before it did.
+        let settled = Arc::new(AtomicBool::new(false));
+        let (runtime, db) = (tokio::runtime::Handle::try_current().ok(), self.clone());
+        let (ended, begins) = (scope.clone(), Arc::clone(&settled));
+        self.pool.in_turn(Box::new(move |turn| {
+            let pool = Arc::clone(&turn.0);
+            let started = pool.on_its_thread(Box::new(move || {
+                // As on the blocking pool, where the work ran before.
+                let _runtime = runtime.as_ref().map(tokio::runtime::Handle::enter);
+                // The work's, not the caller's, who may be gone before the
+                // commit: held until after that, or the rollback.
+                let turn = turn;
+                if say.is_closed() {
+                    return;
+                }
+                if ended.is_cancelled() || begins.swap(true, Ordering::SeqCst) {
+                    drop(say.send(Err(DbError::Cancelled)));
+                    return;
+                }
+                let done = catch(false, || {
+                    let mut connection = db.writable()?;
+                    let _writing = Writing::to(database);
+                    work(&mut connection)
+                });
+                let done =
+                    done.unwrap_or_else(|payload| Err(DbError::Task(panic_message(&*payload))));
+                drop(turn);
+                drop(say.send(done));
+            }));
+            if let Err(error) = started {
+                rustnative_core::log::error(&format!(
+                    "rustnative-server: db: no thread to write on: {error}"
+                ));
+            }
+        }));
+        let gone = |_| DbError::Task("the thread that writes gave no answer".to_owned());
+        tokio::select! {
+            biased;
+            () = scope.cancelled() => {
+                if settled.swap(true, Ordering::SeqCst) {
+                    said.await.map_err(gone)?
+                } else {
+                    Err(DbError::Cancelled)
+                }
+            }
+            done = &mut said => done.map_err(gone)?,
+        }
+    }
+
     /// Runs `work` in a transaction tied to `scope`: committed if `work`
     /// succeeds while the request is still live, rolled back if it fails
     /// or the request has ended — as a component's tasks end with it.
@@ -339,20 +638,24 @@ impl Db {
     /// had committed in between (migration, 2026-12; use [`Self::run`] to
     /// only read).
     ///
-    /// The transactions of one `Db` and its clones run one at a time, in the
-    /// order they were asked for. One that waits holds no connection and no
+    /// The writes of one `Db` and its clones, these and those of
+    /// [`Self::write`] and [`Self::writer`], run one at a time, in the
+    /// order they were asked for. One that waits here holds no connection and no
     /// thread, so reads go on beside it. It waits as long as the request
     /// lives: the request's deadline is the limit. When the request ends or
     /// the caller is dropped before its turn, `work` does not run; once it
     /// runs, the next one waits until it has ended, whether or not its caller
-    /// is still there. Other processes, and writes through [`Self::run`] and
-    /// [`Self::get`], are not in this queue: for them a transaction waits up
+    /// is still there. `work` runs on a thread of the database's own, which
+    /// ends with the last clone, and not on the runtime's blocking pool
+    /// (migration, 2026-12): a runtime that shuts down does not wait for it,
+    /// and a process that ends before the commit has written nothing. Other processes, and lease renewals
+    /// ([`Self::reserved`]), are not in this queue: for them a write waits up
     /// to 5 seconds, and then fails.
     ///
     /// # Errors
     ///
     /// `work` failed, or [`DbError::Cancelled`]. [`DbError::Refused`] when it
-    /// is awaited inside the work of another transaction on this database, on
+    /// is awaited inside the work of another write on this database, on
     /// that work's own thread (`Handle::block_on`): it would wait for itself.
     /// Work that blocks on another thread or task which awaits one is not
     /// found, and never ends.
@@ -361,34 +664,12 @@ impl Db {
         T: Send + 'static,
         F: FnOnce(&rusqlite::Transaction<'_>) -> Result<T, DbError> + Send + 'static,
     {
-        let database = Arc::as_ptr(&self.pool).addr();
-        if WRITING.get() == database {
-            return Err(DbError::Refused(
-                "a transaction inside another one's work on the same database would wait for \
-                 itself; write through the one that is open"
-                    .to_owned(),
-            ));
-        }
-        let queued = Arc::clone(&self.pool.writer).acquire_owned();
-        let writer = tokio::select! {
-            biased;
-            () = scope.cancelled() => return Err(DbError::Cancelled),
-            writer = queued => writer.map_err(|error| DbError::Task(error.to_string()))?,
-        };
-        let scope = scope.clone();
-        self.run(move |connection| {
-            // The work's, not the caller's, who may be gone before the commit.
-            // First in, so last out: after the commit or the rollback.
-            let _writer = writer;
-            if scope.is_cancelled() {
-                return Err(DbError::Cancelled);
-            }
+        let ended = scope.clone();
+        self.queued(scope, move |connection| {
             let transaction =
                 connection.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let writing = Writing::to(database);
             let value = work(&transaction)?;
-            drop(writing);
-            if scope.is_cancelled() {
+            if ended.is_cancelled() {
                 transaction.rollback()?;
                 return Err(DbError::Cancelled);
             }
@@ -523,8 +804,6 @@ impl<R> Query<R> {
 #[cfg(test)]
 mod tests {
     use std::pin::pin;
-    use std::sync::atomic::AtomicBool;
-    use std::sync::mpsc;
     use std::task::{Context, Poll, Waker};
 
     use tokio::task::{JoinHandle, yield_now};
@@ -578,13 +857,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queued_writers_hold_no_turn_and_run_in_order() {
+    async fn queued_writers_hold_no_connection_and_run_in_order() {
         let (folder, db) = in_a_file("queue-order", 4);
         let (gate, first) = held(&db).await;
         let (scope, ran) = (RequestScope::default(), Arc::default());
         let queued: Vec<_> = (0..6).map(|number| write(&db, &scope, &ran, number)).collect();
         settle().await;
-        assert_eq!(db.pool.running.available_permits(), 3, "a queued writer holds a turn");
+        assert_eq!(db.pool.running.available_permits(), 4, "a writer holds up a read");
+        assert_eq!(db.pool.idle.lock().unwrap().len(), 3, "a queued writer holds a connection");
         drop(gate);
         first.await.unwrap().unwrap();
         for writer in queued {
@@ -626,10 +906,9 @@ mod tests {
         assert!(dropped.await.unwrap_err().is_cancelled());
         drop(gate);
         first.await.unwrap().unwrap();
-        // Every turn is back, so nothing runs any more.
-        drop(db.pool.running.acquire_many(4).await.unwrap());
-        assert!(ran.lock().unwrap().is_empty(), "it ran with its caller gone");
+        // Behind it in the queue, so once this has run it would have too.
         write(&db, &scope, &ran, 2).await.unwrap().unwrap();
+        assert_eq!(*ran.lock().unwrap(), [2], "it ran with its caller gone");
     }
 
     #[tokio::test]
@@ -648,24 +927,222 @@ mod tests {
         assert!(ran.lock().unwrap().is_empty());
     }
 
-    // It is first in the queue, and a read has the only connection.
+    // It has its turn before its caller, on this thread, is told of the end.
     #[tokio::test]
     async fn a_writer_whose_request_ends_before_it_begins_never_runs() {
         let db = Db::memory("queue-begun", 1).unwrap();
-        let (gate, opened) = mpsc::channel::<()>();
-        let reader = tokio::spawn({
-            let db = db.clone();
-            async move { db.run(move |_| Ok(opened.recv().is_err())).await }
-        });
-        settle().await;
+        let (gate, _first) = held(&db).await;
         let (scope, ran) = (RequestScope::default(), Arc::default());
         let ended = write(&db, &scope, &ran, 1);
         settle().await;
         scope.cancel();
         drop(gate);
-        assert!(reader.await.unwrap().unwrap());
-        assert!(matches!(ended.await.unwrap(), Err(DbError::Cancelled)));
+        // Behind it, and waited for without running a task here.
+        drop(db.writer().unwrap());
         assert!(ran.lock().unwrap().is_empty(), "it ran after its request had ended");
+        assert!(matches!(ended.await.unwrap(), Err(DbError::Cancelled)));
+    }
+
+    // Task 8.3 E6: jobs, sessions and the like waited for SQLite's lock,
+    // which is no queue.
+    #[tokio::test]
+    async fn every_way_to_write_waits_in_one_queue() {
+        let (folder, db) = in_a_file("queue-one", 4);
+        let (gate, first) = held(&db).await;
+        let (scope, ran) = (RequestScope::default(), Arc::<Mutex<Vec<u32>>>::default());
+        let note = |number| {
+            let ran = Arc::clone(&ran);
+            move || ran.lock().unwrap().push(number)
+        };
+        let one = write(&db, &scope, &ran, 1);
+        settle().await;
+        let two = tokio::spawn({
+            let (db, note) = (db.clone(), note(2));
+            async move {
+                let work = move |db: &mut Connection| {
+                    note();
+                    Ok(db.execute_batch("CREATE TABLE t (n INTEGER)")?)
+                };
+                db.write(work).await
+            }
+        });
+        settle().await;
+        let three = std::thread::spawn({
+            let (db, note) = (db.clone(), note(3));
+            move || {
+                let writer = db.writer().unwrap();
+                note();
+                writer.execute("INSERT INTO t VALUES (3)", []).unwrap()
+            }
+        });
+        while db.pool.writers().waiting.len() < 3 {
+            assert!(ran.lock().unwrap().is_empty(), "one went past the queue");
+            yield_now().await;
+        }
+        let four = write(&db, &scope, &ran, 4);
+        settle().await;
+        drop(gate);
+        for writer in [first, one, two, four] {
+            writer.await.unwrap().unwrap();
+        }
+        assert_eq!(three.join().unwrap(), 1);
+        assert_eq!(*ran.lock().unwrap(), [1, 2, 3, 4]);
+        drop(db);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    // So no write goes past the queue.
+    #[tokio::test]
+    async fn a_connection_had_to_read_does_not_write() {
+        fn insert(db: &mut Connection) -> Result<usize, DbError> {
+            Ok(db.execute("INSERT INTO t VALUES (1)", [])?)
+        }
+        let db = Db::memory("queue-reads-only", 1).unwrap();
+        db.writer().unwrap().execute_batch("CREATE TABLE t (n INTEGER)").unwrap();
+        // The pooled one, which has just written, and one past the pool.
+        for mut connection in [db.get().unwrap(), db.get().unwrap()] {
+            assert!(insert(&mut connection).unwrap_err().to_string().contains("Db::write"));
+            assert!(connection.execute_batch("BEGIN IMMEDIATE").is_err());
+        }
+        assert!(db.run(insert).await.unwrap_err().to_string().contains("Db::write"));
+        assert_eq!(db.write(insert).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_write_inside_another_ones_work_is_refused_at_once() {
+        let db = Db::memory("queue-writer-nested", 2).unwrap();
+        let other = Db::memory("queue-writer-nested-other", 2).unwrap();
+        let refused = |db: &Db| db.writer().map(drop).unwrap_err().to_string();
+        let held = db.writer().unwrap();
+        assert!(refused(&db).contains("would wait for itself"));
+        // Another database's writer does not take this one's mark.
+        drop(other.writer().unwrap());
+        assert!(refused(&db).contains("would wait for itself"));
+        drop(held);
+        let same = db.clone();
+        let inside = db.transaction(&RequestScope::default(), move |_| Ok(refused(&same))).await;
+        assert!(inside.unwrap().contains("would wait for itself"));
+        assert!(db.writer().is_ok(), "nor is a mark left");
+    }
+
+    // U51 D1, D3: the turn was given to work that then waited for a thread
+    // of the blocking pool, whose threads waited for the turn.
+    #[test]
+    fn a_write_needs_no_thread_of_a_blocking_pool_that_is_full() {
+        let mut runtime = tokio::runtime::Builder::new_current_thread();
+        let runtime = runtime.max_blocking_threads(1).build().unwrap();
+        runtime.block_on(async {
+            let db = Db::memory("queue-one-thread", 1).unwrap();
+            let scope = RequestScope::default();
+            // Held on another thread: on this one the next write would be
+            // refused, as one inside another.
+            let ((has, had), (release, released)) = (mpsc::channel(), mpsc::channel::<()>());
+            let holder = std::thread::spawn({
+                let db = db.clone();
+                move || {
+                    let held = db.writer().unwrap();
+                    has.send(()).unwrap();
+                    released.recv().unwrap_err();
+                    drop(held);
+                }
+            });
+            had.recv().unwrap();
+            let queued = db.transaction(&scope, |_| Ok(()));
+            let mut queued = pin!(queued);
+            assert!(queued.as_mut().poll(&mut Context::from_waker(Waker::noop())).is_pending());
+            // The pool's only thread now waits behind it.
+            let behind = tokio::task::spawn_blocking({
+                let db = db.clone();
+                move || db.writer().map(drop)
+            });
+            while db.writers_waiting() < 2 {
+                yield_now().await;
+            }
+            drop(release);
+            let (queued, behind) = tokio::join!(queued, behind);
+            holder.join().unwrap();
+            assert!(queued.is_ok(), "{queued:?}");
+            let behind = behind.unwrap();
+            assert!(behind.is_ok(), "it waited for a thread that waited for it: {behind:?}");
+        });
+    }
+
+    // U51 D1: every connection there may be is out, to readers.
+    #[tokio::test]
+    async fn a_write_has_a_connection_however_many_read() {
+        let db = Db::memory("queue-full", 1).unwrap();
+        let readers: Vec<_> = std::iter::from_fn(|| db.get().ok()).collect();
+        assert_eq!(readers.len(), 1 + BEYOND);
+        let written = db.write(|db| Ok(db.execute_batch("CREATE TABLE t (n INTEGER)")?)).await;
+        assert!(written.is_ok(), "{written:?}");
+        assert!(db.writer().is_ok());
+    }
+
+    // U51 D3: it has no owner but the pool.
+    #[tokio::test]
+    async fn the_thread_that_writes_starts_with_the_first_write_and_ends_with_the_pool() {
+        /// Says so when the thread it is kept on ends.
+        struct Ends(mpsc::Sender<()>);
+        impl Drop for Ends {
+            fn drop(&mut self) {
+                self.0.send(()).ok();
+            }
+        }
+        thread_local!(static ENDS: RefCell<Option<Ends>> = const { RefCell::new(None) });
+        let db = Db::memory("queue-thread", 1).unwrap();
+        drop(db.writer().unwrap());
+        assert!(db.pool.thread.lock().unwrap().is_none(), "started before there was work for it");
+        let (say, ended) = mpsc::channel();
+        let keep = |_: &mut Connection| {
+            ENDS.set(Some(Ends(say)));
+            Ok(())
+        };
+        db.write(keep).await.unwrap();
+        assert!(ended.try_recv().is_err(), "one thread for each write");
+        drop(db);
+        ended.recv().unwrap();
+    }
+
+    // U51 D4: the file may be what cannot be written.
+    #[test]
+    fn a_refused_write_names_the_causes_it_may_have() {
+        let shown = |code| {
+            let failure = rusqlite::ffi::Error::new(code);
+            DbError::Sqlite(rusqlite::Error::SqliteFailure(failure, None)).to_string()
+        };
+        let plain = shown(rusqlite::ffi::SQLITE_READONLY);
+        assert!(plain.contains("Db::write") && plain.contains("file is read-only"), "{plain}");
+        let moved = shown(rusqlite::ffi::SQLITE_READONLY_DBMOVED);
+        assert!(!moved.contains("Db::write"), "{moved}");
+    }
+
+    // The runtime's only thread waits behind a task that only it could poll.
+    #[tokio::test]
+    async fn a_writer_that_blocks_its_thread_does_not_wait_for_a_task_on_it() {
+        let db = Db::memory("queue-blocks", 2).unwrap();
+        let (gate, first) = held(&db).await;
+        let (scope, ran) = (RequestScope::default(), Arc::default());
+        let before = write(&db, &scope, &ran, 1);
+        settle().await;
+        drop(gate);
+        drop(db.writer().unwrap());
+        assert_eq!(*ran.lock().unwrap(), [1]);
+        first.await.unwrap().unwrap();
+        before.await.unwrap().unwrap();
+    }
+
+    // Each gave the turn back while it was being given: a call inside the
+    // last one's for each would run out of stack.
+    #[test]
+    fn a_long_queue_of_writers_that_are_gone_is_passed_over() {
+        let db = Db::memory("queue-gone", 1).unwrap();
+        let first = db.writer().unwrap();
+        for _ in 0..200_000 {
+            db.pool.in_turn(Box::new(drop));
+        }
+        drop(first);
+        assert!(!db.pool.writers().taken);
+        assert!(db.writer().is_ok());
     }
 
     #[tokio::test]
@@ -674,7 +1151,7 @@ mod tests {
         let (gate, first) = held(&db).await;
         first.abort();
         assert!(first.await.unwrap_err().is_cancelled());
-        assert_eq!(db.pool.writer.available_permits(), 0, "the lock is held, the place given up");
+        assert!(db.pool.writers().taken, "the lock is held, the place given up");
         let ran = Arc::default();
         let next = write(&db, &RequestScope::default(), &ran, 1);
         drop(gate);
@@ -695,7 +1172,7 @@ mod tests {
         drop(gate);
         first.await.unwrap().unwrap();
         assert!(matches!(panics.await.unwrap(), Err(DbError::Task(_))));
-        assert_eq!(db.pool.writer.available_permits(), 1, "its place was not given back");
+        assert!(!db.pool.writers().taken, "its place was not given back");
         let ran = Arc::default();
         write(&db, &scope, &ran, 1).await.unwrap().unwrap();
         assert_eq!(*ran.lock().unwrap(), [1]);
@@ -711,7 +1188,6 @@ mod tests {
         }
     }
 
-    // One blocking thread, so each piece of work runs where the last one did.
     #[test]
     fn a_transaction_awaited_inside_another_is_refused_and_does_not_hang() {
         let mut runtime = tokio::runtime::Builder::new_current_thread();
@@ -719,7 +1195,7 @@ mod tests {
             let scope = RequestScope::default();
             let db = Db::memory("queue-nested", 2).unwrap();
             let other = Db::memory("queue-nested-other", 2).unwrap();
-            db.get().unwrap().execute_batch("CREATE TABLE t (n INTEGER)").unwrap();
+            db.writer().unwrap().execute_batch("CREATE TABLE t (n INTEGER)").unwrap();
             let (same, another) = (db.clone(), other.clone());
             let (first, again, another) = db
                 .transaction(&scope, move |transaction| {
@@ -735,7 +1211,7 @@ mod tests {
             };
             assert_eq!(db.run(count).await.unwrap(), 1, "the outer one committed");
             assert_eq!(another, "waits", "another database has a queue of its own");
-            // Nor is the thread marked for good by work that panics.
+            // Nor is a mark left by work that panics.
             let work = |_: &rusqlite::Transaction<'_>| -> Result<(), DbError> { panic!("work") };
             assert!(db.transaction(&scope, work).await.is_err());
             let after = db.clone();

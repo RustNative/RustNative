@@ -198,12 +198,25 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
 - **Alarms.** An alarm (`set_alarm`) is recorded, so it fires through
   `fire_alarms` even after a restart. It is deleted only after its actor
   has handled it, and only if the actor did not set a new one meanwhile;
-  an alarm whose handler crashed is delivered again.
+  an alarm whose handler crashed is delivered again, after 2, 4, 8, …
+  seconds, an hour at most; setting it starts over. In
+  `LocalActorSystem`, what the handler stored, the alarm it set and the
+  end of the alarm are one transaction, so a second delivery finds the
+  state as it was before the first: its effect on the state happens once.
+  Until then a `put` in `alarm` is seen by the actor alone, so do nothing
+  there that relies on it being stored. An effect
+  outside (a mail, a request) may happen again: give it a key made from
+  the state. On the edge, whose store has no transactions, the state too
+  may see an alarm twice.
 - **Limits.** A mailbox holds at most 1024 messages and at most 10 000
   actors run at once (`LocalActorSystem::limits`); past either, `ask`
   answers with an error at once. A handler that panics answers with an
   error, and the actor restarts from its storage. A message sent as an
   idle actor is evicted is still handled.
+- **Time.** `with_clock` gives an actor system, an `EventRunner`,
+  `Operations` or a `LocalEngine` a clock that a test moves, in
+  milliseconds since the epoch. Leases are renewed on tokio's time, so a
+  test of one pauses that as well (`#[tokio::test(start_paused = true)]`).
 - **Two places.** `LocalActorSystem` is the single-process implementation,
   for development and single-node deployments. `edge::serve::<A>` runs the
   same actor on an edge host, an instance per request with its storage in

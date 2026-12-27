@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::export::Exporter;
-use crate::trace::{LogRecord, SpanRecord};
+use crate::trace::{Consent, LogRecord, SpanRecord};
 
 /// Keeps every span and log.
 #[derive(Debug, Clone, Default)]
@@ -27,10 +27,10 @@ impl MemoryExporter {
 }
 
 impl Exporter for MemoryExporter {
-    fn span(&self, _: &str, span: &SpanRecord) {
+    fn span(&self, _: &str, _: &Consent, span: &SpanRecord) {
         self.spans.lock().unwrap_or_else(PoisonError::into_inner).push(span.clone());
     }
-    fn log(&self, _: &str, log: &LogRecord) {
+    fn log(&self, _: &str, _: &Consent, log: &LogRecord) {
         self.logs.lock().unwrap_or_else(PoisonError::into_inner).push(log.clone());
     }
 }

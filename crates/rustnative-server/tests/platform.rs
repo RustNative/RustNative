@@ -494,7 +494,7 @@ struct Desk {
 impl Desk {
     fn new(name: &str, model: &str) -> Self {
         let db = Db::memory(name, 1).unwrap();
-        db.get().unwrap().execute_batch(model).unwrap();
+        db.writer().unwrap().execute_batch(model).unwrap();
         let schema = Schema::of(&db.get().unwrap()).unwrap();
         let admin = Admin::new(db.clone(), schema);
         Self::serving(db, admin)
@@ -820,7 +820,7 @@ async fn admin_audit_v1_is_still_appended_to() {
 #[tokio::test]
 async fn the_admin_surface_is_generated_and_guarded() {
     let db = Db::memory("admin", 1).unwrap();
-    db.get()
+    db.writer()
         .unwrap()
         .execute_batch(
             "CREATE TABLE notes (id INTEGER PRIMARY KEY, title TEXT NOT NULL, stars INTEGER);",

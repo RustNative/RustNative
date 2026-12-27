@@ -307,7 +307,7 @@ impl Workflow for Hangs {
 
 // Task 0.31: a runner that died holds its lease until it expires; then
 // another runner carries on, repeating the step's idempotency key.
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_dead_runners_lease_expires_and_another_runner_carries_on() {
     let keys = Arc::new(Mutex::new(Vec::new()));
     let clock = Arc::new(AtomicU64::new(1_000_000));
@@ -339,7 +339,7 @@ async fn a_dead_runners_lease_expires_and_another_runner_carries_on() {
 async fn fixture_v2_still_loads() {
     let reserved = Arc::new(AtomicU32::new(0));
     let db = Db::memory("workflow-journal-v2", 1).unwrap();
-    db.get().unwrap().execute_batch(include_str!("fixtures/workflow-journal-v2.sql")).unwrap();
+    db.writer().unwrap().execute_batch(include_str!("fixtures/workflow-journal-v2.sql")).unwrap();
     let clock = Arc::new(AtomicU64::new(2000));
     let engine =
         LocalEngine::new(db).unwrap().with_clock(clock).register(Fixture(Arc::clone(&reserved)));
@@ -375,7 +375,7 @@ impl Workflow for Fixture {
 async fn a_version_1_journal_resumes_after_the_migration() {
     let reserved = Arc::new(AtomicU32::new(0));
     let db = Db::memory("workflow-journal-v1", 1).unwrap();
-    db.get().unwrap().execute_batch(include_str!("fixtures/workflow-journal-v1.sql")).unwrap();
+    db.writer().unwrap().execute_batch(include_str!("fixtures/workflow-journal-v1.sql")).unwrap();
     let clock = Arc::new(AtomicU64::new(2000));
     let engine =
         LocalEngine::new(db).unwrap().with_clock(clock).register(Fixture(Arc::clone(&reserved)));
@@ -499,7 +499,7 @@ async fn execute(ops: &[Op], crash_at: u32, name: &str) -> (Option<Status>, Vec<
     let effects = Arc::new(Mutex::new(Vec::new()));
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let db = Db::memory(name, 1).unwrap();
-    db.get().unwrap().execute_batch("CREATE TABLE effects (op INTEGER NOT NULL)").unwrap();
+    db.writer().unwrap().execute_batch("CREATE TABLE effects (op INTEGER NOT NULL)").unwrap();
     let engine =
         LocalEngine::new(db.clone()).unwrap().with_clock(Arc::clone(&clock)).register(Program {
             effects: Arc::clone(&effects),
@@ -628,7 +628,7 @@ impl Workflow for SlowShip {
 // M1 (U14 review), L9-F51: a runner whose lease expired mid-step neither
 // records its step nor changes the status; the runner that claimed the
 // execution after it decides the outcome.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[tokio::test(start_paused = true)]
 async fn a_runner_that_lost_its_lease_changes_nothing() {
     let counters = Counters::default();
     let clock = Arc::new(AtomicU64::new(1_000_000));
@@ -674,7 +674,7 @@ impl Workflow for Contended {
             .step("pay", |key| async move {
                 runs.fetch_add(1, Ordering::SeqCst);
                 let (id, position) = key.rsplit_once(':').unwrap();
-                db.get()
+                db.writer()
                     .unwrap()
                     .execute(
                         "INSERT INTO _workflow_steps (workflow, position, name, result, ok)
@@ -710,4 +710,44 @@ async fn a_journal_key_conflict_interrupts_and_the_replay_takes_the_recorded_ste
     engine.run_until_idle().await;
     assert_eq!(engine.status("p").unwrap(), Some(Status::Completed("2".into())));
     assert_eq!(runs.load(Ordering::SeqCst), 1, "the recorded step was not run again");
+}
+
+/// Answers until when its execution is leased.
+struct Leased(Db);
+
+#[async_trait::async_trait]
+impl Workflow for Leased {
+    const KIND: &'static str = "leased";
+    type Input = ();
+    type Output = i64;
+
+    async fn run(&self, _: &mut WorkflowContext, (): ()) -> Result<i64, WorkflowError> {
+        let until = "SELECT lease_until FROM _workflows";
+        Ok(self.0.get().unwrap().query_row(until, [], |row| row.get(0)).unwrap())
+    }
+}
+
+// U51 D2: the clock was read before the wait for the writer, so a long wait
+// left a lease that another runner could take over at once.
+#[test]
+fn the_wait_for_the_writer_does_not_come_off_an_executions_lease() {
+    let db = Db::memory("workflow-late-claim", 4).unwrap();
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let engine = LocalEngine::new(db.clone())
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(Leased(db.clone()));
+    engine.start::<Leased>("late", &()).unwrap();
+    let (runner, held) = (engine.clone(), db.writer().unwrap());
+    let running = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(runner.run_until_idle());
+    });
+    while db.writers_waiting() == 0 {
+        std::thread::yield_now();
+    }
+    clock.fetch_add(50_000, Ordering::SeqCst);
+    drop(held);
+    running.join().unwrap();
+    assert_eq!(engine.status("late").unwrap(), Some(Status::Completed("1110000".into())));
 }

@@ -81,6 +81,9 @@ impl Migrations {
     /// Refuses a database that applied something else under one of these
     /// names (`L9-F24`).
     fn verify(&self, connection: &Connection) -> Result<(), DbError> {
+        if !Self::has(connection, |column| column == "checksum")? {
+            return Ok(());
+        }
         let mut statement =
             connection.prepare("SELECT checksum FROM _migrations WHERE name = ?1")?;
         for migration in &self.0 {
@@ -102,13 +105,24 @@ impl Migrations {
         Ok(())
     }
 
-    /// The applied migrations' names, in order.
+    /// Whether the record of migrations has such a column. It has none while
+    /// it does not exist, and no checksum from before 2026-12.
+    fn has(connection: &Connection, column: impl Fn(&str) -> bool) -> Result<bool, DbError> {
+        let columns = super::schema::columns(connection, "_migrations")?;
+        Ok(columns.iter().any(|present| column(&present.name)))
+    }
+
+    /// The applied migrations' names, in order. It writes nothing, so a
+    /// connection from [`Db::get`](super::Db::get) will do, on a database
+    /// that never had a migration too.
     ///
     /// # Errors
     ///
     /// SQLite refused.
     pub fn applied(connection: &Connection) -> Result<Vec<String>, DbError> {
-        Self::ensure_table(connection)?;
+        if !Self::has(connection, |_| true)? {
+            return Ok(Vec::new());
+        }
         let mut statement = connection.prepare("SELECT name FROM _migrations ORDER BY name")?;
         let names = statement
             .query_map([], |row| row.get(0))?
@@ -116,7 +130,7 @@ impl Migrations {
         Ok(names)
     }
 
-    /// What [`Self::apply`] would run: the dry run.
+    /// What [`Self::apply`] would run: the dry run, which writes nothing.
     ///
     /// # Errors
     ///
@@ -134,6 +148,7 @@ impl Migrations {
     /// A migration failed (it and the ones after it are not applied), or
     /// an applied one was edited since (nothing is applied).
     pub fn apply(&self, connection: &mut Connection) -> Result<Vec<String>, DbError> {
+        Self::ensure_table(connection)?;
         let pending = self.pending(connection)?.into_iter().cloned().collect::<Vec<_>>();
         for migration in &self.0 {
             connection.execute(

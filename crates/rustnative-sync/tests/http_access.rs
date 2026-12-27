@@ -17,7 +17,7 @@ use rustnative_server::{AppService, RequestContext, ServerApp};
 use rustnative_sync::http::HttpSync;
 use rustnative_sync::replica::{Access, SyncTransport as _};
 use rustnative_sync::{
-    Change, ConflictPolicy, Hlc, Pull, PullReply, Push, PushReply, Record, SyncServer,
+    Change, ConflictPolicy, Hlc, Pull, PullReply, Push, PushReply, Record, SyncServer, Wait, Waited,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -93,6 +93,10 @@ fn pull() -> Vec<u8> {
     .unwrap()
 }
 
+fn wait(collection: &str, epoch: u64) -> Vec<u8> {
+    serde_json::to_vec(&Wait { collection: collection.into(), since: 0, epoch }).unwrap()
+}
+
 fn changes(body: &[u8]) -> usize {
     match serde_json::from_slice::<PullReply>(body).unwrap() {
         PullReply::Changes { changes, .. } => changes.len(),
@@ -118,15 +122,48 @@ async fn each_request_reads_and_writes_as_its_principal() {
     let (_, body) = post(&service, "/_sync/pull", Some("alice"), pull()).await;
     assert_eq!(changes(&body), 1, "alice still reads only hers");
 
-    let wait = http::Request::builder()
-        .method("GET")
-        .uri("/_sync/wait?since=0&epoch=0")
-        .body(Bytes::new())
-        .unwrap();
-    assert_eq!(service.handle(wait, None).await.status().as_u16(), 401, "wait is signed in too");
+    let (status, _) = post(&service, "/_sync/wait", None, wait("notes", 0)).await;
+    assert_eq!(status, 401, "wait is signed in too");
 
     let (status, _) = post(&service, "/_sync/pull", None, pull()).await;
     assert_eq!(status, 401, "no principal, no sync");
+}
+
+// L9-F27, the rest: a wait is one collection's and one principal's, and its
+// answer carries the epoch. The clock is tokio's, paused: the 25 seconds of
+// the window pass once nothing else can happen.
+#[tokio::test(start_paused = true)]
+async fn a_wait_ends_when_its_principal_has_something_to_read() {
+    let service = Arc::new(service());
+    let ask = |user: &'static str, collection: &'static str, epoch| {
+        let service = Arc::clone(&service);
+        async move {
+            let body = wait(collection, epoch);
+            let (status, body) = post(&service, "/_sync/wait", Some(user), body).await;
+            assert_eq!(status, 200);
+            serde_json::from_slice::<Waited>(&body).unwrap()
+        }
+    };
+    let second = std::time::Duration::from_secs(1);
+    let answer = tokio::time::timeout(second, ask("alice", "notes", 0)).await;
+    let Waited { epoch, sequence } = answer.expect("another epoch is answered at once");
+    assert_eq!(sequence, 0);
+    assert_ne!(epoch, 0, "and named");
+
+    let waiting = [("alice", "notes"), ("mallory", "notes"), ("alice", "unserved")]
+        .map(|(user, collection)| tokio::spawn(ask(user, collection, epoch)));
+    // Until all three wait.
+    tokio::time::sleep(second).await;
+    let (status, _) = post(&service, "/_sync/push", Some("alice"), push()).await;
+    assert_eq!(status, 200);
+    let [alice, mallory, unserved] = waiting;
+    let told = tokio::time::timeout(second, alice).await.expect("alice is told at once");
+    assert_eq!(told.unwrap(), Waited { epoch, sequence: 1 });
+    tokio::time::sleep(22 * second).await;
+    assert!(!mallory.is_finished() && !unserved.is_finished(), "they wait out the window");
+    let nothing = Waited { epoch, sequence: 0 };
+    assert_eq!(mallory.await.unwrap(), nothing, "mallory learns nothing");
+    assert_eq!(unserved.await.unwrap(), nothing);
 }
 
 /// A server that answers every request with a value of the wrong type.
@@ -145,7 +182,7 @@ async fn an_answer_that_does_not_decode_is_not_quoted() {
     let sync = HttpSync::new(Arc::new(Odd), "https://api.example", vec![]);
     let pull = Pull { collection: "notes".into(), since: 0, filter: None, version: 1, epoch: 0 };
     let pulled = sync.pull(pull).await.unwrap_err().to_string();
-    let waited = sync.wait(0, 0).await.unwrap_err().to_string();
+    let waited = sync.wait("notes", 0, 0).await.unwrap_err().to_string();
     for error in [pulled, waited] {
         assert!(error.contains("Data error at line 1") && !error.contains("typed"), "{error}");
     }

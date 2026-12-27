@@ -117,11 +117,12 @@ async fn a_web_push_endpoint_outside_the_provider_list_is_never_sent_to() {
 #[test]
 fn an_app_configured_allow_list_admits_its_own_push_service() {
     let endpoint = "https://push.example.net/send/abc";
-    let own = vapid().with_hosts(["push.example.net"]);
+    let own = vapid().with_hosts(["push.example.net"]).unwrap();
     assert!(own.request(&subscription(endpoint), b"hi", 60).is_ok());
     // Replacing the list drops the providers; extending it keeps them.
     assert!(own.request(&subscription("https://fcm.googleapis.com/fcm/send/x"), b"", 60).is_err());
-    let extended = vapid().with_hosts(WEB_PUSH_PROVIDERS.into_iter().chain(["*.example.net"]));
+    let extended =
+        vapid().with_hosts(WEB_PUSH_PROVIDERS.into_iter().chain(["*.example.net"])).unwrap();
     assert!(extended.request(&subscription(endpoint), b"hi", 60).is_ok());
     assert!(
         extended.request(&subscription("https://fcm.googleapis.com/fcm/send/x"), b"", 60).is_ok()
@@ -129,6 +130,48 @@ fn an_app_configured_allow_list_admits_its_own_push_service() {
     // A wildcard is for subdomains only, and never relaxes TLS.
     assert!(extended.request(&subscription("https://example.net/x"), b"", 60).is_err());
     assert!(extended.request(&subscription("http://push.example.net/x"), b"", 60).is_err());
+}
+
+// U13 review, minor: `*.com` was taken, and sent the VAPID token to anyone.
+#[test]
+fn a_host_pattern_that_is_no_name_or_covers_a_top_level_domain_is_refused() {
+    let long = |labels: usize| format!("{}example.net", "a.".repeat(labels));
+    for pattern in [
+        "*.com",
+        "*.",
+        "*",
+        "",
+        "*.*.example.net",
+        "push.*.net",
+        "push.example.net.",
+        "*.example.net.",
+        "https://push.example.net",
+        "push.example.net:443",
+        "10.0.0.1",
+        "*.0.0.1",
+        "püsh.example",
+        &long(122),
+    ] {
+        let refused = vapid().with_hosts(["push.example.net", pattern]).map(drop).unwrap_err();
+        assert!(refused.to_string().contains(&format!("{pattern:?}")), "{refused}");
+    }
+    for pattern in ["*.example.net", "Push.Example.NET", "*.xn--psh-hoa.example", &long(121)] {
+        assert!(vapid().with_hosts([pattern]).is_ok(), "{pattern}");
+    }
+}
+
+// U13 review, minor: these forms of a host had no test.
+#[test]
+fn an_endpoint_s_host_is_an_ascii_name_of_at_most_253_bytes_without_a_trailing_dot() {
+    let own = vapid().with_hosts(["*.example.net"]).unwrap();
+    let long = |labels: usize| format!("{}example.net", "a.".repeat(labels));
+    let admits = |host: &str| own.authorization(&format!("https://{host}/send")).is_ok();
+    assert!(admits("xn--psh-hoa.example.net"));
+    assert!(!admits("püsh.example.net"));
+    assert!(!admits("push.example.net."));
+    assert_eq!(long(121).len(), 253);
+    assert!(admits(&long(121)));
+    assert!(!admits(&long(122)));
 }
 
 // L9-F15

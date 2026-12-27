@@ -516,7 +516,7 @@ pub mod local {
             let id = self.id;
             context
                 .db
-                .run(move |connection| {
+                .write(move |connection| {
                     connection
                         .execute("UPDATE notes SET indexed = 1 WHERE id = ?1", [id])
                         .map_err(DbError::from)
@@ -540,7 +540,7 @@ pub mod local {
         /// SQLite refused.
         pub fn open(path: &str) -> Result<Self, DbError> {
             let db = Db::open(path, 4)?;
-            let connection = db.get()?;
+            let connection = db.writer()?;
             connection.execute_batch(
                 "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, title TEXT NOT NULL, indexed INTEGER NOT NULL DEFAULT 0);",
@@ -598,7 +598,7 @@ pub mod local {
         }
 
         pub(crate) fn add(&self, owner: i64, title: &str) -> Result<Note, ServerError> {
-            let connection = self.db.get()?;
+            let connection = self.db.writer()?;
             connection
                 .execute("INSERT INTO notes (owner, title) VALUES (?1, ?2)", (owner, title))
                 .map_err(internal)?;

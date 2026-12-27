@@ -78,8 +78,8 @@ fn working_time(deadline: Duration) -> Duration {
 /// [`crate::RequestScope::is_cancelled`] says so to work that asks.
 /// **Not stopped:** a handler that blocks this thread instead of waiting (a
 /// long computation, a blocking read) — nothing else runs until it is done —
-/// and work already on the blocking pool (`Db::run`), which goes on until it
-/// ends or the host stops the process, and is not waited for.
+/// and work already on another thread (`Db::run`, `Db::write`), which goes on
+/// until it ends or the host stops the process, and is not waited for.
 #[must_use]
 pub fn answer(
     service: &AppService,

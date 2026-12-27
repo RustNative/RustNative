@@ -13,7 +13,8 @@
 conventions (`rustnative_observe::conventions`).
 
 ```rust
-let tracer = Tracer::new("notes", &telemetry, vec![Box::new(StdoutExporter)]).allowing(&["rows"]);
+let stdout = StdoutExporter::new()?;
+let tracer = Tracer::new("notes", &telemetry, vec![Box::new(stdout)]).allowing(&["rows"]);
 let span = tracer.span("open notes", None).attribute(conventions::COMPONENT, "NoteList");
 tracer.log(Level::Info, "loaded", &[("rows", 12.into())], span.context());
 ```
@@ -52,12 +53,23 @@ it writes nothing, not even to standard output.
     the CSRF check is an answer. One with a status of 500 or more is a
     failure on the server's span, not on the client's.
 - **Exporters.**
-  - `StdoutExporter` and `FileExporter` write one JSON object per line.
+  - `StdoutExporter` and `FileExporter` write one JSON object per line, on
+    a thread of their own, so a slow disk holds up no request. Each holds at
+    most 4096 records and 4 MiB; a record that finds no room is lost.
+    Withdrawing consent drops what is held. Dropping the exporter writes the
+    rest, for five seconds at most; call `flush(limit)` before
+    `std::process::exit`. It answers `false` when the time was up, or when a
+    record was lost since the flush before on the same thread, so each
+    thread that asks is told of a loss once, by a flush whose time was not
+    up (on a pool's threads, compare `lost()` instead).
     `FileExporter::open(path, max_bytes)` replaces a full file and keeps the
     one before as `<path>.1`; `lost()` counts what it could not write. Only
     a regular file is replaced: a link or `/dev/stdout` grows without a
-    limit. The new file has the old one's permissions. Give each file one
-    exporter.
+    limit. The new file has the old one's permissions. A
+    second exporter on a file is refused, by the process that has it open
+    and on Windows by every other one; on Linux give each process a file of
+    its own. One dropped while its disk is stuck keeps the file after those
+    five seconds, until the disk answers.
   - `OtlpExporter` sends spans and logs to an OpenTelemetry collector over
     OTLP/HTTP from one task on the executor it is given
     (`TokioExecutor::shared()` in an application or a server): a full batch
@@ -68,11 +80,13 @@ it writes nothing, not even to standard output.
       room is lost.
     - When the collector is away or answers 429, 502, 503 or 504, the batch
       is tried again after a wait that doubles from five seconds to five
-      minutes, shortened at random. `Retry-After` in seconds is kept to, up
-      to five minutes. A batch that has failed for half an hour, and
+      minutes, shortened at random. `Retry-After`, in seconds or as a date,
+      is kept to, up to five minutes. A batch that has failed for half an hour, and
       sixteen times, is given up: after 30 to 75 minutes by the waits,
       however often `flush` cuts one short. Records that came after it are
-      not lost with it. Another answer refuses a batch at once.
+      not lost with it. A batch that is too large (413) is sent again in
+      halves; one record that is too large alone is refused. Another answer
+      refuses a batch at once.
     - One task sends both signals for every service: a request for spans
       that hangs holds up the logs, and a busy service can fill a queue for
       the others.
@@ -84,12 +98,20 @@ it writes nothing, not even to standard output.
       instead of waiting.
     - A request that arrived but was not answered is sent again, so the
       collector may see a batch, or a report of losses, twice.
+    - Give it the `Telemetry` its tracers have. It loses the records of a
+      tracer with another one, and `lost()` counts them.
   - `MemoryExporter` is for tests.
+  - An exporter of your own gets the `Consent` each record was made under.
+    If it keeps the record, it keeps that too and asks `is_current()` before
+    the record goes out.
 - **Lost records are told of.** When `FileExporter` or `OtlpExporter` lost
   records, what it next exports carries a warning with how many, under
   `rustnative.telemetry.lost`. `OtlpExporter` sends it to `/v1/logs`, one
   for each service, within five seconds of the loss if the collector
-  answers; if it refuses, the report goes with the next logs.
+  answers; if it refuses, the report goes with the next logs. In a file or
+  on standard output, losses after the last record that is written are in no
+  line: only `flush` and `lost()` tell of them, so ask before you drop the
+  exporter.
 - **Metrics.** `Metrics` holds counters and histograms, rendered in the
   Prometheus text format: `metrics.counter("jobs_total", &[("kind",
   "mail")])?`. Names and labels are `&'static str`, as what a record says

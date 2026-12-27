@@ -33,7 +33,8 @@ use rustnative_server::serverless::path::{self, ActorPath};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-use crate::actor::{Actor, ActorContext, Backend, Storage, now_ms};
+use crate::actor::{Actor, ActorContext, Backend, Storage};
+use crate::clock::WallClock;
 
 /// Who may send a message to an actor: given the actor id and the
 /// request's `Authorization` header, whether the request may go through.
@@ -99,7 +100,7 @@ where
             // The alarm is cleared only after it has been handled, and only
             // if the actor did not set another meanwhile: a storage error
             // (503) leaves it for the scheduler's next call.
-            let at = match backend.due_alarm(id, now_ms()) {
+            let at = match backend.due_alarm(id, WallClock::SYSTEM.now_i64()) {
                 Ok(Some(at)) => at,
                 Ok(None) => return (200, serde_json::json!({ "fired": false }).to_string()),
                 Err(failure) => return error(503, &failure.to_string()),
