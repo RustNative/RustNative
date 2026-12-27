@@ -28,7 +28,7 @@ use rustnative_observe::server::{Caller, RequestSpan, middleware};
 use rustnative_observe::trace::MAX_TEXT;
 use rustnative_observe::{
     Consent, Exporter, FileExporter, Flushed, Level, LogRecord, Metrics, OtlpExporter, SpanContext,
-    SpanKind, SpanRecord, Telemetry, TracedHttp, Tracer,
+    SpanKind, SpanRecord, StdoutExporter, Telemetry, TracedHttp, Tracer,
 };
 use rustnative_server::local::InProcess;
 use rustnative_server::{RequestContext, ServerApp, ServerError, get, post};
@@ -622,6 +622,61 @@ async fn no_exporter_is_reached_without_consent() {
     let written = std::fs::metadata(&path).unwrap().len();
     remove_log(&path);
     assert_eq!(written, 0, "no file write either");
+}
+
+/// Set for the process that [`standard_output_gets_nothing_without_consent`]
+/// starts: this test binary again, whose standard output it reads.
+const WRITES_TO_STDOUT: &str = "RUSTNATIVE_OBSERVE_STDOUT";
+
+#[test]
+fn standard_output_gets_nothing_without_consent() {
+    let name = "standard_output_gets_nothing_without_consent";
+    if std::env::var_os(WRITES_TO_STDOUT).is_some() {
+        return write_to_stdout();
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture"])
+        .env(WRITES_TO_STDOUT, "1")
+        .output()
+        .unwrap();
+    let written = String::from_utf8(output.stdout).unwrap();
+    assert!(output.status.success(), "{written}{}", String::from_utf8_lossy(&output.stderr));
+    // The records of the exporter among the lines of the test's own. The name
+    // of the test is on the line that the first record is written to.
+    let records: Vec<&str> =
+        written.lines().filter_map(|line| line.get(line.find("{\"")?..)).collect();
+    let named = |name: &str| records.iter().filter(|record| record.contains(name)).count();
+    assert_eq!((named("with consent"), named("without")), (2, 0), "{written}");
+    assert_eq!(records.len(), 2, "nothing else: {written}");
+}
+
+/// What the process above does: a span and a log record with consent, and the
+/// rest without it.
+fn write_to_stdout() {
+    let telemetry = Telemetry::from_state(None);
+    let stdout = Arc::new(StdoutExporter::new().unwrap());
+    let written = || assert!(stdout.flush(Duration::from_secs(60)));
+    let tracer = Tracer::new("app", &telemetry, vec![Box::new(Arc::clone(&stdout))]);
+    drop(tracer.span("without: never given", None));
+    tracer.log(Level::Info, "without: never given", &[], None);
+    telemetry.set_consent(true);
+    let given = telemetry.given().unwrap();
+    drop(tracer.span("with consent", None));
+    tracer.log(Level::Info, "with consent", &[], None);
+    written(); // a record that still waits is dropped with the consent
+    let late = tracer.span("without: ended after", None);
+    telemetry.set_consent(false);
+    drop(late);
+    tracer.log(Level::Info, "without: withdrawn", &[], None);
+    // Handed over by something other than a tracer, under the consent that
+    // was withdrawn.
+    let kept = MemoryExporter::default();
+    let direct = self::tracer("app", &kept);
+    drop(direct.span("without: direct", None));
+    direct.log(Level::Info, "without: direct", &[], None);
+    stdout.span("app", &given, &kept.spans()[0]);
+    stdout.log("app", &given, &kept.logs()[0]);
+    written();
 }
 
 // L9-F33
