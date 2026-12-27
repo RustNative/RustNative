@@ -806,7 +806,7 @@ fn powershell_line(command: &str) -> Option<String> {
 /// A Linux process's usage from its `/proc` directory: `VmRSS`, `VmHWM`,
 /// and `Threads` from `status`, and the entries of `fd`.
 fn usage_linux(process: &Path) -> Option<Usage> {
-    let status = std::fs::read_to_string(process.join("status")).ok()?;
+    let status = status_linux(process)?;
     let descriptors = std::fs::read_dir(process.join("fd")).ok()?.count();
     let handles = f64::from(u32::try_from(descriptors).unwrap_or(u32::MAX));
     Some(Usage {
@@ -815,6 +815,13 @@ fn usage_linux(process: &Path) -> Option<Usage> {
         handles,
         threads: status_field(&status, "Threads:")?,
     })
+}
+
+/// The `status` of a Linux process's `/proc` directory. The name in it is cut
+/// as in [`comm`], so it may not be UTF-8.
+fn status_linux(process: &Path) -> Option<String> {
+    let status = std::fs::read(process.join("status")).ok()?;
+    Some(String::from_utf8_lossy(&status).into_owned())
 }
 
 /// `pid` as macOS' own tools tell it.
@@ -869,19 +876,23 @@ fn peak_memory_mb(name: &str) -> Option<f64> {
     Some(bytes / (1024.0 * 1024.0))
 }
 
-/// The largest `VmHWM` among running processes named `name` (the kernel
-/// keeps the first 15 bytes of a name in `comm`).
+/// What Linux keeps of the name of a process: its first 15 bytes, though they
+/// may end inside a character.
+fn comm(name: &str) -> &[u8] {
+    &name.as_bytes()[..name.len().min(15)]
+}
+
+/// The largest `VmHWM` among running processes named `name`.
 fn peak_resident_linux(name: &str) -> Option<f64> {
-    let comm: String = name.chars().take(15).collect();
     std::fs::read_dir("/proc")
         .ok()?
         .flatten()
         .filter(|entry| {
-            std::fs::read_to_string(entry.path().join("comm"))
-                .is_ok_and(|found| found.trim_end() == comm)
+            std::fs::read(entry.path().join("comm"))
+                .is_ok_and(|found| found.strip_suffix(b"\n") == Some(comm(name)))
         })
         .filter_map(|entry| {
-            let status = std::fs::read_to_string(entry.path().join("status")).ok()?;
+            let status = status_linux(&entry.path())?;
             Some(status_field(&status, "VmHWM:")? / 1024.0)
         })
         .reduce(f64::max)
@@ -1015,12 +1026,46 @@ fn serverless(root: &Path) -> Result<BTreeMap<String, f64>> {
 mod tests {
     use super::*;
 
+    // 9.1.1: the name was cut after 15 characters, and the kernel cuts it after
+    // 15 bytes.
+    #[test]
+    fn a_process_is_known_by_the_bytes_the_kernel_keeps_of_its_name() {
+        assert_eq!(comm("web-notes-lambda"), b"web-notes-lambd");
+        assert_eq!(comm("sleep"), b"sleep");
+        assert_eq!(comm("fourteen-bytesé"), b"fourteen-bytes\xC3", "inside the character");
+    }
+
+    // Its name, cut inside a character, is in its `status` too.
+    #[test]
+    fn a_process_whose_name_ends_inside_a_character_has_a_usage_on_linux() {
+        let process =
+            std::env::temp_dir().join(format!("rustnative-bench-status-{}", std::process::id()));
+        std::fs::create_dir_all(process.join("fd")).unwrap();
+        std::fs::write(process.join("fd/0"), "").unwrap();
+        let status =
+            b"Name:\tfourteen-bytes\xC3\nVmHWM:\t 4096 kB\nVmRSS:\t 2048 kB\nThreads:\t3\n";
+        std::fs::write(process.join("status"), status).unwrap();
+        let usage = usage_linux(&process);
+        std::fs::remove_dir_all(&process).unwrap();
+        let usage = usage.unwrap();
+        assert_eq!((usage.resident_mb, usage.peak_resident_mb), (2.0, Some(4.0)));
+        assert_eq!((usage.handles, usage.threads), (1.0, 3.0));
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_running_process_s_peak_memory_is_read_on_linux() {
-        let name = std::fs::read_to_string("/proc/self/comm").unwrap();
-        let peak = peak_resident_linux(name.trim_end()).unwrap();
-        assert!(peak > 0.0, "this test process has a peak resident set: {peak}");
+        use std::os::unix::process::CommandExt;
+        // Its name is longer than what the kernel keeps, which ends inside `é`.
+        let name = format!("peak-{:09}é-of-a-process", std::process::id() % 1_000_000_000);
+        let link = std::env::temp_dir().join(&name);
+        std::os::unix::fs::symlink("/bin/sleep", &link).unwrap();
+        let mut running = Command::new(&link).arg0("sleep").arg("60").spawn().unwrap();
+        let peak = peak_resident_linux(&name);
+        running.kill().unwrap();
+        running.wait().unwrap();
+        std::fs::remove_file(&link).unwrap();
+        assert!(peak.unwrap() > 0.0, "{peak:?}");
         assert_eq!(peak_resident_linux("no-such-process-anywhere"), None);
     }
 

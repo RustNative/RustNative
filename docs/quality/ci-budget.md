@@ -36,7 +36,7 @@ figure. A job's `timeout-minutes` caps it whatever the estimate says.
 | build + test (windows) | 14.7 | measured; the slowest job |
 | Android backend (emulator) | 8.0 | measured |
 | build + test (ubuntu) | 7.9 | measured |
-| budgets (7 legs) | 2.4–7.1 each | measured |
+| budgets (8 legs) | 2.4–7.1 each | measured |
 | every other existing job | ≤ 2.1 each | measured |
 | fuzz smoke (18 legs, U23) | ~4 each (build + 60 s) | estimate |
 | feature combinations (2 legs) | ~25 | estimate: 111 `cargo check`s on Ubuntu |

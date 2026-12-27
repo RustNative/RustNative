@@ -549,6 +549,11 @@ jobs:
             # sizes (no symbol table in the binary) and its peak working set.
             os: windows-latest
             bench: cargo run --release -p rustnative-cli -- bench --target serverless --check
+          - target: serverless-linux
+            # Not held to the budgets of a Windows build: that the function's
+            # peak memory is found by its name in `/proc`.
+            os: ubuntu-latest
+            bench: cargo run --release -p rustnative-cli -- bench --target serverless && jq -e .verdicts.lambda_memory_mb.measured target/budget-report.json
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
