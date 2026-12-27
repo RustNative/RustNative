@@ -52,8 +52,14 @@ pub const PASTE_TIMEOUT: Duration = Duration::from_millis(500);
 pub const MAX_PASTE_CHUNK: usize = 1 << 20;
 
 /// The longest control sequence held while waiting for its final byte; a
-/// longer run is dropped. Real ones are a few dozen bytes.
+/// longer one is dropped, up to and with that byte. Real ones are a few
+/// dozen bytes.
 pub const MAX_SEQUENCE: usize = 256;
+
+/// The longest string (OSC, DCS, …) held while waiting for its end: a
+/// clipboard, in base64. A longer one is dropped, up to and with its end:
+/// none of it is ever typed.
+const MAX_STRING: usize = 1 << 20;
 
 /// Whether a key event is a press, an auto-repeat, or a release (the last
 /// two only from terminals that report them).
@@ -189,9 +195,65 @@ pub enum InputEvent {
 pub struct Decoder {
     buffer: Vec<u8>,
     paste: Option<Vec<u8>>,
+    /// The sequence that grew too long, whose rest is dropped as it comes.
+    dropping: Option<TooLong>,
+    /// How far the unfinished string the buffer starts with was searched
+    /// for its end.
+    searched: usize,
 }
 
 const PASTE_END: &[u8] = b"\x1b[201~";
+
+/// A sequence longer than the decoder holds.
+#[derive(Debug, Clone, Copy)]
+enum TooLong {
+    /// OSC, DCS, APC, or PM: up to BEL or ST.
+    String,
+    /// CSI: up to its final byte.
+    Control,
+}
+
+impl TooLong {
+    /// How many of `bytes` are still part of the sequence, and whether it
+    /// ended there: with its own end, or before a byte that cannot be in it
+    /// (an `ESC` starts the next one).
+    fn rest(self, bytes: &[u8], flush: bool) -> (usize, bool) {
+        let end = bytes.iter().position(|byte| match self {
+            Self::String => matches!(byte, 0x07 | 0x1B),
+            Self::Control => !(0x20..=0x3F).contains(byte),
+        });
+        let Some(end) = end else { return (bytes.len(), flush) };
+        match (self, bytes[end], bytes.get(end + 1)) {
+            (Self::String, 0x07, _) | (Self::Control, 0x40..=0x7E, _) => (end + 1, true),
+            (Self::String, _, Some(b'\\')) => (end + 2, true),
+            // Whether the `ESC` starts its end, the next byte says.
+            (Self::String, _, None) => (end, flush),
+            _ => (end, true),
+        }
+    }
+}
+
+/// Whether the unfinished string `bytes` starts with can be a terminal's
+/// reply, by its third byte: an OSC one starts with its number, a DCS one
+/// with a parameter, a private marker, or an intermediate, a graphics one
+/// with `G`. Anything else is Alt and a key, and the keys after it.
+const fn can_be_reply(bytes: &[u8]) -> bool {
+    matches!(
+        bytes,
+        [0x1B, b']', b'0'..=b'9', ..]
+            | [0x1B, b'P', b'0'..=b'9' | b'>' | b'!' | b'$' | b'+', ..]
+            | [0x1B, b'_', b'G', ..]
+    )
+}
+
+/// What a string that never got its end was: a reply, dropped, or keys.
+fn cut_short(bytes: &[u8]) -> Parsed {
+    if can_be_reply(bytes) {
+        Parsed::Done(bytes.len(), Vec::new())
+    } else {
+        Parsed::Done(2, vec![alt(printable(char::from(bytes[1])))])
+    }
+}
 
 enum Parsed {
     /// Consumed this many bytes, producing these events.
@@ -381,11 +443,13 @@ impl Decoder {
     }
 
     /// How long after the last bytes arrived [`Decoder::flush`] is due:
-    /// [`PASTE_TIMEOUT`] while a paste is open, [`ESCAPE_TIMEOUT`] while a
-    /// sequence is unfinished, and `None` when nothing is held.
+    /// [`PASTE_TIMEOUT`] while a paste is open, or a string that can be a
+    /// reply (a clipboard is as long as a paste, and is never to be typed),
+    /// [`ESCAPE_TIMEOUT`] while another sequence is unfinished, and `None`
+    /// when nothing is held.
     #[must_use]
     pub fn pending_timeout(&self) -> Option<Duration> {
-        if self.paste.is_some() {
+        if self.paste.is_some() || self.dropping.is_some() || can_be_reply(&self.buffer) {
             Some(PASTE_TIMEOUT)
         } else if self.buffer.is_empty() {
             None
@@ -409,6 +473,7 @@ impl Decoder {
             events.push(paste_event(&paste));
         }
         events.extend(self.drain(true));
+        self.dropping = None;
         events
     }
 
@@ -416,6 +481,15 @@ impl Decoder {
         let mut events = Vec::new();
         let mut at = 0;
         while at < self.buffer.len() {
+            if let Some(sequence) = self.dropping {
+                let (length, ended) = sequence.rest(&self.buffer[at..], flush);
+                at += length;
+                if ended {
+                    self.dropping = None;
+                    continue;
+                }
+                break;
+            }
             if let Some(paste) = &mut self.paste {
                 let rest = &self.buffer[at..];
                 if let Some(end) = rest.windows(PASTE_END.len()).position(|w| w == PASTE_END) {
@@ -542,8 +616,12 @@ impl Decoder {
     /// OSC, DCS, APC, and PM strings, up to BEL or ST.
     fn string(&mut self, at: usize, flush: bool) -> Parsed {
         let bytes = &self.buffer[at..];
-        let mut index = 2;
+        let mut index = std::mem::take(&mut self.searched).max(2);
         while index < bytes.len() {
+            if index > MAX_STRING {
+                self.dropping = Some(TooLong::String);
+                return Parsed::Done(index, Vec::new());
+            }
             if bytes[index] == 0x07 {
                 let body = bytes[2..index].to_vec();
                 return Parsed::Done(index + 1, reply_of(bytes[1], &body));
@@ -555,29 +633,32 @@ impl Decoder {
                         return Parsed::Done(index + 2, reply_of(bytes[1], &body));
                     }
                     None if !flush => return Parsed::Incomplete,
-                    _ => return Parsed::Done(index, Vec::new()),
+                    _ => return cut_short(&bytes[..index]),
                 }
             }
             index += 1;
         }
-        if flush || bytes.len() > 1 << 20 {
-            Parsed::Done(bytes.len(), Vec::new())
-        } else {
-            Parsed::Incomplete
+        if flush {
+            return cut_short(bytes);
         }
+        self.searched = index;
+        Parsed::Incomplete
     }
 
     fn csi(&mut self, at: usize, flush: bool) -> Parsed {
         let bytes = &self.buffer[at..];
         let mut index = 2;
-        while index < bytes.len() && (0x20..=0x3F).contains(&bytes[index]) {
+        while index < bytes.len() && index <= MAX_SEQUENCE && (0x20..=0x3F).contains(&bytes[index])
+        {
             index += 1;
         }
+        if index > MAX_SEQUENCE {
+            // Never a real sequence: drop it rather than hold it, and the
+            // rest of it as it comes.
+            self.dropping = Some(TooLong::Control);
+            return Parsed::Done(index, Vec::new());
+        }
         let Some(&final_byte) = bytes.get(index) else {
-            if index > MAX_SEQUENCE {
-                // Never a real sequence: drop it rather than hold it.
-                return Parsed::Done(index, Vec::new());
-            }
             return if flush {
                 // ESC [ with nothing after it: Alt+[.
                 Parsed::Done(2, vec![alt(printable('['))])
@@ -1054,6 +1135,146 @@ mod tests {
             vec![InputEvent::Reply(Reply::Background(Color::rgb(255, 0, 128)))]
         );
         assert!(keys(b"\x1bP1$r0m\x1b\\").is_empty(), "an unasked DCS is dropped");
+    }
+
+    /// One of everything the decoder reads, some of it cut short or wrong.
+    const PIECES: &[&[u8]] = &[
+        b"a",
+        "\u{e9}\u{65e5}\u{1f642}".as_bytes(),
+        b"\xe3\x81",
+        b"\xff",
+        b"\x00\x08\t\r\x7f",
+        b"\x1b",
+        b"\x1b\x1b",
+        b"\x1bx",
+        b"\x1bOP",
+        b"\x1bO",
+        b"\x1b[A",
+        b"\x1b[1;5C",
+        b"\x1b[3~",
+        b"\x1b[27;5;47~",
+        b"\x1b[97:65:113;2:3;65u",
+        b"\x1b[<0;12;7M\x1b[<0;12;7m",
+        b"\x1b[I\x1b[O",
+        b"\x1b[?62;22;52c",
+        b"\x1b[?2026;2$y",
+        b"\x1b[?1u",
+        b"\x1b[",
+        b"\x1b[200~pa\x1b[Asted\r\n\x1b[201~",
+        b"\x1b[200~",
+        b"\x1b[201~",
+        b"\x1b]52;c;aGk=\x07",
+        b"\x1b]11;rgb:0000/0000/0000\x1b\\",
+        b"\x1b]11;",
+        b"\x1bP1$r0m\x1b\\",
+        b"\x1b\\",
+    ];
+
+    fn decoded(parts: &[&[u8]]) -> Vec<InputEvent> {
+        let mut decoder = Decoder::new();
+        let mut events: Vec<InputEvent> =
+            parts.iter().flat_map(|part| decoder.feed(part)).collect();
+        events.extend(decoder.flush());
+        events
+    }
+
+    // Plan 6.7: the fuzz target's property, over every pair of pieces, split
+    // at every point and fed a byte at a time.
+    #[test]
+    fn input_means_the_same_however_it_was_split() {
+        for first in PIECES {
+            for second in PIECES {
+                let bytes = [*first, *second, b"z"].concat();
+                let whole = decoded(&[&bytes]);
+                for at in 1..bytes.len() {
+                    let (before, after) = bytes.split_at(at);
+                    assert_eq!(decoded(&[before, after]), whole, "{bytes:?} split at {at}");
+                }
+                let each: Vec<&[u8]> = bytes.chunks(1).collect();
+                assert_eq!(decoded(&each), whole, "{bytes:?} a byte at a time");
+            }
+        }
+    }
+
+    // Plan 6.7; U45 review, R6: what came after the limit of a sequence too
+    // long to hold was typed, up to its end.
+    #[test]
+    fn a_sequence_too_long_to_hold_is_dropped_to_its_end_however_it_was_split() {
+        let cases: [(&[u8], usize, &[u8]); 4] = [
+            (b"\x1b[", MAX_SEQUENCE, b"A"),
+            (b"\x1b]", MAX_STRING, b"\x07"),
+            (b"\x1b]", MAX_STRING, b"\x1b\\"),
+            (b"\x1bP", MAX_STRING, b"\x1b\\"),
+        ];
+        for (start, limit, end) in cases {
+            for length in [limit - 1, limit, limit + 1, limit + 2, limit * 2 + 40] {
+                let mut bytes = start.to_vec();
+                bytes.resize(length, b'1');
+                bytes.extend_from_slice(end);
+                bytes.push(b'z');
+                // `CSI 1…1 A` that fits is a key.
+                let whole = decoded(&[&bytes]);
+                let last = InputEvent::Key(printable('z'));
+                assert_eq!(whole.last(), Some(&last), "{length} bytes to {end:?}");
+                assert!(whole.len() == 1 || (end == b"A" && length <= limit), "{whole:?}");
+                for at in [1, 2, limit / 2, limit, limit + 1, length, length + 1, length + 2] {
+                    let (before, after) = bytes.split_at(at.min(bytes.len()));
+                    assert_eq!(decoded(&[before, after]), whole, "{length} bytes, split at {at}");
+                }
+                let chunks: Vec<&[u8]> = bytes.chunks(limit / 3).collect();
+                assert_eq!(decoded(&chunks), whole, "{length} bytes, in chunks");
+            }
+        }
+    }
+
+    // U45 re-review 1, N3: Alt+P and a key in one read were held as long as
+    // a reply is, and every key typed meanwhile was lost with them.
+    #[test]
+    fn typing_after_alt_and_a_key_that_starts_a_string_is_not_held_back() {
+        for start in ['P', ']', '_', '^'] {
+            for with in ["", "x"] {
+                let mut decoder = Decoder::new();
+                assert_eq!(decoder.feed(format!("\x1b{start}{with}").as_bytes()), []);
+                assert_eq!(decoder.pending_timeout(), Some(ESCAPE_TIMEOUT), "{start:?} {with:?}");
+                let mut keys = vec![alt(printable(start))];
+                keys.extend(with.chars().map(|key| InputEvent::Key(printable(key))));
+                assert_eq!(decoder.flush(), keys);
+                for key in "hello".chars() {
+                    let mut buffer = [0; 4];
+                    let typed = decoder.feed(key.encode_utf8(&mut buffer).as_bytes());
+                    assert_eq!(typed, [InputEvent::Key(printable(key))], "{start:?} {with:?}");
+                }
+            }
+        }
+        let up = InputEvent::Key(Key::new(KeyCode::ArrowUp));
+        let typed = [alt(printable('P')), InputEvent::Key(printable('x')), up];
+        assert_eq!(Decoder::new().feed(b"\x1bPx\x1b[A"), typed, "another key after them");
+        let replies: [&[u8]; 6] =
+            [b"\x1b]5", b"\x1bP1", b"\x1bP>", b"\x1bP!", b"\x1bP$", b"\x1b_G"];
+        for reply in replies {
+            let mut decoder = Decoder::new();
+            assert_eq!(decoder.feed(reply), []);
+            assert_eq!(decoder.pending_timeout(), Some(PASTE_TIMEOUT), "{reply:?}");
+        }
+    }
+
+    // U45 review, R6: a sequence being dropped holds nothing, gives way to
+    // the next one, and ends when nothing more comes.
+    #[test]
+    fn a_sequence_being_dropped_does_not_leave_the_keyboard_deaf() {
+        for (start, limit) in [(b"\x1b[", MAX_SEQUENCE), (b"\x1b]", MAX_STRING)] {
+            let mut bytes = start.to_vec();
+            bytes.resize(limit + 40, b'1');
+            let mut decoder = Decoder::new();
+            assert_eq!(decoder.feed(&bytes), []);
+            assert!(decoder.buffer.is_empty(), "{} bytes held", decoder.buffer.len());
+            assert_eq!(decoder.pending_timeout(), Some(PASTE_TIMEOUT));
+            assert_eq!(decoder.feed(b"\x1b[B"), [InputEvent::Key(Key::new(KeyCode::ArrowDown))]);
+            assert_eq!(decoder.pending_timeout(), None);
+            assert_eq!(decoder.feed(&bytes), []);
+            assert_eq!(decoder.flush(), []);
+            assert_eq!(decoder.feed(b"x"), [InputEvent::Key(printable('x'))]);
+        }
     }
 
     #[test]

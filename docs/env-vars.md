@@ -62,6 +62,7 @@ only), or **test only** (a test helper compiled into the library).
 | `RUSTNATIVE_TUI_FPS` | `rustnative-tui/src/session.rs` | honoured: a terminal user's frame-rate choice (slow links) | Frame rate. |
 | `RUSTNATIVE_TUI_MOUSE` | `rustnative-tui/src/session.rs` | honoured: a terminal user's choice to keep the terminal's own selection | Mouse reporting on or off. |
 | `RUSTNATIVE_TUI_PROBE_MS` | `rustnative-tui/src/probe.rs` | honoured: how long a slow link waits for the terminal's answers | Probe timeout. |
+| `RUSTNATIVE_TUI_HANGUP_SECONDS` | `rustnative-tui/src/term/unix.rs` | honoured: how long a save on a slow disk may take after the terminal closed | How long a session may stay open after `SIGHUP`, 30 by default. |
 | `RUSTNATIVE_TUI_AMBIGUOUS` | `rustnative-tui/src/width/mod.rs` | honoured: the terminal's width for East Asian ambiguous characters | Character widths. |
 | `RUSTNATIVE_DATA_DIR` | `rustnative-server/src/lib.rs` | honoured: the deployment's writable volume | Where a server keeps its state. |
 | `RUSTNATIVE_WEB_ADDR` | `rustnative-server/src/web.rs` | honoured: the deployment's listen address | Where the server listens. |

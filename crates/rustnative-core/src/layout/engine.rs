@@ -730,7 +730,10 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         let (overflow, content_size) = match node.kind {
             NodeKind::Column => {
                 let style = node.column_style.unwrap_or_default();
-                let content_size = if let Some(grid) = &node.grid {
+                let gutter = self.scroll_gutter(node);
+                let content_rect =
+                    Rect::new(0, 0, rect.width.saturating_sub(gutter).max(0), rect.height);
+                let mut content_size = if let Some(grid) = &node.grid {
                     self.layout_grid(content_rect, &children, grid, result)
                 } else if let Some(virtualization) = node.virtualization {
                     self.layout_virtual(
@@ -744,6 +747,8 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 } else {
                     self.layout_column(content_rect, &children, style.into(), result)
                 };
+                let given_up = rect.width.saturating_sub(content_rect.width).max(0);
+                content_size.width = content_size.width.saturating_add(given_up as u32);
                 (style.overflow, content_size)
             }
             NodeKind::Row => {
@@ -758,7 +763,17 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                         result,
                     )
                 } else {
-                    self.layout_row(content_rect, &children, style.into(), result)
+                    let gutter = self.row_gutter(node, content_rect, &children, style.into());
+                    let beside = rect.width.saturating_sub(gutter).max(0);
+                    let mut content_size = self.layout_row(
+                        Rect::new(0, 0, beside, rect.height),
+                        &children,
+                        style.into(),
+                        result,
+                    );
+                    let given_up = rect.width.saturating_sub(beside).max(0);
+                    content_size.width = content_size.width.saturating_add(given_up as u32);
+                    content_size
                 };
                 (style.overflow, content_size)
             }
@@ -781,6 +796,32 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                 content_size.height.saturating_sub(rect.size().height),
             ),
         );
+    }
+
+    /// What a column always gives up at its end edge for the host's scroll
+    /// bar ([`IntrinsicMeasurer::scroll_gutter`]).
+    fn scroll_gutter(&self, node: &TreeNode) -> i32 {
+        if node.scrolls_down() { self.measurer.scroll_gutter().max(0) } else { 0 }
+    }
+
+    /// What a row gives up at its end edge for the host's scroll bar, by
+    /// how low its content would reach without one. Decided from what the
+    /// children measure, before any is placed: placing them twice would
+    /// double the work at every row inside another.
+    fn row_gutter(
+        &self,
+        node: &TreeNode,
+        rect: Rect,
+        children: &[&TreeNode],
+        style: ResolvedContainerStyle,
+    ) -> i32 {
+        let gutter = self.measurer.scroll_gutter().max(0);
+        if gutter == 0 || !node.keeps_scroll_gutter(Size::new(0, 1)) {
+            return 0;
+        }
+        let boxes = self.row_boxes(rect, children, style);
+        let below = row_bottom(children, &boxes, style).saturating_sub(rect.height.max(0));
+        if below > 0 { gutter } else { 0 }
     }
 
     /// Where each visible child of a grid goes, and how many rows there
@@ -1065,37 +1106,56 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         style: ResolvedContainerStyle,
         result: &mut LayoutResult,
     ) -> Size {
-        let ResolvedContainerStyle { padding, gap, align_items } = style;
-        let content = inner_rect(rect, padding);
-        if children.is_empty() {
-            return Size::new(padding.horizontal().max(0) as u32, padding.vertical().max(0) as u32);
-        }
-        let widths = self.row_plan(children, content.width, style);
-
-        let mut x = content.x;
-        let mut natural_height = rect.height;
-        for (index, (child, &width)) in children.iter().zip(&widths).enumerate() {
-            let margin = child.layout.margin;
-            x = x.saturating_add(margin.start);
-            let available_height = content.height.saturating_sub(margin.vertical()).max(0);
-            let height = self.row_child_height(child, width, Some(available_height), align_items);
-            let alignment = child.layout.align_self.unwrap_or(align_items);
-            let y = aligned_start(content.y, margin.top, available_height, height, alignment);
-            self.layout_node(child, Rect::new(x, y, width, height), result);
-            natural_height =
-                natural_height.max(y.saturating_add(height).saturating_add(margin.bottom));
-
-            x = x.saturating_add(width).saturating_add(margin.end);
-            if index + 1 < children.len() {
-                x = x.saturating_add(gap.max(0));
-            }
-        }
-
+        let padding = style.padding;
+        let boxes = self.row_boxes(rect, children, style);
+        let bottom = row_bottom(children, &boxes, style);
+        let (Some(last), Some(last_box)) = (children.last(), boxes.last()) else {
+            return Size::new(padding.horizontal().max(0) as u32, bottom.max(0) as u32);
+        };
         // As with Column, measure the unscrolled content first. The scroll
         // offset is a viewport transform and must not feed back into the
         // intrinsic content size.
-        let natural_width = x.saturating_add(padding.end).max(rect.width);
-        Size::new(natural_width.max(0) as u32, natural_height.max(0) as u32)
+        let natural_width = last_box
+            .x
+            .saturating_add(last_box.width)
+            .saturating_add(last.layout.margin.end)
+            .saturating_add(padding.end)
+            .max(rect.width);
+        for (child, placed) in children.iter().zip(&boxes) {
+            self.layout_node(child, *placed, result);
+        }
+        Size::new(natural_width.max(0) as u32, bottom.max(rect.height).max(0) as u32)
+    }
+
+    /// Where a row at `rect` puts each of its children: measured, and
+    /// nothing placed.
+    fn row_boxes(
+        &self,
+        rect: Rect,
+        children: &[&TreeNode],
+        style: ResolvedContainerStyle,
+    ) -> Vec<Rect> {
+        let ResolvedContainerStyle { padding, gap, align_items } = style;
+        let content = inner_rect(rect, padding);
+        let mut x = content.x;
+        self.row_plan(children, content.width, style)
+            .into_iter()
+            .zip(children)
+            .map(|(width, child)| {
+                let margin = child.layout.margin;
+                let available = content.height.saturating_sub(margin.vertical()).max(0);
+                let height = self.row_child_height(child, width, Some(available), align_items);
+                let alignment = child.layout.align_self.unwrap_or(align_items);
+                let y = aligned_start(content.y, margin.top, available, height, alignment);
+                let placed = Rect::new(x.saturating_add(margin.start), y, width, height);
+                x = placed
+                    .x
+                    .saturating_add(width)
+                    .saturating_add(margin.end)
+                    .saturating_add(gap.max(0));
+                placed
+            })
+            .collect()
     }
 
     /// Lays out a virtual list: every realized child at the offset its item
@@ -1300,6 +1360,8 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             return 0;
         }
         match node.kind {
+            NodeKind::TabBar if node.tabs.is_some() => (self.tabs_size(node, None).width as i32)
+                .saturating_add(leaf_padding(node).horizontal()),
             NodeKind::Label | NodeKind::Button | NodeKind::TextInput | NodeKind::TabBar => (self
                 .measurer
                 .measure_styled(
@@ -1323,10 +1385,13 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             // A picture has no natural size: it is as big as layout makes
             // it, so it must be given one.
             NodeKind::Canvas | NodeKind::Surface => 0,
-            NodeKind::Column if node.grid.is_some() => self.grid_natural(node, None).0,
+            NodeKind::Column if node.grid.is_some() => {
+                self.grid_natural(node, None).0.saturating_add(self.scroll_gutter(node))
+            }
             NodeKind::Column => {
                 let style = node.column_style.unwrap_or_default();
-                style.padding.horizontal().saturating_add(
+                let edges = style.padding.horizontal().saturating_add(self.scroll_gutter(node));
+                edges.saturating_add(
                     self.visible_children(node.id)
                         .iter()
                         .map(|child| {
@@ -1351,6 +1416,15 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
         }
     }
 
+    /// The size of a tab bar's tabs, measured from its labels.
+    fn tabs_size(&self, node: &TreeNode, max_width: Option<i32>) -> Size {
+        self.measurer.measure_tabs(
+            node.tabs.as_ref().map_or(&[], |tabs| tabs.labels()),
+            max_width,
+            node.visual_style.properties().typography_override(),
+        )
+    }
+
     fn content_height(&self, node: &TreeNode, width: Option<i32>) -> i32 {
         if node.virtualization.is_some() {
             // A virtual list does not want to be as tall as its content —
@@ -1362,6 +1436,11 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
             return 0;
         }
         match node.kind {
+            NodeKind::TabBar if node.tabs.is_some() => {
+                let padding = leaf_padding(node);
+                let inner = width.map(|width| width.saturating_sub(padding.horizontal()));
+                (self.tabs_size(node, inner).height as i32).saturating_add(padding.vertical())
+            }
             NodeKind::Label | NodeKind::Button | NodeKind::TextInput | NodeKind::TabBar => {
                 let padding = leaf_padding(node);
                 (self
@@ -1384,7 +1463,10 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                     as i32
             }
             NodeKind::Canvas | NodeKind::Surface => 0,
-            NodeKind::Column if node.grid.is_some() => self.grid_natural(node, width).1,
+            NodeKind::Column if node.grid.is_some() => {
+                let gutter = self.scroll_gutter(node);
+                self.grid_natural(node, width.map(|width| width.saturating_sub(gutter).max(0))).1
+            }
             NodeKind::Column | NodeKind::Row => {
                 // Measured with the very plan placement will use, at the
                 // width this container will have.
@@ -1394,7 +1476,10 @@ impl<'a, M: IntrinsicMeasurer> Pass<'a, M> {
                     _ => (node.column_style.unwrap_or_default().into(), false),
                 };
                 let children = self.visible_children(node.id);
-                let inner = width.saturating_sub(style.padding.horizontal()).max(0);
+                let inner = width
+                    .saturating_sub(style.padding.horizontal())
+                    .saturating_sub(self.scroll_gutter(node))
+                    .max(0);
                 let content = if is_row {
                     self.row_plan(&children, inner, style)
                         .into_iter()
@@ -1444,6 +1529,19 @@ fn share<'s>(
             remainder = 0;
         }
     }
+}
+
+/// The lowest edge of a row's children at `boxes`, margins included: its
+/// padding when it has none.
+fn row_bottom(children: &[&TreeNode], boxes: &[Rect], style: ResolvedContainerStyle) -> i32 {
+    children
+        .iter()
+        .zip(boxes)
+        .map(|(child, placed)| {
+            placed.y.saturating_add(placed.height).saturating_add(child.layout.margin.bottom)
+        })
+        .max()
+        .unwrap_or_else(|| style.padding.vertical())
 }
 
 /// The total gap between `count` siblings.
@@ -1540,6 +1638,173 @@ mod tests {
                 }),
             )],
         )
+    }
+
+    /// A host that draws a scroll bar this wide inside the container.
+    struct Barred(i32);
+
+    impl IntrinsicMeasurer for Barred {
+        fn measure(&self, kind: NodeKind, text: Option<&str>, max_width: Option<i32>) -> Size {
+            DefaultIntrinsicMeasurer.measure(kind, text, max_width)
+        }
+
+        fn scroll_gutter(&self) -> i32 {
+            self.0
+        }
+    }
+
+    // L6-F62: the TUI drew its scroll bar over the content's last column.
+    #[test]
+    fn a_column_that_scrolls_down_lays_its_content_out_beside_the_bar() {
+        let wide = || {
+            Node::column_with_layout(
+                "child",
+                [],
+                LayoutStyle::new().height(SizeMode::Fixed(20)),
+                ColumnStyle::new(),
+            )
+        };
+        let bare = ColumnStyle::new().padding(EdgeInsets::all(0));
+        let scrolling = bare.overflow(Overflow::Scroll);
+        let laid_out = |tree: &Node, measurer: &Barred| {
+            let output = LayoutEngine::new().layout_result_with(
+                &snapshot_of(tree),
+                Size::new(300, 400),
+                measurer,
+                &HashMap::new(),
+            );
+            let content = output.content_sizes[&NodeId::from_key("root")].width;
+            (output.rects[&NodeId::from_key("child")].width, content)
+        };
+        let column = |style| Node::column_with_layout("root", [wide()], LayoutStyle::new(), style);
+        assert_eq!(laid_out(&column(scrolling), &Barred(8)), (292, 300), "no sideways range");
+        assert_eq!(laid_out(&column(bare), &Barred(8)).0, 300, "it does not scroll");
+        assert_eq!(laid_out(&column(scrolling), &Barred(0)).0, 300, "no bar");
+
+        let list = virtual_rows(ItemExtent::Fixed(20), 0..1, 20);
+        let rects = |measurer: &Barred| {
+            LayoutEngine::new()
+                .layout_result_with(
+                    &snapshot_of(&list),
+                    Size::new(300, 400),
+                    measurer,
+                    &HashMap::new(),
+                )
+                .rects
+        };
+        let row = NodeId::from_key("row-0");
+        assert_eq!(rects(&Barred(8))[&row].width, rects(&Barred(0))[&row].width - 8);
+    }
+
+    // U45 review, R11: a row whose content is higher than it scrolls down
+    // too, and had no bar.
+    #[test]
+    fn a_row_gives_up_the_bars_width_only_while_it_scrolls_down() {
+        let laid_out = |height: i32, measurer: &Barred| {
+            let child = Node::column_with_layout(
+                "child",
+                [],
+                // A row caps its children at its own height, but for a minimum.
+                LayoutStyle::new()
+                    .width(SizeMode::Fill)
+                    .constraints(Constraints::new().with_min_height(height)),
+                ColumnStyle::new(),
+            );
+            let row = Node::row_with_layout(
+                "root",
+                [child],
+                LayoutStyle::new(),
+                crate::layout::RowStyle::new()
+                    .padding(EdgeInsets::all(0))
+                    .overflow(Overflow::Scroll),
+            );
+            let output = LayoutEngine::new().layout_result_with(
+                &snapshot_of(&row),
+                Size::new(300, 400),
+                measurer,
+                &HashMap::new(),
+            );
+            let range = output.scroll_ranges[&NodeId::from_key("root")];
+            (output.rects[&NodeId::from_key("child")].width, range)
+        };
+        assert_eq!(laid_out(500, &Barred(8)), (292, Size::new(0, 100)), "beside the bar");
+        assert_eq!(laid_out(400, &Barred(8)), (300, Size::new(0, 0)), "nothing to scroll to");
+        assert_eq!(laid_out(500, &Barred(0)), (300, Size::new(0, 100)), "no bar");
+    }
+
+    /// A row that scrolls down, around `children`, at least `height` high.
+    fn tall_row(key: String, height: i32, children: Vec<Node>) -> Node {
+        Node::row_with_layout(
+            key,
+            children,
+            LayoutStyle::new()
+                .width(SizeMode::Fill)
+                .constraints(Constraints::new().with_min_height(height)),
+            crate::layout::RowStyle::new().padding(EdgeInsets::all(0)).overflow(Overflow::Scroll),
+        )
+    }
+
+    // U45 re-review 1, N2: a row that scrolls down placed its content twice,
+    // so rows inside each other cost twice as much at every level.
+    #[test]
+    fn rows_that_scroll_down_inside_each_other_are_each_placed_once() {
+        use crate::reconcile::WORK;
+        let work = |depth: i32| {
+            // Each is higher than the one around it.
+            let tree = (0..depth).fold(Node::label("leaf", "leaf"), |inside, level| {
+                tall_row(format!("row-{level}"), 1_000 - level * 10, vec![inside])
+            });
+            let snapshot = snapshot_of(&tree);
+            WORK.with(|work| work.set(0));
+            let (size, extents) = (Size::new(800, 400), HashMap::new());
+            let output =
+                LayoutEngine::new().layout_result_with(&snapshot, size, &Barred(8), &extents);
+            let innermost = output.rects[&NodeId::from_key("row-0")].width;
+            assert_eq!(innermost, 800 - 8 * (depth - 1), "each beside the bar of the one around");
+            WORK.with(std::cell::Cell::get)
+        };
+        let (shallow, deep) = (work(8), work(16));
+        assert!(deep <= 4 * shallow, "{shallow} steps at 8 deep, {deep} at 16");
+    }
+
+    // U45 re-review 1, N2: the first placing moved every child, so one
+    // change under such a row laid out all of it.
+    #[test]
+    fn one_change_in_a_row_that_scrolls_down_leaves_its_siblings_alone() {
+        use crate::reconcile::WORK;
+        let work = |siblings: usize| {
+            // The last one changes its height, so that none of the others moves.
+            let view = |last: u32| {
+                let labels = (0..siblings).map(|index| {
+                    Node::label_with_layout(
+                        format!("label-{index}"),
+                        "same",
+                        LayoutStyle::new()
+                            .width(SizeMode::Fill)
+                            .height(SizeMode::Fixed(if index + 1 == siblings { last } else { 20 })),
+                    )
+                });
+                let fill = LayoutStyle::new()
+                    .width(SizeMode::Fill)
+                    .constraints(Constraints::new().with_min_height(9_000));
+                let list = Node::column_with_layout("list", labels, fill, ColumnStyle::new());
+                tall_row("row".to_owned(), 0, vec![list])
+            };
+            let mut snapshot = snapshot_of(&view(20));
+            let (engine, size, extents) =
+                (LayoutEngine::new(), Size::new(800, 400), HashMap::new());
+            let mut cache = LayoutCache::default();
+            engine.relayout(&mut cache, &snapshot, size, &Barred(8), &extents, None);
+            let diff = snapshot.update(&view(30), None).expect("unique ids");
+            WORK.with(|work| work.set(0));
+            engine.relayout(&mut cache, &snapshot, size, &Barred(8), &extents, Some(&diff));
+            let work = WORK.with(std::cell::Cell::get);
+            let list = cache.result().rects[&NodeId::from_key("list")];
+            assert_eq!(list.width, 792, "beside the bar");
+            work
+        };
+        let (few, many) = (work(10), work(100));
+        assert!(many < few + 20, "{few} steps among 10 siblings, {many} among 100");
     }
 
     #[test]

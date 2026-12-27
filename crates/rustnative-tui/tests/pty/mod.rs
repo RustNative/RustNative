@@ -25,7 +25,7 @@ pub fn scenario() -> Option<String> {
 }
 
 /// The child's arguments: just the `child` test, with output shown.
-fn child_arguments(scenario: &str) -> Vec<String> {
+pub fn child_arguments(scenario: &str) -> Vec<String> {
     vec![
         "--exact".to_owned(),
         "child".to_owned(),
@@ -69,9 +69,15 @@ mod unix {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command, ExitStatus, Stdio};
+    use std::sync::{Mutex, PoisonError};
     use std::time::{Duration, Instant};
 
     use super::Screen;
+
+    /// Held from `posix_openpt` to `ptsname`, which answers in one buffer for
+    /// the whole process: of two tests side by side, both could open one
+    /// slave. On macOS two at once can also be refused a master.
+    static NAME: Mutex<()> = Mutex::new(());
 
     /// A child on a pty.
     pub struct Pty {
@@ -84,8 +90,15 @@ mod unix {
     impl Pty {
         /// Starts scenario `name` on a `columns` × `rows` pty.
         pub fn spawn(name: &str, columns: u16, rows: u16) -> Self {
+            Self::spawn_with(name, columns, rows, None)
+        }
+
+        /// [`Self::spawn`], with the variable `set` in the child's
+        /// environment.
+        pub fn spawn_with(name: &str, columns: u16, rows: u16, set: Option<(&str, &str)>) -> Self {
             let exe = std::env::current_exe().expect("this test binary");
-            Self::spawn_command(exe.as_os_str(), &super::child_arguments(name), columns, rows)
+            let arguments = super::child_arguments(name);
+            Self::spawn_command(exe.as_os_str(), &arguments, columns, rows, set)
         }
 
         /// Starts scenario `name` over SSH: `target` is
@@ -116,7 +129,7 @@ mod unix {
             .collect();
             arguments.push(exe.display().to_string());
             arguments.extend(super::child_arguments(name));
-            Self::spawn_command(std::ffi::OsStr::new("ssh"), &arguments, columns, rows)
+            Self::spawn_command(std::ffi::OsStr::new("ssh"), &arguments, columns, rows, None)
         }
 
         fn spawn_command(
@@ -124,21 +137,32 @@ mod unix {
             arguments: &[String],
             columns: u16,
             rows: u16,
+            set: Option<(&str, &str)>,
         ) -> Self {
+            let flags = libc::O_RDWR | libc::O_NOCTTY;
+            // A child that held a master would keep its terminal open when
+            // `hang_up` closes it. Elsewhere the flag may be refused.
+            #[cfg(target_os = "linux")]
+            let flags = flags | libc::O_CLOEXEC;
             // SAFETY: plain libc calls on descriptors this function owns.
             unsafe {
-                let master = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+                let held = NAME.lock().unwrap_or_else(PoisonError::into_inner);
+                let master = libc::posix_openpt(flags);
                 assert!(master >= 0, "posix_openpt");
                 assert_eq!(libc::grantpt(master), 0);
                 assert_eq!(libc::unlockpt(master), 0);
-                let name_ptr = libc::ptsname(master);
-                assert!(!name_ptr.is_null());
-                let path = CStr::from_ptr(name_ptr).to_owned();
+                let path = {
+                    let name_ptr = libc::ptsname(master);
+                    assert!(!name_ptr.is_null());
+                    CStr::from_ptr(name_ptr).to_owned()
+                };
+                drop(held);
                 let size =
                     libc::winsize { ws_row: rows, ws_col: columns, ws_xpixel: 0, ws_ypixel: 0 };
-                libc::ioctl(master, libc::TIOCSWINSZ, &raw const size);
                 let slave = libc::open(path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY);
                 assert!(slave >= 0, "open the slave");
+                // Once the slave is open: macOS refuses a size before.
+                assert_eq!(libc::ioctl(master, libc::TIOCSWINSZ, &raw const size), 0);
                 let flags = libc::fcntl(master, libc::F_GETFL);
                 libc::fcntl(master, libc::F_SETFL, flags | libc::O_NONBLOCK);
                 let master = OwnedFd::from_raw_fd(master);
@@ -150,9 +174,11 @@ mod unix {
                     .env("TERM", "xterm-256color")
                     .env_remove("COLORTERM")
                     .env("RUSTNATIVE_TUI_PROBE_MS", "1500")
+                    .envs(set)
                     .stdin(io(&slave))
                     .stdout(io(&slave))
                     .stderr(io(&slave));
+                #[allow(clippy::cast_lossless, reason = "the request's type is the system's own")]
                 command.pre_exec(|| {
                     // A session of its own, with the pty as its controlling
                     // terminal, so `/dev/tty` is the pty and SIGWINCH reaches it.
@@ -190,7 +216,12 @@ mod unix {
         /// Types bytes into the terminal.
         pub fn send(&mut self, bytes: &[u8]) {
             let mut written = 0;
+            let until = super::settle(Duration::from_secs(5));
             while written < bytes.len() {
+                // An ended child takes nothing, and this waited for ever.
+                if !until.elapsed().is_zero() {
+                    return;
+                }
                 // SAFETY: writing from a slice.
                 let count = unsafe {
                     libc::write(
@@ -219,6 +250,11 @@ mod unix {
             self.screen.text().contains(text)
         }
 
+        /// How the child exited, if it has. Reads nothing it wrote.
+        pub fn exited(&mut self) -> Option<ExitStatus> {
+            self.child.try_wait().ok().flatten()
+        }
+
         /// Pumps until the child exits.
         pub fn wait_exit(&mut self, timeout: Duration) -> Option<ExitStatus> {
             let started = Instant::now();
@@ -232,12 +268,13 @@ mod unix {
             None
         }
 
-        /// The slave's local flags now (`ICANON`, `ECHO` …).
+        /// The terminal's local flags now (`ICANON`, `ECHO` …), asked of the
+        /// master: macOS revokes the slave once its session's leader ended.
         pub fn local_flags(&self) -> libc::tcflag_t {
             // SAFETY: zeroed termios written by tcgetattr.
             unsafe {
                 let mut termios: libc::termios = std::mem::zeroed();
-                libc::tcgetattr(self.slave.as_raw_fd(), &raw mut termios);
+                assert_eq!(libc::tcgetattr(self.master.as_raw_fd(), &raw mut termios), 0);
                 termios.c_lflag
             }
         }
@@ -250,10 +287,48 @@ mod unix {
             self.screen.emulator.resize(columns, rows);
         }
 
+        /// Sends `signal` to the job the terminal is given to.
+        pub fn kill_foreground(&self, signal: i32) {
+            // SAFETY: a process group of our own child's session.
+            unsafe {
+                let group = libc::tcgetpgrp(self.master.as_raw_fd());
+                assert!(group > 1, "the pty has a foreground group");
+                libc::kill(-group, signal);
+            }
+        }
+
+        /// Closes the terminal, as closing its window does: the kernel sends
+        /// the child, which leads the session, one `SIGHUP`. Nothing can be
+        /// read or typed after it.
+        #[cfg(target_os = "linux")]
+        pub fn hang_up(&mut self) {
+            // One nothing ever arrives on, for `pump` to wait on.
+            let nothing = std::os::unix::net::UnixDatagram::unbound().expect("a socket");
+            nothing.set_nonblocking(true).expect("non-blocking");
+            self.master = nothing.into();
+        }
+
         /// Sends `signal` to the child.
         pub fn kill(&self, signal: i32) {
             // SAFETY: signalling our own child.
             unsafe { libc::kill(i32::try_from(self.child.id()).unwrap_or(0), signal) };
+        }
+
+        /// Pumps until no signal sent to the child is still pending. On a
+        /// busy machine one can wait for its thread longer than the child
+        /// takes to end its run, and then finds the default action. Only
+        /// Linux tells; elsewhere this returns at once.
+        pub fn until_signals_arrived(&mut self, timeout: Duration) {
+            let path = format!("/proc/{}/status", self.child.id());
+            let started = Instant::now();
+            while let Ok(status) = std::fs::read_to_string(&path) {
+                let pending = status.lines().find_map(|line| line.strip_prefix("ShdPnd:"));
+                if pending.is_none_or(|set| set.trim().bytes().all(|digit| digit == b'0')) {
+                    return;
+                }
+                assert!(started.elapsed() < timeout, "still pending: {pending:?}");
+                self.pump(Duration::from_millis(5));
+            }
         }
     }
 

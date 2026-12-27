@@ -61,7 +61,7 @@ use crate::grid::Grid;
 use crate::model::{RealizedNode, TuiModel};
 use crate::services::{Channel, Osc52Clipboard, TerminalSystem};
 use crate::session::{Session, SessionStats, TuiConfig};
-use crate::term::{Readiness, Signal, Terminal, Waker};
+use crate::term::{Pushes, Readiness, Signal, Terminal, Waker};
 
 #[derive(Debug)]
 struct State {
@@ -73,6 +73,13 @@ struct State {
     written: Vec<u8>,
     /// Bytes trimmed from the front of `written` since the last take.
     dropped: usize,
+    /// A focus change to report beside the input, as the Windows console
+    /// does.
+    focus: Option<bool>,
+    /// Whether the terminal is given back.
+    given_back: bool,
+    /// How many stops [`Terminal::suspend`] made.
+    stops: usize,
     name: String,
 }
 
@@ -85,6 +92,7 @@ pub const WRITTEN_LIMIT: usize = 1 << 20;
 #[derive(Debug, Clone)]
 pub struct SyntheticTerminal {
     state: Arc<Mutex<State>>,
+    pushes: Arc<Pushes>,
 }
 
 impl SyntheticTerminal {
@@ -100,8 +108,12 @@ impl SyntheticTerminal {
                 woken: false,
                 written: Vec::new(),
                 dropped: 0,
+                focus: None,
+                given_back: false,
+                stops: 0,
                 name: "synthetic".to_owned(),
             })),
+            pushes: Arc::new(Pushes::new()),
         }
     }
 
@@ -120,6 +132,24 @@ impl SyntheticTerminal {
     /// Delivers `signal`.
     pub fn signal(&self, signal: Signal) {
         self.state.lock().signals.push(signal);
+    }
+
+    /// Reports that the terminal gained or lost the focus beside the input,
+    /// as the Windows console does.
+    pub fn report_focus(&self, gained: bool) {
+        self.state.lock().focus = Some(gained);
+    }
+
+    /// Whether the session has given the terminal back.
+    #[must_use]
+    pub fn is_given_back(&self) -> bool {
+        self.state.lock().given_back
+    }
+
+    /// How many times the session stopped the process.
+    #[must_use]
+    pub fn stops(&self) -> usize {
+        self.state.lock().stops
     }
 
     /// Runs `f` over the emulator.
@@ -179,6 +209,7 @@ impl Terminal for SyntheticTerminal {
         let mut state = self.state.lock();
         Ok(Readiness {
             input: state.input.drain(..).collect(),
+            focus: state.focus.take(),
             resized: std::mem::take(&mut state.resized),
             signals: std::mem::take(&mut state.signals),
             woken: std::mem::take(&mut state.woken),
@@ -190,13 +221,47 @@ impl Terminal for SyntheticTerminal {
         Arc::new(move || state.lock().woken = true)
     }
 
+    fn pushes(&self) -> &Pushes {
+        &self.pushes
+    }
+
+    fn restore(&mut self) {
+        if std::mem::replace(&mut self.state.lock().given_back, true) {
+            return;
+        }
+        for sequence in self.pushes.take_restore() {
+            // Memory: a write cannot fail.
+            drop(self.write(sequence.as_bytes()));
+        }
+    }
+
+    fn retake(&mut self) -> io::Result<()> {
+        self.state.lock().given_back = false;
+        Ok(())
+    }
+
+    /// Given back and taken again at once: nothing stops here, and the test
+    /// asks how often it would have.
+    fn suspend(&mut self) -> io::Result<()> {
+        self.restore();
+        self.state.lock().stops += 1;
+        self.retake()
+    }
+
     fn name(&self) -> String {
         self.state.lock().name.clone()
     }
 }
 
 /// The bytes an xterm-compatible terminal sends for `key` with
-/// `modifiers` (with no kitty protocol in force).
+/// `modifiers` (with no kitty protocol in force): the traditional ones
+/// where they say it all, `modifyOtherKeys`' where they would drop a
+/// modifier, and kitty's codes for F21 and up, which have no others.
+///
+/// # Panics
+///
+/// If no terminal sends such a key: a function key past F35, or a modified
+/// character outside the Basic Multilingual Plane.
 #[must_use]
 pub fn key_bytes(key: KeyCode, modifiers: KeyModifiers) -> Vec<u8> {
     let code = 1
@@ -212,6 +277,12 @@ pub fn key_bytes(key: KeyCode, modifiers: KeyModifiers) -> Vec<u8> {
     };
     let alt =
         |bytes: Vec<u8>| if modifiers.alt { [b"\x1b".as_slice(), &bytes].concat() } else { bytes };
+    // `modifyOtherKeys`.
+    let other = |number: u16| format!("\x1b[27;{code};{number}~");
+    let (shift, ctrl) = (modifiers.shift, modifiers.ctrl);
+    // What the traditional bytes cannot say of a key that types.
+    let shifted = shift || modifiers.meta;
+    let modified = shifted || ctrl;
     let text = match key {
         KeyCode::ArrowUp => csi('A'),
         KeyCode::ArrowDown => csi('B'),
@@ -231,32 +302,47 @@ pub fn key_bytes(key: KeyCode, modifiers: KeyModifiers) -> Vec<u8> {
                 format!("\x1b[1;{code}{final_byte}")
             }
         }
-        KeyCode::Function(n) => {
-            let number = match n {
-                5 => 15,
-                6..=10 => n + 11,
-                11..=14 => n + 12,
-                15..=16 => n + 13,
-                _ => n + 14,
-            };
-            tilde(number)
-        }
-        KeyCode::Tab if modifiers.shift => "\x1b[Z".to_owned(),
+        KeyCode::Function(n @ 5..=20) => tilde(match n {
+            5 => 15,
+            6..=10 => n + 11,
+            11..=14 => n + 12,
+            15..=16 => n + 13,
+            _ => n + 14,
+        }),
+        KeyCode::Function(n @ 21..=35) => format!("\x1b[{};{code}u", 57_363 + u16::from(n)),
+        KeyCode::Tab if code == 2 => "\x1b[Z".to_owned(),
+        KeyCode::Tab if shift => csi('Z'),
+        KeyCode::Tab if modified => other(9),
         KeyCode::Tab => return alt(b"\t".to_vec()),
+        KeyCode::Enter if modified => other(13),
         KeyCode::Enter => return alt(b"\r".to_vec()),
+        KeyCode::Escape if modified => other(27),
         KeyCode::Escape => return alt(b"\x1b".to_vec()),
-        KeyCode::Backspace if modifiers.ctrl => return alt(vec![0x08]),
+        KeyCode::Backspace if shifted => other(127),
+        KeyCode::Backspace if ctrl => return alt(vec![0x08]),
         KeyCode::Backspace => return alt(vec![0x7F]),
-        KeyCode::Space if modifiers.ctrl => return alt(vec![0]),
+        KeyCode::Space if shifted => other(32),
+        KeyCode::Space if ctrl => return alt(vec![0]),
         KeyCode::Space => return alt(b" ".to_vec()),
-        KeyCode::Character(c) if modifiers.ctrl && c.is_ascii_alphabetic() => {
+        KeyCode::Character(c) if ctrl && !shifted && c.is_ascii_alphabetic() => {
             return alt(vec![u8::try_from(c.to_ascii_lowercase()).unwrap_or(b'a') - b'a' + 1]);
         }
         KeyCode::Character(c) => {
-            let c = if modifiers.shift { c.to_uppercase().next().unwrap_or(c) } else { c };
-            return alt(c.to_string().into_bytes());
+            // Shift alone is said by the capital it types.
+            let typed = if shift { c.to_uppercase().next().unwrap_or(c) } else { c };
+            if !modifiers.meta && !ctrl && shift == typed.is_uppercase() {
+                return alt(typed.to_string().into_bytes());
+            }
+            if code == 1 {
+                // A capital with no Shift said (Caps Lock).
+                return c.to_string().into_bytes();
+            }
+            match u16::try_from(u32::from(c)) {
+                Ok(number) => other(number),
+                Err(_) => fail(&Failure::NoBytes(key, modifiers)),
+            }
         }
-        _ => String::new(),
+        _ => fail(&Failure::NoBytes(key, modifiers)),
     };
     text.into_bytes()
 }
@@ -472,13 +558,17 @@ impl TuiHarness {
     ///
     /// # Panics
     ///
-    /// If no shown node has that key.
+    /// If no shown node has that key, or none of its cells is on the
+    /// screen (it is scrolled out of view, say).
     pub fn click_key(&mut self, key: &str) {
         let node = self.node(key).unwrap_or_else(|| fail(&Failure::NoNode(key.to_owned())));
-        let cells = node.visible_cells;
-        let column = u16::try_from(cells.x + cells.width / 2).unwrap_or(0);
-        let row = u16::try_from(cells.y + cells.height / 2).unwrap_or(0);
-        self.click(column, row);
+        let cells = node.visible_cells.intersect(&self.screen().bounds());
+        let centre =
+            (u16::try_from(cells.x + cells.width / 2), u16::try_from(cells.y + cells.height / 2));
+        match centre {
+            (Ok(column), Ok(row)) if !cells.is_empty() => self.click(column, row),
+            _ => fail(&Failure::NotVisible(key.to_owned())),
+        }
     }
 
     /// Resizes the terminal.
@@ -659,6 +749,10 @@ enum Failure {
     Unsettled,
     /// No shown node has this key.
     NoNode(String),
+    /// The node with this key has no cell on the screen.
+    NotVisible(String),
+    /// No terminal sends this key with these modifiers.
+    NoBytes(KeyCode, KeyModifiers),
     /// This window has no model.
     NotRealized(WindowId),
 }
@@ -670,6 +764,12 @@ impl std::fmt::Display for Failure {
                 f.write_str("the application did not settle: still changing after 100 rounds")
             }
             Self::NoNode(key) => write!(f, "no node keyed `{key}` is shown"),
+            Self::NotVisible(key) => {
+                write!(f, "the node keyed `{key}` has no cell on the screen to click")
+            }
+            Self::NoBytes(key, modifiers) => {
+                write!(f, "no terminal sends {key:?} with {modifiers:?}")
+            }
             Self::NotRealized(id) => write!(f, "window {id:?} is not realized"),
         }
     }
@@ -684,6 +784,58 @@ fn fail(failure: &Failure) -> ! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // L6-F46: Ctrl was dropped on every character but a letter, Meta on all
+    // of them, and a high function key overflowed.
+    #[test]
+    fn a_key_the_harness_presses_is_the_key_the_decoder_reads() {
+        let keys = [
+            KeyCode::Character('a'),
+            KeyCode::Character('/'),
+            KeyCode::Character('1'),
+            KeyCode::Character('é'),
+            KeyCode::Space,
+            KeyCode::Tab,
+            KeyCode::Enter,
+            KeyCode::Backspace,
+            KeyCode::Delete,
+            KeyCode::ArrowLeft,
+            KeyCode::Home,
+        ]
+        .into_iter()
+        .chain((1..=35).map(KeyCode::Function));
+        for key in keys {
+            for bits in 0..16_u8 {
+                let modifiers = KeyModifiers {
+                    shift: bits & 1 != 0,
+                    alt: bits & 2 != 0,
+                    ctrl: bits & 4 != 0,
+                    meta: bits & 8 != 0,
+                };
+                let bytes = key_bytes(key, modifiers);
+                let mut decoder = crate::decode::Decoder::new();
+                let mut events = decoder.feed(&bytes);
+                events.extend(decoder.flush());
+                let [crate::decode::InputEvent::Key(read)] = events.as_slice() else {
+                    panic!("{key:?} {modifiers:?}: {bytes:?} decoded to {events:?}");
+                };
+                assert_eq!(read.modifiers, modifiers, "{key:?}: {bytes:?}");
+                let same = match (key, read.code) {
+                    (KeyCode::Character(sent), KeyCode::Character(read)) => {
+                        sent.to_lowercase().eq(read.to_lowercase())
+                    }
+                    (sent, read) => sent == read,
+                };
+                assert!(same, "{key:?} {modifiers:?} was read as {:?}", read.code);
+            }
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "no terminal sends Function(242)")]
+    fn a_key_no_terminal_sends_fails() {
+        drop(key_bytes(KeyCode::Function(242), KeyModifiers::default()));
+    }
 
     // U32: every byte the session wrote stayed in memory until a test took
     // it, so a harness driven for hours (the soak app's `tui-churn`) grew

@@ -9,7 +9,7 @@
 //! | label | its text wrapped to the width offered; one line per row |
 //! | button | `[ text ]`: the text and four cells of chrome, one row |
 //! | text field | 20 cells of text and two of chrome (a field does not grow as it is typed into), one row |
-//! | tab bar | each label with a cell either side, a cell between tabs |
+//! | tab bar | each label with a cell either side, a cell between tabs, as [`tab_spans`] places them |
 //! | check box, radio, switch | the label and four (`[x] `, `(*) `) or six (`[on] `) cells |
 //! | slider, progress | 20 cells (progress: and 5 for its percentage), one row |
 //! | select | the widest option and three cells (` ▾`), at least 10 |
@@ -20,9 +20,11 @@
 //! | multi-line text | 30 cells, 5 rows |
 //! | image | its pixels as logical pixels |
 
+use rustnative_core::style::Typography;
 use rustnative_core::{Control, IntrinsicMeasurer, NodeKind, Size};
 use rustnative_drawlist::GridMapping;
 
+use crate::paint::tab_spans;
 use crate::width::Width;
 
 /// Measures in cells, reporting logical pixels.
@@ -88,20 +90,25 @@ impl IntrinsicMeasurer for TuiMeasurer {
                 let columns = FIELD_COLUMNS + 2;
                 self.size(available.map_or(columns, |limit| columns.min(limit.max(1))), 1)
             }
-            NodeKind::TabBar => {
-                // The snapshot joins the labels with five spaces; the bar
-                // draws each as ` label ` with one cell between.
-                let labels: Vec<&str> = text.split("     ").collect();
-                let columns: usize = labels.iter().map(|label| self.text(label) + 2).sum::<usize>()
-                    + labels.len().saturating_sub(1);
-                self.size(columns, 1)
-            }
-            NodeKind::Canvas
+            // Measured by its labels, in `measure_tabs`.
+            NodeKind::TabBar
+            | NodeKind::Canvas
             | NodeKind::Surface
             | NodeKind::Control
             | NodeKind::Column
             | NodeKind::Row => self.size(0, 0),
         }
+    }
+
+    /// The very spans the bar is drawn and clicked by.
+    fn measure_tabs(&self, labels: &[String], _: Option<i32>, _: Option<&Typography>) -> Size {
+        let end = tab_spans(labels, self.width).last().map_or(0, |(_, end)| *end);
+        self.size(usize::try_from(end).unwrap_or(0), 1)
+    }
+
+    /// One column: the bar is drawn in the container's last.
+    fn scroll_gutter(&self) -> i32 {
+        i32::try_from(self.mapping.unit_width()).unwrap_or(0)
     }
 
     fn measure_control(&self, control: &Control) -> Size {
@@ -155,10 +162,14 @@ mod tests {
             measure.measure(NodeKind::TextInput, Some(""), None),
             "a field does not grow as it is typed into"
         );
-        assert_eq!(
-            measure.measure(NodeKind::TabBar, Some("One     Two"), None),
-            Size::new(11 * 8, 16)
-        );
+        let tabs = |labels: &[&str]| {
+            let labels: Vec<String> = labels.iter().map(|label| (*label).to_owned()).collect();
+            measure.measure_tabs(&labels, None, None)
+        };
+        assert_eq!(tabs(&["One", "Two"]), Size::new(11 * 8, 16));
+        // L6-F43: a label is one tab, whatever is in it.
+        assert_eq!(tabs(&["a     b"]), Size::new(9 * 8, 16));
+        assert_eq!(tabs(&[]), Size::new(0, 16));
         assert_eq!(
             measure
                 .measure_control(&Control::Checkbox { label: "Remember".into(), checked: false }),

@@ -96,9 +96,9 @@ Unicode 17.0.0's data (`width::generate::regenerate` builds the table from
 
 A pair of regional indicators (a flag) takes 2. `RUSTNATIVE_TUI_AMBIGUOUS=wide`
 or `narrow` overrides the locale, for a terminal configured against it.
-Labels wrap at spaces, then between wide characters (as CJK text breaks),
-then inside a word at a cluster boundary; a wide cluster is never split at
-an edge.
+A tab in text is one blank cell. Labels wrap at spaces, then between wide
+characters (as CJK text breaks), then inside a word at a cluster boundary; a
+wide cluster is never split at an edge.
 
 Bidirectional reordering inside a line is the terminal's: most terminals
 draw logical order. Layout mirroring is the backend's (`Capability::RightToLeft`):
@@ -120,7 +120,7 @@ events a native control reports, the same focus rules:
 | slider | `───●───` and the value | arrows ±1, Page ±10 %, Home/End → `ValueChanged` | click and drag on the track |
 | progress | `[████░░░]  40%`, or a moving block while unknown | — | — |
 | select | the choice and `▾`; open, a bordered list below it (above if no room) | arrows change it closed; Enter/Space/Alt+Down open; in the list arrows, Enter, Escape → `SelectionChanged` | click opens, click chooses |
-| list box | an item per row, `>` marking the chosen one | arrows, Page, Home/End → `SelectionChanged` | click chooses, wheel scrolls |
+| list box | an item per row, `>` marking the chosen one; it scrolls to its selection when that changes, and otherwise stays where it was scrolled | arrows, Page, Home/End → `SelectionChanged` | click chooses, wheel scrolls |
 | date picker | `YYYY-MM-DD`, the focused part reversed | Left/Right choose the part, Up/Down step it (staying a date) → `DateChanged` | click chooses the part |
 | spinner | `< 7 >` | Up/Down, Page, Home/End → `ValueChanged` | click: `<` side down, `>` side up |
 | separator | `────` | — | — |
@@ -129,7 +129,16 @@ events a native control reports, the same focus rules:
 | image | half blocks `▀` (two pixels a cell); `[name]` with no colour | — | — |
 | tab bar | ` One  Two ` with the chosen tab reversed | Left/Right, Home/End → `TabSelected` | click a tab |
 | canvas | its draw list rasterized to cells (`rustnative_drawlist::raster`): fills as backgrounds, strokes as box drawing, text, images as half blocks; rotations by their bounding box | `TextInput`, `KeyDown` | `PointerDown/Move/Up` with the hit region |
-| row / column | its background, a box-drawn border when it declares one, a scroll bar when it scrolls | Page Up/Down scroll | wheel scrolls three rows |
+| row / column | its background, a box-drawn border when it declares one, a scroll bar when it scrolls down | Page Up/Down scroll | wheel scrolls three rows |
+
+A column that scrolls down (`Overflow::Scroll`, or a vertical virtual list)
+keeps its last column of cells — the first, right to left — for the bar,
+whether its content overflows or not: content is laid out beside the bar,
+never under it, and does not reflow as it grows past the container
+(`IntrinsicMeasurer::scroll_gutter`). A row with `Overflow::Scroll` scrolls
+sideways, with no bar; it gives up the column and draws the bar only while
+its content is also higher than it. A widget draws only on the cells that
+show of it, and only a shown cell takes a click.
 
 **Editing** moves by grapheme cluster, by word with Ctrl, to line or text
 ends with Home/End (Ctrl for the text); Shift extends the selection; typing,
@@ -139,10 +148,15 @@ OSC 52 reads, otherwise from what was copied in the application — the
 terminal's own paste, Ctrl+Shift+V or right-click, arrives as a bracketed
 paste either way). A field keeps what was typed until a render supplies a
 different value, the controlled-input contract every backend implements.
+A masked field (`Node::masked`) shows `•` for each character. Copying and
+cutting do nothing in it, and Ctrl with an arrow, Backspace, or Delete goes
+to the text's end on that side: where its words end is not told.
 
 **Focus** is the portable model unchanged: Tab and Shift+Tab visit every
 focusable, enabled, shown node in tree order and wrap; a click focuses the
-nearest focusable node; focus moving to a node out of view scrolls it in.
+nearest focusable node; focus moving to a node out of view scrolls it in,
+each container around it by no more than it takes. A node inside a hidden
+or fully transparent container is not shown.
 Scrolling is a viewport change and renders nothing (`PLAN.md` 2.10).
 
 **Windows** stack: a second window an application opens covers the first
@@ -151,7 +165,8 @@ and titles the terminal; closing it shows the one beneath.
 
 **Keys the host keeps:** Ctrl+C requests the shown window's close (the
 primary window's close ends the application) unless a command bound to it
-or a field with a selection takes it; Ctrl+Z suspends on Unix unless a
+or a field with a selection takes it, and the component can keep the window
+open (`WindowRequests::keep_open`); Ctrl+Z suspends on Unix unless a
 command takes it.
 
 ## Style
@@ -237,7 +252,7 @@ unanswered question means unknown, and unknown is never advertised.
 | `Clipboard` | where OSC 52 reaches a clipboard: DA1 lists 52, or the terminal is one known to (kitty, foot, Alacritty, Ghostty, iTerm2, WezTerm, Windows Terminal) |
 | `Notifications` | where the terminal implements a sequence: OSC 99 (kitty), OSC 777 (foot, urxvt), OSC 9 (iTerm2, WezTerm, Ghostty) |
 | `UrlLaunch` | in a local session with an opener (ShellExecute, `open`, `xdg-open` with a display); never over SSH, where it would open on the far machine |
-| `Hover` | where DECRQM answers that modes 1003 and 1006 are recognized |
+| `Hover` | where DECRQM answers that modes 1003 and 1006 are recognized (set, reset, or permanently set; a mode the terminal answers is permanently reset it does not have) |
 | `MultipleWindows`, `WindowManagement`, `Menus`, `FileDialogs`, `SystemAppearance`, `DragAndDrop`, `Touch`, `Pen`, `Gamepad`, `Ime`, `Cursors`, `NativeSurfaces`, `Printing`, `Http` | never |
 
 The running session puts its answer in `keys::CAPABILITIES`. A dark default
@@ -246,7 +261,10 @@ background sets `keys::COLOR_SCHEME` to dark. `NO_MOTION` or
 
 **IME:** the terminal's input method composes and commits text into the
 byte stream; composition never reaches the application, so `Ime` is not
-advertised and committed text arrives as `TextInput`.
+advertised and committed text arrives as `TextInput`. A terminal places its
+candidate list at the cursor: in a text field that is the caret, and a
+component that draws its own caret says where it is
+(`InputRequests::set_caret_area`), and the cursor goes there, hidden.
 
 ## Accessibility
 
@@ -293,8 +311,10 @@ first:
 | Path | How |
 |---|---|
 | normal exit | the terminal's `Drop` |
-| a panic, anywhere | a panic hook chained to the one before it, so the report prints on the restored screen |
-| `SIGTERM`, `SIGINT`, `SIGQUIT`, `SIGHUP` | the loop ends cleanly, flushing state; a second signal while it is stuck restores from the signal handler and exits with 128 + the signal |
+| a panic outside the application's code, or one its policy does not contain | a panic hook chained to the one before it, so the report prints on the restored screen |
+| a panic in a component, layout, a painter, or a service, under a policy that contains it | the run ends with `TuiError::ComponentPanicked`, state saved — or, under `PanicPolicy::ReportAndContinue`, goes on, and the next frame draws the whole screen |
+| a tree that cannot be realized (two nodes with one key) | the run ends with `TuiError::Tree` |
+| `SIGTERM`, `SIGINT`, `SIGQUIT`, `SIGHUP` | the loop ends cleanly, flushing state; a second one of the first three, a second or more after the first, while it is stuck, also in giving the terminal back, restores from the signal handler and exits with 128 + the signal. Sooner, it is the first one arriving twice (a wrapper such as `timeout` forwards what the process group got too), and is ignored. However many `SIGHUP`s come, they wait for the state to be saved: a closed terminal sends two. A session still open 30 s after the first (`RUSTNATIVE_TUI_HANGUP_SECONDS`) is ended the same way, so a stuck application does not outlive its terminal |
 | `SIGTSTP` | the terminal is given back and the process stops; `SIGCONT` retakes it and redraws (a process alone in its session — an orphaned process group — is not stopped, as POSIX says, and retakes at once) |
 | Ctrl+Break, the console closing, logoff, shutdown (Windows) | the control handler tells the loop, waits up to three seconds, then restores itself |
 
@@ -303,6 +323,11 @@ and output modes and code pages), the main screen, the cursor's visibility
 and shape, autowrap, mouse reporting, focus reporting, bracketed paste, the
 kitty protocol, a synchronized frame left open, the SGR state, and the
 title (`rustnative_tui::guard`; `guard::teardown_policy` for Milestone 39).
+The title and the kitty keyboard are stacks the terminal keeps: each is
+popped as often as this process pushed it and no more, through any number
+of stops, so the program that started this one finds its own. State that
+could not be saved is said on the restored screen, not over the
+application's.
 `tests/real_terminal.rs` proves each path on a real pty and through ConPTY.
 
 ## Services
@@ -362,6 +387,10 @@ terminal.type_text("Buy milk");
 terminal.press_enter();
 assert!(terminal.text().contains("Buy milk"));
 ```
+
+A key is pressed as the bytes a terminal sends for it, and one that no
+terminal sends fails the test, as does clicking a node that has no cell on
+the screen: scroll to it first, as a person would.
 
 `terminal.golden()` is the screen's text with a line of attribute marks per
 row; `RUSTNATIVE_BLESS=1` rewrites goldens. `tests/real_terminal.rs` runs the

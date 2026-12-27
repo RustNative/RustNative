@@ -128,10 +128,12 @@ impl TerminalProfile {
         }
     }
 
-    /// Whether DEC private mode `mode` was answered as recognized.
+    /// Whether DEC private mode `mode` can be on: answered as set (1),
+    /// reset (2), or permanently set (3). A terminal that knows a mode only
+    /// to refuse it answers "permanently reset" (4).
     #[must_use]
     pub fn recognizes(&self, mode: u16) -> bool {
-        self.modes.get(&mode).is_some_and(|state| *state != 0)
+        self.modes.get(&mode).is_some_and(|state| matches!(state, 1..=3))
     }
 
     /// Whether the terminal reports pointer motion with no button held, in
@@ -204,6 +206,17 @@ mod tests {
     use super::*;
     use crate::decode::{Decoder, InputEvent};
     use crate::emulator::{Answers, Emulator};
+
+    // L6-F41: a mode the terminal knows and refuses counted as one it has.
+    #[test]
+    fn a_mode_the_terminal_never_turns_on_is_not_one_it_has() {
+        for (state, usable) in [(0, false), (1, true), (2, true), (3, true), (4, false)] {
+            let mut profile =
+                TerminalProfile::from_environment(&DetectInput::default(), "test".into());
+            profile.accept(&Reply::Mode { mode: 2026, state });
+            assert_eq!(profile.synchronized_output(), usable, "answered {state}");
+        }
+    }
 
     fn profile(answers: Answers, vars: &[(&str, &str)]) -> TerminalProfile {
         let input = DetectInput {

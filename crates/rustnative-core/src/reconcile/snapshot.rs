@@ -15,13 +15,13 @@ use crate::event::AccessibilityInfo;
 use crate::graphics::DrawList;
 use crate::identity::NodeId;
 use crate::input::{InputInterest, Scalar};
-use crate::layout::{ColumnStyle, LayoutStyle, RowStyle};
+use crate::layout::{ColumnStyle, LayoutStyle, Overflow, RowStyle, Size};
 use crate::node::NodeTransition;
-use crate::node::{Children, Node, Tabs, TreeError};
+use crate::node::{Children, Node, NodeKind, Tabs, TreeError};
 #[cfg(test)]
 use crate::style::VisualStyle;
 use crate::style::{ControlState, ResolvedStyle, StyleOverride, Theme};
-use crate::virtualization::VirtualListStyle;
+use crate::virtualization::{Axis, VirtualListStyle};
 
 /// A resolved, backend-facing view of one node.
 ///
@@ -40,7 +40,7 @@ pub struct TreeNode {
     /// The node's identity.
     pub id: NodeId,
     /// The node's kind.
-    pub kind: crate::node::NodeKind,
+    pub kind: NodeKind,
     /// The node's parent, or `None` for the tree's root.
     pub parent: Option<NodeId>,
     /// The node's index among its siblings, in declarative order.
@@ -208,6 +208,33 @@ impl TreeNode {
     #[must_use]
     pub fn told_text(&self) -> Option<&str> {
         if self.masked { None } else { self.text.as_deref() }
+    }
+
+    /// Whether it is a column whose content is reached by scrolling down: a
+    /// vertical virtual list, or [`Overflow::Scroll`](crate::Overflow). What
+    /// layout reserves [`scroll_gutter`](crate::IntrinsicMeasurer::scroll_gutter)
+    /// in, and where a host that draws its own scroll bar draws it.
+    #[must_use]
+    pub fn scrolls_down(&self) -> bool {
+        self.kind == NodeKind::Column
+            && self.virtualization.map_or_else(
+                || self.column_style.is_some_and(|style| style.overflow == Overflow::Scroll),
+                |list| list.axis == Axis::Vertical,
+            )
+    }
+
+    /// Whether layout keeps the width of a scroll bar clear at its end
+    /// edge, when its content reaches `range` past it: a column that
+    /// [scrolls down](Self::scrolls_down) always, so it does not reflow as
+    /// it grows; a row with [`Overflow::Scroll`](crate::Overflow), which
+    /// scrolls sideways first, only while its content is higher than it.
+    #[must_use]
+    pub fn keeps_scroll_gutter(&self, range: Size) -> bool {
+        self.scrolls_down()
+            || (range.height > 0
+                && self.kind == NodeKind::Row
+                && self.virtualization.is_none()
+                && self.row_style.is_some_and(|style| style.overflow == Overflow::Scroll))
     }
 
     /// `disabled` is whether the node's parent is (see [`Self::disabled`]).

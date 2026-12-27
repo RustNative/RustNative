@@ -25,6 +25,9 @@ pub enum TuiError {
     /// The terminal was given back, but the final state flush failed: what
     /// the application last saved did not reach its store.
     State(rustnative_core::ServiceError),
+    /// What the application rendered cannot be realized: two of its nodes
+    /// share an identity, or it nests too deep.
+    Tree(rustnative_core::TreeError),
 }
 
 impl fmt::Display for TuiError {
@@ -33,6 +36,7 @@ impl fmt::Display for TuiError {
             Self::Terminal(error) => write!(f, "terminal: {error}"),
             Self::ComponentPanicked(message) => write!(f, "a component panicked: {message}"),
             Self::State(error) => write!(f, "the final state was not saved: {error}"),
+            Self::Tree(error) => write!(f, "the rendered tree cannot be realized: {error}"),
         }
     }
 }
@@ -149,9 +153,20 @@ impl Platform for TuiPlatform {
             self.config,
             Arc::clone(&self.channel),
         );
-        session.start();
-        while !session.is_finished() {
-            session.step(None);
+        // The session answers a panic by the application's policy itself.
+        // One it cannot (in the answer, say) ends the run like any other
+        // failure: state saved, the terminal given back, the application
+        // returned to the caller.
+        let ran = rustnative_core::panic::catch(false, || {
+            session.start();
+            while !session.is_finished() {
+                session.step(None);
+            }
+        });
+        if let Err(payload) = ran {
+            session.fail(SessionError::ComponentPanicked(rustnative_core::panic::panic_message(
+                payload.as_ref(),
+            )));
         }
         let flushed = session.finish();
         let failure = session.take_failure();
@@ -162,6 +177,7 @@ impl Platform for TuiPlatform {
             None => return flushed.map_err(TuiError::State),
             Some(SessionError::Io(error)) => TuiError::Terminal(error),
             Some(SessionError::ComponentPanicked(message)) => TuiError::ComponentPanicked(message),
+            Some(SessionError::Tree(error)) => TuiError::Tree(error),
         };
         // The run already failed for another reason, which is returned; the
         // lost state is said here, on the terminal now given back.

@@ -30,7 +30,7 @@ use rustnative_core::{
     AnimatedProperty, AnimatedValue, AnimationOwner, AnimationRequest, Application, Capability,
     Clock, ColorScheme, Control, Event, KeyCode, Lifecycle, MotionPreference, NodeId, NodeKind,
     PanicAction, PanicReport, PlatformCapabilities, Point, PointerButton, PointerButtons,
-    PointerEvent, PointerKind, Scalar, Size, Theme, Timeline, VirtualRange, WheelDelta, WindowId,
+    PointerEvent, PointerKind, Scalar, Size, Theme, Timeline, TreeError, WheelDelta, WindowId,
 };
 use rustnative_drawlist::GridMapping;
 
@@ -46,7 +46,7 @@ use crate::model::{RealizedNode, TuiModel};
 use crate::paint::{self, CursorSpot, PaintContext};
 use crate::probe::{self, ClipboardSupport, TerminalProfile};
 use crate::services::Channel;
-use crate::term::{Readiness, Signal, Terminal};
+use crate::term::{Pushed, Readiness, Signal, Terminal};
 use crate::width::Width;
 
 /// The default frame interval: 30 frames a second.
@@ -119,13 +119,18 @@ pub struct SessionStats {
     pub cells_written: u64,
 }
 
-/// Why a session ended badly.
+/// Why a session ended badly. New reasons may be added, so a `match` on it
+/// needs a wildcard arm.
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum SessionError {
     /// The terminal failed.
     Io(io::Error),
-    /// A component panicked and the policy said to stop.
+    /// The application panicked and the policy said to stop.
     ComponentPanicked(String),
+    /// What the application rendered cannot be realized: two of its nodes
+    /// share an identity, or it nests too deep.
+    Tree(TreeError),
 }
 
 impl std::fmt::Display for SessionError {
@@ -133,6 +138,7 @@ impl std::fmt::Display for SessionError {
         match self {
             Self::Io(error) => write!(f, "the terminal failed: {error}"),
             Self::ComponentPanicked(message) => write!(f, "a component panicked: {message}"),
+            Self::Tree(error) => write!(f, "the rendered tree cannot be realized: {error}"),
         }
     }
 }
@@ -202,13 +208,15 @@ pub struct Session<T: Terminal> {
     shown: Grid,
     full_redraw: bool,
     dirty: bool,
+    /// Whether the last frame failed. Nothing is drawn again until
+    /// something changes: the same frame would fail the same way.
+    failed: bool,
     last_frame: Option<Duration>,
     timelines: HashMap<WindowId, Timeline>,
     animated: HashMap<WindowId, HashMap<(NodeId, AnimatedProperty), AnimatedValue>>,
     channel: Arc<Channel>,
     press: Option<Press>,
     pointer_capture: Option<(NodeId, u32)>,
-    reported_ranges: HashMap<(WindowId, NodeId), VirtualRange>,
     paste_pending: Option<(WindowId, NodeId)>,
     stats: SessionStats,
     quit: bool,
@@ -295,13 +303,13 @@ impl<T: Terminal> Session<T> {
             shown: Grid::new(columns, rows),
             full_redraw: true,
             dirty: true,
+            failed: false,
             last_frame: None,
             timelines: HashMap::new(),
             animated: HashMap::new(),
             channel,
             press: None,
             pointer_capture: None,
-            reported_ranges: HashMap::new(),
             paste_pending: None,
             stats: SessionStats::default(),
             quit: false,
@@ -429,7 +437,7 @@ impl<T: Terminal> Session<T> {
 
     /// Writes a frame now if anything changed, regardless of pacing.
     pub fn frame_if_dirty(&mut self) {
-        if !self.quit && (self.dirty || self.full_redraw) {
+        if !self.quit && self.dirty {
             self.frame();
         }
     }
@@ -453,16 +461,41 @@ impl<T: Terminal> Session<T> {
         }
     }
 
-    fn fail(&mut self, error: SessionError) {
+    pub(crate) fn fail(&mut self, error: SessionError) {
         if self.failure.is_none() {
             self.failure = Some(error);
         }
+        // Not `end`: this answers a panic, or a terminal or a tree that is
+        // broken, also from inside a lifecycle handler, and the application
+        // is not called again. `finish` still saves its state.
         self.quit = true;
     }
 
-    fn enter_sequences(&self) -> String {
+    /// Ends the run and tells the application, which saves its state: once,
+    /// whatever else asks for the end.
+    fn end(&mut self) {
+        if self.quit {
+            return;
+        }
+        self.quit = true;
+        self.lifecycle(Lifecycle::Terminating);
+    }
+
+    /// Pushes `entry` onto the terminal's stack, once however often it is
+    /// asked for: what gives the terminal back pops exactly what this
+    /// recorded.
+    fn push(&mut self, entry: Pushed) {
+        if let Some(sequence) = self.terminal.pushes().record(entry) {
+            self.write(sequence.as_bytes());
+        }
+    }
+
+    /// Sets the modes a session runs in, on a terminal just taken or taken
+    /// again.
+    fn enter(&mut self) {
+        self.entered = true;
+        self.push(Pushed::Title);
         let mut out = String::new();
-        out.push_str(seq::PUSH_TITLE);
         if self.config.alternate_screen {
             out.push_str(seq::ENTER_ALT_SCREEN);
         }
@@ -473,23 +506,31 @@ impl<T: Terminal> Session<T> {
         if self.config.mouse {
             out.push_str(seq::MOUSE_ON);
         }
+        self.write(out.as_bytes());
+        // Each screen has its own stack of keyboard flags: pushed on the
+        // one the session draws on.
         if self.profile.kitty_keyboard {
-            out.push_str(seq::KITTY_KEYS_ON);
+            self.push(Pushed::KittyKeys);
         }
-        out
+        // Giving the terminal back gave its title back too.
+        self.titles.clear();
+        self.encoder.invalidate();
     }
 
     /// Takes the terminal: the modes, the probe, the first size, the
     /// environment, and the wakes. Called once before the first step.
     pub fn start(&mut self) {
-        let _ = self.app.enable_inspection_from_env();
-        let mut out = self.enter_sequences();
+        self.contained(Self::begin);
+    }
+
+    fn begin(&mut self) {
+        // It says itself where it listens, or why it does not.
+        drop(self.app.enable_inspection_from_env());
+        self.enter();
         if self.config.probe {
-            out.push_str(&probe::questions());
+            self.write(probe::questions().as_bytes());
             self.probe_until = Some(self.now() + probe::deadline());
         }
-        self.write(out.as_bytes());
-        self.entered = true;
         self.app.set_motion_preference(self.motion);
         if let Some(locale) = self.locale.clone() {
             self.app.set_locale(rustnative_core::Locale::new(locale));
@@ -533,14 +574,14 @@ impl<T: Terminal> Session<T> {
             let mut timeline = Timeline::new();
             timeline.set_motion_preference(self.motion);
             self.timelines.insert(id, timeline);
-            self.app.dispatch_to_window(id, Event::WindowResized { window: id, size });
             self.full_redraw = true;
+            self.dispatch(id, Event::WindowResized { window: id, size });
         }
         self.models.retain(|id, _| open.contains(id));
         self.timelines.retain(|id, _| open.contains(id));
         self.animated.retain(|id, _| open.contains(id));
         if self.stack.is_empty() {
-            self.quit = true;
+            self.end();
         }
     }
 
@@ -556,7 +597,7 @@ impl<T: Terminal> Session<T> {
         self.dirty = true;
         let size = self.config.mapping.logical_size(columns, rows);
         for id in self.app.window_ids() {
-            self.app.dispatch_to_window(id, Event::WindowResized { window: id, size });
+            self.dispatch(id, Event::WindowResized { window: id, size });
         }
     }
 
@@ -567,7 +608,7 @@ impl<T: Terminal> Session<T> {
         let now = self.now();
         let mut due: Option<Duration> = None;
         let mut consider = |at: Duration| due = Some(due.map_or(at, |due| due.min(at)));
-        if self.dirty || self.animating() {
+        if self.wants_frame() {
             consider(self.last_frame.map_or(now, |last| last + self.config.frame_interval));
         }
         if let (Some(since), Some(timeout)) = (self.pending_since, self.decoder.pending_timeout()) {
@@ -581,6 +622,12 @@ impl<T: Terminal> Session<T> {
             consider(now + left);
         }
         due.map(|due| due.saturating_sub(now))
+    }
+
+    /// Whether there is a frame to draw: something changed, or moves by
+    /// itself and could be drawn the last time.
+    fn wants_frame(&self) -> bool {
+        self.dirty || (!self.failed && self.animating())
     }
 
     fn animating(&self) -> bool {
@@ -612,20 +659,32 @@ impl<T: Terminal> Session<T> {
     /// Handles what a wait found.
     pub fn handle(&mut self, readiness: Readiness) {
         if readiness.resized {
-            self.resized();
+            self.contained(Self::resized);
         }
         for signal in readiness.signals {
-            self.signal(signal);
+            self.contained(|session| session.signal(signal));
+        }
+        if let Some(gained) = readiness.focus {
+            self.inputs(vec![InputEvent::Focus(gained)]);
         }
         if !readiness.input.is_empty() {
             let events = self.decoder.feed(&readiness.input);
             self.pending_since = self.decoder.has_pending().then(|| self.now());
-            for event in events {
-                self.input(event);
-            }
+            self.inputs(events);
         }
         if readiness.woken {
             self.dirty = true;
+        }
+    }
+
+    /// Delivers decoded input, each event inside the panic boundary by
+    /// itself: a key that panics does not lose the ones after it.
+    fn inputs(&mut self, events: Vec<InputEvent>) {
+        for event in events {
+            if self.failure.is_some() {
+                return;
+            }
+            self.contained(|session| session.input(event));
         }
     }
 
@@ -636,12 +695,11 @@ impl<T: Terminal> Session<T> {
         let timeout = self.decoder.pending_timeout().unwrap_or(ESCAPE_TIMEOUT);
         if self.pending_since.is_some_and(|since| now >= since + timeout) {
             self.pending_since = None;
-            for event in self.decoder.flush() {
-                self.input(event);
-            }
+            let events = self.decoder.flush();
+            self.inputs(events);
         }
         if self.probe_until.is_some_and(|until| now >= until) {
-            self.finish_probe();
+            self.contained(Self::finish_probe);
         }
         self.channel.expire_reads(Instant::now());
         self.pump();
@@ -651,14 +709,13 @@ impl<T: Terminal> Session<T> {
             return;
         }
         let due = self.last_frame.is_none_or(|last| now >= last + self.config.frame_interval);
-        if (self.dirty || self.animating()) && due {
+        if self.wants_frame() && due {
             self.frame();
         }
     }
 
     fn finish_probe(&mut self) {
         self.probe_until = None;
-        let before = self.profile.kitty_keyboard;
         self.channel.set_profile(self.profile.clone());
         self.capabilities = capabilities_for(&self.profile);
         self.app.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities.clone());
@@ -668,9 +725,6 @@ impl<T: Terminal> Session<T> {
                 if dark { ColorScheme::Dark } else { ColorScheme::Light },
             );
         }
-        if self.profile.kitty_keyboard && !before {
-            self.write(seq::KITTY_KEYS_ON.as_bytes());
-        }
         // The probe can change the depth's answer, the scheme, and whether
         // frames are synchronized: everything is redrawn once.
         self.full_redraw = true;
@@ -679,62 +733,94 @@ impl<T: Terminal> Session<T> {
 
     fn signal(&mut self, signal: Signal) {
         match signal {
-            Signal::Terminate | Signal::Hangup => {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a lifecycle hook's error is the application's to report; the terminal session goes on"
-                )]
-                let _ = self.app.lifecycle(Lifecycle::Terminating);
-                self.quit = true;
-            }
+            Signal::Terminate | Signal::Hangup => self.end(),
             Signal::Suspend => self.suspend(),
+            // The run has ended: `finish` gives the terminal back.
+            Signal::Continue if self.quit => {}
+            // Continued after a stop this session did not make (`SIGSTOP`
+            // cannot be caught): the shell may have changed anything, so the
+            // terminal is given back, which pops what was pushed, and taken
+            // again.
             Signal::Continue => {
-                let out = self.enter_sequences();
-                self.write(out.as_bytes());
-                self.encoder.invalidate();
-                self.full_redraw = true;
-                self.dirty = true;
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "a lifecycle hook's error is the application's to report; the terminal session goes on"
-                )]
-                let _ = self.app.lifecycle(Lifecycle::Resuming);
+                self.terminal.restore();
+                let taken = self.terminal.retake();
+                self.resume(taken);
             }
         }
     }
 
+    /// Stops the process until it is continued; not once the run has ended,
+    /// for the application was told so.
     fn suspend(&mut self) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a lifecycle hook's error is the application's to report; the terminal session goes on"
-        )]
-        let _ = self.app.lifecycle(Lifecycle::Suspending);
-        if let Err(error) = self.terminal.suspend() {
+        if self.quit {
+            return;
+        }
+        self.lifecycle(Lifecycle::Suspending);
+        let taken = self.terminal.suspend();
+        self.resume(taken);
+    }
+
+    /// Goes on after a stop, on a terminal `taken` again: whatever it shows
+    /// now is replaced, at the size it has now.
+    fn resume(&mut self, taken: io::Result<()>) {
+        if let Err(error) = taken {
             self.fail(SessionError::Io(error));
             return;
         }
-        let out = self.enter_sequences();
-        self.write(out.as_bytes());
-        self.encoder.invalidate();
+        self.enter();
         self.resized();
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "a lifecycle hook's error is the application's to report; the terminal session goes on"
-        )]
-        let _ = self.app.lifecycle(Lifecycle::Resuming);
+        self.lifecycle(Lifecycle::Resuming);
+    }
+
+    /// Reports `transition` to the application, which saves its state
+    /// around it. A save that failed is said; it stays queued, and
+    /// [`Self::finish`] tries it again and returns its error.
+    fn lifecycle(&mut self, transition: Lifecycle) {
+        if let Err(error) = self.app.lifecycle(transition) {
+            rustnative_core::log::error(&format!(
+                "rustnative-tui: state was not saved ({transition:?}): {error}"
+            ));
+        }
     }
 
     // ------------------------------------------------------------------
-    // Dispatch, inside the panic boundary
+    // The panic boundary
     // ------------------------------------------------------------------
 
-    fn dispatch(&mut self, window: WindowId, event: Event) {
+    /// Runs `f` inside the panic boundary: a panic in it — a component's,
+    /// layout's, a painter's, a service's — is answered by the application's
+    /// policy, and `None` returned. Everything the loop does runs in here.
+    fn contained<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
+        let window = self.shown_window().unwrap_or(WindowId::PRIMARY);
+        self.contained_in(window, f)
+    }
+
+    /// [`Self::contained`], for a panic that is `window`'s. Inside another
+    /// one, this one's answer is the one that counts: a panic it will not
+    /// contain is not taken for a contained one (`panic::guarded`).
+    fn contained_in<R>(&mut self, window: WindowId, f: impl FnOnce(&mut Self) -> R) -> Option<R> {
         let contains = self.contains_panics_in(window);
-        let outcome =
-            rustnative_core::panic::catch(contains, || self.app.dispatch_to_window(window, event));
-        if let Err(payload) = outcome {
-            self.panicked(window, panic_message(payload.as_ref()));
+        match rustnative_core::panic::guarded("the terminal loop", contains, || f(&mut *self)) {
+            Ok(value) => Some(value),
+            Err(message) => {
+                self.panicked(window, message);
+                None
+            }
         }
+    }
+
+    /// Runs `pump` for every window, each inside its own panic boundary:
+    /// whether any changed, or `None` as soon as one panicked.
+    fn pump_windows(&mut self, pump: fn(&mut Application, WindowId) -> bool) -> Option<bool> {
+        let mut changed = false;
+        for id in self.app.window_ids() {
+            changed |= self.contained_in(id, |session| pump(&mut session.app, id))?;
+        }
+        Some(changed)
+    }
+
+    fn dispatch(&mut self, window: WindowId, event: Event) {
+        self.contained_in(window, |session| session.app.dispatch_to_window(window, event));
         self.dirty = true;
     }
 
@@ -758,14 +844,17 @@ impl<T: Terminal> Session<T> {
             }
             PanicAction::CloseWindow(_) => {
                 self.sync_windows();
-                self.encoder.invalidate();
-                self.full_redraw = true;
+                self.redraw();
             }
-            _ => {
-                self.encoder.invalidate();
-                self.full_redraw = true;
-            }
+            _ => self.redraw(),
         }
+    }
+
+    /// Has the next frame drawn whole, whatever the screen shows now.
+    fn redraw(&mut self) {
+        self.encoder.invalidate();
+        self.full_redraw = true;
+        self.dirty = true;
     }
 
     /// Reports every window's resume run: the loop's wait has drained the
@@ -780,44 +869,51 @@ impl<T: Terminal> Session<T> {
     fn pump(&mut self) {
         self.report_resumes();
         for _ in 0..64 {
-            let window = self.shown_window().unwrap_or(WindowId::PRIMARY);
-            let contains = self.contains_panics_in(window);
-            let outcome = rustnative_core::panic::catch(contains, || {
-                let mut changed = self.app.pump_tasks();
-                if !changed {
-                    changed = self.app.pump_deferred();
-                }
-                let inspected = {
+            let changed = match self.pump_windows(Application::pump_tasks_for) {
+                Some(false) => self.pump_windows(Application::pump_deferred_for),
+                changed => changed,
+            };
+            let outcome = changed.and_then(|changed| {
+                let inspected = self.contained(|session| {
                     let backend = crate::inspect::TuiInspect::new(
-                        &self.models,
-                        &self.capabilities,
-                        self.config.mapping,
+                        &session.models,
+                        &session.capabilities,
+                        session.config.mapping,
                     );
-                    self.app.poll_inspection(&backend)
-                };
-                changed || inspected
+                    session.app.poll_inspection(&backend)
+                })?;
+                Some(changed || inspected)
             });
             match outcome {
                 // Tasks still ready after a pump: its resume has woken the
                 // terminal, so the loop reads input before the next one.
-                Ok(true) if self.app.has_ready_tasks() => {
+                Some(true) if self.app.has_ready_tasks() => {
                     self.dirty = true;
                     break;
                 }
-                Ok(true) => self.dirty = true,
-                Ok(false) => break,
-                Err(payload) => {
-                    self.panicked(window, panic_message(payload.as_ref()));
-                    break;
-                }
+                Some(true) => self.dirty = true,
+                Some(false) | None => break,
             }
         }
         if self.app.window_ids().len() != self.stack.len()
             || self.app.window_ids().iter().any(|id| !self.stack.contains(id))
         {
-            self.sync_windows();
+            self.contained(Self::sync_windows);
         }
-        self.collect_requests();
+        self.contained(Self::collect_requests);
+        self.answer_quit();
+    }
+
+    /// Closes the primary window as a person would when a component asked
+    /// for the end (`WindowRequests::quit`): that window's component can still
+    /// keep it open.
+    fn answer_quit(&mut self) {
+        if self.quit || self.failure.is_some() {
+            return;
+        }
+        if self.app.take_quit_request() {
+            self.contained(|session| session.close(WindowId::PRIMARY));
+        }
     }
 
     fn collect_requests(&mut self) {
@@ -830,6 +926,10 @@ impl<T: Terminal> Session<T> {
                     }
                     rustnative_core::InputRequest::ReleasePointer { .. } => {
                         self.pointer_capture = None;
+                    }
+                    rustnative_core::InputRequest::SetCaretArea { node, area } => {
+                        let model = self.models.entry(id).or_default();
+                        self.dirty |= model.set_caret_area(node, area);
                     }
                     _ => {}
                 }
@@ -878,126 +978,120 @@ impl<T: Terminal> Session<T> {
     // Realizing and drawing
     // ------------------------------------------------------------------
 
-    fn realize_all(&mut self) {
-        rustnative_core::perf::realized();
-        let measurer = TuiMeasurer::new(self.config.mapping, self.width);
-        let now = self.now();
+    /// Runs `f` for every window, each inside its own panic boundary, so a
+    /// panic laying one out is not another's. `None` as soon as one
+    /// panicked, or has a tree that cannot be realized (L6-F35): that ends
+    /// the session, as on every backend, rather than leaving a screen that
+    /// no longer follows the application.
+    fn realize_each(&mut self, f: fn(&mut Self, WindowId) -> Result<(), TreeError>) -> Option<()> {
         for id in self.app.window_ids() {
-            let (Some(view), Some(state)) = (self.app.view_for(id), self.app.window_state(id))
-            else {
-                continue;
-            };
-            let size = state.size();
-            let theme = self.app.theme().clone();
-            let direction = self.app.layout_direction(id);
-            let safe = self.app.environment_for(id, &rustnative_core::keys::SAFE_AREA);
-            let model = self.models.entry(id).or_default();
-            model.realize(&view, &theme, size, &measurer, self.config.mapping, direction, safe);
-            // What the realization replaced, against what replaced it: the
-            // nodes realized again, not the tree (L3-F30).
-            let before = transitioned_values(model.replaced().iter(), &theme);
-            let after = transitioned_values(
-                model.replaced().iter().filter_map(|old| model.get(old.id)),
-                &theme,
-            );
-            let timeline = self.timelines.entry(id).or_default();
-            for ((node, property), (to, transition)) in &after {
-                if let Some((from, _)) = before.get(&(*node, *property)) {
-                    if from != to {
-                        let shown = self
-                            .animated
-                            .get(&id)
-                            .and_then(|values| values.get(&(*node, *property)))
-                            .copied();
-                        timeline.transition(
-                            *node,
-                            *property,
-                            shown.unwrap_or(*from),
-                            *to,
-                            *transition,
-                            now,
-                        );
-                    }
-                }
+            if let Err(error) = self.contained_in(id, |session| f(session, id))? {
+                self.fail(SessionError::Tree(error));
+                return None;
             }
-            let removed = model.removed();
-            if let Some(values) = self.animated.get_mut(&id) {
-                if !removed.is_empty() {
-                    values.retain(|(node, _), _| !removed.contains(node));
+        }
+        Some(())
+    }
+
+    /// Realizes window `id`'s view.
+    fn realize(&mut self, id: WindowId) -> Result<(), TreeError> {
+        let (Some(view), Some(state)) = (self.app.view_for(id), self.app.window_state(id)) else {
+            return Ok(());
+        };
+        let size = state.size();
+        let theme = self.app.theme().clone();
+        let direction = self.app.layout_direction(id);
+        let safe = self.app.environment_for(id, &rustnative_core::keys::SAFE_AREA);
+        let mapping = self.config.mapping;
+        let measurer = TuiMeasurer::new(mapping, self.width);
+        let model = self.models.entry(id).or_default();
+        model.realize(&view, &theme, size, &measurer, mapping, direction, safe)?;
+        Ok(())
+    }
+
+    /// [`Self::realize`], and the transitions it starts.
+    fn realize_and_animate(&mut self, id: WindowId) -> Result<(), TreeError> {
+        self.realize(id)?;
+        let now = self.now();
+        let theme = self.app.theme().clone();
+        let Some(model) = self.models.get(&id) else { return Ok(()) };
+        // What the realization replaced, against what replaced it: the
+        // nodes realized again, not the tree (L3-F30).
+        let before = transitioned_values(model.replaced().iter(), &theme);
+        let after = transitioned_values(
+            model.replaced().iter().filter_map(|old| model.get(old.id)),
+            &theme,
+        );
+        let timeline = self.timelines.entry(id).or_default();
+        for ((node, property), (to, transition)) in &after {
+            if let Some((from, _)) = before.get(&(*node, *property)) {
+                if from != to {
+                    let shown = self
+                        .animated
+                        .get(&id)
+                        .and_then(|values| values.get(&(*node, *property)))
+                        .copied();
+                    timeline.transition(
+                        *node,
+                        *property,
+                        shown.unwrap_or(*from),
+                        *to,
+                        *transition,
+                        now,
+                    );
                 }
             }
         }
-        self.report_ranges_and_sizes();
+        let removed = model.removed();
+        if let Some(values) = self.animated.get_mut(&id) {
+            if !removed.is_empty() {
+                values.retain(|(node, _), _| !removed.contains(node));
+            }
+        }
+        Ok(())
     }
 
-    #[allow(clippy::similar_names, reason = "`sizes` and `sized` say what they are")]
-    fn report_ranges_and_sizes(&mut self) {
+    /// Reports the laid-out sizes window `id`'s components read; whether
+    /// that rendered anything.
+    fn report_sizes(&mut self, id: WindowId) -> bool {
+        let Some(model) = self.models.get(&id) else { return false };
+        let sizes: Vec<_> = self
+            .app
+            .watched_nodes(id)
+            .into_iter()
+            .filter_map(|node| Some((node, model.get(node)?.rect.size())))
+            .collect();
+        self.app.report_sizes(id, sizes)
+    }
+
+    /// Realizes every window, and tells each what that laid out: ranges of
+    /// its virtual lists and sizes it reads, which can render more. `None`
+    /// when what failed would fail again: there is no frame. A message whose
+    /// handler panicked is gone, and the frame goes on without it.
+    fn realize_all(&mut self) -> Option<()> {
+        rustnative_core::perf::realized();
+        self.realize_each(Self::realize_and_animate)?;
         for _ in 0..4 {
-            let mut changes = Vec::new();
-            for (window, model) in &self.models {
-                for node in model.virtual_lists() {
-                    let Some(style) = node.virtualization else { continue };
-                    let extents = rustnative_core::ExtentCache::new(style.item_count, style.extent);
-                    let (offset, viewport) = match style.axis {
-                        rustnative_core::Axis::Vertical => (node.scroll.y, node.rect.height),
-                        rustnative_core::Axis::Horizontal => (node.scroll.x, node.rect.width),
-                    };
-                    let range = VirtualRange::compute(
-                        u32::try_from(offset.max(0)).unwrap_or(0),
-                        u32::try_from(viewport.max(0)).unwrap_or(0),
-                        &extents,
-                        style.overscan,
-                    );
-                    if self.reported_ranges.get(&(*window, node.id)) != Some(&range) {
-                        changes.push((*window, node.id, range));
-                    }
+            let mut reported = false;
+            for id in self.app.window_ids() {
+                let ranges =
+                    self.models.get_mut(&id).map(TuiModel::range_changes).unwrap_or_default();
+                reported |= !ranges.is_empty();
+                reported |= self.contained_in(id, |session| session.report_sizes(id))?;
+                for (target, range) in ranges {
+                    self.dispatch(id, Event::VisibleRangeChanged { target, range });
                 }
             }
-            let mut sized = false;
-            for id in self.app.window_ids() {
-                let Some(model) = self.models.get(&id) else { continue };
-                let sizes: Vec<_> = self
-                    .app
-                    .watched_nodes(id)
-                    .into_iter()
-                    .filter_map(|node| {
-                        let rect = model.get(node)?.rect;
-                        Some((node, rect.size()))
-                    })
-                    .collect();
-                sized |= self.app.report_sizes(id, sizes);
-            }
-            if changes.is_empty() && !sized {
-                return;
-            }
-            for (window, target, range) in changes {
-                self.reported_ranges.insert((window, target), range);
-                self.dispatch(window, Event::VisibleRangeChanged { target, range });
+            if !reported {
+                break;
             }
             // One pump: what it leaves ready resumes through the loop
             // (M5); the frame below needs only what the reports changed.
             self.report_resumes();
-            let _ = self.app.pump_tasks();
-            let measurer = TuiMeasurer::new(self.config.mapping, self.width);
-            for id in self.app.window_ids() {
-                let (Some(view), Some(state)) = (self.app.view_for(id), self.app.window_state(id))
-                else {
-                    continue;
-                };
-                let theme = self.app.theme().clone();
-                let direction = self.app.layout_direction(id);
-                let safe = self.app.environment_for(id, &rustnative_core::keys::SAFE_AREA);
-                self.models.entry(id).or_default().realize(
-                    &view,
-                    &theme,
-                    state.size(),
-                    &measurer,
-                    self.config.mapping,
-                    direction,
-                    safe,
-                );
-            }
+            let _ = self.pump_windows(Application::pump_tasks_for);
+            self.realize_each(Self::realize)?;
         }
+        Some(())
     }
 
     fn tick_animations(&mut self) {
@@ -1025,9 +1119,41 @@ impl<T: Terminal> Session<T> {
 
     /// Writes a frame now: realize, paint, and the damage.
     pub fn frame(&mut self) {
+        let windows = self.stack.len();
+        self.failed = self.compose().is_none();
+        if self.failed {
+            // What it had put together is not written, and `failed` holds
+            // the next one back until another event, or now if the window
+            // was closed for this.
+            drop(self.encoder.take());
+            self.last_frame = Some(self.now());
+            self.dirty = self.stack.len() != windows;
+        }
+        // What the frame reported can have rendered, and asked for more: a
+        // caret's place, an animation. Taken now, it is drawn next, not
+        // after the next event. A frame that failed waits for that event,
+        // or one that asks and fails each time would never rest.
+        if !self.failed {
+            self.contained(Self::collect_requests);
+        }
+        // It can ask for the end too.
+        self.answer_quit();
+    }
+
+    /// The steps of a frame, each inside the panic boundary of the window
+    /// it is for; `None` when one failed.
+    fn compose(&mut self) -> Option<()> {
+        self.contained(Self::tick_animations)?;
+        self.realize_all()?;
+        // A handler can have ended the run, and the terminal is given back.
+        if self.failure.is_some() {
+            return None;
+        }
+        self.contained(Self::draw)
+    }
+
+    fn draw(&mut self) {
         let now = self.now();
-        self.tick_animations();
-        self.realize_all();
         let (columns, rows) = self.terminal.size();
         if self.shown.columns() != columns || self.shown.rows() != rows {
             self.shown.resize(columns, rows);
@@ -1055,6 +1181,13 @@ impl<T: Terminal> Session<T> {
                 animated: &animated,
             };
             if let Some(model) = self.models.get_mut(&id) {
+                let values = self.animated.get(&id);
+                model.set_animated_opacity(values.into_iter().flatten().filter_map(
+                    |((node, _), value)| match value {
+                        AnimatedValue::Scalar(opacity) => Some((*node, opacity.get())),
+                        _ => None,
+                    },
+                ));
                 cursor = paint::paint_window(model, &mut next, &context);
             }
             // The inspector's overlay, when one turned it on, over the
@@ -1127,15 +1260,20 @@ impl<T: Terminal> Session<T> {
     /// # Errors
     ///
     /// The final state flush failed: what the application last saved did
-    /// not reach its store. The terminal is given back first either way.
+    /// not reach its store. The terminal is given back either way, after the
+    /// flush: a host that ends the process once it has its terminal back (a
+    /// closing Windows console) must not cut the save short.
     pub fn finish(&mut self) -> Result<(), rustnative_core::ServiceError> {
-        if !self.entered {
+        if !std::mem::take(&mut self.entered) {
             return Ok(());
         }
-        let flushed = self.app.flush_state();
-        self.write(seq::RESTORE.as_bytes());
-        self.entered = false;
-        flushed
+        let flushed =
+            rustnative_core::panic::guarded("the final save", false, || self.app.flush_state());
+        self.terminal.restore();
+        flushed.unwrap_or_else(|message| {
+            self.fail(SessionError::ComponentPanicked(message));
+            Ok(())
+        })
     }
 
     // ------------------------------------------------------------------
@@ -1148,10 +1286,7 @@ impl<T: Terminal> Session<T> {
             InputEvent::Key(key) => self.key(&key),
             InputEvent::Paste(text) => self.paste(&text),
             InputEvent::Mouse(mouse) => self.mouse(mouse),
-            InputEvent::Focus(gained) => {
-                let _ = gained;
-                self.dirty = true;
-            }
+            InputEvent::Focus(_) => self.dirty = true,
         }
     }
 
@@ -1163,6 +1298,11 @@ impl<T: Terminal> Session<T> {
             }
         }
         self.profile.accept(reply);
+        // At once, not when the probe ends: a slow terminal answers after
+        // its deadline too.
+        if matches!(reply, Reply::KittyKeyboard(_)) {
+            self.push(Pushed::KittyKeys);
+        }
         if matches!(reply, Reply::PrimaryAttributes(_)) && self.probe_until.is_some() {
             self.finish_probe();
         }
@@ -1234,7 +1374,11 @@ impl<T: Terminal> Session<T> {
             }
             let ctrl_only = modifiers.ctrl && !modifiers.alt && !modifiers.shift && !modifiers.meta;
             match key.code {
-                KeyCode::Character('c') if ctrl_only => self.close_top(),
+                KeyCode::Character('c') if ctrl_only => {
+                    if let Some(shown) = self.shown_window() {
+                        self.close(shown);
+                    }
+                }
                 KeyCode::Character('z') if ctrl_only && self.config.suspend_key => self.suspend(),
                 KeyCode::PageUp | KeyCode::PageDown => {
                     let sign = if key.code == KeyCode::PageDown { 1 } else { -1 };
@@ -1264,18 +1408,21 @@ impl<T: Terminal> Session<T> {
         i32::try_from(self.config.mapping.unit_height()).unwrap_or(16)
     }
 
-    fn close_top(&mut self) {
-        let Some(window) = self.shown_window() else { return };
+    /// Asks window `window` to close, and closes it unless its component
+    /// kept it open (`WindowRequests::keep_open`). Without the primary one
+    /// the run ends. Once it has, nothing is asked again: a second Ctrl+C
+    /// can come in the same read.
+    fn close(&mut self, window: WindowId) {
+        if self.quit {
+            return;
+        }
         self.dispatch(window, Event::WindowCloseRequested { window });
-        if window == WindowId::PRIMARY || self.stack.len() <= 1 {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a lifecycle hook's error is the application's to report; the terminal session goes on"
-            )]
-            let _ = self.app.lifecycle(Lifecycle::Terminating);
-            self.quit = true;
+        if self.failure.is_some() || !self.app.close_answered(window) {
+            return;
+        }
+        if window == WindowId::PRIMARY {
+            self.end();
         } else {
-            self.app.close_window(window);
             self.sync_windows();
         }
     }
@@ -1287,7 +1434,7 @@ impl<T: Terminal> Session<T> {
         else {
             return false;
         };
-        if !node.is_interactable() {
+        if !self.interactable(window, target) {
             return false;
         }
         let activate = matches!(key.code, KeyCode::Enter | KeyCode::Space)
@@ -1305,7 +1452,11 @@ impl<T: Terminal> Session<T> {
                 self.models.get(&window).map(|model| model.value(target)).unwrap_or_default();
             let Some(model) = self.models.get_mut(&window) else { return false };
             let mut widget = model.widget(target);
-            let outcome = edit::key(&value, &mut widget.edit, key, multiline, columns, self.width);
+            let outcome = if node.masked {
+                edit::masked_key(&value, &mut widget.edit, key, columns, self.width)
+            } else {
+                edit::key(&value, &mut widget.edit, key, multiline, columns, self.width)
+            };
             *model.widget_mut(target) = widget;
             if let Some(copied) = &outcome.copied {
                 self.channel.copy(copied);
@@ -1451,7 +1602,7 @@ impl<T: Terminal> Session<T> {
                 };
                 if let Some(index) = moved.filter(|index| *index < count) {
                     if let Some(model) = self.models.get_mut(&window) {
-                        model.widget_mut(target).cursor = Some(index);
+                        model.move_list_cursor(target, index);
                     }
                     // Moving the cursor selects, as a native single-choice
                     // list does.
@@ -1547,7 +1698,7 @@ impl<T: Terminal> Session<T> {
     fn insert_into(&mut self, window: WindowId, target: NodeId, text: &str) {
         let Some(model) = self.models.get_mut(&window) else { return };
         let Some(node) = model.get(target).cloned() else { return };
-        if !node.is_text_field() || !node.is_interactable() {
+        if !node.is_text_field() || !model.is_interactable(target) {
             return;
         }
         let value = model.value(target);
@@ -1659,12 +1810,7 @@ impl<T: Terminal> Session<T> {
                 });
                 if let Some(list) = list {
                     if let Some(model) = self.models.get_mut(&window) {
-                        let widget = model.widget_mut(list);
-                        widget.first = if sign > 0 {
-                            widget.first + 3
-                        } else {
-                            widget.first.saturating_sub(3)
-                        };
+                        model.scroll_list(list, if sign > 0 { 3 } else { -3 });
                     }
                     self.dirty = true;
                     return;
@@ -1686,12 +1832,7 @@ impl<T: Terminal> Session<T> {
                     self.close_popups(window);
                     return;
                 };
-                let interactable = self
-                    .models
-                    .get(&window)
-                    .and_then(|model| model.get(target))
-                    .is_some_and(super::model::RealizedNode::is_interactable);
-                if !interactable {
+                if !self.interactable(window, target) {
                     return;
                 }
                 self.close_popups(window);
@@ -1801,6 +1942,10 @@ impl<T: Terminal> Session<T> {
         }
     }
 
+    fn interactable(&self, window: WindowId, id: NodeId) -> bool {
+        self.models.get(&window).is_some_and(|model| model.is_interactable(id))
+    }
+
     fn wants_pointer(&self, window: WindowId, id: NodeId) -> bool {
         self.models
             .get(&window)
@@ -1879,7 +2024,7 @@ impl<T: Terminal> Session<T> {
         else {
             return;
         };
-        if !node.is_interactable() {
+        if !self.interactable(window, target) {
             return;
         }
         let column = x - node.cells.x;
@@ -1891,7 +2036,9 @@ impl<T: Terminal> Session<T> {
             let columns = usize::try_from(node.cells.width.max(1)).unwrap_or(1);
             let Some(model) = self.models.get_mut(&window) else { return };
             let widget = model.widget_mut(target);
-            let lines = edit::visual_lines(&value, columns, self.width, multiline);
+            let shown = node.masked.then(|| rustnative_core::TreeNode::marks(&value));
+            let shown = shown.as_deref().unwrap_or(&value);
+            let lines = edit::visual_lines(shown, columns, self.width, multiline);
             let (line, column) = if multiline {
                 (
                     widget.edit.scroll + usize::try_from(row.max(0)).unwrap_or(0),
@@ -1900,11 +2047,15 @@ impl<T: Terminal> Session<T> {
             } else {
                 (0, widget.edit.scroll + usize::try_from(column.max(0)).unwrap_or(0))
             };
-            let offset = edit::offset_at(&value, &lines, column, line, self.width);
+            let mut offset = edit::offset_at(shown, &lines, column, line, self.width);
+            if node.masked {
+                offset = edit::unmasked_offset(&value, offset);
+            }
             widget.edit.caret = offset;
             if !drag {
                 widget.edit.anchor = offset;
             }
+            widget.edit.clamp(&value);
             self.dirty = true;
             return;
         }
@@ -1916,11 +2067,11 @@ impl<T: Terminal> Session<T> {
                 }
             }
             Some(Control::ListBox { items, selected }) if !drag => {
-                let first = self.models.get(&window).map_or(0, |model| model.widget(target).first);
+                let first = self.models.get(&window).map_or(0, |model| model.list_first(target));
                 let index = first + usize::try_from(row.max(0)).unwrap_or(0);
                 if index < items.len() {
                     if let Some(model) = self.models.get_mut(&window) {
-                        model.widget_mut(target).cursor = Some(index);
+                        model.move_list_cursor(target, index);
                     }
                     if Some(index) != *selected {
                         self.dispatch(
@@ -1965,8 +2116,8 @@ impl<T: Terminal> Session<T> {
                 .into_iter()
                 .filter_map(|id| model.get(id))
                 .find(|node| {
-                    node.is_interactable()
-                        && (node.kind == NodeKind::Button || node.control.is_some())
+                    (node.kind == NodeKind::Button || node.control.is_some())
+                        && model.is_interactable(node.id)
                 })
                 .cloned()
         }) else {
@@ -2012,14 +2163,6 @@ impl<T: Terminal> Session<T> {
     fn last_press_column(&self, _window: WindowId) -> Option<i32> {
         self.last_press_column
     }
-}
-
-fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
-    payload
-        .downcast_ref::<&str>()
-        .map(|text| (*text).to_owned())
-        .or_else(|| payload.downcast_ref::<String>().cloned())
-        .unwrap_or_else(|| "a component panicked with a non-string payload".to_owned())
 }
 
 fn apply_frame(
@@ -2095,29 +2238,65 @@ fn transitioned_values<'a>(
 }
 
 #[cfg(test)]
-mod finish_tests {
+mod tests {
+    use std::cell::{Cell, RefCell};
+    use std::io;
+    use std::rc::Rc;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
 
     use rustnative_core::{
-        Application, Component, ComponentContext, Event, ManualExecutor, Node, ServiceError,
-        Services, Size, StateChange, StateStore, Window,
+        AccessibilityInfo, AccessibilityRole, Application, Component, ComponentContext, Control,
+        Event, Lifecycle, ManualExecutor, Node, NodeId, PanicPolicy, Rect, ServiceError, Services,
+        Size, StateChange, StateStore, Window, WindowId,
     };
 
-    use super::{Session, TuiConfig};
+    use super::{Session, SessionError, TuiConfig};
     use crate::emulator::Answers;
     use crate::encode::seq;
     use crate::harness::SyntheticTerminal;
     use crate::services::Channel;
+    use crate::term::{Pushes, Readiness, Signal, Terminal, Waker};
 
-    /// A store that refuses every write.
-    struct Full;
+    /// What a [`Store`] does with a write.
+    #[derive(Clone, Copy)]
+    enum Write {
+        Take,
+        Refuse,
+        Panic,
+    }
 
-    impl StateStore for Full {
+    struct Store {
+        write: Write,
+        saved: AtomicUsize,
+    }
+
+    impl Store {
+        fn new(write: Write) -> Arc<Self> {
+            Arc::new(Self { write, saved: AtomicUsize::new(0) })
+        }
+        fn saves(&self) -> usize {
+            self.saved.load(Ordering::Relaxed)
+        }
+        fn write(&self) -> Result<(), ServiceError> {
+            match self.write {
+                Write::Take => {
+                    self.saved.fetch_add(1, Ordering::Relaxed);
+                    Ok(())
+                }
+                Write::Refuse => Err(ServiceError::new("the disk is full")),
+                Write::Panic => panic!("the store panicked"),
+            }
+        }
+    }
+
+    impl StateStore for Store {
         fn load(&self, _key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
             Ok(None)
         }
         fn save(&self, _key: &str, _value: &[u8]) -> Result<(), ServiceError> {
-            Err(ServiceError::new("the disk is full"))
+            self.write()
         }
         fn remove(&self, _key: &str) -> Result<(), ServiceError> {
             Ok(())
@@ -2125,20 +2304,30 @@ mod finish_tests {
         fn update(
             &self,
             _key: &str,
-            _change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+            change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
         ) -> Result<(), ServiceError> {
-            Err(ServiceError::new("the disk is full"))
+            match change(None) {
+                StateChange::Save(_) => self.write(),
+                _ => Ok(()),
+            }
         }
     }
 
-    /// Saves a value as soon as it renders.
-    struct Saving;
+    /// Saves a value as soon as it renders, shows the text typed (beside a
+    /// progress bar that never rests, if it is `busy`), and counts how often
+    /// it was resumed.
+    #[derive(Default)]
+    struct Saving {
+        busy: bool,
+        typed: String,
+        resumed: Rc<Cell<usize>>,
+    }
 
     impl Component for Saving {
         type Props = ();
         type Message = ();
         fn new((): ()) -> Self {
-            Self
+            Self::default()
         }
         fn props(&self) -> &() {
             &()
@@ -2149,35 +2338,209 @@ mod finish_tests {
         }
         fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
             context.persisted("value", 0_u32).set(&1);
-            Node::label("saved", "1")
+            let typed = Node::label("typed", format!("typed <{}>", self.typed));
+            if self.busy {
+                let bar = Node::control("busy", Control::Progress { percent: None });
+                return Node::column("root", [typed, bar]);
+            }
+            typed
         }
-        fn update(&mut self, _: Event) {}
+        fn update(&mut self, event: Event) {
+            match event {
+                Event::TextInput { text, .. } => self.typed = text,
+                Event::Lifecycle(Lifecycle::Resuming) => self.resumed.set(self.resumed.get() + 1),
+                _ => {}
+            }
+        }
     }
 
-    // U22 review item 5: the final flush's failure reaches the caller, and
-    // the terminal is given back all the same.
-    #[test]
-    fn a_failed_final_flush_is_returned_after_the_terminal_is_restored() {
-        let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+    /// Panics once it is told the size it was laid out at, and says whether
+    /// that was taken for a contained panic.
+    struct Measured {
+        contained: Rc<Cell<Option<bool>>>,
+    }
+
+    impl Component for Measured {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self { contained: Rc::default() }
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("box", "box")
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            if context.container_classes("box").is_some() {
+                self.contained.set(Some(rustnative_core::panic::is_contained()));
+                panic!("the primary window panicked");
+            }
+            self.view()
+        }
+        fn update(&mut self, _event: Event) {}
+    }
+
+    /// A text target that knows only once it is laid out where its caret is,
+    /// or, if it `quits`, that it is done.
+    struct LaidOut {
+        quits: bool,
+    }
+
+    impl Component for LaidOut {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self { quits: false }
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("editor", "editor").with_accessibility(
+                AccessibilityInfo::new(AccessibilityRole::TextInput).focusable(true),
+            )
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            if context.container_classes("editor").is_some() {
+                if self.quits {
+                    context.windows().quit();
+                } else {
+                    context.input().set_caret_area("editor", Rect::new(24, 0, 1, 16));
+                }
+            }
+            self.view()
+        }
+        fn update(&mut self, _event: Event) {}
+    }
+
+    /// The synthetic terminal, panicking at a write of `fuse`, once or (when
+    /// `lasting`) each time: a panic at the far end of a frame, past layout
+    /// and painting, where the application runs none of its code.
+    struct Breaking {
+        inner: SyntheticTerminal,
+        fuse: Rc<RefCell<Option<&'static str>>>,
+        lasting: bool,
+        panics: Rc<Cell<usize>>,
+    }
+
+    impl Breaking {
+        fn new(inner: &SyntheticTerminal, fuse: &'static str) -> Self {
+            let fuse = Rc::new(RefCell::new(Some(fuse)));
+            Self { inner: inner.clone(), fuse, lasting: false, panics: Rc::default() }
+        }
+    }
+
+    impl Terminal for Breaking {
+        fn size(&self) -> (u16, u16) {
+            self.inner.size()
+        }
+        fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+            let blown = self
+                .fuse
+                .borrow()
+                .is_some_and(|fuse| String::from_utf8_lossy(bytes).contains(fuse));
+            if blown {
+                if !self.lasting {
+                    self.fuse.take();
+                }
+                self.panics.set(self.panics.get() + 1);
+                panic!("the frame panicked");
+            }
+            self.inner.write(bytes)
+        }
+        fn wait(&mut self, timeout: Option<Duration>) -> io::Result<Readiness> {
+            self.inner.wait(timeout)
+        }
+        fn waker(&self) -> Waker {
+            self.inner.waker()
+        }
+        fn pushes(&self) -> &Pushes {
+            self.inner.pushes()
+        }
+        fn restore(&mut self) {
+            self.inner.restore();
+        }
+        fn retake(&mut self) -> io::Result<()> {
+            self.inner.retake()
+        }
+    }
+
+    fn session<T: Terminal>(
+        terminal: T,
+        component: impl Component,
+        store: &Arc<Store>,
+        probe: bool,
+    ) -> Session<T> {
         let executor = ManualExecutor::new();
         let services = Services::default()
             .with_clock(Arc::new(executor.clone()))
-            .with_state_store(Arc::new(Full));
+            .with_state_store(Arc::<Store>::clone(store));
         let app = Application::with_services(
-            Saving::new(()),
+            component,
             Window::new("saving", Size::new(40, 10)),
             services,
         );
         let environment = crate::color::DetectInput { vars: Vec::new(), windows_vt: false };
-        let config = TuiConfig { suspend_key: false, probe: false, ..TuiConfig::default() };
-        let mut session = Session::with_environment(
-            terminal.clone(),
+        let config = TuiConfig { suspend_key: false, probe, ..TuiConfig::default() };
+        Session::with_environment(
+            terminal,
             app,
             Arc::new(executor),
             config,
             Channel::new(),
             &environment,
-        );
+        )
+    }
+
+    /// Handles what arrived, and draws what it changed.
+    fn turn<T: Terminal>(session: &mut Session<T>) {
+        session.step(Some(Duration::ZERO));
+        session.frame_if_dirty();
+    }
+
+    // U45 review of the rebase, L1: what a frame's own render asked for
+    // waited for the next event.
+    #[test]
+    fn a_caret_named_once_laid_out_is_where_the_cursor_goes_at_once() {
+        let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Take);
+        let mut session = session(terminal.clone(), LaidOut::new(()), &store, false);
+        session.start();
+        session.realize(WindowId::PRIMARY).expect("a tree that can be realized");
+        session.move_focus(WindowId::PRIMARY, Some(NodeId::from_key("editor")));
+        turn(&mut session);
+        assert_eq!(terminal.with_emulator(|emulator| emulator.cursor()), (3, 0));
+        let frames = session.stats().frames;
+        for _ in 0..3 {
+            turn(&mut session);
+        }
+        assert_eq!(session.stats().frames, frames, "the loop rests");
+        assert_eq!(session.next_timeout(), None);
+    }
+
+    // U45 review of the rebase, L3.
+    #[test]
+    fn a_quit_asked_for_during_a_frame_ends_the_run_with_it() {
+        let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Take);
+        let mut session = session(terminal, LaidOut { quits: true }, &store, false);
+        session.start();
+        turn(&mut session);
+        assert!(session.is_finished());
+        assert!(session.take_failure().is_none());
+    }
+
+    // U22 review item 5: the final flush's failure reaches the caller, and
+    // the terminal is given back all the same.
+    #[test]
+    fn a_failed_final_flush_is_returned_and_the_terminal_restored() {
+        let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Refuse);
+        let mut session = session(terminal.clone(), Saving::default(), &store, false);
         session.start();
         drop(terminal.take_written());
         let error = session.finish().expect_err("the store refused the final save");
@@ -2185,5 +2548,212 @@ mod finish_tests {
         let written = String::from_utf8_lossy(&terminal.take_written()).into_owned();
         assert!(written.contains(seq::RESTORE), "the terminal is given back: {written:?}");
         session.finish().expect("a finished session has nothing left to flush");
+    }
+
+    // L6-F3: a panic in a frame left `run`, so nothing was saved.
+    #[test]
+    fn a_frame_that_panics_ends_the_run_with_state_saved() {
+        let inner = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Take);
+        let terminal = Breaking::new(&inner, "Q");
+        let mut session = session(terminal, Saving::default(), &store, false);
+        session.start();
+        turn(&mut session);
+        assert!(!session.is_finished());
+        inner.send(b"Q");
+        turn(&mut session);
+        assert!(session.is_finished(), "the default policy ends the application");
+        session.finish().expect("the state was saved");
+        assert!(store.saves() > 0, "the state was saved");
+        assert!(inner.is_given_back());
+        assert!(
+            matches!(
+                session.take_failure(),
+                Some(SessionError::ComponentPanicked(message)) if message == "the frame panicked"
+            ),
+            "the panic is why it ended"
+        );
+    }
+
+    // L6-F3: one the policy survives costs that frame, and the next is
+    // drawn whole.
+    #[test]
+    fn a_contained_panic_in_a_frame_is_drawn_over_by_the_next() {
+        let inner = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Take);
+        let terminal = Breaking::new(&inner, "Q");
+        let mut session = session(terminal, Saving::default(), &store, false);
+        session.application_mut().set_panic_policy(PanicPolicy::ReportAndContinue);
+        session.start();
+        turn(&mut session);
+        inner.send(b"Q");
+        turn(&mut session);
+        assert!(!session.is_finished());
+        assert!(!session.is_dirty(), "the frame that failed is not tried again and again");
+        inner.with_emulator(|emulator| emulator.feed(b"\x1b[H\x1b[2Jthe panic's report"));
+        inner.send(b"R");
+        turn(&mut session);
+        let shown = inner.with_emulator(|emulator| emulator.screen().text());
+        assert!(shown.contains("typed <R>") && !shown.contains("report"), "{shown}");
+    }
+
+    // U45 review, R5: with something moving on the screen, a frame that
+    // went on failing was tried again at every tick.
+    #[test]
+    fn a_frame_that_goes_on_panicking_waits_for_something_to_change() {
+        let inner = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Take);
+        let terminal = Breaking { lasting: true, ..Breaking::new(&inner, "Q") };
+        let panics = Rc::clone(&terminal.panics);
+        let component = Saving { busy: true, ..Saving::default() };
+        let mut session = session(terminal, component, &store, false);
+        let clock = ManualExecutor::new();
+        session.clock = Arc::new(clock.clone());
+        session.application_mut().set_panic_policy(PanicPolicy::ReportAndContinue);
+        session.start();
+        turn(&mut session);
+        assert!(session.wants_frame(), "the progress bar moves");
+        inner.send(b"Q");
+        turn(&mut session);
+        assert_eq!(panics.get(), 1);
+        for _ in 0..50 {
+            clock.advance(Duration::from_millis(100));
+            turn(&mut session);
+        }
+        assert_eq!(panics.get(), 1, "nothing changed, so the same frame is not tried again");
+        inner.send(b"R");
+        turn(&mut session);
+        let shown = inner.with_emulator(|emulator| emulator.screen().text());
+        assert!(shown.contains("typed <R>"), "{shown}");
+        assert!(session.wants_frame(), "and the progress bar moves again");
+    }
+
+    // U45 review, R3: whatever window panicked in a frame, the one on top
+    // was blamed: closed for it, and the frame tried again.
+    #[test]
+    fn a_panic_in_a_window_beneath_is_not_the_top_windows() {
+        let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Take);
+        let contained = Rc::new(Cell::new(None));
+        let component = Measured { contained: Rc::clone(&contained) };
+        let mut session = session(terminal, component, &store, false);
+        let app = session.application_mut();
+        app.set_panic_policy(PanicPolicy::CloseWindow);
+        let top = app.open_window(Saving::default(), Window::new("top", Size::new(40, 10)), None);
+        session.start();
+        assert_eq!(session.shown_window(), Some(top));
+        turn(&mut session);
+        assert_eq!(contained.get(), Some(false), "the primary window's panic ends the run");
+        assert!(session.is_finished());
+        assert!(session.application().window_ids().contains(&top), "the other one did nothing");
+        assert!(matches!(
+            session.take_failure(),
+            Some(SessionError::ComponentPanicked(message))
+                if message == "the primary window panicked"
+        ));
+    }
+
+    // U45 review, R4: a boundary that will not contain a panic, inside one
+    // that would, had its panic taken for contained: the terminal was not
+    // given back before the report, nor the crash recorded as fatal.
+    #[test]
+    fn the_nearest_window_decides_whether_a_panic_is_contained() {
+        let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Take);
+        let mut session = session(terminal, Saving::default(), &store, false);
+        let app = session.application_mut();
+        app.set_panic_policy(PanicPolicy::CloseWindow);
+        let top = app.open_window(Saving::default(), Window::new("top", Size::new(40, 10)), None);
+        let contained = |_: &mut Session<_>| rustnative_core::panic::is_contained();
+        assert_eq!(session.contained_in(top, contained), Some(true));
+        assert_eq!(
+            session.contained_in(top, |session| session.contained_in(WindowId::PRIMARY, contained)),
+            Some(Some(false))
+        );
+    }
+
+    // L6-F3, L6-F8: a service that panics while the state is saved, at the
+    // end and at a signal.
+    #[test]
+    fn a_save_that_panics_still_gives_the_terminal_back() {
+        for signalled in [false, true] {
+            let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+            let store = Store::new(Write::Panic);
+            let mut session = session(terminal.clone(), Saving::default(), &store, false);
+            session.start();
+            turn(&mut session);
+            if signalled {
+                terminal.signal(Signal::Terminate);
+                turn(&mut session);
+                assert!(session.is_finished(), "a signal ends the run whatever saving did");
+            }
+            drop(session.finish());
+            assert!(terminal.is_given_back());
+            assert!(
+                matches!(session.take_failure(), Some(SessionError::ComponentPanicked(_))),
+                "signalled: {signalled}"
+            );
+        }
+    }
+
+    /// Whether what ran before still has its own keyboard flags on top.
+    fn flags(terminal: &SyntheticTerminal) -> u16 {
+        terminal.with_emulator(|emulator| emulator.kitty_flags())
+    }
+
+    fn kitty() -> SyntheticTerminal {
+        let answers = Answers { kitty_keyboard: true, ..Answers::modern() };
+        let terminal = SyntheticTerminal::new(40, 10, answers);
+        // The program before had pushed its own.
+        terminal.with_emulator(|emulator| emulator.feed(b"\x1b[>2u"));
+        terminal
+    }
+
+    // L6-F49: the protocol was never switched on, and its pop took the
+    // entry of whatever ran before.
+    #[test]
+    fn the_kitty_keyboard_is_pushed_once_answered_and_popped_once() {
+        let store = Store::new(Write::Take);
+        for probe in [true, false] {
+            let terminal = kitty();
+            let mut session = session(terminal.clone(), Saving::default(), &store, probe);
+            session.start();
+            turn(&mut session);
+            assert_eq!(flags(&terminal) != 2, probe, "on exactly when the terminal said it can");
+            session.finish().expect("saved");
+            assert_eq!(flags(&terminal), 2, "the entry before is on top again; probed: {probe}");
+        }
+    }
+
+    // L6-F50: each stop pushed twice and resumed twice.
+    #[test]
+    fn stops_and_continuations_leave_the_terminals_stacks_as_they_were() {
+        let terminal = kitty();
+        let store = Store::new(Write::Take);
+        let resumed = Rc::new(Cell::new(0));
+        let component = Saving { resumed: Rc::clone(&resumed), ..Saving::default() };
+        let mut session = session(terminal.clone(), component, &store, true);
+        session.start();
+        turn(&mut session);
+        let held = flags(&terminal);
+        for cycle in 1..=6 {
+            // By turns Ctrl+Z's way, and `kill -STOP`'s, which only the
+            // continuation tells of.
+            terminal.signal(if cycle % 2 == 0 { Signal::Suspend } else { Signal::Continue });
+            turn(&mut session);
+            assert_eq!(resumed.get(), cycle, "resumed once a cycle");
+            assert_eq!(flags(&terminal), held);
+            let shown = terminal.with_emulator(|emulator| emulator.screen().text());
+            assert!(shown.contains("typed <>"), "drawn again: {shown}");
+        }
+        session.finish().expect("saved");
+        let written = String::from_utf8_lossy(&terminal.take_written()).into_owned();
+        for (push, pop) in
+            [(seq::PUSH_TITLE, seq::POP_TITLE), (seq::KITTY_KEYS_ON, seq::KITTY_KEYS_OFF)]
+        {
+            assert_eq!(written.matches(push).count(), 7, "{push:?}");
+            assert_eq!(written.matches(pop).count(), 7, "{pop:?}");
+        }
+        assert_eq!(flags(&terminal), 2);
     }
 }

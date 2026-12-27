@@ -71,20 +71,21 @@ pub mod seq {
     /// The default background colour asked (OSC 11).
     pub const ASK_BACKGROUND: &str = "\x1b]11;?\x1b\\";
 
-    /// Everything a session turned on, turned off again, in the order that
-    /// leaves the terminal as it was: what the restoration guard writes.
+    /// Every mode a session turns on, turned off again, in the order that
+    /// leaves the terminal as it was. What the session *pushed* (the title,
+    /// the kitty keyboard flags) is not here: only
+    /// [`Pushes::take_restore`](crate::term::Pushes::take_restore) knows
+    /// which entries are the session's to pop.
     pub const RESTORE: &str = concat!(
         "\x1b[?2026l", // a frame cut short
         "\x1b[0m",
         "\x1b[?1006l\x1b[?1003l\x1b[?1002l\x1b[?1000l",
         "\x1b[?1004l",
         "\x1b[?2004l",
-        "\x1b[<u",
         "\x1b[?7h",
         "\x1b[0 q",
         "\x1b[?25h",
         "\x1b[?1049l",
-        "\x1b[23;0t",
     );
 
     /// A DECRQM question about DEC private mode `mode`.

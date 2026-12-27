@@ -26,11 +26,68 @@
 //!
 //! # Migration
 //!
+//! Since U45, for an application:
+//!
+//! - A tree that cannot be realized (two nodes with one identity) ends the
+//!   run with [`TuiError::Tree`]; the screen used to stay as it was, in
+//!   silence. Give each node its own key.
+//! - A column that scrolls down keeps its last column of cells for its
+//!   scroll bar, so its content is one cell narrower.
+//!   A row with `Overflow::Scroll` does so only while its content is higher
+//!   than it.
+//! - Items measured or inserted above a virtual list's viewport no longer
+//!   move it: its scroll offset changes instead.
+//! - A second `SIGHUP` no longer ends the process while state is being
+//!   saved; a second `SIGTERM`, `SIGINT`, or `SIGQUIT` still does, from a
+//!   second after the first: sooner, it is one request that arrived twice,
+//!   and is ignored. A session still open 30 s after the first `SIGHUP` is
+//!   ended, by a thread the terminal starts
+//!   (`RUSTNATIVE_TUI_HANGUP_SECONDS`).
+//! - A tab in text is one blank cell, in drawing and in the caret's steps.
+//! - A list box scrolls to its selection only when the selection changes.
+//! - A masked text input (`Node::masked`) shows a mark for each character,
+//!   gives nothing to the clipboard, and moves and deletes by its ends where
+//!   another field does by word.
+//! - A component that answers `WindowCloseRequested` with
+//!   `WindowRequests::keep_open` keeps its window, also from Ctrl+C, and
+//!   `WindowRequests::quit` ends the run.
+//! - `InputRequests::set_caret_area` puts the terminal's cursor, unseen, at
+//!   the caret a component draws itself.
+//!
+//! For a test that uses the harness:
+//!
+//! - [`harness::key_bytes`] and [`TuiHarness::press`] fail for a key no
+//!   terminal sends, and [`TuiHarness::click_key`] for a node with no cell
+//!   on the screen; both used to do something else, or nothing.
+//! - `Channel::notifications` is gone: ask the
+//!   [`emulator`](emulator::Emulator::notifications) what arrived.
+//! - [`emulator::Answers`] has a new field, `refused`.
+//!
+//! For a host with its own [`term::Terminal`]:
+//!
+//! - `pushes`, `restore`, and `retake` are required. [`encode::seq::RESTORE`]
+//!   no longer pops the title and the keyboard: `restore` pops what
+//!   [`term::Pushes`] says was pushed, once.
+//! - [`term::Readiness`] reports focus in its own field, never as bytes
+//!   among the input.
+//! - [`model::TuiModel::realize`] returns `Result<bool, TreeError>`,
+//!   [`session::SessionError`] is `#[non_exhaustive]` with a new variant,
+//!   `RealizedNode::is_interactable` is
+//!   [`model::TuiModel::is_interactable`], and `paint::list_first` is
+//!   [`model::TuiModel::list_first`].
+//! - [`model::TuiModel::scroll_to`] and [`model::TuiModel::reveal`] move the
+//!   content at once, not at the next realization.
+//! - [`model::RealizedNode`] has a new field, `masked`; the `text` of such a
+//!   node is its marks, and [`model::TuiModel::value`] the secret.
+//! - [`decode::Decoder`] drops a sequence too long to hold up to its end,
+//!   and waits [`decode::PASTE_TIMEOUT`] for the rest of an OSC or DCS
+//!   string that can be a reply.
+//!
 //! Since the U22 fix round, the end of a session reports a lost final
 //! state flush instead of dropping it:
 //!
 //! - [`session::Session::finish`] returns `Result<(), ServiceError>`. The
-//!   terminal is given back first either way; handle or log the error
+//!   terminal is given back either way; handle or log the error
 //!   (`session.finish()?`, or `if let Err(error) = session.finish() { .. }`).
 //! - [`TuiError`] has a new variant, [`TuiError::State`], which
 //!   [`TuiPlatform::run`](rustnative_core::Platform::run) returns when the run otherwise succeeded, and is

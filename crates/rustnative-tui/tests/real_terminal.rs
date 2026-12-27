@@ -14,11 +14,12 @@
 
 mod pty;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use rustnative_core::{
-    Application, Component, Event, KeyCode, KeyModifiers, Node, NodeId, PanicPolicy, Platform,
-    Size, Window,
+    Application, Component, ComponentContext, Event, KeyCode, KeyModifiers, Node, NodeId,
+    PanicPolicy, Platform, ServiceError, Services, Size, StateChange, StateStore, Window,
 };
 use rustnative_tui::TuiPlatform;
 
@@ -33,6 +34,21 @@ struct Probe {
     size: Size,
     key: String,
     text: String,
+    /// What the next render does wrong.
+    fault: Fault,
+}
+
+/// A way a run ends by itself.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    /// `P` typed.
+    Panic,
+    /// `D` typed: two nodes with one identity.
+    Duplicate,
+    /// Nothing wrong: it asks to end as soon as it is shown a size.
+    #[cfg(any(target_os = "linux", windows))]
+    Quit,
 }
 
 impl Component for Probe {
@@ -40,7 +56,7 @@ impl Component for Probe {
     type Message = ();
 
     fn new((): ()) -> Self {
-        Self { size: Size::new(0, 0), key: "none".into(), text: String::new() }
+        Self { size: Size::new(0, 0), key: "none".into(), text: String::new(), fault: Fault::None }
     }
 
     fn props(&self) -> &() {
@@ -50,6 +66,7 @@ impl Component for Probe {
     fn set_props(&mut self, (): ()) {}
 
     fn view(&self) -> Node {
+        assert!(self.fault != Fault::Panic, "a render panicked on purpose");
         Node::column(
             "root",
             [
@@ -61,14 +78,22 @@ impl Component for Probe {
                 Node::label("key", format!("key [{}]", self.key)),
                 Node::label("text", format!("text [{}]", self.text)),
                 Node::label("mode", format!("mode [{}]", terminal_state())),
-                Node::button("boom", "Boom"),
+                Node::button(if self.fault == Fault::Duplicate { "hello" } else { "boom" }, "Boom"),
             ],
         )
     }
 
     fn update(&mut self, event: Event) {
         match event {
-            Event::WindowResized { size, .. } => self.size = size,
+            Event::WindowResized { size, .. } => {
+                self.size = size;
+                #[cfg(any(target_os = "linux", windows))]
+                if self.fault == Fault::Quit {
+                    // Once: one request is enough.
+                    self.fault = Fault::None;
+                    quit();
+                }
+            }
             Event::KeyDown { key, modifiers, .. } => {
                 if key == KeyCode::Character('z') {
                     rustnative_core::log::error("an error while the screen was taken");
@@ -80,12 +105,20 @@ impl Component for Probe {
                     if modifiers.ctrl { " ctrl" } else { "" }
                 );
             }
+            Event::TextInput { text, .. } if text == "P" => self.fault = Fault::Panic,
+            Event::TextInput { text, .. } if text == "D" => self.fault = Fault::Duplicate,
             Event::TextInput { text, .. } => self.text.push_str(&text),
             Event::Click { target } if target == NodeId::from_key("boom") => {
                 if std::env::args().any(|argument| argument.ends_with("=stuck")) {
                     // A component that never returns: only a second signal
                     // ends the process.
                     std::thread::sleep(Duration::from_secs(60));
+                }
+                if std::env::args().any(|argument| argument.ends_with("=looping")) {
+                    println!("LOOPING");
+                    loop {
+                        std::hint::spin_loop();
+                    }
                 }
                 panic!("a component panicked on purpose");
             }
@@ -119,10 +152,323 @@ fn terminal_state() -> String {
     format!("in={input:#x} out={output:#x}")
 }
 
+/// A screen filled with one letter, another for every key, under how many
+/// keys there were.
+struct Flood {
+    keys: usize,
+    cells: usize,
+}
+
+impl Component for Flood {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { keys: 0, cells: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let letter = char::from(b'a' + u8::try_from(self.keys % 26).unwrap_or(0));
+        Node::column(
+            "root",
+            [
+                Node::label("keys", format!("keys {}.", self.keys)),
+                Node::label("fill", letter.to_string().repeat(self.cells)),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::WindowResized { size, .. } => {
+                self.cells = usize::try_from(size.width / 8 * (size.height / 16)).unwrap_or(0);
+            }
+            Event::TextInput { .. } => self.keys += 1,
+            _ => {}
+        }
+    }
+}
+
+/// A store that refuses every write.
+struct Full;
+
+impl StateStore for Full {
+    fn load(&self, _key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        Ok(None)
+    }
+    fn save(&self, _key: &str, _value: &[u8]) -> Result<(), ServiceError> {
+        Err(ServiceError::new("the disk is full"))
+    }
+    fn remove(&self, _key: &str) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        update(self, key, change)
+    }
+}
+
+/// `StateStore::update` for a store that holds nothing: what the change
+/// saves is written with `save`.
+fn update(
+    store: &dyn StateStore,
+    key: &str,
+    change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+) -> Result<(), ServiceError> {
+    match change(None) {
+        StateChange::Save(value) => store.save(key, &value),
+        _ => Ok(()),
+    }
+}
+
+/// A store that takes a write only once `!` is typed.
+#[cfg(unix)]
+struct Slow;
+
+#[cfg(unix)]
+impl StateStore for Slow {
+    fn load(&self, _key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        Ok(None)
+    }
+    fn save(&self, _key: &str, _value: &[u8]) -> Result<(), ServiceError> {
+        use std::io::Read as _;
+        println!("SAVING");
+        let mut byte = [0];
+        while byte != *b"!" {
+            std::io::stdin().read_exact(&mut byte).expect("a byte typed");
+        }
+        println!("SAVED");
+        Ok(())
+    }
+    fn remove(&self, _key: &str) -> Result<(), ServiceError> {
+        Ok(())
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        update(self, key, change)
+    }
+}
+
+/// [`Probe`]'s greeting, with something to save.
+struct Saving;
+
+impl Component for Saving {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("hello", "hello pty")
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.persisted("value", 0_u32).set(&1);
+        self.view()
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+/// The descriptors (on Windows, handles) this process has open.
+#[cfg(target_os = "linux")]
+fn open_handles() -> usize {
+    std::fs::read_dir("/proc/self/fd").expect("the descriptors").count()
+}
+
+#[cfg(windows)]
+fn open_handles() -> usize {
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetProcessHandleCount};
+    let mut count = 0;
+    // SAFETY: the pseudo-handle of this process and a written count.
+    unsafe { GetProcessHandleCount(GetCurrentProcess(), &raw mut count) };
+    usize::try_from(count).unwrap_or(0)
+}
+
+/// Has this process end its run as a person or the system does: a normal
+/// quit, nobody typing at the right moment.
+#[cfg(target_os = "linux")]
+fn quit() {
+    // SAFETY: a signal to this process, which handles it.
+    unsafe { libc::raise(libc::SIGTERM) };
+}
+
+/// Has this process end its run as a person does: Ctrl+C, put into the
+/// console's input.
+#[cfg(windows)]
+fn quit() {
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, INPUT_RECORD, INPUT_RECORD_0, KEY_EVENT, KEY_EVENT_RECORD,
+        KEY_EVENT_RECORD_0, LEFT_CTRL_PRESSED, STD_INPUT_HANDLE, WriteConsoleInputW,
+    };
+    let key = KEY_EVENT_RECORD {
+        bKeyDown: 1,
+        wRepeatCount: 1,
+        wVirtualKeyCode: u16::from(b'C'),
+        wVirtualScanCode: 0,
+        uChar: KEY_EVENT_RECORD_0 { UnicodeChar: 0x03 },
+        dwControlKeyState: LEFT_CTRL_PRESSED,
+    };
+    let event_type = u16::try_from(KEY_EVENT).expect("a small number");
+    let record = INPUT_RECORD { EventType: event_type, Event: INPUT_RECORD_0 { KeyEvent: key } };
+    let mut written = 0;
+    // SAFETY: the console's input handle, one record, and a written count.
+    let ok = unsafe {
+        WriteConsoleInputW(GetStdHandle(STD_INPUT_HANDLE), &raw const record, 1, &raw mut written)
+    };
+    assert!(ok != 0 && written == 1, "{}", std::io::Error::last_os_error());
+}
+
+/// Takes the terminal and gives it back a hundred times, and says what that
+/// left behind. Each run ends itself, by turns on a tree that cannot be
+/// realized and with a normal quit.
+#[cfg(any(target_os = "linux", windows))]
+fn cycles() {
+    let state = terminal_state();
+    let mut before = 0;
+    for cycle in 1..=110 {
+        if cycle == 11 {
+            // What the first runs leave once for the whole process is made.
+            before = open_handles();
+        }
+        let quits = cycle % 2 == 0;
+        let fault = if quits { Fault::Quit } else { Fault::Duplicate };
+        let root = Probe { fault, ..Probe::new(()) };
+        let mut application = Application::new(root, Window::new("Probe", Size::new(0, 0)));
+        let ended = TuiPlatform::new().run(&mut application);
+        let as_asked = match &ended {
+            Ok(()) => quits,
+            Err(error) => !quits && matches!(error, rustnative_tui::TuiError::Tree(_)),
+        };
+        assert!(as_asked, "run {cycle}: {ended:?}");
+        assert_eq!(terminal_state(), state, "the mode is back after run {cycle}");
+    }
+    println!("HANDLES {before} {}.", open_handles());
+}
+
+/// A termination before the terminal is given back and taken again, and one
+/// after it.
+#[cfg(unix)]
+fn retaken() {
+    use rustnative_tui::term::Terminal as _;
+    let mut terminal = rustnative_tui::term::open().expect("a terminal");
+    // SAFETY: a signal to this process, which handles it.
+    unsafe { libc::raise(libc::SIGTERM) };
+    terminal.restore();
+    terminal.retake().expect("taken again");
+    unread(Duration::from_millis(1_500));
+    // SAFETY: as above.
+    unsafe { libc::raise(libc::SIGTERM) };
+    println!("SURVIVED");
+}
+
+/// A second signal while the terminal is given back, stuck: it takes nothing
+/// at all.
+#[cfg(target_os = "linux")]
+fn given_back() {
+    use rustnative_tui::term::Terminal as _;
+    let mut terminal = rustnative_tui::term::open().expect("a terminal");
+    // SAFETY: a signal to this process, which handles it.
+    unsafe { libc::raise(libc::SIGTERM) };
+    // A byte at a time, or there is room left for a short sequence. The last
+    // one waits a second, so the next signal is a second request.
+    while terminal.write(b"x").is_ok() {}
+    std::thread::spawn(|| {
+        unread(Duration::from_millis(300));
+        // SAFETY: as above.
+        unsafe { libc::raise(libc::SIGTERM) };
+    });
+    terminal.restore();
+    println!("SURVIVED");
+}
+
+/// A session that was hung up and closed, and one after it, both outlived by
+/// the process, longer than the bound its parent set.
+#[cfg(target_os = "linux")]
+fn hung_up() {
+    let terminal = rustnative_tui::term::open().expect("a terminal");
+    // SAFETY: a signal to this process, which handles it.
+    unsafe { libc::raise(libc::SIGHUP) };
+    drop(terminal);
+    let terminal = rustnative_tui::term::open().expect("a terminal again");
+    unread(Duration::from_millis(2_500));
+    drop(terminal);
+    println!("OUTLIVED");
+}
+
+/// A shell with job control and one job, [`Probe`]: takes the terminal back
+/// when the job stops, says how it finds it, and continues the job at the
+/// next line.
+#[cfg(unix)]
+fn shell() {
+    use std::os::unix::process::CommandExt as _;
+    let mut command = std::process::Command::new(std::env::current_exe().expect("this binary"));
+    command.args(pty::child_arguments("probe"));
+    // SAFETY: plain libc calls on this process, which is a scenario's own,
+    // and async-signal-safe ones in the child before it runs the binary.
+    let job = unsafe {
+        // A shell hands the terminal over from the background.
+        libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+        command.pre_exec(|| {
+            if libc::setpgid(0, 0) < 0 || libc::tcsetpgrp(0, libc::getpid()) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            libc::signal(libc::SIGTTOU, libc::SIG_DFL);
+            Ok(())
+        });
+        #[allow(clippy::zombie_processes, reason = "`waitpid` below, which reports stops too")]
+        let child = command.spawn().expect("start the job");
+        i32::try_from(child.id()).expect("a process id")
+    };
+    for stops in 1.. {
+        let mut status = 0;
+        // SAFETY: waiting for this process's child, and taking the terminal
+        // it had.
+        unsafe {
+            libc::waitpid(job, &raw mut status, libc::WUNTRACED);
+            libc::tcsetpgrp(0, libc::getpgrp());
+        }
+        if !libc::WIFSTOPPED(status) {
+            break;
+        }
+        println!("STOPPED {stops} {}.", terminal_state());
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).expect("a line");
+        // SAFETY: handing the terminal to this process's own job.
+        unsafe {
+            libc::tcsetpgrp(0, job);
+            libc::kill(-job, libc::SIGCONT);
+        }
+    }
+    println!("SHELL {}.", terminal_state());
+}
+
 /// The child: runs its scenario, then reports how it left the terminal.
 #[test]
 fn child() {
     let Some(scenario) = pty::scenario() else { return };
+    match scenario.as_str() {
+        #[cfg(any(target_os = "linux", windows))]
+        "cycles" => return cycles(),
+        #[cfg(unix)]
+        "retaken" => return retaken(),
+        #[cfg(target_os = "linux")]
+        "given-back" => return given_back(),
+        #[cfg(target_os = "linux")]
+        "hung-up" => return hung_up(),
+        #[cfg(unix)]
+        "shell" => return shell(),
+        _ => {}
+    }
     println!("BEFORE {}", terminal_state());
     println!(
         "SESSION {}",
@@ -149,7 +495,22 @@ fn child() {
             Application::new(Probe::new(()), Window::new("Probe", Size::new(0, 0)));
         first = TuiPlatform::new().run(&mut application);
     }
-    let mut application = Application::new(Probe::new(()), Window::new("Probe", Size::new(0, 0)));
+    let window = Window::new("Probe", Size::new(0, 0));
+    let mut application = match scenario.as_str() {
+        "flood" => Application::new(Flood::new(()), window),
+        "unsaved" => Application::with_services(
+            Saving,
+            window,
+            Services::default().with_state_store(Arc::new(Full)),
+        ),
+        #[cfg(unix)]
+        "slow-save" => Application::with_services(
+            Saving,
+            window,
+            Services::default().with_state_store(Arc::new(Slow)),
+        ),
+        _ => Application::new(Probe::new(()), window),
+    };
     if scenario == "contained" {
         application.set_panic_policy(PanicPolicy::ReportAndContinue);
     }
@@ -425,7 +786,7 @@ fn a_second_signal_restores_a_stuck_application() {
     terminal.send(b"\t\r"); // the component now sleeps in `update`
     std::thread::sleep(Duration::from_millis(500));
     terminal.kill(libc::SIGTERM);
-    std::thread::sleep(Duration::from_millis(200));
+    std::thread::sleep(Duration::from_millis(1_500));
     terminal.kill(libc::SIGTERM);
     let status = terminal.wait_exit(WAIT).expect("the second signal ended it");
     assert_eq!(status.code(), Some(128 + libc::SIGTERM), "{status:?}");
@@ -523,15 +884,320 @@ fn the_terminal_can_be_taken_again_after_it_was_given_back() {
     assert!(terminal.wait_for("hello pty", WAIT), "{}", terminal.screen.text());
     let mark = terminal.screen.output.len();
     terminal.send(&[0x03]);
-    let started = std::time::Instant::now();
-    while !String::from_utf8_lossy(&terminal.screen.output[mark..]).contains("hello")
-        && started.elapsed() < WAIT
-    {
-        terminal.pump(Duration::from_millis(20));
-    }
-    assert!(terminal.screen.emulator.screen().text().contains("hello pty"), "the second run drew");
+    until(&mut terminal, "drawn by the second run", |terminal| {
+        String::from_utf8_lossy(&terminal.screen.output[mark..]).contains("hello")
+            && terminal.screen.emulator.screen().text().contains("hello pty")
+    });
     terminal.send(&[0x03]);
     assert!(terminal.wait_exit(WAIT).is_some());
     assert!(terminal.wait_for("RESULT ok", WAIT), "{}", terminal.screen.text());
+    assert_restored(&terminal);
+}
+
+/// Everything the child wrote so far.
+fn output(terminal: &pty::Pty) -> String {
+    String::from_utf8_lossy(&terminal.screen.output).into_owned()
+}
+
+/// Pumps until `done`, or fails naming `what`: a thousand waits of at most
+/// 20 ms, so nothing here reads the clock.
+fn until(terminal: &mut pty::Pty, what: &str, done: impl Fn(&pty::Pty) -> bool) {
+    for _ in 0..1_000 {
+        if done(terminal) {
+            return;
+        }
+        terminal.pump(Duration::from_millis(20));
+    }
+    panic!("never {what}:\n{}\n{:?}", terminal.screen.text(), output(terminal));
+}
+
+// U17, L6-F3, L6-F35: each way a run ends, on a real terminal. The exits
+// with a test of their own above (Ctrl+C, a component's panic, a panic
+// outside every boundary, SIGTERM, a second signal, a closed console) are
+// not repeated.
+#[test]
+fn every_way_a_run_ends_gives_the_terminal_back() {
+    let typed: [(&[u8], &str); 2] = [
+        (b"P", "RESULT err a component panicked: a render panicked on purpose"),
+        (b"D", "RESULT err the rendered tree cannot be realized"),
+    ];
+    for (keys, result) in typed {
+        let mut terminal = start(80, 16);
+        terminal.send(keys);
+        until(&mut terminal, result, |terminal| output(terminal).contains(result));
+        assert!(terminal.wait_exit(WAIT).is_some());
+        assert_restored(&terminal);
+        assert_same_mode(&terminal);
+    }
+    #[cfg(unix)]
+    for signal in [libc::SIGHUP, libc::SIGQUIT, libc::SIGINT] {
+        let mut terminal = start(80, 16);
+        terminal.kill(signal);
+        until(&mut terminal, "ended by a signal", |terminal| {
+            output(terminal).contains("RESULT ok")
+        });
+        assert!(terminal.wait_exit(WAIT).is_some());
+        assert_restored(&terminal);
+        assert_same_mode(&terminal);
+        assert_cooked(&terminal);
+    }
+}
+
+// L6-F8: a save that failed at a signal or at the end was dropped. It is
+// said once the terminal is back, not over the application's screen.
+#[test]
+fn a_state_that_was_not_saved_is_said_on_the_shells_screen() {
+    let mut terminal = pty::Pty::spawn("unsaved", 100, 16);
+    assert!(terminal.wait_for("hello pty", WAIT), "{}", terminal.screen.text());
+    #[cfg(unix)]
+    terminal.kill(libc::SIGTERM);
+    #[cfg(windows)]
+    terminal.send(&[0x03]);
+    until(&mut terminal, "the loss returned", |terminal| {
+        output(terminal).contains("RESULT err the final state was not saved")
+    });
+    assert!(terminal.wait_exit(WAIT).is_some());
+    #[cfg(unix)]
+    {
+        let shell = terminal.screen.emulator.main_screen().text();
+        assert!(shell.contains("state was not saved (Terminating)"), "said there:\n{shell}");
+    }
+    assert_restored(&terminal);
+}
+
+// Plan 6.3, U17: nothing is left open, and the mode is the same after each.
+#[cfg(any(target_os = "linux", windows))]
+#[test]
+fn a_hundred_runs_leave_no_handle_open_and_the_mode_as_it_was() {
+    let mut terminal = pty::Pty::spawn("cycles", 60, 16);
+    until(&mut terminal, "done", |terminal| output(terminal).contains("HANDLES "));
+    assert!(terminal.wait_exit(WAIT).is_some());
+    let said = output(&terminal);
+    let counts: Vec<&str> = said
+        .split("HANDLES ")
+        .nth(1)
+        .and_then(|rest| rest.split('.').next())
+        .map(|counts| counts.split(' ').collect())
+        .unwrap_or_default();
+    assert!(counts.len() == 2 && counts[0] == counts[1], "before and after: {counts:?}");
+    assert_restored(&terminal);
+}
+
+// U45 review, R8: taking the terminal back after a stop forgot the signal
+// before it, so a stuck application needed a third.
+#[cfg(unix)]
+#[test]
+fn a_termination_before_a_stop_still_counts_after_it() {
+    let mut terminal = pty::Pty::spawn("retaken", 60, 16);
+    let status = terminal.wait_exit(WAIT).expect("the second signal ended it");
+    assert_eq!(status.code(), Some(128 + libc::SIGTERM), "{status:?}\n{}", output(&terminal));
+    assert_restored(&terminal);
+    assert_cooked(&terminal);
+}
+
+// U45 review, probe 5: closing a terminal hangs a job up twice (its shell,
+// and the kernel once the shell is gone), and the second ended the
+// application in the middle of saving.
+#[cfg(unix)]
+#[test]
+fn a_second_hangup_lets_a_slow_save_finish() {
+    let mut terminal = pty::Pty::spawn("slow-save", 80, 16);
+    assert!(terminal.wait_for("hello pty", WAIT), "{}", terminal.screen.text());
+    terminal.kill(libc::SIGHUP);
+    until(&mut terminal, "saving", |terminal| output(terminal).contains("SAVING"));
+    // The save takes a while, well inside the bound, and long enough for
+    // another `SIGTERM` to be a second request.
+    for _ in 0..75 {
+        terminal.pump(Duration::from_millis(20));
+    }
+    terminal.kill(libc::SIGHUP);
+    terminal.until_signals_arrived(WAIT);
+    // One for each save there may be, and a newline for a terminal already
+    // in cooked mode.
+    terminal.send(b"!!!!\n");
+    let status = terminal.wait_exit(WAIT).expect("it ended");
+    assert_eq!(status.code(), Some(0), "{status:?}\n{}", output(&terminal));
+    assert!(output(&terminal).contains("SAVED"), "{}", output(&terminal));
+    assert!(output(&terminal).contains("RESULT ok"), "{}", output(&terminal));
+    assert_restored(&terminal);
+    assert_cooked(&terminal);
+}
+
+// U43 review A, R1: a wrapper forwards the signal its child got from the
+// process group too, and the second ended the application while it saved.
+// Two different ones, as two of one kind may be delivered as one.
+#[cfg(unix)]
+#[test]
+fn one_request_to_end_that_arrives_twice_lets_the_save_finish() {
+    let mut terminal = pty::Pty::spawn("slow-save", 80, 16);
+    assert!(terminal.wait_for("hello pty", WAIT), "{}", terminal.screen.text());
+    terminal.kill(libc::SIGINT);
+    terminal.kill(libc::SIGTERM);
+    until(&mut terminal, "saving", |terminal| output(terminal).contains("SAVING"));
+    terminal.until_signals_arrived(WAIT);
+    terminal.send(b"!!!!\n");
+    let status = terminal.wait_exit(WAIT).expect("it ended");
+    assert_eq!(status.code(), Some(0), "{status:?}\n{}", output(&terminal));
+    assert!(output(&terminal).contains("SAVED"), "{}", output(&terminal));
+    assert!(output(&terminal).contains("RESULT ok"), "{}", output(&terminal));
+    assert_restored(&terminal);
+    assert_cooked(&terminal);
+}
+
+// U45 re-review 1, N1: a component that never returned kept the process
+// alive, at full speed, long after its terminal's window was closed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stuck_application_does_not_outlive_its_closed_terminal() {
+    let bound = Some(("RUSTNATIVE_TUI_HANGUP_SECONDS", "2"));
+    let mut terminal = pty::Pty::spawn_with("looping", 60, 16, bound);
+    assert!(terminal.wait_for("hello pty", WAIT), "{}", terminal.screen.text());
+    terminal.send(b"\t\r");
+    until(&mut terminal, "looping", |terminal| output(terminal).contains("LOOPING"));
+    terminal.hang_up();
+    let status = terminal.wait_exit(WAIT).expect("it ended");
+    assert_eq!(status.code(), Some(128 + libc::SIGHUP), "{status:?}");
+}
+
+// U45 re-review 1, N1: the bound is the session's that was hung up, not the
+// process's, nor the next session's.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_that_closed_after_a_hangup_leaves_the_process_alone() {
+    let bound = Some(("RUSTNATIVE_TUI_HANGUP_SECONDS", "1"));
+    let mut terminal = pty::Pty::spawn_with("hung-up", 60, 16, bound);
+    let status = terminal.wait_exit(WAIT).expect("it ended by itself");
+    assert_eq!(status.code(), Some(0), "{status:?}\n{}", output(&terminal));
+    assert!(output(&terminal).contains("OUTLIVED"), "{}", output(&terminal));
+}
+
+/// Types `keys` letters into `flood`, one a frame, and reads nothing: every
+/// one is a screenful, and the terminal soon takes no more.
+#[cfg(target_os = "linux")]
+fn stall(terminal: &mut pty::Pty, keys: usize) {
+    for _ in 0..keys {
+        terminal.send(b"x");
+        unread(Duration::from_millis(40));
+    }
+}
+
+/// Lets the child run for `duration`, reading nothing it writes.
+#[cfg(unix)]
+fn unread(duration: Duration) {
+    std::thread::sleep(duration);
+}
+
+// U45 review, R1 (probe 2): a second signal while the first one's give-back
+// was writing to a stalled terminal ended the process with the shell's
+// terminal still raw. (That the descriptor is blocking again cannot be seen
+// from here: the flag is on the child's own opening of it.)
+#[cfg(target_os = "linux")]
+#[test]
+fn a_second_signal_while_the_terminal_is_given_back_leaves_it_cooked() {
+    let mut terminal = pty::Pty::spawn("given-back", 60, 16);
+    let status = (0..1_000).find_map(|_| {
+        unread(Duration::from_millis(20));
+        terminal.exited()
+    });
+    let status = status.expect("the second signal ended it");
+    assert_eq!(status.code(), Some(128 + libc::SIGTERM), "{status:?}");
+    assert_cooked(&terminal);
+}
+
+// L6-F49, L6-F50: with a shell's job control and a terminal that has the
+// kitty keyboard, each stop pushed twice and popped once, so the shell got
+// keys it could not read.
+#[cfg(unix)]
+#[test]
+fn a_stopped_job_leaves_the_shell_its_own_keyboard_and_title() {
+    use rustnative_tui::emulator::{Answers, Emulator};
+    use rustnative_tui::encode::seq;
+
+    let mut terminal = pty::Pty::spawn("shell", 80, 16);
+    let answers = Answers { kitty_keyboard: true, ..Answers::modern() };
+    terminal.screen.emulator = Emulator::new(80, 16, answers);
+    // The shell's own flags, which are not the session's.
+    terminal.screen.emulator.feed(b"\x1b[>2u");
+    let held = |terminal: &pty::Pty, push: &str, pop: &str| {
+        let written = output(terminal);
+        (written.matches(push).count(), written.matches(pop).count())
+    };
+    let keys = |terminal: &pty::Pty| held(terminal, seq::KITTY_KEYS_ON, seq::KITTY_KEYS_OFF);
+    let title = |terminal: &pty::Pty| held(terminal, seq::PUSH_TITLE, seq::POP_TITLE);
+    until(&mut terminal, "started", |terminal| {
+        keys(terminal) == (1, 0) && terminal.screen.text().contains("hello pty")
+    });
+    for stop in 1..=4 {
+        // By turns Ctrl+Z, which the session answers, and SIGSTOP, which
+        // nothing can.
+        let asked = stop % 2 == 1;
+        if asked {
+            terminal.send(&[0x1a]);
+        } else {
+            terminal.kill_foreground(libc::SIGSTOP);
+        }
+        let marker = format!("STOPPED {stop} ");
+        until(&mut terminal, "stopped", |terminal| output(terminal).contains(&marker));
+        if asked {
+            let cooked = format!("STOPPED {stop} icanon=true echo=true.");
+            until(&mut terminal, "cooked", |terminal| output(terminal).contains(&cooked));
+            assert_eq!(terminal.screen.emulator.kitty_flags(), 2, "the shell's keys");
+            assert!(!terminal.screen.emulator.on_alternate_screen());
+        }
+        let before = keys(&terminal).0;
+        terminal.send(b"\n");
+        // Taken again in balance, however often: a handler on another
+        // thread can report the continuation once more.
+        let retaken = |(pushed, popped): (usize, usize)| pushed > before && pushed == popped + 1;
+        until(&mut terminal, "continued", |terminal| {
+            retaken(keys(terminal))
+                && retaken(title(terminal))
+                && terminal.screen.emulator.on_alternate_screen()
+                && terminal.screen.emulator.screen().text().contains("hello pty")
+        });
+    }
+    terminal.send(&[0x03]);
+    until(&mut terminal, "ended", |terminal| {
+        output(terminal).contains("SHELL icanon=true echo=true.")
+    });
+    for (pushed, popped) in [keys(&terminal), title(&terminal)] {
+        assert!(pushed >= 5 && pushed == popped, "{pushed} pushed, {popped} popped");
+    }
+    assert_eq!(terminal.screen.emulator.kitty_flags(), 2);
+    terminal.screen.emulator.feed(seq::KITTY_KEYS_OFF.as_bytes());
+    assert!(terminal.wait_exit(WAIT).is_some());
+    assert_restored(&terminal);
+}
+
+// Plan 6.7: output for a terminal that stops reading is not queued: a write
+// waits, and the keys typed meanwhile become one frame.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stalled_terminal_is_owed_at_most_two_frames() {
+    const KEYS: usize = 60;
+    let mut terminal = pty::Pty::spawn("flood", 200, 50);
+    until(&mut terminal, "filled", |terminal| {
+        terminal.screen.emulator.screen().text().contains("aaaaaaaa")
+    });
+    terminal.send(b"x");
+    let mark = terminal.screen.output.len();
+    until(&mut terminal, "drawn again", |terminal| {
+        terminal.screen.emulator.screen().text().contains("keys 1.")
+    });
+    let frame = terminal.screen.output.len() - mark;
+    assert!(frame > 5_000, "a frame is the whole screen: {frame} bytes");
+    let mark = terminal.screen.output.len();
+    stall(&mut terminal, KEYS - 1);
+    let last = format!("keys {KEYS}.");
+    until(&mut terminal, "caught up", |terminal| {
+        terminal.screen.emulator.screen().text().contains(&last)
+    });
+    // What the kernel holds for a pty, twice over, and two frames: the one
+    // that was being written, and the one with everything since. Queued, it
+    // would be sixty.
+    let owed = terminal.screen.output.len() - mark;
+    assert!(owed <= 2 * 65_536 + 2 * frame, "{owed} bytes, at {frame} a frame");
+    terminal.send(&[0x03]);
+    assert!(terminal.wait_exit(WAIT).is_some());
     assert_restored(&terminal);
 }

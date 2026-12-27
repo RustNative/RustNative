@@ -172,6 +172,93 @@ fn capabilities_are_what_the_terminal_answered() {
     assert!(capabilities.supports(Capability::CustomDrawing));
 }
 
+/// Each capability a terminal can advertise, and the test that shows it
+/// works: its file's text, and its name.
+const WITNESSES: &[(Capability, &str, &str)] = &[
+    (
+        Capability::CommandShortcuts,
+        include_str!("portable.rs"),
+        "a_shortcut_reaches_its_command_from_a_focused_field_and_takes_ctrl_c",
+    ),
+    (
+        Capability::StatePersistence,
+        include_str!("../src/session.rs"),
+        "a_frame_that_panics_ends_the_run_with_state_saved",
+    ),
+    (
+        Capability::Storage,
+        include_str!("../src/services.rs"),
+        "state_lives_where_the_desktop_backends_keep_it",
+    ),
+    (
+        Capability::Lifecycle,
+        include_str!("conformance.rs"),
+        "the_guarantee_suites_hold_on_the_synthetic_terminal",
+    ),
+    (
+        Capability::RightToLeft,
+        include_str!("portable.rs"),
+        "a_right_to_left_screen_is_mirrored_by_the_backend",
+    ),
+    (
+        Capability::Animations,
+        include_str!("redraw.rs"),
+        "a_transition_runs_on_the_timeline_through_faint_to_gone",
+    ),
+    (
+        Capability::ReducedMotionPreference,
+        include_str!("redraw.rs"),
+        "reduced_motion_skips_the_transition_and_stills_progress",
+    ),
+    (
+        Capability::CustomDrawing,
+        include_str!("portable.rs"),
+        "a_canvas_draws_its_list_in_cells_and_reports_its_regions",
+    ),
+    (
+        Capability::Clipboard,
+        include_str!("../src/services.rs"),
+        "copying_sends_osc_52_only_where_it_is_taken",
+    ),
+    (
+        Capability::Notifications,
+        include_str!("../src/services.rs"),
+        "notifications_use_the_terminal_s_own_sequence",
+    ),
+    (
+        Capability::UrlLaunch,
+        include_str!("../src/services.rs"),
+        "a_url_the_policy_refuses_never_reaches_an_opener",
+    ),
+    (
+        Capability::Hover,
+        include_str!("portable.rs"),
+        "hover_enters_and_leaves_where_the_terminal_reports_motion",
+    ),
+];
+
+// Plan 6.2: an advertised capability without a test, and a test for one no
+// longer advertised, both fail here.
+#[test]
+fn every_advertised_capability_has_a_test_that_shows_it() {
+    let terminal = TuiHarness::launch(common::window("m"), 20, 4, || Colored);
+    // The most a terminal can answer; only the environment names the
+    // sequence notifications take.
+    let mut profile = terminal.session().profile().clone();
+    profile.notifications = Some(rustnative_tui::probe::NotificationProtocol::Osc777);
+    let advertised = rustnative_tui::session::capabilities_for(&profile);
+    for capability in Capability::ALL {
+        let witnessed = WITNESSES.iter().any(|(witnessed, ..)| witnessed == capability);
+        // Whether anything here opens a URL is the machine's.
+        if *capability != Capability::UrlLaunch {
+            assert_eq!(advertised.supports(*capability), witnessed, "{capability:?}");
+        }
+    }
+    for (capability, source, test) in WITNESSES {
+        assert!(source.contains(&format!("fn {test}(")), "{capability:?}: no test {test}");
+    }
+}
+
 /// Checklist row 15: a terminal advertises no surface beyond its screen
 /// (no widget, tile, tray, jump list, …), however much the terminal
 /// answered.

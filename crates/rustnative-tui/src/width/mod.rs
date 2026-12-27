@@ -14,6 +14,7 @@
 //! | an emoji with text presentation, followed by VS16 (U+FE0F) | 2 |
 //! | East Asian Ambiguous | 1, or 2 when [`Width::ambiguous_wide`] (CJK locales) |
 //! | a nonspacing or enclosing mark, a format or control character, a Hangul medial vowel or final consonant | 0 |
+//! | a tab | 1: it is drawn as one blank, wherever it stands, so every measure of a line agrees |
 //! | everything else | 1 |
 //!
 //! and a pair of regional indicators (a flag) is 2. The table is generated
@@ -118,6 +119,9 @@ impl Width {
     pub fn of_grapheme(&self, grapheme: &str) -> usize {
         let mut scalars = grapheme.chars();
         let Some(first) = scalars.next() else { return 0 };
+        if first == '\t' {
+            return 1;
+        }
         if is_regional_indicator(first) {
             return if grapheme.chars().filter(|c| is_regional_indicator(*c)).count() >= 2 {
                 2
@@ -268,7 +272,8 @@ mod tests {
         for (text, cells) in [
             ("", 0),
             ("a", 1),
-            ("\t", 0),
+            ("\t", 1), // drawn as one blank (L6-F64)
+            ("\u{1b}", 0),
             ("中", 2),
             ("ｱ", 1),                // halfwidth katakana
             ("Ａ", 2),               // fullwidth A

@@ -3,21 +3,25 @@
 //!
 //! Restoration is armed by [`crate::term::open`] *before* the terminal is
 //! changed and the first escape sequence is written, and it runs, once, on
-//! whichever of these comes first:
+//! whichever of these comes first (once, whichever threads they come on, and
+//! again only after the terminal was taken again):
 //!
 //! | Path | How |
 //! |---|---|
-//! | normal exit | the terminal's `Drop` |
+//! | normal exit, and every failure `TuiPlatform::run` returns | the session's end, and the terminal's `Drop` after it |
 //! | a panic that ends the run | a panic hook installed once and chained to the hook before it, so the report prints on the restored screen |
-//! | `SIGTERM`, `SIGINT`, `SIGQUIT`, `SIGHUP` | the loop ends cleanly (flushing state) and drops the terminal; a second signal while it is stuck restores from the signal handler and exits with `128 + signal` |
+//! | `SIGTERM`, `SIGINT`, `SIGQUIT`, `SIGHUP` | the loop ends cleanly (flushing state) and drops the terminal; a second one of the first three, a second or more after the first, while it is stuck, also in giving the terminal back, restores from the signal handler and exits with `128 + signal` (sooner, it is the first one arriving twice, and is ignored); a session still open 30 s after a `SIGHUP` is ended the same way |
 //! | `SIGTSTP` | restored, stopped, and retaken on `SIGCONT` with a full redraw |
+//! | `SIGCONT` with no stop of ours before it (`SIGSTOP` can be neither caught nor announced) | restored to forget what was pushed, then retaken, so nothing is pushed twice |
 //! | Ctrl+Break, the console closing, logoff, shutdown (Windows) | the control handler tells the loop, waits up to three seconds for it, then restores itself |
 //!
 //! What is restored: the `termios` mode (or the console's input and output
 //! modes and code pages), and every mode the session set — the alternate
 //! screen, cursor visibility and shape, autowrap, mouse reporting, focus
-//! reporting, bracketed paste, the kitty keyboard protocol, a frame left
-//! open by synchronized output, the SGR state, and the window title.
+//! reporting, bracketed paste, a frame left open by synchronized output, and
+//! the SGR state. The kitty keyboard flags and the window title are on stacks
+//! the terminal shares with what ran before, so each is popped exactly when
+//! this session pushed it ([`crate::term::Pushes`]).
 //!
 //! A panic the application survives restores nothing (L6-F1): one a
 //! boundary or the session contains under the [`rustnative_core::PanicPolicy`]
@@ -42,8 +46,7 @@ static HOLDER: Mutex<Option<ThreadId>> = Mutex::new(None);
 /// default), once per process; and records the calling thread as the one
 /// holding the terminal.
 pub(crate) fn install_panic_hook() {
-    *HOLDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
-        Some(std::thread::current().id());
+    *HOLDER.lock().unwrap_or_else(PoisonError::into_inner) = Some(std::thread::current().id());
     HOOK.call_once(|| {
         let previous = std::panic::take_hook();
         std::panic::set_hook(Box::new(move |info| {
@@ -61,7 +64,7 @@ fn ends_the_run() -> bool {
     if cfg!(panic = "abort") {
         return true;
     }
-    let holder = *HOLDER.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let holder = *HOLDER.lock().unwrap_or_else(PoisonError::into_inner);
     !rustnative_core::panic::is_contained() && holder == Some(std::thread::current().id())
 }
 

@@ -53,7 +53,6 @@ pub struct Channel {
     waker: Mutex<Option<Waker>>,
     local: Mutex<Option<String>>,
     reads: Mutex<Vec<Arc<Mutex<ReadSlot>>>>,
-    notifications: Mutex<Vec<(String, String)>>,
 }
 
 impl std::fmt::Debug for Channel {
@@ -149,12 +148,6 @@ impl Channel {
     /// deadline).
     pub(crate) fn next_read_deadline(&self) -> Option<Instant> {
         self.reads.lock().iter().filter_map(|slot| slot.lock().deadline).min()
-    }
-
-    /// Notifications posted, as (title, body) — what a test reads.
-    #[must_use]
-    pub fn notifications(&self) -> Vec<(String, String)> {
-        self.notifications.lock().clone()
     }
 }
 
@@ -350,7 +343,6 @@ impl SystemService for TerminalSystem {
                 )));
             }
         };
-        self.channel.notifications.lock().push((title, body));
         self.channel.send(sequence.as_bytes());
         Ok(())
     }

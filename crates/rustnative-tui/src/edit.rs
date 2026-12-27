@@ -11,13 +11,16 @@
 //! width and moves by visual line with Up and Down, keeping the column it
 //! started from.
 //!
+//! A field that holds a secret (`Node::masked`) shows one mark for each
+//! character, and its keys tell no more than that ([`masked_key`]).
+//!
 //! The value is the component's: an edit produces the new value, which the
 //! session reports as `Event::TextChanged`, exactly as a native edit
 //! control reports its change.
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use rustnative_core::KeyCode;
+use rustnative_core::{KeyCode, KeyModifiers, TreeNode};
 
 use crate::decode::Key;
 use crate::width::Width;
@@ -352,6 +355,74 @@ pub fn key(
     outcome
 }
 
+/// `value` as a masked field shows it, one mark for each character, and
+/// `edit` over those marks.
+#[must_use]
+pub fn masked(value: &str, edit: &Edit) -> (String, Edit) {
+    let mut edit = *edit;
+    edit.clamp(value);
+    let over_marks = |offset: usize| {
+        value.get(..offset).map_or(0, |before| before.chars().count()) * TreeNode::MASK.len_utf8()
+    };
+    edit.caret = over_marks(edit.caret);
+    edit.anchor = over_marks(edit.anchor);
+    (TreeNode::marks(value), edit)
+}
+
+/// The offset in `value` of `offset` in its marks ([`masked`]). It can be
+/// inside a cluster: [`Edit::clamp`] takes it to the cluster's start.
+#[must_use]
+pub fn unmasked_offset(value: &str, offset: usize) -> usize {
+    let characters = offset / TreeNode::MASK.len_utf8();
+    value.char_indices().nth(characters).map_or(value.len(), |(index, _)| index)
+}
+
+/// Applies `key` to a masked one-line field holding `value`, as [`key`]
+/// does, but the secret does not leave the field: copying and cutting do
+/// nothing, and what moves or deletes by word takes the whole side of the
+/// caret, for where a word ends tells about the text.
+#[must_use]
+pub fn masked_key(
+    value: &str,
+    edit: &mut Edit,
+    key: &Key,
+    columns: usize,
+    width: Width,
+) -> Outcome {
+    edit.clamp(value);
+    let modifiers = key.modifiers;
+    if modifiers.ctrl && !modifiers.alt && matches!(key.code, KeyCode::Character('c' | 'x')) {
+        // With nothing selected Ctrl+C is the host's, as in any field.
+        let handled = key.code == KeyCode::Character('x') || !edit.selection().is_empty();
+        return Outcome { handled, ..Outcome::default() };
+    }
+    let by_word = modifiers.ctrl || (modifiers.alt && key.code == KeyCode::Backspace);
+    let mut key = key.clone();
+    if by_word {
+        let to_the_end = KeyModifiers { ctrl: false, alt: false, ..modifiers };
+        match key.code {
+            KeyCode::ArrowLeft | KeyCode::ArrowRight
+                if edit.selection().is_empty() || modifiers.shift =>
+            {
+                key.modifiers = to_the_end;
+                key.code =
+                    if key.code == KeyCode::ArrowLeft { KeyCode::Home } else { KeyCode::End };
+            }
+            KeyCode::Backspace | KeyCode::Delete => {
+                key.modifiers = to_the_end;
+                if edit.selection().is_empty() {
+                    edit.anchor = if key.code == KeyCode::Backspace { 0 } else { value.len() };
+                    if edit.selection().is_empty() {
+                        return Outcome { handled: true, ..Outcome::default() };
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    self::key(value, edit, &key, false, columns, width)
+}
+
 /// Scrolls so the caret is visible in a field `columns` wide (one line)
 /// or `rows` high (several), and returns the caret's cell in the field.
 pub fn reveal(
@@ -480,6 +551,45 @@ mod tests {
             Width::default(),
         );
         assert_eq!(edit.caret, 3);
+    }
+
+    // L6-F28: word motion told where a masked field's words are, and Ctrl+C
+    // took the secret out of it.
+    #[test]
+    fn a_masked_field_tells_no_words_and_gives_nothing_to_the_clipboard() {
+        let secret = "öne two";
+        let press_in = |edit: &mut Edit, code, ctrl, shift| {
+            masked_key(secret, edit, &press(code, ctrl, shift), 20, Width::default())
+        };
+        let mut edit = Edit::at_end(secret);
+        assert!(press_in(&mut edit, KeyCode::ArrowLeft, true, true).handled);
+        assert_eq!(edit.selection(), 0..secret.len(), "to the start, not to a word");
+        for code in ['c', 'x'] {
+            let outcome = press_in(&mut edit, KeyCode::Character(code), true, false);
+            assert_eq!(outcome, Outcome { handled: true, ..Outcome::default() });
+        }
+        assert_eq!(edit.selection(), 0..secret.len(), "still selected");
+        let mut edit = Edit::at_end(secret);
+        assert!(!press_in(&mut edit, KeyCode::Character('c'), true, false).handled);
+        let outcome = press_in(&mut edit, KeyCode::Backspace, true, false);
+        assert_eq!(outcome.value.as_deref(), Some(""), "all before the caret");
+        let mut edit = Edit { caret: 2, anchor: 2, ..Edit::default() };
+        assert_eq!(press_in(&mut edit, KeyCode::Delete, true, false).value.as_deref(), Some("ö"));
+        assert_eq!(press_in(&mut edit, KeyCode::ArrowRight, false, false).value, None);
+        assert_eq!(edit.caret, 3, "a plain arrow moves by character");
+    }
+
+    #[test]
+    fn an_offset_over_the_marks_is_the_same_character_of_the_value() {
+        let secret = "aö🙂b";
+        let edit = Edit { caret: 7, anchor: 1, scroll: 3, goal: None };
+        let (marks, over) = masked(secret, &edit);
+        assert_eq!(marks.chars().count(), 4);
+        assert_eq!(marks.get(over.selection()).map(|shown| shown.chars().count()), Some(2));
+        assert_eq!(over.scroll, 3);
+        assert_eq!(unmasked_offset(secret, over.caret), 7);
+        assert_eq!(unmasked_offset(secret, over.anchor), 1);
+        assert_eq!(unmasked_offset(secret, marks.len()), secret.len());
     }
 
     #[test]

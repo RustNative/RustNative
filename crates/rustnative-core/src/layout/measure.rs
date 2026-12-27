@@ -84,6 +84,31 @@ pub trait IntrinsicMeasurer {
     fn revision(&self) -> u64 {
         0
     }
+
+    /// The natural size of a tab bar showing `labels`, one tab each. A host
+    /// that draws the tabs one by one measures them one by one; the default
+    /// measures the labels as one line, five spaces between.
+    fn measure_tabs(
+        &self,
+        labels: &[String],
+        max_width: Option<i32>,
+        typography: Option<&crate::style::Typography>,
+    ) -> Size {
+        let line = labels.join("     ");
+        self.measure_styled(NodeKind::TabBar, Some(&line), max_width, typography)
+    }
+
+    /// The width a scrolling column gives up at its end edge for the host's
+    /// scroll bar, on a host that draws the bar inside the container: the
+    /// content is laid out beside it, never under it. Taken whether the
+    /// content overflows or not, so a list does not reflow as it grows past
+    /// its viewport; a row that scrolls gives it up only while its content
+    /// is higher than it. 0 (the default) where the bar floats over the
+    /// content or stands outside it.
+    fn scroll_gutter(&self) -> i32 {
+        0
+    }
+
     /// The natural size of a foreign object of the given factory `kind`
     /// ([`crate::Node::foreign`]): what the backend's factory reports, or
     /// nothing (the layout must size it) when this measurer knows none.

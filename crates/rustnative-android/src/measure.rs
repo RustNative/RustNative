@@ -141,17 +141,20 @@ impl IntrinsicMeasurer for AndroidMeasurer<'_> {
             NodeKind::Label => protocol::LABEL,
             NodeKind::Button => protocol::BUTTON,
             NodeKind::TextInput => protocol::TEXT_INPUT,
-            NodeKind::TabBar => protocol::TAB_BAR,
             _ => return Size::new(0, 0),
         };
-        if java_kind == protocol::TAB_BAR {
-            // The snapshot's text is the labels joined; the tab bar measures
-            // its real tabs.
-            let labels: Vec<String> =
-                text.unwrap_or_default().split("     ").map(str::to_owned).collect();
-            return self.measure_kind(java_kind, None, &labels, max_width, typography);
-        }
         self.measure_kind(java_kind, text, &[], max_width, typography)
+    }
+
+    /// The tab bar's own tabs, one for each label (L6-F43): a label with
+    /// five spaces in it is still one tab.
+    fn measure_tabs(
+        &self,
+        labels: &[String],
+        max_width: Option<i32>,
+        typography: Option<&Typography>,
+    ) -> Size {
+        self.measure_kind(protocol::TAB_BAR, None, labels, max_width, typography)
     }
 
     fn measure_foreign(&self, kind: &str) -> Size {

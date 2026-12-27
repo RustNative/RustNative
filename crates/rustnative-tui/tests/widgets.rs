@@ -253,7 +253,8 @@ fn a_list_box_selects_by_arrow_and_click_and_scrolls() {
         false,
     );
     terminal.click(u16::try_from(list.cells.x + 1).unwrap(), u16::try_from(list.cells.y).unwrap());
-    assert!(terminal.text().contains(">Item"), "{}", terminal.text());
+    let top = terminal.screen().row_text(u16::try_from(list.cells.y).unwrap());
+    assert!(top.contains(">Item 1"), "the item now under the pointer (L6-F63): {top:?}");
 }
 
 #[test]

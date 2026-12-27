@@ -34,6 +34,8 @@ pub struct Answers {
     /// DECRQM: the modes it recognizes (answered set or reset as they are);
     /// `None` answers nothing at all.
     pub modes: Option<BTreeSet<u16>>,
+    /// The modes it knows and never turns on: answered "permanently reset".
+    pub refused: BTreeSet<u16>,
     /// Whether it speaks the kitty keyboard protocol.
     pub kitty_keyboard: bool,
     /// Its default background, answered to OSC 11.
@@ -52,6 +54,7 @@ impl Answers {
             modes: Some(
                 [1000, 1002, 1003, 1004, 1006, 1049, 2004, 2026, 25, 7].into_iter().collect(),
             ),
+            refused: BTreeSet::new(),
             kitty_keyboard: false,
             background: Some(Color::rgb(0, 0, 0)),
             clipboard_read: true,
@@ -64,6 +67,7 @@ impl Answers {
         Self {
             attributes: None,
             modes: None,
+            refused: BTreeSet::new(),
             kitty_keyboard: false,
             background: None,
             clipboard_read: false,
@@ -439,7 +443,7 @@ impl Emulator {
             }
             _ => {}
         }
-        if on {
+        if on && !self.answers.refused.contains(&mode) {
             self.modes.insert(mode);
         } else {
             self.modes.remove(&mode);
@@ -562,7 +566,9 @@ impl Emulator {
             (Some(b'?'), [b'$'], b'p') => {
                 if let Some(modes) = &self.answers.modes {
                     let mode = params.first().copied().unwrap_or(0);
-                    let state = if !modes.contains(&mode) {
+                    let state = if self.answers.refused.contains(&mode) {
+                        4
+                    } else if !modes.contains(&mode) {
                         0
                     } else if self.modes.contains(&mode) {
                         1

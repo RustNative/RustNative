@@ -248,9 +248,10 @@ impl Grid {
     }
 
     /// Prints `text` on one row from (`x`, `y`), clipped to `clip`, and
-    /// returns the columns it took (including those clipped away).
-    /// Control characters and zero-width clusters with nothing to attach to
-    /// are not printed.
+    /// returns the columns it took (including those clipped away). A tab is
+    /// a blank: a cell never holds one, whose width would be the
+    /// terminal's to decide. Other control characters and zero-width
+    /// clusters with nothing to attach to are not printed.
     pub fn print(
         &mut self,
         x: i32,
@@ -267,6 +268,7 @@ impl Grid {
                 continue;
             }
             let cells = u8::try_from(cells.min(2)).unwrap_or(1);
+            let grapheme = if grapheme == "\t" { " " } else { grapheme };
             self.put(column, y, grapheme, cells, style, clip);
             column += i32::from(cells);
         }
@@ -380,8 +382,8 @@ mod tests {
         grid.print(0, 0, "abcdefg", CellStyle::DEFAULT, clip, Width::default());
         assert_eq!(grid.row_text(0), "  cde");
         grid.print(0, 1, "e\u{301}\tz", CellStyle::DEFAULT, grid.bounds(), Width::default());
-        assert_eq!(grid.row_text(1), "e\u{301}z");
-        assert_eq!(grid.text(), "  cde\ne\u{301}z");
+        assert_eq!(grid.row_text(1), "e\u{301} z", "a tab is one blank (L6-F64)");
+        assert_eq!(grid.text(), "  cde\ne\u{301} z");
     }
 
     #[test]

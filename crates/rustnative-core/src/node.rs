@@ -1125,9 +1125,8 @@ impl Node {
     /// A host that masks shows a mark for each character, and tells
     /// assistive technology that the field is a password and never its text.
     ///
-    /// - Hosts that mask: Windows, the web, headless.
-    /// - Hosts that show and speak the text in clear for now: GTK, Android,
-    ///   the terminal.
+    /// - Hosts that mask: Windows, the web, the terminal, headless.
+    /// - Hosts that show and speak the text in clear for now: GTK, Android.
     ///
     /// ```
     /// use rustnative_core::Node;

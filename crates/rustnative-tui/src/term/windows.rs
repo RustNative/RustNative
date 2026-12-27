@@ -6,8 +6,10 @@
 //! `ENABLE_VIRTUAL_TERMINAL_INPUT`, the console (conhost, or `ConPTY` under
 //! Windows Terminal) translates keys, mouse reports, and paste into the same
 //! VT sequences a Unix terminal sends, so one decoder serves both; window
-//! size records are resize notifications, and focus records become the
-//! focus sequences. Output is UTF-8 with `ENABLE_VIRTUAL_TERMINAL_PROCESSING`.
+//! size records are resize notifications, and focus records are
+//! [`Readiness::focus`], beside the input rather than in it: one can arrive
+//! in the middle of a paste (L6-F53). Output is UTF-8 with
+//! `ENABLE_VIRTUAL_TERMINAL_PROCESSING`.
 //!
 //! # Restoration
 //!
@@ -16,14 +18,23 @@
 //! handler (Ctrl+Break, the window closing, logoff, shutdown), which runs on
 //! a thread of its own: it signals the loop, gives it a moment to end
 //! cleanly, and restores whatever is left before Windows ends the process.
+//!
+//! # Handles
+//!
+//! The wake event is made once per process and never closed, so neither
+//! that thread nor a waker can signal a handle that was closed and now
+//! names something else (L6-F45). The console's own handles are used by
+//! restoration alone besides this value, and [`super::Hold::settle`] waits
+//! for it before they are closed.
 
 use std::io;
+use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    CloseHandle, GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    GENERIC_READ, GENERIC_WRITE, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING, WriteFile,
@@ -39,14 +50,13 @@ use windows_sys::Win32::System::Console::{
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, SetEvent, WaitForMultipleObjects};
 
-use super::{Readiness, Signal, Terminal, Waker};
-use crate::encode::seq;
+use super::{Claim, HOLD, Pushes, Readiness, Signal, Terminal, Waker};
 
 const CP_UTF8: u32 = 65_001;
 
-static ACTIVE: AtomicBool = AtomicBool::new(false);
 static INPUT: AtomicUsize = AtomicUsize::new(0);
 static OUTPUT: AtomicUsize = AtomicUsize::new(0);
+/// The wake event, for the process's lifetime once made.
 static WAKE: AtomicUsize = AtomicUsize::new(0);
 static SAVED_INPUT_MODE: AtomicU32 = AtomicU32::new(0);
 static SAVED_OUTPUT_MODE: AtomicU32 = AtomicU32::new(0);
@@ -59,35 +69,76 @@ fn handle(value: &AtomicUsize) -> HANDLE {
     value.load(Ordering::Acquire) as HANDLE
 }
 
-/// Whether a session holds the terminal.
-pub(crate) fn is_taken() -> bool {
-    ACTIVE.load(Ordering::Acquire)
-}
-
 /// Puts the console back as it was found, once; later calls do nothing
 /// until it is taken again.
 pub(crate) fn restore_now() {
-    if !ACTIVE.swap(false, Ordering::AcqRel) {
-        return;
-    }
-    let (input, output) = (handle(&INPUT), handle(&OUTPUT));
-    let bytes = seq::RESTORE.as_bytes();
+    HOLD.give_back(|sequences| {
+        let (input, output) = (handle(&INPUT), handle(&OUTPUT));
+        // What needs nothing from the console first: writing waits for one
+        // that is stalled (a selection being made). The sequences are ASCII,
+        // the same in every code page. Input stays virtual-terminal until
+        // they are written: without it Windows 11's console keeps the mouse
+        // sequences to itself, and the terminal goes on reporting the mouse.
+        // SAFETY: the handles are the console's, opened by
+        // `ProcessTerminal::open` and closed only after this has run
+        // (`Hold::settle`).
+        unsafe {
+            let saved = SAVED_INPUT_MODE.load(Ordering::Acquire);
+            SetConsoleMode(input, saved | ENABLE_VIRTUAL_TERMINAL_INPUT);
+            SetConsoleOutputCP(SAVED_OUTPUT_CP.load(Ordering::Acquire));
+            SetConsoleCP(SAVED_INPUT_CP.load(Ordering::Acquire));
+        }
+        for sequence in sequences {
+            if write_some(output, sequence.as_bytes()).is_err() {
+                break;
+            }
+        }
+        // Last: the console reads the sequences in the session's mode.
+        // SAFETY: as above.
+        unsafe {
+            SetConsoleMode(input, SAVED_INPUT_MODE.load(Ordering::Acquire));
+            SetConsoleMode(output, SAVED_OUTPUT_MODE.load(Ordering::Acquire));
+        }
+    });
+}
+
+/// Writes what the console takes of `bytes` at once, and returns how much.
+fn write_some(output: HANDLE, bytes: &[u8]) -> io::Result<usize> {
     let mut written = 0_u32;
-    // SAFETY: the handles are the console's, opened by `ProcessTerminal::open`
-    // and closed only after this has run; the buffer is a static string.
-    unsafe {
+    // SAFETY: a console output handle its caller keeps open, and a slice of
+    // its stated length.
+    let ok = unsafe {
         WriteFile(
             output,
             bytes.as_ptr(),
             u32::try_from(bytes.len()).unwrap_or(0),
             &raw mut written,
             std::ptr::null_mut(),
-        );
-        SetConsoleMode(output, SAVED_OUTPUT_MODE.load(Ordering::Acquire));
-        SetConsoleMode(input, SAVED_INPUT_MODE.load(Ordering::Acquire));
-        SetConsoleOutputCP(SAVED_OUTPUT_CP.load(Ordering::Acquire));
-        SetConsoleCP(SAVED_INPUT_CP.load(Ordering::Acquire));
+        )
+    };
+    if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(written as usize) }
+}
+
+/// Makes the wake event if this process has none yet. Called with the
+/// claim held, so by one thread at a time.
+fn make_wake_event() -> io::Result<()> {
+    if !handle(&WAKE).is_null() {
+        return Ok(());
     }
+    // SAFETY: no attributes, auto-reset, unsignalled, unnamed.
+    let event = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
+    if event.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    WAKE.store(event as usize, Ordering::Release);
+    Ok(())
+}
+
+/// Ends the loop's wait, from any thread.
+fn wake() {
+    // SAFETY: called only once a terminal was opened, so the event exists,
+    // and it is never closed.
+    unsafe { SetEvent(handle(&WAKE)) };
 }
 
 unsafe extern "system" fn on_control(event: u32) -> windows_sys::core::BOOL {
@@ -110,13 +161,12 @@ fn control(event: u32) -> windows_sys::core::BOOL {
         _ => 2,
     };
     PENDING.fetch_or(bit, Ordering::AcqRel);
-    // SAFETY: the wake event is open while a session runs.
-    unsafe { SetEvent(handle(&WAKE)) };
+    wake();
     if event == CTRL_CLOSE_EVENT || bit == 2 {
         // Windows ends the process when this returns (after about five
         // seconds at most): let the loop end and restore, then make sure.
         let started = Instant::now();
-        while ACTIVE.load(Ordering::Acquire) && started.elapsed() < Duration::from_secs(3) {
+        while HOLD.is_held() && started.elapsed() < Duration::from_secs(3) {
             std::thread::sleep(Duration::from_millis(10));
         }
         crate::guard::restore();
@@ -124,7 +174,7 @@ fn control(event: u32) -> windows_sys::core::BOOL {
     1
 }
 
-fn open_console(name: &str) -> io::Result<HANDLE> {
+fn open_console(name: &str) -> io::Result<OwnedHandle> {
     let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
     // SAFETY: a NUL-terminated wide string; no security attributes or
     // template.
@@ -145,19 +195,8 @@ fn open_console(name: &str) -> io::Result<HANDLE> {
             format!("no console: {name} could not be opened ({})", io::Error::last_os_error()),
         ))
     } else {
-        Ok(opened)
-    }
-}
-
-/// An event handle closed when its last holder lets go, so a waker that
-/// outlives the terminal never signals a reused handle.
-#[derive(Debug)]
-struct Event(usize);
-
-impl Drop for Event {
-    fn drop(&mut self) {
-        // SAFETY: the event this value created; nothing else closes it.
-        unsafe { CloseHandle(self.0 as HANDLE) };
+        // SAFETY: just opened, and owned by nothing else.
+        Ok(unsafe { OwnedHandle::from_raw_handle(opened) })
     }
 }
 
@@ -165,21 +204,17 @@ impl Drop for Event {
 /// lives.
 #[derive(Debug)]
 pub struct ProcessTerminal {
-    input: HANDLE,
-    output: HANDLE,
-    wake: HANDLE,
-    event: Arc<Event>,
+    input: OwnedHandle,
+    output: OwnedHandle,
     high_surrogate: Option<u16>,
+    /// Last: another session may open the console once this one's handles
+    /// are closed.
+    _claim: Claim,
 }
 
 impl ProcessTerminal {
     pub(crate) fn open() -> io::Result<Self> {
-        if ACTIVE.load(Ordering::Acquire) {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "the console is already in use by a session",
-            ));
-        }
+        let claim = Claim::take()?;
         let input = match open_console("CONIN$") {
             Ok(input) => input,
             // A GUI-subsystem binary (one that is also a desktop
@@ -198,44 +233,39 @@ impl ProcessTerminal {
         let (mut input_mode, mut output_mode): (CONSOLE_MODE, CONSOLE_MODE) = (0, 0);
         // SAFETY: valid console handles; the modes are written.
         let ok = unsafe {
-            GetConsoleMode(input, &raw mut input_mode) != 0
-                && GetConsoleMode(output, &raw mut output_mode) != 0
+            GetConsoleMode(input.as_raw_handle(), &raw mut input_mode) != 0
+                && GetConsoleMode(output.as_raw_handle(), &raw mut output_mode) != 0
         };
         if !ok {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: no attributes, auto-reset, unsignalled, unnamed.
-        let wake = unsafe { CreateEventW(std::ptr::null(), 0, 0, std::ptr::null()) };
-        if wake.is_null() {
-            return Err(io::Error::last_os_error());
-        }
+        make_wake_event()?;
         SAVED_INPUT_MODE.store(input_mode, Ordering::Release);
         SAVED_OUTPUT_MODE.store(output_mode, Ordering::Release);
         // SAFETY: reading the code pages has no preconditions.
         SAVED_INPUT_CP.store(unsafe { GetConsoleCP() }, Ordering::Release);
         // SAFETY: as above.
         SAVED_OUTPUT_CP.store(unsafe { GetConsoleOutputCP() }, Ordering::Release);
-        INPUT.store(input as usize, Ordering::Release);
-        OUTPUT.store(output as usize, Ordering::Release);
-        WAKE.store(wake as usize, Ordering::Release);
+        INPUT.store(input.as_raw_handle() as usize, Ordering::Release);
+        OUTPUT.store(output.as_raw_handle() as usize, Ordering::Release);
         PENDING.store(0, Ordering::Release);
-        // Armed before anything is changed.
-        ACTIVE.store(true, Ordering::Release);
         crate::guard::install_panic_hook();
-        let terminal = Self {
-            input,
-            output,
-            wake,
-            event: Arc::new(Event(wake as usize)),
-            high_surrogate: None,
-        };
+        let mut terminal = Self { input, output, high_surrogate: None, _claim: claim };
+        terminal.retake()?;
+        // SAFETY: a handler that lives as long as the process.
+        unsafe { SetConsoleCtrlHandler(Some(on_control), 1) };
+        Ok(terminal)
+    }
+
+    /// The console's virtual-terminal raw mode.
+    fn set_raw_mode(&self) -> io::Result<()> {
         // SAFETY: valid console handles and documented mode bits.
         unsafe {
-            let raw_output = output_mode
+            let raw_output = SAVED_OUTPUT_MODE.load(Ordering::Acquire)
                 | ENABLE_PROCESSED_OUTPUT
                 | ENABLE_VIRTUAL_TERMINAL_PROCESSING
                 | DISABLE_NEWLINE_AUTO_RETURN;
-            if SetConsoleMode(output, raw_output) == 0 {
+            if SetConsoleMode(self.output.as_raw_handle(), raw_output) == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::Unsupported,
                     "this console does not process virtual-terminal sequences (Windows 10 1607 or later is needed)",
@@ -245,14 +275,13 @@ impl ProcessTerminal {
             // records, and quick edit are all off: input is VT sequences.
             let raw_input =
                 ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_WINDOW_INPUT | ENABLE_EXTENDED_FLAGS;
-            if SetConsoleMode(input, raw_input) == 0 {
+            if SetConsoleMode(self.input.as_raw_handle(), raw_input) == 0 {
                 return Err(io::Error::last_os_error());
             }
             SetConsoleOutputCP(CP_UTF8);
             SetConsoleCP(CP_UTF8);
-            SetConsoleCtrlHandler(Some(on_control), 1);
         }
-        Ok(terminal)
+        Ok(())
     }
 
     /// The console's current input mode, for tests that read it back.
@@ -260,10 +289,12 @@ impl ProcessTerminal {
     pub fn input_mode(&self) -> Option<u32> {
         let mut mode = 0;
         // SAFETY: a valid console handle.
-        (unsafe { GetConsoleMode(self.input, &raw mut mode) } != 0).then_some(mode)
+        (unsafe { GetConsoleMode(self.input.as_raw_handle(), &raw mut mode) } != 0).then_some(mode)
     }
 
-    fn push_unit(&mut self, unit: u16, into: &mut Vec<u8>) {
+    /// One UTF-16 unit of a key held for `repeat` presses: a surrogate waits
+    /// for its other half, and the whole character is what repeats.
+    fn push_unit(&mut self, unit: u16, repeat: u16, into: &mut Vec<u8>) {
         if (0xD800..0xDC00).contains(&unit) {
             self.high_surrogate = Some(unit);
             return;
@@ -274,9 +305,10 @@ impl ProcessTerminal {
         };
         for character in char::decode_utf16(units) {
             let mut buffer = [0_u8; 4];
-            into.extend_from_slice(
-                character.unwrap_or('\u{FFFD}').encode_utf8(&mut buffer).as_bytes(),
-            );
+            let encoded = character.unwrap_or('\u{FFFD}').encode_utf8(&mut buffer).as_bytes();
+            for _ in 0..repeat.max(1) {
+                into.extend_from_slice(encoded);
+            }
         }
     }
 
@@ -284,7 +316,9 @@ impl ProcessTerminal {
         loop {
             let mut count = 0_u32;
             // SAFETY: a valid console input handle.
-            if unsafe { GetNumberOfConsoleInputEvents(self.input, &raw mut count) } == 0 {
+            if unsafe { GetNumberOfConsoleInputEvents(self.input.as_raw_handle(), &raw mut count) }
+                == 0
+            {
                 return Err(io::Error::last_os_error());
             }
             if count == 0 {
@@ -296,7 +330,7 @@ impl ProcessTerminal {
             // SAFETY: the buffer holds `records.len()` records.
             let ok = unsafe {
                 ReadConsoleInputW(
-                    self.input,
+                    self.input.as_raw_handle(),
                     records.as_mut_ptr(),
                     u32::try_from(records.len()).unwrap_or(0),
                     &raw mut read,
@@ -313,20 +347,14 @@ impl ProcessTerminal {
                         // SAFETY: as above.
                         let unit = unsafe { key.uChar.UnicodeChar };
                         if key.bKeyDown != 0 && unit != 0 {
-                            for _ in 0..key.wRepeatCount.max(1) {
-                                self.push_unit(unit, &mut readiness.input);
-                            }
+                            self.push_unit(unit, key.wRepeatCount, &mut readiness.input);
                         }
                     }
                     WINDOW_BUFFER_SIZE_EVENT => readiness.resized = true,
                     FOCUS_EVENT => {
                         // SAFETY: as above.
                         let focus = unsafe { record.Event.FocusEvent };
-                        readiness.input.extend_from_slice(if focus.bSetFocus != 0 {
-                            b"\x1b[I"
-                        } else {
-                            b"\x1b[O"
-                        });
+                        readiness.focus = Some(focus.bSetFocus != 0);
                     }
                     _ => {}
                 }
@@ -339,7 +367,7 @@ impl Terminal for ProcessTerminal {
     fn size(&self) -> (u16, u16) {
         let mut info = CONSOLE_SCREEN_BUFFER_INFO::default();
         // SAFETY: a valid console output handle; `info` is written.
-        if unsafe { GetConsoleScreenBufferInfo(self.output, &raw mut info) } == 0 {
+        if unsafe { GetConsoleScreenBufferInfo(self.output.as_raw_handle(), &raw mut info) } == 0 {
             return (80, 25);
         }
         let window = info.srWindow;
@@ -354,21 +382,8 @@ impl Terminal for ProcessTerminal {
         let mut offset = 0;
         while offset < bytes.len() {
             let chunk = &bytes[offset..bytes.len().min(offset + (1 << 20))];
-            let mut written = 0_u32;
-            // SAFETY: a valid console output handle and a slice of its length.
-            let ok = unsafe {
-                WriteFile(
-                    self.output,
-                    chunk.as_ptr(),
-                    u32::try_from(chunk.len()).unwrap_or(0),
-                    &raw mut written,
-                    std::ptr::null_mut(),
-                )
-            };
-            if ok == 0 {
-                return Err(io::Error::last_os_error());
-            }
-            offset += written as usize;
+            let written = write_some(self.output.as_raw_handle(), chunk)?;
+            offset += written;
             if written == 0 {
                 return Err(io::Error::new(
                     io::ErrorKind::WriteZero,
@@ -381,7 +396,7 @@ impl Terminal for ProcessTerminal {
 
     fn wait(&mut self, timeout: Option<Duration>) -> io::Result<Readiness> {
         let mut readiness = Readiness::default();
-        let handles = [self.input, self.wake];
+        let handles = [self.input.as_raw_handle(), handle(&WAKE)];
         let milliseconds = timeout.map_or(u32::MAX, |timeout| {
             u32::try_from(timeout.as_millis().max(u128::from(!timeout.is_zero())))
                 .unwrap_or(u32::MAX - 1)
@@ -406,11 +421,22 @@ impl Terminal for ProcessTerminal {
     }
 
     fn waker(&self) -> Waker {
-        let event = Arc::clone(&self.event);
-        Arc::new(move || {
-            // SAFETY: the event stays open while this closure holds it.
-            unsafe { SetEvent(event.0 as HANDLE) };
-        })
+        Arc::new(wake)
+    }
+
+    fn pushes(&self) -> &Pushes {
+        &HOLD.pushes
+    }
+
+    fn restore(&mut self) {
+        crate::guard::restore();
+    }
+
+    /// Raw mode, with restoration armed first, so a failure from here on is
+    /// restored.
+    fn retake(&mut self) -> io::Result<()> {
+        HOLD.arm();
+        self.set_raw_mode()
     }
 
     fn is_windows_console(&self) -> bool {
@@ -428,14 +454,10 @@ impl Terminal for ProcessTerminal {
 
 impl Drop for ProcessTerminal {
     fn drop(&mut self) {
-        crate::guard::restore();
-        // SAFETY: removing the handler this value added, and closing the
-        // handles it opened.
-        unsafe {
-            SetConsoleCtrlHandler(Some(on_control), 0);
-            CloseHandle(self.input);
-            CloseHandle(self.output);
-        }
-        WAKE.store(0, Ordering::Release);
+        self.restore();
+        // SAFETY: removing the handler this value added.
+        unsafe { SetConsoleCtrlHandler(Some(on_control), 0) };
+        // One on the handler's thread still uses the handles closed next.
+        HOLD.settle();
     }
 }

@@ -5,35 +5,97 @@
 //!
 //! The terminal's original `termios` and file-status flags are saved before
 //! anything is changed, and [`restore_now`] puts them back together with
-//! [`crate::encode::seq::RESTORE`]. It uses only async-signal-safe calls
-//! (`write`, `tcsetattr`, `fcntl`), so the same function serves `Drop`, the
-//! panic hook, and a signal handler: a second terminating signal while the
-//! loop is stuck restores from the handler and exits with `128 + signal`.
+//! what [`super::Pushes::take_restore`] says the session set and pushed. It
+//! uses only async-signal-safe calls (`write`, `poll`, `tcgetpgrp`,
+//! `tcsetattr`, `fcntl`), so the same function serves `Drop`, the panic
+//! hook, and a signal handler.
+//!
+//! A second `SIGTERM`, `SIGINT`, or `SIGQUIT`, a second or more after the
+//! first, restores from the handler and exits with `128 + signal`: the loop
+//! is stuck. One that comes sooner is the same request, which a wrapper
+//! (`timeout`, a script) forwarded to a child that got it from the process
+//! group too, and is ignored: the loop may be saving. The loop may be
+//! stuck in its own give-back, writing to a terminal that takes nothing, so
+//! the handler always puts the mode back again itself: that is idempotent,
+//! needs nothing from the terminal, and waits for nobody. `SIGHUP` never
+//! ends the process from the handler, however many come: a closed terminal
+//! sends two (the shell's to its jobs, and the kernel's when the shell
+//! exits), and a service manager sends one after `SIGTERM`, while the loop
+//! may still be saving state.
+//!
+//! It bounds the session in time instead: one still open 30 s
+//! ([`hangup_grace`]) after the first `SIGHUP` is ended the same way, or a
+//! stuck application would outlive its closed terminal, with nobody left to
+//! end it. A thread of this module counts them ([`start_watchdog`]).
+//! `alarm` would do without one, but a process has a single alarm and a
+//! single `SIGALRM` disposition, and both are the application's.
+//!
+//! # Descriptors
+//!
+//! The self-pipe is made once per process and never closed. A handler or a
+//! waker on another thread can therefore never write to a number that was
+//! closed and now names another file (L6-F45), however late it runs. The
+//! terminal's own descriptor is written to by restoration alone, which
+//! [`super::Hold::settle`] waits for before it is closed.
 
 use std::cell::UnsafeCell;
-use std::io;
+use std::fs::{File, OpenOptions};
+use std::io::{self, IsTerminal as _, Read as _, Write as _};
 use std::mem::MaybeUninit;
+use std::os::fd::{AsFd as _, AsRawFd as _, RawFd};
 use std::os::raw::c_int;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use super::{Readiness, Signal, Terminal, Waker};
-use crate::encode::seq;
+use parking_lot::{Condvar, Mutex};
 
-/// The saved terminal state, written once per session before
-/// [`ACTIVE`] is set and read only after it is.
+use super::{Claim, HOLD, Pushes, Readiness, Signal, Terminal, Waker};
+
+/// The saved terminal state, written once per session before [`TTY`] names
+/// the terminal, and read only while it does.
 struct Saved(UnsafeCell<MaybeUninit<(libc::termios, c_int)>>);
 
-// SAFETY: written only while `ACTIVE` is false, by the one thread opening
-// the terminal; read only after an acquire load of `ACTIVE` sees it set.
+// SAFETY: written only by the one thread holding the `Claim`, while `TTY`
+// is -1 and after `Hold::settle` waited for the readers that saw it before;
+// any number of threads read it, inside `Hold::using`, once `TTY` is set.
 unsafe impl Sync for Saved {}
 
 static SAVED: Saved = Saved(UnsafeCell::new(MaybeUninit::uninit()));
-static ACTIVE: AtomicBool = AtomicBool::new(false);
+/// The terminal's descriptor, or -1 while there is none.
 static TTY: AtomicI32 = AtomicI32::new(-1);
-static PIPE_WRITE: AtomicI32 = AtomicI32::new(-1);
-static TERMINATIONS: AtomicU32 = AtomicU32::new(0);
+/// When this session got its first `SIGTERM`, `SIGINT`, or `SIGQUIT`, by
+/// [`uptime`]; 0 while it got none.
+static TERMINATED_AT: AtomicU64 = AtomicU64::new(0);
+/// How many milliseconds after the first of those another one is a second
+/// request, not the first arriving twice.
+const SECOND_REQUEST_MS: u64 = 1000;
+/// Whether this session was asked to end, by one of those or `SIGHUP`.
+static ENDING: AtomicBool = AtomicBool::new(false);
+/// Whether [`Terminal::suspend`] is stopping the process: the `SIGCONT`
+/// that ends that stop is its own, and is not reported.
+static STOPPING: AtomicBool = AtomicBool::new(false);
+/// The self-pipe (its read end, its write end), for the process's lifetime.
+static WAKE: OnceLock<(UnixStream, UnixStream)> = OnceLock::new();
+
+/// The write end of what the watchdog reads, for the process's lifetime.
+static BELL: OnceLock<UnixStream> = OnceLock::new();
+/// Whether the session that is open got a `SIGHUP`.
+static HUNG_UP: AtomicBool = AtomicBool::new(false);
+/// How many sessions have closed, and that one just did.
+static CLOSED: Mutex<u64> = Mutex::new(0);
+static CLOSING: Condvar = Condvar::new();
+
+/// How long a session may stay open after a `SIGHUP`: many times what
+/// saving takes on a slow disk, and short enough for a person to never meet
+/// the process again.
+const HANGUP_GRACE: Duration = Duration::from_secs(30);
+
+/// How long a write waits for a terminal that takes nothing before it looks
+/// at whether it should give up.
+const STALL_MS: c_int = 1000;
 
 const SIGNALS: [c_int; 7] = [
     libc::SIGINT,
@@ -45,39 +107,201 @@ const SIGNALS: [c_int; 7] = [
     libc::SIGWINCH,
 ];
 
-/// Whether a session holds the terminal.
-pub(crate) fn is_taken() -> bool {
-    ACTIVE.load(Ordering::Acquire)
-}
-
 /// Puts the terminal back as it was found, once; later calls do nothing
 /// until it is taken again. Async-signal-safe.
 pub(crate) fn restore_now() {
-    if !ACTIVE.swap(false, Ordering::AcqRel) {
-        return;
-    }
-    let fd = TTY.load(Ordering::Acquire);
-    if fd < 0 {
-        return;
-    }
-    // SAFETY: `ACTIVE` was set, so `SAVED` holds the state saved when the
-    // terminal was taken; `fd` is the terminal's open descriptor; the
-    // buffer is a static string.
-    unsafe {
-        let (termios, flags) = (*SAVED.0.get()).assume_init();
-        libc::fcntl(fd, libc::F_SETFL, flags & !libc::O_NONBLOCK);
-        let bytes = seq::RESTORE.as_bytes();
-        let mut written = 0;
-        while written < bytes.len() {
-            let count = libc::write(fd, bytes[written..].as_ptr().cast(), bytes.len() - written);
-            if count <= 0 {
+    HOLD.give_back(|sequences| {
+        // The mode first: it needs nothing from the terminal, and the
+        // sequences wait for one that is stalled. They are written while
+        // the descriptor is still non-blocking, or that wait had no end.
+        restore_mode(false);
+        let fd = TTY.load(Ordering::SeqCst);
+        for sequence in sequences {
+            if !write_restoring(fd, sequence.as_bytes()) {
                 break;
             }
-            written += usize::try_from(count).unwrap_or(bytes.len());
         }
-        libc::tcsetattr(fd, libc::TCSANOW, &raw const termios);
-        libc::fcntl(fd, libc::F_SETFL, flags);
+        restore_mode(true);
+    });
+}
+
+/// Puts back the terminal's saved attributes and, when `flags`, the
+/// descriptor's: any number of times, from any thread, whether or not
+/// [`restore_now`] is in the middle; nothing once the terminal is closed.
+/// Async-signal-safe.
+fn restore_mode(flags: bool) {
+    HOLD.using(|| {
+        let fd = TTY.load(Ordering::SeqCst);
+        if fd < 0 {
+            return;
+        }
+        // SAFETY: `TTY` names the terminal, so `SAVED` was written before,
+        // and neither changes until this has run (`Hold::settle`).
+        unsafe {
+            let (termios, saved_flags) = (*SAVED.0.get()).assume_init();
+            // In the background the mode is the foreground job's, and
+            // setting it would stop this process (`SIGTTOU`), not end it.
+            // The group is 0 or less where it cannot be told.
+            let foreground = libc::tcgetpgrp(fd);
+            if foreground <= 0 || foreground == libc::getpgrp() {
+                libc::tcsetattr(fd, libc::TCSANOW, &raw const termios);
+            }
+            if flags {
+                libc::fcntl(fd, libc::F_SETFL, saved_flags);
+            }
+        }
+    });
+}
+
+/// Writes `bytes` to the non-blocking `fd`, giving up on one that takes
+/// nothing for [`STALL_MS`] (a stalled terminal must not keep the process
+/// from ending); whether it took them all. Async-signal-safe.
+fn write_restoring(fd: RawFd, mut bytes: &[u8]) -> bool {
+    while !bytes.is_empty() {
+        // SAFETY: writing from a slice of its stated length.
+        let count = unsafe { libc::write(fd, bytes.as_ptr().cast(), bytes.len()) };
+        if let Ok(count) = usize::try_from(count) {
+            bytes = bytes.get(count..).unwrap_or_default();
+            continue;
+        }
+        match io::Error::last_os_error().kind() {
+            io::ErrorKind::Interrupted => {}
+            io::ErrorKind::WouldBlock if writable(fd) => {}
+            _ => return false,
+        }
     }
+    true
+}
+
+/// macOS answers `POLLNVAL` for `/dev/tty` whatever its state; `select`
+/// works on it, and is async-signal-safe too. A terminal that hung up is
+/// readable here, and the read says so.
+#[cfg(target_vendor = "apple")]
+fn poll(descriptors: &mut [libc::pollfd], milliseconds: c_int) -> c_int {
+    // SAFETY: the sets and the time are this function's own, and no
+    // descriptor beyond the sets' size is put in them.
+    unsafe {
+        let mut sets: [libc::fd_set; 2] = std::mem::zeroed();
+        let mut end = 0;
+        for polled in descriptors.iter_mut() {
+            polled.revents = 0;
+            if !usize::try_from(polled.fd).is_ok_and(|fd| fd < libc::FD_SETSIZE) {
+                *errno_location() = libc::EINVAL;
+                return -1;
+            }
+            for (set, event) in sets.iter_mut().zip([libc::POLLIN, libc::POLLOUT]) {
+                if polled.events & event != 0 {
+                    libc::FD_SET(polled.fd, set);
+                }
+            }
+            end = end.max(polled.fd + 1);
+        }
+        let mut time = libc::timeval {
+            tv_sec: libc::time_t::from(milliseconds.max(0) / 1000),
+            tv_usec: (milliseconds.max(0) % 1000) * 1000,
+        };
+        let time = if milliseconds < 0 { std::ptr::null_mut() } else { &raw mut time };
+        let [read, write] = &mut sets;
+        let ready = libc::select(end, read, write, std::ptr::null_mut(), time);
+        if ready > 0 {
+            for polled in descriptors {
+                for (set, event) in sets.iter().zip([libc::POLLIN, libc::POLLOUT]) {
+                    if libc::FD_ISSET(polled.fd, set) {
+                        polled.revents |= event;
+                    }
+                }
+            }
+        }
+        ready
+    }
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn poll(descriptors: &mut [libc::pollfd], milliseconds: c_int) -> c_int {
+    let count = libc::nfds_t::try_from(descriptors.len()).unwrap_or(0);
+    // SAFETY: `count` valid pollfds.
+    unsafe { libc::poll(descriptors.as_mut_ptr(), count, milliseconds) }
+}
+
+/// Whether `fd` takes output within [`STALL_MS`] (or something else ended
+/// the wait, which the next write finds out).
+fn writable(fd: RawFd) -> bool {
+    poll(&mut [libc::pollfd { fd, events: libc::POLLOUT, revents: 0 }], STALL_MS) != 0
+}
+
+/// The self-pipe, made at its first use.
+fn wake_pipe() -> io::Result<&'static (UnixStream, UnixStream)> {
+    if let Some(pipe) = WAKE.get() {
+        return Ok(pipe);
+    }
+    let pipe = UnixStream::pair()?;
+    pipe.0.set_nonblocking(true)?;
+    pipe.1.set_nonblocking(true)?;
+    Ok(WAKE.get_or_init(|| pipe))
+}
+
+/// Puts `code` into the self-pipe. Async-signal-safe: an atomic load and a
+/// `write`; a full pipe already wakes the loop.
+fn wake(code: u8) {
+    if let Some((_, write)) = WAKE.get() {
+        put(write, code);
+    }
+}
+
+/// Writes `code` to a pipe that is never closed. Async-signal-safe.
+fn put(pipe: &UnixStream, code: u8) {
+    // SAFETY: one byte from a local, to an open descriptor.
+    unsafe { libc::write(pipe.as_raw_fd(), (&raw const code).cast(), 1) };
+}
+
+/// Gives the terminal back and ends the process as `signal` would, whatever
+/// any other thread is doing. Async-signal-safe.
+fn end(signal: c_int) -> ! {
+    // The loop may be the one giving the terminal back, stuck.
+    restore_now();
+    restore_mode(true);
+    // SAFETY: `_exit` is async-signal-safe and ends the process.
+    unsafe { libc::_exit(128 + signal) }
+}
+
+/// [`HANGUP_GRACE`], or `RUSTNATIVE_TUI_HANGUP_SECONDS`, from 1.
+fn hangup_grace() -> Duration {
+    std::env::var("RUSTNATIVE_TUI_HANGUP_SECONDS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|seconds| *seconds > 0)
+        .map_or(HANGUP_GRACE, Duration::from_secs)
+}
+
+/// Starts the thread that ends a session [`hangup_grace`] after its first
+/// `SIGHUP`, once per process. It sleeps in a read until there is one.
+///
+/// It cannot end a process whose session has closed: it decides holding
+/// [`CLOSED`], which `Drop` counts up, and a `SIGHUP` of a session before is
+/// no longer in [`HUNG_UP`].
+fn start_watchdog() -> io::Result<()> {
+    if BELL.get().is_some() {
+        return Ok(());
+    }
+    let (mut bell, ring) = UnixStream::pair()?;
+    ring.set_nonblocking(true)?;
+    let grace = hangup_grace();
+    std::thread::Builder::new().name("rustnative-tui-hangup".to_owned()).spawn(move || {
+        while bell.read_exact(&mut [0]).is_ok() {
+            let mut closed = CLOSED.lock();
+            if !HUNG_UP.load(Ordering::SeqCst) {
+                continue;
+            }
+            let session = *closed;
+            CLOSING.wait_while_for(&mut closed, |closed| *closed == session, grace);
+            if *closed == session {
+                end(libc::SIGHUP);
+            }
+        }
+    })?;
+    // Only the thread holding the `Claim` sets it.
+    BELL.get_or_init(|| ring);
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -104,6 +328,29 @@ fn errno_location() -> *mut c_int {
     unsafe { libc::__error() }
 }
 
+/// Milliseconds on the monotonic clock, never 0. Async-signal-safe.
+fn uptime() -> u64 {
+    // SAFETY: a `timespec` may be all zeros, and the call only writes it.
+    let now = unsafe {
+        let mut now: libc::timespec = std::mem::zeroed();
+        libc::clock_gettime(libc::CLOCK_MONOTONIC, &raw mut now);
+        now
+    };
+    let seconds = u64::try_from(now.tv_sec).unwrap_or(0);
+    let nanoseconds = u64::try_from(now.tv_nsec).unwrap_or(0);
+    (seconds * 1000 + nanoseconds / 1_000_000).max(1)
+}
+
+/// Notes a request to end. How many milliseconds after the first one it
+/// came; `None` for the first. Async-signal-safe.
+fn since_first_termination() -> Option<u64> {
+    let now = uptime();
+    let first =
+        TERMINATED_AT.compare_exchange(0, now, Ordering::AcqRel, Ordering::Acquire).err()?;
+    // Another thread's may have been read after this one's.
+    Some(now.saturating_sub(first))
+}
+
 extern "C" fn on_signal(signal: c_int) {
     // SAFETY: the errno location is the calling thread's own.
     let errno = unsafe { *errno_location() };
@@ -114,16 +361,28 @@ extern "C" fn on_signal(signal: c_int) {
         libc::SIGCONT => b'C',
         _ => b'T',
     };
-    if matches!(code, b'T' | b'H') && TERMINATIONS.fetch_add(1, Ordering::AcqRel) >= 1 {
-        // The loop did not end after the first: end from here.
-        restore_now();
-        // SAFETY: `_exit` is async-signal-safe and ends the process.
-        unsafe { libc::_exit(128 + signal) };
+    if matches!(code, b'T' | b'H') {
+        ENDING.store(true, Ordering::Release);
     }
-    let fd = PIPE_WRITE.load(Ordering::Acquire);
-    if fd >= 0 {
-        // SAFETY: writing one byte from a local to an open descriptor.
-        unsafe { libc::write(fd, (&raw const code).cast(), 1) };
+    let since = if code == b'T' { since_first_termination() } else { None };
+    if since.is_some_and(|since| since >= SECOND_REQUEST_MS) {
+        // The loop did not end after the first: end from here.
+        end(signal);
+    }
+    if code == b'H' {
+        // For a session that is still open: `Drop` waits for this.
+        HOLD.using(|| {
+            if TTY.load(Ordering::SeqCst) >= 0 {
+                HUNG_UP.store(true, Ordering::SeqCst);
+                if let Some(bell) = BELL.get() {
+                    put(bell, code);
+                }
+            }
+        });
+    }
+    // The loop hears one request once.
+    if since.is_none() && (code != b'C' || !STOPPING.load(Ordering::Acquire)) {
+        wake(code);
     }
     // SAFETY: as above.
     unsafe { *errno_location() = errno };
@@ -133,18 +392,27 @@ fn check(result: c_int) -> io::Result<c_int> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
 }
 
+fn attributes(fd: RawFd) -> io::Result<libc::termios> {
+    let mut termios = MaybeUninit::<libc::termios>::uninit();
+    // SAFETY: `termios` is written by a successful `tcgetattr`.
+    check(unsafe { libc::tcgetattr(fd, termios.as_mut_ptr()) })?;
+    // SAFETY: initialized by the successful call above.
+    Ok(unsafe { termios.assume_init() })
+}
+
 /// The process's own terminal, in raw mode while this value lives.
 pub struct ProcessTerminal {
-    fd: c_int,
-    owned: bool,
-    pipe: [c_int; 2],
+    tty: File,
     previous: Vec<(c_int, libc::sigaction)>,
     raw: libc::termios,
+    /// Last: another session may open the terminal once this one's is
+    /// closed.
+    _claim: Claim,
 }
 
 impl std::fmt::Debug for ProcessTerminal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ProcessTerminal").field("fd", &self.fd).finish_non_exhaustive()
+        f.debug_struct("ProcessTerminal").field("tty", &self.tty).finish_non_exhaustive()
     }
 }
 
@@ -169,60 +437,43 @@ fn make_raw(original: &libc::termios) -> libc::termios {
 
 impl ProcessTerminal {
     pub(crate) fn open() -> io::Result<Self> {
-        if ACTIVE.load(Ordering::Acquire) {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "the terminal is already in use by a session",
-            ));
-        }
-        let path = c"/dev/tty";
-        // SAFETY: a valid C string and flags.
-        let opened =
-            unsafe { libc::open(path.as_ptr(), libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC) };
-        // SAFETY: `isatty` only inspects the descriptor.
-        let stdin_is_a_terminal = unsafe { libc::isatty(0) } == 1;
-        let (fd, owned) = if opened >= 0 {
-            (opened, true)
-        } else if stdin_is_a_terminal {
-            (0, false)
-        } else {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "no terminal: the process has no controlling terminal and standard input is not one",
-            ));
+        let claim = Claim::take()?;
+        let tty = match OpenOptions::new()
+            .read(true)
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open("/dev/tty")
+        {
+            Ok(tty) => tty,
+            Err(_) if io::stdin().is_terminal() => {
+                File::from(io::stdin().as_fd().try_clone_to_owned()?)
+            }
+            Err(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "no terminal: the process has no controlling terminal and standard input is not one",
+                ));
+            }
         };
-        let mut original = MaybeUninit::<libc::termios>::uninit();
-        // SAFETY: `fd` is open; `original` is written by `tcgetattr`.
-        check(unsafe { libc::tcgetattr(fd, original.as_mut_ptr()) })?;
-        // SAFETY: initialized by the successful call above.
-        let original = unsafe { original.assume_init() };
+        let fd = tty.as_raw_fd();
+        let original = attributes(fd)?;
         // SAFETY: `fd` is open.
         let flags = check(unsafe { libc::fcntl(fd, libc::F_GETFL) })?;
-        // SAFETY: `ACTIVE` is false, so nothing reads `SAVED` now.
+        // A signal or a wake left by the session before is not this one's.
+        while matches!((&wake_pipe()?.0).read(&mut [0; 64]), Ok(1..)) {}
+        start_watchdog()?;
+        // SAFETY: this thread holds the claim, and `TTY` is -1 since the
+        // terminal before was closed, so nothing reads `SAVED` now.
         unsafe { (*SAVED.0.get()).write((original, flags)) };
-        let mut pipe = [-1; 2];
-        // SAFETY: `pipe` has room for two descriptors.
-        check(unsafe { libc::pipe(pipe.as_mut_ptr()) })?;
-        for end in pipe {
-            // SAFETY: both ends were just opened.
-            unsafe {
-                libc::fcntl(end, libc::F_SETFL, libc::fcntl(end, libc::F_GETFL) | libc::O_NONBLOCK);
-                libc::fcntl(end, libc::F_SETFD, libc::FD_CLOEXEC);
-            }
-        }
-        let raw = make_raw(&original);
-        TTY.store(fd, Ordering::Release);
-        PIPE_WRITE.store(pipe[1], Ordering::Release);
-        TERMINATIONS.store(0, Ordering::Release);
-        // Armed before the terminal is changed, so any failure from here on
-        // is restored.
-        ACTIVE.store(true, Ordering::Release);
+        TTY.store(fd, Ordering::SeqCst);
+        // For the whole session: a signal that came before a suspension
+        // still counts after it.
+        TERMINATED_AT.store(0, Ordering::Release);
+        ENDING.store(false, Ordering::Release);
+        let mut terminal =
+            Self { tty, previous: Vec::new(), raw: make_raw(&original), _claim: claim };
         crate::guard::install_panic_hook();
-        let mut terminal = Self { fd, owned, pipe, previous: Vec::new(), raw };
-        // SAFETY: `fd` is open; `raw` is a complete termios.
-        check(unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &raw const terminal.raw) })?;
-        // SAFETY: `fd` is open.
-        check(unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) })?;
+        terminal.retake()?;
         terminal.install_handlers()?;
         Ok(terminal)
     }
@@ -254,19 +505,14 @@ impl ProcessTerminal {
     fn read_available(&self, into: &mut Vec<u8>) -> io::Result<bool> {
         let mut buffer = [0_u8; 4096];
         loop {
-            // SAFETY: reading into a local buffer of its stated length.
-            let count = unsafe { libc::read(self.fd, buffer.as_mut_ptr().cast(), buffer.len()) };
-            match count {
-                0 => return Ok(false),
-                n if n > 0 => into.extend_from_slice(&buffer[..usize::try_from(n).unwrap_or(0)]),
-                _ => {
-                    let error = io::Error::last_os_error();
-                    return match error.kind() {
-                        io::ErrorKind::WouldBlock => Ok(true),
-                        io::ErrorKind::Interrupted => continue,
-                        _ => Err(error),
-                    };
-                }
+            match (&self.tty).read(&mut buffer) {
+                Ok(0) => return Ok(false),
+                Ok(count) => into.extend_from_slice(&buffer[..count]),
+                Err(error) => match error.kind() {
+                    io::ErrorKind::WouldBlock => return Ok(true),
+                    io::ErrorKind::Interrupted => {}
+                    _ => return Err(error),
+                },
             }
         }
     }
@@ -277,7 +523,7 @@ impl Terminal for ProcessTerminal {
         // SAFETY: `size` is written by the ioctl.
         let mut size: libc::winsize = unsafe { std::mem::zeroed() };
         // SAFETY: TIOCGWINSZ writes a winsize.
-        let result = unsafe { libc::ioctl(self.fd, libc::TIOCGWINSZ, &raw mut size) };
+        let result = unsafe { libc::ioctl(self.tty.as_raw_fd(), libc::TIOCGWINSZ, &raw mut size) };
         if result < 0 || size.ws_col == 0 || size.ws_row == 0 {
             // A serial console reports nothing: the VT100 default.
             (80, 24)
@@ -286,27 +532,26 @@ impl Terminal for ProcessTerminal {
         }
     }
 
-    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let mut written = 0;
-        while written < bytes.len() {
-            // SAFETY: writing from a slice of its stated length.
-            let count = unsafe {
-                libc::write(self.fd, bytes[written..].as_ptr().cast(), bytes.len() - written)
-            };
-            if count >= 0 {
-                written += usize::try_from(count).unwrap_or(0);
-                continue;
-            }
-            let error = io::Error::last_os_error();
-            match error.kind() {
-                io::ErrorKind::Interrupted => {}
-                io::ErrorKind::WouldBlock => {
-                    let mut descriptor =
-                        libc::pollfd { fd: self.fd, events: libc::POLLOUT, revents: 0 };
-                    // SAFETY: one valid pollfd.
-                    unsafe { libc::poll(&raw mut descriptor, 1, 1000) };
-                }
-                _ => return Err(error),
+    /// Waits for a terminal that takes nothing (a stalled reader, flow
+    /// control), so at most one frame is ever held; once the process was
+    /// asked to end, only for a second.
+    fn write(&mut self, mut bytes: &[u8]) -> io::Result<()> {
+        while !bytes.is_empty() {
+            match (&self.tty).write(bytes) {
+                Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+                Ok(count) => bytes = &bytes[count..],
+                Err(error) => match error.kind() {
+                    io::ErrorKind::Interrupted => {}
+                    io::ErrorKind::WouldBlock => {
+                        if !writable(self.tty.as_raw_fd()) && ENDING.load(Ordering::Acquire) {
+                            return Err(io::Error::new(
+                                io::ErrorKind::TimedOut,
+                                "the terminal takes no output, and the process was asked to end",
+                            ));
+                        }
+                    }
+                    _ => return Err(error),
+                },
             }
         }
         Ok(())
@@ -314,17 +559,17 @@ impl Terminal for ProcessTerminal {
 
     fn wait(&mut self, timeout: Option<Duration>) -> io::Result<Readiness> {
         let mut readiness = Readiness::default();
-        let mut descriptors = [
-            libc::pollfd { fd: self.fd, events: libc::POLLIN, revents: 0 },
-            libc::pollfd { fd: self.pipe[0], events: libc::POLLIN, revents: 0 },
-        ];
+        let mut pipe = &wake_pipe()?.0;
+        let mut descriptors = [self.tty.as_raw_fd(), pipe.as_raw_fd()].map(|fd| libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        });
         let milliseconds = timeout.map_or(-1, |timeout| {
             c_int::try_from(timeout.as_millis().max(u128::from(!timeout.is_zero())))
                 .unwrap_or(c_int::MAX)
         });
-        // SAFETY: two valid pollfds.
-        let result = unsafe { libc::poll(descriptors.as_mut_ptr(), 2, milliseconds) };
-        if result < 0 {
+        if poll(&mut descriptors, milliseconds) < 0 {
             let error = io::Error::last_os_error();
             return if error.kind() == io::ErrorKind::Interrupted {
                 Ok(readiness)
@@ -334,14 +579,8 @@ impl Terminal for ProcessTerminal {
         }
         if descriptors[1].revents & libc::POLLIN != 0 {
             let mut codes = [0_u8; 64];
-            loop {
-                // SAFETY: reading into a local buffer.
-                let count =
-                    unsafe { libc::read(self.pipe[0], codes.as_mut_ptr().cast(), codes.len()) };
-                if count <= 0 {
-                    break;
-                }
-                for code in &codes[..usize::try_from(count).unwrap_or(0)] {
+            while let Ok(count @ 1..) = pipe.read(&mut codes) {
+                for code in &codes[..count] {
                     match code {
                         b'W' => readiness.resized = true,
                         b'T' => readiness.signals.push(Signal::Terminate),
@@ -365,18 +604,42 @@ impl Terminal for ProcessTerminal {
     }
 
     fn waker(&self) -> Waker {
-        Arc::new(|| {
-            let fd = PIPE_WRITE.load(Ordering::Acquire);
-            if fd >= 0 {
-                let byte = b'w';
-                // SAFETY: one byte from a local, to the open pipe.
-                unsafe { libc::write(fd, (&raw const byte).cast(), 1) };
+        Arc::new(|| wake(b'w'))
+    }
+
+    fn pushes(&self) -> &Pushes {
+        &HOLD.pushes
+    }
+
+    fn restore(&mut self) {
+        crate::guard::restore();
+    }
+
+    /// Raw mode and non-blocking input, with restoration armed first, so a
+    /// failure from here on is restored.
+    fn retake(&mut self) -> io::Result<()> {
+        let fd = self.tty.as_raw_fd();
+        HOLD.arm();
+        // SAFETY: `fd` is open.
+        unsafe {
+            let flags = check(libc::fcntl(fd, libc::F_GETFL))?;
+            check(libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK))?;
+        }
+        loop {
+            // SAFETY: `fd` is open; `raw` is a complete termios.
+            match check(unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &raw const self.raw) }) {
+                Ok(_) => return Ok(()),
+                // Continued into the background and stopped by `SIGTTOU`
+                // until the shell brought the process back.
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
             }
-        })
+        }
     }
 
     fn suspend(&mut self) -> io::Result<()> {
-        crate::guard::restore();
+        self.restore();
+        STOPPING.store(true, Ordering::Release);
         // SAFETY: default disposition, then stop ourselves; on SIGCONT the
         // process continues here.
         unsafe {
@@ -389,6 +652,10 @@ impl Terminal for ProcessTerminal {
             ours.sa_flags = libc::SA_RESTART;
             libc::sigaction(libc::SIGTSTP, &raw const ours, std::ptr::null_mut());
         }
+        // A handler another thread runs only now still reports a
+        // continuation; the session takes one balanced, at the cost of a
+        // redraw.
+        STOPPING.store(false, Ordering::Release);
         self.retake()
     }
 
@@ -398,46 +665,28 @@ impl Terminal for ProcessTerminal {
 }
 
 impl ProcessTerminal {
-    /// Takes the terminal again after it was given back (raw mode,
-    /// non-blocking input), re-arming restoration.
-    fn retake(&mut self) -> io::Result<()> {
-        TERMINATIONS.store(0, Ordering::Release);
-        ACTIVE.store(true, Ordering::Release);
-        // SAFETY: `fd` is open; `raw` is a complete termios.
-        check(unsafe { libc::tcsetattr(self.fd, libc::TCSAFLUSH, &raw const self.raw) })?;
-        // SAFETY: as above.
-        unsafe {
-            let flags = libc::fcntl(self.fd, libc::F_GETFL);
-            libc::fcntl(self.fd, libc::F_SETFL, flags | libc::O_NONBLOCK);
-        }
-        Ok(())
-    }
-
-    /// The current `termios` local flags (`ICANON`, `ECHO` â€¦), for tests
+    /// The current `termios` local flags (`ICANON`, `ECHO` …), for tests
     /// that read the mode back.
     #[must_use]
     pub fn local_flags(&self) -> Option<libc::tcflag_t> {
-        let mut termios = MaybeUninit::<libc::termios>::uninit();
-        // SAFETY: `fd` is open; written on success.
-        (unsafe { libc::tcgetattr(self.fd, termios.as_mut_ptr()) } == 0)
-            // SAFETY: initialized by the successful call.
-            .then(|| unsafe { termios.assume_init() }.c_lflag)
+        attributes(self.tty.as_raw_fd()).ok().map(|termios| termios.c_lflag)
     }
 }
 
 impl Drop for ProcessTerminal {
     fn drop(&mut self) {
-        crate::guard::restore();
+        self.restore();
+        // One on another thread is let finish while `TTY` still names the
+        // terminal; then nothing new may use the descriptor closed next,
+        // and what already does is waited for.
+        HOLD.settle();
         self.uninstall_handlers();
-        PIPE_WRITE.store(-1, Ordering::Release);
-        TTY.store(-1, Ordering::Release);
-        // SAFETY: closing descriptors this value opened.
-        unsafe {
-            libc::close(self.pipe[0]);
-            libc::close(self.pipe[1]);
-            if self.owned {
-                libc::close(self.fd);
-            }
-        }
+        TTY.store(-1, Ordering::SeqCst);
+        HOLD.settle();
+        // From here on the watchdog leaves the process alone.
+        let mut closed = CLOSED.lock();
+        *closed += 1;
+        HUNG_UP.store(false, Ordering::SeqCst);
+        CLOSING.notify_all();
     }
 }

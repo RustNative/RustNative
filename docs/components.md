@@ -128,9 +128,8 @@ recordings withhold it, and `Debug` of a node prints `<masked>`.
 A host that masks shows a mark for each character, and tells assistive
 technology that the field is a password field and never what it holds.
 
-- Hosts that mask: Windows, the web, headless.
-- Hosts that show and speak the text in clear for now: GTK, Android, the
-  terminal.
+- Hosts that mask: Windows, the web, the terminal, headless.
+- Hosts that show and speak the text in clear for now: GTK, Android.
 
 On the web the value is only the input's property, never its `value`
 attribute or part of the server's markup. The page's own scripts can still
