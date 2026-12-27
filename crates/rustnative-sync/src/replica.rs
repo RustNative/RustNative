@@ -52,10 +52,7 @@
 //! [`Access`]; [`SyncServer::push`] and [`SyncServer::pull`] take the
 //! principal; [`InMemory::new`] takes the principal it acts as; `Push` and
 //! `Pull` carry the epoch, and `PullReply::Changes` the epoch, `reset`, and
-//! `more`. A snapshot from before epochs restores with epoch 0: its first
-//! sync reads everything again, and its pending writes to records the
-//! server holds are refused under server authority (their base predates
-//! the epoch).
+//! `more`. A snapshot without a `format` number is refused.
 //!
 //! Migration, 2026-12: [`SyncServer::push`] and [`SyncServer::pull`] return
 //! a `Result`: a database may fail, and then nothing was stored.
@@ -921,6 +918,9 @@ impl SyncTransport for InMemory {
     }
 }
 
+/// The format of a [`SyncedCollection::snapshot`], in its `format`.
+const FORMAT: u64 = 1;
+
 /// The records a replica holds, with what it has not sent yet.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct Local {
@@ -1065,15 +1065,24 @@ impl<T: Record> SyncedCollection<T> {
     ///
     /// The copy does not serialize.
     pub fn snapshot(&self) -> Result<Value, SyncError> {
-        serde_json::to_value(&self.local).map_err(|error| SyncError::Decode(error.to_string()))
+        let mut snapshot = serde_json::to_value(&self.local)
+            .map_err(|error| SyncError::Decode(error.to_string()))?;
+        snapshot["format"] = FORMAT.into();
+        Ok(snapshot)
     }
 
     /// Restores a [`Self::snapshot`].
     ///
     /// # Errors
     ///
-    /// `snapshot` is not one; the local copy is left as it was.
+    /// `snapshot` is not one, or has another format than this version
+    /// writes; the local copy is left as it was.
     pub fn restore(&mut self, snapshot: Value) -> Result<(), SyncError> {
+        let without = "it is from a version before the first release. Delete the file or the \
+                       state it is kept in; the server's records come back with the next sync, \
+                       writes that were never sent do not";
+        crate::format::check(snapshot.get("format"), FORMAT, "the replica's snapshot", without)
+            .map_err(SyncError::Decode)?;
         self.local = serde_json::from_value(snapshot)
             .map_err(|error| SyncError::Decode(rustnative_core::log::json_error(&error)))?;
         Ok(())

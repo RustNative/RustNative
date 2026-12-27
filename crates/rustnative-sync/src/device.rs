@@ -35,7 +35,7 @@ use crate::clock::{ClockDrift, DEFAULT_MAX_DRIFT, Hlc, HlcClock};
 pub enum DeviceError {
     /// A state did not serialize.
     Encode(String),
-    /// A payload is not a versioned state.
+    /// A payload is not a versioned state, or is one of another format.
     Decode(String),
     /// A report claims a desired version the cloud never declared (a
     /// forged or confused report must not read as converged).
@@ -247,25 +247,44 @@ pub trait DeviceModel: Sized {
     fn from_resources(resources: &BTreeMap<String, Value>) -> Result<Self, String>;
 }
 
+/// The format of the payload that [`encode`] writes, in its `format`:
+/// [`Versioned::version`] is the version of the state.
+const FORMAT: u64 = 1;
+
 /// Serializes a twin's desired state for a topic (`devices/<id>/desired`).
 ///
-/// The payload is JSON: `{"value":…,"version":…,"stamp":{"wall":…,
-/// "counter":…,"replica":…}}`. `tests/fixtures/device/` freezes each
-/// version of it; a change must still read the older ones.
+/// The payload is JSON: `{"format":1,"value":…,"version":…,"stamp":
+/// {"wall":…,"counter":…,"replica":…}}`. `tests/fixtures/device/` freezes
+/// it; a change to it takes the next format number.
 ///
 /// # Errors
 ///
 /// The state does not serialize.
 pub fn encode<T: Serialize>(state: &Versioned<T>) -> Result<Vec<u8>, DeviceError> {
-    serde_json::to_vec(state).map_err(|error| DeviceError::Encode(error.to_string()))
+    #[derive(Serialize)]
+    struct Payload<'a, T> {
+        format: u64,
+        #[serde(flatten)]
+        state: &'a Versioned<T>,
+    }
+    serde_json::to_vec(&Payload { format: FORMAT, state })
+        .map_err(|error| DeviceError::Encode(error.to_string()))
 }
 
 /// Reads a versioned state from a topic's payload.
 ///
 /// # Errors
 ///
-/// The payload is not one.
+/// The payload is not one, or its format is not the one this version writes.
 pub fn decode<T: DeserializeOwned>(payload: &[u8]) -> Result<Versioned<T>, DeviceError> {
-    serde_json::from_slice(payload)
-        .map_err(|error| DeviceError::Decode(rustnative_core::log::json_error(&error)))
+    #[derive(Deserialize)]
+    struct Numbered {
+        format: Option<Value>,
+    }
+    let decode = |error| DeviceError::Decode(rustnative_core::log::json_error(&error));
+    let numbered: Numbered = serde_json::from_slice(payload).map_err(decode)?;
+    let without = "publish it again with this version";
+    crate::format::check(numbered.format.as_ref(), FORMAT, "the device payload", without)
+        .map_err(DeviceError::Decode)?;
+    serde_json::from_slice(payload).map_err(decode)
 }

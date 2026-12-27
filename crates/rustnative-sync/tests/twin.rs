@@ -112,7 +112,7 @@ fn an_unreadable_payload_is_a_typed_error() {
     let error = decode::<Thermostat>(b"not json").unwrap_err();
     assert!(matches!(error, DeviceError::Decode(_)), "{error:?}");
     // U46, after U36 N2: it quoted the payload.
-    let payload = br#"{"value":{"target":"typed"},"version":1,"stamp":null}"#;
+    let payload = br#"{"format":1,"value":{"target":"typed"},"version":1,"stamp":null}"#;
     let error = decode::<Thermostat>(payload).unwrap_err().to_string();
     assert!(error.contains("Data error at line 1") && !error.contains("typed"), "{error}");
 }
@@ -131,4 +131,19 @@ fn the_version_1_payload_still_reads_and_writes_the_same() {
         }
     );
     assert_eq!(encode(&state).unwrap(), frozen.to_vec());
+}
+
+#[test]
+fn a_payload_of_another_format_is_refused_by_its_number() {
+    let frozen = include_str!("fixtures/device/versioned-v1.json");
+    let refused = |format: &str| {
+        let other = frozen.replacen("\"format\":1,", format, 1);
+        assert_ne!(other, frozen);
+        decode::<Thermostat>(other.as_bytes()).unwrap_err().to_string()
+    };
+    let newer = refused("\"format\":2,");
+    assert!(newer.contains("has format 2, and this version reads format 1 only"), "{newer}");
+    let unnumbered = refused("");
+    assert!(unnumbered.contains("no format number"), "{unnumbered}");
+    assert!(unnumbered.contains("reads format 1 only"), "{unnumbered}");
 }

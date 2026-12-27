@@ -51,6 +51,31 @@ fn snapshot_v1_still_restores() {
     assert_eq!(notes.snapshot().unwrap(), frozen, "it writes back what it read");
 }
 
+#[test]
+fn a_snapshot_of_another_format_is_refused_and_changes_nothing() {
+    let frozen: Value =
+        serde_json::from_str(include_str!("fixtures/replica/snapshot-v1.json")).unwrap();
+    let mut notes = SyncedCollection::<Note>::new(Arc::new(HlcClock::new(1)));
+    notes.restore(frozen.clone()).unwrap();
+    let refused = |notes: &mut SyncedCollection<Note>, format: Option<Value>| {
+        let mut other = frozen.clone();
+        other.as_object_mut().unwrap().remove("format");
+        if let Some(format) = format {
+            other["format"] = format;
+        }
+        notes.restore(other).unwrap_err().to_string()
+    };
+    let newer = refused(&mut notes, Some(json!(2)));
+    assert!(newer.contains("has format 2, and this version reads format 1 only"), "{newer}");
+    for none in [None, Some(json!("1")), Some(json!(null))] {
+        let unnumbered = refused(&mut notes, none);
+        assert!(unnumbered.contains("no format number"), "{unnumbered}");
+        assert!(unnumbered.contains("reads format 1 only"), "{unnumbered}");
+        assert!(unnumbered.contains("Delete the file"), "{unnumbered}");
+    }
+    assert_eq!(notes.snapshot().unwrap(), frozen);
+}
+
 /// Sends the frozen request to a server, and answers a replica with the
 /// frozen answer: the bodies as they are on the wire, at both ends.
 struct Wire {
