@@ -14,7 +14,13 @@ The gate is a script in the repository, the same one CI's `lint` job runs
 tools/gate/gate.sh lint     # fmt, clippy, ratchets, quarantine, pinned actions, targets
 tools/gate/gate.sh notest   # lint, then rustdoc, the MSRV build, cargo-deny
 tools/gate/gate.sh          # everything, with the workspace tests
+tools/gate/gate.sh deny doc # single steps, by the names the script prints
 ```
+
+CI's own jobs call it for the steps it has, so a check is written once: `lint`
+as a whole, `doc`, `msrv` and `deny` one by one, and `gate-android.sh` the
+same way. The `repeated` step fails when a workflow writes one of those
+commands out again.
 
 It runs from Git Bash on Windows and from any Linux shell, prints one line
 per step, and keeps each step's full output in `target/gate/`. On Linux the

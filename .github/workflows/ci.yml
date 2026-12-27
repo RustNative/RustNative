@@ -101,8 +101,8 @@ jobs:
       # the framework must compile and link under it.
       - name: the reference application, with panics that abort
         run: CARGO_PROFILE_DEV_PANIC=abort cargo build -p reference-app
-      - name: cargo doc
-        run: cargo doc --workspace --no-deps
+      - name: tools/gate/gate.sh doc
+        run: tools/gate/gate.sh doc
 
   linux-backend:
     # Milestone 34: the GTK backend against real GTK, on a virtual X server
@@ -364,25 +364,11 @@ jobs:
           gradle-version: "8.10.2"
       - name: The SDK platform and build tools
         run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-35" "build-tools;35.0.0" > /dev/null
-      - name: clippy for the device target, and every ABI
-        run: |
-          export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
-          source tools/android-env.sh
-          cargo clippy -p rustnative-android --no-deps --target aarch64-linux-android -- -D warnings
-          cargo clippy -p rustnative-android --no-deps --target aarch64-linux-android --features device-tests -- -D warnings
-          # What `export_main!` writes is linted where it is expanded: in every example that has it.
-          examples=$(grep -rl 'export_main!' examples/*/src | cut -d/ -f2 | sort -u | sed 's/^/-p /')
-          test -n "$examples"
-          cargo clippy $examples --lib --no-deps --target aarch64-linux-android -- -D warnings
-          for target in armv7-linux-androideabi x86_64-linux-android i686-linux-android; do
-            cargo check -p rustnative-android --target "$target"
-          done
-          RUSTDOCFLAGS="-D warnings" cargo doc -p rustnative-android --target aarch64-linux-android --no-deps
-      - name: host tests
-        run: |
-          cargo test -p rustnative-android
-          python3 -I tools/gate/ran.py android -- cargo test -p rustnative-build android
-          tools/android-device-test.sh --self-test
+      # The Android gate's own steps (`tools/gate/gate-android.sh`, Task 1.15).
+      - name: tools/gate/gate-android.sh, its steps for the device target
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" tools/gate/gate-android.sh clippy-android check-abis doc
+      - name: tools/gate/gate-android.sh, its host tests
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" tools/gate/gate-android.sh test-host device-verdict
       - name: the APK, the App Bundle, and release signing, read back
         run: |
           export ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME"
@@ -461,8 +447,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: GTK 4 and libsoup 3 (the Linux backend's libraries)
         run: sudo apt-get update && sudo apt-get install -y libgtk-4-dev libsoup-3.0-dev
-      - name: cargo check (MSRV)
-        run: cargo check --workspace --all-targets
+      - name: tools/gate/gate.sh msrv
+        run: tools/gate/gate.sh msrv
 
   no-std:
     # The roadmap's no_std-capable core subset: `rustnative-types` must build
@@ -632,8 +618,8 @@ jobs:
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-audit
-      - name: cargo deny check
-        run: cargo deny check
+      - name: tools/gate/gate.sh deny
+        run: tools/gate/gate.sh deny
       - name: cargo audit
         run: cargo audit
 

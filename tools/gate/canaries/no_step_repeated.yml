@@ -1,0 +1,14 @@
+# Planted for `no_step_repeated` in tools/gate/gate.sh: five of the gate's own
+# commands, written out.
+jobs:
+  planted:
+    steps:
+      - run: cargo deny check
+      - run: RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+      - run: |
+          cargo clippy -p rustnative-android --no-deps -- -D warnings
+          cargo test -p rustnative-build && cargo test -p rustnative-android
+          cargo +1.85 check --workspace
+      # cargo doc, in a comment
+      - run: cargo test --workspace --exclude rustnative-android
+      - run: tools/gate/gate.sh deny

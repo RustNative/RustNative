@@ -3,6 +3,9 @@
 #
 #   tools/gate/gate.sh [lint|notest|full]      (default: full)
 #   tools/gate/gate.sh --self-test
+#   tools/gate/gate.sh <step>...               one or more steps by name, such
+#                                              as `msrv`, `deny` or `doc`,
+#                                              which CI's jobs run this way
 #
 #   lint    (or `quick`) fmt, clippy (and release clippy for the crates with
 #           debug-only code), the ratchets and quarantine, the documents'
@@ -28,7 +31,6 @@
 set -u
 cd "$(dirname "$0")/../.."
 mode="${1:-full}"
-case "$mode" in lint | quick | notest | full | --self-test) ;; *) echo "usage: $0 [lint|notest|full]" >&2; exit 2 ;; esac
 . tools/gate/instruments.sh
 
 # The gate over a cargo that stands for a machine with no browser and no
@@ -70,6 +72,19 @@ FAKE
     said="$(GATE_WORKFLOWS="$folder/none" gate "browser node" "")"
     [[ "$said" == *"== failed: pinned-actions toolchains "* ]] ||
         { echo "no fault found in workflows that are not there: $said"; return 1; }
+    # One step by its name is that step alone, and one there is not is none.
+    said="$(PATH="$folder:$PATH" PYTHON=true GATE_OUT="$folder/out" "$BASH" tools/gate/gate.sh deny 2>&1)"
+    [ "$said" = $'== deny ... ok\n== done' ] || { echo "asked for deny: $said"; return 1; }
+    for without in "deny no-step" "lint deny" "deny lint"; do
+        PATH="$folder:$PATH" PYTHON=true GATE_OUT="$folder/out" "$BASH" tools/gate/gate.sh $without > /dev/null 2>&1
+        [ $? = 2 ] || { echo "'$without' is taken"; return 1; }
+    done
+    # Nor does the log of a step that did not run now say anything.
+    echo "skipped of-an-older-run: no browser" > "$folder/out/test.log"
+    said="$(PATH="$folder:$PATH" PYTHON=true GATE_OUT="$folder/out" GATE_SESSION="$folder/session" \
+        "$BASH" tools/gate/gate.sh test-linux-backend 2>&1)"
+    [[ "$said" == *"skipped: a-session::test"* && "$said" != *of-an-older-run* ]] ||
+        { echo "asked for test-linux-backend: $said"; return 1; }
     # And one that no check would read is not passed over.
     mkdir -p "$folder/workflows"
     cp .github/workflows/soak.yml "$folder/workflows/"
@@ -101,25 +116,9 @@ fi
 OUT="${GATE_OUT:-target/gate}"
 WORKFLOWS="${GATE_WORKFLOWS:-.github/workflows}"
 mkdir -p "$OUT"
-failed=()
-
-# step <name> <command...>: runs the command with its output in $OUT/<name>.log.
-step() {
-    local name="$1"
-    shift
-    printf '== %s ... ' "$name"
-    if "$@" > "$OUT/$name.log" 2>&1; then
-        echo ok
-    else
-        echo FAIL
-        failed+=("$name")
-        if [ -n "${CI:-}" ]; then
-            cat "$OUT/$name.log"
-        else
-            grep -E '^(error|warning)|FAILED|panicked at|^[^ ].*: ' "$OUT/$name.log" | head -40
-        fi
-    fi
-}
+# shellcheck source=steps.sh
+source tools/gate/steps.sh
+case "$mode" in lint | quick | notest | full) alone "$@" ;; *) run_only "$@"; mode=full ;; esac
 
 # What the workflows must hold to. Each check reads the workflow files it is
 # given and prints what breaks its rule.
@@ -154,6 +153,12 @@ toolchains_agree() {
         ' "$file" | grep . && found=1
     done
     [ "$found" = 0 ]
+}
+
+# A job runs a step of the gate by its name here, and does not write its
+# commands out again (Task 1.15): a change in one place would miss the other.
+no_step_repeated() {
+    ! grep -HnE '^[^#]*\bcargo (deny|doc|(clippy|check|test) -p rustnative-android)\b|^[^#]*\bcargo \+' "$@"
 }
 
 # refuses <count> <check>: `check` finds exactly the `count` lines planted
@@ -255,6 +260,7 @@ step property property
 step publishable publishable
 step pinned-actions workflows 6 pinned_actions
 step toolchains workflows 4 toolchains_agree
+step repeated workflows 5 no_step_repeated
 step ci-scripts ci_scripts
 # Not in the gate that the self-test runs, whose cargo and Python are none.
 [ "$PYTHON" = true ] || step gate-self-test "$BASH" tools/gate/gate.sh --self-test
@@ -273,10 +279,11 @@ if [ "$mode" = notest ] || [ "$mode" = full ]; then
     step deny cargo deny check
 fi
 unproved=""
-[ "$mode" != full ] || unproved="$(not_proved "$OUT/test.log" "$OUT/test-linux-backend.log")"
+# Only what this run tested: a step's log stays there for the next one.
+logs=()
+for name in test test-linux-backend; do
+    [[ "$ran" != *" $name "* ]] || logs+=("$OUT/$name.log")
+done
+[ ${#logs[@]} = 0 ] || unproved="$(not_proved "${logs[@]}")"
 [ -z "$unproved" ] || echo "$unproved"
-if [ ${#failed[@]} -gt 0 ]; then
-    echo "== failed: ${failed[*]} (logs in $OUT)"
-    exit 1
-fi
-echo "== done${unproved:+, but for what is not proved}"
+finish "${unproved:+, but for what is not proved}"

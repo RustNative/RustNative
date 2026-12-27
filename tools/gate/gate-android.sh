@@ -3,6 +3,7 @@
 # tests, the MSRV build, rustdoc, and the device suite.
 #
 #   tools/gate/gate-android.sh [quick]     (`quick` skips the device suite)
+#   tools/gate/gate-android.sh <step>...   one or more steps by name, as CI does
 #
 # Needs the SDK and NDK `tools/android-env.sh` finds (ANDROID_HOME,
 # ANDROID_NDK_HOME) and, without `quick`, a phone or emulator on adb.
@@ -16,24 +17,18 @@ source tools/android-env.sh
 export MSYS_NO_PATHCONV=1
 # The first Python that runs: Windows' `python3` can be a Store stub.
 for PYTHON in ${PYTHON:-python3 python}; do "$PYTHON" -c '' 2>/dev/null && break; done
-failed=()
-
-step() {
-    local name="$1"
-    shift
-    printf '== %s ... ' "$name"
-    if "$@" > "$OUT/$name.log" 2>&1; then
-        echo ok
-    else
-        echo FAIL
-        failed+=("$name")
-        if [ -n "${CI:-}" ]; then cat "$OUT/$name.log"; else grep -E '^error|FAILED|panicked at|crashed|did not run' -A6 "$OUT/$name.log" | head -40; fi
-    fi
-}
+# shellcheck source=steps.sh
+source tools/gate/steps.sh
+case "${1:-quick}" in quick) alone "$@" ;; *) run_only "$@" ;; esac
 
 clippy_android() {
+    local examples
+    # What `export_main!` writes is linted where it is expanded: in every example that has it.
+    examples="$(grep -rl 'export_main!' examples/*/src | cut -d/ -f2 | sort -u | sed 's/^/-p /')"
+    [ -n "$examples" ] || { echo "error: found no example with export_main!"; return 1; }
     cargo clippy -p rustnative-android --no-deps --target aarch64-linux-android -- -D warnings &&
-        cargo clippy -p rustnative-android --no-deps --target aarch64-linux-android --features device-tests -- -D warnings
+        cargo clippy -p rustnative-android --no-deps --target aarch64-linux-android --features device-tests -- -D warnings &&
+        cargo clippy $examples --lib --no-deps --target aarch64-linux-android -- -D warnings
 }
 check_abis() {
     local target
@@ -55,8 +50,4 @@ step doc env RUSTDOCFLAGS="-D warnings" cargo doc -p rustnative-android --target
 if [ "${1:-}" != quick ]; then
     step device bash tools/android-device-test.sh
 fi
-if [ ${#failed[@]} -gt 0 ]; then
-    echo "== failed: ${failed[*]} (logs in $OUT)"
-    exit 1
-fi
-echo "== done"
+finish
