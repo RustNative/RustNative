@@ -1,0 +1,15 @@
+# Planted for `pinned_actions` in tools/gate/gate.sh: six actions that name
+# no full commit, one of them only in its comment, and two written another way.
+jobs:
+  planted:
+    steps:
+      - uses: actions/checkout@v4
+      - name: a short commit
+        uses: actions/cache@0057852
+      - uses: actions/upload-artifact
+      - uses: actions/setup-java@v4 # @cf277c60eb25467037889841efdb72551f06f6c3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./local
+      -  uses: actions/cache@v4
+      - { uses: actions/cache@v4 }
+      - { uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 }

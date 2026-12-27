@@ -1,0 +1,19 @@
+# Planted for `toolchains_agree` in tools/gate/gate.sh: a toolchain nobody
+# chose, which also lacks its override, one written another way, and nightly
+# without its override.
+jobs:
+  chosen-by-nobody:
+    steps:
+      - with:
+          toolchain: 1.2.3
+      - with: { toolchain: 1.2.4 }
+  without-its-override:
+    steps:
+      - with:
+          toolchain: nightly-2026-12-01
+  as-it-should-be:
+    env:
+      RUSTUP_TOOLCHAIN: stable
+    steps:
+      - with:
+          toolchain: stable

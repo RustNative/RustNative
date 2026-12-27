@@ -7,8 +7,8 @@
 #   lint    (or `quick`) fmt, clippy (and release clippy for the crates with
 #           debug-only code), the ratchets and quarantine, the documents'
 #           claims, the public-API ratchets' self-test, the scripts' modes,
-#           the crates' publish order and package lists, pinned actions, and the claimed-targets list — what CI's `lint`
-#           job runs
+#           the crates' publish order and package lists, pinned actions,
+#           and the claimed-targets list — what CI's `lint` job runs
 #   notest  lint, then rustdoc, the MSRV build, and cargo-deny
 #   full    notest plus the workspace tests; on Linux the GTK backend's
 #           tests run under `tools/linux-session.sh`, once per display
@@ -70,6 +70,13 @@ FAKE
     said="$(GATE_WORKFLOWS="$folder/none" gate "browser node" "")"
     [[ "$said" == *"== failed: pinned-actions toolchains "* ]] ||
         { echo "no fault found in workflows that are not there: $said"; return 1; }
+    # And one that no check would read is not passed over.
+    mkdir -p "$folder/workflows"
+    cp .github/workflows/soak.yml "$folder/workflows/"
+    cp .github/workflows/soak.yml "$folder/workflows/other.yaml"
+    said="$(GATE_WORKFLOWS="$folder/workflows" gate "browser node" "")"
+    [[ "$said" == *"== failed: pinned-actions toolchains "* ]] ||
+        { echo "a workflow called .yaml is passed over: $said"; return 1; }
     # The one in PowerShell, on a machine without cargo.
     local shell tried=
     for shell in pwsh powershell; do
@@ -114,32 +121,28 @@ step() {
     fi
 }
 
+# What the workflows must hold to. Each check reads the workflow files it is
+# given and prints what breaks its rule.
+
 # Every `uses:` names a full commit SHA (L11-F4); the tag is a comment.
 pinned_actions() {
-    local uses
-    uses="$(grep -nE '^\s*(- )?uses:\s*[^.]' "$WORKFLOWS"/*.yml)" || { echo "error: found no action in $WORKFLOWS"; return 1; }
-    ! grep -vE '@[0-9a-f]{40}(\s|$)' <<< "$uses"
+    ! grep -HnE '^([^#]*[[:space:]{,])?uses:\s*[^.[:space:]]' "$@" | grep -vE 'uses:\s*[^[:space:]]+@[0-9a-f]{40}(\s|$)'
 }
 
 # The toolchains workflows install are the pinned one, the MSRV, nightly,
 # or `stable` (the latest-stable lane): moving rust-toolchain.toml without
-# the workflows fails here rather than as a missing target on CI.
-toolchains_agree() {
-    local pinned msrv installed
-    pinned="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
-    msrv="$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)"
-    installed="$(grep -nE '^\s*toolchain:' "$WORKFLOWS"/*.yml)" || { echo "error: found no toolchain in $WORKFLOWS"; return 1; }
-    ! grep -vE "toolchain: ($pinned|$msrv|nightly(-[0-9]{4}-[0-9]{2}-[0-9]{2})?|stable)\s*$" <<< "$installed" &&
-        overrides_agree "$pinned"
-}
-
+# the workflows fails here rather than as a missing target on CI. And
 # `rust-toolchain.toml` wins over the toolchain an action installs, so a job
 # that installs another one (`toolchain: X`) must also set
 # `RUSTUP_TOOLCHAIN: X`, or its cargo quietly runs the pin.
-overrides_agree() {
-    local file found=0
-    for file in "$WORKFLOWS"/*.yml; do
-        awk -v pinned="$1" '
+toolchains_agree() {
+    local pinned msrv file found=0
+    pinned="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+    msrv="$(msrv_of_the_workspace)"
+    grep -HnE '^([^#]*[[:space:]{,])?toolchain:\s' "$@" |
+        grep -vE "toolchain: (${pinned//./\\.}|${msrv//./\\.}|nightly(-[0-9]{4}-[0-9]{2}-[0-9]{2})?|stable)\s*$" && found=1
+    for file in "$@"; do
+        awk -v pinned="$pinned" '
             function flush(  v) {
                 for (v in want) if (!(v in have)) print FILENAME ": job " job " installs " v " without RUSTUP_TOOLCHAIN: " v
                 split("", want); split("", have)
@@ -151,6 +154,30 @@ overrides_agree() {
         ' "$file" | grep . && found=1
     done
     [ "$found" = 0 ]
+}
+
+# refuses <count> <check>: `check` finds exactly the `count` lines planted
+# in `canaries/<check>.yml`, so it can still fail (E12).
+refuses() {
+    local found
+    found="$("$2" "tools/gate/canaries/$2.yml")" && { echo "$2 accepted its canary"; return 1; }
+    [ "$(grep -c . <<< "$found")" = "$1" ] || { echo "$2: not the $1 planted lines:"; echo "$found"; return 1; }
+}
+
+# workflows <count> <check>: the check's canary, then this repository.
+workflows() {
+    local file
+    for file in "$WORKFLOWS"/*.yaml; do
+        [ ! -e "$file" ] || { echo "error: call it .yml, or no check reads $file"; return 1; }
+    done
+    for file in "$WORKFLOWS"/*.yml; do
+        [ -r "$file" ] || { echo "error: cannot read $file"; return 1; }
+    done
+    refuses "$1" "$2" && "$2" "$WORKFLOWS"/*.yml
+}
+
+msrv_of_the_workspace() {
+    sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml
 }
 
 ratchets() {
@@ -226,8 +253,8 @@ step sealing sealing
 step modes modes
 step property property
 step publishable publishable
-step pinned-actions pinned_actions
-step toolchains toolchains_agree
+step pinned-actions workflows 6 pinned_actions
+step toolchains workflows 4 toolchains_agree
 step ci-scripts ci_scripts
 # Not in the gate that the self-test runs, whose cargo and Python are none.
 [ "$PYTHON" = true ] || step gate-self-test "$BASH" tools/gate/gate.sh --self-test
@@ -242,7 +269,7 @@ if [ "$mode" = notest ] || [ "$mode" = full ]; then
         fi
     fi
     step doc env RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
-    step msrv cargo "+$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" check --workspace --all-targets
+    step msrv cargo "+$(msrv_of_the_workspace)" check --workspace --all-targets
     step deny cargo deny check
 fi
 unproved=""
