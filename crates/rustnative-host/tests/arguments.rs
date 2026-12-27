@@ -12,9 +12,11 @@
 )]
 
 use std::ffi::OsString;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::sync::mpsc;
+use std::time::Duration;
 
 /// An argument that is not Unicode, as a person's file may be named.
 fn foreign() -> OsString {
@@ -65,17 +67,22 @@ fn an_application_starts_with_an_argument_that_is_not_unicode() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while child.try_wait().unwrap().is_none() {
-        if Instant::now() >= deadline {
-            child.kill().unwrap();
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
+    // Its output ends when it does; one that runs on is ended after a minute.
+    let mut printed = child.stdout.take().unwrap();
+    let (send, ended) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        let mut stdout = String::new();
+        let read = printed.read_to_string(&mut stdout).map(|_| stdout);
+        send.send(()).unwrap();
+        read
+    });
+    if ended.recv_timeout(Duration::from_secs(60)).is_err() {
+        child.kill().unwrap();
     }
     let output = child.wait_with_output().unwrap();
     let said = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "it did not start ({}):\n{said}", output.status);
     // The link behind the argument is still found.
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "opened notes://open/42", "{said}");
+    let stdout = reader.join().unwrap().unwrap();
+    assert_eq!(stdout.trim(), "opened notes://open/42", "{said}");
 }

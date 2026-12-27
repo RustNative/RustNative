@@ -117,11 +117,11 @@ let_ignore = 15
 
 [crates."rustnative-host"]
 unsafe = 0
-allow = 0
+allow = 2  # the two below: `clippy::expect_used` where they stand
 allow_bare = 0
 expect_attr = 1  # the host without a backend shares the signature of `services` with those that can fail
 unwrap = 0
-expect = 0
+expect = 2  # `platform` and `terminal` cannot fail: `AppIdentity::new` made the check that `with_app_id` makes again
 panic = 0
 let_ignore = 1
 
