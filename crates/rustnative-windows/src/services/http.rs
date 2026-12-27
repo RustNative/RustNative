@@ -5,11 +5,12 @@
 //! Each request runs on the blocking pool with `WinHTTP`'s synchronous API.
 //! For a host with pins ([`CertificatePins`]), the request is sent in two
 //! steps: the headers first — which completes the TLS handshake — then,
-//! only once the server's certificate matches a pin, the body. A mismatch
-//! ends the request with an error before a byte of the body leaves the
-//! machine. Redirects are not followed for a pinned host, so a redirect
-//! cannot lead the request somewhere the pins do not cover. A client with
-//! pins connects to no host it cannot look up ([`HostPins::NotPlain`]).
+//! only once the key of the server's certificate matches a pin, the body. A
+//! mismatch ends the request with an error before a byte of the body leaves
+//! the machine; the headers, and so the whole of a request without a body,
+//! have left it by then. Redirects are not followed for a pinned host, so a
+//! redirect cannot lead the request somewhere the pins do not cover. A client
+//! with pins connects to no host it cannot look up ([`HostPins::NotPlain`]).
 //!
 //! The request's limits (`L3-F36`) are enforced here: its time limit is
 //! one deadline, and every blocking call's `WinHTTP` timeout is set from the
@@ -27,6 +28,7 @@ use std::time::Instant;
 use rustnative_core::services::Redirects;
 use rustnative_core::{
     CertificatePins, HostPins, HttpRequest, HttpResponse, HttpService, ServiceError,
+    subject_public_key_info,
 };
 use windows_sys::Win32::Networking::WinHttp::{
     URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
@@ -68,14 +70,14 @@ impl Drop for Handle {
     }
 }
 
-/// The SHA-256 digest of `bytes`.
-#[must_use]
-pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+/// The SHA-256 digest of `bytes`, unless Windows fails to make one. That is
+/// no digest: all zeros could be one that somebody pinned.
+fn sha256(bytes: &[u8]) -> Option<[u8; 32]> {
     let mut digest = [0_u8; 32];
-    let length = u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+    let length = u32::try_from(bytes.len()).ok()?;
     // SAFETY: the pseudo-handle is a documented constant (Windows 10+); the
     // input and output pointers and lengths describe live buffers.
-    unsafe {
+    let status = unsafe {
         BCryptHash(
             BCRYPT_SHA256_ALG_HANDLE,
             std::ptr::null(),
@@ -84,15 +86,20 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
             length,
             digest.as_mut_ptr(),
             32,
-        );
-    }
-    digest
+        )
+    };
+    (status >= 0).then_some(digest)
+}
+
+/// What a pin names of the certificate whose DER this is (CRY-5).
+fn key_digest(certificate: &[u8]) -> Option<[u8; 32]> {
+    sha256(subject_public_key_info(certificate).ok()?)
 }
 
 /// The framework's HTTP service on Windows, over `WinHTTP`. For a host
 /// with [`CertificatePins`], the headers are sent first and the body only
-/// once the server's certificate matches a pin; plain HTTP and redirects are
-/// refused for that host.
+/// once the server's certificate is for a pinned key; plain HTTP and
+/// redirects are refused for that host.
 #[derive(Debug, Clone, Default)]
 pub struct WinHttp {
     pins: Arc<CertificatePins>,
@@ -163,8 +170,8 @@ fn crack(url: &str) -> Result<Target, ServiceError> {
     })
 }
 
-/// The digest of the certificate the server of `request` presented.
-fn server_certificate(request: &Handle) -> Result<[u8; 32], ServiceError> {
+/// The digest of the key the server of `request` presented.
+fn server_key(request: &Handle) -> Result<[u8; 32], ServiceError> {
     let mut context: *const CERT_CONTEXT = std::ptr::null();
     let mut size = u32::try_from(size_of::<*const CERT_CONTEXT>()).unwrap_or(0);
     // SAFETY: the option writes one `PCCERT_CONTEXT` into the buffer given,
@@ -188,11 +195,11 @@ fn server_certificate(request: &Handle) -> Result<[u8; 32], ServiceError> {
             certificate.pbCertEncoded,
             usize::try_from(certificate.cbCertEncoded).unwrap_or(0),
         );
-        let digest = sha256(encoded);
+        let digest = key_digest(encoded);
         CertFreeCertificateContext(context);
         digest
     };
-    Ok(digest)
+    digest.ok_or_else(|| ServiceError::new("the server's certificate could not be checked"))
 }
 
 fn query_status(request: &Handle) -> Result<u16, ServiceError> {
@@ -411,7 +418,7 @@ fn exchange(
         return Err(last_error("WinHttpSendRequest"));
     }
     if let Some(digests) = digests {
-        if !digests.contains(&server_certificate(&handle)?) {
+        if !digests.contains(&server_key(&handle)?) {
             return Err(ServiceError::new(format!(
                 "{} presented a certificate that matches none of its pins",
                 target.host
@@ -507,7 +514,7 @@ mod tests {
     // a pinned host is one with a certificate, which loopback has not.
     #[test]
     fn a_pinned_hosts_redirect_is_not_followed_wherever_it_is_in_the_chain() {
-        let pins = CertificatePins::new().pin("pinned.example", [0; 32]).unwrap();
+        let pins = CertificatePins::new().pin("pinned.example", [0; 32], [1; 32]).unwrap();
         let head = HttpResponse::new(
             302,
             vec![("Location".to_owned(), "https://elsewhere.example/".to_owned())],
@@ -522,7 +529,7 @@ mod tests {
     // as one without pins, and connected to.
     #[test]
     fn a_client_with_pins_connects_to_no_host_it_cannot_look_up() {
-        let pins = CertificatePins::new().pin("localhost", [0; 32]).unwrap();
+        let pins = CertificatePins::new().pin("localhost", [0; 32], [1; 32]).unwrap();
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -566,9 +573,15 @@ mod tests {
 
     #[test]
     fn sha256_matches_the_standard_vector() {
-        let digest = sha256(b"abc");
+        let digest = sha256(b"abc").unwrap();
         assert_eq!(digest[..4], [0xba, 0x78, 0x16, 0xbf]);
         assert_eq!(digest[28..], [0xf2, 0x00, 0x15, 0xad]);
+    }
+
+    // L6-F33: a pin named the certificate, which every renewal changes.
+    #[test]
+    fn a_pin_names_the_key_of_a_certificate() {
+        rustnative_conformance::certificates::key_pins(key_digest);
     }
 
     #[test]
@@ -888,7 +901,7 @@ ok",
 
     #[test]
     fn a_pinned_host_is_refused_over_plain_http() {
-        let pins = CertificatePins::new().pin("example.com", [0; 32]).unwrap();
+        let pins = CertificatePins::new().pin("example.com", [0; 32], [1; 32]).unwrap();
         let outcome = send("test", &pins, &HttpRequest::get("http://example.com/"));
         assert!(outcome.is_err_and(|error| error.to_string().contains("plain HTTP")));
     }

@@ -1525,9 +1525,9 @@ for `query!`. Guides: `docs/server.md` and
   - `ImageLoader` with decode, downscale, disk cache, and retention.
 - **Windows**:
   - `WinHttp`, the platform's `HttpService`. It enforces pins: it sends the
-    headers, checks the certificate's SHA-256 through `BCryptHash`, and only
-    then writes the body. It refuses plain HTTP and redirects for pinned
-    hosts.
+    headers, checks the SHA-256 of the certificate's public key through
+    `BCryptHash`, and only then writes the body. It refuses plain HTTP and
+    redirects for pinned hosts.
   - `WindowsConditions` (`GetSystemPowerStatus`, `WinINet`) and
     `WicDecoder` (WIC decode with a Fant-downscaling scaler).
 - **Example**: `examples/data-demo`, a task board over an in-process server.

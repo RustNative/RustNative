@@ -404,14 +404,49 @@ segment, and `.` or `..` are errors. So is every call through a client whose
 base URL is neither one with an origin, nor empty, nor a path such as `/api`:
 nothing is sent, and a mutation is kept.
 
-On Windows, `WinHttp` is the host service, and it enforces
-`CertificatePins`. For a pinned host:
+The host services of Windows (`WinHttp`), Linux (`SoupHttp`) and Android
+(`AndroidHttp`) enforce `CertificatePins`. A pin is the SHA-256 digest of a
+public key (the certificate's subject public key info), so a certificate
+renewed for the same key passes. Each host has two: the key it uses, and a
+backup. Pins come on top of the system's own check of the certificate, and
+hold for the HTTP service alone: a web page, a video or an MQTT client opens
+connections of its own, which know nothing of them.
+
+```rust
+let pins = CertificatePins::new().pin("api.example.com", KEY, BACKUP_KEY)?;
+```
+
+```sh
+# KEY, from the certificate the server uses now
+openssl x509 -in server.pem -noout -pubkey | openssl pkey -pubin -outform der | openssl dgst -sha256
+# BACKUP_KEY, from a private key kept for later
+openssl pkey -in backup-key.pem -pubout -outform der | openssl dgst -sha256
+```
+
+- **Renew for the same key.** Some tools make a new key each time unless they
+  are told not to (Certbot: `--reuse-key`). Applications already out refuse a
+  key they do not know.
+- **Make the backup key now**, and keep it apart from the server. When the
+  key in use is lost, get a certificate for the backup key. Applications
+  already out accept it. Ship an update that pins a new backup.
+- **A backup that is no real key is none.** Two pins that are the same are
+  refused; two that differ cannot be checked further.
+
+For a pinned host on Windows:
 
 1. The request's headers are sent, which completes the TLS handshake.
-2. The server's certificate digest is checked.
+2. The digest of the key in the server's certificate is checked.
 3. Only then is the body sent.
 
-Plain HTTP and redirects are refused for a pinned host.
+So on Windows a request without a body, such as a `GET`, has been sent whole
+by the time the key is checked: a server with another key has its path and
+query, and its `Authorization` and `Cookie` headers. Its answer is refused.
+The key is asked for once: by Microsoft's documentation WinHTTP may send a
+request again by itself, and that connection's key is not checked yet.
+
+On Linux and Android the check comes before the headers too. An answer that
+did not come over a connection with a pinned key, such as a proxy's own, is
+refused. Plain HTTP and redirects are refused for a pinned host.
 
 A client that has any pins connects only to hosts written plainly: ASCII
 letters, digits, `-`, `_` and `.`, or an IP address. Another spelling

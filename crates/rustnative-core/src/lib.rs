@@ -551,7 +551,10 @@
 //!   `max_secret_bytes`; build one with `..Default::default()`.
 //! - **`CertificatePins::pin`** takes a `&str` and returns a `Result`: a host
 //!   that is not plain (see [`CertificatePins`]) is refused there, where its
-//!   pin used never to apply. [`CertificatePins::lookup`] replaces
+//!   pin used never to apply. It takes two digests, of public keys and no
+//!   longer of a certificate: the key in use and a backup (CRY-5). See
+//!   [`CertificatePins`] for how to make them; the digest of a certificate
+//!   matches nothing. [`CertificatePins::lookup`] replaces
 //!   `is_pinned` and `allows`, and answers a [`HostPins`]. A client that has
 //!   pins refuses to connect to a host that is not plain: write an
 //!   internationalized name in its ASCII form. One without pins is as before.
@@ -888,7 +891,7 @@ pub use component::{
 };
 pub use contracts::{
     CertificatePins, HostPins, HttpRequest, HttpResponse, HttpService, Method, Redirects,
-    ServiceError,
+    ServiceError, subject_public_key_info,
 };
 pub use control::{CalendarDate, Control};
 pub use environment::{

@@ -61,3 +61,5 @@ pangocairo = "0.21"
 [dev-dependencies]
 # The shared guarantee suites (Milestone 41), run here over the GTK harness.
 rustnative-conformance.workspace = true
+# Keys for the certificates a test's own TLS servers show (`services::http`).
+p256 = { version = "0.13", features = ["ecdsa"] }

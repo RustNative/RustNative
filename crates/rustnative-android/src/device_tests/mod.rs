@@ -74,6 +74,10 @@ const TESTS: &[(&str, Test)] = &[
         services::a_server_without_the_pinned_certificate_is_sent_nothing,
     ),
     (
+        "services::a_renewed_certificate_and_the_backup_keys_are_answered_and_another_keys_is_sent_nothing",
+        services::a_renewed_certificate_and_the_backup_keys_are_answered_and_another_keys_is_sent_nothing,
+    ),
+    (
         "services::an_updates_question_waits_for_an_activity_and_not_for_ever",
         services::an_updates_question_waits_for_an_activity_and_not_for_ever,
     ),

@@ -55,7 +55,7 @@ final class RnHttp {
         volatile boolean timedOut;
     }
 
-    /** The host's own name check, and then the certificate's digest. */
+    /** The host's own name check, and then the certificate's key. */
     private static final class Pins implements HostnameVerifier {
         /** The client whose pins these are: a number Rust gives out once. */
         private final long client;
@@ -85,12 +85,17 @@ final class RnHttp {
         /** Whether the pins of the request being sent allow {@code host} this certificate. */
         boolean allows(String host, Certificate leaf) {
             try {
-                byte[] digest = MessageDigest.getInstance("SHA-256").digest(leaf.getEncoded());
+                // Its subject public key info, which outlives the certificate (CRY-5).
+                byte[] key = leaf.getPublicKey().getEncoded();
+                if (key == null) {
+                    throw new GeneralSecurityException("its key has no encoding");
+                }
+                byte[] digest = MessageDigest.getInstance("SHA-256").digest(key);
                 int answer = RnBridge.nativePin(host, digest);
                 boolean allowed = answer == Rn.PIN_NONE || answer == Rn.PIN_ALLOWED;
                 response.pinned = answer != Rn.PIN_NONE;
                 response.refused = allowed ? null : host + "'s certificate matches none of its "
-                    + "pins: its SHA-256 is " + hex(digest);
+                    + "pins: the SHA-256 of its key is " + hex(digest);
                 return allowed;
             } catch (GeneralSecurityException e) {
                 response.refused = host + "'s certificate could not be checked: " + e;

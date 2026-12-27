@@ -818,14 +818,15 @@ grant, treat the request as unauthenticated.
   checking the installer package name. The Java helper returns `null` on
   any exception, and a JNI failure gives no name either, so a failed check
   reads as "not from Play" and self-update proceeds (F-17). The Linux HTTP
-  client enforces certificate pins by refusing when it *sees* a handshake
+  client enforced certificate pins by refusing when it *saw* a handshake
   with the wrong certificate. Behind an HTTPS proxy that answered the
   tunnel with `403`, no handshake happened, the check never ran, and the
-  proxy's response was returned as the pinned host's (F-42). A security
-  check must accept on a positive verdict, never on the absence of a
-  negative one.
+  proxy's response was returned as the pinned host's; an answer now has to
+  come over a connection that showed a pinned key. A security check must
+  accept on a positive verdict, never on the absence of a negative one.
 - *Enforcement:* E3, a fault-injection test per decision (make the input
-  unreadable and assert refusal) **[Owed]**. E5 today.
+  unreadable and assert refusal) **[Owed]**, but for the pins on Linux:
+  `what_a_proxy_answers_itself_is_not_the_pinned_hosts_answer`. E5 today.
 
 ---
 
@@ -1509,11 +1510,16 @@ not yet in use, so a certificate renewal does not lock every deployed
 application out of its own server.
 A pinned request succeeds only when a matching pin was seen on the
 connection that carried it. No verdict means refusal (REL-9).
-- *Why:* `CertificatePins` pins the digest of the whole leaf certificate,
-  which changes on every renewal (F-24). On Linux the pin check fails open
-  behind a proxy (F-42).
-- *Enforcement:* E1, a pin type that requires two SPKI digests, plus E3
-  **[Owed]**.
+- *Why:* `CertificatePins` pinned the digest of the whole leaf certificate,
+  which changes on every renewal. On Linux the pin check failed open
+  behind a proxy (REL-9).
+- *Enforcement:* E1, `CertificatePins::pin` takes a host's key and its backup
+  and refuses one that is the other again; E3, `certificates::key_pins` of
+  the conformance crate, which Windows and Linux run over their own path from
+  a certificate to a digest, and tests of a renewed certificate, the backup
+  key's and another key's over TLS on Linux and on an Android device. On
+  Windows **[Owed]**: that test, and the check of every connection a request
+  is sent over, before it is sent.
 
 **CRY-6 — Code signatures are timestamped.** Every Authenticode, MSIX, APK,
 and notarization signature uses SHA-256 and an RFC 3161 timestamp, so it
@@ -2728,7 +2734,7 @@ A fixed finding leaves the register and its ID is not reused;
 | F-21 | Medium | `rustnative-update/src/lib.rs` `write_atomically` | Rename without `fsync`; a second, weaker atomic write | Read | DAT-3, ARC-12 |
 | F-22 | Low | `rustnative-update/src/lib.rs` `model_directory` | Manifest-supplied name joined into a path unchecked | Read | DAT-6 |
 | F-23 | Medium | `rustnative-server/src/auth/token.rs`, `session.rs` | Any-length key accepted; no purpose binding; empty-signature fallback | Read | CRY-2, CRY-3, DOC-7 |
-| F-24 | Medium | `rustnative-core/src/services/mod.rs` `CertificatePins`; HTTP clients | Whole-certificate pins; unbounded response bodies; per-backend timeouts | Read | CRY-5, NET-9, NAT-7 |
+| F-24 | Medium | HTTP clients | Unbounded response bodies; per-backend timeouts | Read | NET-9, NAT-7 |
 | F-25 | Medium | `crates/rustnative/src/package/sign.rs` | PFX password passed on `signtool`'s command line | Read | SEC-9, DOC-7 |
 | F-26 | Medium | `crates/rustnative/src/package/sign.rs` | No RFC 3161 timestamp on signatures | Read | CRY-6 |
 | F-27 | Low | `rustnative-web/src/html.rs`, `rustnative-server/src/response.rs` | HTML escaping implemented twice | Read | ARC-12 |
@@ -2742,7 +2748,6 @@ A fixed finding leaves the register and its ID is not reused;
 | F-39 | Low | workspace | 18 of 40 `RUSTNATIVE_*` variables undocumented | Count | DX-4 |
 | F-40 | Low | `rustnative-tui/tests/real_terminal.rs` | Two panic tests fail when `RUST_BACKTRACE=1` | Reproduced: fail with 1, pass with 0 | TST-17 |
 | F-41 | Medium | `rustnative-linux/src/gtk/foreign.rs` (media node) | A missing GStreamer `playbin` aborts the process through GTK's `g_error` | Reproduced: the GTK test binary died with `SIGTRAP` | REL-4, NAT-3 |
-| F-42 | High | `rustnative-linux/src/services/http.rs` `send` | Pin check fails open: no TLS handshake event, no refusal. A proxy's response is returned as the pinned host's | Reproduced by the repo's own test behind an HTTPS proxy | REL-9, CRY-5, TST-9 |
 
 Number F-32 is unused: the first round's claim that no first-party parser
 bounds its recursion depth was retired by the second round, which found
@@ -2770,11 +2775,11 @@ ordered by how much protection each buys per unit of work.
 | # | Mechanism | Raises | Rung |
 |---|---|---|---|
 | 1 | Pin the toolchain exactly, and pin actions, credentials, and images (F-35, F-37) | SUP-11, SUP-6, CI-4 | E3 |
-| 2 | Fail-closed Play check and positive-verdict pin check on Linux, each with a fault-injection test (F-17, F-42) | REL-9, CRY-5 | E3 |
+| 2 | Fail-closed Play check, with a fault-injection test (F-17) | REL-9 | E3 |
 | 3 | Workspace lint promotions: `allow_attributes_without_reason`, `significant_drop_in_scrutinee`, `mem_forget`, `multiple_unsafe_ops_per_block`, `print_stdout`/`print_stderr` (libraries), `exit`, `map_err_ignore`, `let_underscore_must_use`, `unused_result_ok`, `missing_debug_implementations` | API-3, QLT-3, CON-9, MEM-2, MEM-10, OBS-1, STB-6, ERR-3, ERR-5 | E2 |
 | 4 | `#![forbid(unsafe_code)]` in the 18 crates without `unsafe` | MEM-1 | E2 |
 | 5 | Boundary scan for every `extern` function, and the missing boundaries added (F-31) | STB-2 | E3 |
-| 6 | Typed keys; purpose binding; SPKI pins with backups; timestamped signing without argv secrets (F-23, F-24, F-25, F-26) | CRY-2…6, SEC-9 | E1/E3 |
+| 6 | Typed keys; purpose binding; timestamped signing without argv secrets (F-23, F-25, F-26) | CRY-2…4, CRY-6, SEC-9 | E1/E3 |
 | 7 | `Unverified<T>` and typed SQL identifiers | SEC-16, SEC-17 | E1 |
 | 8 | One durable atomic write; `PathComponent` (F-21, F-22) | DAT-3, DAT-6, ARC-12 | E1/E3 |
 | 9 | Leases for the job queue; jittered backoff (F-33, F-34) | REL-8, REL-2 | E3 |

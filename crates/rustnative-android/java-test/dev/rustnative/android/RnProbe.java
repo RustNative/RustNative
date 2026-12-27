@@ -405,8 +405,22 @@ final class RnProbe {
     }
 
     /** {@link RnTlsServer#start}. */
-    static int tlsServer() throws Exception {
-        return RnTlsServer.start();
+    static int tlsServer(int key, byte[] certificate) throws Exception {
+        return RnTlsServer.start(key, certificate);
+    }
+
+    /** {@link RnTlsServer#publicKey}. */
+    static byte[] tlsKey(int key) throws Exception {
+        return RnTlsServer.publicKey(key);
+    }
+
+    /** {@link RnTlsServer#sign}. */
+    static byte[] tlsSign(int key, byte[] bytes) throws Exception {
+        return RnTlsServer.sign(key, bytes);
+    }
+
+    static byte[] sha256(byte[] bytes) throws Exception {
+        return java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
     }
 
     /** {@link RnTlsServer#received}. */

@@ -300,7 +300,7 @@ public final class RnBridge {
 
     /**
      * What the pins of the request this thread is sending say of
-     * {@code host}, which showed the certificate with digest
+     * {@code host}, which showed a certificate for the key with digest
      * {@code sha256} ({@code Rn.PIN_*}), or 0 when nothing may be sent
      * there (`services/hosts.rs`).
      */

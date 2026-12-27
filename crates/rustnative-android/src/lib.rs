@@ -100,8 +100,8 @@
 //! - **Inspection** listens only in a debuggable build.
 //! - **HTTP**: every hop of a pinned request checks its pins in the TLS
 //!   handshake, before a header is sent, and a pinned host's redirect is
-//!   handed back instead of followed. The certificate is held to the pins
-//!   of the host that was connected to. A client with pins refuses a URL
+//!   handed back instead of followed. The certificate's key is held to the
+//!   pins of the host that was connected to. A client with pins refuses a URL
 //!   whose host is not a plain name before connecting: one with `%`, `\`
 //!   or a user name in it, and an international one that is not written as
 //!   `xn--…`. A GET or HEAD with a body is an error; `HttpURLConnection`

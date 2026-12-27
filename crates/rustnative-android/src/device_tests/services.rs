@@ -144,7 +144,9 @@ pub(super) fn http_honours_the_platform_policy_and_pins(_: &Instrumentation) {
         .expect_err("cleartext");
     assert!(error.to_string().to_lowercase().contains("cleartext"), "{error}");
     // A pinned host is never reached over plain HTTP.
-    let pins = rustnative_core::CertificatePins::new().pin("example.com", [0; 32]).expect("a host");
+    let pins = rustnative_core::CertificatePins::new()
+        .pin("example.com", [0; 32], [1; 32])
+        .expect("a host");
     let pinned = AndroidHttp::new().with_pins(pins.clone());
     let error =
         block_on(pinned.execute(HttpRequest::get("http://example.com/"))).expect_err("pinned");
@@ -166,7 +168,7 @@ pub(super) fn http_honours_the_platform_policy_and_pins(_: &Instrumentation) {
                 .body(b"a body".to_vec())
         };
         let right = rustnative_core::CertificatePins::new()
-            .pin("example.com", shown(&error))
+            .pin("example.com", shown(&error), [1; 32])
             .expect("a host");
         let answer = block_on(AndroidHttp::new().with_pins(right).execute(post()));
         assert!(answer.expect("a pinned request with a body").status() >= 200);
@@ -175,7 +177,7 @@ pub(super) fn http_honours_the_platform_policy_and_pins(_: &Instrumentation) {
     }
 }
 
-/// The digest a refusal names, of the certificate that was shown.
+/// The digest a refusal names, of the key that was shown.
 fn shown(error: &rustnative_core::ServiceError) -> [u8; 32] {
     let error = error.to_string();
     let digest = error.rsplit(' ').next().unwrap_or_default();
@@ -203,14 +205,67 @@ impl Drop for Trusted {
     }
 }
 
-// L6-F33: a certificate from a trusted authority, but not the pinned one.
+fn bytes(method: &'static str, signature: &'static str, arguments: &[Arg<'_>]) -> Vec<u8> {
+    match java(Class::Probe, method, signature, arguments) {
+        crate::jni_host::Ret::Bytes(Some(bytes)) => bytes,
+        other => panic!("no bytes from {method}: {other:?}"),
+    }
+}
+
+/// The subject public key info of the suite's key `number`.
+fn key_info(number: i32) -> Vec<u8> {
+    bytes("tlsKey", "(I)[B", &[Arg::Int(number)])
+}
+
+/// The port of a server that shows the suite's key `number`, in a certificate
+/// with the number `serial`.
+fn tls_server(serial: u8, number: i32) -> i32 {
+    let key = key_info(number);
+    let certificate =
+        rustnative_conformance::certificates::certificate("localhost", serial, &key, |signed| {
+            bytes("tlsSign", "(I[B)[B", &[Arg::Int(number), Arg::Bytes(signed)])
+        });
+    java(Class::Probe, "tlsServer", "(I[B)I", &[Arg::Int(number), Arg::Bytes(&certificate)]).int()
+}
+
+// L6-F33: a pin named the certificate, so its renewal locked every
+// application out. The pins here are made as `openssl` makes them, of the
+// keys alone.
+pub(super) fn a_renewed_certificate_and_the_backup_keys_are_answered_and_another_keys_is_sent_nothing(
+    _: &Instrumentation,
+) {
+    let pin = |number| -> [u8; 32] {
+        let digest = bytes("sha256", "([B)[B", &[Arg::Bytes(&key_info(number))]);
+        digest.try_into().expect("a SHA-256 digest")
+    };
+    let pins = rustnative_core::CertificatePins::new()
+        .pin("localhost", pin(1), pin(2))
+        .expect("two keys of a host");
+    let client = AndroidHttp::new().with_pins(pins);
+    let _trusted = Trusted::new();
+    let received = || {
+        java(Class::Probe, "tlsReceived", "()Ljava/lang/String;", &[]).string().unwrap_or_default()
+    };
+    received();
+    for (serial, key, answered) in [(1, 1, true), (2, 1, true), (1, 2, true), (1, 3, false)] {
+        let url = format!("https://localhost:{}/", tls_server(serial, key));
+        let request = HttpRequest::new(rustnative_core::Method::Post, url).body(b"s3cret".to_vec());
+        let outcome = block_on(client.execute(request));
+        if answered {
+            assert_eq!(outcome.expect("a pinned key").status(), 302, "{serial} of key {key}");
+            assert!(received().contains("s3cret"));
+        } else {
+            assert_eq!(shown(&outcome.expect_err("another key")), pin(key));
+            assert_eq!(received(), "", "sent to a server without a pinned key");
+        }
+    }
+}
+
+// L6-F33: a certificate from a trusted authority, but not for a pinned key.
 // The server is the witness: it says what it was sent.
 pub(super) fn a_server_without_the_pinned_certificate_is_sent_nothing(_: &Instrumentation) {
     use rustnative_core::{CertificatePins, Method};
-    let port = match java(Class::Probe, "tlsServer", "()I", &[]) {
-        crate::jni_host::Ret::Int(port) => port,
-        other => panic!("no port: {other:?}"),
-    };
+    let port = tls_server(1, 1);
     let _trusted = Trusted::new();
     let received = || {
         java(Class::Probe, "tlsReceived", "()Ljava/lang/String;", &[]).string().unwrap_or_default()
@@ -225,7 +280,7 @@ pub(super) fn a_server_without_the_pinned_certificate_is_sent_nothing(_: &Instru
     assert!(received().contains("s3cret"), "the server says what it hears");
 
     let wrong = AndroidHttp::new()
-        .with_pins(CertificatePins::new().pin("localhost", [0; 32]).expect("a host"));
+        .with_pins(CertificatePins::new().pin("localhost", [0; 32], [1; 32]).expect("a host"));
     let refused = block_on(wrong.execute(secret(Method::Get, &url))).expect_err("a wrong pin");
     let digest = shown(&refused);
     let sending = secret(Method::Post, &url).body(b"s3cret".to_vec());
@@ -249,7 +304,7 @@ pub(super) fn a_server_without_the_pinned_certificate_is_sent_nothing(_: &Instru
     // The pinned certificate is answered, and its redirect is the answer:
     // what was meant for this host does not go on to another.
     let right = AndroidHttp::new()
-        .with_pins(CertificatePins::new().pin("LOCALHOST.", digest).expect("a host"));
+        .with_pins(CertificatePins::new().pin("LOCALHOST.", digest, [1; 32]).expect("a host"));
     let moved = block_on(right.execute(secret(Method::Get, &url))).expect("an answer");
     assert_eq!(moved.status(), 302);
     assert!(received().contains("s3cret"));
@@ -278,7 +333,7 @@ impl Drop for Cache {
 // twice, not even by a client without pins, whose cached answers failed.
 pub(super) fn a_connection_is_reused_only_under_the_pins_that_approved_it(_: &Instrumentation) {
     use rustnative_core::CertificatePins;
-    let port = java(Class::Probe, "tlsServer", "()I", &[]).int();
+    let port = tls_server(1, 1);
     let _trusted = Trusted::new();
     let url = format!("https://localhost:{port}/");
     let get = |client: &AndroidHttp| {
@@ -291,7 +346,7 @@ pub(super) fn a_connection_is_reused_only_under_the_pins_that_approved_it(_: &In
     };
     let pinned = |digest| {
         AndroidHttp::new()
-            .with_pins(CertificatePins::new().pin("localhost", digest).expect("a host"))
+            .with_pins(CertificatePins::new().pin("localhost", digest, [1; 32]).expect("a host"))
     };
 
     let plain = AndroidHttp::new();

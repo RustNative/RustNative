@@ -6,12 +6,14 @@
 //! Every request runs on one HTTP thread that owns the libsoup session and
 //! its main context, so connections are reused across requests. For a host
 //! with pins ([`CertificatePins`]) the request goes out on a connection of
-//! its own: when its TLS handshake completes, the server's certificate is
-//! checked against the pins, and a mismatch cancels the request before a
-//! byte of it is written. Redirects are not followed for a pinned host, so a
-//! redirect cannot lead the request somewhere the pins do not cover. Every
-//! hop's host is looked up in the pins, as libsoup is given it, and a client
-//! with pins connects to no host it cannot look up ([`HostPins::NotPlain`]).
+//! its own: when its TLS handshake completes, the key of the server's
+//! certificate is checked against the pins, and a mismatch cancels the
+//! request before a byte of it is written. An answer that came over a
+//! connection without a pinned key, as a proxy's own does, is refused too.
+//! Redirects are not followed for a pinned host, so a redirect cannot lead
+//! the request somewhere the pins do not cover. Every hop's host is looked up
+//! in the pins, as libsoup is given it, and a client with pins connects to no
+//! host it cannot look up ([`HostPins::NotPlain`]).
 //!
 //! The request's limits (`L3-F36`) are enforced here: its time limit is a
 //! timer on the HTTP thread that cancels the request; the body is read in
@@ -30,6 +32,7 @@ use glib::translate::IntoGlib as _;
 use rustnative_core::services::Redirects;
 use rustnative_core::{
     CertificatePins, HostPins, HttpRequest, HttpResponse, HttpService, ServiceError,
+    subject_public_key_info,
 };
 use soup::prelude::*;
 
@@ -56,8 +59,8 @@ impl SoupHttp {
         Self { pins: Arc::new(CertificatePins::new()), agent: "RustNative".to_owned() }
     }
 
-    /// The service, refusing a pinned host whose certificate matches none
-    /// of its pins.
+    /// The service, refusing a pinned host whose certificate is for none of
+    /// its keys.
     #[must_use]
     pub fn with_pins(mut self, pins: CertificatePins) -> Self {
         self.pins = Arc::new(pins);
@@ -236,9 +239,9 @@ fn next_hop(
 }
 
 /// Has the TLS handshake of `message` refuse the request unless the server's
-/// certificate, by its digest, is one of `digests`. Runs on the HTTP thread
-/// as the handshake completes, before the request is written. A check that
-/// failed to run is a refusal too: nothing is sent unchecked.
+/// certificate, by its key's digest, is one of `digests`. Runs on the HTTP
+/// thread as the handshake completes, before the request is written. A check
+/// that failed to run is a refusal too: nothing is sent unchecked.
 fn check_pins(
     message: &soup::Message,
     host: String,
@@ -275,11 +278,18 @@ fn check_pins(
     );
 }
 
-/// The SHA-256 digest of the certificate the other end of `connection`
-/// presented.
+/// The digest of the key the other end of `connection` presented.
 fn presented(connection: gio::IOStream) -> Option<[u8; 32]> {
-    let certificate = connection.downcast::<gio::TlsConnection>().ok()?.peer_certificate()?;
-    sha256(&certificate.property::<Option<glib::ByteArray>>("certificate")?)
+    key_of(&connection.downcast::<gio::TlsConnection>().ok()?.peer_certificate()?)
+}
+
+fn key_of(certificate: &gio::TlsCertificate) -> Option<[u8; 32]> {
+    key_digest(&certificate.property::<Option<glib::ByteArray>>("certificate")?)
+}
+
+/// What a pin names of the certificate whose DER this is (CRY-5).
+fn key_digest(certificate: &[u8]) -> Option<[u8; 32]> {
+    sha256(subject_public_key_info(certificate).ok()?)
 }
 
 /// Sends `request` once and returns its answer's head, and the stream its
@@ -319,9 +329,9 @@ async fn exchange(
         message.set_request_body_from_bytes(None, Some(&glib::Bytes::from(request.body_bytes())));
     }
     message.add_flags(soup::MessageFlags::NO_REDIRECT);
-    if let Some(digests) = digests {
+    if let Some(digests) = &digests {
         message.add_flags(soup::MessageFlags::NEW_CONNECTION);
-        check_pins(&message, host.clone(), digests, refusal.clone(), presented);
+        check_pins(&message, host.clone(), digests.clone(), refusal.clone(), presented);
     }
     let (done, result) = tokio::sync::oneshot::channel();
     SESSION.with(soup::Session::clone).send_async(
@@ -337,6 +347,17 @@ async fn exchange(
         .await
         .map_err(|_| dropped())?
         .map_err(|error| ServiceError::new(format!("the request to {host} failed: {error}")))?;
+    // Nothing is refused above where no handshake was seen: a proxy that
+    // does not let the request through answers it itself (F-42). So the
+    // connection the answer came over is asked for its key.
+    if let Some(digests) = digests {
+        let key = message.tls_peer_certificate().as_ref().and_then(key_of);
+        if !key.is_some_and(|key| digests.contains(&key)) {
+            return Err(ServiceError::new(format!(
+                "an answer for {host} came over a connection that showed none of its pinned keys"
+            )));
+        }
+    }
     let mut headers = Vec::new();
     if let Some(received) = message.response_headers() {
         received.foreach(|name, value| headers.push((name.to_owned(), value.to_owned())));
@@ -666,7 +687,7 @@ mod tests {
 
     #[test]
     fn a_pinned_host_is_refused_over_plain_http_and_on_a_mismatch() {
-        let pins = CertificatePins::new().pin("example.com", [0; 32]).expect("a host");
+        let pins = CertificatePins::new().pin("example.com", [0; 32], [1; 32]).expect("a host");
         let http = SoupHttp::new().with_pins(pins);
         let outcome = run(http.execute(HttpRequest::get("http://example.com/")));
         assert!(outcome.is_err_and(|error| error.to_string().contains("plain HTTP")));
@@ -679,11 +700,168 @@ mod tests {
         }
     }
 
+    // L6-F33: a pin named the certificate, which every renewal changes.
+    #[test]
+    fn a_pin_names_the_key_of_a_certificate() {
+        rustnative_conformance::certificates::key_pins(key_digest);
+    }
+
+    /// A key of this test's own, made from `number`.
+    fn key(number: u8) -> p256::ecdsa::SigningKey {
+        p256::ecdsa::SigningKey::from_slice(&[number; 32]).expect("a key")
+    }
+
+    /// What pins `key`.
+    fn pin(key: &p256::ecdsa::SigningKey) -> [u8; 32] {
+        use p256::pkcs8::EncodePublicKey as _;
+        let info = key.verifying_key().to_public_key_der().expect("a public key");
+        sha256(info.as_bytes()).expect("GLib computes SHA-256")
+    }
+
+    /// A certificate for `localhost` and `key`, in PEM, with the key after it.
+    fn pem(serial: u8, key: &p256::ecdsa::SigningKey) -> String {
+        use p256::ecdsa::signature::Signer as _;
+        use p256::pkcs8::{EncodePrivateKey as _, EncodePublicKey as _, LineEnding};
+        let info = key.verifying_key().to_public_key_der().expect("a public key");
+        let certificate = rustnative_conformance::certificates::certificate(
+            "localhost",
+            serial,
+            info.as_bytes(),
+            |signed| {
+                let signature: p256::ecdsa::Signature = key.sign(signed);
+                signature.to_der().as_bytes().to_vec()
+            },
+        );
+        let private = key.to_pkcs8_pem(LineEnding::LF).expect("a private key");
+        format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n{}",
+            glib::base64_encode(&certificate),
+            private.as_str()
+        )
+    }
+
+    /// Runs `test` on a main context of this thread's own, which the client's
+    /// session, one per thread, and the test's servers share.
+    fn on_a_context<T>(test: impl Future<Output = T>) -> T {
+        let context = glib::MainContext::new();
+        context.with_thread_default(|| context.block_on(test)).expect("a context of its own")
+    }
+
+    /// Has this thread's client trust the certificates `pems`, and those
+    /// alone. The file is `name`'s, to remove at the end.
+    fn trust(name: &str, pems: &str) -> std::path::PathBuf {
+        let file =
+            std::env::temp_dir().join(format!("rustnative-{name}-{}.pem", std::process::id()));
+        std::fs::write(&file, pems).expect("a file");
+        let database = gio::TlsFileDatabase::new(&file).expect("the certificates are read");
+        SESSION.with(|session| session.set_tls_database(Some(&database)));
+        file
+    }
+
+    /// A server on this thread's context that shows the certificate `pem`,
+    /// with its port and the number of requests it has heard.
+    fn secure(pem: &str) -> (soup::Server, i32, std::rc::Rc<std::cell::Cell<u32>>) {
+        let certificate = gio::TlsCertificate::from_pem(pem).expect("a certificate");
+        let server = soup::Server::builder().tls_certificate(&certificate).build();
+        let heard = std::rc::Rc::new(std::cell::Cell::new(0));
+        let count = std::rc::Rc::clone(&heard);
+        server.add_handler(None, move |_, message, _, _| {
+            count.set(count.get() + 1);
+            message.set_status(204, None);
+        });
+        server.listen_local(0, soup::ServerListenOptions::HTTPS).expect("a port");
+        let port = server.uris().first().map_or(0, glib::Uri::port);
+        (server, port, heard)
+    }
+
+    /// A request with a body to the server at `port`.
+    fn private(port: i32) -> HttpRequest {
+        HttpRequest::new(rustnative_core::Method::Post, format!("https://localhost:{port}/"))
+            .body(b"private".to_vec())
+    }
+
+    // L6-F33: over TLS, against servers whose certificates the client trusts,
+    // so that the pins alone decide.
+    #[test]
+    fn a_renewed_certificate_and_the_backup_keys_are_answered_and_another_keys_hears_nothing() {
+        let (current, backup, other) = (key(1), key(2), key(3));
+        // (serial number, key, whether its server is to be answered by)
+        let shown =
+            [(1, &current, true), (2, &current, true), (1, &backup, true), (1, &other, false)];
+        let pems: Vec<String> = shown.iter().map(|(serial, key, _)| pem(*serial, key)).collect();
+        let trusted = trust("pins", &pems.concat());
+        let pins = CertificatePins::new()
+            .pin("localhost", pin(&current), pin(&backup))
+            .expect("two keys of a host");
+        on_a_context(async {
+            for ((serial, _, answered), pem) in shown.into_iter().zip(&pems) {
+                let (server, port, heard) = secure(pem);
+                let request = private(port);
+                // Unpinned, each is a server like any other.
+                let unpinned = send("test", &CertificatePins::new(), &request).await;
+                assert_eq!(unpinned.expect("it is trusted").status(), 204);
+                let outcome = send("test", &pins, &request).await;
+                if answered {
+                    assert_eq!(outcome.expect("a pinned key").status(), 204, "serial {serial}");
+                } else {
+                    let error = outcome.expect_err("another key").to_string();
+                    assert!(error.contains("none of its pins"), "{error}");
+                }
+                assert_eq!(heard.get(), if answered { 2 } else { 1 }, "requests heard");
+                ServerExt::disconnect(&server);
+            }
+        });
+        drop(std::fs::remove_file(&trusted));
+    }
+
+    // Review of key-pins: a pin comes on top of the system's own check, and
+    // does not stand in for it.
+    #[test]
+    fn a_pinned_key_does_not_make_a_certificate_trusted() {
+        let key = key(4);
+        let pem = pem(1, &key);
+        let pins =
+            CertificatePins::new().pin("localhost", pin(&key), [0; 32]).expect("a host's keys");
+        let trusted = on_a_context(async {
+            let (server, port, heard) = secure(&pem);
+            let outcome = send("test", &pins, &private(port)).await;
+            assert!(outcome.is_err(), "nobody vouches for it");
+            assert_eq!(heard.get(), 0, "requests heard");
+            // It was that alone: the same request, once the client trusts it.
+            let trusted = trust("untrusted", &pem);
+            let outcome = send("test", &pins, &private(port)).await;
+            assert_eq!(outcome.expect("trusted and pinned").status(), 204);
+            assert_eq!(heard.get(), 1, "requests heard");
+            ServerExt::disconnect(&server);
+            trusted
+        });
+        drop(std::fs::remove_file(&trusted));
+    }
+
+    // F-42: a check that only a handshake runs was not run where there was
+    // none, and a proxy's own answer was the pinned host's.
+    #[test]
+    fn what_a_proxy_answers_itself_is_not_the_pinned_hosts_answer() {
+        let (port, proxy) = serve(1, |_| {
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 5\r\nConnection: close\r\n\r\nproxy"
+                .to_vec()
+        });
+        let resolver =
+            gio::SimpleProxyResolver::new(Some(&format!("http://127.0.0.1:{port}")), [""; 0]);
+        SESSION.with(|session| session.set_proxy_resolver(Some(&resolver)));
+        let pins = CertificatePins::new().pin("pinned.example", [0; 32], [1; 32]).expect("a host");
+        let request = HttpRequest::get("https://pinned.example/");
+        let outcome = on_a_context(send("test", &pins, &request));
+        assert_eq!(finish(port, 0, proxy), 1, "the proxy was asked");
+        let error = outcome.expect_err("nobody showed the pinned key").to_string();
+        assert!(error.contains("none of its pinned keys"), "{error}");
+    }
+
     // U44's review A1: a host written another way than its pin was looked up
     // as one without pins, and connected to. On the first hop and on a later.
     #[test]
     fn a_client_with_pins_sends_nothing_to_a_host_it_cannot_look_up() {
-        let pins = CertificatePins::new().pin("localhost", [0; 32]).expect("a host");
+        let pins = CertificatePins::new().pin("localhost", [0; 32], [1; 32]).expect("a host");
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         listener.set_nonblocking(true).expect("a port that can be asked");
         let quiet = listener.local_addr().map_or(0, |address| address.port());
@@ -693,7 +871,7 @@ mod tests {
         let hosts =
             ["LOCALHOST.", "127%2E0%2E0%2E1", "\u{ff4c}ocalhost", "localhost\u{3002}", "127.1"];
         for host in hosts {
-            let pins = pins.clone().pin("127.0.0.1", [0; 32]).expect("a host");
+            let pins = pins.clone().pin("127.0.0.1", [0; 32], [1; 32]).expect("a host");
             let request = HttpRequest::get(format!("http://{host}:{quiet}/"));
             let error = run(SoupHttp::new().with_pins(pins).execute(request));
             let error = error.expect_err(host).to_string();
@@ -721,7 +899,7 @@ mod tests {
     // loopback has not.
     #[test]
     fn a_pinned_hosts_redirect_is_not_followed_wherever_it_is_in_the_chain() {
-        let pins = CertificatePins::new().pin("pinned.example", [0; 32]).expect("a host");
+        let pins = CertificatePins::new().pin("pinned.example", [0; 32], [1; 32]).expect("a host");
         let head = HttpResponse::new(
             302,
             vec![("Location".to_owned(), "https://elsewhere.example/".to_owned())],

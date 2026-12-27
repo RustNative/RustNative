@@ -1,16 +1,21 @@
 package dev.rustnative.android;
 
 import android.net.http.HttpResponseCache;
-import android.security.keystore.KeyGenParameterSpec;
-import android.security.keystore.KeyProperties;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
+import java.security.KeyPair;
 import java.security.KeyPairGenerator;
 import java.security.KeyStore;
+import java.security.Signature;
+import java.security.cert.Certificate;
+import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.security.spec.ECGenParameterSpec;
+import java.util.HashMap;
+import java.util.Map;
 import javax.net.ssl.HostnameVerifier;
 import javax.net.ssl.HttpsURLConnection;
 import javax.net.ssl.KeyManagerFactory;
@@ -33,22 +38,44 @@ final class RnTlsServer {
     private static final StringBuilder RECEIVED = new StringBuilder();
     /** How many connections carried a request, since the last call. */
     private static int connections;
+    /** The servers' keys, by the numbers the tests give them; made when first asked for. */
+    private static final Map<Integer, KeyPair> KEYS = new HashMap<>();
     private static SSLSocketFactory usualFactory;
     private static HostnameVerifier usualVerifier;
 
-    /** Starts the server, with a certificate made for it; its port. */
-    static int start() throws Exception {
-        KeyPairGenerator keys = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore");
-        keys.initialize(new KeyGenParameterSpec.Builder("rustnative-suite-tls", KeyProperties.PURPOSE_SIGN)
-            .setAlgorithmParameterSpec(new ECGenParameterSpec("secp256r1"))
-            .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256,
-                KeyProperties.DIGEST_SHA384, KeyProperties.DIGEST_SHA512)
-            .build());
-        keys.generateKeyPair();
-        KeyStore store = KeyStore.getInstance("AndroidKeyStore");
+    private static synchronized KeyPair key(int number) throws Exception {
+        KeyPair key = KEYS.get(number);
+        if (key == null) {
+            KeyPairGenerator keys = KeyPairGenerator.getInstance("EC");
+            keys.initialize(new ECGenParameterSpec("secp256r1"));
+            key = keys.generateKeyPair();
+            KEYS.put(number, key);
+        }
+        return key;
+    }
+
+    /** The subject public key info of key {@code number}. */
+    static byte[] publicKey(int number) throws Exception {
+        return key(number).getPublic().getEncoded();
+    }
+
+    /** Key {@code number}'s signature of {@code bytes}: ECDSA with SHA-256. */
+    static byte[] sign(int number, byte[] bytes) throws Exception {
+        Signature signature = Signature.getInstance("SHA256withECDSA");
+        signature.initSign(key(number).getPrivate());
+        signature.update(bytes);
+        return signature.sign();
+    }
+
+    /** Starts a server that shows {@code certificate}, which is for key {@code number}; its port. */
+    static int start(int number, byte[] certificate) throws Exception {
+        Certificate shown = CertificateFactory.getInstance("X.509")
+            .generateCertificate(new ByteArrayInputStream(certificate));
+        KeyStore store = KeyStore.getInstance(KeyStore.getDefaultType());
         store.load(null);
+        store.setKeyEntry("suite", key(number).getPrivate(), new char[0], new Certificate[] {shown});
         KeyManagerFactory managers = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm());
-        managers.init(store, null);
+        managers.init(store, new char[0]);
         SSLContext context = SSLContext.getInstance("TLS");
         context.init(managers.getKeyManagers(), null, null);
         final SSLServerSocket server =

@@ -18,12 +18,12 @@ use rustnative_core::{CertificatePins, HostPins, ServiceError};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(i32)]
 pub(crate) enum Verdict {
-    /// The host is pinned and this certificate is none of its pins, or what
+    /// The host is pinned and this certificate is for none of its keys, or what
     /// was connected to is not what the request names.
     Refused = 0,
     /// The host has no pins.
     Unpinned = 1,
-    /// The certificate is one of the host's pins.
+    /// The certificate is for one of the host's pinned keys.
     Allowed = 2,
 }
 
@@ -102,7 +102,8 @@ pub(crate) fn held_to<R>(pins: &Arc<CertificatePins>, pinned: bool, send: impl F
 }
 
 /// Whether the request this thread is sending may go to `host`, which it
-/// has connected to and which showed the certificate with digest `sha256`.
+/// has connected to and which showed a certificate for the key with digest
+/// `sha256`.
 pub(crate) fn verdict(host: &str, sha256: &[u8]) -> Verdict {
     SENDING.with(|sending| {
         let sending = sending.borrow();
@@ -130,7 +131,7 @@ mod tests {
     use super::{Verdict, before_connecting, held_to, verdict};
 
     fn pins(host: &str) -> CertificatePins {
-        CertificatePins::new().pin(host, [7; 32]).expect("a host")
+        CertificatePins::new().pin(host, [7; 32], [9; 32]).expect("a host")
     }
 
     // L6-F33: the pins were looked up under one reading of the URL and the
@@ -198,6 +199,7 @@ mod tests {
             held_to(&pins, asked, || verdict(host, digest))
         };
         assert_eq!(of(true, "example.com", &[7; 32]), Verdict::Allowed);
+        assert_eq!(of(true, "example.com", &[9; 32]), Verdict::Allowed, "the backup key");
         assert_eq!(of(true, "example.com", &[8; 32]), Verdict::Refused);
         assert_eq!(of(true, "example.com", &[7; 31]), Verdict::Refused);
         // Read as an unpinned host, connected to the pinned one.

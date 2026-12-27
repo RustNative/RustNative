@@ -6,8 +6,10 @@
 //! [`crate::services::Services`] holds them all, so these are above both.
 //! They are public in [`crate::services`].
 
+mod public_key;
 mod redirect;
 
+pub use public_key::subject_public_key_info;
 pub use redirect::{origin, same_origin};
 
 use std::error::Error;
@@ -394,21 +396,43 @@ pub trait HttpService: Send + Sync {
 }
 
 /// Certificate pinning as declared policy (`PLAN.md` Milestone 47, `C34`):
-/// for each pinned host, the SHA-256 digests of the certificates it may
-/// present. An [`HttpService`] that enforces pins (on Windows,
-/// `rustnative_windows::WinHttp`) refuses a connection to a pinned host whose
-/// certificate matches none of its digests, before the request body is
+/// for each pinned host, the public keys its certificate may be for, each as
+/// the SHA-256 digest of the certificate's subject public key info
+/// ([`subject_public_key_info`]). An [`HttpService`] that enforces pins (on
+/// Windows, `rustnative_windows::WinHttp`) refuses a connection to a pinned
+/// host whose certificate is for none of its keys, before the request body is
 /// sent. A host with no pins is checked by the system's trust store alone.
+///
+/// A key outlives its certificates: one renewed for the same key passes. A
+/// key can be lost all the same, so each host has at least two: the one it
+/// uses, and one that is kept elsewhere until it is needed. A server that
+/// moves to that one is still reached by every application already out.
 ///
 /// ```
 /// use rustnative_core::{CertificatePins, HostPins};
 ///
-/// let digest = [7_u8; 32];
-/// let pins = CertificatePins::new().pin("api.example.com", digest)?;
-/// assert_eq!(pins.lookup("API.example.com."), HostPins::Pinned(vec![digest]));
+/// let (key, backup) = ([7_u8; 32], [8_u8; 32]);
+/// let pins = CertificatePins::new().pin("api.example.com", key, backup)?;
+/// assert_eq!(pins.lookup("API.example.com."), HostPins::Pinned(vec![key, backup]));
 /// assert_eq!(pins.lookup("other.example.com"), HostPins::NotPinned);
 /// assert_eq!(pins.lookup("api%2Eexample.com"), HostPins::NotPlain);
 /// # Ok::<(), rustnative_core::ServiceError>(())
+/// ```
+///
+/// One key alone does not build:
+///
+/// ```compile_fail,E0061
+/// use rustnative_core::CertificatePins;
+///
+/// let pins = CertificatePins::new().pin("api.example.com", [7_u8; 32]);
+/// ```
+///
+/// The digest of the key in `server.pem`, and of a private key kept for
+/// later, which has no certificate yet:
+///
+/// ```text
+/// openssl x509 -in server.pem -noout -pubkey | openssl pkey -pubin -outform der | openssl dgst -sha256
+/// openssl pkey -in backup-key.pem -pubout -outform der | openssl dgst -sha256
 /// ```
 ///
 /// A host has one normal form here: ASCII letters in lower case, digits, `-`
@@ -419,15 +443,16 @@ pub trait HttpService: Send + Sync {
 /// host. Write an internationalized name in its ASCII form (`xn--…`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CertificatePins {
-    pins: Vec<(String, [u8; 32])>,
+    pins: Vec<(String, [[u8; 32]; 2])>,
 }
 
 /// What [`CertificatePins::lookup`] knows of a host. Matched in full by each
 /// client, so that none leaves a case out.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HostPins {
-    /// It may present only a certificate with one of these SHA-256 digests,
-    /// over TLS, and no redirect of its own is followed.
+    /// It may present only a certificate for a key with one of these SHA-256
+    /// digests ([`subject_public_key_info`]), over TLS, and no redirect of its
+    /// own is followed.
     Pinned(Vec<[u8; 32]>),
     /// It has no pins: the system's trust store decides alone.
     NotPinned,
@@ -464,16 +489,28 @@ impl CertificatePins {
         Self::default()
     }
 
-    /// Allows `host` to present the certificate whose SHA-256 digest is
-    /// `sha256` (among any others pinned for it).
+    /// Allows `host` to present a certificate for the key whose subject
+    /// public key info has the SHA-256 digest `key`, or for the one with
+    /// `backup`, which it does not use yet. Those already pinned for it stay.
     ///
     /// # Errors
     ///
-    /// `host` is not a plain host, so the pin would never apply.
-    pub fn pin(mut self, host: &str, sha256: [u8; 32]) -> Result<Self, ServiceError> {
+    /// `host` is not a plain host, so the pins would never apply; or `backup`
+    /// is `key` again, so there would be none once that key is lost.
+    pub fn pin(
+        mut self,
+        host: &str,
+        key: [u8; 32],
+        backup: [u8; 32],
+    ) -> Result<Self, ServiceError> {
         let plain = plain_host(host)
             .ok_or_else(|| ServiceError::new(format!("{host:?} is not a plain host to pin")))?;
-        self.pins.push((plain, sha256));
+        if key == backup {
+            return Err(ServiceError::new(format!(
+                "the backup pin of {host:?} is its pin again: it names another key, one not in use"
+            )));
+        }
+        self.pins.push((plain, [key, backup]));
         Ok(self)
     }
 
@@ -494,7 +531,7 @@ impl CertificatePins {
             .pins
             .iter()
             .filter(|(pinned, _)| *pinned == host)
-            .map(|(_, digest)| *digest)
+            .flat_map(|(_, digests)| *digests)
             .collect();
         if digests.is_empty() { HostPins::NotPinned } else { HostPins::Pinned(digests) }
     }
@@ -508,10 +545,10 @@ mod tests {
     // connected to.
     #[test]
     fn a_pinned_host_is_pinned_however_it_is_written() {
-        let digest = [7; 32];
+        let (key, backup) = ([7; 32], [8; 32]);
         let pins = ["api.example.com.", "[2001:DB8:0::1]", "10.0.0.1", "xn--bcher-kva.example"]
             .into_iter()
-            .try_fold(CertificatePins::new(), |pins, host| pins.pin(host, digest))
+            .try_fold(CertificatePins::new(), |pins, host| pins.pin(host, key, backup))
             .unwrap();
         assert_eq!(
             pins.hosts().collect::<Vec<_>>(),
@@ -528,7 +565,7 @@ mod tests {
             "[::ffff:10.0.0.1]",
             "XN--bcher-kva.example",
         ] {
-            assert_eq!(pins.lookup(host), HostPins::Pinned(vec![digest]), "{host}");
+            assert_eq!(pins.lookup(host), HostPins::Pinned(vec![key, backup]), "{host}");
         }
         for host in ["example.com", "x.api.example.com", "my_host", "localhost", "::1", "10.0.0.2"]
         {
@@ -558,9 +595,23 @@ mod tests {
             "010.0.0.1",
         ] {
             assert_eq!(pins.lookup(host), HostPins::NotPlain, "{host:?}");
-            assert!(CertificatePins::new().pin(host, digest).is_err(), "{host:?} pinned");
+            assert!(CertificatePins::new().pin(host, key, backup).is_err(), "{host:?} pinned");
             assert_eq!(CertificatePins::new().lookup(host), HostPins::NotPinned, "{host:?}");
         }
+    }
+
+    // L6-F33, CRY-5: with one key pinned, its loss locks every application
+    // out, and a pin given twice is one.
+    #[test]
+    fn a_host_is_pinned_to_two_keys_that_differ() {
+        let pin = |pins: CertificatePins, key, backup| {
+            pins.pin("api.example.com", [key; 32], [backup; 32])
+        };
+        let error = pin(CertificatePins::new(), 1, 1).unwrap_err().to_string();
+        assert!(error.contains("api.example.com") && error.contains("another key"), "{error}");
+        let pins = pin(CertificatePins::new(), 1, 2).and_then(|pins| pin(pins, 3, 4)).unwrap();
+        let all = [1, 2, 3, 4].map(|key| [key; 32]).to_vec();
+        assert_eq!(pins.lookup("api.example.com"), HostPins::Pinned(all));
     }
 
     #[test]

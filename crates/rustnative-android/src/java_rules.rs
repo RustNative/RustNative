@@ -147,6 +147,9 @@ fn every_https_connection_of_a_client_with_pins_is_checked_whatever_its_url_says
     ));
     // What it decides by is the host it is handed.
     assert!(http.contains("RnBridge.nativePin(host, digest)"));
+    // And the key, which a renewed certificate has too (CRY-5).
+    assert!(http.contains("byte[] key = leaf.getPublicKey().getEncoded();"));
+    assert!(http.contains("getInstance(\"SHA-256\").digest(key);"));
 }
 
 // Core's log takes a URL's secrets out of a line; one written past it, from

@@ -21,7 +21,7 @@ pub use url_policy::UrlPolicy;
 pub use crate::contracts::{
     CREDENTIAL_HEADERS, CertificatePins, ExtensionMethod, HostPins, HttpRequest, HttpResponse,
     HttpService, Method, Redirects, ServiceError, check_header, is_credential_header, origin,
-    same_origin,
+    same_origin, subject_public_key_info,
 };
 
 use std::fmt;

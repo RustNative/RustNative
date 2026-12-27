@@ -1,7 +1,7 @@
 //! HTTP over `HttpsURLConnection`: the system's trust store, the
 //! application's network security config (cleartext policy, user CAs), and
-//! the system proxy. With [`CertificatePins`], the leaf certificate of
-//! the host connected to is checked against its pins during the connection
+//! the system proxy. With [`CertificatePins`], the key of the leaf certificate
+//! of the host connected to is checked against its pins during the connection
 //! (`RnHttp.connect`, `hosts.rs`), by the same SHA-256 digest the Linux and Windows
 //! backends check, so no byte of a request reaches a server that does not
 //! match — whatever the request carries, and on every hop (L6-F33). A client
@@ -50,8 +50,8 @@ impl AndroidHttp {
         Self { pins: Arc::new(CertificatePins::new()), client: 0 }
     }
 
-    /// The service, refusing a pinned host whose certificate matches none
-    /// of its pins.
+    /// The service, refusing a pinned host whose certificate is for none of
+    /// its keys.
     ///
     /// A service with pins, and its clones, reuse only connections they made
     /// themselves, and take no answer from the application's

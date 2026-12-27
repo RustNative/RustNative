@@ -29,7 +29,9 @@
 //!   backend's own test that the focus is seen as fully as they allow;
 //! - **service contracts** ([`services`]) — what every implementation of a
 //!   core service promises, run against the core's fakes in
-//!   `tests/services_fake.rs`.
+//!   `tests/services_fake.rs`;
+//! - **certificate pins** ([`certificates`]) — what a backend that enforces
+//!   them makes of a server's certificate: a pin names its public key.
 //!
 //! # Migration (layer-solidity U38)
 //!
@@ -95,6 +97,7 @@
 #![deny(missing_docs)]
 
 pub mod builder_cases;
+pub mod certificates;
 pub mod gaps;
 pub mod host;
 pub mod macro_cases;

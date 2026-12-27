@@ -34,6 +34,8 @@ rustnative-style.workspace = true
 # `ffi_entries.rs` checks the interop generator's output, not its source text.
 rustnative-interop.workspace = true
 proptest = "1"
+# The digests `tests/certificate_pins.rs` compares.
+sha2 = "0.10"
 # What `tests/a11y_lint.rs` mounts: the component library and the examples.
 # By path alone, so the published manifest leaves them out.
 rustnative-components = { path = "../rustnative-components" }
