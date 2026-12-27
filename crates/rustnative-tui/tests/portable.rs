@@ -277,9 +277,9 @@ fn a_terminal_advertises_no_surface_beyond_its_screen() {
 #[test]
 fn the_escape_hatch_reaches_the_platform_and_the_terminal() {
     use rustnative_core::Platform;
-    let platform = rustnative_tui::TuiPlatform::new().with_app_id("hatch");
+    let platform = rustnative_tui::TuiPlatform::new().with_app_id("com.example.hatch").unwrap();
     let extension = platform.native_extension().downcast_ref::<rustnative_tui::TuiPlatform>();
-    assert_eq!(extension.and_then(rustnative_tui::TuiPlatform::app_id), Some("hatch"));
+    assert_eq!(extension.and_then(rustnative_tui::TuiPlatform::app_id), Some("com.example.hatch"));
     let mut harness = TuiHarness::launch(common::window("e"), 20, 4, || Colored);
     harness.session_mut().terminal_mut().resize(30, 6);
     assert_eq!(

@@ -2,6 +2,7 @@
 
 #[cfg(windows)]
 use rustnative_core::Capability;
+use rustnative_core::app_id::InvalidAppId;
 use rustnative_core::{Application, Platform, PlatformCapabilities};
 
 use crate::Error;
@@ -37,12 +38,16 @@ impl WindowsPlatform {
     /// front, and exits. The first launch's own URL, if any, is delivered
     /// the same way once its windows exist.
     ///
-    /// Use the same id as `FileStateStore::for_app` (Windows); a reverse
-    /// domain name (`com.example.notes`) is conventional.
-    #[must_use]
-    pub fn with_app_id(mut self, app_id: impl Into<String>) -> Self {
-        self.app_id = Some(app_id.into());
-        self
+    /// Use the same id as `FileStateStore::for_app` (Windows): a reverse
+    /// domain name (`com.example.notes`).
+    ///
+    /// # Errors
+    ///
+    /// `app_id` is not a reverse domain name of ASCII letters, digits, `-`,
+    /// and `_` ([`rustnative_core::app_id::check`]).
+    pub fn with_app_id(mut self, app_id: impl Into<String>) -> Result<Self, InvalidAppId> {
+        self.app_id = Some(rustnative_core::app_id::checked(app_id)?);
+        Ok(self)
     }
 
     /// The application id, if one was set.
@@ -264,6 +269,17 @@ mod tests {
     use rustnative_core::capability::{AcceleratorKind, SurfaceKind};
 
     use super::*;
+
+    // L6-F56
+    #[test]
+    fn an_id_the_host_refuses_is_refused_here_too() {
+        for id in ["", "notes", "../x.y", r"C:\x.y", "con.example", "a/b.c"] {
+            let error = WindowsPlatform::new().with_app_id(id).unwrap_err();
+            assert!(error.to_string().contains(&format!("{id:?}")), "{error}");
+        }
+        let platform = WindowsPlatform::new().with_app_id("com.example.notes").unwrap();
+        assert_eq!(platform.app_id(), Some("com.example.notes"));
+    }
 
     /// Each capability this backend advertises, and the test that shows it
     /// works: its file's text, and its name.

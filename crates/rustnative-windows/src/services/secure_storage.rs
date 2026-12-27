@@ -41,7 +41,9 @@ pub struct WindowsSecureStorage {
 }
 
 impl WindowsSecureStorage {
-    /// The store for application `app` (its id).
+    /// The store for application `app` (its id). It is taken as it is: give
+    /// one that [`rustnative_core::app_id::check`] accepts. With a `/` in it,
+    /// two applications can share a credential, which is named `app/secret`.
     #[must_use]
     pub fn new(app: &str) -> Self {
         Self { app: app.to_owned() }

@@ -42,7 +42,7 @@ entry; the desktop `main.rs` calls the same function:
 // src/lib.rs
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut application = Application::new(Root::new(()), Window::new("Notes", Size::new(640, 400)));
-    HostPlatform::new().with_app_id(APP_ID).run(&mut application)?;
+    HostPlatform::new().with_app_id(APP_ID)?.run(&mut application)?;
     Ok(())
 }
 

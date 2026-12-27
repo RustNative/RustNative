@@ -96,6 +96,12 @@
 //! - A window whose component answers a close request with `keep_open` stays
 //!   open, whatever asked for the close.
 //!
+//! # Migration (2026-12, U51)
+//!
+//! - `WindowsPlatform::with_app_id` returns a `Result`, as `AppIdentity::new`
+//!   does: add `?`. It and `FileStateStore::for_app` take a reverse domain
+//!   name (`com.example.notes`) and nothing else.
+//!
 //! # Migration (2026-12, U15b)
 //!
 //! - `register_mapper` takes the application's proof of its thread first:

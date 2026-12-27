@@ -1,9 +1,15 @@
 //! The application id's grammar, checked in one place: `rustnative.toml`'s
-//! `app.id` (the CLI) and `rustnative_host::AppIdentity` (the running
-//! application) both call [`check`], so a project the CLI accepts never
-//! fails to start, and an id the application runs with is always a single
-//! plain folder name — it names the state, crash, and secure-storage folders
-//! and the single-instance key (L5-F1).
+//! `app.id` (the CLI), `rustnative_host::AppIdentity` (the running
+//! application), and what takes an id directly — each platform's
+//! `with_app_id`, `FileStateStore::for_app` of the desktop backends, and the
+//! terminal's `state_directory` — all call [`check`]. So a project the CLI
+//! accepts never fails to start, and an id the application runs with is
+//! always a single plain folder name: it names the state and crash folders,
+//! the stored secrets, and the single-instance key (L5-F1, L6-F56).
+//!
+//! Not checked is the id an application itself gives to the secure stores'
+//! `new`, which take any text, and to `crash::install`, which takes any plain
+//! folder name. `rustnative_host` gives them an identity's id.
 
 /// The longest id: a folder name on every file system the backends use,
 /// and short enough for the longest name built from it — the Windows
@@ -38,6 +44,35 @@ pub fn check(id: &str) -> Result<(), &'static str> {
         return Err("starts with a name Windows reserves for a device (`con`, `nul`, `com1`, …)");
     }
     Ok(())
+}
+
+/// An application id that [`check`] refused, and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvalidAppId {
+    id: String,
+    reason: &'static str,
+}
+
+impl std::fmt::Display for InvalidAppId {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "the application id {:?} {}", self.id, self.reason)
+    }
+}
+
+impl std::error::Error for InvalidAppId {}
+
+/// `id`, if [`check`] accepts it: how everything that is given an
+/// application id takes it.
+///
+/// # Errors
+///
+/// `id` is no reverse domain name an application can be keyed by.
+pub fn checked(id: impl Into<String>) -> Result<String, InvalidAppId> {
+    let id = id.into();
+    match check(&id) {
+        Ok(()) => Ok(id),
+        Err(reason) => Err(InvalidAppId { id, reason }),
+    }
 }
 
 #[cfg(test)]

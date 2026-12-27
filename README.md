@@ -1234,7 +1234,7 @@ The store is set once, on `Services` (`FileStateStore::for_app(id)` on
 Windows: crash-safe, atomic writes under `%LOCALAPPDATA%`). Writes are
 flushed after a moment of quiet, before `Lifecycle::Suspending` and
 `Lifecycle::Terminating` are delivered, and when the last window closes.
-`WindowsPlatform::new().with_app_id(id)` makes the application
+`WindowsPlatform::new().with_app_id(id)?` makes the application
 single-instance: a second launch hands its URL to the running one.
 
 ## The `rustnative` command

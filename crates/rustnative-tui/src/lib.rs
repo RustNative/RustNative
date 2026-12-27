@@ -111,6 +111,11 @@
 //! scrolled too where its content was longer than it. The outermost one
 //! still does, whatever its overflow, for a person cannot always make a
 //! terminal larger.
+//!
+//! Since U51, [`TuiPlatform::with_app_id`] returns a `Result`, as
+//! `AppIdentity::new` does: add `?`. It, [`services()`] and
+//! [`services::state_directory`] take a reverse domain name
+//! (`com.example.notes`) and nothing else.
 #![deny(missing_docs)]
 
 pub mod color;

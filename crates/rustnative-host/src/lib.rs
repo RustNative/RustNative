@@ -64,6 +64,9 @@
 //! - An Android application's entry is `rustnative_host::export_main!`. The
 //!   macro in `rustnative_android` is the same one and still works; an
 //!   application that names that crate for nothing else can drop it.
+//! - `HostPlatform::with_app_id` returns a `Result`, as `AppIdentity::new`
+//!   does (L6-F56): add `?`. [`platform`] and [`run`] take an identity that
+//!   was checked already.
 //!
 //! The browser is not a host here: a web application is pages and islands
 //! served by `rustnative-server`, and its capabilities are the browser's
@@ -106,11 +109,7 @@ impl AppIdentity {
         id: impl Into<String>,
         display_name: impl Into<String>,
     ) -> Result<Self, InvalidAppId> {
-        let id = id.into();
-        match rustnative_core::app_id::check(&id) {
-            Ok(()) => Ok(Self { id, display_name: display_name.into() }),
-            Err(reason) => Err(InvalidAppId { id, reason }),
-        }
+        Ok(Self { id: rustnative_core::app_id::checked(id)?, display_name: display_name.into() })
     }
 
     /// The application's id.
@@ -120,20 +119,7 @@ impl AppIdentity {
     }
 }
 
-/// An application id [`AppIdentity::new`] refused, and why.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvalidAppId {
-    id: String,
-    reason: &'static str,
-}
-
-impl fmt::Display for InvalidAppId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "the application id {:?} {}", self.id, self.reason)
-    }
-}
-
-impl std::error::Error for InvalidAppId {}
+pub use rustnative_core::app_id::InvalidAppId;
 
 #[cfg(target_os = "windows")]
 pub use rustnative_windows::WindowsPlatform as HostPlatform;
@@ -170,10 +156,14 @@ impl NoBackend {
     }
 
     /// The same signature as every backend's.
-    #[must_use]
-    pub fn with_app_id(mut self, app_id: impl Into<String>) -> Self {
-        self.app_id = Some(app_id.into());
-        self
+    ///
+    /// # Errors
+    ///
+    /// `app_id` is not a reverse domain name
+    /// ([`rustnative_core::app_id::check`]).
+    pub fn with_app_id(mut self, app_id: impl Into<String>) -> Result<Self, InvalidAppId> {
+        self.app_id = Some(rustnative_core::app_id::checked(app_id)?);
+        Ok(self)
     }
 
     /// The application id, if one was set.
@@ -224,8 +214,13 @@ impl Platform for NoBackend {
 /// The backend for this target, identified as `app` (which makes a desktop
 /// application single-instance).
 #[must_use]
+#[allow(
+    clippy::expect_used,
+    clippy::missing_panics_doc,
+    reason = "`AppIdentity::new` made the check that `with_app_id` makes"
+)]
 pub fn platform(app: &AppIdentity) -> HostPlatform {
-    HostPlatform::new().with_app_id(app.id.clone())
+    HostPlatform::new().with_app_id(&app.id).expect("an identity's id is valid")
 }
 
 /// Runs `application` on this target's backend.
@@ -274,8 +269,13 @@ pub fn services(app: &AppIdentity) -> Result<Services, ServiceError> {
 /// system's GUI backend, which a server or a console without a desktop does
 /// not have.
 #[must_use]
+#[allow(
+    clippy::expect_used,
+    clippy::missing_panics_doc,
+    reason = "`AppIdentity::new` made the check that `with_app_id` makes"
+)]
 pub fn terminal(app: &AppIdentity) -> rustnative_tui::TuiPlatform {
-    rustnative_tui::TuiPlatform::new().with_app_id(app.id.clone())
+    rustnative_tui::TuiPlatform::new().with_app_id(&app.id).expect("an identity's id is valid")
 }
 
 /// Whether this run was asked to be a terminal application:

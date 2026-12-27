@@ -5,6 +5,7 @@ use std::any::Any;
 use std::fmt;
 use std::sync::Arc;
 
+use rustnative_core::app_id::InvalidAppId;
 use rustnative_core::{Application, Platform, PlatformCapabilities, SystemClock};
 use rustnative_drawlist::GridMapping;
 
@@ -90,10 +91,14 @@ impl TuiPlatform {
     }
 
     /// The same signature as every backend's.
-    #[must_use]
-    pub fn with_app_id(mut self, app_id: impl Into<String>) -> Self {
-        self.app_id = Some(app_id.into());
-        self
+    ///
+    /// # Errors
+    ///
+    /// `app_id` is not a reverse domain name of ASCII letters, digits, `-`,
+    /// and `_` ([`rustnative_core::app_id::check`]).
+    pub fn with_app_id(mut self, app_id: impl Into<String>) -> Result<Self, InvalidAppId> {
+        self.app_id = Some(rustnative_core::app_id::checked(app_id)?);
+        Ok(self)
     }
 
     /// The application id, if one was set.
@@ -211,5 +216,21 @@ impl Platform for TuiPlatform {
 
     fn native_extension(&self) -> &dyn Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // L6-F56
+    #[test]
+    fn an_id_the_host_refuses_is_refused_here_too() {
+        for id in ["", "notes", "../x.y", r"C:\x.y", "con.example", "a/b.c"] {
+            let error = TuiPlatform::new().with_app_id(id).unwrap_err();
+            assert!(error.to_string().contains(&format!("{id:?}")), "{error}");
+        }
+        let platform = TuiPlatform::new().with_app_id("com.example.notes").unwrap();
+        assert_eq!(platform.app_id(), Some("com.example.notes"));
     }
 }

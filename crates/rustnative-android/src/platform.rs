@@ -1,5 +1,6 @@
 //! The `Platform` entry point this backend exposes to `rustnative_core`.
 
+use rustnative_core::app_id::InvalidAppId;
 use rustnative_core::{Application, Platform, PlatformCapabilities};
 
 use crate::Error;
@@ -34,10 +35,14 @@ impl AndroidPlatform {
     /// package is single-instance by construction and its identity is the
     /// package name fixed at build time (`rustnative.toml`'s `app.id`), so
     /// the id is recorded for [`Self::app_id`] and changes nothing else.
-    #[must_use]
-    pub fn with_app_id(mut self, app_id: impl Into<String>) -> Self {
-        self.app_id = Some(app_id.into());
-        self
+    ///
+    /// # Errors
+    ///
+    /// `app_id` is not a reverse domain name of ASCII letters, digits, `-`,
+    /// and `_` ([`rustnative_core::app_id::check`]).
+    pub fn with_app_id(mut self, app_id: impl Into<String>) -> Result<Self, InvalidAppId> {
+        self.app_id = Some(rustnative_core::app_id::checked(app_id)?);
+        Ok(self)
     }
 
     /// The application id, if one was set.

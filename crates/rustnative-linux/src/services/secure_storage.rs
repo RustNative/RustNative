@@ -74,7 +74,9 @@ pub struct LinuxSecureStorage {
 }
 
 impl LinuxSecureStorage {
-    /// The store for application `app` (its id).
+    /// The store for application `app` (its id). It is taken as it is: give
+    /// one that [`rustnative_core::app_id::check`] accepts, as everything else
+    /// that is given the id asks for.
     #[must_use]
     pub fn new(app: &str) -> Self {
         Self { app: app.to_owned(), service: SERVICE }

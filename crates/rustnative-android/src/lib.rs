@@ -141,6 +141,8 @@
 //!   that aligns such a view with `setGravity` alone calls
 //!   `setTextAlignment(View.TEXT_ALIGNMENT_GRAVITY)` too. A text field still
 //!   goes by what is typed into it.
+//! - **`AndroidPlatform::with_app_id`** returns a `Result`, as
+//!   `AppIdentity::new` does: add `?`.
 #![deny(missing_docs)]
 // The portable half (mapping tables, unit and style computation) is what
 // the Android build calls; on another host only its tests do.

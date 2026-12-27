@@ -44,8 +44,8 @@ impl FileStateStore {
     /// `app_id` is no such name, `LOCALAPPDATA` is not set, or the folder
     /// could not be created.
     pub fn for_app(app_id: &str) -> Result<Self, ServiceError> {
-        rustnative_core::app_id::check(app_id)
-            .map_err(|why| ServiceError::new(format!("the application id `{app_id}` {why}")))?;
+        let app_id = rustnative_core::app_id::checked(app_id)
+            .map_err(|error| ServiceError::new(error.to_string()))?;
         let base = std::env::var_os("LOCALAPPDATA")
             .ok_or_else(|| ServiceError::new("LOCALAPPDATA is not set"))?;
         Self::in_directory(Path::new(&base).join(app_id).join("state"))

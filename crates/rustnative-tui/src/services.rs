@@ -355,17 +355,11 @@ impl SystemService for TerminalSystem {
 ///
 /// # Errors
 ///
-/// `app_id` is not a usable folder name, or no base folder is known.
+/// `app_id` is not a reverse domain name
+/// ([`rustnative_core::app_id::check`]), or no base folder is known.
 pub fn state_directory(app_id: &str) -> Result<PathBuf, ServiceError> {
-    let valid = !app_id.is_empty()
-        && app_id != "."
-        && app_id != ".."
-        && !app_id.chars().any(|c| {
-            c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-        });
-    if !valid {
-        return Err(ServiceError::new(format!("`{app_id}` is not a usable application id")));
-    }
+    let app_id = rustnative_core::app_id::checked(app_id)
+        .map_err(|error| ServiceError::new(error.to_string()))?;
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
@@ -478,7 +472,10 @@ mod tests {
     fn state_lives_where_the_desktop_backends_keep_it() {
         let path = state_directory("com.example.tui").unwrap();
         assert!(path.ends_with(std::path::Path::new("com.example.tui").join("state")));
-        assert!(state_directory("../escape").is_err());
+        // L5-F1: what the host refuses, a direct call refuses too.
+        for id in ["../escape", "notes", "con.example"] {
+            assert!(state_directory(id).is_err(), "{id:?} must be refused");
+        }
     }
 
     fn poll_once<F: Future + ?Sized>(future: Pin<&mut F>) -> Option<F::Output> {

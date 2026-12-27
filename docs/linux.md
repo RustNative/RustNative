@@ -44,7 +44,7 @@ use rustnative_linux::{LinuxPlatform as HostPlatform, run_catalogue};
 #[cfg(not(target_os = "linux"))]
 use rustnative_windows::{WindowsPlatform as HostPlatform, run_catalogue};
 
-HostPlatform::new().with_app_id(APP_ID).run(&mut application)?;
+HostPlatform::new().with_app_id(APP_ID)?.run(&mut application)?;
 ```
 
 `with_app_id` matters more on Linux than anywhere else: the id is the

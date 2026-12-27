@@ -78,6 +78,12 @@
 //! - A notification's body is text: markup in it is shown, not read.
 //! - `Capability::Storage` is advertised.
 //!
+//! # Migration (2026-12, U51)
+//!
+//! - `LinuxPlatform::with_app_id` returns a `Result`, as `AppIdentity::new`
+//!   does: add `?`. It and `FileStateStore::for_app` take a reverse domain
+//!   name (`com.example.Notes`) and nothing else.
+//!
 //! # Migration (2026-12, U15b)
 //!
 //! - `register_mapper` takes the application's proof of its thread first:
