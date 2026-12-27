@@ -81,6 +81,12 @@
 //!   direction its module starts in. A module and the page it runs on are of
 //!   one build, so both sides change together.
 //!
+//! From the versions before the typed errors (2026-12):
+//!
+//! - [`fonts::Font::subset`] and `face` return a [`fonts::FontError`], and
+//!   [`request::form_pairs`], `from_pairs` and `query_as` a
+//!   [`request::FormError`].
+//!
 //! From the versions before layer-solidity U41b:
 //!
 //! - **A focusable node with the accessibility role `TextInput` that is no

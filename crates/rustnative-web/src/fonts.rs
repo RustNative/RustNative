@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use rustnative_core::AppError;
 use rustnative_style::web::css_string;
 use skrifa::instance::{LocationRef, Size};
 use skrifa::{FontRef, MetadataProvider, Tag};
@@ -161,8 +162,8 @@ fn checksum(data: &[u8]) -> u32 {
 
 /// `font` with `extra` tables added, its directory, padding, and checksums
 /// rewritten.
-fn with_tables(font: &[u8], extra: Vec<([u8; 4], Vec<u8>)>) -> Result<Vec<u8>, String> {
-    let broken = || "the subset font is malformed".to_owned();
+fn with_tables(font: &[u8], extra: Vec<([u8; 4], Vec<u8>)>) -> Result<Vec<u8>, FontError> {
+    let broken = || FontError::MalformedSubset;
     let read16 = |at: usize| {
         font.get(at..at + 2)
             .map(|bytes| u16::from_be_bytes([bytes[0], bytes[1]]))
@@ -248,6 +249,42 @@ fn face_css(family: &str, weight: u16, url: &str, measures: &str) -> String {
     )
 }
 
+/// Why a font cannot be served.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FontError {
+    /// The bytes are not a TrueType or OpenType font.
+    NotAFont(AppError),
+    /// It could not be reduced to the glyphs asked for.
+    NotSubset(AppError),
+    /// What it was reduced to is not a font.
+    MalformedSubset,
+}
+
+impl FontError {
+    fn not_a_font(error: skrifa::raw::ReadError) -> Self {
+        Self::NotAFont(error.into())
+    }
+}
+
+impl std::fmt::Display for FontError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAFont(error) | Self::NotSubset(error) => write!(f, "{error}"),
+            Self::MalformedSubset => f.write_str("the subset font is malformed"),
+        }
+    }
+}
+
+impl std::error::Error for FontError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::NotAFont(error) | Self::NotSubset(error) => Some(error.as_error()),
+            Self::MalformedSubset => None,
+        }
+    }
+}
+
 impl Font {
     /// `bytes` (TrueType or OpenType) as family `family` at `weight`.
     ///
@@ -258,9 +295,9 @@ impl Font {
         family: impl Into<String>,
         weight: u16,
         bytes: impl Into<Arc<[u8]>>,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, FontError> {
         let bytes = bytes.into();
-        FontRef::new(&bytes).map_err(|error| error.to_string())?;
+        FontRef::new(&bytes).map_err(FontError::not_a_font)?;
         Ok(Self { family: family.into(), weight, bytes })
     }
 
@@ -270,8 +307,8 @@ impl Font {
     /// # Errors
     ///
     /// The font could not be subset.
-    pub fn subset(&self, text: &str) -> Result<Vec<u8>, String> {
-        let font = FontRef::new(&self.bytes).map_err(|error| error.to_string())?;
+    pub fn subset(&self, text: &str) -> Result<Vec<u8>, FontError> {
+        let font = FontRef::new(&self.bytes).map_err(FontError::not_a_font)?;
         let charmap = font.charmap();
         let mut remapper = subsetter::GlyphRemapper::new();
         remapper.remap(0);
@@ -284,8 +321,8 @@ impl Font {
                 Some((character, remapper.remap(glyph)))
             })
             .collect();
-        let subset =
-            subsetter::subset(&self.bytes, 0, &remapper).map_err(|error| format!("{error:?}"))?;
+        let subset = subsetter::subset(&self.bytes, 0, &remapper)
+            .map_err(|error| FontError::NotSubset(error.into()))?;
         // The subsetter writes fonts for documents that address glyphs
         // directly; a browser maps characters, and requires OS/2.
         let mut extra = vec![(*b"cmap", cmap(&characters))];
@@ -300,11 +337,11 @@ impl Font {
     /// # Errors
     ///
     /// The font could not be subset.
-    pub fn face(&self, text: &str, base: &str) -> Result<FontFace, String> {
+    pub fn face(&self, text: &str, base: &str) -> Result<FontFace, FontError> {
         let bytes = self.subset(text)?;
         let url =
             format!("{base}f/{}.ttf", crate::hash::class_name("", &crate::png::base64(&bytes)));
-        let font = FontRef::new(&self.bytes).map_err(|error| error.to_string())?;
+        let font = FontRef::new(&self.bytes).map_err(FontError::not_a_font)?;
         let metrics = font.metrics(Size::unscaled(), LocationRef::default());
         let units = f64::from(metrics.units_per_em);
         let average = average_width(&font);
@@ -326,6 +363,14 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
+
+    // ERR-1
+    #[test]
+    fn bytes_that_are_no_font_are_refused_with_the_readers_own_error() {
+        let error = Font::new("Brand", 400, *b"<html>not found</html>").err();
+        let Some(FontError::NotAFont(cause)) = error else { panic!("{error:?}") };
+        assert!(cause.as_error().is::<skrifa::raw::ReadError>(), "{cause:?}");
+    }
 
     // L7-F17
     #[test]

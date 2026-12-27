@@ -418,7 +418,7 @@ type Response = (u16, Vec<(String, String)>, Vec<u8>);
 /// It is not a reply: not JSON, or a status or a body that cannot be read.
 /// What the host makes of those is not documented; an empty `200` would hide
 /// the mistake.
-pub fn http_response(reply: &[u8]) -> std::result::Result<Response, String> {
+pub(crate) fn http_response(reply: &[u8]) -> std::result::Result<Response, String> {
     let json: Value = serde_json::from_slice(reply).map_err(|error| {
         let why = rustnative_core::log::json_error(&error);
         format!("the function's reply is not JSON: {why}")

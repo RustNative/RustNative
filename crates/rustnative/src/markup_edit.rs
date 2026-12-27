@@ -560,7 +560,7 @@ pub fn remove_element(text: &str, element: &ElementRange) -> Edit {
     clippy::string_slice,
     reason = "element offsets come from `scan`, so they are char boundaries"
 )]
-pub fn insert_element(
+pub(crate) fn insert_element(
     text: &str,
     parent: &ElementRange,
     index: usize,
@@ -596,7 +596,7 @@ pub fn insert_element(
     clippy::string_slice,
     reason = "element offsets come from `scan`, so they are char boundaries"
 )]
-pub fn move_element(
+pub(crate) fn move_element(
     text: &str,
     element: &ElementRange,
     parent: &ElementRange,

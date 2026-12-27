@@ -343,7 +343,11 @@ impl crate::ServerApp {
     /// # Errors
     ///
     /// The font could not be subset.
-    pub fn font(self, font: &rustnative_web::fonts::Font, text: &str) -> Result<Self, String> {
+    pub fn font(
+        self,
+        font: &rustnative_web::fonts::Font,
+        text: &str,
+    ) -> Result<Self, rustnative_web::fonts::FontError> {
         let ascii: String = (' '..='~').collect();
         let face = font.face(&format!("{ascii}{text}"), "/_rn/")?;
         self.web.fonts.lock().unwrap_or_else(PoisonError::into_inner).push(Arc::new(face));

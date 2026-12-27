@@ -158,7 +158,7 @@ pub fn class_at(text: &str, string: ClassString, offset: usize) -> (String, Stri
 ///
 /// The style file's mistake, at its position: the default theme in its
 /// place would call the project's own classes unknown (L10-F29).
-pub fn vocabulary_for(path: &Path) -> Result<Vocabulary, String> {
+pub(crate) fn vocabulary_for(path: &Path) -> Result<Vocabulary, String> {
     crate::markup::crate_folder(path).map_or_else(
         || Ok(Vocabulary::defaults()),
         |project| crate::markup::vocabulary(project).map_err(|error| error.to_string()),
@@ -317,7 +317,7 @@ pub fn narrow(text: &str, diagnostic: &Value) -> Option<Value> {
 /// # Errors
 ///
 /// The request names no element, or the edit cannot be made.
-pub fn structural(
+pub(crate) fn structural(
     method: &str,
     params: &Value,
     text: &str,

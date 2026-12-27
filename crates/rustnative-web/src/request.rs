@@ -191,7 +191,7 @@ impl RequestInfo {
     /// # Errors
     ///
     /// A parameter is missing or does not parse as its field's type.
-    pub fn query_as<T: DeserializeOwned>(&self) -> Result<T, String> {
+    pub fn query_as<T: DeserializeOwned>(&self) -> Result<T, FormError> {
         from_pairs(form_pairs(&self.query)?)
     }
 }
@@ -203,22 +203,45 @@ impl RequestInfo {
 /// be sent as JSON.
 pub const MAX_FIELDS: usize = 1000;
 
+/// Why a query string or a form body was not read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum FormError {
+    /// It has more than [`MAX_FIELDS`] fields.
+    TooManyFields,
+    /// A field is missing, or a value is not its field's type: which, and
+    /// why. It may quote the value, which a person may have typed: it is
+    /// for whoever sent it, not for a log.
+    Mismatch(String),
+}
+
+impl std::fmt::Display for FormError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::TooManyFields => write!(f, "more than {MAX_FIELDS} fields"),
+            Self::Mismatch(why) => f.write_str(why),
+        }
+    }
+}
+
+impl std::error::Error for FormError {}
+
 /// Decodes `application/x-www-form-urlencoded` text (a query string, a
 /// form body) into its pairs, in order.
 ///
 /// # Errors
 ///
 /// It has more than [`MAX_FIELDS`] fields.
-pub fn form_pairs(text: &str) -> Result<Vec<(String, String)>, String> {
+pub fn form_pairs(text: &str) -> Result<Vec<(String, String)>, FormError> {
     pairs_of(text.split('&'))
 }
 
 /// [`form_pairs`] of the text's `fields`, none looked at past the refusal.
-fn pairs_of<'a>(fields: impl Iterator<Item = &'a str>) -> Result<Vec<(String, String)>, String> {
+fn pairs_of<'a>(fields: impl Iterator<Item = &'a str>) -> Result<Vec<(String, String)>, FormError> {
     let mut pairs = Vec::new();
     for pair in fields.filter(|pair| !pair.is_empty()) {
         if pairs.len() == MAX_FIELDS {
-            return Err(format!("more than {MAX_FIELDS} fields"));
+            return Err(FormError::TooManyFields);
         }
         let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
         pairs.push((decode(key), decode(value)));
@@ -234,11 +257,12 @@ fn pairs_of<'a>(fields: impl Iterator<Item = &'a str>) -> Result<Vec<(String, St
 /// # Errors
 ///
 /// A field is missing, or a value does not parse as its type.
-pub fn from_pairs<T: DeserializeOwned>(pairs: Vec<(String, String)>) -> Result<T, String> {
+pub fn from_pairs<T: DeserializeOwned>(pairs: Vec<(String, String)>) -> Result<T, FormError> {
     let map = serde::de::value::MapDeserializer::new(
         grouped(pairs).into_iter().map(|(key, values)| (key, Text(values))),
     );
-    T::deserialize(map).map_err(|error: serde::de::value::Error| error.to_string())
+    T::deserialize(map)
+        .map_err(|error: serde::de::value::Error| FormError::Mismatch(error.to_string()))
 }
 
 /// The values of each name, names in the order they first come. Grouped
@@ -468,7 +492,12 @@ mod tests {
             request.query_as::<Search>().unwrap(),
             Search { q: "x".into(), page: 1, exact: false, tag: None }
         );
-        assert!(RequestInfo::get("/search?q=x&page=first").query_as::<Search>().is_err());
+        // ERR-1: which of the two, and the value in the text alone.
+        let error = RequestInfo::get("/search?q=x&page=first").query_as::<Search>().unwrap_err();
+        assert!(matches!(error, FormError::Mismatch(_)), "{error}");
+        assert!(std::error::Error::source(&error).is_none(), "{error:?}");
+        let error = form_pairs(&"a=1&".repeat(MAX_FIELDS + 1)).unwrap_err();
+        assert_eq!(error, FormError::TooManyFields);
         // A number-looking value where text is wanted is still text.
         let request = RequestInfo::get("/search?q=42&page=1&tag=7");
         assert_eq!(request.query_as::<Search>().unwrap().q, "42");

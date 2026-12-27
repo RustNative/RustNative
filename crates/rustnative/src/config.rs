@@ -52,7 +52,15 @@ impl fmt::Display for ConfigError {
     }
 }
 
-impl std::error::Error for ConfigError {}
+impl std::error::Error for ConfigError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Unreadable { cause, .. } => Some(cause),
+            Self::Malformed { cause, .. } => Some(cause),
+            Self::Invalid { .. } => None,
+        }
+    }
+}
 
 /// A project's `rustnative.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

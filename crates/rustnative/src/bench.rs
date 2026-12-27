@@ -149,7 +149,7 @@ impl BudgetFile {
     ///
     /// It is not TOML, is of another version, has a key this does not know,
     /// or makes a measurement optional without saying why.
-    pub fn read(text: &str) -> std::result::Result<Self, String> {
+    pub(crate) fn read(text: &str) -> std::result::Result<Self, String> {
         let table: toml::Table = toml::from_str(text).map_err(|error| error.to_string())?;
         // Asked first: another version's keys would be reported as mistakes.
         let schema = table.get("schema").and_then(toml::Value::as_integer);
