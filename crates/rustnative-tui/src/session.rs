@@ -1560,6 +1560,8 @@ impl<T: Terminal> Session<T> {
                 let model = self.models.get(&window);
                 let next =
                     model.and_then(|model| model.next_radio(target, key.code, key.modifiers));
+                // Nor behind a dialog that the component opened on the key.
+                let next = next.filter(|_| !self.application().has_dialog(window));
                 if let Some(next) = next {
                     self.move_focus(window, Some(next), false);
                     self.dispatch(window, Event::Toggled { target: next, on: true });

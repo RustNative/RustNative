@@ -729,8 +729,10 @@ impl HeadlessApp {
             return;
         }
         self.dispatch(Event::KeyDown { target: focused, key, modifiers });
+        // Not behind a dialog that the component opened on this key.
+        let radio = focused.filter(|_| !self.app.has_dialog(self.window));
         let tree = self.realized();
-        let next = focused.and_then(|radio| tree.next_radio(radio, key, modifiers));
+        let next = radio.and_then(|radio| tree.next_radio(radio, key, modifiers));
         if let Some(next) = next {
             self.move_focus(Some(next), false);
             self.dispatch(Event::Toggled { target: next, on: true });

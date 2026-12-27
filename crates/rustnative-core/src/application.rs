@@ -1034,6 +1034,15 @@ impl Application {
         self.windows.get(&id).map(|entry| &entry.state)
     }
 
+    /// Whether a window modal to `id` is open ([`WindowState::modal_parent`]):
+    /// until it closes a person reaches nothing in `id`. What a backend asks
+    /// before a key that a component has answered goes on to do what it does,
+    /// as the answer may have been to open a dialog.
+    #[must_use]
+    pub fn has_dialog(&self, id: WindowId) -> bool {
+        self.windows.values().any(|entry| entry.state.modal_parent() == Some(id))
+    }
+
     /// Returns mutable access to window `id`'s live state, or `None` if it
     /// is not open.
     pub fn window_state_mut(&mut self, id: WindowId) -> Option<&mut WindowState> {
@@ -1191,7 +1200,7 @@ impl Application {
         modifiers: crate::event::KeyModifiers,
         focused: Option<crate::identity::NodeId>,
     ) -> bool {
-        let covered = self.windows.values().any(|entry| entry.state.modal_parent() == Some(id));
+        let covered = self.has_dialog(id);
         let Some(entry) = self.windows.get_mut(&id) else { return false };
         let menu = entry.window.menu();
         let handled = entry.components.handle_shortcut_in(key, modifiers, focused, menu, covered);

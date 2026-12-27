@@ -3,7 +3,7 @@
 
 use std::cell::Cell;
 
-use rustnative_core::{Event, KeyCode, KeyModifiers, NodeId, TreeSnapshot, WindowState};
+use rustnative_core::{Event, KeyCode, KeyModifiers, NodeId, TreeSnapshot};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GA_ROOT, GW_ENABLEDPOPUP, GetWindow, UIS_CLEAR, UISF_HIDEACCEL, UISF_HIDEFOCUS,
@@ -87,12 +87,7 @@ pub(crate) fn choose_next_radio(
     let Some(next) = next else { return false };
     // A dialog it opened is not up before this key has been handled.
     let window = runtime.window_id;
-    let dialog = runtime.with_application(|application| {
-        application.window_ids().into_iter().any(|id| {
-            application.window_state(id).and_then(WindowState::modal_parent) == Some(window)
-        })
-    });
-    if dialog {
+    if runtime.with_application(|application| application.has_dialog(window)) {
         return false;
     }
     focus_by_key(runtime, next);

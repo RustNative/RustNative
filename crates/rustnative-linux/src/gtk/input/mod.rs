@@ -427,9 +427,11 @@ impl WindowRegistry {
         }
         self.key(window, key, modifiers, true)?;
         // Asked now: what the component did may have changed it, or taken
-        // the keyboard elsewhere. (GTK leaves it on a button that was hidden
-        // until later.)
-        if self.focused_node(window) != Some(pressed_on) {
+        // the keyboard elsewhere, as to a dialog. (GTK leaves it on a button
+        // that was hidden until later.)
+        if self.focused_node(window) != Some(pressed_on)
+            || self.with_application(|application| application.has_dialog(window))
+        {
             return Ok(true);
         }
         let next = self.next_radio(window, pressed_on, key, modifiers);

@@ -10,7 +10,7 @@ use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibleAction, ColumnStyle, Command, CommandId,
     Component, ComponentContext, Composition, EdgeInsets, Event, InputInterest, ItemExtent,
     KeyCode, KeyModifiers, LayoutStyle, Lifecycle, Node, Overflow, Shortcut, Size, SizeMode,
-    VirtualListStyle, VirtualRange, WindowRequests,
+    VirtualListStyle, VirtualRange, Window, WindowId, WindowRequests,
 };
 
 use super::{Probe, is, run, window};
@@ -63,6 +63,27 @@ pub(crate) enum Change {
     Hides,
     /// Disables the one after it.
     DisablesNext,
+    /// Opens a dialog over the window.
+    Opens,
+}
+
+/// The dialog of [`Change::Opens`].
+struct Dialog;
+
+impl Component for Dialog {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("dialog", [Node::button("ok", "OK")])
+    }
+    fn update(&mut self, _: Event) {}
 }
 
 /// How many radio buttons [`Scene::Rows`] has, and how high each is: three
@@ -73,7 +94,8 @@ const ROW: u32 = 48;
 /// A component that records what reaches it, for the input suites.
 pub(crate) struct Recorder {
     props: (Probe, Scene),
-    /// Answers a close request in [`Scene::Unsaved`].
+    /// Answers a close request in [`Scene::Unsaved`], and opens the dialog of
+    /// [`Change::Opens`].
     windows: Option<WindowRequests>,
     /// Whether the button was pressed, so nothing keeps the window open.
     saved: bool,
@@ -187,7 +209,10 @@ impl Component for Recorder {
                     ],
                 )
             }
-            Scene::Changes(change) => self.changes(*change),
+            Scene::Changes(change) => {
+                self.windows = Some(context.windows());
+                self.changes(*change)
+            }
             Scene::Rows => self.rows(),
             Scene::Shortcut => {
                 context.command(
@@ -243,6 +268,11 @@ impl Component for Recorder {
                 if is(target, "middle") =>
             {
                 self.changed = true;
+                let opens = self.props.1 == Scene::Changes(Change::Opens);
+                if let Some(windows) = self.windows.as_ref().filter(|_| opens) {
+                    let dialog = Window::new("Dialog", Size::new(160, 96));
+                    windows.open(Dialog, dialog, Some(WindowId::PRIMARY));
+                }
             }
             Event::VisibleRangeChanged { range, .. } => self.range = range,
             Event::Lifecycle(lifecycle) => probe.record(format!("lifecycle:{lifecycle:?}")),
@@ -418,8 +448,8 @@ pub fn arrows_choose_among_radio_buttons(host: &mut impl ConformanceHost) {
 }
 
 /// An arrow key on a radio button goes by what its component did about the
-/// key, as in a browser: from one that was disabled or removed nowhere, and
-/// past one that was disabled.
+/// key, as in a browser: from one that was disabled or removed nowhere, past
+/// one that was disabled, and nowhere behind a dialog it opened.
 ///
 /// # Panics
 ///
@@ -433,6 +463,8 @@ pub fn an_arrow_key_follows_what_its_component_did(host: &mut impl ConformanceHo
         (Change::Removes, None),
         (Change::Hides, Some("bottom")),
         (Change::DisablesNext, Some("top")),
+        // Nobody sees what is chosen behind a dialog (U51k review 6).
+        (Change::Opens, None),
     ] {
         run_scene(host, suite, Scene::Changes(change), |driver, probe| {
             for _ in 0..2 {
