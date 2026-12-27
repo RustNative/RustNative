@@ -118,13 +118,13 @@ final class RnViews {
                 view = new RnTabs(activity, tag);
                 break;
             case Rn.CHECKBOX:
-                view = toggles(new CheckBox(activity), tag);
+                view = toggles(fromTheStart(new CheckBox(activity)), tag);
                 break;
             case Rn.TOGGLE:
-                view = toggles(new Switch(activity), tag);
+                view = toggles(fromTheStart(new Switch(activity)), tag);
                 break;
             case Rn.RADIO:
-                final RadioButton radio = new RadioButton(activity);
+                final RadioButton radio = fromTheStart(new RadioButton(activity));
                 radio.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
@@ -156,8 +156,7 @@ final class RnViews {
                 break;
             case Rn.SELECT:
                 Spinner spinner = new Spinner(activity, Spinner.MODE_DROPDOWN);
-                spinner.setAdapter(new ArrayAdapter<String>(activity,
-                    android.R.layout.simple_spinner_item));
+                spinner.setAdapter(shown(activity));
                 ((ArrayAdapter<?>) spinner.getAdapter())
                     .setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
                 spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
@@ -835,9 +834,23 @@ final class RnViews {
      * field, whose caret goes where its first letter is typed, as in every
      * field of the system.
      */
-    private static TextView fromTheStart(TextView text) {
+    private static <T extends TextView> T fromTheStart(T text) {
         text.setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
         return text;
+    }
+
+    /**
+     * What a select shows of its options. The rows it drops down, and those
+     * of a list, are {@code CheckedTextView}s, which begin where their view
+     * does by their own style.
+     */
+    private static ArrayAdapter<String> shown(Context context) {
+        return new ArrayAdapter<String>(context, android.R.layout.simple_spinner_item) {
+            @Override
+            public View getView(int position, View old, ViewGroup parent) {
+                return fromTheStart((TextView) super.getView(position, old, parent));
+            }
+        };
     }
 
     /** The view's rectangle in its parent, in pixels: left, top, width, height. */

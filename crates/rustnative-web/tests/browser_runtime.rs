@@ -1040,10 +1040,12 @@ fn what_stops_scrolling_goes_back_to_its_start() {
   name: "box", shape: "b", message: null, init: null,
   update(state, event) {
     if (event.type === "VisibleRangeChanged") state.range = event.range;
-    if (event.type === "Click") state.overflow = event.target;
+    if (event.type === "Click" && event.target === "Hide") Object.assign(state, { overflow: "Clip", away: true });
+    else if (event.type === "Click" && event.target === "Show") state.away = false;
+    else if (event.type === "Click") state.overflow = event.target;
     if (event.type === "FocusGained" && event.target === "far") state.overflow = "Clip";
   },
-  view({ overflow, dir, count, range }) {
+  view({ overflow, dir, count, range, away }) {
     const sized = (width, height) => ({ ...rn.layout(), width: { Fixed: width }, height: { Fixed: height } });
     const items = [];
     for (let at = range.first; at < range.last_exclusive; at++) {
@@ -1059,7 +1061,9 @@ fn what_stops_scrolling_goes_back_to_its_start() {
     if (!count) box.children[0].col = { ...rn.containerStyle(), align_items: "End", padding: { top: 800, end: 0, bottom: 0, start: 0 } };
     box.layout.direction = dir;
     box.col = { ...rn.containerStyle(), padding: { top: 0, end: 0, bottom: 0, start: 0 }, gap: 0, overflow };
-    return rn.column("root", [rn.button("Scroll", "S"), rn.button("Clip", "C"), rn.button("Visible", "V"), box]);
+    const around = rn.column("around", [box], sized(300, 300));
+    around.hidden = Boolean(away);
+    return rn.column("root", [...["Scroll", "Clip", "Visible", "Hide", "Show"].map((key) => rn.button(key, "B")), around]);
   },
 });
 globalThis.box = () => document.getElementById("i0-box");
@@ -1079,7 +1083,14 @@ globalThis.scroll = async (by) => { box().scrollTo(box().dir === "rtl" ? -by : b
             "i": 0, "kind": "client", "name": "box", "m": "/box.js", "fresh": true,
             "s": { "overflow": "Scroll", "dir": dir, "count": count, "range": range },
         });
-        let style = format!("<style>{LAYER_ORDER}@layer rn-base{{{BASE_CSS}}}</style>");
+        // Where a page is asked for a width, the sheet stops the box by it.
+        let media = if path.starts_with("/media") {
+            "@media (max-width: 500px) { #i0-box { overflow: hidden } } \
+             @media (min-width: 1200px) { #i0-box { overflow: visible } }"
+        } else {
+            ""
+        };
+        let style = format!("<style>{LAYER_ORDER}@layer rn-base{{{BASE_CSS}}}{media}</style>");
         site.page(path, &style, &[island]);
         site.open(path)
     };
@@ -1101,6 +1112,18 @@ globalThis.scroll = async (by) => { box().scrollTo(box().dir === "rtl" ? -by : b
                 ))
                 .unwrap();
             assert_eq!(seen, json!([[300, 300], [0, 0], [0, 0]]), "{dir} {overflow}");
+        }
+        // In a container that is hidden by the same render, as the browser
+        // moves nothing there: shown as it is now, or scrolling again.
+        for (then, name) in [("await become('Show');", "shown"), ("", "scrolls, then shown")] {
+            let seen = page
+                .eval(&format!(
+                    "(async () => {{ await scroll(300); const seen = [at()]; await become('Hide'); {then} \
+                     seen.push(getComputedStyle(box()).overflowY); await become('Scroll'); await become('Show'); \
+                     seen.push(at()); return seen; }})()"
+                ))
+                .unwrap();
+            assert_eq!(seen, json!([[300, 300], "hidden", [0, 0]]), "{dir}, {name}");
         }
         // What a focus scrolled to is no event's news yet: in a box that
         // nothing has scrolled before.
@@ -1135,6 +1158,45 @@ globalThis.scroll = async (by) => { box().scrollTo(box().dir === "rtl" ? -by : b
             assert_eq!(seen, json!([true, 0, 0, 0, 0]), "{count} {overflow}");
         }
     }
+    // The style sheet alone stops it, in a window of another width.
+    let wide = |page: &Page, width: u32| {
+        let metrics =
+            json!({ "width": width, "height": 700, "deviceScaleFactor": 1, "mobile": false });
+        page.call("Emulation.setDeviceMetricsOverride", metrics).unwrap();
+        page.eval("settled()").unwrap();
+    };
+    for (path, dir, count) in
+        [("/media", "Ltr", 0), ("/media-rtl", "Rtl", 0), ("/media-list", "Ltr", 1000)]
+    {
+        let page = open(path, dir, count);
+        for width in [400, 1300] {
+            wide(&page, 800);
+            page.eval("scroll(300)").unwrap();
+            let at = || {
+                page.eval(
+                    "[box().scrollLeft, box().scrollTop].map((at) => Math.round(Math.abs(at)))",
+                )
+                .unwrap()
+            };
+            assert_eq!(at()[1], 300, "{path} at {width}");
+            wide(&page, width);
+            assert_eq!(page.eval("at()[1]").unwrap(), 0, "{path} at {width}");
+            wide(&page, 800);
+            assert_eq!(at(), json!([0, 0]), "{path}, wide again after {width}");
+        }
+    }
+    // One that only clips stays where a focus took it.
+    let page = open("/clips", "Ltr", 0);
+    wide(&page, 800);
+    let seen = page
+        .eval(
+            "(async () => { await become('Clip'); document.getElementById('i0-far').focus(); \
+             await settled(); return box().scrollTop > 0; })()",
+        )
+        .unwrap();
+    assert_eq!(seen, true);
+    wide(&page, 700);
+    assert_eq!(page.eval("box().scrollTop > 0").unwrap(), true, "what has the focus is in view");
 }
 
 // L7-F31

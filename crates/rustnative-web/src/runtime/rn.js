@@ -1768,13 +1768,14 @@ function scrolledTo(list) {
 /// else tells of. Some browsers tell of a list without one too. The items
 /// in a frame of their own: what an observer resizes, others hear of too
 /// late, an error on `window`. The list alone holds its observer, which so
-/// goes with it.
-/** @param {HTMLElement} list @param {number} offset */
-function putAt(list, offset) {
+/// goes with it. `first` is done to it then, before.
+/** @param {HTMLElement} list @param {number} offset @param {(list: HTMLElement) => void} [first] */
+function putAt(list, offset, first) {
   places.set(list, [offset]);
   new ResizeObserver((_, observer) => {
     if (!list.clientHeight) return;
     observer.disconnect();
+    first?.(list);
     scrolledTo(list);
     requestAnimationFrame(() => list.dispatchEvent(new Event("scroll")));
   }).observe(list);
@@ -1792,9 +1793,43 @@ function owe(id) {
   owed = { states, lists };
 }
 
-/// What was seen to scroll.
-/** @type {WeakSet<EventTarget>} */
-const scrolled = new WeakSet();
+/// What was seen to scroll, and whether it does so by itself: a focus moves
+/// what only clips as well.
+/** @type {Map<HTMLElement, boolean>} */
+const scrolled = new Map();
+
+/** @param {HTMLElement} box */
+const scrolls = (box) => getComputedStyle(box).overflowY === "auto";
+
+/// Notes that `box` was seen to scroll, and forgets what is gone.
+/** @param {any} box */
+function saw(box) {
+  if (box === document) return;
+  if (!scrolled.has(box)) for (const other of scrolled.keys()) if (!other.isConnected) scrolled.delete(other);
+  scrolled.set(box, scrolls(box));
+}
+
+/// Puts `box` at its start: a browser leaves it where it was while it is
+/// `hidden`, and else puts it back there once it scrolls again.
+/** @param {HTMLElement} box */
+function toStart(box) {
+  box.style.overflow = "hidden";
+  box.scrollTo(0, 0);
+  box.style.overflow = "";
+}
+
+/// What stops scrolling is at its start, and is there when it scrolls again;
+/// also what is in something hidden, which nothing moves until it is shown.
+/// `did` is whether `box` scrolled before.
+/** @param {HTMLElement} box @param {boolean} did */
+function follow(box, did) {
+  const does = scrolls(box);
+  if (scrolled.has(box)) scrolled.set(box, does);
+  if (did && !does) {
+    toStart(box);
+    putAt(box, 0, toStart);
+  }
+}
 
 /// Where `list` is (`places`), or where it was left if nobody has scrolled
 /// it since. A browser puts an element back itself, no further than where it
@@ -2091,18 +2126,10 @@ export function patch(dom, old, next, svg = false) {
     else if (oldAttrs.get(name) !== value || isSecret(old, name)) {
       // Asked of what may have scrolled alone, as it has the page styled at
       // once. A focus scrolls to its element before any event tells of it.
-      const auto = () => name === "class" && (scrolled.has(dom) || dom.contains(document.activeElement)) && getComputedStyle(dom).overflowY === "auto";
-      const was = auto();
+      const asked = name === "class" && (scrolled.has(dom) || dom.contains(document.activeElement));
+      const did = asked && scrolls(dom);
       dom.setAttribute(name, allowed);
-      // What stops scrolling is at its start, and is there when it scrolls
-      // again: a browser leaves it where it was while it is `hidden`, and
-      // else puts it back there.
-      if (was && !auto()) {
-        dom.style.overflow = "hidden";
-        dom.scrollTo(0, 0);
-        dom.style.overflow = "";
-        putAt(dom, 0);
-      }
+      if (asked) follow(dom, did);
     }
     if (name === "value" && dom.value !== value) setValueKeepingSelection(dom, value);
     if (name === "checked" && !dom.checked) dom.checked = true;
@@ -3069,7 +3096,7 @@ class Host {
     const ranges = new Map();
     this.on("scroll", (/** @type {any} */ event) => {
       const list = event.target;
-      scrolled.add(list);
+      saw(list);
       const found = list.hasAttribute("data-vlist") && this.keyOf(list);
       const range = found && visibleRange(list);
       if (!range) return;
@@ -4867,7 +4894,10 @@ function navigation() {
   });
   document.addEventListener("pointerover", (event) => { prefetch(/** @type {any} */ (event.target).closest?.("a[href]")); });
   document.addEventListener("rn:ready", watchLinks);
-  document.addEventListener("scroll", ({ target }) => target && scrolled.add(target), { capture: true, passive: true });
+  document.addEventListener("scroll", ({ target }) => saw(target), { capture: true, passive: true });
+  // The style sheet may stop a box as well: of all it goes by, a page hears
+  // of the window's size alone.
+  window.addEventListener("resize", () => { for (const [box, did] of scrolled) follow(box, did); });
   window.addEventListener("pagehide", saveEntry);
   document.addEventListener("visibilitychange", () => {
     const value = document.visibilityState === "hidden" ? "Suspending" : "Resuming";

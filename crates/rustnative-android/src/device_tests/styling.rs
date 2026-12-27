@@ -17,7 +17,7 @@ use rustnative_core::{
 };
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
-use crate::jni_host::{Arg, Class, Ret, call};
+use crate::jni_host::{Arg, Class, JavaRef, Ret, call};
 
 /// A styled button beside a plain one, in a row, and a padded label beside
 /// a plain one.
@@ -468,27 +468,114 @@ pub(super) fn the_text_of_labels_and_links_begins_where_their_view_does(_: &Inst
             ));
             for (key, _) in WRITTEN {
                 for key in [format!("label-{key}"), format!("link-{key}")] {
-                    let view = harness.expect(&key);
-                    let text = call(&view, "getLayout", "()Landroid/text/Layout;", &[]);
-                    let text = text.ok().and_then(Ret::obj).expect("it is laid out");
-                    let whole = |name| call(&text, name, "()I", &[]).expect("a number").int();
-                    let (lines, width) = (whole("getLineCount"), f64::from(whole("getWidth")));
+                    let lines = begins(&harness.expect(&key), direction, &key);
                     assert_eq!(lines > 1, key.ends_with("-lines"), "{key}: {lines} lines");
-                    for line in 0..lines {
-                        let side = |name| {
-                            let at = call(&text, name, "(I)F", &[Arg::Int(line)]);
-                            f64::from(at.expect("a line").float())
-                        };
-                        let (left, right) = (side("getLineLeft"), width - side("getLineRight"));
-                        let (from, rest) =
-                            if direction.is_rtl() { (right, left) } else { (left, right) };
-                        assert!(
-                            from.abs() <= 1.0 && rest > 1.0,
-                            "{key}, line {line}: {left} from the left and {right} from the right, \
-                             in {direction:?}"
-                        );
-                    }
                 }
+            }
+        }
+    });
+}
+
+/// Fails unless each line of the text `view` shows begins where the view
+/// does and ends before it. Returns how many there are.
+fn begins(view: &JavaRef, direction: LayoutDirection, key: &str) -> i32 {
+    let text = call(view, "getLayout", "()Landroid/text/Layout;", &[]);
+    let text = text.ok().and_then(Ret::obj).expect("it is laid out");
+    let whole = |name| call(&text, name, "()I", &[]).expect("a number").int();
+    let (lines, width) = (whole("getLineCount"), f64::from(whole("getWidth")));
+    for line in 0..lines {
+        let side = |name| {
+            let at = call(&text, name, "(I)F", &[Arg::Int(line)]);
+            f64::from(at.expect("a line").float())
+        };
+        let (left, right) = (side("getLineLeft"), width - side("getLineRight"));
+        let (from, rest) = if direction.is_rtl() { (right, left) } else { (left, right) };
+        assert!(
+            from.abs() <= 1.0 && rest > 1.0,
+            "{key}, line {line}: {left} from the left and {right} from the right, in {direction:?}"
+        );
+    }
+    lines
+}
+
+/// What shows a text of its own beside a label: the boxes, and the rows of a
+/// list and a select, in Latin and in Hebrew letters.
+struct Boxes(LayoutDirection);
+
+impl Component for Boxes {
+    type Props = LayoutDirection;
+    type Message = ();
+    fn new(direction: LayoutDirection) -> Self {
+        Self(direction)
+    }
+    fn props(&self) -> &LayoutDirection {
+        &self.0
+    }
+    fn set_props(&mut self, direction: LayoutDirection) {
+        self.0 = direction;
+    }
+    fn view(&self) -> Node {
+        let boxes = WRITTEN[..2].iter().flat_map(|(key, text)| {
+            let label = (*text).to_owned();
+            let options = vec![label.clone()];
+            let kinds = [
+                ("check", Control::Checkbox { label: label.clone(), checked: false }),
+                ("radio", Control::Radio { label: label.clone(), selected: false }),
+                ("toggle", Control::Toggle { label, on: false }),
+                ("select", Control::Select { options: options.clone(), selected: Some(0) }),
+                ("list", Control::ListBox { items: options, selected: None }),
+            ];
+            let layout =
+                || LayoutStyle::new().width(SizeMode::Fixed(240)).height(SizeMode::Fixed(60));
+            kinds.map(|(kind, control)| {
+                Node::control_with_layout(format!("{kind}-{key}"), control, layout())
+            })
+        });
+        let own = LayoutStyle::new().direction(self.0);
+        Node::column_with_layout("root", boxes, own, ColumnStyle::new().gap(0))
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+/// As a label does, that may stand right above one of them.
+pub(super) fn the_text_of_boxes_and_of_rows_begins_where_their_view_does(_: &Instrumentation) {
+    on_main(|| {
+        for direction in [LayoutDirection::Ltr, LayoutDirection::Rtl] {
+            let harness = Harness::launch(Application::new(
+                Boxes::new(direction),
+                Window::new("Boxes", Size::new(360, 700)),
+            ));
+            for (key, _) in &WRITTEN[..2] {
+                for kind in ["check", "radio", "toggle"] {
+                    let key = format!("{kind}-{key}");
+                    begins(&harness.expect(&key), direction, &key);
+                }
+                for kind in ["select", "list"] {
+                    let key = format!("{kind}-{key}");
+                    let row = call(
+                        &harness.expect(&key),
+                        "getChildAt",
+                        "(I)Landroid/view/View;",
+                        &[Arg::Int(0)],
+                    );
+                    let row = row.ok().and_then(Ret::obj).expect("it shows a row");
+                    begins(&row, direction, &key);
+                }
+                // What drops down is in a window of its own: only made here.
+                let select = harness.expect(&format!("select-{key}"));
+                let rows = call(&select, "getAdapter", "()Landroid/widget/SpinnerAdapter;", &[]);
+                let rows = rows.ok().and_then(Ret::obj).expect("it has rows");
+                let row = call(
+                    &rows,
+                    "getDropDownView",
+                    "(ILandroid/view/View;Landroid/view/ViewGroup;)Landroid/view/View;",
+                    &[Arg::Int(0), Arg::Null, Arg::Obj(&select)],
+                );
+                let row = row.ok().and_then(Ret::obj).expect("a row to drop down");
+                // One without a parent only says so once it is measured.
+                call(&row, "measure", "(II)V", &[Arg::Int(0), Arg::Int(0)]).expect("measured");
+                let by = call(&row, "getTextAlignment", "()I", &[]).expect("a number").int();
+                assert_eq!(by, 5, "TEXT_ALIGNMENT_VIEW_START, of select-{key}");
             }
         }
     });

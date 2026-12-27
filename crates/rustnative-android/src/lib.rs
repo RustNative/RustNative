@@ -133,9 +133,10 @@
 //! - **A secret** is typed into `Node::text_input(..).masked(true)`, not into
 //!   a column or canvas of your own: a keyboard takes what is typed there
 //!   for ordinary text, and may learn it.
-//! - **A label's and a link's text** begins where its view does, at the right
-//!   in one that reads from right to left, as in a browser; it went by its
-//!   first letter, so Latin text stayed on the left there, and Hebrew or
+//! - **The text** of a label, a link, a check box, a radio button, a toggle
+//!   and of the rows of a list and a select begins where its view does, at the
+//!   right in one that reads from right to left, as in a browser; it went by
+//!   its first letter, so Latin text stayed on the left there, and Hebrew or
 //!   Arabic on the right of a view that reads from left to right. A mapper
 //!   that aligns such a view with `setGravity` alone calls
 //!   `setTextAlignment(View.TEXT_ALIGNMENT_GRAVITY)` too. A text field still

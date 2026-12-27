@@ -16,6 +16,7 @@
 //!   ├─ snapshot the declarative tree, resolving theme styles
 //!   ├─ diff against the previous snapshot
 //!   ├─ apply each operation   → controls / styling / accessibility
+//!   ├─ put what was made or moved where the tree has it among its siblings
 //!   └─ if the diff touched geometry, relayout
 //!         ├─ measure the window's client area
 //!         ├─ run the platform-independent layout engine
@@ -39,9 +40,9 @@ use windows_sys::Win32::Foundation::{HWND, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::HFONT;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GA_PARENT, GWL_STYLE, GetAncestor, GetParent, GetWindowLongPtrW, SW_HIDE, SW_SHOWNA,
-    SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetParent, SetWindowPos, ShowWindow, WM_SETFONT,
-    WS_VISIBLE,
+    GA_PARENT, GW_HWNDPREV, GWL_STYLE, GetAncestor, GetParent, GetWindow, GetWindowLongPtrW,
+    HWND_TOP, SW_HIDE, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SendMessageW, SetParent, SetWindowPos, ShowWindow, WM_SETFONT, WS_VISIBLE,
 };
 
 use super::super::EnableWindow;
@@ -133,6 +134,9 @@ pub(crate) struct Renderer {
     pub(crate) direction: super::direction::DirectionState,
     /// The nodes that take gamepad input (see `input::gamepad`).
     pub(crate) gamepad_nodes: std::collections::HashSet<NodeId>,
+    /// The nodes whose windows this render made or moved, for
+    /// [`Self::order_windows`].
+    unordered: Vec<NodeId>,
 }
 
 impl Renderer {
@@ -179,6 +183,7 @@ impl Renderer {
             layout_cache: LayoutCache::default(),
             direction: super::direction::DirectionState::default(),
             gamepad_nodes: std::collections::HashSet::new(),
+            unordered: Vec::new(),
         }
     }
 
@@ -244,6 +249,7 @@ impl Renderer {
             let accessibility = &mut self.accessibility;
             self.pool.drain(|hwnd| accessibility.forget(hwnd));
         }
+        self.order_windows();
 
         self.collect_appearance_transitions(&diff);
         // A system setting changed (high contrast, text scale): every
@@ -659,6 +665,7 @@ impl Renderer {
             TreeOp::Update(node) => self.update_node(node, window),
             TreeOp::Move { id, parent, .. } => {
                 self.reparent(*id, *parent, window);
+                self.unordered.push(*id);
                 Ok(())
             }
             TreeOp::Remove(node) => {
@@ -669,11 +676,21 @@ impl Renderer {
     }
 
     fn insert_node(&mut self, node: &TreeNode, window: HWND) -> Result<(), Error> {
+        self.unordered.push(node.id);
         let parent = self.native_parent(node, window);
         if self.reuse_node(node, parent)? {
             return Ok(());
         }
-        controls::create(&mut self.registry, node, parent)?;
+        // Most of the system's controls tell the window they are made in what
+        // the person does, for as long as they live, and not the one they lie
+        // in: made in the container, they would be heard no more once they
+        // moved to another and that one is gone. `window` is there as long as
+        // they are, and is where a container passes this on to.
+        let tells = matches!(node.kind, NodeKind::TextInput | NodeKind::TabBar | NodeKind::Control);
+        controls::create(&mut self.registry, node, if tells { window } else { parent })?;
+        if tells {
+            self.reparent(node.id, node.parent, window);
+        }
         // A foreign object's accessibility is its own: no subclass.
         if let Some(object) = self.registry.get(node.id).filter(|_| node.foreign.is_none()) {
             AccessibilityBridge::attach(object.hwnd(), node.kind);
@@ -746,9 +763,9 @@ impl Renderer {
             self.direction.replaced(&self.snapshot, node.id);
             self.insert_node(node, window)?;
             // What lies in a control that is a container now was made before
-            // it, in the window (`parent_hwnd`). Windows puts each before
-            // those that are there: the first last, as their order is.
-            for child in self.snapshot.child_ids(node.id).to_vec().into_iter().rev() {
+            // it, in the window (`parent_hwnd`). Each is new or moved, so
+            // [`Self::order_windows`] knows of it.
+            for child in self.snapshot.child_ids(node.id).to_vec() {
                 self.reparent(child, Some(node.id), window);
             }
             return Ok(());
@@ -905,6 +922,42 @@ impl Renderer {
         if let Some(focus) = focus {
             focus_window(focus);
             self.keyboard_moved = true;
+        }
+    }
+
+    /// Puts the windows this render made or moved where the tree has their
+    /// nodes among their siblings, which is the order assistive technology
+    /// reads them in. Windows puts a new one behind all others and one that
+    /// comes from another parent before them.
+    ///
+    /// The others are in order still, as a diff names every node that is not
+    /// ([`TreeOp::Move`]): each of these goes behind the one before it, from
+    /// the first on. A render that made and moved nothing asks Windows
+    /// nothing.
+    fn order_windows(&mut self) {
+        let place = |id| self.snapshot.get(id).and_then(|node| Some((node.parent?, node.index)));
+        let mut places: Vec<_> =
+            std::mem::take(&mut self.unordered).into_iter().filter_map(place).collect();
+        places.sort_unstable();
+        places.dedup();
+        for (parent, index) in places {
+            // A control is one window or two, the second right behind it.
+            let windows = |id: &NodeId| {
+                let object = self.registry.get(*id)?;
+                let beside = match object {
+                    NativeObject::Control { companion, .. } => *companion,
+                    _ => None,
+                };
+                Some((object.hwnd(), beside))
+            };
+            let (before, from) = self.snapshot.child_ids(parent).split_at(index);
+            let Some((hwnd, beside)) = from.first().and_then(windows) else { continue };
+            let before = before.iter().rev().find_map(windows);
+            let before = before.map_or(HWND_TOP, |(hwnd, beside)| beside.unwrap_or(hwnd));
+            put_behind(before, hwnd);
+            if let Some(beside) = beside {
+                put_behind(hwnd, beside);
+            }
         }
     }
 
@@ -1348,6 +1401,19 @@ impl Renderer {
     fn parent_hwnd(&self, parent: Option<NodeId>, window: HWND) -> HWND {
         parent.and_then(|parent_id| self.registry.get(parent_id)?.content_hwnd()).unwrap_or(window)
     }
+}
+
+/// Puts `hwnd` right behind its sibling `before`, or before all of them for
+/// `HWND_TOP`, unless it is there.
+fn put_behind(before: HWND, hwnd: HWND) {
+    let only_order = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+    // SAFETY: live windows of one parent; or null for `before`, which is
+    // `HWND_TOP` and what the first of them has before it.
+    let put = unsafe {
+        GetWindow(hwnd, GW_HWNDPREV) == before
+            || SetWindowPos(hwnd, before, 0, 0, 0, 0, only_order) != 0
+    };
+    best_effort(put, "SetWindowPos(order)", "assistive technology reads it out of its place");
 }
 
 /// As [`Renderer::overflow_of`].

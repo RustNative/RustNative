@@ -92,26 +92,29 @@ impl TreeDiff {
         let mut operations = Vec::new();
         let mut layout_dirty = false;
         let mut replaced = std::collections::HashMap::new();
+        // In the order of the tree, and so the same in every run: a host that
+        // puts each new object behind the others makes siblings in order.
+        let (old, new) = (previous.ordered_nodes(), next.ordered_nodes());
 
         // Remove deepest descendants first so platform backends can safely
         // dispose child objects before their logical parents.
-        let mut removals =
-            previous.nodes().filter(|node| !next.contains(node.id)).cloned().collect::<Vec<_>>();
+        let mut removals: Vec<_> =
+            old.into_iter().filter(|node| !next.contains(node.id)).cloned().collect();
         removals.sort_by_key(|node| std::cmp::Reverse(previous.depth(node.id)));
         layout_dirty |= !removals.is_empty();
         operations.extend(removals.into_iter().map(TreeOp::Remove));
 
         // Insert shallow nodes before descendants so native parents can exist
         // before their children.
-        let mut inserts =
-            next.nodes().filter(|node| !previous.contains(node.id)).cloned().collect::<Vec<_>>();
+        let mut inserts: Vec<_> =
+            new.iter().filter(|node| !previous.contains(node.id)).copied().cloned().collect();
         inserts.sort_by_key(|node| next.depth(node.id));
         layout_dirty |= !inserts.is_empty();
         operations.extend(inserts.into_iter().map(TreeOp::Insert));
 
         // Existing nodes are updated only when their semantic data changed;
         // order/parent changes are represented separately as Move operations.
-        for node in next.nodes() {
+        for &node in &new {
             tally(1);
             let Some(previous_node) = previous.get(node.id) else {
                 continue;
@@ -127,7 +130,7 @@ impl TreeDiff {
             }
         }
 
-        let moves = moves(previous, next);
+        let moves = moves(previous, next, &new);
         for op in &moves {
             if let TreeOp::Move { id, .. } = op {
                 if let Some(old) = previous.get(*id) {
@@ -148,7 +151,7 @@ impl TreeDiff {
 
     /// The operations a backend must apply, in dependency-safe order
     /// (removals deepest-first, then insertions shallowest-first, then
-    /// updates/moves).
+    /// updates/moves), and each of these in the order of the tree.
     #[must_use]
     pub fn operations(&self) -> &[TreeOp] {
         &self.operations
@@ -172,12 +175,13 @@ impl TreeDiff {
 /// The moves from `previous` to `next`: each surviving node whose parent
 /// changed, and, among the siblings that kept their parent, those outside
 /// the longest run that is already in order — the fewest a reorder needs.
-fn moves(previous: &TreeSnapshot, next: &TreeSnapshot) -> Vec<TreeOp> {
+/// `ordered` is `next`'s nodes in the order of the tree.
+fn moves(previous: &TreeSnapshot, next: &TreeSnapshot, ordered: &[&TreeNode]) -> Vec<TreeOp> {
     let mut moves = Vec::new();
     let mut push = |node: &TreeNode| {
         moves.push(TreeOp::Move { id: node.id, parent: node.parent, index: node.index });
     };
-    for parent in next.nodes() {
+    for parent in ordered {
         tally(1);
         let kept: Vec<(&TreeNode, usize)> = next
             .children_of(parent.id)
@@ -194,7 +198,7 @@ fn moves(previous: &TreeSnapshot, next: &TreeSnapshot) -> Vec<TreeOp> {
             }
         }
     }
-    for node in next.nodes() {
+    for node in ordered {
         if previous.get(node.id).is_some_and(|old| old.parent != node.parent) {
             push(node);
         }
@@ -373,6 +377,53 @@ mod tests {
 
         let same = TreeSnapshot::from_node(&scene(Color::rgb(255, 0, 0))).unwrap();
         assert_eq!(TreeDiff::between(&previous, &same).operations(), []);
+    }
+
+    // Review of U20c: they came out of a hash map, so a window's first render
+    // made siblings in another order each time, and so did one with another
+    // theme.
+    #[test]
+    fn operations_come_in_the_order_of_the_tree() {
+        let keys: Vec<String> = (0..12).map(|at| format!("k{at}")).collect();
+        let boxes = |named: &str, text: &str, from: usize| {
+            let children = (0..12).map(|at| {
+                let at = (at + from) % 12;
+                Node::column(&keys[at], [label(&format!("{named}-{at}"), text)])
+            });
+            TreeSnapshot::from_node(&Node::column("root", children)).unwrap()
+        };
+        let named = |named: &str| -> Vec<NodeId> {
+            (0..12).map(|at| NodeId::from_key(&format!("{named}-{at}"))).collect()
+        };
+        let all: Vec<NodeId> = keys.iter().map(|key| NodeId::from_key(key)).collect();
+        let root = NodeId::from_key("root");
+        let of = |previous: &TreeSnapshot, next: &TreeSnapshot| {
+            let diff = TreeDiff::between(previous, next);
+            let mut of = [const { Vec::new() }; 4];
+            for operation in diff.operations() {
+                match operation {
+                    TreeOp::Remove(node) => of[0].push(node.id),
+                    TreeOp::Insert(node) => of[1].push(node.id),
+                    TreeOp::Update(node) => of[2].push(node.id),
+                    TreeOp::Move { id, .. } => of[3].push(*id),
+                }
+            }
+            of
+        };
+        let (empty, a) = (TreeSnapshot::default(), boxes("a", "one", 0));
+        let whole = [vec![root], all.clone(), named("a")].concat();
+        assert_eq!(of(&empty, &a), [vec![], whole, vec![], vec![]]);
+        let whole = [named("a"), all.clone(), vec![root]].concat();
+        assert_eq!(of(&a, &empty), [whole, vec![], vec![], vec![]]);
+        assert_eq!(of(&a, &boxes("b", "one", 0)), [named("a"), named("b"), vec![], vec![]]);
+        assert_eq!(of(&a, &boxes("a", "two", 0)), [vec![], vec![], named("a"), vec![]]);
+        // The last six before the others: it is they that move.
+        assert_eq!(of(&a, &boxes("a", "one", 6))[3], all[6..]);
+        // Each to another parent.
+        let flat =
+            (0..12).flat_map(|at| [Node::column(&keys[at], []), label(&format!("a-{at}"), "one")]);
+        let flat = TreeSnapshot::from_node(&Node::column("root", flat)).unwrap();
+        assert_eq!(of(&a, &flat)[3], named("a"));
     }
 
     #[test]

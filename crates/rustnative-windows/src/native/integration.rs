@@ -20,7 +20,7 @@ use rustnative_conformance::walk::{Step, Walk, steps, turns};
 use rustnative_core::{
     Alignment, Application, Axis, ColumnStyle, Component, ComponentContext, EdgeInsets, Event,
     LayoutDirection, LayoutStyle, MenuBar, MenuItem, Node, NodeId, PanicPolicy, Size, SizeMode,
-    Window, WindowId,
+    TreeNode, Window, WindowId,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus, VK_TAB};
 
@@ -1585,6 +1585,7 @@ fn walked(walk: &[Step], alone: bool) -> Vec<Vec<Lies>> {
             let hwnd = harness.expect_control(WindowId::PRIMARY, key);
             (hwnd, super::util::window_rect(hwnd).expect("a live window"))
         };
+        assert_eq!(windows(&harness), nodes(&harness), "behind one another");
         let lies = |(key, parent): &(&'static str, &'static str)| {
             let ((hwnd, own), (_, around)) = (on_screen(key), on_screen(parent));
             let sides = [
@@ -1599,6 +1600,339 @@ fn walked(walk: &[Step], alone: bool) -> Vec<Vec<Lies>> {
         scroll_to(&mut harness, &step.scrolled);
     }
     seen
+}
+
+/// A control in a container, and where it is among the windows there: a
+/// spinner is two.
+type Behind = (NodeId, NodeId, usize);
+
+/// What lies in each container, in the order of the tree.
+fn nodes(harness: &NativeHarness) -> Vec<Behind> {
+    harness.with_runtime(WindowId::PRIMARY, |runtime| {
+        let snapshot = &runtime.renderer.snapshot;
+        let within = |parent: &TreeNode| {
+            let children = snapshot.child_ids(parent.id).iter();
+            children.enumerate().map(|(at, child)| (parent.id, *child, at)).collect::<Vec<_>>()
+        };
+        snapshot.nodes().flat_map(within).collect()
+    })
+}
+
+/// The same as Windows has it, which is the order assistive technology reads
+/// it in. The arrows of a spinner belong right behind its field, and count as
+/// it.
+fn windows(harness: &NativeHarness) -> Vec<Behind> {
+    use super::registry::NativeObject;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GW_CHILD, GW_HWNDNEXT, GetWindow};
+    harness.with_runtime(WindowId::PRIMARY, |runtime| {
+        let registry = &runtime.renderer.registry;
+        let within = |parent: &TreeNode| {
+            let content = registry.get(parent.id).and_then(NativeObject::content_hwnd);
+            let Some(content) = content else { return Vec::new() };
+            let next = |hwnd, which| {
+                // SAFETY: a live window, asked for its first child, and that
+                // for those behind it.
+                let next = unsafe { GetWindow(hwnd, which) };
+                (!next.is_null()).then_some(next)
+            };
+            let all: Vec<_> =
+                std::iter::successors(next(content, GW_CHILD), |hwnd| next(*hwnd, GW_HWNDNEXT))
+                    .collect();
+            let of = |hwnd| registry.id_for_hwnd(hwnd);
+            for pair in all.windows(2).filter(|pair| of(pair[1]).is_none()) {
+                let field = of(pair[0]).and_then(|id| registry.get(id));
+                assert!(
+                    matches!(field, Some(NativeObject::Control { companion, .. })
+                        if *companion == Some(pair[1])),
+                    "a window behind another node's than its own"
+                );
+            }
+            let children = all.into_iter().filter_map(of).enumerate();
+            children.map(|(at, child)| (parent.id, child, at)).collect()
+        };
+        runtime.renderer.snapshot.nodes().flat_map(within).collect()
+    })
+}
+
+// Review of U20c: Windows puts what is made last, and what comes from another
+// parent first, whatever the tree says.
+#[test]
+fn native_windows_lie_behind_one_another_as_the_tree_has_them() {
+    use rustnative_core::Control;
+    fn button(key: &str) -> Node {
+        Node::button(key, "Ab")
+    }
+    fn spinner(key: &str) -> Node {
+        Node::control(key, Control::Spinner { value: 1, min: 0, max: 9 })
+    }
+    fn input(key: &str) -> Node {
+        Node::text_input(key, "Ab")
+    }
+    fn within<const N: usize>(key: &str, children: [Node; N]) -> Node {
+        Node::column(key, children)
+    }
+    let (b, s, i) = (button, spinner, input);
+    let walk = [
+        vec![],
+        // Made at once, with what is made in the window first.
+        vec![within("p", [b("a"), s("c"), i("d"), b("e")])],
+        // Turned round; the last to the front; the first to the end.
+        vec![within("p", [b("e"), i("d"), s("c"), b("a")])],
+        vec![within("p", [b("a"), b("e"), i("d"), s("c")])],
+        vec![within("p", [b("e"), i("d"), s("c"), b("a")])],
+        // New ones in front, between and behind; gone again.
+        vec![within("p", [s("f"), b("e"), i("d"), i("g"), s("c"), b("a"), b("h")])],
+        vec![within("p", [b("e"), s("c"), b("a")]), within("q", [b("m"), s("n"), i("o")])],
+        // Some move in between those that stay, and to the end; then out of a
+        // container that goes.
+        vec![within("p", [b("e"), s("n"), s("c"), b("a"), b("m")]), within("q", [i("o")])],
+        vec![b("e"), within("q", [i("o"), s("c")]), s("n"), b("a")],
+        // One is another kind of control, and one a container.
+        vec![b("e"), within("q", [b("o"), s("c")]), within("n", [i("m")]), b("a")],
+        // A control becomes a container of new ones and of some that move,
+        // one of which becomes one too; and all back.
+        vec![b("e"), b("q"), within("a", [i("x"), within("o", [b("z")]), s("y"), s("c")]), b("n")],
+        vec![b("e"), within("q", [b("o"), s("c")]), within("n", [i("m")]), b("a")],
+    ];
+    let page = |children: &[Node]| {
+        Node::column("root", [&[Node::button("next", "Next")], children].concat())
+    };
+    let shown = Rc::new(RefCell::new(page(&walk[0])));
+    let mut application = Application::new(Walk::new(Rc::clone(&shown)), window("order"));
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    for (at, children) in walk.iter().enumerate() {
+        *shown.borrow_mut() = page(children);
+        harness.click(WindowId::PRIMARY, "next");
+        assert_eq!(windows(&harness), nodes(&harness), "tree {at}");
+    }
+    drop(harness);
+    // Each as the first a window shows, whose nodes are all new.
+    for (at, children) in walk.iter().enumerate() {
+        let shown = Rc::new(RefCell::new(page(children)));
+        let mut application = Application::new(Walk::new(shown), window("order"));
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { NativeHarness::attach(&mut application) };
+        assert_eq!(windows(&harness), nodes(&harness), "tree {at}, the first");
+    }
+}
+
+/// The same as a screen reader walks it, right after the first render: the
+/// tree's nodes are all new then.
+#[test]
+fn native_assistive_technology_reads_what_a_window_shows_first_in_the_order_of_the_tree() {
+    use super::uia_integration::{element, with_client};
+    let keys: Vec<String> = (0..9).map(|at| format!("k{at}")).collect();
+    let children = keys.iter().enumerate().map(|(at, key)| match at % 3 {
+        0 => Node::button(key, "Ab"),
+        1 => Node::text_input(key, "Ab"),
+        _ => Node::label(key, "Ab"),
+    });
+    let page = Node::column("root", [Node::column("box", children)]);
+    let shown = Rc::new(RefCell::new(page));
+    let mut application = Application::new(Walk::new(shown), window("walked"));
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let content = harness.with_runtime(WindowId::PRIMARY, |runtime| {
+        runtime.renderer.registry.get(NodeId::from_key("box")).unwrap().content_hwnd().unwrap()
+    }) as usize;
+    let walked = with_client(&mut harness, move |automation| {
+        // SAFETY: plain reads of a live window's elements.
+        unsafe {
+            let walker = automation.RawViewWalker().unwrap();
+            let first = walker.GetFirstChildElement(&element(automation, content)).ok();
+            std::iter::successors(first, |element| walker.GetNextSiblingElement(element).ok())
+                .take(20)
+                .map(|element| element.CurrentNativeWindowHandle().unwrap().0 as usize)
+                .collect::<Vec<_>>()
+        }
+    });
+    let wanted: Vec<_> =
+        keys.iter().map(|key| harness.expect_control(WindowId::PRIMARY, key) as usize).collect();
+    assert_eq!(walked, wanted);
+}
+
+/// What nobody moved is not looked at: a window that something else put
+/// elsewhere stays there until its node, or one made or moved, needs a place.
+#[test]
+fn native_a_render_that_moves_nothing_asks_nothing_of_the_order_of_windows() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        HWND_TOP, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SetWindowPos,
+    };
+    let page = |text: &str, beside: [&str; 2]| {
+        let button = |key: &str| Node::button(key, text);
+        let beside = Node::column("beside", beside.map(button));
+        Node::column(
+            "root",
+            [button("next"), Node::column("box", ["a", "b", "c"].map(button)), beside],
+        )
+    };
+    let shown = Rc::new(RefCell::new(page("One", ["x", "y"])));
+    let mut application = Application::new(Walk::new(Rc::clone(&shown)), window("order"));
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let last = harness.expect_control(WindowId::PRIMARY, "c");
+    let only_order = SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE;
+    // SAFETY: a live window of this thread.
+    assert_ne!(unsafe { SetWindowPos(last, HWND_TOP, 0, 0, 0, 0, only_order) }, 0);
+    let elsewhere = windows(&harness);
+    assert_ne!(elsewhere, nodes(&harness));
+    // Another text; then another container's two change places.
+    *shown.borrow_mut() = page("Two", ["x", "y"]);
+    harness.click(WindowId::PRIMARY, "next");
+    assert_eq!(windows(&harness), elsewhere);
+    *shown.borrow_mut() = page("Two", ["y", "x"]);
+    harness.click(WindowId::PRIMARY, "next");
+    let within = |all: Vec<Behind>, key| {
+        all.into_iter().filter(|(parent, ..)| *parent == NodeId::from_key(key)).collect::<Vec<_>>()
+    };
+    assert_eq!(within(windows(&harness), "box"), within(elsewhere, "box"));
+    assert_eq!(within(windows(&harness), "beside"), within(nodes(&harness), "beside"));
+}
+
+/// Shows a tree, and writes down the events that are not the keyboard's or
+/// the pointer's own.
+struct Hears(Rc<RefCell<Node>>, Log);
+
+impl Component for Hears {
+    type Props = (Rc<RefCell<Node>>, Log);
+    type Message = ();
+    fn new((shown, heard): Self::Props) -> Self {
+        Self(shown, heard)
+    }
+    fn props(&self) -> &Self::Props {
+        unreachable!("it is never compared")
+    }
+    fn set_props(&mut self, (shown, heard): Self::Props) {
+        *self = Self(shown, heard);
+    }
+    fn view(&self) -> Node {
+        self.0.borrow().clone()
+    }
+    fn update(&mut self, event: Event) {
+        let heard = match event {
+            Event::Click { target } if target == NodeId::from_key("k") => "Click",
+            Event::TextChanged { .. } => "TextChanged",
+            Event::Toggled { .. } => "Toggled",
+            Event::ValueChanged { .. } => "ValueChanged",
+            Event::SelectionChanged { .. } => "SelectionChanged",
+            Event::DateChanged { .. } => "DateChanged",
+            Event::TabSelected { .. } => "TabSelected",
+            _ => return,
+        };
+        self.1.borrow_mut().push(heard.to_owned());
+    }
+}
+
+// Review of U20c: a text field, a spinner, a slider, a select, a list box and
+// a date picker tell the window they were made in, and were not heard again
+// once they had moved out of a container that is gone.
+#[test]
+fn native_a_control_is_heard_wherever_it_moved() {
+    use rustnative_core::{CalendarDate, Control};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_DOWN, VK_RETURN, VK_RIGHT, VK_UP};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        BM_CLICK, WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    };
+
+    let items = || ["a", "b", "c"].map(str::to_owned).to_vec();
+    let label = || "Ab".to_owned();
+    let control = |control| Node::control("k", control);
+    let number = || control(Control::Spinner { value: 1, min: 0, max: 99 });
+    let date = CalendarDate::new(2026, 9, 25).unwrap();
+    let key = |key: u16| (WM_KEYDOWN, usize::from(key));
+    let typed = |letter: u8| (WM_CHAR, usize::from(letter));
+    let click = (BM_CLICK, 0);
+    let press = (WM_LBUTTONDOWN, 1);
+    let kinds: Vec<(Node, (u32, usize), &str)> = vec![
+        (Node::text_input("k", "Ab"), typed(b'x'), "TextChanged"),
+        (control(Control::MultilineText { value: label() }), typed(b'x'), "TextChanged"),
+        (number(), typed(b'5'), "ValueChanged"),
+        (number(), key(VK_UP), "ValueChanged"),
+        (number(), press, "ValueChanged"),
+        (Node::button("k", "Ab"), click, "Click"),
+        (control(Control::Checkbox { label: label(), checked: false }), click, "Toggled"),
+        (control(Control::Toggle { label: label(), on: false }), click, "Toggled"),
+        (control(Control::Radio { label: label(), selected: false }), click, "Toggled"),
+        (control(Control::Slider { value: 1, min: 0, max: 9 }), key(VK_RIGHT), "ValueChanged"),
+        (
+            control(Control::Select { options: items(), selected: Some(0) }),
+            key(VK_DOWN),
+            "SelectionChanged",
+        ),
+        (
+            control(Control::ListBox { items: items(), selected: Some(0) }),
+            key(VK_DOWN),
+            "SelectionChanged",
+        ),
+        (control(Control::DatePicker { date }), key(VK_UP), "DateChanged"),
+        (control(Control::Link { text: label() }), key(VK_RETURN), "Click"),
+        (Node::tab_bar("k", ["a", "b"], 0, LayoutStyle::new()), key(VK_RIGHT), "TabSelected"),
+    ];
+    for (node, (message, with), event) in kinds {
+        let next = || Node::button("next", "Next");
+        let p = |children: Vec<Node>| Node::column("p", children);
+        let q = |children: Vec<Node>| Node::column("q", children);
+        let root = |children: Vec<Node>| Node::column("root", children);
+        let k = || vec![node.clone()];
+        let ways: [(&str, Vec<Node>); 6] = [
+            // The window it is made in is the one it stays in.
+            ("alone in the window", k()),
+            ("made there", vec![root(vec![next()]), root(vec![next(), p(k())])]),
+            (
+                "the old one stays",
+                vec![root(vec![next(), p(vec![]), q(k())]), root(vec![next(), p(k()), q(vec![])])],
+            ),
+            (
+                "the old one goes",
+                vec![root(vec![next(), p(vec![]), q(k())]), root(vec![next(), p(k())])],
+            ),
+            (
+                "both go, one after the other",
+                vec![
+                    root(vec![next(), q(k())]),
+                    root(vec![next(), p(k())]),
+                    root([vec![next()], k()].concat()),
+                ],
+            ),
+            (
+                "it became a container",
+                vec![root(vec![next(), Node::button("p", "p")]), root(vec![next(), p(k())])],
+            ),
+        ];
+        for (way, trees) in ways {
+            let shown = Rc::new(RefCell::new(trees[0].clone()));
+            let heard = log();
+            let listener = Hears::new((Rc::clone(&shown), Rc::clone(&heard)));
+            let mut application = Application::new(listener, window("heard"));
+            // SAFETY: `application` outlives `harness`.
+            let mut harness = unsafe { NativeHarness::attach(&mut application) };
+            for tree in &trees[1..] {
+                *shown.borrow_mut() = tree.clone();
+                harness.click(WindowId::PRIMARY, "next");
+            }
+            let hwnd = harness.expect_control(WindowId::PRIMARY, "k");
+            // SAFETY: a live window of this thread.
+            unsafe { SetFocus(hwnd) };
+            harness.pump();
+            heard.borrow_mut().clear();
+            if message == WM_LBUTTONDOWN {
+                // The upper of a spinner's arrows.
+                let arrows = super::stages_integration::arrows_of(&harness, "k");
+                harness.send(arrows, message, with, 0x0002_0002);
+                harness.send(arrows, WM_LBUTTONUP, 0, 0x0002_0002);
+            } else {
+                harness.send(hwnd, message, with, 0);
+                if message == WM_KEYDOWN {
+                    harness.send(hwnd, WM_KEYUP, with, 0);
+                }
+            }
+            harness.pump();
+            let mut events = entries(&heard);
+            events.dedup();
+            assert_eq!(events, [event], "{:?} by {message:#x}: {way}", node.kind());
+        }
+    }
 }
 
 /// Scrolls each container to as far from its start.

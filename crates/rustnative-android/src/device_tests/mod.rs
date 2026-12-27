@@ -18,6 +18,7 @@ mod conformance;
 mod graphics;
 pub(crate) mod harness;
 mod input;
+mod made_anew;
 mod realization;
 mod services;
 mod styling;
@@ -152,12 +153,24 @@ const TESTS: &[(&str, Test)] = &[
         styling::the_text_of_labels_and_links_begins_where_their_view_does,
     ),
     (
+        "styling::the_text_of_boxes_and_of_rows_begins_where_their_view_does",
+        styling::the_text_of_boxes_and_of_rows_begins_where_their_view_does,
+    ),
+    (
         "styling::a_scrolled_row_that_turns_round_stays_as_far_from_its_start",
         styling::a_scrolled_row_that_turns_round_stays_as_far_from_its_start,
     ),
     (
         "styling::a_view_made_anew_lies_and_reads_as_in_a_fresh_window",
         styling::a_view_made_anew_lies_and_reads_as_in_a_fresh_window,
+    ),
+    (
+        "made_anew::a_tree_lies_and_reads_the_same_whatever_was_shown_before",
+        made_anew::a_tree_lies_and_reads_the_same_whatever_was_shown_before,
+    ),
+    (
+        "made_anew::a_view_of_any_kind_made_anew_is_as_in_a_fresh_window",
+        made_anew::a_view_of_any_kind_made_anew_is_as_in_a_fresh_window,
     ),
     ("styling::the_safe_area_is_the_windows_insets", styling::the_safe_area_is_the_windows_insets),
     (

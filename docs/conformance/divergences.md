@@ -76,3 +76,8 @@ What the suites accept from more than one backend, and why:
 - **A paste or a composition is one change on a native field.** The
   component receives the field's whole new value in `Event::TextChanged`,
   not one change per character.
+- **The text in a field begins by its first letter on Android.** All other
+  text begins where its view does on every host, at the right in one that
+  reads from right to left, and in a browser a field's does too. On Android a
+  field goes by what is typed into it, as every field of the system does: its
+  caret has to be where the next letter goes. No suite asks for either.
