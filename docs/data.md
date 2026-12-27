@@ -222,6 +222,9 @@ client.mutate(
   Local tables, a `ResponseCache`, and the `HttpClient` with the previous
   token are the application's to replace. Replace them in the same event
   handler as `set_owner`, in either order.
+  - If the store refuses at that moment, what this client knew of is dropped
+    once it accepts. What the same person makes after signing in again stays,
+    and so does what the client had not seen (another process's).
 - **Nothing of another person's shows.** What an earlier run left of someone
   else's stays stored until it expires. It is neither listed nor counted.
 - **Several clients on one store** (one for each window, say) keep each

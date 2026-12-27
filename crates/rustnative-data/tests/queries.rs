@@ -3184,6 +3184,24 @@ fn a_mutation_given_up_in_the_write_the_store_lost_stays_given_up() {
 }
 
 #[test]
+fn a_sign_out_in_the_write_the_store_lost_stays_made() {
+    let store = Arc::new(MemoryStateStore::new());
+    let _app = Harness::new(&["a"], &["milk"]);
+    let client = client().with_offline_queue(store.clone(), ConflictPolicy::ServerWins);
+    let alice = || Owner::Principal("alice".into());
+    client.set_owner(alice());
+    client.set_online(false);
+    client.mutate(Mutation::new("add", "of the first session"));
+    let before = stored(&store);
+    client.set_owner(Owner::SignedOut);
+    store.save(rustnative_data::mutation::OFFLINE_QUEUE_KEY, before.as_bytes()).unwrap();
+    client.set_owner(alice());
+    client.mutate(Mutation::new("add", "of the second"));
+    let queued = client.queued_mutations().into_iter().map(|queued| queued.payload);
+    assert_eq!(queued.collect::<Vec<_>>(), ["of the second"]);
+}
+
+#[test]
 fn a_queue_the_store_refused_for_hours_is_saved_soon_after_it_is_mended() {
     let store = Arc::new(Faulty::default());
     let mut app = Harness::new(&["a"], &["milk"]);

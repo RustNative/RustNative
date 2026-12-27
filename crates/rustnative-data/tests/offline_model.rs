@@ -194,7 +194,7 @@ struct Disk {
     process: Arc<ProcessId>,
     fault: Arc<Mutex<Fault>>,
     loads: Arc<AtomicUsize>,
-    /// The keys it has been told are stored: another can have sent those.
+    /// The keys it has stored, or found there: another can have sent those.
     told: Arc<Mutex<BTreeSet<String>>>,
 }
 
@@ -293,12 +293,12 @@ impl StateStore for Disk {
             }
             change
         })?;
-        if let Some(why) = failed {
+        if let Some(why) = failed.filter(|why| *why != "late") {
             return Err(ServiceError::new(why));
         }
         let stored = self.files.load(key)?;
         self.told.lock().extend(entries(stored.as_deref()).iter().map(key_of));
-        Ok(())
+        failed.map_or(Ok(()), |why| Err(ServiceError::new(why)))
     }
 }
 
@@ -689,9 +689,6 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
             }
             Op::Online(client, online) => process.clients[client].set_online(online),
             Op::Network(network) => server.lock().network = network,
-            // Signing out while the store refuses is another test's.
-            Op::SignIn(_) if process.disks.iter().any(|disk| *disk.fault.lock() != Fault::None) => {
-            }
             Op::SignIn(person_index) => {
                 if person_index != owner {
                     owner = person_index;
@@ -1057,6 +1054,67 @@ fn a_write_that_was_made_and_reported_as_failed_loses_and_repeats_nothing() {
     ]);
 }
 
+#[test]
+fn a_sign_out_the_store_refused_costs_nothing_made_after_signing_in_again() {
+    // The review of c90d197d: once its store worked again, the window that had
+    // signed out dropped what the other had made since.
+    for fault in [Fault::Full, Fault::Locked, Fault::Late] {
+        for refused in 0..2 {
+            crash_everywhere(&[
+                Op::Network(Network::Busy),
+                Op::Mutate(0, Kind::Fine),
+                Op::Mutate(1, Kind::Fine),
+                Op::Settle,
+                Op::Store(refused, fault),
+                Op::SignIn(1),
+                Op::SignIn(0),
+                Op::Mutate(1 - refused, Kind::Fine),
+                Op::Mutate(refused, Kind::Fine),
+                Op::Settle,
+                Op::Store(refused, Fault::None),
+                Op::Wait(60),
+            ]);
+        }
+    }
+}
+
+#[test]
+fn a_conflict_keeps_its_place_when_the_store_wrote_and_said_it_failed() {
+    // The review of c90d197d: the forced request went to the end of the
+    // queue, behind what was made after it.
+    crash_everywhere(&[
+        Op::Store(1, Fault::Late),
+        Op::Mutate(1, Kind::Conflicting),
+        Op::Mutate(1, Kind::Fine),
+        Op::Settle,
+        Op::Store(1, Fault::None),
+        Op::Mutate(1, Kind::Fine),
+    ]);
+}
+
+#[test]
+fn a_forced_request_the_store_wrote_and_said_it_failed_is_stored_once() {
+    for steps in 1..6 {
+        let mut ops = vec![Op::Store(0, Fault::Late), Op::Mutate(0, Kind::Conflicting)];
+        ops.extend(vec![Op::Step; steps]);
+        ops.extend([Op::Network(Network::Busy), Op::Mutate(0, Kind::Fine), Op::Settle]);
+        ops.extend([Op::Mutate(0, Kind::Fine), Op::Store(0, Fault::None), Op::Wait(60)]);
+        crash_everywhere(&ops);
+    }
+}
+
+#[test]
+fn a_mutation_the_store_may_have_is_not_sent_while_it_cannot_be_asked() {
+    // Written, reported as failed, and then out of reach: another process may
+    // have sent it since its claim lapsed.
+    crash_everywhere(&[
+        Op::Store(0, Fault::Late),
+        Op::Mutate(0, Kind::Fine),
+        Op::Store(0, Fault::Locked),
+        Op::Wait(HOUR),
+    ]);
+}
+
 fn op() -> impl Strategy<Value = Op> {
     let client = || 0..2_usize;
     let kind = prop::sample::select(vec![Kind::Fine, Kind::Fine, Kind::Refused, Kind::Conflicting]);
@@ -1078,7 +1136,7 @@ fn op() -> impl Strategy<Value = Op> {
 
 /// With a store that fails, or loses what it had.
 fn op_or_fault() -> impl Strategy<Value = Op> {
-    let faults = vec![Fault::None, Fault::Locked, Fault::Full, Fault::Unsteady];
+    let faults = vec![Fault::None, Fault::Locked, Fault::Full, Fault::Late, Fault::Unsteady];
     prop_oneof![
         8 => op(),
         1 => prop::sample::select(vec![-SET_BY, -20, 20, SET_BY]).prop_map(Op::SetClock),

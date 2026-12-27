@@ -724,18 +724,31 @@ enum Change {
     /// unless another process has taken it over.
     Replace(String, QueuedMutation),
     Remove(String),
-    DropOwner(Owner),
+    /// All of the owner's, the first time the store is given it, and the
+    /// mutations under these first keys, which the client knew of. Later only
+    /// these, so that what the same person has made since stays.
+    DropOwner(Option<Owner>, HashSet<String>),
     /// The mutations under these keys, made while nobody was named, are the
     /// owner's.
     Name(HashSet<String>, Owner),
 }
 
 impl Change {
+    /// Notes the keys of what a sign-out drops from `queue`.
+    fn note(&mut self, queue: &[Entry]) {
+        if let Self::DropOwner(Some(owner), keys) = self {
+            let dropped = queue.iter().filter_map(Entry::mutation);
+            let dropped = dropped.filter(|queued| queued.owner == *owner);
+            keys.extend(dropped.map(|queued| first_key(&queued.key).to_owned()));
+        }
+    }
+
     /// Makes it for `process`.
     fn apply(&self, queue: &mut Vec<Entry>, process: &Process) {
         match self {
             Self::Add(queued) => {
-                if !queue.iter().any(|entry| entry.is(&queued.key)) {
+                // Its place is kept by what a conflict made of it, too.
+                if !queue.iter().any(|entry| entry.is_write(&queued.key)) {
                     queue.push(Entry::Known(Known { mutation: queued.clone(), claim: None }));
                 }
             }
@@ -752,9 +765,11 @@ impl Change {
                 }
             }
             Self::Remove(key) => queue.retain(|entry| !entry.is(key)),
-            Self::DropOwner(owner) => {
-                queue.retain(|entry| entry.mutation().is_none_or(|queued| queued.owner != *owner));
-            }
+            Self::DropOwner(owner, keys) => queue.retain(|entry| {
+                entry.mutation().is_none_or(|queued| {
+                    owner.as_ref() != Some(&queued.owner) && !keys.contains(first_key(&queued.key))
+                })
+            }),
             Self::Name(keys, owner) => {
                 for entry in queue {
                     if let Entry::Known(Known { mutation, .. }) = entry {
@@ -967,12 +982,11 @@ pub(crate) struct Mutations {
     optimistic: Vec<Update>,
     busy: Option<Busy>,
     /// Whether the store has never had the mutation being sent, so that nobody
-    /// else can send it. Another one for each sending. A store whose write
-    /// failed so late that it was made ([`StateStore::update`]) counts as one
-    /// that never had it: should another process then take the mutation over,
-    /// send it, and remove it before this one begins, it is sent twice, under
-    /// the same key.
+    /// else can send it. Another one for each sending.
     alone: Arc<AtomicBool>,
+    /// The first keys of mutations that the store is owed and may have all the
+    /// same: a write can be made and still fail ([`StateStore::update`]).
+    doubted: HashSet<String>,
     sends: u64,
     limit: Duration,
     /// Each alarm that is set, and its delay.
@@ -1008,6 +1022,7 @@ impl Default for Mutations {
             optimistic: Vec::new(),
             busy: None,
             alone: Arc::default(),
+            doubted: HashSet::new(),
             sends: 0,
             limit: SEND_LIMIT,
             alarms: BTreeMap::new(),
@@ -1082,7 +1097,8 @@ impl Mutations {
     }
 
     /// Makes `change` to the queue in memory; the store is owed it.
-    fn owe(&mut self, change: Change) {
+    fn owe(&mut self, mut change: Change) {
+        change.note(&self.queue);
         match &change {
             Change::Add(queued) => {
                 self.process.ours.lock().insert(first_key(&queued.key).to_owned());
@@ -1090,46 +1106,45 @@ impl Mutations {
             Change::Remove(key) => {
                 self.process.ours.lock().remove(first_key(key));
             }
-            Change::DropOwner(owner) => {
-                let mut ours = self.process.ours.lock();
-                let queued = self.queue.iter().filter_map(Entry::mutation);
-                for dropped in queued.filter(|queued| queued.owner == *owner) {
-                    ours.remove(first_key(&dropped.key));
-                }
+            Change::DropOwner(_, keys) => {
+                self.process.ours.lock().retain(|ours| !keys.contains(ours));
             }
             Change::Replace(..) | Change::Name(..) => {}
         }
         change.apply(&mut self.queue, &self.process);
-        let owed = &mut self.owed;
-        match &change {
-            // What the store never had is not added first.
-            Change::Remove(key) => {
-                owed.retain(|one| !matches!(one, Change::Add(queued) if queued.key == *key));
+        // What the store never had is not added first.
+        self.owed.retain(|one| match (one, &change) {
+            (Change::Add(queued), Change::Remove(key)) => first_key(&queued.key) != first_key(key),
+            (Change::Add(queued), Change::DropOwner(_, keys)) => {
+                !keys.contains(first_key(&queued.key))
             }
-            Change::DropOwner(owner) => {
-                owed.retain(|one| !matches!(one, Change::Add(queued) if queued.owner == *owner));
-            }
-            Change::Replace(key, with) => {
-                let added = owed.iter_mut().find_map(|one| match one {
-                    Change::Add(queued) if queued.key == *key => Some(queued),
-                    _ => None,
-                });
-                if let Some(added) = added {
-                    *added = with.clone();
-                    let key = key.clone();
-                    owed.push(Change::Remove(key));
-                    return;
-                }
-            }
-            Change::Add(_) | Change::Name(..) => {}
-        }
-        owed.push(change);
+            _ => true,
+        });
+        self.owed.push(change);
     }
 
     /// Whether the store has never had the mutation `key`, so that nobody
     /// else can send it.
     fn is_ours_alone(&self, key: &str) -> bool {
-        self.owed.iter().any(|one| matches!(one, Change::Add(queued) if queued.key == key))
+        let mut owed = self.owed.iter();
+        owed.any(|one| matches!(one, Change::Add(new) if first_key(&new.key) == first_key(key)))
+    }
+
+    /// Finds out which of the mutations owed to `store` a write that failed
+    /// has made there after all. If it cannot be asked, any of them.
+    fn doubt(&mut self, store: &dyn StateStore) {
+        let stored = match store.load(OFFLINE_QUEUE_KEY) {
+            Ok(None) => return,
+            Ok(Some(queue)) => decode_queue(&queue).map(|stored| stored.mutations),
+            Err(error) => Err(error.to_string()),
+        };
+        for change in &self.owed {
+            let Change::Add(new) = change else { continue };
+            let is_new = |entry: &Entry| entry.is_write(&new.key);
+            if stored.as_ref().map_or(true, |stored| stored.iter().any(is_new)) {
+                self.doubted.insert(first_key(&new.key).to_owned());
+            }
+        }
     }
 
     /// Whether this process has the claim on the mutation `key`, as far as the
@@ -1204,7 +1219,7 @@ impl Mutations {
         let remembered: Vec<_> = remembered.map(|one| first_key(&one.key).to_owned()).collect();
         self.unsaved = None;
         let saved = if let Some(store) = self.store.clone() {
-            let mut read = Vec::new();
+            let (mut read, mut owed) = (Vec::new(), std::mem::take(&mut self.owed));
             // The queue as it is stored after this step, and whether by it.
             let (mut history, mut wrote) = (None, false);
             let saved = stored::change(&*store, OFFLINE_QUEUE_KEY, decode_queue, |stored| {
@@ -1216,7 +1231,7 @@ impl Mutations {
                 });
                 let put_back = self.has_lost(stored.as_ref()) && self.restore(&mut read, &queue);
                 history = stored.filter(|_| !put_back);
-                for change in &self.owed {
+                for change in &owed {
                     change.apply(&mut read, &process);
                 }
                 let unexpired = read.len();
@@ -1225,7 +1240,7 @@ impl Mutations {
                 done.next = if ready { self.next(&read, &held, now) } else { None };
                 let sending = done.next.as_ref().map(|next| next.key.as_str()).or(self.sending());
                 let claimed = sending.is_some_and(|key| claim(&mut read, key, &process.id, now));
-                if self.owed.is_empty() && !expired && !claimed && !put_back {
+                if owed.is_empty() && !expired && !claimed && !put_back {
                     return Ok(None);
                 }
                 // One without a name is an earlier version's: named now.
@@ -1235,21 +1250,29 @@ impl Mutations {
                 (history, wrote) = (Some(next), true);
                 Ok(Some(queue))
             });
+            for change in &mut owed {
+                if let Change::DropOwner(owner, _) = change {
+                    *owner = None;
+                }
+            }
+            self.owed = owed;
             self.unsaved = saved.as_ref().err().map(ToString::to_string);
             if saved.is_ok() {
                 queue = read;
                 if wrote {
                     self.newest.clone_from(&self.owed);
                     // What was added is remembered, and put back if it is still
-                    // to be; who signed out may have signed in again since.
-                    self.newest
-                        .retain(|change| !matches!(change, Change::Add(_) | Change::DropOwner(_)));
+                    // to be.
+                    self.newest.retain(|change| !matches!(change, Change::Add(_)));
                 } else if history != self.seen {
                     self.newest.clear();
                 }
                 self.seen = history;
                 self.keep_ours(&queue, remembered);
             } else {
+                if wrote {
+                    self.doubt(&*store);
+                }
                 now = process.now();
                 done.expired = 0;
                 // Not one that is stored: it could not be claimed.
@@ -1272,7 +1295,9 @@ impl Mutations {
             if done.next.is_some() {
                 self.alone = Arc::default();
             }
-            self.alone.store(!saved && self.is_ours_alone(&key), Ordering::SeqCst);
+            let alone = !saved && self.is_ours_alone(&key);
+            let alone = alone && !self.doubted.contains(first_key(&key));
+            self.alone.store(alone, Ordering::SeqCst);
             claim(&mut self.queue, &key, &process.id, now);
         }
         let waits = self.front(&self.queue, &held, now).is_some_and(|front| {
@@ -1281,6 +1306,7 @@ impl Mutations {
         done.passed = !waits && self.tried.take().is_some();
         if saved {
             self.owed.clear();
+            self.doubted.clear();
             self.unsaved_tries = 0;
         }
         self.hold(&mut held, attached, saved);
@@ -1784,7 +1810,10 @@ impl QueryClient {
     /// - The previous owner's queued mutations are dropped, from the store
     ///   too. While it refuses, [`MutationStatus::unsaved`] is true; if the
     ///   application ends before it accepts, they are still there for the
-    ///   next run, which sends them only when that owner signs in again.
+    ///   next run, which sends them only when that owner signs in again. What
+    ///   the same person makes after signing in again is not dropped, however
+    ///   late the store accepts. Nor is what this client had not seen yet
+    ///   (another process's), if the store refuses when this is called.
     /// - [`MutationStatus::dropped`], [`MutationStatus::rejected`], and
     ///   [`Cache::held_up`](crate::Cache::held_up) start from nothing.
     ///
@@ -1813,7 +1842,7 @@ impl QueryClient {
         } else {
             let ended = {
                 let mut mutations = self.inner.mutations.borrow_mut();
-                mutations.owe(Change::DropOwner(previous));
+                mutations.owe(Change::DropOwner(Some(previous), HashSet::new()));
                 (mutations.busy.take(), std::mem::take(&mut mutations.optimistic))
             };
             // The application's: dropped with nothing borrowed.
@@ -1838,7 +1867,9 @@ impl QueryClient {
 
     /// The mutations in the queue, oldest first, with the one being sent:
     /// those of the owner named now (or made in this run, while nobody is),
-    /// without those another client of this process sends.
+    /// without those another client of this process sends. While the store
+    /// fails, one that has expired, or that another client has sent, can still
+    /// be listed.
     #[must_use]
     pub fn queued_mutations(&self) -> Vec<QueuedMutation> {
         self.inner.mutations.borrow().own().cloned().collect()
