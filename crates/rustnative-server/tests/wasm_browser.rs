@@ -4,7 +4,8 @@
 //! server's markup without a difference, handles events, runs a timer on the
 //! host's clock, and runs in a Web Worker; and the same client component as
 //! generated JavaScript, as WebAssembly, and as WebAssembly in a worker
-//! leaves identical DOM after the same events.
+//! leaves identical DOM after the same events. A task that is always ready
+//! leaves clicks and painting to the person, on the page and in a worker.
 
 #![allow(
     clippy::unwrap_used,
@@ -20,9 +21,11 @@ use std::time::Duration;
 use rustnative_core::{Component, ComponentContext, Event, Node};
 use rustnative_server::{ServerApp, get};
 use rustnative_web::wasm::{WasmProps, WasmSubtree};
-use rustnative_web::{Client, Head, Page};
+use rustnative_web::{Client, Head, Page, Strategy};
 use rustnative_web_testing::browser_or_skip;
+use web_subtree::busy::{Busy, BusyProps};
 use web_subtree::counter::Counter;
+use web_subtree::loaded::Loaded;
 use web_subtree::notes::{Notes, NotesProps};
 use web_subtree::pair::Pair;
 
@@ -65,6 +68,8 @@ enum Kind {
     Notes,
     Pair,
     PairInWorker,
+    Loaded { worker: bool, sends: bool },
+    Busy { worker: bool, tells: bool },
     Plain,
 }
 
@@ -115,6 +120,20 @@ impl Component for Host {
                 let props = if self.0 == Kind::Pair { props } else { props.in_worker() };
                 context.child_with_props::<WasmSubtree<Pair>, _>("subtree", props, WasmSubtree::new)
             }
+            Kind::Loaded { worker, sends } => {
+                let props = WasmProps::new("web-subtree", "loaded", sends);
+                let props = if worker { props.in_worker() } else { props };
+                context.child_with_props::<WasmSubtree<Loaded>, _>(
+                    "subtree",
+                    props,
+                    WasmSubtree::new,
+                )
+            }
+            Kind::Busy { worker, tells } => {
+                let props = WasmProps::new("web-subtree", "busy", BusyProps { tells });
+                let props = if worker { props.in_worker() } else { props };
+                context.child_with_props::<WasmSubtree<Busy>, _>("subtree", props, WasmSubtree::new)
+            }
             Kind::Plain => Node::label("plain", "Nothing runs here"),
         };
         Node::column("host", [Node::label("title", "Subtree"), subtree])
@@ -139,7 +158,31 @@ fn serve(module: Vec<u8>) -> String {
         .route("/pair", get(|| async { page(Kind::Pair) }).public())
         .route("/pair-in-worker", get(|| async { page(Kind::PairInWorker) }).public())
         .route("/plain", get(|| async { page(Kind::Plain) }).public())
+        .resource("/watched-worker.js", || {
+            let runtime = rustnative_web::runtime::runtime_url("/_rn/");
+            let script = format!("import {{ wasmWorker }} from '{runtime}';\n{WATCHED}");
+            let mut response = rustnative_server::Response::new(script.into());
+            for (name, value) in [
+                ("content-type", "text/javascript"),
+                ("content-security-policy", "script-src 'self' 'wasm-unsafe-eval'"),
+            ] {
+                response.headers_mut().insert(name, http::HeaderValue::from_static(value));
+            }
+            response
+        })
         .wasm_module("web-subtree", module);
+    let app = [false, true].into_iter().fold(app, |app, worker| {
+        let kind = move |sends| Kind::Loaded { worker, sends };
+        let at = |name: &str| format!("/{name}{}", if worker { "-in-worker" } else { "" });
+        let app = app
+            .route(&at("loaded"), get(move || async move { page(kind(false)) }).public())
+            .route(&at("loaded-there"), get(move || async move { there(kind(false)) }).public())
+            .route(&at("sent"), get(move || async move { page(kind(true)) }).public());
+        [false, true].into_iter().fold(app, |app, tells| {
+            let kind = Kind::Busy { worker, tells };
+            app.route(&busy(worker, tells), get(move || async move { page(kind) }).public())
+        })
+    });
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -147,6 +190,39 @@ fn serve(module: Vec<u8>) -> String {
     });
     format!("http://localhost:{port}")
 }
+
+/// A page the server leaves to the browser to render.
+fn there(kind: Kind) -> Page {
+    page(kind).strategy(Strategy::ClientOnly)
+}
+
+/// Where the page is whose task never waits, and what its component does.
+fn busy(worker: bool, tells: bool) -> String {
+    format!(
+        "/busy-{}-{}",
+        if worker { "worker" } else { "page" },
+        if tells { "tells" } else { "still" }
+    )
+}
+
+/// The runtime's worker, which counts what goes in and out of its module: the
+/// resumes asked for and not yet reported run, the pumps, the views it sends.
+const WATCHED: &str = r"
+const seen = { most: 0, pumps: 0, views: 0 };
+let open = 0;
+const { instantiateStreaming } = WebAssembly;
+WebAssembly.instantiateStreaming = async (response, imports) => {
+  const { rn_wake } = imports.rn;
+  imports.rn.rn_wake = (delay) => { if (delay < 0) seen.most = Math.max(seen.most, ++open); rn_wake(delay); };
+  const { instance } = await instantiateStreaming(response, imports);
+  const rn_pump = (resumed) => { seen.pumps++; open -= resumed; return instance.exports.rn_pump(resumed); };
+  return { instance: { exports: { ...instance.exports, rn_pump } } };
+};
+const post = self.postMessage.bind(self);
+self.postMessage = (message) => { if (message.type === 'view') seen.views++; post(message); };
+self.addEventListener('message', ({ data }) => { if (data.type === 'seen') post({ type: 'seen', ...seen }); });
+wasmWorker();
+";
 
 const WAIT: Duration = Duration::from_secs(15);
 
@@ -280,6 +356,41 @@ fn webassembly_subtrees_in_a_browser() {
         assert!(console.iter().all(|line| !line.contains("rn:mismatch")), "{console:?}");
     }
 
+    // A component that a task which is ready at once put in the place of
+    // another: the server's markup is from after the task, so the module's
+    // first view is not as it, and the next one is, down to the names, which
+    // the view that was not taken gives nothing to (`L7-F17`). A page that is
+    // rendered in the browser has nothing to compare. And a message that the
+    // first render sent there arrives, though it wakes nobody.
+    for (path, ran) in [
+        ("loaded", true),
+        ("loaded-in-worker", true),
+        ("loaded-there", false),
+        ("loaded-there-in-worker", false),
+        ("sent", false),
+        ("sent-in-worker", false),
+    ] {
+        let loaded = browser.page().unwrap();
+        loaded.goto(&format!("{origin}/{path}")).unwrap();
+        loaded.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+        let sent = loaded.eval("fetch(location.href).then((it) => it.text())").unwrap();
+        assert_eq!(sent.as_str().unwrap().contains("Count: 7"), ran, "{path}: on the server");
+        // By any name where the server gave this one none.
+        let of = |key: &str| {
+            let name = if ran { "/part~" } else { "~" };
+            format!("document.querySelector(`[id$='{name}{key}']`)")
+        };
+        let there =
+            loaded.wait_until(&format!("{}?.textContent === 'Count: 7'", of("count")), WAIT);
+        assert!(there.is_ok(), "{path}: {:?}", loaded.console());
+        loaded.eval(&format!("{}.click()", of("add"))).unwrap();
+        let count = format!("{}.textContent", of("count"));
+        let heard = loaded.wait_until(&format!("{count} === 'Count: 8'"), WAIT);
+        assert!(heard.is_ok(), "{path}: {:?}", loaded.console());
+        let console = loaded.console();
+        assert!(console.iter().all(|line| !line.contains("rn:mismatch")), "{path}: {console:?}");
+    }
+
     // Full Rust in the browser: replicated text merged, and a timer on the
     // host's clock.
     let notes = browser.page().unwrap();
@@ -305,4 +416,93 @@ fn webassembly_subtrees_in_a_browser() {
     assert!(merged.starts_with("hi") && merged.contains("aa") && merged.contains('b'), "{merged}");
     let console = notes.console();
     assert!(console.iter().all(|line| !line.contains("rn:mismatch")), "{console:?}");
+}
+
+/// A task that wakes itself on every poll (L3-F22): the person's clicks are
+/// answered and the page is painted while it runs, on the page's own thread
+/// and in a worker, whether or not each step changes what is shown.
+#[test]
+fn a_task_that_is_always_ready_leaves_clicks_and_painting_in_a_browser() {
+    const NAME: &str = "a_task_that_is_always_ready_leaves_clicks_and_painting_in_a_browser";
+    let Some(module) = module() else { return };
+    let Some(browser) = browser_or_skip(NAME) else { return };
+    let origin = serve(module);
+    let rt = rt();
+    for (worker, tells) in [(true, false), (true, true), (false, false), (false, true)] {
+        let path = busy(worker, tells);
+        let page = browser.page().unwrap();
+        page.goto(&format!("{origin}{path}")).unwrap();
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+        // A click is told the steps the task has made by then.
+        let steps = "Number(document.getElementById('i0-poked').textContent)";
+        let mut before = 0;
+        for _ in 0..3 {
+            page.click("#i0-poke").unwrap();
+            page.wait_until(&format!("{steps} > {before}"), WAIT)
+                .unwrap_or_else(|_| panic!("{path}: a click: {:?}", page.console()));
+            before = page.eval(steps).unwrap().as_u64().unwrap();
+        }
+        // Painted meanwhile, and one resume of the module at a time.
+        let got = page
+            .eval(&format!(
+                "(async () => {{ const {{ islands: [island] }} = await {rt}; \
+                   let open = 0, least = 0, most = 0, frames = 0; \
+                   if (island.subtree) {{ \
+                     const {{ wake, subtree: {{ pump }} }} = island; \
+                     island.wake = function (delay) {{ if (delay < 0) most = Math.max(most, ++open); wake.call(this, delay); }}; \
+                     island.subtree.pump = (resumed) => {{ if (resumed) least = Math.min(least, --open); return pump(resumed); }}; \
+                   }} \
+                   const told = () => document.getElementById('i0-told').textContent, first = told(); \
+                   const until = performance.now() + 1000; \
+                   while (performance.now() < until) {{ await new Promise(requestAnimationFrame); frames++; }} \
+                   return [frames, most - least, told() !== first]; }})()"
+            ))
+            .unwrap();
+        assert!(got[0].as_u64().unwrap() >= 10, "{path}: frames: {got}");
+        assert_eq!(got[1], u64::from(!worker), "{path}: resumes at a time: {got}");
+        assert_eq!(got[2], tells, "{path}: what each step tells is shown: {got}");
+        // The last click is heard, and nothing runs on.
+        page.click("#i0-stop").unwrap();
+        page.click("#i0-poke").unwrap();
+        page.wait_until(&format!("{steps} > {before}"), WAIT).unwrap();
+        before = page.eval(steps).unwrap().as_u64().unwrap();
+        page.click("#i0-poke").unwrap();
+        let still = format!("new Promise((done) => setTimeout(() => done({steps}), 100))");
+        assert_eq!(page.eval(&still).unwrap(), before, "{path}: it stopped");
+        let console = page.console();
+        assert!(
+            !console.iter().any(|line| line.starts_with("error") || line.contains("rn:")),
+            "{path}: {console:?}"
+        );
+    }
+
+    // In the worker too one resume at a time; and it sends the page no view
+    // that is as the last one, nor another before the page has taken that.
+    // Before the page has said whether it takes the first, nothing runs; if
+    // the server's markup is another, one more view comes, and it goes on.
+    for tells in [false, true] {
+        let path = busy(true, tells);
+        let page = browser.page().unwrap();
+        page.goto(&format!("{origin}{path}")).unwrap();
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+        let got = page
+            .eval(&format!(
+                "(async () => {{ const {{ islands: [{{ spec, scope, flow }}] }} = await {rt}; \
+                   const worker = new Worker('/watched-worker.js', {{ type: 'module' }}); \
+                   const next = (type) => new Promise((done, failed) => {{ worker.onerror = failed; \
+                     worker.onmessage = ({{ data }}) => {{ if (data.type === type) done(data); if (data.type === 'error') failed(data.message); }}; }}); \
+                   const seen = async (from) => {{ for (;;) {{ worker.postMessage({{ type: 'seen' }}); const now = await next('seen'); if (now.pumps > from + 200) return now; }} }}; \
+                   worker.postMessage({{ type: 'init', url: new URL(spec.m, location).href, component: spec.component, props: spec.s, scope, flow }}); \
+                   await next('view'); await new Promise((done) => setTimeout(done, 100)); \
+                   worker.postMessage({{ type: 'seen' }}); const got = [await next('seen')]; \
+                   const second = next('view'); worker.postMessage({{ type: 'other' }}); await second; got.push(await seen(0)); \
+                   for (const message of [{{ type: 'drawn' }}, {{ type: 'event', event: {{ type: 'Click', target: 'poke' }}, sequence: 1 }}]) {{ \
+                     worker.postMessage(message); got.push(await seen(got.at(-1).pumps)); }} \
+                   worker.terminate(); return got.map(({{ most, pumps, views }}) => [most, views, pumps > 0]); }})()"
+            ))
+            .unwrap();
+        let drawn = 2 + u64::from(tells);
+        let expected = [(0, 1, false), (1, 2, true), (1, drawn, true), (1, drawn + 1, true)];
+        assert_eq!(got, serde_json::json!(expected), "{path}");
+    }
 }

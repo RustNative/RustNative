@@ -45,7 +45,10 @@ context.child_with_props::<WasmSubtree<Notes>, _>("notes", props, WasmSubtree::n
 subtree is there before the module loads, and registers it as an island. The
 browser fetches `/_rn/w/{module}.wasm` only on that page, starts the
 component from the same props, and checks its first view against the
-server's markup (a difference is reported as `rn:mismatch` and repaired). The
+server's markup. That may be from after the tasks that were ready at once, for a
+server runs them before it writes the markup: if the view from before them is
+not as the markup, the one after them is compared (a difference that remains is
+reported as `rn:mismatch` and repaired). The
 page's content security policy gains exactly `'wasm-unsafe-eval'`, and only
 on pages that have a subtree.
 
@@ -56,7 +59,9 @@ DOM and its events, the worker the logic, and views cross as data.
 
 The glue is the framework's own; there is no `wasm-bindgen`. The module
 exports `rn_alloc`, `rn_init`, `rn_dispatch`, `rn_pump`, `rn_view`, `rn_out`,
-`rn_deadline`, and `rn_complete`, and imports three functions from `rn`:
+`rn_deadline`, and `rn_complete`, and imports three functions from `rn`
+(`rn_view(1)` gives a view the page may take over the markup with, where the
+names of its nodes begin):
 
 | Import | What it is |
 |---|---|

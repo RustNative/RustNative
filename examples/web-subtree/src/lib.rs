@@ -6,6 +6,9 @@
 //!   replicated sequence (RGA), with a timer on the host's clock — full Rust
 //!   in the browser, where the client subset would not reach.
 //! - [`pair`]: a component of two counters.
+//! - [`loaded`]: a counter that a task which is ready at once puts in the place
+//!   of another component, or a message of the first render in a browser.
+//! - [`busy`]: a task that is always ready, beside a button.
 //!
 //! Built for the browser with
 //! `cargo build -p web-subtree --target wasm32-unknown-unknown --release`.
@@ -14,6 +17,8 @@ rustnative_web::wasm_subtree! {
     "counter" => rustnative_web::Client<counter::Counter>,
     "notes" => notes::Notes,
     "pair" => pair::Pair,
+    "loaded" => loaded::Loaded,
+    "busy" => busy::Busy,
 }
 
 #[rustnative_web::client]
@@ -227,6 +232,199 @@ pub mod pair {
                 context.child_with_props::<Client<Counter>, _>(side, start, Client::new)
             });
             Node::row("pair", counters)
+        }
+    }
+}
+
+pub mod loaded {
+    //! One component in the place of another, by a task that is ready at once or
+    //! by a message.
+
+    use rustnative_core::{Component, ComponentContext, Event, Node};
+    use rustnative_web::Client;
+
+    use super::counter::Counter;
+
+    /// See the [module documentation](self).
+    #[derive(Default)]
+    pub struct Loaded {
+        /// Whether the first render in a browser sends the count, and no task.
+        sends: bool,
+        asked: bool,
+        count: Option<i32>,
+    }
+
+    /// What is there until the count is.
+    struct Loading;
+
+    impl Component for Loading {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("count", "Loading")
+        }
+        fn update(&mut self, _: Event) {}
+    }
+
+    impl Component for Loaded {
+        type Props = bool;
+        type Message = i32;
+        fn new(sends: bool) -> Self {
+            Self { sends, ..Self::default() }
+        }
+        fn props(&self) -> &bool {
+            &self.sends
+        }
+        fn set_props(&mut self, sends: bool) {
+            self.sends = sends;
+        }
+        fn view(&self) -> Node {
+            Node::column("loaded", [])
+        }
+        fn update(&mut self, _: Event) {}
+        fn message(&mut self, count: i32) {
+            self.count = Some(count);
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, i32>) -> Node {
+            if !self.asked {
+                self.asked = true;
+                let server = context
+                    .services()
+                    .extension::<rustnative_web::client::ServerRender>()
+                    .is_some();
+                if !self.sends {
+                    context.spawn_local(async { 7 });
+                } else if !server {
+                    context.callback().send(7);
+                }
+            }
+            let part = match self.count {
+                None => context.child_with_props::<Loading, _>("part", (), Loading::new),
+                Some(count) => {
+                    let start = Counter { count, ..Counter::default() };
+                    context.child_with_props::<Client<Counter>, _>("part", start, Client::new)
+                }
+            };
+            Node::column("loaded", [part])
+        }
+    }
+}
+
+pub mod busy {
+    //! A task that wakes itself on every poll, as a long computation cut into
+    //! steps does: what the person does and sees goes on beside it.
+
+    use std::cell::Cell;
+    use std::pin::Pin;
+    use std::rc::Rc;
+    use std::task::{Context, Poll};
+
+    use rustnative_core::{Component, ComponentContext, Event, Node, NodeId};
+    use serde::{Deserialize, Serialize};
+
+    /// What the task does.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct BusyProps {
+        /// Whether each step changes what is shown.
+        pub tells: bool,
+    }
+
+    /// See the [module documentation](self).
+    pub struct Busy {
+        props: BusyProps,
+        steps: Rc<Cell<u64>>,
+        stop: Rc<Cell<bool>>,
+        started: bool,
+        poked: Option<u64>,
+        told: u64,
+    }
+
+    /// Ready the second time it is polled.
+    struct YieldNow(bool);
+
+    impl Future for YieldNow {
+        type Output = ();
+
+        fn poll(mut self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<()> {
+            if self.0 {
+                return Poll::Ready(());
+            }
+            self.0 = true;
+            context.waker().wake_by_ref();
+            Poll::Pending
+        }
+    }
+
+    impl Component for Busy {
+        type Props = BusyProps;
+        type Message = u64;
+
+        fn new(props: BusyProps) -> Self {
+            let (steps, stop) = (Rc::default(), Rc::default());
+            Self { props, steps, stop, started: false, poked: None, told: 0 }
+        }
+
+        fn props(&self) -> &BusyProps {
+            &self.props
+        }
+
+        fn set_props(&mut self, props: BusyProps) {
+            self.props = props;
+        }
+
+        fn view(&self) -> Node {
+            let poked = self.poked.map_or_else(|| "not yet".into(), |steps| steps.to_string());
+            Node::column(
+                "busy",
+                [
+                    Node::label("poked", poked),
+                    Node::label("told", self.told.to_string()),
+                    Node::button("poke", "Poke"),
+                    Node::button("stop", "Stop"),
+                ],
+            )
+        }
+
+        fn update(&mut self, event: Event) {
+            let Event::Click { target } = event else { return };
+            if target == NodeId::from_key("poke") {
+                self.poked = Some(self.steps.get());
+            } else if target == NodeId::from_key("stop") {
+                self.stop.set(true);
+            }
+        }
+
+        fn message(&mut self, steps: u64) {
+            self.told = steps;
+        }
+
+        fn render(&mut self, context: &mut ComponentContext<'_, u64>) -> Node {
+            // Not while a server renders its first markup.
+            let server =
+                context.services().extension::<rustnative_web::client::ServerRender>().is_some();
+            if !self.started && !server {
+                self.started = true;
+                let (steps, stop) = (Rc::clone(&self.steps), Rc::clone(&self.stop));
+                let tell = self.props.tells.then(|| context.callback());
+                context.spawn_local(async move {
+                    while !stop.get() {
+                        steps.set(steps.get() + 1);
+                        if let Some(tell) = &tell {
+                            tell.send(steps.get());
+                        }
+                        YieldNow(false).await;
+                    }
+                    steps.get()
+                });
+            }
+            self.view()
         }
     }
 }

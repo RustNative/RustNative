@@ -4349,7 +4349,9 @@ export async function loadSubtree(url, wake, failed) {
     pump: (resumed) => exports.rn_pump(resumed ? 1 : 0) === 1,
     deadline: () => exports.rn_deadline(),
     // The view is written first; only then is the buffer's address known.
-    view: () => { const length = exports.rn_view(); return decoded(read(exports.rn_out(), length)); },
+    // `first`: the page may take this one as its first; names begin with it.
+    /** @param {boolean} first */
+    view: (first) => { const length = exports.rn_view(first ? 1 : 0); return decoded(read(exports.rn_out(), length)); },
   };
 }
 
@@ -4388,6 +4390,7 @@ export class WasmIsland extends Island {
     this.latest = null;
     // The module's resume has run and the next render's pump reports it.
     this.resumed = false;
+    this.fresh = Boolean(spec.fresh);
   }
 
   begin() { return this.load(); }
@@ -4399,9 +4402,21 @@ export class WasmIsland extends Island {
     if (!this.subtree.init(this.spec.component, this.spec.s, this.scope, this.flow)) {
       throw new Error(`the module has no component ${this.spec.component}`);
     }
-    this.subtree.pump(false);
-    this.attach();
+    this.latest = this.subtree.view(true);
+    if (this.other()) {
+      this.subtree.pump(false);
+      this.latest = this.subtree.view(true);
+    }
+    this.attach(this.fresh);
+    // A message of the first render asks for no pump.
+    this.schedule();
   }
+
+  /// Whether the server's markup is another than the module's first view,
+  /// from before its tasks run: a server has run those that were ready at
+  /// once, if the component starts them there, and then it is as the view
+  /// after a pump.
+  other() { return !this.fresh && mismatch(this.root, this.latest.element); }
 
   /// `delay` > 0: after that long; 0: once the current job ends; < 0: as a
   /// task of its own, behind the input and rendering already queued — how
@@ -4416,7 +4431,7 @@ export class WasmIsland extends Island {
   }
 
   realize() {
-    const { element, rules, carets } = this.latest ?? this.subtree.view();
+    const { element, rules, carets } = this.latest ?? this.subtree.view(false);
     this.carets = new Map(carets);
     this.latest = null;
     applySheet({ entries: () => rules || [] });
@@ -4450,6 +4465,7 @@ export class WorkerIsland extends WasmIsland {
       this.worker.onerror = failed;
       /** @type {any} */
       this.sent = 0;
+      let asked = false;
       this.worker.onmessage = (message) => {
         const data = message.data;
         if (data.type === "error") { failed(new Error(data.message)); return; }
@@ -4458,10 +4474,19 @@ export class WorkerIsland extends WasmIsland {
         // counts.
         if (data.seen < this.sent) return;
         this.latest = data.view;
-        if (!this.tree) { this.attach(); /** @type {any} */ (resolve)(); } else this.schedule();
+        if (this.tree) this.schedule();
+        // Before the island says that it has drawn this one (`realize`).
+        else if (!asked && this.other()) { asked = true; worker.postMessage({ type: "other" }); }
+        else { this.attach(this.fresh); /** @type {any} */ (resolve)(); }
       };
       this.worker.postMessage({ type: "init", url: local(this.spec.m).href, component: this.spec.component, props: this.spec.s, scope: this.scope, flow: this.flow });
     });
+  }
+
+  /** @this {any} */
+  realize() {
+    this.worker.postMessage({ type: "drawn" });
+    return super.realize();
   }
 
   /** @this {any} @param {any} event */
@@ -4481,12 +4506,25 @@ export function wasmWorker() {
   let timer = null;
   let seen = 0;
   let woken = false;
+  // Whether the view is another than the page was sent, and whether the page
+  // has drawn that: a task that is always ready would otherwise send more
+  // views than a page can take (L3-F22).
+  let changed = true, drawn = true;
+  // Nothing runs until the page has said whether the first view is as the
+  // server's markup, and names begin with the view it takes.
+  let held = true, first = true;
+  const show = () => {
+    if (!changed || !drawn) return;
+    changed = drawn = false;
+    self.postMessage({ type: "view", view: subtree.view(first), seen });
+  };
   // `resumed`: the pump the module's resume asked for, reported so it may
   // ask for the next (R2).
   /** @param {boolean} resumed */
   const tick = (resumed) => {
-    subtree.pump(resumed);
-    self.postMessage({ type: "view", view: subtree.view(), seen });
+    if (held) return;
+    if (subtree.pump(resumed)) changed = true;
+    show();
     const delay = subtree.deadline();
     clearTimeout(timer);
     if (delay >= 0) timer = setTimeout(() => tick(false), maxOf(0, delay));
@@ -4510,10 +4548,17 @@ export function wasmWorker() {
       if (data.type === "init") {
         subtree = await loadSubtree(data.url, wake, failed);
         if (!subtree.init(data.component, data.props, data.scope, data.flow)) throw new Error(`the module has no component ${data.component}`);
-        tick(false);
-      } else if (data.type === "event" && subtree) {
-        seen = data.sequence;
-        subtree.dispatch(data.event);
+        show();
+      } else if (data.type === "drawn") {
+        first = false;
+        drawn = true;
+        if (held) { held = false; tick(false); } else show();
+      } else if (data.type === "event" || data.type === "other") {
+        // An event, or the markup is "other" than the first view: answered at
+        // once and always, for the page waits for this view.
+        held = false;
+        if (data.event) { seen = data.sequence; subtree.dispatch(data.event); }
+        changed = drawn = true;
         tick(false);
       }
     } catch (error) {

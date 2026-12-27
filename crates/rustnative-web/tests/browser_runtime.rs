@@ -1375,12 +1375,12 @@ fn an_island_that_breaks_says_so_and_leaves_the_others() {
             "text/javascript",
             r#"self.onmessage = ({ data }) => {
   if (data.type === "init") self.postMessage({ type: "view", seen: 0, view: { rules: [], element: { t: "button", k: "press", a: [["id", data.scope + "press"]], c: ["Press"] } } });
-  else self.postMessage({ type: "error", message: "unreachable" });
+  else if (data.type === "event") self.postMessage({ type: "error", message: "unreachable" });
 };"#,
         ),
     );
     let missing = json!({ "i": 1, "kind": "client", "name": "gone", "m": "/gone.js", "fresh": true, "s": {} });
-    let worker = json!({ "i": 2, "kind": "wasm", "component": "press", "m": "/press.wasm", "worker": "/worker.js", "s": {} });
+    let worker = json!({ "i": 2, "kind": "wasm", "component": "press", "m": "/press.wasm", "worker": "/worker.js", "fresh": true, "s": {} });
     site.page("/", "", &[log(0, 0), missing, worker, log(3, 0)]);
     let page = site.open("/");
     let failed = "[...document.querySelectorAll('[data-rn-failed]')].map((it) => it.getAttribute('data-rn-i')).join()";

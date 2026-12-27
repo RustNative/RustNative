@@ -172,8 +172,8 @@ macro_rules! wasm_subtree {
             }
 
             #[unsafe(no_mangle)]
-            pub extern "C" fn rn_view() -> usize {
-                $crate::wasm::host::view()
+            pub extern "C" fn rn_view(first: u32) -> usize {
+                $crate::wasm::host::view(first)
             }
 
             #[unsafe(no_mangle)]
@@ -456,17 +456,15 @@ pub mod host {
         drop(tree.render());
         let options = json!({ "scope": input.get("scope"), "flow": input.get("flow") });
         HOST.with(|host| {
-            let mut started = Host {
+            // Nothing is named yet: the first view the page takes is (`view`).
+            *host.borrow_mut() = Some(Host {
                 tree,
                 names: ComponentNames::default(),
                 shown: WireKeys::default(),
                 executor,
                 options,
                 carets: BTreeMap::new(),
-            };
-            // The page has the first view's markup already.
-            started.show();
-            *host.borrow_mut() = Some(started);
+            });
         });
         1
     }
@@ -512,11 +510,17 @@ pub mod host {
     }
 
     /// The view as elements, written to the output buffer; its length.
+    /// `first` is `1` for one the page may take over the server's markup with:
+    /// the names it knows begin with that view, as the server's do, and not
+    /// with one it was given before and did not take.
     #[must_use]
-    pub fn view() -> usize {
+    pub fn view(first: u32) -> usize {
         let encoded = HOST.with(|host| {
             let mut host = host.borrow_mut();
             host.as_mut().map(|host| {
+                if first != 0 {
+                    host.names = ComponentNames::default();
+                }
                 let view = host.show();
                 let mut encoded = crate::live::encode(&view, &host.names, &host.options, None);
                 let requests = host.tree.take_input_requests();
