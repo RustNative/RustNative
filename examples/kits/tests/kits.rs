@@ -16,7 +16,7 @@ use bytes::Bytes;
 use kits::{admin, auth, commerce};
 use rustnative_core::product::Product;
 use rustnative_server::db::Db;
-use rustnative_server::{AppService, ServerApp};
+use rustnative_server::{AppService, Response, ServerApp};
 
 struct Browser {
     service: AppService,
@@ -64,7 +64,26 @@ impl Browser {
                 .header("x-csrf-token", self.csrf());
         }
         let body = body.map_or_else(Bytes::new, |body| Bytes::from(body.to_string()));
-        let response = self.service.handle(request.body(body).unwrap(), None).await;
+        let response = self.carry(request.body(body).unwrap()).await;
+        (response.status().as_u16(), String::from_utf8(response.body().to_vec()).unwrap())
+    }
+
+    /// Sends the form `fields`, and the whole answer as text: its status,
+    /// its headers and its body.
+    async fn submit(&mut self, path: &str, fields: &str) -> (u16, String) {
+        let request = http::Request::post(path)
+            .header("cookie", self.cookie_header())
+            .header("content-type", "application/x-www-form-urlencoded")
+            .header("x-csrf-token", self.csrf());
+        let body = Bytes::from(fields.to_owned());
+        let response = self.carry(request.body(body).unwrap()).await;
+        let body = String::from_utf8(response.body().to_vec()).unwrap();
+        (response.status().as_u16(), format!("{:?}\n{body}", response.headers()))
+    }
+
+    /// The answer to `request`, whose cookies are kept.
+    async fn carry(&mut self, request: http::Request<Bytes>) -> Response {
+        let response = self.service.handle(request, None).await;
         for value in response.headers().get_all("set-cookie") {
             let pair = value.to_str().unwrap().split(';').next().unwrap();
             let (name, value) = pair.split_once('=').unwrap();
@@ -73,7 +92,7 @@ impl Browser {
                 self.cookies.push((name.to_owned(), value.to_owned()));
             }
         }
-        (response.status().as_u16(), String::from_utf8(response.body().to_vec()).unwrap())
+        response
     }
 }
 
@@ -173,6 +192,112 @@ async fn only_administrators_reach_the_admin_surface() {
     // L10-F6: a demotion takes effect on the next request, not in 12 hours.
     set_admin(&db, "ada", false);
     assert_eq!(ada.send("GET", "/admin", None).await.0, 403);
+}
+
+/// Every page that `/admin` leads to, by its links and theirs: each address
+/// and its text. A link to an export or to a live page would be followed
+/// too; the surface has neither.
+async fn admin_pages(browser: &mut Browser) -> Vec<(String, String)> {
+    let mut found = vec!["/admin".to_owned()];
+    let mut pages = Vec::new();
+    while let Some(path) = found.get(pages.len()).cloned() {
+        let (status, page) = browser.send("GET", &path, None).await;
+        assert_eq!(status, 200, "{path}: {page}");
+        for link in page.split("href=\"").skip(1).filter_map(|rest| rest.split('"').next()) {
+            if !found.iter().any(|one| one == link) {
+                found.push(link.to_owned());
+            }
+        }
+        pages.push((path, page));
+    }
+    pages
+}
+
+/// The first column of what `sql` finds.
+fn read(db: &Db, sql: &str) -> Vec<String> {
+    let connection = db.get().unwrap();
+    let mut statement = connection.prepare(sql).unwrap();
+    let rows = statement.query_map([], |row| row.get(0)).unwrap();
+    rows.map(Result::unwrap).collect()
+}
+
+// L10-F6: what an administrator may not read either. The secrets are really
+// there: the accounts' hashes, a session that was ended, one planted in a
+// table of the framework's kind, and two in columns the application added.
+#[tokio::test]
+async fn the_admin_surface_shows_no_secret_and_takes_none() {
+    let (service, db) = server("kit-admin-secrets");
+    let mut ada = sign_up(&service, "ada", "analytical engine").await;
+    let mut grace = sign_up(&service, "grace", "compilers!").await;
+    assert_eq!(grace.send("POST", "/store/checkout", Some(serde_json::json!("pro"))).await.0, 200);
+    assert_eq!(grace.send("POST", "/auth/sign-out", Some(serde_json::json!(null))).await.0, 200);
+    set_admin(&db, "ada", true);
+    db.writer()
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE _recovery_codes (id INTEGER PRIMARY KEY, code TEXT NOT NULL);
+             INSERT INTO _recovery_codes (code) VALUES ('planted-in-the-framework');
+             ALTER TABLE accounts ADD COLUMN recovery_code TEXT;
+             ALTER TABLE accounts ADD COLUMN api_token TEXT;
+             UPDATE accounts SET recovery_code = 'planted-code', api_token = 'planted-token';",
+        )
+        .unwrap();
+    // The application as it starts over this database.
+    let app = auth::routes(ServerApp::new(), &db, [7; 32]).unwrap();
+    ada.service = admin::routes(app, &db).unwrap().into_service();
+
+    let hashes = read(&db, "SELECT password_hash FROM accounts ORDER BY id");
+    let ended = read(&db, "SELECT key FROM _ended_sessions");
+    assert!(hashes.len() == 2 && !ended.is_empty(), "{hashes:?} {ended:?}");
+    let mut secrets = [hashes.clone(), ended, vec!["planted".to_owned()]].concat();
+    // Who asks holds a session too; the forms carry the other cookie.
+    let session = ada.cookies.iter().filter(|(name, _)| name != "__Host-csrf");
+    secrets.extend(session.map(|(_, value)| value.clone()));
+    let shows_none = |what: &str, text: &str| {
+        for secret in &secrets {
+            assert!(!text.contains(secret.as_str()), "{what} has {secret:?}: {text}");
+        }
+    };
+
+    let pages = admin_pages(&mut ada).await;
+    for path in ["accounts", "accounts/new", "accounts/1", "accounts/2", "entitlements/1"] {
+        let path = format!("/admin/{path}");
+        assert!(pages.iter().any(|(one, _)| *one == path), "{path} was not opened");
+    }
+    for (path, page) in &pages {
+        shows_none(path, page);
+    }
+    // Each is said to be there, so that nobody thinks it is missing.
+    let (_, page) = pages.iter().find(|(path, _)| path == "/admin/accounts/2").unwrap();
+    for column in ["password_hash", "recovery_code", "api_token"] {
+        assert!(page.contains(&format!("{column} (hidden)")), "{column}: {page}");
+    }
+    for table in ["_recovery_codes", "_ended_sessions"] {
+        let (status, page) = ada.send("GET", &format!("/admin/{table}"), None).await;
+        assert_eq!(status, 404, "{table}: {page}");
+    }
+
+    // What it answers to a form: saved, out of date, refused by the
+    // database, naming only what is hidden.
+    for (path, fields, status) in [
+        ("accounts/2", "name=hopper&password_hash=mine", 303),
+        ("accounts/2", "name=grace&_shown=earlier", 409),
+        ("accounts/2", "name=ada", 400),
+        ("accounts/2", "password_hash=mine", 400),
+        ("accounts/new", "name=lin&admin=0&password_hash=mine", 400),
+    ] {
+        let (answered, answer) = ada.submit(&format!("/admin/{path}"), fields).await;
+        assert_eq!(answered, status, "{path} {fields}: {answer}");
+        // The session's cookie is sent to the one who holds it.
+        let body = answer.split_once('\n').unwrap().1;
+        shows_none(path, body);
+        assert!(!hashes.iter().any(|hash| answer.contains(hash)), "{path}: {answer}");
+    }
+    assert_eq!(read(&db, "SELECT name FROM accounts ORDER BY id"), ["ada", "hopper"]);
+    assert_eq!(read(&db, "SELECT password_hash FROM accounts ORDER BY id"), hashes);
+    let audit = read(&db, "SELECT principal || ' ' || columns FROM _admin_audit").join("\n");
+    assert!(audit.ends_with(" name"), "{audit}");
+    shows_none("the audit", &audit);
 }
 
 #[tokio::test]
