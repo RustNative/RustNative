@@ -226,8 +226,9 @@ impl Timeline {
     /// Starts an explicit animation on `node`, owned by `owner`.
     ///
     /// `current` is the property's present value, used when the animation
-    /// does not say where to start from and as what it returns to when it
-    /// ends without [`Fill::Forwards`].
+    /// does not say where to start from. One that ends without
+    /// [`Fill::Forwards`] hands the property back to the rendered tree,
+    /// whatever that says by then.
     pub fn start(
         &mut self,
         node: NodeId,
@@ -252,7 +253,7 @@ impl Timeline {
                 owner,
                 from,
                 to: animation.end_value(),
-                rest: property.constant_rest().or(current),
+                rest: property.constant_rest(),
                 transition,
                 start: now.saturating_add(transition.start_delay()),
                 repeat: animation.repetitions(),
@@ -683,6 +684,24 @@ mod tests {
         assert_eq!(timeline.tick(ms(100)).frames[0].value, Some(offset(20)));
     }
 
+    // Review of core: it ended on the value it was started at, held for good:
+    // what the tree said later was not drawn, and one started again on its
+    // way rested halfway.
+    #[test]
+    fn an_animation_that_ends_hands_its_property_back_to_the_tree() {
+        let mut timeline = Timeline::new();
+        let owner = AnimationOwner::Component(crate::identity::ComponentId::ROOT);
+        let property = AnimatedProperty::Opacity;
+        let fade = Animation::new(property, AnimatedValue::opacity(0.0), linear(100));
+        timeline.start(node(), &fade, owner, Some(AnimatedValue::opacity(1.0)), Duration::ZERO);
+        timeline.tick(ms(50));
+        let halfway = timeline.current(node(), property);
+        timeline.start(node(), &fade, owner, halfway, ms(50));
+        let end = timeline.tick(ms(150));
+        assert_eq!(end.finished.len(), 1);
+        assert_eq!(end.frames[0].value, None);
+    }
+
     #[test]
     fn repeats_and_autoreversal_run_the_expected_number_of_cycles() {
         let mut timeline = Timeline::new();
@@ -757,7 +776,7 @@ mod tests {
 
         let frames = timeline.cancel_owner(owner);
         assert_eq!(frames.len(), 1);
-        assert_eq!(frames[0].value, Some(AnimatedValue::opacity(1.0)), "back to where it started");
+        assert_eq!(frames[0].value, None, "back to what the rendered tree says");
         assert!(!timeline.is_active());
     }
 
