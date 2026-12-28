@@ -146,6 +146,8 @@ pub(crate) struct WindowRegistry {
     /// Handlers on the process-wide `GtkSettings`, removed when this run
     /// ends.
     settings_handlers: Vec<glib::SignalHandlerId>,
+    /// What those settings say of themselves, where this run wrote over it.
+    followed: super::host_traits::Followed,
     /// The desktop's reduced-motion setting, which every timeline follows.
     motion: rustnative_core::MotionPreference,
     /// The desktop's lifecycle sources and the idle flush (`gtk::lifecycle`).
@@ -198,6 +200,7 @@ impl WindowRegistry {
             embedded,
             portal,
             settings_handlers,
+            followed: super::host_traits::Followed::default(),
             motion: rustnative_core::MotionPreference::Full,
             lifecycle: super::lifecycle::Watchers::start(),
             app_id: None,
@@ -332,8 +335,8 @@ impl WindowRegistry {
     /// Reads the host's traits, makes GTK follow them, feeds them into the
     /// environment, and realizes whatever that changed in every window.
     pub(crate) fn refresh_host_traits(&mut self) -> Result<(), Error> {
-        let traits = super::host_traits::read(&self.portal);
-        super::host_traits::follow_in_gtk(&traits);
+        let traits = super::host_traits::read(&self.portal, &self.followed);
+        self.followed.follow(&traits);
         self.styles
             .borrow_mut()
             .set_baseline(rustnative_core::Theme::default().with_host_palette(&traits.palette));
@@ -985,6 +988,9 @@ impl WindowRegistry {
                 settings.disconnect(handler);
             }
         }
+        // The settings are the process's, and outlive the run: the next one,
+        // or an embedding host, finds them as they were.
+        self.followed.undo();
     }
 }
 

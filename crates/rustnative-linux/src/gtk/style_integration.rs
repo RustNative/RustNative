@@ -583,6 +583,78 @@ fn the_desktops_scheme_and_text_scale_reach_the_environment_and_follow_changes()
     });
 }
 
+/// GNOME takes a dark scheme back with 0, "no preference", never with 2, and
+/// the toolkit's own answer to that was the dark written into it before; a
+/// high contrast that ended left its theme behind.
+#[test]
+fn a_desktop_that_has_no_preference_any_more_is_followed_back() {
+    on_gtk(|| {
+        let setting = |key: &str, value: u32| {
+            ("org.freedesktop.appearance".to_owned(), key.to_owned(), value.to_variant())
+        };
+        let values = Arc::new(Mutex::new(vec![setting("color-scheme", 1), setting("contrast", 1)]));
+        let portal = settings_portal(Arc::clone(&values));
+        let settings = gtk::Settings::default().expect("GTK settings");
+        let own = settings.gtk_theme_name();
+        assert!(!settings.is_gtk_application_prefer_dark_theme(), "light before the run");
+        let mut application =
+            Application::new(Scheme::new(()), Window::new("Scheme", Size::new(240, 120)));
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let seen = || {
+            harness.with_registry(|registry| {
+                registry.with_application(|application| {
+                    let of = WindowId::PRIMARY;
+                    (
+                        application.environment_for(of, &keys::COLOR_SCHEME),
+                        application.environment_for(of, &keys::CONTRAST),
+                    )
+                })
+            })
+        };
+        let say = |scheme: u32, contrast: u32| {
+            *values.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                vec![setting("color-scheme", scheme), setting("contrast", contrast)];
+            for (key, value) in [("color-scheme", scheme), ("contrast", contrast)] {
+                let value = glib::Variant::from_variant(&value.to_variant());
+                portal.emit(
+                    "/org/freedesktop/portal/desktop",
+                    "org.freedesktop.portal.Settings",
+                    "SettingChanged",
+                    ("org.freedesktop.appearance", key, value).to_variant(),
+                );
+            }
+        };
+        let becomes = |wanted: (ColorScheme, Contrast)| {
+            super::testing::pump_until("the change", std::time::Duration::from_secs(5), || {
+                harness.pump();
+                seen() == wanted
+            });
+        };
+        let theme = || settings.gtk_theme_name().map(|name| name.to_string());
+        assert_eq!(seen(), (ColorScheme::Dark, Contrast::High));
+        assert_eq!(theme().as_deref(), Some("Default-hc-dark"));
+
+        say(0, 1);
+        becomes((ColorScheme::Light, Contrast::High));
+        assert_eq!(theme().as_deref(), Some("Default-hc"), "its light variant");
+        assert!(!settings.is_gtk_application_prefer_dark_theme());
+
+        say(1, 0);
+        becomes((ColorScheme::Dark, Contrast::Standard));
+        assert_eq!(settings.gtk_theme_name(), own, "the desktop's own theme again");
+
+        say(0, 0);
+        becomes((ColorScheme::Light, Contrast::Standard));
+        say(1, 1);
+        becomes((ColorScheme::Dark, Contrast::High));
+        drop(harness);
+        assert!(!settings.is_gtk_application_prefer_dark_theme(), "given back with the run");
+        assert_eq!(settings.gtk_theme_name(), own);
+        drop(portal);
+    });
+}
+
 struct Written;
 
 impl Component for Written {
