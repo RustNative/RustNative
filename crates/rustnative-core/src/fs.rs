@@ -59,7 +59,7 @@
 use std::fs::File;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
 /// The extension of a temporary file [`write_atomic`] has not committed yet.
@@ -67,6 +67,70 @@ pub(crate) const TEMPORARY_EXTENSION: &str = "tmp";
 
 /// How old a temporary file must be before [`sweep_abandoned`] removes it.
 pub(crate) const ABANDONED: Duration = Duration::from_secs(60 * 60);
+
+/// The recordings running now, each of one folder, and what it has so far.
+static RECORDINGS: parking_lot::Mutex<Vec<(PathBuf, Vec<String>)>> =
+    parking_lot::Mutex::new(Vec::new());
+/// How many there are, so that a write that nobody records takes no lock.
+static RECORDING: AtomicUsize = AtomicUsize::new(0);
+
+/// What `run` writes, flushes and renames in `folder` through this module, in
+/// order. A flush that is missing, or comes too late, shows only when the
+/// power goes: a test sees it here.
+///
+/// A temporary file is `temporary`, whatever its name. One recording of a
+/// folder at a time.
+#[doc(hidden)]
+pub fn recorded(folder: &Path, run: impl FnOnce()) -> Vec<String> {
+    /// Ends the recording, also when `run` panics.
+    struct Recording<'a>(&'a Path);
+
+    impl Recording<'_> {
+        fn take(&self) -> Option<Vec<String>> {
+            let mut recordings = RECORDINGS.lock();
+            let ours = recordings.iter().position(|(of, _)| of == self.0)?;
+            RECORDING.fetch_sub(1, Ordering::SeqCst);
+            Some(recordings.swap_remove(ours).1)
+        }
+    }
+
+    impl Drop for Recording<'_> {
+        fn drop(&mut self) {
+            drop(self.take());
+        }
+    }
+
+    RECORDINGS.lock().push((folder.to_owned(), Vec::new()));
+    RECORDING.fetch_add(1, Ordering::SeqCst);
+    let recording = Recording(folder);
+    run();
+    recording.take().unwrap_or_default()
+}
+
+/// Tells the recording of its folder that `what` was done to `path`.
+#[doc(hidden)]
+pub fn note(what: &str, path: &Path) {
+    if RECORDING.load(Ordering::SeqCst) == 0 {
+        return;
+    }
+    for (folder, steps) in &mut *RECORDINGS.lock() {
+        if path == folder {
+            steps.push(format!("{what} the folder"));
+        } else if path.parent() == Some(folder) {
+            let is_temporary = path.extension().is_some_and(|kind| kind == TEMPORARY_EXTENSION);
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            steps.push(format!("{what} {}", if is_temporary { "temporary" } else { &name }));
+        }
+    }
+}
+
+/// Renames `from`, over what is at `to`, waiting out a brief hold
+/// ([`retry_sharing`]).
+pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    retry_sharing(|| std::fs::rename(from, to))?;
+    note("rename to", to);
+    Ok(())
+}
 
 /// Replaces the file at `path` with `bytes`, atomically (see the
 /// [module documentation](self)).
@@ -229,12 +293,20 @@ fn locked(_: &Path) -> io::Result<Option<File>> {
 /// flushes it. It owns the file, so the file is closed when it returns,
 /// before the rename (a `drop` is no call at all where `File` holds
 /// nothing, the browser's, and clippy refuses one there).
-fn fill(mut file: File, bytes: &[u8], permissions: Option<std::fs::Permissions>) -> io::Result<()> {
+fn fill(
+    mut file: File,
+    temporary: &Path,
+    bytes: &[u8],
+    permissions: Option<std::fs::Permissions>,
+) -> io::Result<()> {
     file.write_all(bytes)?;
+    note("write", temporary);
     if let Some(permissions) = permissions {
         file.set_permissions(permissions)?;
     }
-    file.sync_all()
+    file.sync_all()?;
+    note("flush", temporary);
+    Ok(())
 }
 
 /// Writes the file, and returns when it was last changed.
@@ -248,12 +320,11 @@ fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<Option<SystemTi
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
     let (temporary, file) = create_temporary(&directory, name)?;
-    let written = fill(file, bytes, final_permissions(&path, private));
+    let written = fill(file, &temporary, bytes, final_permissions(&path, private));
     // Of the closed temporary file, which no one else writes; the rename
     // keeps it.
     let modified = std::fs::metadata(&temporary).and_then(|metadata| metadata.modified()).ok();
-    if let Err(error) = written.and_then(|()| retry_sharing(|| std::fs::rename(&temporary, &path)))
-    {
+    if let Err(error) = written.and_then(|()| rename(&temporary, &path)) {
         #[expect(
             clippy::let_underscore_must_use,
             reason = "the write or rename already failed and that error is returned; a temporary file left behind is a stray, not a loss"
@@ -408,7 +479,9 @@ pub fn retry_sharing<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Res
 /// metadata, the rename included, to NTFS's journal.
 fn sync_rename(directory: &Path, path: &Path) -> io::Result<()> {
     if cfg!(unix) {
-        std::fs::File::open(directory)?.sync_all()
+        std::fs::File::open(directory)?.sync_all()?;
+        note("flush", directory);
+        Ok(())
     } else if cfg!(windows) {
         if std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()) {
             // Cannot be opened to flush (it kept the old file's read-only
@@ -416,7 +489,11 @@ fn sync_rename(directory: &Path, path: &Path) -> io::Result<()> {
             return Ok(());
         }
         match retry_sharing(|| std::fs::OpenOptions::new().write(true).open(path)) {
-            Ok(file) => file.sync_all(),
+            Ok(file) => {
+                file.sync_all()?;
+                note("flush", path);
+                Ok(())
+            }
             // Already replaced or moved by another writer, whose own flush
             // commits what follows.
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -610,6 +687,14 @@ fn create_new(path: &Path, _mode: u32) -> io::Result<File> {
     std::fs::OpenOptions::new().write(true).create_new(true).open(path)
 }
 
+/// What a write of the file `name` that survives a power cut does, in order.
+#[cfg(test)]
+pub(crate) fn in_order(name: &str) -> [String; 4] {
+    // Windows cannot flush a folder: it flushes the renamed file.
+    let last = if cfg!(windows) { format!("flush {name}") } else { "flush the folder".to_owned() };
+    ["write temporary".to_owned(), "flush temporary".to_owned(), format!("rename to {name}"), last]
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a failed expectation in a test is the test failing")]
 mod tests {
@@ -643,6 +728,33 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"second");
         let names = std::fs::read_dir(&directory).unwrap().count();
         assert_eq!(names, 1, "no temporary file is left");
+    }
+
+    // Task 3.9 step 1: without a flush before the rename, a power cut leaves
+    // the new name on a file whose contents never reached the disk; without
+    // one after it, the old file. No kill of a process shows either.
+    #[test]
+    fn a_write_is_on_disk_before_its_rename_and_the_rename_before_it_returns() {
+        let directory = scratch("flushed");
+        let path = directory.join("document.txt");
+        for contents in [b"first", b"again"] {
+            let steps = recorded(&directory, || write_atomic(&path, contents).unwrap());
+            assert_eq!(steps, in_order("document.txt"));
+            let steps = recorded(&directory, || write_atomic_private(&path, contents).unwrap());
+            assert_eq!(steps, in_order("document.txt"));
+        }
+        let steps = recorded(&directory, || {
+            use crate::services::{DocumentService as _, FileDocuments};
+            let location = path.display().to_string();
+            let writing = FileDocuments.write(location, b"by a dialog".to_vec());
+            tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(writing)
+                .unwrap();
+        });
+        assert_eq!(steps, in_order("document.txt"), "another thread's writes are recorded too");
+        assert_eq!(std::fs::read(&path).unwrap(), b"by a dialog");
     }
 
     #[test]

@@ -552,6 +552,20 @@ fn two_writers_of_one_record_do_not_collide() {
     assert_eq!(failures, 0);
 }
 
+// Task 3.9 step 1: a pointer to a version must not outlive a power cut that
+// its contents do not.
+#[test]
+fn a_version_pointer_is_on_disk_before_the_write_returns() {
+    let folder = std::env::temp_dir().join(format!("rustnative-pointer-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let steps = rustnative_core::fs::recorded(&folder, || {
+        rustnative_update::write_atomically(&folder.join("current"), b"1.2.3").unwrap();
+    });
+    assert_eq!(steps[..3], ["write temporary", "flush temporary", "rename to current"]);
+    assert_eq!(steps.len(), 4, "and the rename: {steps:?}");
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 #[test]
 fn the_version_3_fixture_loads_and_the_ones_before_it_are_refused() {
     let here = installation("fixtures", "1.0.0");

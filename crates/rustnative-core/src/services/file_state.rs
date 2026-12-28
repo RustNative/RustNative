@@ -218,7 +218,7 @@ impl FileStateStore {
     fn write(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
         let target = self.path_for(key, EXTENSION);
         let previous = self.path_for(key, PREVIOUS);
-        match crate::fs::retry_sharing(|| fs::rename(&target, &previous)) {
+        match crate::fs::rename(&target, &previous) {
             // A first save, or another writer moved it a moment ago.
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(io_error("keep the previous state file", &error));
@@ -445,6 +445,29 @@ mod tests {
                 if cut == new.len() { b"the new value, a little longer" } else { b"old" };
             assert_eq!(loaded.as_deref(), Some(expected), "renamed cut {cut}");
         }
+    }
+
+    // Task 3.9 step 1: the new value is on disk before it gets the name, and
+    // the name before the save returns.
+    #[test]
+    fn a_saved_value_is_on_disk_before_the_save_returns() {
+        let directory = scratch("flushed");
+        let store = FileStateStore::in_directory(&directory).unwrap();
+        let name = |extension| {
+            store.path_for("key", extension).file_name().unwrap().to_string_lossy().into_owned()
+        };
+        let whole = crate::fs::in_order(&name(EXTENSION));
+        let first = crate::fs::recorded(&directory, || store.save("key", b"first").unwrap());
+        assert_eq!(first, whole);
+        // The one before it is kept until then, under a name of its own.
+        let kept = [format!("rename to {}", name(PREVIOUS))];
+        let over = kept.iter().chain(&whole).cloned().collect::<Vec<_>>();
+        let saved = crate::fs::recorded(&directory, || store.save("key", b"second").unwrap());
+        assert_eq!(saved, over);
+        let updated = crate::fs::recorded(&directory, || {
+            store.update("key", &mut |_| StateChange::Save(b"third".to_vec())).unwrap();
+        });
+        assert_eq!(updated, over);
     }
 
     // Task 3.9 (review): the state a crash between a save's two renames

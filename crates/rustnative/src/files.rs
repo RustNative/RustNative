@@ -321,6 +321,7 @@ pub fn produce(path: &Path, make: impl FnOnce(&Path) -> Result<()>) -> Result<()
     let outcome = make(&partial).and_then(|()| {
         flush(&partial)
             .and_then(|()| rustnative_core::fs::retry_sharing(|| std::fs::rename(&partial, path)))
+            .inspect(|()| rustnative_core::fs::note("rename to", path))
             .map_err(|cause| Error::Io { what: format!("write {}", path.display()), cause })
     });
     if outcome.is_err() && std::fs::remove_file(&partial).is_err() && partial.exists() {
@@ -342,9 +343,12 @@ fn flush(path: &Path) -> std::io::Result<()> {
         if std::fs::metadata(path)?.permissions().readonly() {
             return Ok(());
         }
-        return std::fs::File::options().write(true).open(path)?.sync_all();
+        std::fs::File::options().write(true).open(path)?.sync_all()?;
+    } else {
+        std::fs::File::open(path)?.sync_all()?;
     }
-    std::fs::File::open(path)?.sync_all()
+    rustnative_core::fs::note("flush", path);
+    Ok(())
 }
 
 /// `dir/app.msix` → `dir/.partial-<pid>-app.msix`.
@@ -381,6 +385,26 @@ mod tests {
         assert!(failed.is_err());
         assert_eq!(std::fs::read(&target).unwrap(), b"the last good package");
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1, "the partial file is gone");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    // Task 3.9 step 1: no kill of a process shows a flush that is missing.
+    #[test]
+    fn what_a_tool_made_is_on_disk_before_it_gets_its_name() {
+        let folder = scratch("flushed");
+        let target = folder.join("app.msix");
+        let partial = partial_name(&target).file_name().unwrap().to_string_lossy().into_owned();
+        let steps = rustnative_core::fs::recorded(&folder, || {
+            produce(&target, |partial| {
+                std::fs::write(partial, b"a pack").unwrap();
+                Ok(())
+            })
+            .unwrap();
+        });
+        assert_eq!(steps, [format!("flush {partial}"), "rename to app.msix".to_owned()]);
+        let steps = rustnative_core::fs::recorded(&folder, || write(&target, b"text").unwrap());
+        assert_eq!(steps[..3], ["write temporary", "flush temporary", "rename to app.msix"]);
+        assert_eq!(steps.len(), 4, "and the rename: {steps:?}");
         std::fs::remove_dir_all(&folder).unwrap();
     }
 

@@ -500,6 +500,20 @@ mod tests {
         std::fs::remove_file(&path).unwrap();
     }
 
+    // Task 3.9 step 1: `rustnative_core::fs` tests the whole order; this, that
+    // a save goes by it.
+    #[test]
+    fn a_saved_document_is_on_disk_before_the_save_returns() {
+        let path = scratch("flushed").join("notes.txt");
+        let folder = path.parent().unwrap();
+        std::fs::create_dir_all(folder).unwrap();
+        let mut document = DocumentController::untitled(TextDocument("notes".into()));
+        let steps = rustnative_core::fs::recorded(folder, || document.save_as(&path).unwrap());
+        assert_eq!(steps[..3], ["write temporary", "flush temporary", "rename to notes.txt"]);
+        assert_eq!(steps.len(), 4, "and the rename: {steps:?}");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn autosave_waits_for_a_pause_and_commands_reach_the_document() {
         let path = scratch("auto.txt");
