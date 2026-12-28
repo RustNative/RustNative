@@ -215,6 +215,16 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   default, or primary key, which SQLite cannot make in place. It names each
   one, writes nothing (not the additions beside it either), and exits with
   an error: write that migration by hand, then run `diff` again.
+- To rebuild a table by hand, make the new table, copy the rows, drop the
+  old one, and rename, in that order, and make its indexes and triggers
+  again. `migrate` and `rollback` turn foreign keys off while they run, so
+  the drop takes no rows of other tables with it. What would leave a row
+  that refers to a row that is gone is refused, with both tables and the
+  number of rows. So is what would leave a table that no row can be written
+  to: its parent dropped, renamed away before the drop, or made again
+  without its key (`CREATE TABLE … AS SELECT` copies no key). Rows that were
+  wrong before stop nothing, unless you copy them into a table of another
+  name: they are named once in the error log.
 - `squash` makes the whole schema again, in the text the migrations gave it:
   constraints, indexes, views, and triggers. It refuses a history that
   leaves rows in a table, has moved an `AUTOINCREMENT` counter, or sets
@@ -238,6 +248,16 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   migration. The format of the record is in `_formats` (`docs/formats.md`):
   a record without checksums, or in another format, is refused, and nothing
   is applied.
+- Breaking: `db migrate`, `db rollback` and `Migrations::apply` used to run with foreign
+  keys on. A `DELETE` in a migration no longer takes rows of other tables with
+  it (`ON DELETE CASCADE`, `SET NULL`), and an `UPDATE` of a key no longer
+  changes them (`ON UPDATE CASCADE`): change those rows in the migration too,
+  or it is refused. A migration that drops a table others still refer to is
+  refused as well.
+- An old migration that is refused for this is refused on every new database,
+  and by `db diff`, which runs them all. Mend its text, and write
+  `-- replaces <checksum>` as its first line, with the SHA-256 of the text it
+  had: databases that applied the old text then take it for the same.
 
 **Migration notes** for code written before 2026-12:
 

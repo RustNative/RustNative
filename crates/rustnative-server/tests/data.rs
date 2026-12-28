@@ -758,6 +758,264 @@ fn a_composite_key_is_one_key_and_a_changed_column_is_refused() {
     }
 }
 
+/// Teams, their members (gone with their team), and one of each. The table is
+/// named with a capital and referred to without, which is the same to SQLite.
+fn teams(then: &[(&str, &str)]) -> Migrations {
+    let made = "CREATE TABLE Teams (id INTEGER PRIMARY KEY, name TEXT);
+                CREATE TABLE members (team INTEGER REFERENCES teams ON DELETE CASCADE, person TEXT);
+                INSERT INTO teams VALUES (1, 'blue');
+                INSERT INTO members VALUES (1, 'ada');";
+    let steps = [(made, "DROP TABLE members; DROP TABLE teams;")];
+    let made = steps.iter().chain(then).enumerate().map(|(index, (up, down))| Migration {
+        name: format!("{:04}", index + 1),
+        up: (*up).to_owned(),
+        down: (*down).to_owned(),
+    });
+    Migrations(made.collect())
+}
+
+fn count(connection: &rusqlite::Connection, table: &str) -> i64 {
+    connection.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0)).unwrap()
+}
+
+// Review of server and sync, 4: `diff` and docs/server.md tell a person to
+// rebuild a table, and its `DROP TABLE` deleted the rows of others.
+#[test]
+fn a_rebuilt_table_takes_no_rows_of_another_table_with_it() {
+    let rebuild = |name: &str| {
+        format!(
+            "CREATE TABLE made (id INTEGER PRIMARY KEY, {name} TEXT);
+             INSERT INTO made SELECT * FROM teams;
+             DROP TABLE teams;
+             ALTER TABLE made RENAME TO teams;"
+        )
+    };
+    let all = teams(&[(&rebuild("title"), &rebuild("name"))]);
+    let db = Db::memory("rebuilt", 1).unwrap();
+    let mut connection = db.blocking_writer().unwrap();
+    all.apply(&mut connection).unwrap();
+    assert_eq!(count(&connection, "members"), 1, "kept by `up`");
+    all.rollback(&mut connection, Some("0001")).unwrap();
+    assert_eq!(count(&connection, "members"), 1, "kept by `down`");
+    let error = connection.execute("INSERT INTO members VALUES (9, 'eve')", []).unwrap_err();
+    assert!(error.to_string().contains("FOREIGN KEY"), "enforced again after it: {error}");
+}
+
+#[test]
+fn a_migration_that_leaves_a_row_without_the_one_it_refers_to_is_refused() {
+    let all = teams(&[("DELETE FROM teams;", "")]);
+    let db = Db::memory("dangling", 1).unwrap();
+    let mut connection = db.blocking_writer().unwrap();
+    let error = all.apply(&mut connection).unwrap_err().to_string();
+    assert!(
+        error.contains("0002") && error.contains("members: 1 without the row in teams"),
+        "{error}"
+    );
+    assert_eq!((count(&connection, "teams"), count(&connection, "members")), (1, 1));
+    assert_eq!(Migrations::applied(&connection).unwrap(), ["0001"]);
+
+    let all = teams(&[("CREATE TABLE more (id INTEGER);", "DELETE FROM teams;")]);
+    all.apply(&mut connection).unwrap();
+    let error = all.rollback(&mut connection, Some("0001")).unwrap_err().to_string();
+    assert!(
+        error.contains("the rollback") && error.contains("members: 1 without the row in teams"),
+        "{error}"
+    );
+    assert_eq!((count(&connection, "teams"), count(&connection, "more")), (1, 0));
+    let error = connection.execute("INSERT INTO members VALUES (9, 'eve')", []).unwrap_err();
+    assert!(error.to_string().contains("FOREIGN KEY"), "enforced again after it: {error}");
+}
+
+#[test]
+fn what_was_wrong_before_does_not_stop_a_migration() {
+    let db = Db::memory("dangling-before", 1).unwrap();
+    let mut connection = db.blocking_writer().unwrap();
+    teams(&[]).apply(&mut connection).unwrap();
+    // A row whose team never was, and a reference to a column that is no
+    // key, which SQLite cannot check until the third migration.
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO members VALUES (7, 'old');
+             CREATE TABLE codes (code TEXT);
+             CREATE TABLE uses (code TEXT REFERENCES codes (code));
+             INSERT INTO uses VALUES ('old');
+             PRAGMA foreign_keys = ON;",
+        )
+        .unwrap();
+    rustnative_core::log::set_error_log(|line| LOGGED.lock().unwrap().push(line.to_owned()));
+    let renamed = ("ALTER TABLE members RENAME TO people;", "");
+    let mended = ("CREATE UNIQUE INDEX one_code ON codes (code);", "");
+    let all = teams(&[renamed, mended]);
+    assert_eq!(all.apply(&mut connection).unwrap(), ["0002", "0003"]);
+    assert_eq!(count(&connection, "people"), 2);
+    let said = |table: &str| {
+        let logged = LOGGED.lock().unwrap();
+        let old = logged.iter().filter(|line| line.contains("like this before"));
+        old.filter(|line| line.contains(&format!("{table}: 1 without"))).count()
+    };
+    assert_eq!((said("members"), said("people")), (1, 0), "said once, for both migrations");
+    assert_eq!(said("uses"), 1, "found by the one that mended the key");
+
+    // What this one makes is refused beside the old ones, and only that is
+    // counted; also when it mends an old one elsewhere.
+    let all = teams(&[renamed, mended, ("DELETE FROM teams;", "")]);
+    let error = all.apply(&mut connection).unwrap_err().to_string();
+    assert!(
+        error.contains("0004") && error.contains("people: 1 without the row in teams"),
+        "{error}"
+    );
+    connection
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO uses VALUES ('gone');
+             PRAGMA foreign_keys = ON;",
+        )
+        .unwrap();
+    let all = teams(&[renamed, mended, ("DELETE FROM uses; DELETE FROM teams;", "")]);
+    assert!(all.apply(&mut connection).is_err(), "one mended does not pay for one broken");
+    assert_eq!((count(&connection, "uses"), count(&connection, "teams")), (2, 1));
+    let all = teams(&[renamed, mended, ("DROP TABLE uses; DELETE FROM teams;", "")]);
+    assert!(all.apply(&mut connection).is_err(), "nor does a table that is dropped");
+    assert_eq!((count(&connection, "uses"), count(&connection, "teams")), (2, 1));
+}
+
+#[test]
+fn a_migration_after_which_a_table_takes_no_row_is_refused() {
+    let nobody = ("DELETE FROM members;", "");
+    let without_its_key = (
+        "CREATE TABLE made AS SELECT * FROM teams;
+         DROP TABLE teams;
+         ALTER TABLE made RENAME TO teams;",
+        "",
+    );
+    let in_the_wrong_order = (
+        "ALTER TABLE teams RENAME TO old;
+         CREATE TABLE teams (id INTEGER PRIMARY KEY, name TEXT);
+         INSERT INTO teams SELECT * FROM old;
+         DROP TABLE old;",
+        "",
+    );
+    let dropped = ("DROP TABLE teams;", "");
+    // Also with no member, as in the database it is written against.
+    for (name, last, why) in [
+        ("key", without_its_key, "members refers to columns that are no key now"),
+        ("order", in_the_wrong_order, "members refers to old, which is gone"),
+        ("dropped", dropped, "members refers to teams, which is gone"),
+    ] {
+        let db = Db::memory(&format!("closed-{name}"), 1).unwrap();
+        let mut connection = db.blocking_writer().unwrap();
+        let error = teams(&[nobody, last]).apply(&mut connection).unwrap_err().to_string();
+        assert!(error.contains("0003") && error.contains(why), "{name}: {error}");
+        connection.execute("INSERT INTO members VALUES (1, 'eve')", []).unwrap();
+    }
+
+    // What a later migration makes is not gone, and a table made without its
+    // parent's key took no row before either.
+    let db = Db::memory("closed-later", 1).unwrap();
+    let mut connection = db.blocking_writer().unwrap();
+    let all = teams(&[
+        ("ALTER TABLE members ADD COLUMN club INTEGER REFERENCES clubs;", ""),
+        ("CREATE TABLE clubs (id INTEGER PRIMARY KEY, code TEXT);", ""),
+        ("CREATE TABLE uses (code TEXT REFERENCES clubs (code));", ""),
+        ("CREATE UNIQUE INDEX one_club ON clubs (code);", ""),
+        ("DROP TABLE members; DROP TABLE teams;", ""),
+    ]);
+    assert_eq!(all.apply(&mut connection).unwrap().len(), 6);
+}
+
+static LOGGED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+const CRASHES: &str = "RUSTNATIVE_TEST_MIGRATION_CRASHES";
+
+/// A rebuild of `teams`, and then a statement that does not end.
+fn endless() -> Migrations {
+    teams(&[(
+        "CREATE TABLE made (id INTEGER PRIMARY KEY, title TEXT);
+         INSERT INTO made SELECT * FROM teams;
+         DROP TABLE teams;
+         ALTER TABLE made RENAME TO teams;
+         WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i FROM n) SELECT COUNT(*) FROM n;",
+        "",
+    )])
+}
+
+/// The process that is killed in the middle of a migration by
+/// [`a_crash_in_a_migration_leaves_the_old_schema_whole`].
+#[test]
+#[ignore = "run by the test beside it, in a process of its own"]
+fn migrates_without_end() {
+    let Ok(path) = std::env::var(CRASHES) else { return };
+    let db = Db::open(&path, 1).unwrap();
+    let mut connection = db.blocking_writer().unwrap();
+    // So small that what is not committed is written to the disk too.
+    connection.execute_batch("PRAGMA cache_size = 10;").unwrap();
+    endless().apply(&mut connection).unwrap();
+}
+
+#[test]
+fn a_crash_in_a_migration_leaves_the_old_schema_whole() {
+    let folder = std::env::temp_dir().join(format!("rn-migration-crash-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("app.db");
+    let path = path.to_str().unwrap();
+    let before = {
+        let db = Db::open(path, 1).unwrap();
+        let mut connection = db.blocking_writer().unwrap();
+        teams(&[]).apply(&mut connection).unwrap();
+        connection
+            .execute_batch(
+                "WITH RECURSIVE n (i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 5000)
+                 INSERT INTO teams SELECT i, 'a team with a long name' FROM n;",
+            )
+            .unwrap();
+        described(&connection)
+    };
+    let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "migrates_without_end", "--ignored"])
+        .env(CRASHES, path)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Its output ends when it does.
+    let (alive, ended) = std::sync::mpsc::channel::<()>();
+    let mut output = other.stdout.take().unwrap();
+    std::thread::spawn(move || {
+        let _alive = alive;
+        std::io::copy(&mut output, &mut std::io::sink())
+    });
+    // It is in the migration once its write is under way; the rebuild is done
+    // long before the last of these looks, and the last statement never.
+    let probe = rusqlite::Connection::open(path).unwrap();
+    probe.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let writing = || probe.execute_batch("BEGIN IMMEDIATE; ROLLBACK;").is_err();
+    let mut seen = 0;
+    for _ in 0..1200 {
+        seen = if writing() { seen + 1 } else { 0 };
+        let look = ended.recv_timeout(std::time::Duration::from_millis(50));
+        if seen == 20 || look != Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+            break;
+        }
+    }
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert_eq!(seen, 20, "the other process was in the middle of the migration");
+    drop(probe);
+
+    let db = Db::open(path, 1).unwrap();
+    let mut connection = db.blocking_writer().unwrap();
+    assert_eq!(described(&connection), before);
+    assert_eq!((count(&connection, "teams"), count(&connection, "members")), (5000, 1));
+    assert_eq!(Migrations::applied(&connection).unwrap(), ["0001"]);
+    let error = connection.execute("INSERT INTO members VALUES (0, 'eve')", []).unwrap_err();
+    assert!(error.to_string().contains("FOREIGN KEY"), "{error}");
+    let all = teams(&[("ALTER TABLE teams ADD COLUMN colour TEXT;", "")]);
+    assert_eq!(all.apply(&mut connection).unwrap(), ["0002"], "and it migrates");
+    drop(connection);
+    drop(db);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 // L9-F13: names went into SQL as text.
 #[test]
 fn a_name_is_never_read_as_sql() {
