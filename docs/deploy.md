@@ -237,12 +237,37 @@ migrated once (`docs/deploy/update-rules.md`). Staging also removes the
 versions older than the running one, except the one before it, so the disk
 does not fill with every update there was. `activate`
 switches versions atomically. `Launcher` starts the current version and
-rolls back one that fails twice before `interactive`. When the current
-version cannot be started at all (its program is missing, damaged or
-blocked), the one before it starts in the same launch and is current from
-then on (`Launch::Ran` with the older version; the error log says why the
-newer one did not start). When neither can be started, the error names both
-programs and both reasons.
+rolls back one that fails twice before `interactive`.
+
+**The application has to say that it is interactive**, once its first screen
+is up; nothing does it for it. Without that, the launcher knows a version is
+good only by a clean exit, and rolls back one that ended badly twice in a
+row, however long it had run:
+
+```rust
+fn started() {
+    // The launcher sets both; an application started otherwise has neither.
+    let (Ok(root), Ok(version)) =
+        (std::env::var("RUSTNATIVE_UPDATE_ROOT"), std::env::var("RUSTNATIVE_VERSION"))
+    else {
+        return;
+    };
+    if let Ok(version) = version.parse() {
+        if let Err(error) = update::mark_interactive(root.as_ref(), &version) {
+            eprintln!("this version could not be marked: {error}");
+        }
+    }
+}
+```
+
+Call it from the root component, for example in an effect without
+dependencies: `context.effect("started", (), |_| { started(); Box::new(|| {}) })`.
+
+When the current version cannot be started at all (its program is missing,
+damaged or blocked), the one before it starts in the same launch and is
+current from then on (`Launch::Ran` with the older version; the error log
+says why the newer one did not start). When neither can be started, the
+error names both programs and both reasons.
 
 A package that was rolled back is remembered: `check` answers
 `Decision::RolledBack` to it, and takes another package of that version, or

@@ -6,7 +6,7 @@ before anyone relies on it.
 
 | Host | Self-update | How RustNative updates |
 |---|---|---|
-| Windows, portable package (ZIP) | Permitted | `rustnative_windows::update`: `rustnative_update`'s signed manifests (Ed25519 over the published bytes, key pinned at build, application id checked, expiring), staged rollout by installation bucket, side-by-side version directories, and a launcher that rolls back a version failing twice before `interactive` |
+| Windows, portable package (ZIP) | Permitted | `rustnative_windows::update`: `rustnative_update`'s signed manifests (Ed25519 over the published bytes, key pinned at build, application id checked, expiring), staged rollout by installation bucket, side-by-side version directories, and a launcher that rolls back a version failing twice before `interactive`, which the application reports itself (`update::mark_interactive`; `docs/deploy.md`) |
 | Windows, MSIX installed from a web page or share | Permitted, through App Installer | `rustnative package windows --format msix --appinstaller <url>` writes the `.appinstaller` file that App Installer checks on launch |
 | Windows, Microsoft Store | **Forbidden**: the Store updates Store applications | The Store's own update; the updater must not run (`Updater` is not constructed for a Store build) |
 | macOS, outside the Mac App Store (Developer ID) | Permitted: a notarized application may replace itself | Owed with Milestone 33: the same signed manifests and staged rollout as Windows, the new bundle verified against the manifest and notarized, swapped atomically beside the running one |

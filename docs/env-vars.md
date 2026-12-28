@@ -43,6 +43,8 @@ only), or **test only** (a test helper compiled into the library).
 | `SystemRoot` | `rustnative-windows/src/isolated.rs` | honoured: Windows' own folder | The folder an isolated worker starts in. |
 | `RUSTNATIVE_EXIT_AT` | `rustnative-core/src/env.rs` | ignored, unless the build was compiled with `--cfg rustnative_scripted_startup`, as `rustnative build --pgo` compiles the instrumented build it runs and not the one it leaves to ship | `interactive` ends the run once the application is interactive (Windows and GTK). |
 | `RUSTNATIVE_LINUX_EXIT_SECONDS` | `rustnative-linux/src/gtk/session_end.rs` | honoured: how long this application may take to end | Seconds (from 1, 30 by default) from a signal that ends the run until the process is ended whatever it is doing. |
+| `RUSTNATIVE_UPDATE_ROOT` | `rustnative-windows/src/update.rs` | honoured: set by the launcher for the version it starts | Read by the application, not the framework (the example of `mark_interactive`): where its versions are installed. |
+| `RUSTNATIVE_VERSION` | `rustnative-windows/src/update.rs` | honoured: set by the launcher for the version it starts | Read by the application, as above: the version that runs. |
 | `RUSTNATIVE_TARGET` | `rustnative-host/src/lib.rs` | ignored (`wants_terminal` reads it in debug builds only) | `tui` runs the terminal backend. |
 | `RUSTNATIVE_BLESS` | `rustnative-headless/src/golden.rs` | test only | `1` rewrites golden files instead of comparing. |
 | `SNAP` | `rustnative-linux/src/desktop/portal.rs` | honoured: the platform says the application is confined | Uses the desktop portal inside a snap. |

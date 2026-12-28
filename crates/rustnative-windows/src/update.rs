@@ -337,7 +337,25 @@ fn forget_failures(root: &Path) {
 }
 
 /// Called by the application when it reaches `interactive`: this version
-/// works, and failures are forgotten.
+/// works, and failures are forgotten. Nothing calls it for the application,
+/// whose [`Launcher`] says where it is installed and which version it is:
+///
+/// ```no_run
+/// use rustnative_windows::update;
+///
+/// fn started() {
+///     let (Ok(root), Ok(version)) =
+///         (std::env::var("RUSTNATIVE_UPDATE_ROOT"), std::env::var("RUSTNATIVE_VERSION"))
+///     else {
+///         return; // Not started by the launcher.
+///     };
+///     if let Ok(version) = version.parse() {
+///         if let Err(error) = update::mark_interactive(root.as_ref(), &version) {
+///             eprintln!("this version could not be marked: {error}");
+///         }
+///     }
+/// }
+/// ```
 ///
 /// # Errors
 ///
