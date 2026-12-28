@@ -633,6 +633,59 @@ fn a_placement_that_cannot_be_read_is_not_replaced_when_the_window_closes() {
     });
 }
 
+/// A store that panics over the window's place.
+struct Breaks(Arc<std::sync::atomic::AtomicBool>);
+
+impl rustnative_core::StateStore for Breaks {
+    fn load(&self, _key: &str) -> Result<Option<Vec<u8>>, rustnative_core::ServiceError> {
+        Ok(None)
+    }
+    fn save(&self, key: &str, _value: &[u8]) -> Result<(), rustnative_core::ServiceError> {
+        if key == "rust-native/window-placement/primary" {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+            panic!("the store's own, on purpose");
+        }
+        Ok(())
+    }
+    fn remove(&self, _key: &str) -> Result<(), rustnative_core::ServiceError> {
+        Ok(())
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> rustnative_core::StateChange,
+    ) -> Result<(), rustnative_core::ServiceError> {
+        match change(None) {
+            rustnative_core::StateChange::Save(value) => self.save(key, &value),
+            _ => Ok(()),
+        }
+    }
+}
+
+// Beside L3-F3: the window stayed on the screen, and nothing answered in it.
+#[test]
+fn a_store_that_panics_over_the_place_of_the_last_window_lets_it_go() {
+    on_gtk(|| {
+        let asked = Arc::default();
+        let mut application = Application::with_services(
+            Draft::new(Seen::default()),
+            Window::new("Breaks", Size::new(200, 120)),
+            Services::default().with_state_store(Arc::new(Breaks(Arc::clone(&asked)))),
+        );
+        application.set_panic_policy(rustnative_core::PanicPolicy::ReportAndContinue);
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let window = harness.gtk_window(WindowId::PRIMARY).expect("the window");
+        assert!(window.is_mapped());
+        window.close();
+        harness.pump();
+        assert!(asked.load(std::sync::atomic::Ordering::SeqCst), "it was asked to keep the place");
+        assert!(!window.is_mapped(), "the window is off the screen");
+        assert!(harness.finished(), "and the run is over");
+        assert!(harness.take_error().is_none(), "a place that is not kept is no error of the run");
+    });
+}
+
 // The private X server has no window manager, so a window is exactly where
 // it was put.
 #[test]

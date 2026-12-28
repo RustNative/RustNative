@@ -363,7 +363,8 @@ pub(super) fn x11_position(window: &gtk::Window) -> Option<(i32, i32)> {
 }
 
 /// Saves `window`'s placement in `store`; called as the primary window
-/// closes.
+/// closes. A store that panics is one that refuses, as wherever core writes
+/// to it: the window still goes.
 pub(crate) fn save_placement(window: &gtk::Window, store: &dyn StateStore) {
     let (width, height) = window.default_size();
     let placement = Placement {
@@ -372,8 +373,11 @@ pub(crate) fn save_placement(window: &gtk::Window, store: &dyn StateStore) {
         maximized: window.is_maximized(),
         position: x11_position(window),
     };
+    let saved = rustnative_core::panic::guarded("a save", true, || {
+        store.save(PLACEMENT_KEY, &placement.encode())
+    });
     super::best_effort(
-        store.save(PLACEMENT_KEY, &placement.encode()),
+        saved.unwrap_or_else(|panic| Err(ServiceError::from_error(panic))),
         "saving the window placement",
         "the window opens at its default place next time",
     );
