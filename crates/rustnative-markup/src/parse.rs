@@ -1508,6 +1508,7 @@ pub(crate) mod tests {
             ("format.rs", include_str!("format.rs")),
             ("lib.rs", include_str!("lib.rs")),
             ("lower.rs", include_str!("lower.rs")),
+            ("modules.rs", include_str!("modules.rs")),
             ("parse.rs", include_str!("parse.rs")),
             ("rsx_file.rs", include_str!("rsx_file.rs")),
             ("statement.rs", include_str!("statement.rs")),

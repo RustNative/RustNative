@@ -31,6 +31,7 @@ pub mod ast;
 pub mod format;
 pub mod incremental;
 pub mod lower;
+mod modules;
 pub mod parse;
 pub mod rsx_file;
 mod statement;

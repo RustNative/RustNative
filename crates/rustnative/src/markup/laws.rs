@@ -401,7 +401,14 @@ fn rust_file() -> impl Strategy<Value = String> {
 }
 
 /// What may be at the top of a `.rsx` file.
-const HEADS: &[&str] = &["", "//! A screen.\n", "mod child;\n", "pub(crate) mod view;\n\n"];
+const HEADS: &[&str] = &[
+    "",
+    "//! A screen.\n",
+    "mod child;\n",
+    "pub(crate) mod view;\n\n",
+    "mod a {\n    mod b;\n}\n",
+    "#[path = \"c.rs\"]\nmod b;\n",
+];
 
 /// Statements with markup between their halves. `rustfmt` puts a long body of a
 /// closure or an arm in braces, so these have theirs: a bare one that long is

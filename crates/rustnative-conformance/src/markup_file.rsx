@@ -159,3 +159,13 @@ pub fn held(held: &mut Held<'_, '_>) -> Node {
         {<Card key="card" title="Welcome" highlighted />}
     </Column>)
 }
+
+/// Modules in files of their own below an inline one, in the folder where
+/// Rust has them.
+pub mod inner {
+    pub mod below;
+    /// Of a `.rsx` file.
+    pub mod drawn;
+    #[path = "elsewhere.rs"]
+    pub mod named;
+}

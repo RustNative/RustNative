@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 use syn::parse::{ParseStream, Parser};
 
 use crate::ast::{Element, first_component, rust_expressions};
+use crate::modules::{Folder, absolute, path_attributes, within};
 use crate::parse::MAX_GROUP_DEPTH;
 use crate::statement::block_end;
 
@@ -195,6 +196,8 @@ struct Scanner<'a> {
     cuts: Vec<usize>,
     closed: bool,
     modules: Vec<usize>,
+    /// Where the modules declared here have their files.
+    folder: Folder,
 }
 
 /// The function context a component element in this group may use.
@@ -285,6 +288,7 @@ pub(crate) fn read(source: &str, options: &CompileOptions) -> Result<Reading, Ve
         cuts: Vec::new(),
         closed: true,
         modules: Vec::new(),
+        folder: Folder::of(&options.source_path),
     };
     scanner.scan(tokens, &FnContext::None, 0, false);
     let Scanner { mut edits, errors, cuts, closed, modules, .. } = scanner;
@@ -444,7 +448,12 @@ impl Scanner<'_> {
                         }
                     };
                     let call = calls_rsx(&tokens[..index]);
+                    let inside = self.folder_inside(&tokens[..=index]);
+                    let outside = inside.map(|inside| std::mem::replace(&mut self.folder, inside));
                     self.scan_group(input, group, &inner_context, depth + 1, call)?;
+                    if let Some(outside) = outside {
+                        self.folder = outside;
+                    }
                     if depth == 0 {
                         self.item_end(&tokens[index..], pending_fn.is_none() && index >= looked);
                     }
@@ -669,81 +678,119 @@ impl Scanner<'_> {
         Some(consumed)
     }
 
+    /// Where the modules inside the inline module have their files whose body
+    /// `tokens` ends with; `None` if it ends with something else.
+    fn folder_inside(&self, tokens: &[TokenTree]) -> Option<Folder> {
+        let [
+            before @ ..,
+            TokenTree::Ident(keyword),
+            TokenTree::Ident(name),
+            TokenTree::Group(body),
+        ] = tokens
+        else {
+            return None;
+        };
+        if keyword != "mod" || body.delimiter() != Delimiter::Brace {
+            return None;
+        }
+        let paths = path_attributes(tokens, item_start(tokens, before.len()));
+        Some(self.folder.inside(&module_name(name), &paths))
+    }
+
     /// Rewrites `mod name;` so a `.rsx` module can have `.rs` and `.rsx`
     /// children alike (the lowered file lives in `OUT_DIR`, where a plain
-    /// `mod name;` would look in the wrong directory). `tokens[at]` is the
-    /// `mod`; a visibility before it (`pub`, `pub(crate)`) stays where it
-    /// is (L2-F2).
+    /// `mod name;` would look in the wrong directory; `modules.rs` has the
+    /// rules). `tokens[at]` is the `mod`; a visibility before it (`pub`,
+    /// `pub(crate)`) stays where it is (L2-F2).
     fn module_declaration(&mut self, tokens: &[TokenTree], at: usize) {
-        let (
-            Some(TokenTree::Ident(keyword)),
-            Some(TokenTree::Ident(name)),
-            Some(TokenTree::Punct(semi)),
-        ) = (tokens.get(at), tokens.get(at + 1), tokens.get(at + 2))
+        let (Some(TokenTree::Ident(name)), Some(semi)) = (tokens.get(at + 1), tokens.get(at + 2))
         else {
             return;
         };
-        if semi.as_char() != ';' {
+        if !is_semicolon(semi) {
             return;
         }
-        self.modules.push(keyword.span().byte_range().start);
-        let is_pub = |token: Option<&TokenTree>| matches!(token, Some(TokenTree::Ident(word)) if word == "pub");
-        let item_start = match at.checked_sub(1).and_then(|before| tokens.get(before)) {
-            Some(token) if is_pub(Some(token)) => token.span(),
-            Some(TokenTree::Group(group))
-                if group.delimiter() == Delimiter::Parenthesis
-                    && is_pub(at.checked_sub(2).and_then(|before| tokens.get(before))) =>
-            {
-                tokens[at - 2].span()
+        self.modules.push(tokens[at].span().byte_range().start);
+        // The formatter leaves the declaration as it is, whatever files
+        // there are.
+        if self.options.wrapper.is_some() {
+            return;
+        }
+        if !self.folder.certain {
+            self.error(
+                name.span(),
+                "the folder of this module depends on the `cfg_attr(…, path = …)` of a module \
+                 around it; write that module once for each folder, with `#[cfg(…)]`",
+            );
+            return;
+        }
+        let item = item_start(tokens, at);
+        let mut conditions = Vec::new();
+        for path in path_attributes(tokens, item) {
+            let file = self.folder.file(&path.value);
+            let is_rsx = file.extension().is_some_and(|extension| extension == "rsx");
+            if !is_rsx {
+                let literal = path.span.byte_range();
+                self.edits.push(Edit {
+                    start: literal.start,
+                    end: literal.end,
+                    replacement: Literal::string(&absolute(file)).to_string(),
+                });
+            } else if path.condition.is_some() {
+                self.error(path.span, CHOSEN);
+            } else if file.exists() {
+                self.include(&file, semi.span());
+            } else {
+                self.error(path.span, format!("there is no file `{}`", file.display()));
             }
-            _ => keyword.span(),
-        };
-        let module = name.to_string();
-        let base = module_base(&self.options.source_path);
-        let candidates = [
-            (base.join(format!("{module}.rs")), false),
-            (base.join(&module).join("mod.rs"), false),
-            (base.join(format!("{module}.rsx")), true),
-            (base.join(&module).join("mod.rsx"), true),
-        ];
-        let Some((path, is_rsx)) = candidates.into_iter().find(|(path, _)| path.exists()) else {
+            match path.condition {
+                Some(condition) => conditions.push(condition),
+                None => return,
+            }
+        }
+        let Some((file, is_rsx)) = self.folder.child(&module_name(name)) else {
             return;
         };
-        if is_rsx {
-            // `mod name { include!(…) }`: the visibility before `mod` applies
-            // to the inline module as it did to the declaration.
-            let relative =
-                path.strip_prefix(&self.options.src_root).unwrap_or(&path).with_extension("rs");
-            let relative = relative
-                .components()
-                .map(|component| component.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
-            let location = Literal::string(&format!("/rsx/{relative}"));
-            // Only the `;` is replaced, so a declaration split over lines
-            // keeps every line where it was (U32 fix round 1).
-            self.edits.push(Edit {
-                start: semi.span().byte_range().start,
-                end: semi.span().byte_range().end,
-                replacement: format!(" {{ include!(concat!(env!(\"OUT_DIR\"), {location})); }}"),
-            });
-        } else {
+        if !is_rsx {
             // `#[path = "…"]` before the whole item, visibility included:
             // an attribute after `pub` does not parse.
-            let absolute = path.canonicalize().unwrap_or(path);
-            let absolute = absolute.to_string_lossy();
-            let absolute = absolute
-                .strip_prefix(r"\\?\UNC\")
-                .map(|share| format!(r"\\{share}"))
-                .or_else(|| absolute.strip_prefix(r"\\?\").map(str::to_owned))
-                .unwrap_or_else(|| absolute.clone().into_owned());
-            let start = item_start.byte_range().start;
-            self.edits.push(Edit {
-                start,
-                end: start,
-                replacement: format!("#[path = {}] ", Literal::string(&absolute)),
-            });
+            let start = tokens[item].span().byte_range().start;
+            let path = format!("path = {}", Literal::string(&absolute(file)));
+            let attribute = if conditions.is_empty() {
+                path
+            } else {
+                format!("cfg_attr(not(any({})), {path})", conditions.join(", "))
+            };
+            self.edits.push(Edit { start, end: start, replacement: format!("#[{attribute}] ") });
+        } else if conditions.is_empty() {
+            self.include(&file, semi.span());
+        } else {
+            self.error(name.span(), CHOSEN);
         }
+    }
+
+    /// Makes `mod name;` the inline module of the lowered `file`: the
+    /// visibility before `mod` applies to it as it did to the declaration.
+    /// Only the `;` is replaced, so a declaration split over lines keeps
+    /// every line where it was (U32 fix round 1).
+    fn include(&mut self, file: &Path, semi: Span) {
+        let Some(place) = within(&file.with_extension("rs"), &self.options.src_root) else {
+            self.error(
+                semi,
+                format!(
+                    "`{}` is not in `{}`, whose `.rsx` files are compiled",
+                    file.display(),
+                    self.options.src_root.display()
+                ),
+            );
+            return;
+        };
+        let location = Literal::string(&format!("/rsx/{place}"));
+        self.edits.push(Edit {
+            start: semi.byte_range().start,
+            end: semi.byte_range().end,
+            replacement: format!(" {{ include!(concat!(env!(\"OUT_DIR\"), {location})); }}"),
+        });
     }
 
     /// `include!` cannot carry inner attributes at the top of a file, so an
@@ -782,13 +829,29 @@ impl Scanner<'_> {
     }
 }
 
-/// The directory a file's child modules live in.
-fn module_base(path: &Path) -> PathBuf {
-    let parent = path.parent().map_or_else(PathBuf::new, Path::to_path_buf);
-    match path.file_stem().and_then(|stem| stem.to_str()) {
-        Some("mod" | "lib" | "main") | None => parent,
-        Some(stem) => parent.join(stem),
+/// What a condition cannot do: a `.rsx` module is an `include!` and no `#[path]`.
+const CHOSEN: &str = "a `.rsx` module cannot be chosen with `cfg_attr(…, path = …)`; \
+                      declare it once for each file, with `#[cfg(…)]`";
+
+/// Where the item begins whose `mod` is `tokens[at]`: at its visibility, if
+/// it has one, and after its attributes.
+fn item_start(tokens: &[TokenTree], at: usize) -> usize {
+    let is_pub = |token: &TokenTree| matches!(token, TokenTree::Ident(word) if word == "pub");
+    match tokens.get(..at) {
+        Some([.., before]) if is_pub(before) => at - 1,
+        Some([.., before, TokenTree::Group(group)])
+            if group.delimiter() == Delimiter::Parenthesis && is_pub(before) =>
+        {
+            at - 2
+        }
+        _ => at,
     }
+}
+
+/// The name of a module as its file has it: `mod r#type;` is `type.rs`.
+fn module_name(name: &proc_macro2::Ident) -> String {
+    let name = name.to_string();
+    name.strip_prefix("r#").map(str::to_owned).unwrap_or(name)
 }
 
 fn is_semicolon(token: &TokenTree) -> bool {
@@ -1361,6 +1424,153 @@ mod tests {
     /// The lowered file is Rust: with every site wrapped, `syn` reads it.
     fn assert_rust(code: &str) {
         syn::parse_file(code).unwrap_or_else(|error| panic!("not Rust: {error}\n{code}"));
+    }
+
+    // The file of a module in an inline one was looked for beside those of
+    // the file itself, a `#[path]` was not read, and `mod r#type;` had none.
+    #[test]
+    fn a_module_has_the_file_that_rust_would_read() {
+        let root =
+            std::env::temp_dir().join(format!("rustnative-rsx-folders-{}", std::process::id()));
+        let src = root.join("src");
+        for file in [
+            "beside.rs",
+            "beside.rsx",
+            "other/x.rs",
+            "other/deep/x.rs",
+            "screen/child.rs",
+            "screen/type.rs",
+            "screen/type/x.rs",
+            "screen/outer/child.rs",
+            "screen/outer/x.rs",
+            "screen/outer/view.rsx",
+            "screen/outer/deep/x.rs",
+        ] {
+            let file = src.join(file);
+            std::fs::create_dir_all(file.parent().expect("a folder")).expect("dirs");
+            std::fs::write(file, "").expect("write");
+        }
+        let options = |file: &str, wrapper: Option<&str>| CompileOptions {
+            source_path: src.join(file),
+            src_root: src.clone(),
+            wrapper: wrapper.map(str::to_owned),
+        };
+        // `<<x.rs>>` is the whole path of `x.rs` as a literal, and `[[x]]`
+        // the body of a module that is `x.rsx`.
+        let expected = |template: &str| {
+            let mut out = String::new();
+            let mut rest = template;
+            while let Some((before, (path, after))) = rest
+                .split_once("<<")
+                .and_then(|(before, rest)| Some((before, rest.split_once(">>")?)))
+            {
+                out += before;
+                out += &Literal::string(&absolute(src.join(path))).to_string();
+                rest = after;
+            }
+            out += rest;
+            out.replace("[[", "{ include!(concat!(env!(\"OUT_DIR\"), \"/rsx/")
+                .replace("]]", ".rs\")); }")
+        };
+        let cases = [
+            (
+                "mod outer { mod child; }",
+                "mod outer { #[path = <<screen/outer/child.rs>>] mod child; }",
+            ),
+            ("mod outer { pub mod view; }", "mod outer { pub mod view [[screen/outer/view]] }"),
+            (
+                "mod outer { mod deep { pub mod x; } mod child; } mod child;",
+                "mod outer { mod deep { #[path = <<screen/outer/deep/x.rs>>] pub mod x; } \
+                 #[path = <<screen/outer/child.rs>>] mod child; } \
+                 #[path = <<screen/child.rs>>] mod child;",
+            ),
+            ("mod r#type;", "#[path = <<screen/type.rs>>] mod r#type;"),
+            ("mod r#type { mod x; }", "mod r#type { #[path = <<screen/type/x.rs>>] mod x; }"),
+            // `#[path]`: from the folder of the file, not of its children.
+            ("#[path = \"beside.rs\"] mod child;", "#[path = <<beside.rs>>] mod child;"),
+            (
+                "#[path = r\"beside.rs\"]\n/// It.\n#[path = \"no.rs\"]\npub(crate) mod child;",
+                "#[path = <<beside.rs>>]\n/// It.\n#[path = \"no.rs\"]\npub(crate) mod child;",
+            ),
+            (
+                "mod outer { #[path = \"x.rs\"] mod child; }",
+                "mod outer { #[path = <<screen/outer/x.rs>>] mod child; }",
+            ),
+            (
+                "#[path = \"other\"] pub mod outer { mod x; mod deep { #[path = \"x.rs\"] mod y; } }",
+                "#[path = \"other\"] pub mod outer { #[path = <<other/x.rs>>] mod x; \
+                 mod deep { #[path = <<other/deep/x.rs>>] mod y; } }",
+            ),
+            (
+                "#[path = \"beside.rsx\"] mod child;",
+                "#[path = \"beside.rsx\"] mod child [[beside]]",
+            ),
+            (
+                "#[path = \"screen/.././beside.rsx\"] mod child;",
+                "#[path = \"screen/.././beside.rsx\"] mod child [[beside]]",
+            ),
+            // Where the condition does not hold, the file is the usual one.
+            (
+                "#[cfg_attr(windows, doc = \"It.\", path = \"beside.rs\")] pub mod child;",
+                "#[cfg_attr(windows, doc = \"It.\", path = <<beside.rs>>)] \
+                 #[cfg_attr(not(any(windows)), path = <<screen/child.rs>>)] pub mod child;",
+            ),
+            (
+                "#[cfg_attr(unix, cfg_attr(test, path = \"beside.rs\"))] \
+                 #[cfg_attr(windows, path = \"other/x.rs\")] mod child;",
+                "#[cfg_attr(unix, cfg_attr(test, path = <<beside.rs>>))] \
+                 #[cfg_attr(windows, path = <<other/x.rs>>)] \
+                 #[cfg_attr(not(any(all(unix, test), windows)), path = <<screen/child.rs>>)] \
+                 mod child;",
+            ),
+            (
+                "#[cfg_attr(windows, path = \"beside.rs\")] #[path = \"other/x.rs\"] mod child;",
+                "#[cfg_attr(windows, path = <<beside.rs>>)] #[path = <<other/x.rs>>] mod child;",
+            ),
+            // No file of a module, and no module.
+            ("mod outer { mod absent; }", "mod outer { mod absent; }"),
+            ("fn child() { mod_child; }", "fn child() { mod_child; }"),
+        ];
+        for (source, template) in cases {
+            let code = compile(source, &options("screen.rsx", None)).expect("compiles").code;
+            assert_eq!(code, expected(template), "{source}");
+            assert_rust(&code);
+            let kept = compile(source, &options("screen.rsx", Some("m!"))).expect("compiles").code;
+            assert_eq!(kept, source, "the formatter's reading changes no module");
+        }
+        // The children of a `mod.rsx` are beside it.
+        let code = compile("mod child; mod outer { mod child; }", &options("screen/mod.rsx", None))
+            .expect("compiles")
+            .code;
+        let template = "#[path = <<screen/child.rs>>] mod child; \
+                        mod outer { #[path = <<screen/outer/child.rs>>] mod child; }";
+        assert_eq!(code, expected(template));
+        for (source, column, message) in [
+            ("#[path = \"absent.rsx\"] mod child;", 10, "there is no file"),
+            ("#[path = \"../beside.rsx\"] mod child;", 10, "there is no file"),
+            ("#[cfg_attr(windows, path = \"beside.rsx\")] mod child;", 28, "cannot be chosen"),
+            (
+                "mod outer { #[cfg_attr(windows, path = \"x.rs\")] mod view; }",
+                53,
+                "cannot be chosen",
+            ),
+            (
+                "#[cfg_attr(windows, path = \"other\")] mod outer { mod deep { mod x; } }",
+                65,
+                "depends on the `cfg_attr(…, path = …)`",
+            ),
+        ] {
+            let errors = compile(source, &options("screen.rsx", None)).expect_err(source);
+            let [error] = errors.as_slice() else { panic!("one: {errors:?}") };
+            assert!(error.message.contains(message), "{source}: {error:?}");
+            assert_eq!((error.line, error.column), (1, column), "{source}: {error:?}");
+            assert!(compile(source, &options("screen.rsx", Some("m!"))).is_ok(), "{source}");
+        }
+        std::fs::write(root.join("away.rsx"), "").expect("write");
+        let errors = compile("#[path = \"../away.rsx\"] mod child;", &options("screen.rsx", None))
+            .expect_err("not compiled");
+        assert!(errors[0].message.contains("is not in"), "{errors:?}");
+        drop(std::fs::remove_dir_all(root));
     }
 
     // L2-F2: a visibility ended up before the inserted attribute

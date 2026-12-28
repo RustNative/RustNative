@@ -2060,7 +2060,10 @@ crate that the proc macro, the build-script compiler, and the CLI all link:
   expands to the module that includes the lowered file, so the module tree
   reads the way it would with `mod inbox;`. `mod` declarations inside a `.rsx`
   file are rewritten by the compiler to explicit paths, so a `.rsx` module can
-  have `.rs` and `.rsx` children alike. A crate root stays `.rs`, because Cargo
+  have `.rs` and `.rsx` children alike, in the folders where Rust has those of
+  a `.rs` file: `mod a { mod b; }` in `inbox.rsx` is `inbox/a/b`, and a
+  `#[path = "…"]` counts, though it cannot choose a `.rsx` file by a
+  `cfg_attr`. A crate root stays `.rs`, because Cargo
   hands it to `rustc` directly;
 - **incremental and cached.** Each file is recompiled only when it changes,
   `rerun-if-changed` is emitted per file, and the cost sits in Milestone 42's

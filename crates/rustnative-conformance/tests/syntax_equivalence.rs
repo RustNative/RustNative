@@ -505,3 +505,11 @@ fn an_element_is_a_functions_tail_below_a_block() {
     assert_eq!(markup_file::tail(&[]), Node::label("empty", "Nothing here"));
     assert_eq!(markup_file::tail(&["a"]), Node::column("items", [Node::label("a", "a")]));
 }
+
+// `rustc` looked for them in the build's output.
+#[test]
+fn a_module_in_an_inline_module_of_a_markup_file_has_its_own_file() {
+    use markup_file::inner::{drawn, named};
+    assert_eq!(drawn::view(), Node::label("drawn", "markup_file/inner"));
+    assert_eq!(named::FILE, "elsewhere.rs");
+}
