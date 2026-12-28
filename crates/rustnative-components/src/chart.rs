@@ -116,7 +116,7 @@ pub const PALETTE_DARK: [Color; 6] = [
 ];
 
 /// How light `color` is, 0 to 1 (WCAG's relative luminance).
-fn luminance(color: Color) -> f64 {
+pub(crate) fn luminance(color: Color) -> f64 {
     let linear = |channel: u8| {
         let value = f64::from(channel) / 255.0;
         if value <= 0.040_45 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }

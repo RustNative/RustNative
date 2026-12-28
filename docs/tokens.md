@@ -117,3 +117,8 @@ An application's theme passes through `rustnative_components::with_roles`.
 Where the application defines a role, its own value is kept. Where it does
 not, the library's default is used. An imported token set therefore
 restyles the whole library.
+
+Where the application defines only one role of a pair, and does not have it
+follow the host, the other one does not follow the host either: it has the
+library's default colour, or black or white where that cannot be read beside the
+application's. So does `muted`, on a surface of the application's.
