@@ -29,7 +29,8 @@ impl Workflow for Fulfil {
 let engine = LocalEngine::new(db)?.register(Fulfil);
 engine.start::<Fulfil>("order-42", &order).await?;
 engine.run_until_idle().await;
-engine.signal("order-42", "approve", &true).await?;
+let sent = engine.signal("order-42", "approve", &true).await?;
+assert_eq!(sent, Signalled::Taken); // `Refused`: nobody has it
 ```
 
 - **Replay.** Every step's result is recorded. After a restart the
@@ -69,6 +70,12 @@ engine.signal("order-42", "approve", &true).await?;
     changes neither a wake time nor a `now` that is in its journal.
   - `signal` waits for `LocalEngine::signal`. An approval is a signal that
     carries `true` or `false`.
+  - Start first, then signal. `LocalEngine::signal` answers `Signalled`:
+    `Refused` means that nothing was kept, since there is no such execution
+    (yet), it finished, or it is being undone. The compiler warns where the
+    answer is not looked at.
+  - A signal wakes only an execution that waits for one. One that sleeps, or
+    waits for its next try after a failure, reads it when that time comes.
   - A waiting workflow does no work until it is due: a sleeping one until
     its wake time, one waiting for a signal until the signal is sent.
 - **Failures are journaled.** A step whose work fails records the failure,
@@ -192,6 +199,12 @@ context.transactional_step("charge", move |tx| charge(tx, &paid)).await?;
 
 Such work that panics ends the run, which is tried again later; it does not
 unwind into the workflow.
+
+Migrating code (breaking, 2026-12): `LocalEngine::signal` and
+`WorkflowEngine::signal_raw` return `Signalled`, `Refused` where the signal
+reached nobody. One sent before its execution was started was kept for it,
+or for a later one of that id, and is refused now: start the execution first,
+or answer whoever sent it, so that it is sent again.
 
 Migrating code (breaking, layer-solidity U14): `WorkflowEngine::status`
 returns `Result<Option<Status>, WorkflowError>` (a read error is not "no

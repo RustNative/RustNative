@@ -20,8 +20,8 @@ use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError, Supe
 use rustnative_durable::operations::{RemoteError, RemoteState, cancel, follow};
 use rustnative_durable::{
     Actor, ActorContext, BatchResult, EventEnvelope, EventHandler, EventRunner, LocalActorSystem,
-    LocalEngine, Operations, Status, Storage, StorageError, WorkerEvent, Workflow, WorkflowContext,
-    WorkflowEngine, WorkflowError, supervise,
+    LocalEngine, Operations, Signalled, Status, Storage, StorageError, WorkerEvent, Workflow,
+    WorkflowContext, WorkflowEngine, WorkflowError, supervise,
 };
 use rustnative_server::RequestScope;
 use rustnative_server::db::Db;
@@ -85,8 +85,8 @@ async fn timers_signals_and_compensation_are_durable() {
     clock.fetch_add(86_400_000, Ordering::SeqCst);
     engine.run_until_idle().await;
     assert_eq!(engine.status("a").unwrap(), Some(Status::Running), "waiting for approval");
-    engine.signal("a", "approve", &true).await.unwrap();
-    engine.signal("b", "approve", &true).await.unwrap();
+    assert_eq!(engine.signal("a", "approve", &true).await.unwrap(), Signalled::Taken);
+    assert_eq!(engine.signal("b", "approve", &true).await.unwrap(), Signalled::Taken);
     engine.run_until_idle().await;
     assert_eq!(
         engine.status("a").unwrap(),

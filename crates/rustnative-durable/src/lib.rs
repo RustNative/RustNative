@@ -56,4 +56,6 @@ pub use events::{BatchResult, EventEnvelope, EventHandler, EventRunner};
 pub use operations::{Operations, RemoteError, RemoteState, Reporter};
 pub use supervise::{WorkerEvent, supervise};
 #[cfg(feature = "local")]
-pub use workflow::{LocalEngine, Status, Workflow, WorkflowContext, WorkflowEngine, WorkflowError};
+pub use workflow::{
+    LocalEngine, Signalled, Status, Workflow, WorkflowContext, WorkflowEngine, WorkflowError,
+};

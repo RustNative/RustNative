@@ -21,7 +21,7 @@ use beside::{beside_a_reader, beside_a_write};
 use common::steady;
 use rustnative_core::AppError;
 use rustnative_durable::{
-    LocalEngine, Status, Workflow, WorkflowContext, WorkflowEngine, WorkflowError,
+    LocalEngine, Signalled, Status, Workflow, WorkflowContext, WorkflowEngine, WorkflowError,
 };
 use rustnative_server::db::{Db, rusqlite};
 
@@ -197,7 +197,7 @@ async fn a_workflow_waiting_for_a_signal_is_not_replayed_each_tick() {
         engine.run_until_idle().await;
     }
     assert_eq!(counters.runs.load(Ordering::SeqCst), 1, "one run, then waiting");
-    engine.signal("a", "approve", &true).await.unwrap();
+    assert_eq!(engine.signal("a", "approve", &true).await.unwrap(), Signalled::Taken);
     engine.run_until_idle().await;
     assert_eq!(counters.runs.load(Ordering::SeqCst), 2);
     assert_eq!(engine.status("a").unwrap(), Some(Status::Completed("true".into())));
@@ -210,7 +210,7 @@ async fn a_signal_that_does_not_decode_is_not_quoted_in_the_failure() {
     let db = Db::memory("workflow-odd-signal", 2).unwrap();
     let engine = LocalEngine::new(db).unwrap().register(Approve(Counters::default()));
     engine.start::<Approve>("a", &()).await.unwrap();
-    engine.signal("a", "approve", &"typed").await.unwrap();
+    assert_eq!(engine.signal("a", "approve", &"typed").await.unwrap(), Signalled::Taken);
     engine.run_until_idle().await;
     let status = engine.status("a").unwrap();
     assert!(matches!(&status, Some(Status::Parked(why)) if why.contains("Data error at line 1")));
@@ -613,7 +613,7 @@ async fn execute(ops: &[Op], at: u32, name: &str) -> Ran {
     engine.start::<Program>("p", &ops.to_vec()).await.unwrap();
     let signals = ops.iter().filter(|op| **op == Op::Signal).count();
     for index in 0..signals {
-        engine.signal("p", "go", &index).await.unwrap();
+        assert_eq!(engine.signal("p", "go", &index).await.unwrap(), Signalled::Taken);
     }
     for _ in 0..40 {
         engine.run_until_idle().await;
@@ -1086,7 +1086,7 @@ async fn what_a_new_version_cannot_read_parks_the_execution_and_undoes_nothing()
                 .register(Priced::<Vec<u8>> { released: Arc::clone(&released), handled });
             old.start::<Priced<u32>>("p", &7).await.unwrap();
             old.run_until_idle().await;
-            old.signal("p", "decide", &7_u32).await.unwrap();
+            assert_eq!(old.signal("p", "decide", &7_u32).await.unwrap(), Signalled::Taken);
             // What is not to be looked at is written as the new version has it.
             let writer = db.blocking_writer().unwrap();
             for (what, sql) in [
@@ -1431,7 +1431,7 @@ async fn a_wait_is_not_the_workflows_to_handle() {
             assert_eq!(status, Some(Status::Running), "way {way}: {wait}");
             clock.fetch_add(3_600_000, Ordering::SeqCst);
         }
-        engine.signal("p", "decide", &7_u32).await.unwrap();
+        assert_eq!(engine.signal("p", "decide", &7_u32).await.unwrap(), Signalled::Taken);
         engine.run_until_idle().await;
         assert_eq!(engine.status("p").unwrap(), Some(Status::Completed("7".into())), "way {way}");
         assert_eq!(undone.load(Ordering::SeqCst), 0, "way {way}");
@@ -1483,6 +1483,91 @@ async fn a_wait_counts_from_the_moment_the_execution_comes_to_it() {
     engine.run_until_idle().await;
     let times = "[1000000,1090000,1150000]".to_owned();
     assert_eq!(engine.status("r").unwrap(), Some(Status::Completed(times)));
+}
+
+fn signals(db: &Db) -> i64 {
+    let sql = "SELECT COUNT(*) FROM _workflow_signals";
+    db.get().unwrap().query_row(sql, [], |row| row.get(0)).unwrap()
+}
+
+// Durable review D4: a signal for an id that nobody has was kept, and given
+// to whichever execution took that id later.
+#[tokio::test]
+async fn a_signal_to_nobody_is_refused_and_reaches_no_later_execution() {
+    let db = Db::memory("workflow-signal-to-nobody", 2).unwrap();
+    let engine = LocalEngine::new(db.clone()).unwrap().register(Approve(Counters::default()));
+    assert_eq!(
+        engine.signal("a", "approve", &false).await.unwrap(),
+        Signalled::Refused,
+        "there is no `a`"
+    );
+    assert_eq!(signals(&db), 0);
+    // Left by a version that kept them.
+    let left = "INSERT INTO _workflow_signals VALUES ('a', 'approve', 'false')";
+    db.blocking_writer().unwrap().execute(left, []).unwrap();
+    engine.start::<Approve>("a", &()).await.unwrap();
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("a").unwrap(), Some(Status::Running), "it waits for its own");
+    assert_eq!(engine.signal("a", "approve", &true).await.unwrap(), Signalled::Taken);
+    engine.start::<Approve>("a", &()).await.unwrap();
+    assert_eq!(signals(&db), 1, "starting it again changes nothing");
+    engine.run_until_idle().await;
+    assert_eq!(engine.status("a").unwrap(), Some(Status::Completed("true".into())));
+    assert_eq!(
+        engine.signal("a", "approve", &true).await.unwrap(),
+        Signalled::Refused,
+        "it finished"
+    );
+    assert_eq!(signals(&db), 0);
+}
+
+// Durable review D4: each signal made the next try to undo due at once, and
+// five of them used up its tries.
+#[tokio::test]
+async fn a_signal_does_not_hurry_an_undo_that_waits_for_its_next_try() {
+    let tries = Arc::new(AtomicU32::new(0));
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-signal-while-undoing", 2).unwrap();
+    let engine = LocalEngine::new(db.clone())
+        .unwrap()
+        .with_clock(clock)
+        .register(HopelessSaga(Arc::clone(&tries)));
+    engine.start::<HopelessSaga>("s", &()).await.unwrap();
+    for _ in 0..6 {
+        engine.run_until_idle().await;
+        assert_eq!(
+            engine.signal("s", "approve", &true).await.unwrap(),
+            Signalled::Refused,
+            "it takes no more signals"
+        );
+    }
+    assert_eq!(tries.load(Ordering::SeqCst), 1, "no time has passed");
+    let status = engine.status("s").unwrap();
+    assert!(matches!(status, Some(Status::Compensating(_))), "{status:?}");
+    assert_eq!(signals(&db), 0);
+}
+
+// The same for a run that was interrupted: it was parked after five signals.
+#[tokio::test]
+async fn a_signal_does_not_hurry_a_run_that_waits_for_its_next_try() {
+    let runs = Arc::new(AtomicU32::new(0));
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-signal-while-retrying", 2).unwrap();
+    let engine = LocalEngine::new(db.clone())
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(Crashes(Arc::clone(&runs)));
+    engine.start::<Crashes>("c", &()).await.unwrap();
+    for _ in 0..6 {
+        engine.run_until_idle().await;
+        assert_eq!(engine.signal("c", "approve", &true).await.unwrap(), Signalled::Taken);
+    }
+    assert_eq!(runs.load(Ordering::SeqCst), 1, "no time has passed");
+    assert_eq!(engine.status("c").unwrap(), Some(Status::Running));
+    assert_eq!(signals(&db), 6, "kept for when it waits for them");
+    clock.fetch_add(7_200_000, Ordering::SeqCst);
+    engine.run_until_idle().await;
+    assert_eq!(runs.load(Ordering::SeqCst), 2, "tried again in its own time");
 }
 
 /// What JSON cannot hold: a key that is no text.
@@ -1902,7 +1987,7 @@ async fn an_end_before_the_last_recorded_step_is_a_divergence() {
             "fails: {fails}: {status:?}"
         );
         // Nothing was undone, so the version before goes on where it was.
-        old.signal("p", "decide", &7_u32).await.unwrap();
+        assert_eq!(old.signal("p", "decide", &7_u32).await.unwrap(), Signalled::Taken);
         assert!(old.resume("p").await.unwrap());
         old.run_until_idle().await;
         let status = old.status("p").unwrap();
@@ -2064,7 +2149,7 @@ async fn a_run_goes_on_once_a_lock_in_memory_is_gone() {
         let stands = Stands::default();
         let engine = LocalEngine::new(db.clone()).unwrap().register(stands.clone());
         engine.start::<Stands>("one", &does.to_owned()).await.unwrap();
-        engine.signal("one", "go", &true).await.unwrap();
+        assert_eq!(engine.signal("one", "go", &true).await.unwrap(), Signalled::Taken);
         let runner = engine.clone();
         let runs = tokio::spawn(async move { runner.run_until_idle().await });
         stands.halts.began.notified().await;

@@ -21,7 +21,8 @@ use std::time::Duration;
 use rustnative_durable::actor::SqliteBackend;
 use rustnative_durable::{
     Actor, ActorContext, BatchResult, EventEnvelope, EventHandler, EventRunner, LocalActorSystem,
-    LocalEngine, Status, Storage, StorageError, Workflow, WorkflowContext, WorkflowError,
+    LocalEngine, Signalled, Status, Storage, StorageError, Workflow, WorkflowContext,
+    WorkflowError,
 };
 use rustnative_server::RequestScope;
 use rustnative_server::db::{Db, DbError, rusqlite};
@@ -118,7 +119,12 @@ async fn what_waits_to_write_holds_up_no_other_task() {
     let calls: [(&str, Call<'_>); 5] = [
         ("publish", Box::pin(async { assert!(runner.publish(&event("e")).await.unwrap()) })),
         ("start", Box::pin(async { engine.start::<Approve>("s", &()).await.unwrap() })),
-        ("signal", Box::pin(async { engine.signal("s", "approve", &true).await.unwrap() })),
+        (
+            "signal",
+            Box::pin(async {
+                assert_eq!(engine.signal("s", "approve", &true).await.unwrap(), Signalled::Taken);
+            }),
+        ),
         ("a run", Box::pin(engine_run(&engine))),
         ("an actor", Box::pin(async { assert_eq!(system.ask("a", 1).await, Ok(1)) })),
     ];

@@ -709,7 +709,7 @@ impl WorkflowContext {
             let Some((rowid, payload)) = found.optional()? else {
                 let waits = transaction.execute(
                     "UPDATE _workflows SET wake_at = ?3 WHERE id = ?1 AND lease = ?2",
-                    rusqlite::params![step.workflow, step.lease, i64::MAX],
+                    rusqlite::params![step.workflow, step.lease, FOR_A_SIGNAL],
                 )?;
                 return Ok(if waits == 0 {
                     Err(WorkflowError::Interrupted(NOT_HELD.into()))
@@ -830,6 +830,17 @@ pub enum Status {
     Parked(String),
 }
 
+/// What became of a signal.
+#[must_use = "a refused signal is not kept: start the execution first, then signal it"]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Signalled {
+    /// The execution has it, and gets it when it waits for it.
+    Taken,
+    /// Nobody has it: there is no such execution (yet), it finished, or it
+    /// is being undone.
+    Refused,
+}
+
 /// What any workflow engine offers.
 #[async_trait::async_trait]
 pub trait WorkflowEngine: Send + Sync {
@@ -841,12 +852,18 @@ pub trait WorkflowEngine: Send + Sync {
     /// The engine refused.
     async fn start_raw(&self, kind: &str, id: &str, input: &str) -> Result<(), WorkflowError>;
 
-    /// Delivers signal `name` to execution `id`.
+    /// Delivers signal `name` to execution `id`, if there is one that can
+    /// still take it; if not, the signal is not kept.
     ///
     /// # Errors
     ///
     /// The engine refused.
-    async fn signal_raw(&self, id: &str, name: &str, payload: &str) -> Result<(), WorkflowError>;
+    async fn signal_raw(
+        &self,
+        id: &str,
+        name: &str,
+        payload: &str,
+    ) -> Result<Signalled, WorkflowError>;
 
     /// Where execution `id` is, or `None` if there is no such execution.
     ///
@@ -910,6 +927,12 @@ fn insert(
     id: &str,
     input: &str,
 ) -> rusqlite::Result<usize> {
+    // A version that stored signals for nobody may have left some.
+    connection.execute(
+        "DELETE FROM _workflow_signals
+         WHERE workflow = ?1 AND NOT EXISTS (SELECT 1 FROM _workflows WHERE id = ?1)",
+        [id],
+    )?;
     connection.execute(
         "INSERT OR IGNORE INTO _workflows (id, kind, input) VALUES (?1, ?2, ?3)",
         [id, kind, input],
@@ -1032,7 +1055,10 @@ impl LocalEngine {
         Ok(())
     }
 
-    /// Sends signal `name` with `payload` to execution `id`.
+    /// Sends signal `name` with `payload` to execution `id`, which has to
+    /// have been started: [`Signalled::Refused`], and nothing is kept, when
+    /// there is no such execution or it takes no more signals (it finished,
+    /// or is being undone). One that is parked gets it once it is resumed.
     ///
     /// # Errors
     ///
@@ -1042,7 +1068,7 @@ impl LocalEngine {
         id: &str,
         name: &str,
         payload: &T,
-    ) -> impl Future<Output = Result<(), WorkflowError>> + Send {
+    ) -> impl Future<Output = Result<Signalled, WorkflowError>> + Send {
         // Encoded at once: the payload need not be shared among threads.
         let payload = encode(payload, || format!("the signal `{name}`"));
         async move { self.signal_raw(id, name, &payload?).await }
@@ -1351,6 +1377,9 @@ impl LocalEngine {
     }
 }
 
+/// The `wake_at` of an execution that waits for a signal and for no time.
+const FOR_A_SIGNAL: i64 = i64::MAX;
+
 // The status changes. Each holds only while the runner holds the lease
 // (`?1` the id, `?2` the lease).
 const COMPLETE: &str = "UPDATE _workflows SET status = 'completed', output = ?3, finished_at = ?4,
@@ -1387,15 +1416,27 @@ impl WorkflowEngine for LocalEngine {
         Ok(self.db.write(start).await?)
     }
 
-    async fn signal_raw(&self, id: &str, name: &str, payload: &str) -> Result<(), WorkflowError> {
+    async fn signal_raw(
+        &self,
+        id: &str,
+        name: &str,
+        payload: &str,
+    ) -> Result<Signalled, WorkflowError> {
         let (id, name, payload) = (id.to_owned(), name.to_owned(), payload.to_owned());
         let send = move |transaction: &rusqlite::Transaction<'_>| {
-            transaction.execute(
-                "INSERT INTO _workflow_signals (workflow, name, payload) VALUES (?1, ?2, ?3)",
+            let sent = transaction.execute(
+                "INSERT INTO _workflow_signals (workflow, name, payload) SELECT ?1, ?2, ?3
+                 WHERE EXISTS (SELECT 1 FROM _workflows WHERE id = ?1 AND status IN ('running', 'parked'))",
                 [&id, &name, &payload],
             )?;
-            transaction.execute("UPDATE _workflows SET wake_at = 0 WHERE id = ?1", [&id])?;
-            Ok(())
+            // Only what waits for a signal has no time of its own. The rest is
+            // not the signal's to change: a sleep, or the wait for the next try
+            // of a run or an undo that failed.
+            transaction.execute(
+                "UPDATE _workflows SET wake_at = 0 WHERE id = ?1 AND wake_at = ?2",
+                rusqlite::params![id, FOR_A_SIGNAL],
+            )?;
+            Ok(if sent == 1 { Signalled::Taken } else { Signalled::Refused })
         };
         Ok(self.db.transaction(&RequestScope::default(), send).await?)
     }
