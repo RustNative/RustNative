@@ -124,11 +124,12 @@ pub(crate) fn run_application(
     if failure.is_none() {
         rustnative_core::perf::mark(rustnative_core::perf::StartupPhase::FirstFrame);
         if let Some(url) = options.launch_url.clone() {
-            super::backend::post(super::backend::Work::Call(Box::new(move |registry| {
-                registry.with_application(|application| {
-                    application.dispatch(rustnative_core::Event::DeepLink { url });
-                });
-            })));
+            // As an instance that runs hears the link of a later launch: what
+            // it changes is shown, and saved.
+            super::backend::post(super::backend::Work::Event(
+                rustnative_core::WindowId::PRIMARY,
+                rustnative_core::Event::DeepLink { url },
+            ));
         }
         backend.drain();
         backend.run_loop();

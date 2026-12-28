@@ -767,6 +767,69 @@ fn an_application_run_by_a_host_hears_of_its_end_and_its_draft_is_saved() {
     });
 }
 
+/// Shows the link it was opened with.
+struct Opened {
+    link: String,
+}
+
+impl Component for Opened {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { link: "nothing yet".to_owned() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("link", &self.link)
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::DeepLink { url } = event {
+            self.link = url;
+        }
+    }
+}
+
+// The first launch's link reached `update` and no window showed it.
+#[test]
+fn the_link_an_application_is_launched_with_is_shown_in_its_window() {
+    on_gtk(|| {
+        let shown = Rc::new(RefCell::new(None));
+        let mut application =
+            Application::new(Opened::new(()), Window::new("Opened", Size::new(200, 120)));
+        let read = Rc::clone(&shown);
+        // Asked for before the run, so it is answered once the run is up:
+        // long after the link was told, and with nothing else that renders.
+        glib::timeout_add_local_once(
+            Duration::from_millis(500),
+            crate::gtk::callbacks::callback!("test read", None, || (), move || {
+                super::backend::post(super::backend::Work::Call(Box::new(move |registry| {
+                    let label = registry.windows[&WindowId::PRIMARY]
+                        .renderer
+                        .widget(rustnative_core::NodeId::from_key("link"))
+                        .and_then(|widget| {
+                            widget.downcast_ref::<gtk::Label>().map(gtk::Label::text)
+                        });
+                    *read.borrow_mut() = label.map(|text| text.to_string());
+                    if let Some(backend) = super::backend::current() {
+                        backend.quit();
+                    }
+                })));
+            }),
+        );
+        let options = crate::toolkit::RunOptions {
+            launch_url: Some("notes://open/42".to_owned()),
+            app_id: None,
+        };
+        let session = crate::desktop::Session::detect();
+        super::app::run_application(&mut application, &options, &session)
+            .expect("the run ends cleanly");
+        assert_eq!(shown.borrow().as_deref(), Some("notes://open/42"));
+    });
+}
+
 /// Where the child's GTK thread is stuck: `loop` (in a callback) or `end`
 /// (in what it does as the run ends, where `save` only takes its time);
 /// `nowhere` keeps writing instead, for
