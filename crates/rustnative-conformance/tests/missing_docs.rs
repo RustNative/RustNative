@@ -151,10 +151,11 @@ fn problems(lib: &Path) -> Vec<String> {
 #[test]
 fn every_library_crate_denies_missing_docs_in_effect() {
     let crates = workspace().join("crates");
-    let Ok(entries) = std::fs::read_dir(&crates) else {
+    if !workspace().join("STANDARDS.md").is_file() {
         // A published copy of this crate has no workspace to read.
         return;
-    };
+    }
+    let entries = std::fs::read_dir(&crates).unwrap();
     let mut lacking = Vec::new();
     let mut stale = Vec::new();
     let mut paths: Vec<_> = entries.flatten().map(|entry| entry.path()).collect();

@@ -99,16 +99,6 @@ fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap().to_path_buf()
 }
 
-/// Whether this machine compiles for the browser.
-fn builds_for_the_browser() -> bool {
-    let answer = Command::new("rustc")
-        .current_dir(workspace())
-        .args(["--print", "target-libdir", "--target", "wasm32-unknown-unknown"])
-        .output()
-        .unwrap();
-    Path::new(String::from_utf8(answer.stdout).unwrap().trim()).is_dir()
-}
-
 fn edit(file: &Path, change: impl FnOnce(String) -> String) {
     let text = std::fs::read_to_string(file).unwrap();
     let changed = change(text.clone());
@@ -163,8 +153,7 @@ fn project(parent: &Path) -> PathBuf {
 #[test]
 fn a_static_build_runs_its_webassembly_module_in_a_browser() {
     let name = "a_static_build_runs_its_webassembly_module_in_a_browser";
-    if !builds_for_the_browser() {
-        rustnative_web_testing::skipped(name, "no wasm32-unknown-unknown target");
+    if !rustnative_web_testing::wasm_target_or_skip(name) {
         return;
     }
     let parent = std::env::temp_dir().join(format!("rn-web-client-{}", std::process::id()));
@@ -173,14 +162,16 @@ fn a_static_build_runs_its_webassembly_module_in_a_browser() {
     // The framework's own target folder, so its dependencies are built once.
     let target = std::env::var_os("CARGO_TARGET_DIR")
         .map_or_else(|| workspace().join("target"), PathBuf::from);
-    let built = Command::new(env!("CARGO_BIN_EXE_rustnative"))
+    let mut build = Command::new(env!("CARGO_BIN_EXE_rustnative"));
+    rustnative_web_testing::for_another_target(&mut build);
+    let status = build
         .current_dir(&project)
         .args(["build", "web", "--mode", "client"])
         .env("CARGO_TARGET_DIR", &target)
         .env("CARGO_NET_OFFLINE", "true")
         .status()
         .unwrap();
-    assert!(built.success());
+    assert!(status.success());
 
     // One file, the one the page asks for.
     let folder = target.join("web/client");

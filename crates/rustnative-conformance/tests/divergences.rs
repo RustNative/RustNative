@@ -10,9 +10,11 @@ use rustnative_conformance::suites;
 const BACKENDS: &[&str] = &["android", "headless", "linux", "terminal", "windows"];
 
 fn page() -> Option<String> {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/conformance/divergences.md");
+    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     // A published copy of this crate has no workspace to read.
-    std::fs::read_to_string(path).ok()
+    let page = workspace.join("docs/conformance/divergences.md");
+    let read = || std::fs::read_to_string(page).unwrap_or_else(|error| panic!("{error}"));
+    workspace.join("STANDARDS.md").is_file().then(read)
 }
 
 /// The rows of the page's "Driver gaps" table: backend, suite, kind,

@@ -66,6 +66,9 @@ fn gtk_thread() -> &'static Mutex<mpsc::Sender<Job>> {
 /// re-raising a panic on the calling thread.
 pub(crate) fn on_gtk<R: Send + 'static>(body: impl FnOnce() -> R + Send + 'static) -> R {
     let (reply, result) = mpsc::channel::<Result<R, Box<dyn Any + Send>>>();
+    // A skip in `body` names the test, not this thread.
+    let test = crate::skip::test();
+    let body = move || crate::skip::on_behalf_of(test, body);
     let job: Job = Box::new(move || {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
         #[expect(
@@ -370,4 +373,11 @@ impl Harness {
         ids.sort_unstable_by_key(|id| id.get());
         ids
     }
+}
+
+#[test]
+fn a_skip_on_the_gtk_thread_names_its_test() {
+    let test = crate::skip::test();
+    assert_ne!(test, "gtk");
+    assert_eq!(on_gtk(crate::skip::test), test);
 }

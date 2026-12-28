@@ -685,6 +685,19 @@ mod tests {
         drop(listener);
     }
 
+    /// Whether this machine reaches `host` at all, in ten seconds an address.
+    fn reach(host: &str) -> std::io::Result<()> {
+        use std::net::{TcpStream, ToSocketAddrs as _};
+        let mut outcome = Err(std::io::Error::other("it has no address"));
+        for address in host.to_socket_addrs()? {
+            outcome = TcpStream::connect_timeout(&address, std::time::Duration::from_secs(10));
+            if outcome.is_ok() {
+                break;
+            }
+        }
+        outcome.map(drop)
+    }
+
     #[test]
     fn a_pinned_host_is_refused_over_plain_http_and_on_a_mismatch() {
         let pins = CertificatePins::new().pin("example.com", [0; 32], [1; 32]).expect("a host");
@@ -693,9 +706,12 @@ mod tests {
         assert!(outcome.is_err_and(|error| error.to_string().contains("plain HTTP")));
         // Over TLS the real certificate matches no pin: refused, if this
         // machine can reach the host at all.
+        if let Err(error) = reach("example.com:443") {
+            crate::skip::say(&format!("example.com is out of reach, so not over TLS: {error}"));
+            return;
+        }
         match run(http.execute(HttpRequest::get("https://example.com/"))) {
-            Err(error) if error.to_string().contains("none of its pins") => {}
-            Err(error) => eprintln!("skipped the TLS half (offline?): {error}"),
+            Err(error) => assert!(error.to_string().contains("none of its pins"), "{error}"),
             Ok(response) => panic!("a mismatched pin was accepted: {}", response.status()),
         }
     }

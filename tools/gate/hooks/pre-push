@@ -7,9 +7,11 @@
 # Runs `tools/gate/gate.sh lint` (fmt, clippy, ratchets, quarantine, pinned
 # actions), then the tests of every crate under crates/ or examples/ whose
 # files changed between the upstream (or origin/master) and HEAD.
-# `git push --no-verify` skips it.
-set -eu
+# The tests need a browser and Node.js, or a GATE_WITHOUT that names what
+# there is none of (`gate.sh`). `git push --no-verify` skips it all.
+set -euo pipefail
 cd "$(dirname "$0")/../../.."
+. tools/gate/instruments.sh
 tools/gate/gate.sh lint
 base="$(git rev-parse --verify --quiet '@{u}' || git rev-parse --verify --quiet origin/master || true)"
 [ -n "$base" ] || { echo "pre-push: no upstream to compare with; tests skipped"; exit 0; }
@@ -23,8 +25,12 @@ if [ ${#packages[@]} -eq 0 ]; then
     exit 0
 fi
 echo "pre-push: cargo test ${packages[*]}"
+require_instruments
+session=()
 if [ "$(uname -s)" = Linux ] && [[ " ${packages[*]} " == *" rustnative-linux "* ]]; then
-    tools/linux-session.sh xvfb cargo test "${packages[@]}"
-else
-    cargo test "${packages[@]}"
+    session=(tools/linux-session.sh xvfb)
 fi
+log="$(mktemp)"
+trap 'rm -f "$log"' EXIT
+${session[@]+"${session[@]}"} cargo test "${packages[@]}" 2>&1 | tee "$log"
+not_proved "$log"

@@ -563,7 +563,8 @@ fn a_browser_shows_the_place_that_is_typed_at() {
 }
 
 // U41b, second review, 6 to 9, with a browser's own keys and editing where
-// there is no `EditContext`: Safari through `safaridriver`, and Firefox.
+// there is no `EditContext`: Safari through `safaridriver`, Firefox, and
+// Chromium with its own taken away.
 // What an input method does is sent as WebKit sends it, since a driver has
 // none.
 #[test]
@@ -580,11 +581,13 @@ fn a_drawn_editors_hidden_field_follows_the_browsers_own_editing() {
     let origin = serve();
     let page = browser.page().unwrap();
     page.goto(&format!("{origin}/input")).unwrap();
-    ready(&page);
-    if page.eval("'EditContext' in globalThis").unwrap() == true {
-        eprintln!("{NAME}: this browser has an EditContext, and no hidden field");
-        return;
+    let stands_in = page.eval("'EditContext' in globalThis").unwrap() == true;
+    if stands_in {
+        let without = "delete HTMLElement.prototype.editContext; delete globalThis.EditContext;";
+        page.call("Page.addScriptToEvaluateOnNewDocument", json!({ "source": without })).unwrap();
+        page.goto(&format!("{origin}/input")).unwrap();
     }
+    ready(&page);
     let mac = page.eval("/^Mac/.test(navigator.platform)").unwrap() == true;
     // What the browser would have done with each key, had nobody kept it.
     page.eval(
@@ -739,9 +742,13 @@ fn a_drawn_editors_hidden_field_follows_the_browsers_own_editing() {
 
     // 8: Safari deletes what was composed to commit it. Prevented, the word
     // would be there twice.
+    // An event made in Chromium takes no `inputType` that only Safari has: it is
+    // set on the event itself.
     let composed = "(() => { const at = field(); \
         const send = (type, inputType, data) => { const Kind = type.startsWith('comp') ? CompositionEvent : InputEvent; \
-          return !at.dispatchEvent(new Kind(type, { bubbles: true, composed: true, cancelable: type === 'beforeinput', inputType, data })); }; \
+          const event = new Kind(type, { bubbles: true, composed: true, cancelable: type === 'beforeinput', data }); \
+          Object.defineProperty(event, 'inputType', { value: inputType }); \
+          return !at.dispatchEvent(event); }; \
         const put = (inputType, value, data) => { const stopped = send('beforeinput', inputType, data); \
           if (!stopped) at.value = value; send('input', inputType, data); return stopped; }; \
         const before = at.value; \
@@ -792,7 +799,11 @@ fn a_drawn_editors_hidden_field_follows_the_browsers_own_editing() {
           root.style.cssText = 'padding:2000px 0 3000px;height:auto'; })()",
     )
     .unwrap();
-    for (height, top) in [(30, 300), (30, 5), (2500, -900)] {
+    // Chromium, which has its own way of editing taken away here, always shows
+    // the field itself when a script gives such a node the focus: the top of an
+    // editor that is taller than the screen.
+    let tall = (!stands_in).then_some((2500, -900));
+    for (height, top) in [(30, 300), (30, 5)].into_iter().chain(tall) {
         // A press, where all of the editor is seen: Safari scrolls to the caret.
         for press in [true, false].into_iter().filter(|press| !press || top >= 0) {
             // Without the focus of another field: Safari scrolls to one late.

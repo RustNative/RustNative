@@ -74,8 +74,7 @@ mod tests {
         let _clipboard = test_lock();
         // Its message-only window is a USER object (`harness::exclusive`).
         let _exclusive = crate::native::harness::exclusive();
-        // Where this session may not open it at all, there is nothing to share.
-        let Ok(held) = Clipboard::open() else { return };
+        let held = Clipboard::open().expect("the clipboard opens");
         let before = Clipboard::text(&held).expect("open, so it can be read");
         std::thread::spawn(|| assert!(read_text_now().is_err(), "opened twice")).join().unwrap();
         // Not `assert_eq!`: it prints the text, which may be the user's own.

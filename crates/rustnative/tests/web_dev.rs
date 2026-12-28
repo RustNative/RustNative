@@ -137,8 +137,9 @@ fn a_new_web_application_develops_in_the_browser() {
 
     // After the builds: a browser runs under a time limit, which a cold build
     // would use up.
-    let Some(browser) = rustnative_web_testing::Browser::launch().unwrap() else {
-        eprintln!("skipped: no Edge or Chrome");
+    let Some(browser) =
+        rustnative_web_testing::browser_or_skip("a_new_web_application_develops_in_the_browser")
+    else {
         return;
     };
 

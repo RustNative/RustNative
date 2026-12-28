@@ -194,7 +194,7 @@ async fn a_reconnect_while_the_old_connection_is_open_keeps_the_new_one() {
 // L9-F7, L9.5
 #[tokio::test]
 async fn plain_tcp_beyond_loopback_is_refused_unless_asked_for() {
-    let Ok(listener) = tokio::net::TcpListener::bind("0.0.0.0:0").await else { return };
+    let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
     let refused =
         MqttServer::new(Broker::new(), acl(), MqttLimits::default()).serve(listener).await;
     assert_eq!(refused.unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);

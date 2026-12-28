@@ -1020,6 +1020,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     continue-on-error: true
+    env:
+      # As in `test-linux`: a test that was skipped covers nothing.
+      RUSTNATIVE_BROWSER_REQUIRED: "1"
+      RUSTNATIVE_NODE_REQUIRED: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -1028,6 +1032,7 @@ jobs:
         with:
           toolchain: 1.99.1
           components: llvm-tools-preview
+          targets: wasm32-unknown-unknown, wasm32-wasip1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: coverage

@@ -310,12 +310,16 @@ jobs:
       RUSTUP_TOOLCHAIN: nightly-2026-12-01
       RUSTFLAGS: -Zsanitizer=thread
       RUSTDOCFLAGS: -Zsanitizer=thread
+      # The server's browser tests run here too.
+      RUSTNATIVE_BROWSER_REQUIRED: "1"
+      RUSTNATIVE_NODE_REQUIRED: "1"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: nightly-2026-12-01
           components: rust-src
+          targets: wasm32-unknown-unknown
       - name: cargo test -p rustnative-server -p rustnative-sync -p rustnative-observe
         run: cargo test -Zbuild-std --target x86_64-unknown-linux-gnu -p rustnative-server -p rustnative-sync -p rustnative-observe
 
@@ -359,6 +363,11 @@ jobs:
     runs-on: ${{ matrix.os }}
     continue-on-error: true
     timeout-minutes: 330
+    env:
+      # Both runners have a browser and Node. A skipped test would count as
+      # one that passed, twenty times.
+      RUSTNATIVE_BROWSER_REQUIRED: "1"
+      RUSTNATIVE_NODE_REQUIRED: "1"
     permissions:
       contents: read
       issues: write

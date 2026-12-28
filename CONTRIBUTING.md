@@ -25,6 +25,11 @@ headless Weston; `x11` uses your session's X server when there is one, so its
 windows and its clipboard are yours. `tools/gate/gate.ps1 <log-name> <cargo
 args…>` runs a single cargo command the same way from PowerShell.
 
+The gate's tests need a browser and Node.js, and fail without them. On a
+machine that has none, say so: `GATE_WITHOUT=browser` (or `node`, or
+`"browser node"`), and the gate names at its end what it did not prove. The
+pre-push hook reads it too.
+
 The pre-push hook runs `gate.sh lint` and the tests of every crate the push
 changes. Opt in once per clone:
 
@@ -109,7 +114,10 @@ Each backend is verified on its own host:
   Edge (or Chromium) installed; they run in headless mode. The client
   translator's differential tests need Node.js. Both skip when the tool is
   missing, unless `RUSTNATIVE_BROWSER_REQUIRED` / `RUSTNATIVE_NODE_REQUIRED`
-  is set, as CI sets them: then a missing tool fails the test.
+  is set, as CI and the gate set them: then a missing tool fails the test.
+  The tests of WebAssembly subtrees also need the target
+  `wasm32-unknown-unknown`, on the same terms; an example that does not
+  build always fails them.
 - The same holds for the Linux packaging read-back tests
   (`RUSTNATIVE_PACKAGING_REQUIRED`, the space-separated tools that must be
   there, such as `rpm gzip`) and for the GTK backend's session tests

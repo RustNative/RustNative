@@ -1656,6 +1656,77 @@ fn serve(stream: TcpStream, routes: &Routes) {
     }
 }
 
+/// The cargo that runs this test, [`for_another_target`].
+#[must_use]
+pub fn cargo_for_another_target() -> std::process::Command {
+    let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
+    let mut cargo = std::process::Command::new(cargo);
+    for_another_target(&mut cargo);
+    cargo
+}
+
+/// Has `command` build for a target other than this machine's. A sanitizer
+/// and the coverage of the run are for this machine's code: `wasm32-*` has
+/// neither, and nothing would build there with them.
+pub fn for_another_target(command: &mut std::process::Command) {
+    let run = |name: &str| std::env::var_os(name);
+    for name in not_for_another_target(run("RUSTFLAGS").as_deref(), run("CARGO_LLVM_COV").is_some())
+    {
+        command.env_remove(name);
+    }
+}
+
+/// The variables that hold a sanitizer's or the coverage's flags, where the
+/// run has either.
+fn not_for_another_target(
+    flags: Option<&std::ffi::OsStr>,
+    coverage: bool,
+) -> &'static [&'static str] {
+    let sanitized = flags.is_some_and(|flags| flags.to_string_lossy().contains("sanitizer"));
+    if sanitized || coverage {
+        &["RUSTFLAGS", "CARGO_ENCODED_RUSTFLAGS", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER"]
+    } else {
+        &[]
+    }
+}
+
+/// Whether the toolchain builds for `wasm32-unknown-unknown`, which `test`
+/// needs beside a browser. Where it does not, says that `test` is skipped.
+/// Ask before the build, whose every failure is then the test's.
+///
+/// # Panics
+///
+/// The target is missing and `RUSTNATIVE_BROWSER_REQUIRED` is set, or there
+/// is no `rustc`.
+#[must_use]
+pub fn wasm_target_or_skip(test: &str) -> bool {
+    let output = std::process::Command::new("rustc")
+        .args(["--print", "target-libdir", "--target", WASM_TARGET])
+        .output();
+    let named = output.as_ref().is_ok_and(|output| output.status.success());
+    assert!(named, "{test}: rustc does not say where {WASM_TARGET} is: {output:?}");
+    let folder = output.map(|output| output.stdout).unwrap_or_default();
+    let installed = Path::new(String::from_utf8_lossy(&folder).trim()).is_dir();
+    if wasm_may_skip(test, installed, std::env::var_os("RUSTNATIVE_BROWSER_REQUIRED").is_some()) {
+        let add = format!("rustup target add {WASM_TARGET}");
+        skipped(test, &format!("the target {WASM_TARGET} is not installed ({add})"));
+        return false;
+    }
+    true
+}
+
+const WASM_TARGET: &str = "wasm32-unknown-unknown";
+
+/// Whether `test` may be skipped. It says nothing itself: the gate takes
+/// each line of a skip for a test that did not run.
+fn wasm_may_skip(test: &str, installed: bool, required: bool) -> bool {
+    assert!(
+        installed || !required,
+        "{test}: a browser is required (RUSTNATIVE_BROWSER_REQUIRED), and so is the target {WASM_TARGET}"
+    );
+    !installed
+}
+
 /// Launches a browser for a test, or prints why the test is skipped and
 /// returns `None`.
 ///
@@ -1723,7 +1794,8 @@ mod tests {
 
     use super::{
         Browser, Connection, Error, Reaper, StaticServer, Transport, best_effort, browser_in,
-        deadline_after, devtools, hard_limit, lacks, named, node_in, push_bounded,
+        deadline_after, devtools, hard_limit, lacks, named, node_in, not_for_another_target,
+        push_bounded, wasm_may_skip,
     };
 
     const WORKER: &str = "the service worker http://host/sw.js";
@@ -1901,6 +1973,27 @@ mod tests {
         assert_eq!(connection.whom(Some("page")), "the page http://host/next");
         assert_eq!(connection.whom(None), "the browser");
         assert_eq!(named("the page", &"é".repeat(201)), format!("the page {}…", "é".repeat(200)));
+    }
+
+    #[test]
+    #[should_panic(expected = "so is the target")]
+    fn a_missing_target_fails_where_a_browser_is_required() {
+        wasm_may_skip("a test", false, true);
+    }
+
+    #[test]
+    fn a_missing_target_is_a_skip_where_none_is_required() {
+        assert!(wasm_may_skip("a test", false, false));
+        assert!(!wasm_may_skip("a test", true, true));
+    }
+
+    #[test]
+    fn another_target_is_built_without_the_instruments_of_the_run() {
+        let kept = not_for_another_target(Some("-D warnings".as_ref()), false);
+        assert!(kept.is_empty(), "{kept:?}");
+        let sanitized = not_for_another_target(Some("-Zsanitizer=thread".as_ref()), false);
+        assert!(sanitized.contains(&"RUSTFLAGS"));
+        assert!(not_for_another_target(None, true).contains(&"RUSTC_WRAPPER"));
     }
 
     #[test]

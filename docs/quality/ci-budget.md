@@ -64,7 +64,7 @@ wall time.
 | ASan (terminal, interop) | ~25 | 1 | 45 | estimate |
 | ASan (GTK backend) | ~30 | 1 | 60 | estimate |
 | TSan (core) | ~20 | 1 | 45 | estimate |
-| TSan (server, sync, observe) | ~25 | 1 | 60 | estimate |
+| TSan (server, sync, observe) | ~25 | 1 | 60 | estimate, from before it built the WebAssembly example and had to drive a browser |
 | **Run** | **~260** (the fuzz waves; the rest run beside them) | **12** | | inside 6 h |
 
 Fuzzing is the hour per target that task 1.4 set: 20 runner-hours a night,

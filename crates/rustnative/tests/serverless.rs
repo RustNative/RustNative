@@ -35,11 +35,12 @@ fn target() -> PathBuf {
 }
 
 fn cargo(arguments: &[&str]) {
-    let status = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .args(arguments)
-        .current_dir(workspace())
-        .status()
-        .unwrap();
+    let mut cargo = if arguments.contains(&"--target") {
+        rustnative_web_testing::cargo_for_another_target()
+    } else {
+        Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+    };
+    let status = cargo.args(arguments).current_dir(workspace()).status().unwrap();
     assert!(status.success(), "cargo {arguments:?}");
 }
 
@@ -491,8 +492,8 @@ fn the_ui_is_the_same_in_every_mode() {
     let shapes = Shapes::start();
     // After the builds: a browser runs under a time limit, which a cold build
     // would use up.
-    let Some(browser) = rustnative_web_testing::Browser::launch().unwrap() else {
-        eprintln!("skipped: no Edge or Chrome");
+    let Some(browser) = rustnative_web_testing::browser_or_skip("the_ui_is_the_same_in_every_mode")
+    else {
         return;
     };
     // The same state everywhere: ada's notes, as the data service has them.

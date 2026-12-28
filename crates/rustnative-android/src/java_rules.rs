@@ -407,10 +407,23 @@ fn jdk(tool: &str) -> Command {
 // press.
 #[test]
 fn what_was_typed_is_kept_and_deleted_by_whole_characters() {
-    let there = jdk("javac").arg("-version").output().is_ok_and(|ran| ran.status.success());
+    let there = match jdk("javac").arg("-version").output() {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        ran => {
+            let ran = ran.expect("javac starts");
+            let said = String::from_utf8_lossy(&ran.stderr);
+            // macOS has a `javac` that only says so where there is no JDK.
+            let stub =
+                cfg!(target_os = "macos") && said.contains("Unable to locate a Java Runtime");
+            assert!(ran.status.success() || stub, "the JDK does not work: {said}");
+            !stub
+        }
+    };
     if !there {
         assert!(std::env::var_os("RUSTNATIVE_JAVA_REQUIRED").is_none(), "no JDK");
-        eprintln!("skipped: no JDK (set JAVA_HOME)");
+        let name = "what_was_typed_is_kept_and_deleted_by_whole_characters";
+        let said = format!("\nskipped {name}: no JDK (set JAVA_HOME)\n");
+        std::io::Write::write_all(&mut std::io::stderr(), said.as_bytes()).expect("stderr");
         return;
     }
     let host = crate_directory().join("java-host");

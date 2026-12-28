@@ -2,6 +2,7 @@
 # The verification gate, one definition for contributors and CI (L11.1).
 #
 #   tools/gate/gate.sh [lint|notest|full]      (default: full)
+#   tools/gate/gate.sh --self-test
 #
 #   lint    (or `quick`) fmt, clippy (and release clippy for the crates with
 #           debug-only code), the ratchets and quarantine, the documents'
@@ -14,6 +15,12 @@
 #           server in GATE_LINUX_SESSIONS (default `xvfb`; also
 #           `wayland`, on a headless Weston, and `x11`)
 #
+# The tests need a browser and Node.js, and fail without. A machine that has
+# not both says which it does without: GATE_WITHOUT=browser, or
+# GATE_WITHOUT="browser node". The gate then ends by naming what it did not
+# prove. For those two alone: a test may still skip unseen for want of a JDK,
+# a packaging or signing tool, or a compiler for bindings (OWED.md).
+#
 # Prints one line per step; each step's full output is in $GATE_OUT
 # (default target/gate/<step>.log) and, under CI, printed when it fails.
 # Exits non-zero when any step failed. Runs from Git Bash on Windows too.
@@ -21,7 +28,51 @@
 set -u
 cd "$(dirname "$0")/../.."
 mode="${1:-full}"
-case "$mode" in lint | quick | notest | full) ;; *) echo "usage: $0 [lint|notest|full]" >&2; exit 2 ;; esac
+case "$mode" in lint | quick | notest | full | --self-test) ;; *) echo "usage: $0 [lint|notest|full]" >&2; exit 2 ;; esac
+. tools/gate/instruments.sh
+
+# The gate over a cargo that stands for a machine with no browser and no
+# Node.js: it fails, or names at its end each that it did without.
+self_test() {
+    local folder said without
+    folder="$(mktemp -d)"
+    trap "rm -rf '$folder'" EXIT
+    cat > "$folder/cargo" <<'FAKE'
+#!/bin/sh
+[ "$1" = test ] || exit 0
+[ -z "${RUSTNATIVE_BROWSER_REQUIRED:-}${RUSTNATIVE_NODE_REQUIRED:-}" ] || exit 101
+echo "skipped a_page: no Chromium-family browser (set RUSTNATIVE_BROWSER)"
+FAKE
+    # As on Linux, with a desktop session that lacks something.
+    printf '#!/bin/sh\necho Linux\n' > "$folder/uname"
+    printf '#!/bin/sh\necho "skipped a-session::test: no session bus"\n' > "$folder/session"
+    chmod +x "$folder/cargo" "$folder/uname" "$folder/session"
+    # gate <GATE_WITHOUT>
+    gate() {
+        env -u CI PATH="$folder:$PATH" PYTHON=true GATE_OUT="$folder/out" GATE_SESSION="$folder/session" \
+            RUSTNATIVE_BROWSER_REQUIRED="$2" RUSTNATIVE_NODE_REQUIRED="$2" GATE_WITHOUT="$1" \
+            "$BASH" tools/gate/gate.sh full 2>&1
+    }
+    for without in "" browser node; do
+        said="$(gate "$without" "")" &&
+            { echo "green without both, told of '$without': $said"; return 1; }
+        [[ "$said" == *"== failed: test "* ]] || { echo "failed for another reason: $said"; return 1; }
+    done
+    # Also where the variables are set already, and with a tab.
+    said="$(gate $'browser\tnode' 1)" || { echo "red although told to do without: $said"; return 1; }
+    for without in "every test that needs a browser" "every test that needs Node.js" \
+        "skipped: a_page" "skipped: a-session::test" "== done, but"; do
+        [[ "$said" == *"$without"* ]] || { echo "does not say '$without': $said"; return 1; }
+    done
+    gate nothing "" > /dev/null
+    [ $? = 2 ] || { echo "GATE_WITHOUT=nothing is taken"; return 1; }
+    echo "gate self-test: ok"
+}
+if [ "$mode" = --self-test ]; then
+    self_test
+    exit
+fi
+
 OUT="${GATE_OUT:-target/gate}"
 mkdir -p "$OUT"
 # The first Python that runs: Windows' `python3` can be a Store stub.
@@ -132,7 +183,7 @@ linux_backend() {
     local session
     for session in ${GATE_LINUX_SESSIONS:-xvfb}; do
         echo "== $session"
-        tools/linux-session.sh "$session" cargo test -p rustnative-linux --no-fail-fast || return 1
+        "${GATE_SESSION:-tools/linux-session.sh}" "$session" cargo test -p rustnative-linux --no-fail-fast || return 1
     done
 }
 
@@ -151,8 +202,11 @@ step publishable publishable
 step pinned-actions pinned_actions
 step toolchains toolchains_agree
 step ci-scripts ci_scripts
+# Not in the gate that the self-test runs, whose cargo and Python are none.
+[ "$PYTHON" = true ] || step gate-self-test "$BASH" tools/gate/gate.sh --self-test
 if [ "$mode" = notest ] || [ "$mode" = full ]; then
     if [ "$mode" = full ]; then
+        require_instruments
         if [ "$(uname -s)" = Linux ]; then
             step test cargo test --workspace --exclude rustnative-linux --no-fail-fast
             step test-linux-backend linux_backend
@@ -164,8 +218,11 @@ if [ "$mode" = notest ] || [ "$mode" = full ]; then
     step msrv cargo "+$(sed -n 's/^rust-version = "\(.*\)"/\1/p' Cargo.toml)" check --workspace --all-targets
     step deny cargo deny check
 fi
+unproved=""
+[ "$mode" != full ] || unproved="$(not_proved "$OUT/test.log" "$OUT/test-linux-backend.log")"
+[ -z "$unproved" ] || echo "$unproved"
 if [ ${#failed[@]} -gt 0 ]; then
     echo "== failed: ${failed[*]} (logs in $OUT)"
     exit 1
 fi
-echo "== done"
+echo "== done${unproved:+, but for what is not proved}"

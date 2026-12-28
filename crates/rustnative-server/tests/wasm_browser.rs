@@ -15,14 +15,16 @@
     reason = "tests"
 )]
 
-use std::path::PathBuf;
+use std::path::Path;
 use std::time::Duration;
 
 use rustnative_core::{ColorScheme, Component, ComponentContext, Event, Node, keys};
 use rustnative_server::{ServerApp, get};
 use rustnative_web::wasm::{WasmProps, WasmSubtree};
 use rustnative_web::{Client, Head, Page, Strategy};
-use rustnative_web_testing::{browser_or_skip, browser_with_or_skip, skipped};
+use rustnative_web_testing::{
+    browser_or_skip, browser_with_or_skip, cargo_for_another_target, wasm_target_or_skip,
+};
 use web_subtree::busy::{Busy, BusyProps};
 use web_subtree::counter::Counter;
 use web_subtree::editor::Editor;
@@ -32,34 +34,37 @@ use web_subtree::pair::Pair;
 use web_subtree::place::Place;
 use web_subtree::spoken::Spoken;
 
-/// Builds the example for the browser; `None` when this machine cannot
-/// (no `wasm32-unknown-unknown` target).
-fn module() -> Option<Vec<u8>> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+const TARGET: &str = "wasm32-unknown-unknown";
+
+/// The example, built for the browser; `None` where `test` is skipped.
+fn module(test: &str) -> Option<Vec<u8>> {
+    wasm_target_or_skip(test).then(|| built("web-subtree"))
+}
+
+/// The module of `package`.
+fn built(package: &str) -> Vec<u8> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let target = root.join("target/wasm");
-    let status =
-        std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-            .current_dir(&root)
-            .args([
-                "build",
-                "-p",
-                "web-subtree",
-                "--target",
-                "wasm32-unknown-unknown",
-                "--release",
-                "--target-dir",
-            ])
-            .arg(&target)
-            .status()
-            .ok()?;
-    if !status.success() {
-        skipped(
-            "a test of WebAssembly subtrees",
-            "the example did not build for wasm32-unknown-unknown (is the target installed?)",
-        );
-        return None;
-    }
-    std::fs::read(target.join("wasm32-unknown-unknown/release/web_subtree.wasm")).ok()
+    let output = cargo_for_another_target()
+        .current_dir(&root)
+        .args(["build", "-p", package, "--target", TARGET, "--release", "--target-dir"])
+        .arg(&target)
+        .output()
+        .expect("cargo starts");
+    assert!(
+        output.status.success(),
+        "the example does not build for {TARGET}:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let file = format!("{}.wasm", package.replace('-', "_"));
+    std::fs::read(target.join(TARGET).join("release").join(file)).unwrap()
+}
+
+// Both passed as skipped after any failed build, a compile error too.
+#[test]
+#[should_panic(expected = "no-such-example")]
+fn an_example_that_does_not_build_fails_with_what_cargo_said() {
+    built("no-such-example");
 }
 
 /// A page with one subtree, as generated JavaScript, WebAssembly, or
@@ -304,7 +309,7 @@ fn rt() -> String {
 #[test]
 fn a_webassembly_subtree_of_an_installed_page_works_without_a_network() {
     let name = "a_webassembly_subtree_of_an_installed_page_works_without_a_network";
-    let Some(module) = module() else { return };
+    let Some(module) = module(name) else { return };
     let needs =
         ["Target.getTargets", "Network.emulateNetworkConditions", "Network.clearBrowserCache"];
     let Some(browser) = browser_with_or_skip(name, &needs) else { return };
@@ -355,8 +360,8 @@ fn a_webassembly_subtree_of_an_installed_page_works_without_a_network() {
 // that went on with it in the default one.
 #[test]
 fn a_webassembly_subtree_goes_on_in_its_pages_language() {
-    let Some(module) = module() else { return };
     let name = "a_webassembly_subtree_goes_on_in_its_pages_language";
+    let Some(module) = module(name) else { return };
     let Some(browser) = browser_or_skip(name) else { return };
     let origin = serve(module);
     for path in ["/spoken", "/spoken-in-worker"] {
@@ -376,8 +381,8 @@ fn a_webassembly_subtree_goes_on_in_its_pages_language() {
 // browser. Its first view is still the server's, which knows none.
 #[test]
 fn a_webassembly_subtree_hears_what_the_persons_browser_is_like() {
-    let Some(module) = module() else { return };
     let name = "a_webassembly_subtree_hears_what_the_persons_browser_is_like";
+    let Some(module) = module(name) else { return };
     let needs = ["Emulation.setEmulatedMedia", "Emulation.setDeviceMetricsOverride"];
     let Some(browser) = browser_with_or_skip(name, &needs) else { return };
     let origin = serve(module);
@@ -429,10 +434,11 @@ fn a_webassembly_subtree_hears_what_the_persons_browser_is_like() {
 
 #[test]
 fn webassembly_subtrees_in_a_browser() {
+    const NAME: &str = "webassembly_subtrees_in_a_browser";
     // Built first: a browser runs under a time limit, which a cold build
     // would use up.
-    let Some(module) = module() else { return };
-    let Some(browser) = browser_or_skip("webassembly_subtrees_in_a_browser") else { return };
+    let Some(module) = module(NAME) else { return };
+    let Some(browser) = browser_or_skip(NAME) else { return };
     let origin = serve(module);
     let rt = rt();
     let fetched_wasm =
@@ -623,7 +629,7 @@ fn webassembly_subtrees_in_a_browser() {
 #[test]
 fn a_task_that_is_always_ready_leaves_clicks_and_painting_in_a_browser() {
     const NAME: &str = "a_task_that_is_always_ready_leaves_clicks_and_painting_in_a_browser";
-    let Some(module) = module() else { return };
+    let Some(module) = module(NAME) else { return };
     let Some(browser) = browser_or_skip(NAME) else { return };
     let origin = serve(module);
     let rt = rt();
@@ -713,11 +719,10 @@ fn a_task_that_is_always_ready_leaves_clicks_and_painting_in_a_browser() {
 // U41b
 #[test]
 fn the_hidden_field_stands_at_the_caret_a_subtree_names() {
-    let Some(module) = module() else { return };
-    let Some(browser) = browser_with_or_skip(
-        "the_hidden_field_stands_at_the_caret_a_subtree_names",
-        &["Page.addScriptToEvaluateOnNewDocument"],
-    ) else {
+    const NAME: &str = "the_hidden_field_stands_at_the_caret_a_subtree_names";
+    let Some(module) = module(NAME) else { return };
+    let Some(browser) = browser_with_or_skip(NAME, &["Page.addScriptToEvaluateOnNewDocument"])
+    else {
         return;
     };
     let origin = serve(module);
