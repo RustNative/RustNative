@@ -106,6 +106,12 @@ final class RnProbe {
         RnAccess.sdk = sdk == 0 ? Build.VERSION.SDK_INT : sdk;
     }
 
+    /** Ends the process that draws the page {@code view}, as Android does for its memory, or in a crash. */
+    static void endPage(View view, boolean crash) {
+        ((android.webkit.WebView) ((android.view.ViewGroup) view).getChildAt(0))
+            .loadUrl(crash ? "chrome://crash" : "chrome://kill");
+    }
+
     /** See {@link RnTestActivity#refusing}. */
     static void refuse(android.app.Activity activity, boolean refusing) {
         ((RnTestActivity) activity).refusing = refusing;

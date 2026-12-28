@@ -14,9 +14,11 @@ import android.net.Uri;
 import android.view.Surface;
 import android.view.TextureView;
 import android.view.View;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.MediaController;
 import android.widget.VideoView;
 import java.util.Collections;
@@ -31,37 +33,96 @@ final class RnHost {
     private RnHost() {}
 
     /**
-     * A web view showing {@code url}, and going only where
+     * A page showing {@code url}, and going only where
      * {@link RnBridge#nativeSource} allows (L6-F44); null when that is not
      * {@code url} itself.
      */
     static View web(Activity activity, String url) {
-        if (RnBridge.nativeSource(url) != Rn.SOURCE_WEB) {
-            return null;
+        return RnBridge.nativeSource(url) == Rn.SOURCE_WEB ? new Page(activity, url) : null;
+    }
+
+    /**
+     * A web page, while it is on the screen: a {@link WebView} runs its
+     * page, sound and timers too, until it is ended, and does not come back
+     * once the process that draws it is gone.
+     */
+    static final class Page extends FrameLayout {
+        private final String url;
+        private WebView web;
+
+        Page(Context context, String url) {
+            super(context);
+            this.url = url;
+            load();
         }
-        WebView web = new WebView(activity);
-        web.getSettings().setAllowFileAccess(false);
-        web.getSettings().setAllowContentAccess(false);
-        web.setWebViewClient(new WebViewClient() {
-            // Links, redirects, scripts' navigations, and new windows (which
-            // open here: multiple windows are off) all ask first.
-            @Override
-            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                return RnBridge.nativeSource(request.getUrl().toString()) != Rn.SOURCE_WEB;
+
+        private void load() {
+            web = new WebView(getContext());
+            web.getSettings().setAllowFileAccess(false);
+            web.getSettings().setAllowContentAccess(false);
+            web.setWebViewClient(new WebViewClient() {
+                // Links, redirects, scripts' navigations, and new windows (which
+                // open here: multiple windows are off) all ask first.
+                @Override
+                public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                    return RnBridge.nativeSource(request.getUrl().toString()) != Rn.SOURCE_WEB;
+                }
+
+                // Android takes the process of a page out of sight for its
+                // memory. Unanswered, it would end the application too.
+                @Override
+                public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                    if (view == web) {
+                        end();
+                        // A page that crashed waits for the person to come
+                        // back, and does not crash again and again.
+                        if (!detail.didCrash() && getWindowVisibility() == VISIBLE) {
+                            load();
+                        }
+                    }
+                    return true;
+                }
+            });
+            addView(web);
+            web.loadUrl(url);
+        }
+
+        private void end() {
+            if (web != null) {
+                WebView ended = web;
+                web = null;
+                removeView(ended);
+                ended.destroy();
             }
-        });
-        web.loadUrl(url);
-        return web;
+        }
+
+        @Override
+        protected void onWindowVisibilityChanged(int visibility) {
+            super.onWindowVisibilityChanged(visibility);
+            if (visibility == VISIBLE && web == null) {
+                load();
+            }
+        }
+
+        @Override
+        protected void onDetachedFromWindow() {
+            super.onDetachedFromWindow();
+            // One that is only moved is attached again by then.
+            RnBridge.main().post(new Runnable() {
+                @Override
+                public void run() {
+                    if (!isAttachedToWindow()) {
+                        end();
+                    }
+                }
+            });
+        }
     }
 
-    /** The page title a web view shows (null before it loads). */
+    /** The page title a page shows (null before it loads). */
     static String webTitle(View view) {
-        return view instanceof WebView ? ((WebView) view).getTitle() : null;
-    }
-
-    /** Whether a web view has finished loading. */
-    static int webProgress(View view) {
-        return view instanceof WebView ? ((WebView) view).getProgress() : -1;
+        WebView web = view instanceof Page ? ((Page) view).web : null;
+        return web == null ? null : web.getTitle();
     }
 
     /**

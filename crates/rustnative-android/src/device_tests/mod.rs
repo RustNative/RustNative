@@ -249,6 +249,8 @@ const TESTS: &[(&str, Test)] = &[
         "graphics::a_native_surface_is_a_live_window_the_size_of_its_node",
         graphics::a_native_surface_is_a_live_window_the_size_of_its_node,
     ),
+    ("graphics::a_page_ends_with_its_view", graphics::a_page_ends_with_its_view),
+    ("graphics::a_page_whose_process_is_gone_comes_back", graphics::a_page_whose_process_is_gone_comes_back),
     ("graphics::web_content_loads_in_a_web_view", graphics::web_content_loads_in_a_web_view),
     ("input::a_key_reaches_the_application", input::a_key_reaches_the_application),
     (

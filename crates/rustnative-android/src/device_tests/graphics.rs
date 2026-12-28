@@ -1059,7 +1059,8 @@ pub(super) fn web_content_loads_in_a_web_view(instrumentation: &Instrumentation)
         super::services::answer(
             "200 OK",
             "Content-Type: text/html\r\n",
-            "<title>Rust Native</title><p>Hello<script>location = 'rustnativetest://x'</script>",
+            "<title>Rust Native</title><p>Hello\
+             <meta http-equiv=refresh content='0;url=rustnativetest://x'>",
         )
     });
     on_main(move || {
@@ -1068,7 +1069,6 @@ pub(super) fn web_content_loads_in_a_web_view(instrumentation: &Instrumentation)
             Window::new("Page", Size::new(360, 400)),
         )));
     });
-    assert_eq!(on_main(|| with_kept(|harness| harness.class_of("page"))), "android.webkit.WebView");
     instrumentation.wait_for("the page's title", Duration::from_secs(20), || {
         on_main(|| {
             with_kept(|harness| {
@@ -1113,6 +1113,125 @@ pub(super) fn web_content_loads_in_a_web_view(instrumentation: &Instrumentation)
         });
         assert!(!made, "{method} opened {source}");
     }
+}
+
+/// A page that asks its server for itself again and again, until a click
+/// takes it away.
+struct Ticking {
+    port: u16,
+    there: bool,
+}
+
+impl Component for Ticking {
+    type Props = u16;
+    type Message = ();
+    fn new(port: u16) -> Self {
+        Self { port, there: true }
+    }
+    fn props(&self) -> &u16 {
+        &self.port
+    }
+    fn set_props(&mut self, port: u16) {
+        self.port = port;
+    }
+    fn view(&self) -> Node {
+        let mut children = vec![Node::button("away", "Away")];
+        if self.there {
+            children.push(Page { port: self.port }.view());
+        }
+        Node::column("root", children)
+    }
+    fn update(&mut self, event: Event) {
+        self.there &= !matches!(event, Event::Click { .. });
+    }
+}
+
+/// Shows a [`Ticking`] page whose server answers with `head` in it, and
+/// counts what it is asked for.
+fn tick(head: &'static str) -> std::sync::Arc<std::sync::atomic::AtomicU32> {
+    let asked = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let count = std::sync::Arc::clone(&asked);
+    let port = super::services::loopback(move |path| {
+        if path == "/" {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+        super::services::answer("200 OK", "Content-Type: text/html\r\n", head)
+    });
+    on_main(move || {
+        keep(Harness::launch(Application::new(
+            Ticking::new(port),
+            Window::new("Ticking", Size::new(360, 400)),
+        )));
+    });
+    asked
+}
+
+fn until_asked(asked: &std::sync::atomic::AtomicU32, times: u32) {
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while asked.load(std::sync::atomic::Ordering::SeqCst) < times {
+        assert!(std::time::Instant::now() < until, "asked {asked:?} times of {times}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+// A page out of the tree went on, with its sound and its timers, until the
+// collector came.
+pub(super) fn a_page_ends_with_its_view(_: &Instrumentation) {
+    let asked = tick("<meta http-equiv=refresh content=1><p>Again");
+    until_asked(&asked, 3);
+    on_main(|| {
+        with_kept(|harness| {
+            harness.click("away");
+            harness.settle();
+        });
+    });
+    // What it was at may still arrive.
+    std::thread::sleep(Duration::from_secs(1));
+    let then = asked.load(std::sync::atomic::Ordering::SeqCst);
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), then, "it goes on");
+}
+
+// Android ends the process that draws a page to have its memory back, and
+// with it an application that does not answer for that.
+pub(super) fn a_page_whose_process_is_gone_comes_back(instrumentation: &Instrumentation) {
+    fn end(crash: bool) {
+        on_main(move || {
+            with_kept(|harness| {
+                let page = harness.expect("page");
+                let signature = "(Landroid/view/View;Z)V";
+                java(Class::Probe, "endPage", signature, &[Arg::Obj(&page), Arg::Bool(crash)]);
+            });
+        });
+    }
+    fn is_titled() -> bool {
+        with_kept(|harness| {
+            let page = harness.expect("page");
+            let signature = "(Landroid/view/View;)Ljava/lang/String;";
+            java(Class::Host, "webTitle", signature, &[Arg::Obj(&page)]).string().as_deref()
+                == Some("Still here")
+        })
+    }
+    let titled =
+        || instrumentation.wait_for("the page's title", Duration::from_secs(20), is_titled);
+    let asked = tick("<title>Still here</title><p>Page");
+    titled();
+    end(false);
+    until_asked(&asked, 2);
+    titled();
+    // One that crashes in sight is not asked for again at once.
+    end(true);
+    let again = std::sync::Arc::clone(&asked);
+    instrumentation.wait_for("the page to crash", Duration::from_secs(30), move || {
+        !is_titled() || again.load(std::sync::atomic::Ordering::SeqCst) != 2
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2, "it would crash for ever");
+    instrumentation.shell("input keyevent KEYCODE_HOME");
+    std::thread::sleep(Duration::from_secs(1));
+    instrumentation.bring_to_front();
+    until_asked(&asked, 3);
+    titled();
 }
 
 /// A surface a click takes out of sight, moves, or takes out of the tree.

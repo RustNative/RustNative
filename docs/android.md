@@ -98,7 +98,7 @@ store brings back what was flushed (see Lifecycle).
 | Link | a `TextView` in the theme's link colour, with the link role |
 | Image | `ImageView` over a `Bitmap` |
 | Canvas | `RnCanvasView`, replaying the draw list on `android.graphics.Canvas`; text through `StaticLayout` |
-| Web content (host content) | `WebView`; `http` and `https` only, for the page and whatever it links to |
+| Web content (host content) | `WebView`; `http` and `https` only, for the page and whatever it links to. A page's scripts do not run (Android's default, which is kept here; an application that needs them makes its own `WebView` with `register_foreign`). The page ends with its view, and is loaded again after Android has taken its process |
 | A native surface | `RnSurfaceView` (a `SurfaceView`); its `Surface` is an `ANativeWindow` in `raw-window-handle` form |
 | Foreign | the application's own `View` (`register_foreign`, `register_foreign_class`) |
 | Virtual list | the visible range only; rows leaving it give their views to rows entering it |

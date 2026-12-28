@@ -190,11 +190,17 @@ fn only_host_content_loads_addresses_and_it_asks_first() {
     }
     assert_eq!(who_says("setVideoPath("), [""; 0]);
     let host = include_str!("../java/dev/rustnative/android/RnHost.java");
-    for method in ["static View web(", "static View media("] {
+    // A page loads its address by itself, when it is made and made again.
+    for made in ["loadUrl(", "new Page("] {
+        assert_eq!(host.matches(made).count(), 1, "{made}");
+    }
+    for (method, loading) in
+        [("static View web(", "new Page("), ("static View media(", "setVideoURI(")]
+    {
         let body = host.split_once(method).expect("the method").1;
         let body = body.split_once("\n    }\n").expect("its end").0;
         let asked = body.find("nativeSource(").expect("it asks");
-        let loads = body.find("loadUrl(").or_else(|| body.find("setVideoURI(")).expect("it loads");
+        let loads = body.find(loading).expect("it loads");
         assert!(asked < loads, "{method}: asked before it loads");
     }
 }
