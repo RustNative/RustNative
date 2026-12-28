@@ -61,7 +61,18 @@ a `VerifiedManifest`; a host stages or installs nothing else. In order:
 4. **No downgrade.** A version older than the one installed (the running
    application, or the model's `current`) is `UpdateError::Downgrade`, so a
    validly signed old release cannot bring back its bugs. The same version
-   is `UpToDate`; build metadata (`+…`) never makes a version newer.
+   is `UpToDate`; build metadata (`+…`) never makes a version newer. For a
+   model the newest version that lies in its folder, `models/<name>`, is a
+   floor as well: `current` can be lost, or name an older version when an
+   update was interrupted before it was written, and then lowers nothing.
+   That newest version itself is an update again, which writes `current`.
+   The floor is looked at again when the package has been read, since a
+   newer version can be staged while an older one downloads, and a last time
+   by `Installation::make_model_current`, which every host ends with: it
+   writes `current` in the same turn, under a lock on `models/<name>/.lock`,
+   so of two that are staged at once the newer one stays.
+   A folder that cannot be read is an error. (An application needs no
+   record for this: its floor is the version it was built as.)
 5. **Pin and rollout.** A pin names the version it holds and lapses once
    another version runs. A rollout bucket comes from a random installation
    id kept on disk; an id file that cannot be parsed is replaced with a
@@ -106,7 +117,7 @@ threshold of signatures. RustNative's channel covers:
 | TUF defence | Here |
 |---|---|
 | Arbitrary software (unsigned or tampered package) | Ed25519 over the manifest's bytes, and the package's SHA-256 and size in the signed manifest |
-| Rollback | The installed version is the floor (`Downgrade`) |
+| Rollback | The installed version is the floor (`Downgrade`); for a model also the newest one in its folder, so a lost `current` lowers nothing |
 | Endless data | The signed `size` stops the download |
 | Freeze | `expires`, against the system clock |
 | Key rotation and revocation | A list of trusted keys, each with an optional retirement time; rotation and revocation ship in a release |

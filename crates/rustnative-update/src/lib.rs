@@ -50,9 +50,10 @@
 #![deny(missing_docs)]
 
 use std::cmp::Ordering;
+use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ed25519_dalek::{Signature, Signer as _, SigningKey, Verifier as _, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -136,21 +137,24 @@ impl Version {
     )]
     pub fn from_legacy(text: &str) -> Self {
         let text = text.trim();
+        Self::lenient(text).unwrap_or_else(|| {
+            format!("0.0.0-legacy.x{}", hex(text.as_bytes())).parse().expect("a version")
+        })
+    }
+
+    /// The version `text` names, read as [`Self::from_legacy`] reads one;
+    /// `None` when there is none in it.
+    fn lenient(text: &str) -> Option<Self> {
         if let Ok(version) = text.parse() {
-            return version;
+            return Some(version);
         }
         let bare = text.strip_prefix(['v', 'V']).unwrap_or(text);
         let end = bare.find(|c: char| !(c.is_ascii_digit() || c == '.')).unwrap_or(bare.len());
         let (head, tail) = bare.split_at(end);
         let numbers: Option<Vec<u64>> = head.split('.').map(|part| part.parse().ok()).collect();
-        if let Some(mut numbers) = numbers.filter(|numbers| (1..=3).contains(&numbers.len())) {
-            numbers.resize(3, 0);
-            let mapped = format!("{}.{}.{}{tail}", numbers[0], numbers[1], numbers[2]);
-            if let Ok(version) = mapped.parse() {
-                return version;
-            }
-        }
-        format!("0.0.0-legacy.x{}", hex(text.as_bytes())).parse().expect("a version")
+        let mut numbers = numbers.filter(|numbers| (1..=3).contains(&numbers.len()))?;
+        numbers.resize(3, 0);
+        format!("{}.{}.{}{tail}", numbers[0], numbers[1], numbers[2]).parse().ok()
     }
 }
 
@@ -599,6 +603,46 @@ pub fn read_version_record(
     Ok(Some(version))
 }
 
+/// Waits for the turn to change what is current in `models`, a model's folder;
+/// it ends when the file is closed. `None` where the file system has no locks.
+/// Whoever has it reads a folder and writes one small file, so ten seconds are
+/// a fault, not a queue.
+fn turn(models: &Path) -> Result<Option<File>, UpdateError> {
+    std::fs::create_dir_all(models).map_err(io)?;
+    for _ in 0..1000 {
+        match rustnative_core::fs::try_lock(&models.join(".lock")) {
+            Ok(Some(turn)) => return Ok(Some(turn)),
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(error) if error.kind() == std::io::ErrorKind::Unsupported => return Ok(None),
+            Err(error) => return Err(io(error)),
+        }
+    }
+    Err(UpdateError::Io(format!("{}: another update does not end", models.display())))
+}
+
+/// The newest version that lies in `versions`, a model's folder: `None` when
+/// there is no such folder or no version in it. What is not a version there
+/// (`current`, a temporary file, a partial download) is passed over by its
+/// name; a folder that cannot be read is an error, not an empty one.
+fn newest_in(versions: &Path) -> Result<Option<Version>, UpdateError> {
+    let unread = |error| UpdateError::Io(format!("{}: {error}", versions.display()));
+    let entries = match std::fs::read_dir(versions) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(unread(error)),
+    };
+    let mut newest: Option<Version> = None;
+    for entry in entries {
+        let name = entry.map_err(unread)?.file_name();
+        // A version of before the strict parser counts too (`2`, `v1.3`).
+        let Some(version) = name.to_str().and_then(Version::lenient) else { continue };
+        if newest.as_ref().is_none_or(|newest| version.precedence(newest) == Ordering::Greater) {
+            newest = Some(version);
+        }
+    }
+    Ok(newest)
+}
+
 /// What to do about a manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
@@ -766,17 +810,9 @@ impl Installation {
                 return Ok(Decision::Incompatible);
             }
         }
-        if let Some(installed) = self.installed(&manifest.payload)? {
-            match manifest.version.precedence(&installed) {
-                Ordering::Greater => {}
-                Ordering::Equal => return Ok(Decision::UpToDate),
-                Ordering::Less => {
-                    return Err(UpdateError::Downgrade {
-                        installed: installed.as_str().to_owned(),
-                        offered: manifest.version.as_str().to_owned(),
-                    });
-                }
-            }
+        let installed = self.refuse_downgrade(&manifest)?;
+        if installed.is_some_and(|it| manifest.version.precedence(&it) == Ordering::Equal) {
+            return Ok(Decision::UpToDate);
         }
         if self.pinned()? {
             return Ok(Decision::Pinned);
@@ -788,8 +824,8 @@ impl Installation {
     }
 
     /// The version a payload would replace: the running one for the
-    /// application, a model's `current` for a model (`None`: no version of
-    /// it is installed).
+    /// application, a model's `current` for a model (`None`: none of it is
+    /// recorded as installed). The floor is [`Self::refuse_downgrade`]'s.
     fn installed(&self, payload: &PayloadKind) -> Result<Option<Version>, UpdateError> {
         match payload {
             PayloadKind::Application => Ok(Some(self.current.clone())),
@@ -797,6 +833,28 @@ impl Installation {
                 let models = self.model_directory(name)?;
                 read_version_record(&models.join("current"), &models)
             }
+        }
+    }
+
+    /// Refuses a manifest older than the installed version or, for a model,
+    /// than the newest one that lies in its folder: `current` can be lost,
+    /// or still name an older one after an interrupted update, and is then
+    /// no floor. Returns the installed version.
+    fn refuse_downgrade(&self, manifest: &UpdateManifest) -> Result<Option<Version>, UpdateError> {
+        let installed = self.installed(&manifest.payload)?;
+        let kept = match &manifest.payload {
+            PayloadKind::Application => None,
+            PayloadKind::Model { name, .. } => newest_in(&self.model_directory(name)?)?,
+        };
+        let floor = installed.iter().chain(&kept).max_by(|a, b| a.precedence(b));
+        match floor {
+            Some(floor) if manifest.version.precedence(floor) == Ordering::Less => {
+                Err(UpdateError::Downgrade {
+                    installed: floor.as_str().to_owned(),
+                    offered: manifest.version.as_str().to_owned(),
+                })
+            }
+            _ => Ok(installed),
         }
     }
 
@@ -809,30 +867,55 @@ impl Installation {
     ///
     /// [`UpdateError::BadManifest`] when another installation (other
     /// records, or another running version) checked `manifest`,
-    /// [`UpdateError::Downgrade`] when a newer version was installed since,
-    /// or the package is not the manifest's.
+    /// [`UpdateError::Downgrade`] when a newer version came since, also
+    /// while `download` was read, or the package is not the manifest's.
     pub fn read_package(
         &self,
         manifest: &VerifiedManifest,
         download: impl Read,
     ) -> Result<Vec<u8>, UpdateError> {
-        if manifest.root != self.root
-            || manifest.current != self.current
-            || manifest.app != self.app
+        self.checked_here(manifest)?;
+        // Before, so that nothing is downloaded to be refused; and after,
+        // because a download can take minutes.
+        self.refuse_downgrade(manifest)?;
+        let package = manifest.read_package(download)?;
+        self.refuse_downgrade(manifest)?;
+        Ok(package)
+    }
+
+    /// Makes the model that `manifest` offers the current one: the last step
+    /// of every host that stages one, when it lies in
+    /// [`Self::model_directory`] under its version.
+    ///
+    /// The floor is looked at once more, and `current` written, while no one
+    /// else does either, in this process or another: of two that are staged at
+    /// the same time the newer one stays (L5-F6). Only where the file system
+    /// has no locks is that left to chance.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::read_package`] of the manifest, it is not a model's, or
+    /// `current` cannot be written.
+    pub fn make_model_current(&self, manifest: &VerifiedManifest) -> Result<(), UpdateError> {
+        self.checked_here(manifest)?;
+        let PayloadKind::Model { name, .. } = &manifest.payload else {
+            return Err(UpdateError::BadManifest("not a model payload".to_owned()));
+        };
+        let models = self.model_directory(name)?;
+        let _turn = turn(&models)?;
+        self.refuse_downgrade(manifest)?;
+        write_atomically(&models.join("current"), manifest.version.as_str().as_bytes())
+    }
+
+    /// Refuses a manifest that another installation checked.
+    fn checked_here(&self, manifest: &VerifiedManifest) -> Result<(), UpdateError> {
+        if manifest.root == self.root
+            && manifest.current == self.current
+            && manifest.app == self.app
         {
-            return Err(UpdateError::BadManifest(
-                "the manifest was checked by another installation".to_owned(),
-            ));
+            return Ok(());
         }
-        if let Some(installed) = self.installed(&manifest.payload)? {
-            if manifest.version.precedence(&installed) == Ordering::Less {
-                return Err(UpdateError::Downgrade {
-                    installed: installed.as_str().to_owned(),
-                    offered: manifest.version.as_str().to_owned(),
-                });
-            }
-        }
-        manifest.read_package(download)
+        Err(UpdateError::BadManifest("the manifest was checked by another installation".to_owned()))
     }
 
     /// The verifier: the signature over the envelope's exact bytes by a key

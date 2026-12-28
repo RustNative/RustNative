@@ -268,8 +268,11 @@ fn a_model_recorded_before_strict_versions_keeps_updating() {
     assert!(matches!(offer("3.0.0"), Ok(Decision::Update(_))));
     assert_eq!(std::fs::read_to_string(directory.join("current")).unwrap(), "2.0.0");
     assert!(directory.join("2.0.0").is_dir() && !directory.join("2").exists());
-    // Text with no version in it sorts below every real version.
+    // Text with no version in it sorts below every real version, so what lies
+    // beside it is the floor.
     std::fs::write(directory.join("current"), "garbage").unwrap();
+    assert!(matches!(offer("0.0.1"), Err(UpdateError::Downgrade { .. })));
+    std::fs::remove_dir_all(directory.join("2.0.0")).unwrap();
     assert!(matches!(offer("0.0.1"), Ok(Decision::Update(_))));
 }
 
@@ -303,6 +306,135 @@ fn a_model_current_read_error_is_an_error_not_version_zero() {
         here.check_at(&model("2.0.0", "ranker", "1.0").sign(&SECRET), at(NOW)),
         Err(UpdateError::Io(_))
     ));
+}
+
+#[test]
+fn a_model_without_its_current_is_not_downgraded() {
+    // L5-F6: with `current` gone, any older signed model was an update, though
+    // the newer ones were still there.
+    let here = installation("model-gone", "1.0.0");
+    let directory = here.model_directory("ranker").unwrap();
+    let offer = |version: &str| {
+        here.check_at(&model(version, "ranker", "1.0").sign(&SECRET), at(NOW)).map(|decision| {
+            let Decision::Update(taken) = decision else { panic!("{version}: {decision:?}") };
+            taken
+        })
+    };
+    // Checked before anything was installed, and staged after.
+    let old = offer("1.0.0").unwrap();
+    // As numbers, not as text: 10 is above 9. A model is a folder on Windows
+    // and a file on Android, and neither what an interrupted update left nor
+    // another file is a version.
+    std::fs::create_dir_all(directory.join("9.0.0")).unwrap();
+    std::fs::write(directory.join("10.0.0"), b"").unwrap();
+    std::fs::create_dir(directory.join(".11.0.0~7-0.new")).unwrap();
+    std::fs::write(directory.join("notes.txt"), b"").unwrap();
+    let refused = |offered: &str| {
+        Err(UpdateError::Downgrade { installed: "10.0.0".into(), offered: offered.into() })
+    };
+    assert_eq!(offer("9.5.0"), refused("9.5.0"));
+    let mut download = &b"package"[..];
+    assert_eq!(here.read_package(&old, &mut download), refused("1.0.0").map(|_| Vec::new()));
+    assert_eq!(download, b"package", "nothing is downloaded to be refused");
+    // The newest puts the record right again, and a newer one is an update.
+    assert!(offer("10.0.0").is_ok() && offer("10.0.1").is_ok());
+    // An older `current` lowers nothing either.
+    std::fs::write(directory.join("current"), "9.0.0").unwrap();
+    assert_eq!(offer("9.5.0"), refused("9.5.0"));
+    assert!(offer("10.0.0").is_ok(), "an update that was interrupted before `current`");
+    // One recorded before strict versions, whose record is gone, counts as well.
+    std::fs::remove_file(directory.join("current")).unwrap();
+    std::fs::rename(directory.join("10.0.0"), directory.join("v10")).unwrap();
+    assert_eq!(offer("9.5.0"), refused("9.5.0"));
+}
+
+/// A download that takes so long that another update is staged meanwhile.
+struct Slow<'a> {
+    package: &'a [u8],
+    meanwhile: PathBuf,
+}
+
+impl std::io::Read for Slow<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        std::fs::create_dir_all(&self.meanwhile)?;
+        self.package.read(buffer)
+    }
+}
+
+/// L5-F6: the floor was looked at only before the download.
+#[test]
+fn a_model_staged_during_a_download_is_not_downgraded() {
+    let here = installation("model-meanwhile", "1.0.0");
+    let old = taken(&here, &model("9.0.0", "ranker", "1.0").sign(&SECRET));
+    let meanwhile = here.model_directory("ranker").unwrap().join("10.0.0");
+    assert_eq!(
+        here.read_package(&old, Slow { package: b"package", meanwhile }),
+        Err(UpdateError::Downgrade { installed: "10.0.0".into(), offered: "9.0.0".into() })
+    );
+}
+
+/// L5-F6: of two that are staged at the same time, the older could be the last
+/// to write `current`. The one that waits for its turn looks after the other's.
+#[test]
+fn a_model_that_waited_for_a_newer_one_is_not_made_current() {
+    let here = installation("model-turn", "1.0.0");
+    let offer = |version: &str| taken(&here, &model(version, "ranker", "1.0").sign(&SECRET));
+    let (old, new) = (offer("9.0.0"), offer("10.0.0"));
+    let directory = here.model_directory("ranker").unwrap();
+    std::fs::create_dir_all(directory.join("9.0.0")).unwrap();
+    let turn = rustnative_core::fs::try_lock(&directory.join(".lock")).unwrap().unwrap();
+    let (answer, answered) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| answer.send(here.make_model_current(&old)).unwrap());
+        let early = answered.recv_timeout(Duration::from_millis(200));
+        assert!(early.is_err(), "it waits for its turn: {early:?}");
+        std::fs::create_dir(directory.join("10.0.0")).unwrap();
+        std::fs::write(directory.join("current"), "10.0.0").unwrap();
+        drop(turn);
+        assert_eq!(
+            answered.recv().unwrap(),
+            Err(UpdateError::Downgrade { installed: "10.0.0".into(), offered: "9.0.0".into() })
+        );
+    });
+    let current = || std::fs::read_to_string(directory.join("current")).unwrap();
+    assert_eq!(current(), "10.0.0");
+    // And with no one before it, the newest is made current.
+    std::fs::remove_file(directory.join("current")).unwrap();
+    assert_eq!(here.make_model_current(&new), Ok(()));
+    assert_eq!(current(), "10.0.0");
+    let application = taken(&here, &manifest("1.1.0").sign(&SECRET));
+    assert!(matches!(here.make_model_current(&application), Err(UpdateError::BadManifest(_))));
+}
+
+/// A folder that cannot be listed says nothing of what is in it, and a version
+/// in it that cannot be opened is there all the same.
+#[cfg(unix)]
+#[test]
+fn a_model_folder_that_cannot_be_read_lowers_nothing() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let here = installation("model-closed", "1.0.0");
+    let directory = here.model_directory("ranker").unwrap();
+    std::fs::create_dir_all(directory.join("2.0.0")).unwrap();
+    let mode = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let offer = || here.check_at(&model("1.0.0", "ranker", "1.0").sign(&SECRET), at(NOW));
+    mode(&directory.join("2.0.0"), 0o000);
+    assert!(matches!(offer(), Err(UpdateError::Downgrade { .. })));
+    // To pass through, not to list.
+    mode(&directory, 0o100);
+    let listed = std::fs::read_dir(&directory).is_ok();
+    let offered = offer();
+    mode(&directory, 0o700);
+    // The superuser reads it anyway.
+    assert!(
+        if listed {
+            matches!(offered, Err(UpdateError::Downgrade { .. }))
+        } else {
+            matches!(offered, Err(UpdateError::Io(_)))
+        },
+        "{offered:?}"
+    );
 }
 
 #[test]
@@ -383,6 +515,7 @@ fn a_package_is_read_only_by_the_installation_that_checked_it() {
             stranger.read_package(&taken, &b"package"[..]),
             Err(UpdateError::BadManifest(_))
         ));
+        assert!(matches!(stranger.make_model_current(&taken), Err(UpdateError::BadManifest(_))));
     }
     assert_eq!(
         here.read_package(&taken, std::io::repeat(b'x')),

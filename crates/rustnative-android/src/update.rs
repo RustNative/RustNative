@@ -122,7 +122,7 @@ impl AndroidUpdater {
         std::fs::create_dir_all(&models).map_err(io)?;
         let target = models.join(manifest.version.as_str());
         write_atomically(&target, &payload)?;
-        write_atomically(&models.join("current"), manifest.version.as_str().as_bytes())?;
+        self.installation.make_model_current(manifest)?;
         Ok(target)
     }
 
@@ -270,6 +270,7 @@ mod tests {
             Err(UpdateError::WrongSize { expected: 7, found: 8 })
         );
         let staged = updater.stage_model(&manifest, &b"weights"[..]).expect("staged");
+        assert!(staged.with_file_name(".lock").exists(), "made current in its turn");
         assert_eq!(std::fs::read(staged).ok().as_deref(), Some(&b"weights"[..]));
         assert_eq!(updater.check(&envelope), Ok(Decision::UpToDate));
         assert_eq!(installed("model2", "1.1.0").check(&envelope), Ok(Decision::Incompatible));

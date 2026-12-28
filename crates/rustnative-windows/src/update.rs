@@ -124,7 +124,7 @@ impl Updater {
         folders::clear(&versions);
         let target = staged?;
         if matches!(manifest.payload, PayloadKind::Model { .. }) {
-            write_atomically(&versions.join("current"), manifest.version.as_str().as_bytes())?;
+            self.installation.make_model_current(manifest)?;
         }
         Ok(target)
     }
@@ -550,6 +550,7 @@ mod tests {
             Ok(Decision::UpToDate),
             "the model is now current"
         );
+        assert!(root.join("models/ranker/.lock").exists(), "made so in its turn");
         #[expect(
             clippy::let_underscore_must_use,
             reason = "best-effort cleanup: the path may already be gone"

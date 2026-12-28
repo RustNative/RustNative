@@ -162,7 +162,9 @@ pub fn sweep_abandoned(directory: impl AsRef<Path>) -> io::Result<()> {
 }
 
 /// Opens and locks the file at `path`, until it is closed; `None` while
-/// another writer has it. For the framework's own crates.
+/// another writer has it, in this process or another. The file is made when
+/// there is none, and stays: it holds nothing, and nobody may delete it, or
+/// two could hold a file of that name each. For the framework's own crates.
 ///
 /// The standard library's `File::try_lock` (Rust 1.89) would take the place of
 /// one line of it, and of none of what it is for: it opens the file itself, and
@@ -173,9 +175,13 @@ pub fn sweep_abandoned(directory: impl AsRef<Path>) -> io::Result<()> {
 ///
 /// The file could not be opened, or ([`io::ErrorKind::Unsupported`]) its file
 /// system has no locks.
-#[cfg(windows)]
 #[doc(hidden)]
 pub fn try_lock(path: &Path) -> io::Result<Option<File>> {
+    locked(path)
+}
+
+#[cfg(windows)]
+fn locked(path: &Path) -> io::Result<Option<File>> {
     use std::os::windows::fs::OpenOptionsExt as _;
     const ERROR_SHARING_VIOLATION: i32 = 32;
     match std::fs::OpenOptions::new()
@@ -192,8 +198,7 @@ pub fn try_lock(path: &Path) -> io::Result<Option<File>> {
 }
 
 #[cfg(unix)]
-#[doc(hidden)]
-pub fn try_lock(path: &Path) -> io::Result<Option<File>> {
+fn locked(path: &Path) -> io::Result<Option<File>> {
     use rustix::fs::{FlockOperation, flock};
     use std::os::unix::fs::OpenOptionsExt as _;
     let file = std::fs::OpenOptions::new()
@@ -214,8 +219,7 @@ pub fn try_lock(path: &Path) -> io::Result<Option<File>> {
 }
 
 #[cfg(not(any(unix, windows)))]
-#[doc(hidden)]
-pub fn try_lock(_: &Path) -> io::Result<Option<File>> {
+fn locked(_: &Path) -> io::Result<Option<File>> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
