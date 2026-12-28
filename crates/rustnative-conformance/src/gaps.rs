@@ -122,18 +122,6 @@ pub const GAPS: &[Gap] = &[
     },
     Gap {
         backend: "terminal",
-        suite: "a_read_only_control_takes_no_change",
-        kind: Kind::Unwritten,
-        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
-    },
-    Gap {
-        backend: "terminal",
-        suite: "a_read_only_field_can_be_copied_from",
-        kind: Kind::Unwritten,
-        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
-    },
-    Gap {
-        backend: "terminal",
         suite: "an_accessibility_invoke_reaches_the_node",
         kind: Kind::Platform,
         reason: "a terminal exposes no accessibility tree to assistive technology",
@@ -207,13 +195,22 @@ pub struct MissingMeans {
 /// Every means that is missing. What is not here has to work, and what works
 /// must not be here: a click or a paste that changes a read-only control on a
 /// host whose driver has none is seen by nobody.
-pub const MEANS: &[MissingMeans] = &[MissingMeans {
-    backend: "terminal",
-    means: Means::InputMethod,
-    controls: &[Control::Text, Control::Masked, Control::Multiline],
-    kind: Kind::Platform,
-    reason: "a terminal's input method composes outside the application and sends only committed text",
-}];
+pub const MEANS: &[MissingMeans] = &[
+    MissingMeans {
+        backend: "terminal",
+        means: Means::InputMethod,
+        controls: &[Control::Text, Control::Masked, Control::Multiline],
+        kind: Kind::Platform,
+        reason: "a terminal's input method composes outside the application and sends only committed text",
+    },
+    MissingMeans {
+        backend: "terminal",
+        means: Means::Pointer,
+        controls: &[Control::Date],
+        kind: Kind::Platform,
+        reason: "the date is drawn as text: a press chooses its year, month or day, and only a key changes that",
+    },
+];
 
 /// Whether [`MEANS`] says that `backend`'s driver changes no `control` by
 /// `means`.

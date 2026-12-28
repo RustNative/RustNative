@@ -1593,12 +1593,19 @@ impl<T: Terminal> Session<T> {
             let value =
                 self.models.get(&window).map(|model| model.value(target)).unwrap_or_default();
             let Some(model) = self.models.get_mut(&window) else { return false };
-            let mut widget = model.widget(target);
-            let outcome = if node.masked {
+            let before = model.widget(target);
+            let mut widget = before;
+            let mut outcome = if node.masked {
                 edit::masked_key(&value, &mut widget.edit, key, columns, self.width)
             } else {
                 edit::key(&value, &mut widget.edit, key, multiline, columns, self.width)
             };
+            // A read-only field is read: the caret moves, and its text is
+            // selected and copied. A key that would edit it is used up.
+            if node.accessibility.is_read_only() && (outcome.value.is_some() || outcome.paste) {
+                widget = before;
+                outcome = edit::Outcome { handled: true, ..edit::Outcome::default() };
+            }
             *model.widget_mut(target) = widget;
             if let Some(copied) = &outcome.copied {
                 self.channel.copy(copied);
@@ -1709,12 +1716,7 @@ impl<T: Terminal> Session<T> {
             (_, Some(Control::Select { options, selected })) => {
                 let count = options.len();
                 if activate || (key.code == KeyCode::ArrowDown && key.modifiers.alt) {
-                    if let Some(model) = self.models.get_mut(&window) {
-                        let widget = model.widget_mut(target);
-                        widget.open = true;
-                        widget.cursor = selected.or(Some(0));
-                    }
-                    self.dirty = true;
+                    self.open_select(window, target, *selected);
                     return true;
                 }
                 let next = match key.code {
@@ -1826,6 +1828,20 @@ impl<T: Terminal> Session<T> {
         }
     }
 
+    /// Opens a select's list, which is there to choose from: a read-only
+    /// one has none.
+    fn open_select(&mut self, window: WindowId, target: NodeId, selected: Option<usize>) {
+        if self.is_read_only(window, target) {
+            return;
+        }
+        if let Some(model) = self.models.get_mut(&window) {
+            let widget = model.widget_mut(target);
+            widget.open = true;
+            widget.cursor = selected.or(Some(0));
+        }
+        self.dirty = true;
+    }
+
     fn popup_key(&mut self, window: WindowId, target: NodeId, key: &Key) -> bool {
         let Some(node) = self.models.get(&window).and_then(|model| model.get(target)).cloned()
         else {
@@ -1863,7 +1879,11 @@ impl<T: Terminal> Session<T> {
     fn insert_into(&mut self, window: WindowId, target: NodeId, text: &str) {
         let Some(model) = self.models.get_mut(&window) else { return };
         let Some(node) = model.get(target).cloned() else { return };
-        if !node.is_text_field() || !model.is_interactable(target) {
+        // It may have become read-only since the paste was asked for.
+        if !node.is_text_field()
+            || !model.is_interactable(target)
+            || node.accessibility.is_read_only()
+        {
             return;
         }
         let value = model.value(target);
@@ -2119,6 +2139,15 @@ impl<T: Terminal> Session<T> {
         self.models.get(&window).is_some_and(|model| model.is_interactable(id))
     }
 
+    /// Whether `id` is a control a person reads and does not change
+    /// ([`rustnative_core::AccessibilityInfo::read_only`]).
+    fn is_read_only(&self, window: WindowId, id: NodeId) -> bool {
+        self.models
+            .get(&window)
+            .and_then(|model| model.get(id))
+            .is_some_and(|node| node.accessibility.is_read_only())
+    }
+
     fn wants_pointer(&self, window: WindowId, id: NodeId) -> bool {
         self.models
             .get(&window)
@@ -2311,12 +2340,7 @@ impl<T: Terminal> Session<T> {
                 self.dispatch(window, Event::Toggled { target, on: true });
             }
             (_, Some(Control::Select { selected, .. })) => {
-                if let Some(model) = self.models.get_mut(&window) {
-                    let widget = model.widget_mut(target);
-                    widget.open = true;
-                    widget.cursor = selected.or(Some(0));
-                }
-                self.dirty = true;
+                self.open_select(window, target, *selected);
             }
             (_, Some(Control::Spinner { value, min, max })) => {
                 // `<` and the value's left half step down; the rest up.

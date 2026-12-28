@@ -132,6 +132,12 @@ events a native control reports, the same focus rules:
 | canvas | its draw list rasterized to cells (`rustnative_drawlist::raster`): fills as backgrounds, strokes as box drawing, text, images as half blocks; rotations by their bounding box | `TextInput`, `KeyDown` | `PointerDown/Move/Up` with the hit region |
 | row / column | its background, a box-drawn border when it declares one, a scroll bar when it scrolls down | Page Up/Down scroll | wheel scrolls three rows |
 
+A read-only control (`AccessibilityInfo::read_only`) takes the focus, but no
+key, press or paste changes it: the caret moves in a field, whose text can be
+selected and copied, not cut; a list box's cursor moves, its choice stays; a
+select opens no list, and an open one closes when it becomes read-only. It
+looks as an editable one does: what tells the two apart is the application's.
+
 A column that scrolls down (`Overflow::Scroll`, or a vertical virtual list)
 keeps its last column of cells — the first, right to left — for the bar,
 whether its content overflows or not: content is laid out beside the bar,

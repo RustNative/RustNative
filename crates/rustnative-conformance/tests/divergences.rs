@@ -137,8 +137,6 @@ fn the_gaps_are_exactly_these() {
         ("terminal", "a_composition_commits_into_the_field", Kind::Platform),
         ("terminal", "a_disabled_or_hidden_node_takes_no_accessibility_action", Kind::Platform),
         ("terminal", "a_focus_move_commits_what_was_composed", Kind::Platform),
-        ("terminal", "a_read_only_control_takes_no_change", Kind::Unwritten),
-        ("terminal", "a_read_only_field_can_be_copied_from", Kind::Unwritten),
         ("terminal", "an_accessibility_invoke_reaches_the_node", Kind::Platform),
         ("terminal", "animation_frames_render_nothing", Kind::Platform),
         ("terminal", "assistive_technology_is_told_what_is_read_only", Kind::Platform),

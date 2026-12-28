@@ -655,6 +655,13 @@ impl TuiModel {
             transitions: node.transitions.clone(),
             direction: node_direction,
         };
+        // Nothing can be chosen in the open list of a select that the
+        // application makes read-only.
+        if realized.accessibility.is_read_only() {
+            if let Some(widget) = self.widgets.get_mut(&id) {
+                widget.open = false;
+            }
+        }
         // A list box's cursor follows its selection whenever a render
         // changes the selection (the application chose an item), and where
         // it has none or points past the items. The list scrolls to it only

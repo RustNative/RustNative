@@ -15,11 +15,11 @@ mod common;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use rustnative_conformance::host::{ConformanceHost, Driver, Offer, Unsupported};
+use rustnative_conformance::host::{ConformanceHost, Driver, Means, Offer, Unsupported};
 use rustnative_conformance::reference::{ReferenceScreen, Variant};
 use rustnative_core::{
-    Component, IntrinsicMeasurer, KeyCode, KeyModifiers, Lifecycle, Node, NodeKind, Rect, Size,
-    Window,
+    Component, Control, IntrinsicMeasurer, KeyCode, KeyModifiers, Lifecycle, Node, NodeKind, Rect,
+    Size, Window,
 };
 use rustnative_drawlist::GridRect;
 use rustnative_tui::term::Signal;
@@ -159,9 +159,121 @@ impl Driver for TuiDriver {
         }
         Ok(())
     }
+
+    fn change(&mut self, key: &str, means: Means) -> Result<(), Unsupported> {
+        let node = self.0.node(key).unwrap_or_else(|| panic!("no `{key}` is shown"));
+        match means {
+            Means::Keyboard => {
+                self.go_to(key);
+                match node.control {
+                    None | Some(Control::MultilineText { .. }) => self.0.type_text("c"),
+                    Some(
+                        Control::Checkbox { .. } | Control::Radio { .. } | Control::Toggle { .. },
+                    ) => self.plain(KeyCode::Space),
+                    Some(Control::Slider { .. } | Control::Spinner { .. }) => {
+                        self.plain(KeyCode::ArrowRight);
+                    }
+                    Some(Control::Select { .. } | Control::ListBox { .. }) => {
+                        self.plain(KeyCode::ArrowDown);
+                    }
+                    Some(Control::DatePicker { .. }) => self.plain(KeyCode::ArrowUp),
+                    _ => return Err(Unsupported),
+                }
+            }
+            Means::Pointer => {
+                let cells = node.visible_cells;
+                let cell = |value: i32| u16::try_from(value).expect("it is on the screen");
+                let (left, top) = (cell(cells.x), cell(cells.y));
+                match node.control {
+                    Some(
+                        Control::Checkbox { .. } | Control::Radio { .. } | Control::Toggle { .. },
+                    ) => self.0.click_key(key),
+                    Some(Control::Slider { .. }) => self.0.click(left, top),
+                    // The left half of `< 5 >` steps down.
+                    Some(Control::Spinner { .. }) => {
+                        self.0.click(left, cell(cells.y + (cells.height - 1) / 2));
+                    }
+                    Some(Control::ListBox { items, .. }) => {
+                        let last = items.len() - 1;
+                        self.0.click(left, top + u16::try_from(last).expect("a short list"));
+                    }
+                    Some(Control::Select { options, .. }) => {
+                        self.0.click_key(key);
+                        // Where its list came up, if one did.
+                        let last = options.last().expect("a select with options");
+                        if let Some((column, row)) = self.boxed(last) {
+                            self.0.click(column, row);
+                        }
+                    }
+                    _ => return Err(Unsupported),
+                }
+            }
+            Means::Paste if node.is_text_field() => self.paste(key, "c")?,
+            _ => return Err(Unsupported),
+        }
+        Ok(())
+    }
+
+    fn shown(&self, key: &str) -> Result<String, Unsupported> {
+        let node = self.0.node(key).unwrap_or_else(|| panic!("no `{key}` is shown"));
+        Ok(match &node.control {
+            Some(Control::MultilineText { .. }) | None => node.text.clone().unwrap_or_default(),
+            Some(control) => format!("{control:?}"),
+        })
+    }
+
+    fn copied(&mut self, key: &str) -> Result<String, Unsupported> {
+        self.go_to(key);
+        let ctrl = KeyModifiers { ctrl: true, ..KeyModifiers::default() };
+        // The clipboard is this test's own terminal's.
+        self.0.terminal().with_emulator(|terminal| terminal.set_clipboard("nothing was copied"));
+        self.0.press(KeyCode::Character('a'), ctrl);
+        self.0.press(KeyCode::Character('c'), ctrl);
+        Ok(self
+            .0
+            .terminal()
+            .with_emulator(|terminal| terminal.clipboard().map(str::to_owned))
+            .unwrap_or_default())
+    }
 }
 
 impl TuiDriver {
+    fn plain(&mut self, key: KeyCode) {
+        self.0.press(key, KeyModifiers::default());
+    }
+
+    /// Gives `key` the focus as the keyboard does: a click could change it.
+    /// Tab stops at one radio button of a container, and an arrow goes on to
+    /// the others.
+    fn go_to(&mut self, key: &str) {
+        let is_radio = |terminal: &TuiHarness, key: &str| {
+            let control = terminal.node(key).and_then(|node| node.control);
+            matches!(control, Some(Control::Radio { .. }))
+        };
+        for _ in 0..16 {
+            let focused = self.0.focused_key();
+            if focused.as_deref() == Some(key) {
+                return;
+            }
+            let among = focused.is_some_and(|focused| is_radio(&self.0, &focused));
+            let next =
+                if among && is_radio(&self.0, key) { KeyCode::ArrowDown } else { KeyCode::Tab };
+            self.plain(next);
+        }
+        panic!("the keyboard does not reach `{key}`");
+    }
+
+    /// Where `text` stands in a drawn frame: an open list's item.
+    fn boxed(&self, text: &str) -> Option<(u16, u16)> {
+        let screen = self.0.screen();
+        (0..screen.rows()).find_map(|row| {
+            let line = screen.row_text(row);
+            let at = line.find(text).filter(|_| line.contains('│'))?;
+            let column = line.get(..at)?.chars().count();
+            Some((u16::try_from(column).ok()?, row))
+        })
+    }
+
     fn centre(&self, key: &str) -> (u16, u16) {
         let cells = self.0.node(key).unwrap_or_else(|| panic!("no `{key}` is shown")).visible_cells;
         let cell = |value: i32| u16::try_from(value).expect("a shown node is on the screen");

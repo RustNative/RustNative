@@ -51,8 +51,6 @@ methods").
 | terminal | `a_composition_commits_into_the_field` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `a_disabled_or_hidden_node_takes_no_accessibility_action` | platform | a terminal exposes no accessibility tree to assistive technology |
 | terminal | `a_focus_move_commits_what_was_composed` | platform | a terminal's input method composes outside the application and sends only committed text |
-| terminal | `a_read_only_control_takes_no_change` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
-| terminal | `a_read_only_field_can_be_copied_from` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
 | terminal | `an_accessibility_invoke_reaches_the_node` | platform | a terminal exposes no accessibility tree to assistive technology |
 | terminal | `animation_frames_render_nothing` | platform | the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there |
 | terminal | `assistive_technology_is_told_what_is_read_only` | platform | a terminal exposes no accessibility tree to assistive technology |
@@ -76,6 +74,7 @@ is here.
 | Backend | Means | Controls | Kind | Why, and what closes it |
 | --- | --- | --- | --- | --- |
 | terminal | InputMethod | Text, Masked, Multiline | platform | a terminal's input method composes outside the application and sends only committed text |
+| terminal | Pointer | Date | platform | the date is drawn as text: a press chooses its year, month or day, and only a key changes that |
 
 ## Behavioural differences
 
