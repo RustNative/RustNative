@@ -1491,3 +1491,4 @@
 - Durable review D5 (a failed record of a queue's batch left no reason anywhere) — Log why a record of a queue's batch failed (durable review D5) — `a_failed_record_is_logged_with_its_reason` (rustnative-durable `tests/logs.rs`)
 - Durable review D6 (a finished operation could be read for as long as no other one started) — Forget a finished operation in time, though no other starts (durable review D6) — `a_finished_operation_is_forgotten_though_no_other_starts` (rustnative-durable `tests/durable.rs`)
 - Durable review D7 (a panic in an actor's `start` ended its task: whoever asked heard that it stopped, and its alarm came back each minute, uncounted) — Take a panic as an actor starts for a failed start (durable review D7) — `a_panic_as_an_actor_starts_is_a_failed_start` (rustnative-durable `tests/actors.rs`)
+- Durable review D8 (docs) — Say that ids and errors are logged (durable review D8) — `docs/durable.md`, "What is logged"

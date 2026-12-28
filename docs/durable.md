@@ -383,6 +383,14 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
   do not send it again. If you call `edge::answer` yourself, send the headers
   of its `EdgeAnswer`.
 
+## What is logged
+
+An execution's, an event's and an actor's id stand in the lines this crate
+logs about them, and so does the text of an error that a step, a handler or a
+worker returns. Neither should name a person: use a random id, or a key of
+your own table, not an e-mail address. Inputs, results, signals and messages
+are not logged.
+
 ## Supervision
 
 `supervise(policy, make)` runs a long-lived worker, such as a job
