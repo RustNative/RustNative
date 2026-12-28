@@ -645,6 +645,13 @@
 //! earlier value; write `0` where that is meant. A `calc()` that comes to a
 //! negative length is 0, as in a browser.
 //!
+//! # Migration notes (2026-12, review of core and data)
+//!
+//! - **A redirect to another host** takes no idempotency key and no owner
+//!   (`x-rn-owner`) along, as it takes no credentials
+//!   ([`services::is_origin_header`]). A write that is redirected to another
+//!   host is one the client cannot repeat safely: give the client that host.
+//!
 //! # Documentation coverage
 //!
 //! Every public item — including individual struct fields and enum

@@ -35,7 +35,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use parking_lot::Mutex;
-use rustnative_core::services::{origin, same_origin};
+use rustnative_core::services::{IDEMPOTENCY_KEY, OWNER, origin, same_origin};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, Method, ServiceError};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -309,9 +309,9 @@ fn carrying(request: HttpRequest) -> Result<HttpRequest, ServiceError> {
         Some((key, carried.owner.clone()))
     });
     let Some((key, owner)) = headers else { return Ok(request) };
-    let request = request.header("idempotency-key", key)?;
+    let request = request.header(IDEMPOTENCY_KEY, key)?;
     match owner {
-        Some(owner) => request.header("x-rn-owner", owner),
+        Some(owner) => request.header(OWNER, owner),
         // Not a value of `x-rn-owner`: an older server would compare it with
         // the owner it names those signed out, and refuse all they made.
         None => request.header("x-rn-signed-out", "1"),

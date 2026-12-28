@@ -135,12 +135,7 @@ use crate::config::Secret;
 use crate::request::RequestContext;
 use crate::response::Response;
 
-/// The header carrying a write's idempotency key.
-pub const IDEMPOTENCY_KEY: &str = "idempotency-key";
-
-/// The header naming the owner: on responses, the request's; on a queued
-/// write, the owner it was queued under.
-pub const OWNER: &str = "x-rn-owner";
+pub use rustnative_core::services::{IDEMPOTENCY_KEY, OWNER};
 
 /// The header (`1`) on a queued write that was made while no one was signed
 /// in, by a client that has no [`OWNER`] to name for that.

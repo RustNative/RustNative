@@ -148,8 +148,18 @@ pub fn check_header(name: &str, value: &str) -> Result<(), ServiceError> {
     Ok(())
 }
 
-/// The headers that carry credentials: [`Redirects::Follow`] drops them
-/// when a redirect leads to another origin (scheme, host, or port).
+/// The header a write carries its idempotency key in, the same on every
+/// attempt. Like [`OWNER`] it is for the origin the write is made to:
+/// [`is_origin_header`].
+pub const IDEMPOTENCY_KEY: &str = "idempotency-key";
+
+/// The header naming the owner: on an answer, the request's; on a queued
+/// write, the owner it was queued under.
+pub const OWNER: &str = "x-rn-owner";
+
+/// The headers that carry credentials: with the other headers of
+/// [`is_origin_header`], [`Redirects::Follow`] drops them when a redirect
+/// leads to another origin (scheme, host, or port).
 pub const CREDENTIAL_HEADERS: [&str; 3] = ["authorization", "proxy-authorization", "cookie"];
 
 /// Whether header `name` carries credentials ([`CREDENTIAL_HEADERS`],
@@ -157,6 +167,18 @@ pub const CREDENTIAL_HEADERS: [&str; 3] = ["authorization", "proxy-authorization
 #[must_use]
 pub fn is_credential_header(name: &str) -> bool {
     CREDENTIAL_HEADERS.iter().any(|credential| credential.eq_ignore_ascii_case(name))
+}
+
+/// Whether header `name` is only for the origin a request is made to: one
+/// that carries credentials ([`is_credential_header`]), and a write's
+/// idempotency key and owner ([`IDEMPOTENCY_KEY`], [`OWNER`]), which another
+/// host has no use for and which say who is asking. None is sent to another
+/// origin ([`same_origin`]), not by `rustnative_data::Endpoint` and not by a
+/// redirect.
+#[must_use]
+pub fn is_origin_header(name: &str) -> bool {
+    is_credential_header(name)
+        || [IDEMPOTENCY_KEY, OWNER].iter().any(|own| own.eq_ignore_ascii_case(name))
 }
 
 /// What a request does when the server answers with a redirect
@@ -167,16 +189,18 @@ pub enum Redirects {
     /// Follow at most [`HttpRequest::MAX_REDIRECTS`] redirects; a request
     /// that would need more fails. A redirect from `https` to `http` is not
     /// followed: the request fails. A redirect to another origin (scheme,
-    /// host, or port) is followed without the request's
-    /// [`CREDENTIAL_HEADERS`], so a bearer token (`BearerAuth`'s included)
-    /// never reaches a host it was not meant for; a `303`, or a `301`/`302`
+    /// host, or port) is followed without the headers that are for the
+    /// request's own origin ([`is_origin_header`]), so a bearer token
+    /// (`BearerAuth`'s included) and a write's idempotency key never reach a
+    /// host they were not meant for; a `303`, or a `301`/`302`
     /// answering a `POST`, is followed as a `GET` without the body, as
     /// browsers do. The default.
     ///
     /// The browser differs: its `fetch` follows up to its own limit of 20
     /// and applies the Fetch rules (it drops `Authorization` on a
     /// cross-origin redirect, and a page cannot set `Cookie` or
-    /// `Proxy-Authorization` at all). `WinHTTP` and Android's connection do
+    /// `Proxy-Authorization` at all; an idempotency key and an owner go
+    /// along, if the other origin's CORS answer allows them). `WinHTTP` and Android's connection do
     /// not follow redirects themselves; their backends do, by these rules.
     #[default]
     Follow,

@@ -5,7 +5,7 @@
 //! origin guard (`L3-F35`) — sends with [`Redirects::Stop`] and follows
 //! with it, so every hop passes the check before anything is sent there.
 
-use super::{HttpRequest, HttpResponse, Method, Redirects, ServiceError, is_credential_header};
+use super::{HttpRequest, HttpResponse, Method, Redirects, ServiceError, is_origin_header};
 
 impl HttpRequest {
     /// Whether `status` is a redirect [`Redirects::Follow`] follows.
@@ -17,10 +17,11 @@ impl HttpRequest {
     /// The request that follows `response`, a redirect answering this
     /// request, by [`Redirects::Follow`]'s rules: the `Location` resolved
     /// against this request's URL (RFC 3986 §5.2); never from `https` to
-    /// `http`; without [`super::CREDENTIAL_HEADERS`] when it leaves the
-    /// origin; and, for a `303` or a `301`/`302` answering a `POST`, a `GET`
-    /// with neither body nor `Content-*` headers. `None` when `response` is
-    /// not a redirect or names no location.
+    /// `http`; without the headers for its own origin
+    /// ([`is_origin_header`]) when it leaves that ([`same_origin`]); and, for a
+    /// `303` or a `301`/`302` answering a `POST`, a `GET` with neither body nor
+    /// `Content-*` headers. `None` when `response` is not a redirect or names no
+    /// location.
     ///
     /// # Errors
     ///
@@ -51,7 +52,7 @@ impl HttpRequest {
         let same_origin = same_origin(&self.url, &url);
         next.url = url;
         if !same_origin {
-            next.headers.retain(|(name, _)| !is_credential_header(name));
+            next.headers.retain(|(name, _)| !is_origin_header(name));
         }
         let as_get = status == 303 || (matches!(status, 301 | 302) && self.method == Method::Post);
         if as_get && self.method != Method::Head {
@@ -295,5 +296,33 @@ mod tests {
         assert!(other.headers().is_empty(), "{:?}", other.headers());
         assert!(request.redirected(&answer(302, "http://api.example.com/")).unwrap().is_err());
         assert!(request.redirected(&answer(200, "/b")).is_none());
+    }
+
+    // The rule `rustnative_data::Endpoint` adds them by.
+    #[test]
+    fn a_redirect_to_another_host_takes_no_mutations_key_or_owner_along() {
+        let request = HttpRequest::new(Method::Post, "https://api.example.com/a")
+            .header("Idempotency-Key", "k-1")
+            .unwrap()
+            .header("x-rn-owner", "alice")
+            .unwrap()
+            .header("Accept", "application/json")
+            .unwrap();
+        let sent = |status, to: &str| {
+            let headers = vec![("Location".into(), to.into())];
+            let next = request.redirected(&HttpResponse::new(status, headers, Vec::new()));
+            next.unwrap()
+                .unwrap()
+                .headers()
+                .iter()
+                .map(|(name, _)| name.clone())
+                .collect::<Vec<_>>()
+        };
+        for status in [302, 303, 307, 308] {
+            for other in ["https://cdn.example.com/a", "https://api.example.com:8443/a"] {
+                assert_eq!(sent(status, other), ["Accept"], "{status} to {other}");
+            }
+            assert_eq!(sent(status, "/b").len(), 3, "{status} at home");
+        }
     }
 }
