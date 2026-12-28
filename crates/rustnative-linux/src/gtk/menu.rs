@@ -8,10 +8,10 @@
 //! check state, so GTK draws it as a check item.
 //!
 //! A command-bound item follows its command's live declaration after every
-//! change: its action is enabled or not, its check state follows, and its
-//! shortcut is shown through the item's `accel` attribute — which GTK only
-//! displays; the shortcut itself is handled with the window's other command
-//! shortcuts (`gtk::input`).
+//! change: its action is enabled while both the command and the item are, its
+//! check state follows, and its shortcut is shown through the item's `accel`
+//! attribute — which GTK only displays; the shortcut itself is handled with
+//! the window's other command shortcuts (`gtk::input`).
 //!
 //! The menu bar is in the window: GTK 4 exports only an application-wide
 //! menu to a global menu bar, and a Rust Native menu belongs to a window,
@@ -33,6 +33,8 @@ struct Entry {
     item: NodeId,
     label: String,
     action: gio::SimpleAction,
+    /// Whether the item itself is enabled: its command alone does not say.
+    enabled: bool,
     command: Option<CommandId>,
     /// The menu the item is in, and its position there, so a changed
     /// shortcut can replace it.
@@ -169,6 +171,7 @@ fn fill(
             item: id,
             label: item.label().to_owned(),
             action,
+            enabled: item.is_enabled(),
             command: item.bound_command(),
             parent: section.clone(),
             position,
@@ -217,6 +220,7 @@ impl WindowMenu {
         for entry in &mut self.entries {
             let Some(command) = entry.command else { continue };
             let (enabled, checked, shortcut) = state(command).unwrap_or((false, None, None));
+            let enabled = enabled && entry.enabled;
             if entry.action.is_enabled() != enabled {
                 entry.action.set_enabled(enabled);
             }

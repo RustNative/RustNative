@@ -74,8 +74,8 @@ impl MenuItem {
 
     /// Sets whether the item is enabled (selectable). One that is not is not
     /// heard of either, nor is anything in a disabled submenu, even when a
-    /// click was under way as it was disabled. An item bound to a command
-    /// ([`Self::command`]) is enabled by the command instead.
+    /// click was under way as it was disabled. One that is bound to a command
+    /// ([`Self::command`]) is enabled while both it and the command are.
     #[must_use]
     pub const fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
@@ -94,6 +94,9 @@ impl MenuItem {
     /// An item bound to command `command`: selecting it invokes the
     /// command, and it is enabled, checked, and labelled with its shortcut
     /// from the command's current declaration (see [`crate::command`]).
+    /// [`Self::enabled`] can disable this one item, and leaves the command to
+    /// its other controls; without one that can be used, its shortcut does
+    /// nothing either.
     pub fn command(
         key: impl AsRef<str>,
         label: impl Into<String>,
@@ -131,10 +134,10 @@ impl MenuItem {
 
     /// Whether a person can choose the item `id` of this item or its
     /// submenus; `None` when it is not here. Nothing in a disabled submenu
-    /// can be, and an item bound to a command is as its command is.
+    /// can be. Whether an item's command is enabled is not asked here.
     fn offers_item(&self, id: NodeId) -> Option<bool> {
         if self.id == id && !self.separator {
-            return Some(self.enabled || self.command.is_some());
+            return Some(self.enabled);
         }
         let offered = self.children.iter().find_map(|child| child.offers_item(id))?;
         Some(offered && self.enabled)
@@ -150,7 +153,8 @@ impl MenuItem {
     pub fn label(&self) -> &str {
         &self.label
     }
-    /// Returns whether the item is enabled.
+    /// Returns whether the item is enabled: for one bound to a command, as far
+    /// as the item itself goes ([`Self::enabled`]).
     #[must_use]
     pub fn is_enabled(&self) -> bool {
         self.enabled

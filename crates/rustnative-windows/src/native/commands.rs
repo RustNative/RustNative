@@ -48,15 +48,15 @@ pub(crate) fn init_menu_popup(runtime: &Runtime, menu: HMENU, focused: Option<No
                 .window_for(window)
                 .and_then(|window| window.menu())
                 .and_then(|bar| bar.find(*item))
-                .map(|item| (item.bound_command(), item.label().to_owned()));
-            let Some((Some(command), label)) = bound else { return None };
+                .map(|item| (item.bound_command(), item.is_enabled(), item.label().to_owned()));
+            let Some((Some(command), offered, label)) = bound else { return None };
             let declared = application.command_state(window, command, focused);
-            Some((label, declared))
+            Some((offered, label, declared))
         });
-        let Some((label, declared)) = state else { continue };
+        let Some((offered, label, declared)) = state else { continue };
         let (enabled, checked, shortcut) =
             declared.as_ref().map_or((false, None, None), |command| {
-                (command.is_enabled(), command.is_checked(), command.shortcut_label())
+                (offered && command.is_enabled(), command.is_checked(), command.shortcut_label())
             });
         let id = u32::from(*command_id);
         // SAFETY: `menu` is the live popup Windows is about to show; an id

@@ -1012,22 +1012,27 @@ fn native_commands_drive_shortcuts_and_menu_state() {
     let menu = MenuBar::new([MenuItem::submenu(
         "view",
         "View",
-        [MenuItem::command("view-refresh", "Refresh", REFRESH)],
+        [
+            MenuItem::command("view-refresh", "Refresh", REFRESH),
+            MenuItem::command("view-refresh-off", "Refresh", REFRESH).enabled(false),
+        ],
     )]);
     let mut application = Application::new(Refresher::new(()), window("commands").with_menu(menu));
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     harness.pump();
     let hwnd = harness.hwnd(WindowId::PRIMARY);
-    let command_id = harness
-        .with_runtime(WindowId::PRIMARY, |runtime| {
-            runtime
-                .menu_commands
-                .iter()
-                .find(|(_, item)| **item == rustnative_core::NodeId::from_key("view-refresh"))
-                .map(|(id, _)| *id)
-        })
-        .expect("the item has a native command id");
+    let [command_id, off] = ["view-refresh", "view-refresh-off"].map(|key| {
+        harness
+            .with_runtime(WindowId::PRIMARY, |runtime| {
+                runtime
+                    .menu_commands
+                    .iter()
+                    .find(|(_, item)| **item == rustnative_core::NodeId::from_key(key))
+                    .map(|(id, _)| *id)
+            })
+            .expect("the item has a native command id")
+    });
 
     assert!(menu_item_grayed(hwnd, command_id), "disabled until armed");
     harness.press_key(
@@ -1039,6 +1044,7 @@ fn native_commands_drive_shortcuts_and_menu_state() {
 
     harness.click(WindowId::PRIMARY, "arm");
     assert!(!menu_item_grayed(hwnd, command_id), "enabled once armed");
+    assert!(menu_item_grayed(hwnd, off), "an item that is disabled itself stays so");
     harness.press_key(
         WindowId::PRIMARY,
         u32::from(windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F5),

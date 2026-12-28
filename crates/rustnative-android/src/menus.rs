@@ -4,9 +4,10 @@
 //!
 //! The menu is flattened into parallel arrays — each entry naming its
 //! parent, so submenus survive — and rebuilt by the activity when it
-//! changes. Items bound to a command follow it (enabled, checked, and its
-//! shortcut), as on every other backend; choosing one invokes the command,
-//! and choosing a plain item delivers `Event::MenuAction`.
+//! changes. Items bound to a command follow it (enabled, unless the item
+//! itself is not, checked, and its shortcut), as on every other backend;
+//! choosing one invokes the command, and choosing a plain item delivers
+//! `Event::MenuAction`.
 
 use rustnative_core::{CommandId, MenuBar, MenuItem, NodeId};
 
@@ -44,8 +45,11 @@ fn push(
     entries: &mut Vec<Entry>,
 ) {
     let command = item.bound_command();
-    let (enabled, checked, shortcut) =
-        command.and_then(state).unwrap_or((item.is_enabled(), item.is_checked(), None));
+    // A command that nobody declares now is a disabled one.
+    let (offered, checked, shortcut) = command.map_or((true, item.is_checked(), None), |command| {
+        state(command).unwrap_or((false, item.is_checked(), None))
+    });
+    let enabled = offered && item.is_enabled();
     let mut flags = 0;
     if enabled {
         flags |= 1;
@@ -157,6 +161,10 @@ mod platform {
         else {
             return Ok(());
         };
+        // Disabled while the choice was on its way.
+        if entry.flags & 1 == 0 {
+            return Ok(());
+        }
         if let Some(command) = entry.command {
             let focused = registry.windows.get(&window).and_then(|runtime| runtime.input.focused);
             if registry.with_application(|application| {
@@ -199,5 +207,19 @@ mod tests {
         assert_eq!(entries[2].flags & 16, 16);
         assert_eq!(entries[4].parent, -1);
         assert_eq!(entries[4].flags & 1, 0);
+    }
+
+    #[test]
+    fn a_bound_item_is_enabled_while_both_it_and_its_command_are() {
+        const SAVE: CommandId = CommandId::new("test.save");
+        const GONE: CommandId = CommandId::new("test.gone");
+        let bar = MenuBar::new([
+            MenuItem::command("save", "Save", SAVE),
+            MenuItem::command("save-off", "Save", SAVE).enabled(false),
+            MenuItem::command("gone", "Gone", GONE),
+        ]);
+        let entries = flatten(&bar, &|command| (command == SAVE).then_some((true, None, None)));
+        let enabled: Vec<bool> = entries.iter().map(|entry| entry.flags & 1 == 1).collect();
+        assert_eq!(enabled, [true, false, false]);
     }
 }

@@ -593,17 +593,22 @@ fn a_disabled_menu_item_is_not_heard() {
     assert_eq!(choose("open"), "2");
 }
 
-// A bound item is as its command is, which is what every host shows.
+// The item is disabled in this one place: the command still runs from another.
 #[test]
-fn a_menu_item_bound_to_a_command_is_enabled_by_the_command() {
+fn a_disabled_menu_item_does_not_run_its_command() {
     let menu = MenuBar::new([MenuItem::submenu(
         "edit",
         "Edit",
-        [MenuItem::command("edit-copy", "Copy", COPY).enabled(false)],
+        [
+            MenuItem::command("edit-copy", "Copy", COPY).enabled(false),
+            MenuItem::command("edit-copy-too", "Copy", COPY),
+        ],
     )]);
     let window = Window::new("Pane", Size::new(300, 200)).with_menu(menu);
     let mut application = Application::new(Pane::new(()), window);
-    let item = NodeId::from_key("edit-copy");
-    application.dispatch(Event::MenuAction { window: WindowId::PRIMARY, item });
-    assert_eq!(copies(&application), ["1"]);
+    for (item, copied) in [("edit-copy", "0"), ("edit-copy-too", "1"), ("edit-copy", "1")] {
+        let id = NodeId::from_key(item);
+        application.dispatch(Event::MenuAction { window: WindowId::PRIMARY, item: id });
+        assert_eq!(copies(&application), [copied], "{item}");
+    }
 }

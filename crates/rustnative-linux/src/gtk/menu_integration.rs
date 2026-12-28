@@ -73,7 +73,14 @@ fn menu() -> MenuBar {
                 MenuItem::action("file-quit", "Quit").enabled(false),
             ],
         ),
-        MenuItem::submenu("view", "View", [MenuItem::command("view-refresh", "Refresh", REFRESH)]),
+        MenuItem::submenu(
+            "view",
+            "View",
+            [
+                MenuItem::command("view-refresh", "Refresh", REFRESH),
+                MenuItem::command("view-refresh-off", "Refresh", REFRESH).enabled(false),
+            ],
+        ),
     ])
 }
 
@@ -133,15 +140,17 @@ fn a_command_bound_item_follows_its_command() {
         // SAFETY: as above.
         let harness = unsafe { Harness::attach(&mut application) };
         let refresh = NodeId::from_key("view-refresh");
-        let (action, accel) = harness.with_registry(|registry| {
+        let (action, off, accel) = harness.with_registry(|registry| {
             let menu = registry.window_menu(WindowId::PRIMARY).expect("realized");
-            (menu.action_of(refresh).expect("bound"), menu.accel_of(refresh))
+            let off = menu.action_of(NodeId::from_key("view-refresh-off")).expect("bound");
+            (menu.action_of(refresh).expect("bound"), off, menu.accel_of(refresh))
         });
         assert!(!action.is_enabled(), "disabled until armed");
         assert_eq!(accel.as_deref(), Some("F5"), "the shortcut is shown");
 
         harness.click("arm");
         assert!(action.is_enabled(), "enabled once armed");
+        assert!(!off.is_enabled(), "an item that is disabled itself stays so");
         let window = harness.gtk_window(WindowId::PRIMARY).expect("a window");
         WidgetExt::activate_action(&window, &format!("rn.{}", action.name()), None)
             .expect("an action");
