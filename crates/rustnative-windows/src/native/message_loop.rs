@@ -13,17 +13,18 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BN_CLICKED, CBN_CLOSEUP, CBN_SELCHANGE, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, DestroyWindow,
+    BN_CLICKED, CBN_CLOSEUP, CBN_SELCHANGE, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW,
     DispatchMessageW, EN_CHANGE, GetMessageW, LBN_SELCHANGE, MSG, PM_NOREMOVE, PeekMessageW,
-    RegisterClassW, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, TranslateMessage,
-    WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN,
-    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ENABLE, WM_ENDSESSION,
-    WM_HSCROLL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_MOVE, WM_NCCREATE, WM_NOTIFY, WM_PAINT, WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE,
-    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDBLCLK,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
+    RegisterClassW, SIZE_MINIMIZED, SIZE_RESTORED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    TranslateMessage, WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND,
+    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED,
+    WM_DPICHANGED_AFTERPARENT, WM_ENABLE, WM_ENDSESSION, WM_HSCROLL, WM_KEYDOWN, WM_KEYUP,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NOTIFY, WM_PAINT,
+    WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT,
+    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    WNDCLASSW,
 };
 
 use super::container::container_proc;
@@ -45,7 +46,9 @@ use super::win32::{best_effort, ignored_by_contract, informational};
 use super::{CONTAINER_CLASS_NAME, WINDOW_CLASS_NAME, WM_FRAMEWORK_SCHEDULE, WM_MOUSELEAVE};
 use crate::Error;
 use crate::error::NativeContext;
-use crate::native::util::{enable_window, kill_timer, post, post_quit, window_text};
+use crate::native::util::{
+    client_rect, destroy_window, enable_window, kill_timer, post, post_quit, window_text,
+};
 
 /// Whether the loop should keep going after a message, or stop because
 /// `WM_QUIT` was posted.
@@ -492,8 +495,8 @@ pub(crate) fn register_window_classes(instance: HINSTANCE) -> Result<(), Error> 
         instance,
         super::graphics::surface::SURFACE_CLASS_NAME,
         super::graphics::surface::surface_proc,
-    )
-    .map(|_| ())
+    )?;
+    register_window_class(instance, super::ear::EAR_CLASS_NAME, super::ear::ear_proc).map(|_| ())
 }
 
 /// Registers one class, returning its atom — also when an earlier call in
@@ -782,6 +785,13 @@ fn dpi_changed(hwnd: HWND, dpi: u32, suggested: Option<RECT>) {
             )
         } != 0;
         best_effort(moved, "SetWindowPos(WM_DPICHANGED)", "the window keeps its old size");
+    } else if let Some(client) = client_rect(hwnd) {
+        // As many pixels as before unless the host gave it others, which is
+        // another size to lay out for and to tell.
+        let size = (client.right & 0xFFFF) | (client.bottom << 16);
+        // Sent with nothing borrowed.
+        let restored = SIZE_RESTORED as usize;
+        super::rendering::native_controls::send(hwnd, WM_SIZE, restored, size as isize);
     }
     with_runtime(hwnd, |runtime| {
         runtime.renderer.set_dpi(dpi);
@@ -851,6 +861,13 @@ fn window_proc_impl(delivered: &Delivered) -> LRESULT {
             // copied before anything is postponed.
             let suggested = (!suggested.is_null()).then(|| unsafe { *suggested });
             when_free("WM_DPICHANGED", hwnd, move || dpi_changed(hwnd, dpi, suggested));
+            0
+        }
+        // The same for a root in a host's window, once the host was told.
+        WM_DPICHANGED_AFTERPARENT => {
+            when_free("WM_DPICHANGED_AFTERPARENT", hwnd, move || {
+                dpi_changed(hwnd, super::dpi::dpi_of(hwnd), None);
+            });
             0
         }
         // The one place that hears of every dialog, whoever opened it and
@@ -1211,13 +1228,10 @@ fn close(hwnd: HWND) {
         // (With another dialog open over it, that one.)
         let over = with_runtime(hwnd, |runtime| runtime.over.take());
         drop(over);
-        // SAFETY: `hwnd` is the window that asked to close; a stale handle
-        // makes the call fail, which is reported below.
-        //
         // Best effort: the documented failure is `hwnd` not being a window
         // this thread owns, and there is nothing left to report a failure
         // to on a teardown path.
-        let destroyed = unsafe { DestroyWindow(hwnd) } != 0;
+        let destroyed = destroy_window(hwnd);
         best_effort(destroyed, "DestroyWindow", "this is the window's own teardown path");
     }
 }
@@ -1237,6 +1251,7 @@ fn destroyed(hwnd: HWND, runtime: super::context::RuntimeRef) {
     super::modal::forget(hwnd);
     runtime.with(|runtime| {
         runtime.destroyed = true;
+        runtime.ear = None;
         // Before Windows destroys the children with this window.
         runtime.renderer.registry.release_what_outlives_the_window();
         super::animation::release(runtime);

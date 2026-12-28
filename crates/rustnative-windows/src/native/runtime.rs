@@ -65,6 +65,8 @@ pub(crate) struct Runtime {
     pub(crate) animation: AnimationState,
     /// The tray icon, on the primary window — see `native::surfaces`.
     pub(crate) tray: super::surfaces::Tray,
+    /// Hears for a root in a host's window what top-level windows are told.
+    pub(crate) ear: Option<super::ear::Ear>,
 }
 
 impl Runtime {
@@ -597,6 +599,7 @@ impl WindowRegistry {
             input: InputState::default(),
             animation: AnimationState::default(),
             tray: super::surfaces::Tray::default(),
+            ear: None,
         });
 
         let runtime_ptr: *mut Runtime = &raw mut *runtime;
@@ -676,6 +679,9 @@ impl WindowRegistry {
         let runtime =
             self.runtimes.get_mut(&id).expect("just inserted this window's runtime above");
 
+        if embedded {
+            runtime.ear = Some(super::ear::Ear::of(hwnd)?);
+        }
         if let (Some(menu), false) = (&menu, embedded) {
             // The menu builder does not know which window it is building
             // for, so name it here — see `Error::or_context`.

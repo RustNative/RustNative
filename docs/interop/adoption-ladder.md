@@ -91,6 +91,13 @@ loop it does not own would end the host. The same machinery without a parent
 window is **guest-runtime mode** (`WindowsPlatform::with_external`): the
 framework's windows, the host's `main` and loop.
 
+A changed setting (dark mode, text size, motion, the accent) and the session's
+end are sent to top-level windows only. The host need not pass them on: a
+hidden window beside the root hears them. Moved to a monitor of another scale
+with the host's window, the root lays itself out for that scale in the pixels it
+has; give it its new bounds as you answer `WM_DPICHANGED`. A controller is the
+root's while the host's window is the active one.
+
 ## Rung 3: foreign objects
 
 `register_foreign(kind, preferred_size, factory)` on the UI thread;

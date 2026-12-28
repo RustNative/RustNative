@@ -54,7 +54,7 @@ const ENTRIES: [&str; 4] = ["guarded", "guarded_com", "guarded_proc", "guard"];
 /// Host callbacks that are not wrapped: file (relative to `crates/`),
 /// function, whether it is a signal handler (and so must contain no
 /// panicking call), and why.
-const ALLOWED: [(&str, &str, bool, &str); 24] = [
+const ALLOWED: [(&str, &str, bool, &str); 26] = [
     (
         "rustnative-tui/src/term/unix.rs",
         "on_signal",
@@ -102,6 +102,18 @@ const ALLOWED: [(&str, &str, bool, &str); 24] = [
     (
         "rustnative-windows/src/native/embed.rs",
         "hears",
+        false,
+        "a test-only window procedure (cfg(test))",
+    ),
+    (
+        "rustnative-windows/src/native/embed.rs",
+        "collect",
+        false,
+        "a test-only enumeration procedure (cfg(test))",
+    ),
+    (
+        "rustnative-windows/src/native/embed.rs",
+        "told",
         false,
         "a test-only window procedure (cfg(test))",
     ),

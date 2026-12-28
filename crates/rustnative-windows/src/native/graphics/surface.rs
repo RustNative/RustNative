@@ -28,12 +28,12 @@ use rustnative_core::SurfaceId;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ValidateRect;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, HWND_MESSAGE, PostMessageW, SW_HIDE, SetParent, ShowWindow, WM_APP,
-    WM_ERASEBKGND, WM_GETOBJECT, WM_NCDESTROY, WM_PAINT,
+    HWND_MESSAGE, PostMessageW, SW_HIDE, SetParent, ShowWindow, WM_APP, WM_ERASEBKGND,
+    WM_GETOBJECT, WM_NCDESTROY, WM_PAINT,
 };
 
 use crate::native::delivered::Delivered;
-use crate::native::util::within;
+use crate::native::util::{destroy_window, within};
 use crate::native::win32::{best_effort, ignored_by_contract};
 
 /// The registered class name for native-surface windows.
@@ -165,9 +165,9 @@ pub(crate) fn release(hwnd: HWND) {
 }
 
 fn destroy(hwnd: HWND) {
-    // SAFETY: a window of this thread that nothing else holds. Sends
-    // `WM_NCDESTROY`, which drops it from the table; nothing is borrowed.
-    let destroyed = unsafe { DestroyWindow(hwnd) } != 0;
+    // A window of this thread that nothing else holds. Sends `WM_NCDESTROY`,
+    // which drops it from the table; nothing is borrowed.
+    let destroyed = destroy_window(hwnd);
     best_effort(destroyed, "DestroyWindow(surface)", "it was destroyed with its window");
 }
 

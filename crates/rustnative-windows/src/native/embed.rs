@@ -370,10 +370,11 @@ mod tests {
 
     use rustnative_core::{
         Application, Component, ComponentContext, Event, Lifecycle, MemoryStateStore, Node,
-        Persisted, Platform as _, Services, Size, StateChange, StateStore, Window,
+        PanicPolicy, Persisted, Platform as _, Services, Size, StateChange, StateStore, Window,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        PM_REMOVE, PeekMessageW, PostMessageW, SendMessageW, WM_CLOSE, WM_ENDSESSION, WM_QUIT,
+        EnumThreadWindows, GetClassNameW, PM_REMOVE, PeekMessageW, PostMessageW, SendMessageW,
+        WM_CLOSE, WM_DPICHANGED_AFTERPARENT, WM_ENDSESSION, WM_QUIT, WM_SETTINGCHANGE, WM_TIMER,
     };
 
     use super::*;
@@ -489,6 +490,9 @@ mod tests {
     thread_local! {
         /// Whether a [`Draft`] panics once it has written.
         static FAILS: Cell<bool> = const { Cell::new(false) };
+        /// Whether a panic of its would have been contained when a [`Draft`]
+        /// was last told something.
+        static CONTAINED: Cell<Option<bool>> = const { Cell::new(None) };
     }
 
     /// Writes a draft as the application ends, and nowhere before.
@@ -519,6 +523,7 @@ mod tests {
         fn update(&mut self, event: Event) {
             if let Event::Lifecycle(lifecycle) = event {
                 self.heard.borrow_mut().push(lifecycle);
+                CONTAINED.set(rustnative_core::panic::entry_contains());
                 if let Some(text) = &self.text {
                     text.set(&"written at the end".to_owned());
                 }
@@ -757,6 +762,330 @@ mod tests {
                 // As high as the monitor itself, in a host that is not.
                 root.set_bounds(0, 0, 300, height);
                 assert_eq!(mode(root), WindowMode::Full);
+            })
+            .unwrap();
+    }
+
+    /// Catches: a panic in answer to what the root's other window passes on,
+    /// taken for one that ends the application: that window has none to ask.
+    #[test]
+    fn the_applications_policy_is_that_of_the_window_that_hears_for_its_root() {
+        let _lock = super::super::harness::exclusive();
+        let host = super::super::test_support::TestWindow::top_level_class();
+        for (policy, contains) in
+            [(PanicPolicy::ReportAndContinue, true), (PanicPolicy::Terminate, false)]
+        {
+            let heard = Rc::default();
+            let mut application = Application::new(
+                Draft::new(Rc::clone(&heard)),
+                Window::new("draft", Size::new(200, 100)),
+            );
+            application.set_panic_policy(policy);
+            CONTAINED.set(None);
+            let told = |_: &mut EmbeddedRoot<'_>| {
+                tell_top_level_windows(WM_ENDSESSION, 1);
+                assert_eq!(*heard.borrow(), [Lifecycle::Terminating], "{policy:?}");
+                assert_eq!(CONTAINED.get(), Some(contains), "{policy:?}");
+            };
+            crate::WindowsPlatform::new().embed(host.hwnd, &mut application, told).unwrap();
+        }
+    }
+
+    /// Sends `message` as Windows does: to every top-level window of the
+    /// framework's on this thread, shown or not. (The system's own windows on
+    /// it are left alone.)
+    fn tell_top_level_windows(message: u32, wparam: usize) {
+        for window in top_level_windows("Framework") {
+            // SAFETY: a message of the system's without pointers.
+            unsafe { SendMessageW(window, message, wparam, 0) };
+        }
+    }
+
+    /// This thread's top-level windows of a class named like `class`, shown
+    /// or not.
+    fn top_level_windows(class: &str) -> Vec<HWND> {
+        unsafe extern "system" fn collect(hwnd: HWND, found: isize) -> i32 {
+            let mut name = [0_u16; 64];
+            // SAFETY: a live window and a buffer of the length passed;
+            // `found` is the pair below, for the call it was passed to.
+            unsafe {
+                let length = GetClassNameW(hwnd, name.as_mut_ptr(), 64);
+                let name = String::from_utf16_lossy(&name[..usize::try_from(length).unwrap_or(0)]);
+                let (class, windows) = &mut *(found as *mut (&str, Vec<HWND>));
+                if name.contains(*class) {
+                    windows.push(hwnd);
+                }
+            }
+            1
+        }
+        let mut found = (class, Vec::<HWND>::new());
+        // SAFETY: `collect` is called before this returns, with the pointer to
+        // `found`, which nothing else uses until then.
+        unsafe {
+            let thread = windows_sys::Win32::System::Threading::GetCurrentThreadId();
+            EnumThreadWindows(thread, Some(collect), (&raw mut found) as isize);
+        }
+        found.1
+    }
+
+    /// Runs `f` on the runtime of `root`'s tree.
+    fn with_root<R>(
+        root: &EmbeddedRoot<'_>,
+        f: impl FnOnce(&mut super::super::runtime::Runtime) -> R,
+    ) -> R {
+        super::super::context::with_runtime(root.hwnd(), f).unwrap()
+    }
+
+    /// Catches: dark mode, text size and the session's end, which Windows
+    /// tells top-level windows, kept from an application whose only window is
+    /// a child of a host's.
+    #[test]
+    fn a_root_in_a_hosts_window_hears_what_only_top_level_windows_are_told() {
+        use rustnative_core::{Scalar, environment::keys::TEXT_SCALE};
+
+        let host = super::super::test_support::TestWindow::top_level_class();
+        let heard: Rc<RefCell<Vec<Lifecycle>>> = Rc::default();
+        let mut application = Application::new(
+            Draft::new(Rc::clone(&heard)),
+            Window::new("draft", Size::new(200, 100)),
+        );
+        crate::WindowsPlatform::new()
+            .embed(host.hwnd, &mut application, |root| {
+                let scale = |set: Option<Scalar>| {
+                    with_root(root, |runtime| {
+                        runtime.with_application(|application| {
+                            if let Some(set) = set {
+                                application.set_environment(&TEXT_SCALE, set);
+                            }
+                            application.environment_for(WindowId::PRIMARY, &TEXT_SCALE)
+                        })
+                    })
+                };
+                // One that nobody can have set.
+                assert_eq!(scale(Some(Scalar::new(3.0))), Scalar::new(3.0));
+                tell_top_level_windows(WM_SETTINGCHANGE, 0);
+                assert_eq!(scale(None), super::super::host_traits::read().text_scale);
+
+                tell_top_level_windows(WM_ENDSESSION, 1);
+                assert_eq!(*heard.borrow(), [Lifecycle::Terminating], "told once");
+            })
+            .unwrap();
+    }
+
+    /// Catches: an application with a root in a host's window and a window of
+    /// its own, told of the session's end by both.
+    #[test]
+    fn a_root_and_a_window_beside_it_hear_the_session_end_once() {
+        let host = super::super::test_support::TestWindow::top_level_class();
+        let (root, second) = (Rc::default(), Rc::default());
+        let mut application = Application::new(
+            Draft::new(Rc::clone(&root)),
+            Window::new("draft", Size::new(200, 100)),
+        );
+        application.open_window(
+            Draft::new(Rc::clone(&second)),
+            Window::new("second", Size::new(200, 100)),
+            None,
+        );
+        crate::WindowsPlatform::new()
+            .embed(host.hwnd, &mut application, |_| {
+                tell_top_level_windows(WM_ENDSESSION, 1);
+                assert_eq!(*root.borrow(), [Lifecycle::Terminating]);
+                assert_eq!(*second.borrow(), [Lifecycle::Terminating]);
+            })
+            .unwrap();
+    }
+
+    /// Catches: the hidden window left behind by a root that closed, hearing
+    /// for a window that is gone.
+    #[test]
+    fn the_window_that_hears_for_a_root_goes_with_it() {
+        let host = super::super::test_support::TestWindow::top_level_class();
+        let ears = || top_level_windows(super::super::ear::EAR_CLASS_NAME).len();
+        let mut application = Application::new(Empty, Window::new("root", Size::new(200, 100)));
+        crate::WindowsPlatform::new()
+            .embed(host.hwnd, &mut application, |root| {
+                assert_eq!(ears(), 1);
+                let hwnd = root.hwnd();
+                // SAFETY: the live root, and a message without parameters.
+                unsafe { SendMessageW(hwnd, WM_CLOSE, 0, 0) };
+                assert!(!is_window(hwnd), "closed");
+                assert_eq!(ears(), 0, "gone with it, while the host goes on");
+            })
+            .unwrap();
+
+        let mut application = Application::new(Empty, Window::new("root", Size::new(200, 100)));
+        crate::WindowsPlatform::new().embed(host.hwnd, &mut application, |_| ()).unwrap();
+        assert_eq!(ears(), 0, "gone with the run");
+    }
+
+    thread_local! {
+        /// The windows that were told of a changed setting, once for each time.
+        static TOLD: RefCell<Vec<HWND>> = const { RefCell::new(Vec::new()) };
+    }
+
+    unsafe extern "system" fn told(
+        hwnd: HWND,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        _id: usize,
+        _data: usize,
+    ) -> isize {
+        if message == WM_SETTINGCHANGE {
+            TOLD.with_borrow_mut(|told| told.push(hwnd));
+        }
+        // SAFETY: the message unchanged, to the next procedure of the chain.
+        unsafe { windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
+
+    /// Catches: two trees in one host, of which one is told twice what the
+    /// other is not told at all.
+    #[test]
+    fn two_roots_in_one_host_are_each_told_once() {
+        let host = super::super::test_support::TestWindow::top_level_class();
+        let (first, second) = (Rc::default(), Rc::default());
+        let guest = |heard: &Rc<RefCell<Vec<Lifecycle>>>| {
+            Application::new(
+                Draft::new(Rc::clone(heard)),
+                Window::new("draft", Size::new(200, 100)),
+            )
+        };
+        let (mut one, mut other) = (guest(&first), guest(&second));
+        crate::WindowsPlatform::new()
+            .embed(host.hwnd, &mut one, |one| {
+                crate::WindowsPlatform::new()
+                    .embed(host.hwnd, &mut other, |other| {
+                        let mut roots = [one.hwnd(), other.hwnd()];
+                        for root in roots {
+                            // SAFETY: a live window of this thread, and a
+                            // procedure that outlives it.
+                            let watched = unsafe {
+                                windows_sys::Win32::UI::Shell::SetWindowSubclass(
+                                    root,
+                                    Some(told),
+                                    1,
+                                    0,
+                                )
+                            };
+                            assert_ne!(watched, 0);
+                        }
+                        tell_top_level_windows(WM_SETTINGCHANGE, 0);
+                        let mut told = TOLD.take();
+                        told.sort_unstable();
+                        roots.sort_unstable();
+                        assert_eq!(told, roots, "a changed setting");
+
+                        tell_top_level_windows(WM_ENDSESSION, 1);
+                        assert_eq!(*first.borrow(), [Lifecycle::Terminating]);
+                        assert_eq!(*second.borrow(), [Lifecycle::Terminating]);
+                    })
+                    .unwrap();
+            })
+            .unwrap();
+    }
+
+    /// Takes a controller's input, and keeps that and its window's sizes.
+    struct Player {
+        heard: Rc<RefCell<Vec<Event>>>,
+    }
+
+    impl Component for Player {
+        type Props = Rc<RefCell<Vec<Event>>>;
+        type Message = ();
+        fn new(heard: Self::Props) -> Self {
+            Self { heard }
+        }
+        fn props(&self) -> &Self::Props {
+            &self.heard
+        }
+        fn set_props(&mut self, heard: Self::Props) {
+            self.heard = heard;
+        }
+        fn view(&self) -> Node {
+            Node::column("pad", [Node::label("text", "in a host's window")])
+                .with_input(rustnative_core::InputInterest::new().gamepad())
+        }
+        fn update(&mut self, event: Event) {
+            if matches!(event, Event::Gamepad { .. } | Event::WindowResized { .. }) {
+                self.heard.borrow_mut().push(event);
+            }
+        }
+    }
+
+    /// Catches: a tree in a host's window laid out for the scale of the
+    /// monitor it was made on, after its host moved to one of another.
+    #[test]
+    fn a_root_follows_its_host_to_a_monitor_of_another_scale() {
+        use super::super::dpi::force_dpi;
+
+        let host = super::super::test_support::TestWindow::top_level_class();
+        let heard: Rc<RefCell<Vec<Event>>> = Rc::default();
+        let mut application = Application::new(
+            Player::new(Rc::clone(&heard)),
+            Window::new("player", Size::new(300, 150)),
+        );
+        let before = force_dpi(96);
+        crate::WindowsPlatform::new()
+            .embed(host.hwnd, &mut application, |root| {
+                root.set_bounds(0, 0, 300, 150);
+                drop(before);
+                let _now = force_dpi(144);
+                heard.borrow_mut().clear();
+                // SAFETY: the root, and a message without parameters: what
+                // Windows sends it then.
+                unsafe { SendMessageW(root.hwnd(), WM_DPICHANGED_AFTERPARENT, 0, 0) };
+                let resized =
+                    Event::WindowResized { window: WindowId::PRIMARY, size: Size::new(200, 100) };
+                assert_eq!(*heard.borrow(), [resized]);
+                assert_eq!(with_root(root, |runtime| runtime.renderer.scale_dpi()), 144);
+            })
+            .unwrap();
+    }
+
+    /// Catches: a tree in a host's window that gets nothing from a controller,
+    /// because the active window is the host's and never the root.
+    #[test]
+    fn a_root_in_the_active_window_has_the_controller() {
+        use rustnative_core::{GamepadInput, GamepadSource, GamepadState};
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+
+        use super::super::input::gamepad::{GAMEPAD_TIMER_ID, GamepadInputState};
+
+        struct Pad;
+        impl GamepadSource for Pad {
+            fn slots(&self) -> u32 {
+                1
+            }
+            fn poll(&mut self, _slot: u32) -> Option<GamepadState> {
+                Some(GamepadState::new())
+            }
+        }
+
+        let host = super::super::test_support::TestWindow::new_top_level();
+        let heard: Rc<RefCell<Vec<Event>>> = Rc::default();
+        let mut application = Application::new(
+            Player::new(Rc::clone(&heard)),
+            Window::new("player", Size::new(300, 150)),
+        );
+        crate::WindowsPlatform::new()
+            .embed(host.hwnd, &mut application, |root| {
+                with_root(root, |runtime| {
+                    runtime.input.gamepad = GamepadInputState::with_source(Box::new(Pad));
+                });
+                heard.borrow_mut().clear();
+                // SAFETY: a live window of this thread, and a timer's message
+                // to another.
+                unsafe {
+                    SetActiveWindow(host.hwnd);
+                    SendMessageW(root.hwnd(), WM_TIMER, GAMEPAD_TIMER_ID, 0);
+                }
+                let connected = Event::Gamepad {
+                    target: rustnative_core::NodeId::from_key("pad"),
+                    gamepad: 0,
+                    input: GamepadInput::Connected,
+                };
+                assert_eq!(*heard.borrow(), [connected]);
             })
             .unwrap();
     }

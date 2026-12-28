@@ -13,9 +13,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetActiveWindow, GetFocus, SetFocus,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild,
-    IsIconic, IsWindow, KillTimer, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW,
-    PostMessageW, PostQuitMessage,
+    DestroyWindow, GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, IsChild, IsIconic, IsWindow, KillTimer, MB_ICONERROR, MB_OK, MB_SETFOREGROUND,
+    MessageBoxW, PostMessageW, PostQuitMessage,
 };
 
 use super::win32::{ignored_by_contract, informational};
@@ -172,6 +172,14 @@ pub(crate) fn enable_window(hwnd: HWND, enabled: bool) {
 pub(crate) fn kill_timer(hwnd: HWND, timer: usize) {
     // SAFETY: any handle value, and any number.
     ignored_by_contract(unsafe { KillTimer(hwnd, timer) });
+}
+
+/// Destroys `hwnd`, a window of this thread, and what is inside it. Returns
+/// whether it did.
+pub(crate) fn destroy_window(hwnd: HWND) -> bool {
+    // SAFETY: any handle value: one that is null, stale or another thread's
+    // makes it fail.
+    unsafe { DestroyWindow(hwnd) != 0 }
 }
 
 /// Has this thread's message loop end with `code` once its queue is empty.

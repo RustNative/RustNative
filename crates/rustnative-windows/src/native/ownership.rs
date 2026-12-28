@@ -12,6 +12,7 @@
 //! | `HMENU` | `BuiltMenu` until attached, then the window | `build_native_menu` | by the window (attached) or `BuiltMenu`'s drop (not) | `menu::tests::*` |
 //! | COM objects (UIA providers, drop targets, Direct2D, WIC) | `windows` crate smart pointers held by their `Runtime` | on demand | when the last reference drops, before `CoUninitialize` (`OleApartment` outlives the registry) | `uia_integration`, `graphics_integration`, `input_integration` |
 //! | The tray icon | its window | the first `SurfaceCommand` for a tray | with its window; added again on `TaskbarCreated` | `surfaces_integration::native_tray_icon_answers_with_surface_actions` |
+//! | The window that hears for a root in a host's window (`native::ear`) | that root's `Runtime` | with the root | as the root is destroyed, or the runtime's drop | `a_root_in_a_hosts_window_hears_what_only_top_level_windows_are_told` |
 //! | The notification window | a thread of its own, for the process | the first notification | with the process | `the_notification_window_outlives_the_thread_that_asked_for_it` |
 //! | The single-instance mutex and link listener | the running application | `run_application` | its return | `single_instance::tests` |
 //! | A worker's `AppContainer` profile, job, pipes | its `IsolatedWorker` | `spawn` | its drop, which ends the worker first | `a_dropped_worker_leaves_no_container_behind` |

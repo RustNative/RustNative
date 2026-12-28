@@ -15,11 +15,9 @@ use std::rc::Rc;
 
 use rustnative_core::{NodeId, Size};
 use windows_sys::Win32::Foundation::HWND;
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DestroyWindow, HWND_MESSAGE, SW_HIDE, SetParent, ShowWindow,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::{HWND_MESSAGE, SW_HIDE, SetParent, ShowWindow};
 
-use super::util::{is_window, within};
+use super::util::{destroy_window, is_window, within};
 use super::win32::{best_effort, ignored_by_contract};
 use crate::Error;
 use crate::error::NativeContext;
@@ -141,13 +139,8 @@ pub(crate) fn release(hwnd: HWND, ownership: Ownership) {
     }
     match ownership {
         Ownership::Owned => {
-            // SAFETY: an owned foreign object is the framework's to destroy,
-            // exactly once, here.
-            best_effort(
-                unsafe { DestroyWindow(hwnd) } != 0,
-                "DestroyWindow(foreign)",
-                "the object leaks",
-            );
+            // The framework's to destroy, exactly once, here.
+            best_effort(destroy_window(hwnd), "DestroyWindow(foreign)", "the object leaks");
         }
         Ownership::Borrowed => {
             // SAFETY: `hwnd` is live; hiding and reparenting take no

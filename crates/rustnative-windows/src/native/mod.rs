@@ -28,6 +28,7 @@ mod delivered;
 pub(crate) mod dpi;
 #[cfg(test)]
 mod dpi_integration;
+mod ear;
 pub(crate) mod embed;
 #[cfg(test)]
 mod focus_back_integration;

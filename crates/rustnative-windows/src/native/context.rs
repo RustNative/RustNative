@@ -499,9 +499,13 @@ fn current_thread() -> u32 {
 /// "Top-level" means the nearest ancestor (or `hwnd` itself) that is one of
 /// this backend's root windows — which, for a tree embedded in a host's
 /// window (`EmbeddedRoot`), is a child window, not `GA_ROOT`'s answer (the
-/// host's own top-level window, which has no runtime). A window with no
+/// host's own top-level window, which has no runtime). The window that hears
+/// for such a tree (`native::ear`) has its root too. A window with no
 /// such ancestor answers as `GA_ROOT` does.
 pub(crate) fn root_window(hwnd: HWND) -> HWND {
+    if let Some(root) = super::ear::root_of(hwnd) {
+        return root;
+    }
     let mut current = hwnd;
     while !current.is_null() {
         if is_framework_root(current) {

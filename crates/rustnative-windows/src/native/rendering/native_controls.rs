@@ -413,7 +413,7 @@ pub(crate) fn set_read_only(hwnd: HWND, now: bool) {
 }
 
 pub(crate) fn send(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize {
-    // SAFETY: `hwnd` is a live control of this thread; every message sent
+    // SAFETY: `hwnd` is a window of this thread; every message sent
     // through here takes plain values, or a pointer valid for the call.
     unsafe { SendMessageW(hwnd, message, wparam, lparam) }
 }

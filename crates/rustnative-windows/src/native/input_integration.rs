@@ -1012,6 +1012,64 @@ fn native_gamepad_polling_is_opt_in_and_active_window_only() {
     assert!(fixture.take().is_empty(), "an inactive window ignores the controller");
 }
 
+/// Catches: a button or a stick held as the window stops being the active
+/// one, which stays held for the component, its release being nobody's; and a
+/// button pressed for another window taken for one of this window's.
+#[test]
+fn native_what_a_controller_holds_is_let_go_as_its_window_stops_being_active() {
+    use rustnative_core::GamepadAxis;
+
+    struct Pad(Rc<RefCell<GamepadState>>);
+    impl GamepadSource for Pad {
+        fn slots(&self) -> u32 {
+            1
+        }
+        fn poll(&mut self, _slot: u32) -> Option<GamepadState> {
+            Some(self.0.borrow().clone())
+        }
+    }
+
+    let fixture = Fixture::new();
+    let mut application = fixture.application(false);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let top = harness.hwnd(WindowId::PRIMARY);
+    let state = Rc::new(RefCell::new(GamepadState::new()));
+    let shared = state.clone();
+    harness.with_runtime_mut(WindowId::PRIMARY, move |runtime| {
+        runtime.input.gamepad = GamepadInputState::with_source(Box::new(Pad(shared)));
+    });
+    let other = super::test_support::TestWindow::new_top_level();
+    let mut tick = |active: HWND, held: &GamepadState| {
+        // SAFETY: a live top-level window of this thread.
+        unsafe { SetActiveWindow(active) };
+        state.borrow_mut().clone_from(held);
+        harness.send(top, WM_TIMER, GAMEPAD_TIMER_ID, 0);
+        let heard = fixture.take();
+        let heard = heard.iter().map(|event| event.trim_start_matches("gamepad:pad:0:").to_owned());
+        heard.collect::<Vec<_>>()
+    };
+    let rest = GamepadState::new();
+    let south = rest.clone().with_button(GamepadButton::South);
+    let button = |pressed: bool| format!("Button {{ button: South, pressed: {pressed} }}");
+    let stick = |value: f32| {
+        let value = rustnative_core::Scalar::new(value);
+        format!("Axis {{ axis: LeftX, value: {value:?} }}")
+    };
+    tick(top, &rest);
+
+    let both = south.clone().with_axis(GamepadAxis::LeftX, 0.5);
+    assert_eq!(tick(top, &both), [button(true), stick(0.5)]);
+    assert_eq!(tick(other.hwnd, &both), [button(false), stick(0.0)], "let go");
+    assert!(tick(other.hwnd, &both).is_empty(), "once");
+    assert_eq!(tick(other.hwnd, &rest), [""; 0]);
+    assert!(tick(other.hwnd, &both).is_empty(), "the other window's");
+    assert_eq!(tick(top, &both), [stick(0.5)], "the stick is where it is; the button was not ours");
+    assert_eq!(tick(top, &rest), [stick(0.0)]);
+    assert_eq!(tick(top, &south), [button(true)], "pressed here");
+    assert_eq!(tick(top, &rest), [button(false)]);
+}
+
 /// IME composition on a focusable custom container: start, commit (which
 /// also arrives as ordinary text input), and a session ended without a
 /// commit becoming a cancel.

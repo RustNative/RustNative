@@ -107,13 +107,14 @@ fn tell_now(hwnd: HWND, lifecycle: Lifecycle) {
 /// [`tell`], for a message Windows sends to each of the application's
 /// top-level windows: one of them answers for all, so nothing is told twice.
 /// That is the primary window, or the first other one where the primary is a
-/// child of a host's window and hears nothing itself.
+/// child of a host's window; the primary all the same if there is no other,
+/// which its `native::ear` tells.
 pub(crate) fn hear(hwnd: HWND, lifecycle: Lifecycle) {
     when_free("lifecycle", hwnd, move || {
         let speaks = super::runtime::windows_beside(hwnd)
             .into_iter()
             .find(|window| ancestor(*window, GA_ROOT) == *window);
-        if speaks == Some(hwnd) {
+        if speaks.is_none_or(|speaks| speaks == hwnd) {
             tell_now(hwnd, lifecycle);
         }
     });

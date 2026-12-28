@@ -12,12 +12,13 @@
 //!   querying an empty slot is comparatively expensive and should not be
 //!   done every frame.
 //!
-//! Events are delivered only while the window is its thread's active
-//! window: a background window reacting to the controller the person is
-//! using for something else would be a bug, not a feature.
+//! Events are delivered only while the window, or the host's that it is in,
+//! is its thread's active one: a background window reacting to the controller
+//! the person is using for something else would be a bug, not a feature. What
+//! was held as it stopped being active is let go ([`Seen`]).
 
 use rustnative_core::{
-    Event, GamepadAxis, GamepadButton, GamepadPoller, GamepadSource, GamepadState,
+    Event, GamepadAxis, GamepadButton, GamepadInput, GamepadPoller, GamepadSource, GamepadState,
 };
 use windows_sys::Win32::UI::Input::XboxController::{
     XINPUT_GAMEPAD, XINPUT_GAMEPAD_A, XINPUT_GAMEPAD_B, XINPUT_GAMEPAD_BACK,
@@ -26,8 +27,9 @@ use windows_sys::Win32::UI::Input::XboxController::{
     XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_RIGHT_THUMB, XINPUT_GAMEPAD_START,
     XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y, XINPUT_STATE, XInputGetState,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::SetTimer;
+use windows_sys::Win32::UI::WindowsAndMessaging::{GA_ROOT, SetTimer};
 
+use super::super::context::ancestor;
 use super::super::runtime::Runtime;
 use super::super::util::{active_window, kill_timer};
 use super::super::win32::best_effort;
@@ -116,9 +118,63 @@ pub(crate) fn convert(pad: &XINPUT_GAMEPAD) -> GamepadState {
         .with_axis(GamepadAxis::RightTrigger, trigger(pad.bRightTrigger))
 }
 
+/// Controllers as a window is to see them. While it is inactive they are at
+/// rest, so what it was told of as held is let go; which of them there are
+/// it is told once it is active again.
+struct Seen {
+    source: Box<dyn GamepadSource>,
+    active: bool,
+    slots: Vec<Slot>,
+}
+
+#[derive(Clone, Default)]
+struct Slot {
+    connected: bool,
+    /// Whether the window was told so.
+    told: bool,
+    /// What has been held since before the window was active: pressed for
+    /// another window, so not for this one until it is pressed again.
+    elsewhere: Option<GamepadState>,
+}
+
+impl GamepadSource for Seen {
+    fn slots(&self) -> u32 {
+        self.source.slots()
+    }
+
+    fn poll(&mut self, slot: u32) -> Option<GamepadState> {
+        let now = self.source.poll(slot);
+        let index = slot as usize;
+        if self.slots.len() <= index {
+            self.slots.resize(index + 1, Slot::default());
+        }
+        let seen = self.slots.get_mut(index)?;
+        seen.connected = now.is_some();
+        if !self.active {
+            seen.elsewhere = now;
+            return seen.told.then(GamepadState::new);
+        }
+        seen.told = now.is_some();
+        let Some(elsewhere) = seen.elsewhere.take() else { return now };
+        let (mut shown, mut still) = (GamepadState::new(), GamepadState::new());
+        for input in GamepadState::diff(None, Some(&now?), 0.0) {
+            match input {
+                GamepadInput::Button { button, .. } if elsewhere.is_pressed(button) => {
+                    still = still.with_button(button);
+                }
+                GamepadInput::Button { button, .. } => shown = shown.with_button(button),
+                GamepadInput::Axis { axis, value } => shown = shown.with_axis(axis, value.get()),
+                GamepadInput::Connected | GamepadInput::Disconnected => {}
+            }
+        }
+        seen.elsewhere = (still != GamepadState::new()).then_some(still);
+        Some(shown)
+    }
+}
+
 /// One window's controller polling.
 pub(crate) struct GamepadInputState {
-    poller: GamepadPoller<Box<dyn GamepadSource>>,
+    poller: GamepadPoller<Seen>,
     interval: Option<u32>,
 }
 
@@ -140,7 +196,10 @@ impl GamepadInputState {
     /// Polls `source` instead of `XInput` — how the native tests stand in
     /// for a physical controller.
     pub(crate) fn with_source(source: Box<dyn GamepadSource>) -> Self {
-        Self { poller: GamepadPoller::new(source), interval: None }
+        Self {
+            poller: GamepadPoller::new(Seen { source, active: false, slots: Vec::new() }),
+            interval: None,
+        }
     }
 
     /// The current polling interval, or `None` if not polling.
@@ -229,14 +288,18 @@ pub(crate) fn sync_timer(runtime: &mut Runtime) {
 
 /// `WM_TIMER` for [`GAMEPAD_TIMER_ID`].
 pub(crate) fn poll(runtime: &mut Runtime) {
-    let changes = runtime.input.gamepad.poller.poll();
-    let interval = if runtime.input.gamepad.poller.any_connected() {
+    // The root of a tree in a host's window is never the active one itself.
+    let active = active_window() == ancestor(runtime.window, GA_ROOT);
+    let poller = &mut runtime.input.gamepad.poller;
+    poller.source_mut().active = active;
+    let changes = poller.poll();
+    let interval = if poller.source_mut().slots.iter().any(|slot| slot.connected) {
         CONNECTED_INTERVAL_MS
     } else {
         IDLE_INTERVAL_MS
     };
     set_interval(runtime, Some(interval));
-    if changes.is_empty() || active_window() != runtime.window {
+    if changes.is_empty() {
         return;
     }
     let Some(target) = first_interested(runtime) else {
