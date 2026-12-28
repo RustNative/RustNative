@@ -562,6 +562,8 @@ pub struct ComponentContext<'a, M: Send + 'static> {
     pub(super) parent: ComponentId,
     pub(super) generation: u64,
     pub(super) render: u64,
+    /// How many components this one is nested in, itself counted.
+    pub(super) depth: usize,
     pub(super) task_scope: TaskScope,
     pub(super) _message: std::marker::PhantomData<fn(M)>,
 }
@@ -864,6 +866,7 @@ impl<M: Send + 'static> ComponentContext<'_, M> {
     {
         self.tree.render_child_with_props::<C, F>(
             self.parent,
+            self.depth + 1,
             key.into(),
             props,
             self.generation,

@@ -39,8 +39,9 @@ trait ManagedComponent {
         tree: &mut ComponentTree,
         id: ComponentId,
         generation: u64,
+        depth: usize,
         task_scope: TaskScope,
-    ) -> Node;
+    ) -> Box<Node>;
     fn update(&mut self, event: Event);
     fn message_any(&mut self, message: Box<dyn Any>) -> bool;
     fn props_equal(&self, props: &dyn Any) -> bool;
@@ -59,18 +60,20 @@ impl<C: Component> ManagedComponent for C {
         tree: &mut ComponentTree,
         id: ComponentId,
         generation: u64,
+        depth: usize,
         task_scope: TaskScope,
-    ) -> Node {
+    ) -> Box<Node> {
         let render = tree.renders;
         let mut context = ComponentContext::<C::Message> {
             tree,
             parent: id,
             generation,
             render,
+            depth,
             task_scope,
             _message: std::marker::PhantomData,
         };
-        Component::render(self, &mut context)
+        Box::new(Component::render(self, &mut context))
     }
 
     fn update(&mut self, event: Event) {
@@ -125,6 +128,8 @@ impl<C: Component> ManagedComponent for C {
 struct ComponentEntry {
     component: Kept<Box<dyn ManagedComponent>>,
     component_type: std::any::TypeId,
+    /// How many components it is nested in, itself counted: 1 for the root.
+    depth: usize,
     children: HashMap<String, ComponentId>,
     /// The last output. This and `resolved` are boxed: a [`Node`] is large,
     /// and the free places of `components` have room for whole entries.
@@ -235,6 +240,9 @@ pub struct ComponentTree {
     logged_lines: Vec<String>,
     /// How many renders in a row ended before the tree settled.
     unsettled: u32,
+    /// Where the stack was as the running pass over the tree began
+    /// ([`stack_position`]).
+    stack_from: usize,
     services: Kept<Services>,
     theme: Theme,
     /// Each component's key path — the chain of child keys from this tree's
@@ -415,6 +423,7 @@ impl ComponentTree {
             render_errors: Vec::new(),
             logged_lines: Vec::new(),
             unsettled: 0,
+            stack_from: 0,
             services,
             theme,
             // The root's path is the window's state key: chosen by the
@@ -460,6 +469,7 @@ impl ComponentTree {
             ComponentId::ROOT,
             ComponentEntry {
                 component_type: std::any::TypeId::of::<C>(),
+                depth: 1,
                 component: Kept::new("a component", Box::new(root.into_inner())),
                 children: HashMap::new(),
                 view: None,
@@ -519,6 +529,7 @@ impl ComponentTree {
     /// every other component's previous output. With `force`, renders
     /// everything.
     fn render_pass(&mut self, force: bool) -> Result<(), RenderError> {
+        self.stack_from = stack_position();
         let outcome =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.render_settled(force)));
         // Whatever a boundary contained in this pass has what went with it;
@@ -574,7 +585,7 @@ impl ComponentTree {
             self.on_path.clear();
             self.path_children.clear();
             self.dirty.clear();
-            self.root_view = Some(root);
+            self.root_view = Some(*root);
             self.rebuild_node_owners();
             let rendered =
                 self.render_log.iter().map(|record| record.component).collect::<Vec<_>>();
@@ -712,15 +723,20 @@ impl ComponentTree {
         }
     }
 
-    fn render_or_reuse(&mut self, id: ComponentId, generation: u64) -> Node {
+    /// Component `id`'s output for this pass.
+    ///
+    /// This function and those that call each other below it — down the
+    /// components, one in the other — keep no [`Node`] on the stack across
+    /// the call for the next component: it is behind a `Box`, and the work
+    /// before and after that call is in functions of its own, never inlined
+    /// (L3-F31). What a level costs is in `docs/performance/core-costs.md`.
+    fn render_or_reuse(&mut self, id: ComponentId, generation: u64) -> Box<Node> {
         let has_view = self.components.get(&id).is_some_and(|entry| entry.view.is_some());
         let cause = if self.force_pass {
             RenderCause::Forced
         } else if let Some(cause) = has_view.then(|| self.dirty.remove(&id)).flatten() {
             cause
-        } else if let Some(view) =
-            self.components.get(&id).and_then(|entry| entry.view.as_deref().cloned())
-        {
+        } else if let Some(view) = self.last_output(id) {
             if self.on_path.contains(&id) {
                 return self.splice_or_contain(id, view, generation);
             }
@@ -729,15 +745,30 @@ impl ComponentTree {
         } else {
             RenderCause::Initial
         };
+        self.log_render(id, cause);
+        self.render_component(id, generation)
+    }
+
+    #[inline(never)]
+    fn last_output(&self, id: ComponentId) -> Option<Box<Node>> {
+        self.components.get(&id)?.view.clone()
+    }
+
+    #[inline(never)]
+    fn log_render(&mut self, id: ComponentId, cause: RenderCause) {
         let path = self.paths.get(&id).cloned().unwrap_or_default();
         self.render_log.push(RenderRecord { component: id, path, cause });
-        self.render_component(id, generation)
     }
 
     /// [`Self::splice_changed`], for a boundary too: a component below it
     /// that renders on its own fails inside no render of the boundary's, so
     /// its panic is contained here (U36, found by R11's programs).
-    fn splice_or_contain(&mut self, id: ComponentId, view: Node, generation: u64) -> Node {
+    fn splice_or_contain(
+        &mut self,
+        id: ComponentId,
+        view: Box<Node>,
+        generation: u64,
+    ) -> Box<Node> {
         if !self.contains_failures(id) {
             return self.splice_changed(id, view, generation);
         }
@@ -746,20 +777,28 @@ impl ComponentTree {
             Ok(view) => view,
             Err(payload) => {
                 crate::i18n::truncate(depth);
-                self.contain(id, spend(payload));
-                self.mark_dirty(id, RenderCause::Failure);
+                self.contain_spliced(id, payload);
                 self.render_or_reuse(id, generation)
             }
         }
     }
 
+    #[inline(never)]
+    fn contain_spliced(&mut self, id: ComponentId, payload: Payload) {
+        self.contain(id, spend(payload));
+        self.mark_dirty(id, RenderCause::Failure);
+    }
+
     /// The output of a component that is clean itself but has a descendant
     /// that is not: its last output, `view`, with each changed child's new
     /// output spliced in.
-    fn splice_changed(&mut self, id: ComponentId, mut view: Node, generation: u64) -> Node {
-        if let Some(entry) = self.components.get_mut(&id) {
-            entry.used_generation = generation;
-        }
+    fn splice_changed(
+        &mut self,
+        id: ComponentId,
+        mut view: Box<Node>,
+        generation: u64,
+    ) -> Box<Node> {
+        self.mark_generation(id, generation);
         // Only the children that changed: a clean child keeps its place
         // and needs no mark, since only a rendered parent prunes.
         let children = self.path_children.remove(&id).unwrap_or_default();
@@ -767,12 +806,8 @@ impl ComponentTree {
         for (at, child) in children.into_iter().enumerate() {
             // The child's own previous output: what it set on its
             // root itself, as opposed to what this parent added.
-            let previous_root = self.root_of(child);
-            let previous_resolved = self
-                .components
-                .get(&child)
-                .and_then(|entry| entry.resolved.as_deref())
-                .map(|(_, own, _)| (own.is_hidden(), own.item_index()));
+            let previous = self.root_of(child);
+            let resolved = self.resolved_root_of(child);
             let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.render_or_reuse(child, generation)
             }));
@@ -782,50 +817,83 @@ impl ComponentTree {
                 // longer dirty, so it is this component that has to take
                 // them, by rendering again (L3-F2). So it is with this
                 // child, if it panicked once it had its new output.
-                if at > 0 || self.root_of(child) != previous_root {
+                if at > 0 || self.root_of(child) != previous {
                     self.mark_dirty(id, RenderCause::Failure);
                 }
                 std::panic::resume_unwind(payload)
             });
-            let fresh_depth = fresh.depth();
-            if let Some((previous_root, hidden, index)) = previous_root {
-                // Where it was spliced last time, or else where
-                // the visibility walk last found it below this
-                // parent's root: a first splice need not search
-                // the parent's whole output (L3-F30).
-                let known = self.placements.get(&child).cloned().or_else(|| {
-                    let below = &self.above.get(&child)?.path;
-                    let parent = &self.above.get(&id)?.path;
-                    below.strip_prefix(parent.as_slice()).map(<[usize]>::to_vec)
-                });
-                if let Some(path) =
-                    replace_subtree(&mut view, previous_root, fresh, (hidden, index), known)
-                {
-                    deepest = deepest.max(path.len() + fresh_depth);
-                    self.splice_resolved(id, child, previous_root, previous_resolved, &path);
-                    self.place_handed(id, child, &path, &mut view);
-                    self.placements.insert(child, path);
-                } else {
-                    self.drop_resolved(id);
-                }
-            }
+            let below = self.splice_child(id, child, &mut view, fresh, (previous, resolved));
+            deepest = deepest.max(below);
         }
+        self.finish_splicing(id, &mut view, deepest);
+        view
+    }
+
+    #[inline(never)]
+    fn mark_generation(&mut self, id: ComponentId, generation: u64) {
+        if let Some(entry) = self.components.get_mut(&id) {
+            entry.used_generation = generation;
+        }
+    }
+
+    /// Puts `child`'s output `fresh` into `view`, `id`'s, in place of the
+    /// one with the root `previous`; how deep it reaches there.
+    #[inline(never)]
+    fn splice_child(
+        &mut self,
+        id: ComponentId,
+        child: ComponentId,
+        view: &mut Node,
+        fresh: Box<Node>,
+        (previous, resolved): (Option<OwnRoot>, Option<(bool, Option<usize>)>),
+    ) -> usize {
+        let Some((previous_root, hidden, index)) = previous else { return 0 };
+        let fresh_depth = fresh.depth();
+        // Where it was spliced last time, or else where the visibility walk
+        // last found it below this parent's root: a first splice need not
+        // search the parent's whole output (L3-F30).
+        let known = self.placements.get(&child).cloned().or_else(|| {
+            let below = &self.above.get(&child)?.path;
+            let parent = &self.above.get(&id)?.path;
+            below.strip_prefix(parent.as_slice()).map(<[usize]>::to_vec)
+        });
+        let Some(path) = replace_subtree(view, previous_root, *fresh, (hidden, index), known)
+        else {
+            self.drop_resolved(id);
+            return 0;
+        };
+        self.splice_resolved(id, child, previous_root, resolved, &path);
+        self.place_handed(id, child, &path, view);
+        let deepest = path.len() + fresh_depth;
+        self.placements.insert(child, path);
+        deepest
+    }
+
+    #[inline(never)]
+    fn finish_splicing(&mut self, id: ComponentId, view: &mut Node, deepest: usize) {
         // A deeper child spliced into a parent that fit can exceed it;
         // measured where it was spliced, not over the whole output.
         if deepest > Node::MAX_DEPTH {
-            self.cut_too_deep(id, &mut view);
+            self.cut_too_deep(id, view);
             self.drop_resolved(id);
         }
         if let Some(entry) = self.components.get_mut(&id) {
             entry.view = Some(Box::new(view.clone()));
         }
-        view
     }
 
     /// Component `id`'s own output's root, with what it set on it itself.
-    fn root_of(&self, id: ComponentId) -> Option<(NodeId, bool, Option<usize>)> {
+    #[inline(never)]
+    fn root_of(&self, id: ComponentId) -> Option<OwnRoot> {
         let own = self.components.get(&id)?.view.as_deref()?;
         Some((own.id(), own.is_hidden(), own.item_index()))
+    }
+
+    /// What is set on the root of component `id`'s resolved output.
+    #[inline(never)]
+    fn resolved_root_of(&self, id: ComponentId) -> Option<(bool, Option<usize>)> {
+        let (_, own, _) = self.components.get(&id)?.resolved.as_deref()?;
+        Some((own.is_hidden(), own.item_index()))
     }
 
     /// Puts `child`'s re-resolved output into `parent`'s resolved output at
@@ -942,6 +1010,19 @@ impl ComponentTree {
             self.splice_resolved(id, other, was, Some(as_handed), &full);
             self.placements.insert(other, full);
         }
+    }
+
+    /// What stands in `parent`'s output for its child `key`, one component
+    /// too deep: a node with nothing in it, which belongs to no component
+    /// and so takes no key of the parent's.
+    #[inline(never)]
+    fn refuse_child(&mut self, parent: ComponentId, key: &str, limit: usize) -> Node {
+        let component = self.path_of(parent);
+        self.pending_render_errors.push(RenderError::TooDeep { component, limit });
+        let nobody = self.allocate_component_id();
+        let mut node = Node::column(key, []);
+        node.set_id(NodeId::in_component(nobody, key));
+        node
     }
 
     /// Cuts `node`, `id`'s output, at [`Node::MAX_DEPTH`], recording
@@ -1140,16 +1221,35 @@ impl ComponentTree {
     /// child's — so the work is the component's own output, and a
     /// component that did not render costs nothing (L3-F30).
     fn resolved_output(&mut self, id: ComponentId) -> Option<Node> {
-        let rev = self.style_rev;
-        let entry = self.components.get(&id)?;
+        self.resolve_output(id);
+        let (rev, node, _) = self.components.get(&id)?.resolved.as_deref()?;
+        (*rev == self.style_rev).then(|| node.clone())
+    }
+
+    /// Makes `id`'s cached resolved output current, after its children's.
+    fn resolve_output(&mut self, id: ComponentId) {
+        let Some(entry) = self.components.get(&id) else { return };
         crate::perf::visit(1);
-        if let Some((at, node, _)) = entry.resolved.as_deref() {
-            if *at == rev {
-                return Some(node.clone());
-            }
+        let current = entry.resolved.as_deref().is_some_and(|(rev, ..)| *rev == self.style_rev);
+        if current || entry.view.is_none() {
+            return;
         }
-        let view = entry.view.as_deref().cloned()?;
         let children = entry.children.values().copied().collect::<Vec<_>>();
+        for child in &children {
+            self.resolve_output(*child);
+        }
+        self.resolve_from_children(id, children);
+    }
+
+    /// Component `id`'s output resolved, with its children's resolved
+    /// outputs, which are current, in the place of theirs.
+    #[inline(never)]
+    fn resolve_from_children(&mut self, id: ComponentId, children: Vec<ComponentId>) {
+        let rev = self.style_rev;
+        let Some(view) = self.components.get(&id).and_then(|entry| entry.view.as_deref().cloned())
+        else {
+            return;
+        };
         let mut below = HashMap::new();
         let mut known = HashMap::new();
         let handed_as: HashMap<NodeId, (NodeId, (bool, Option<usize>))> = self
@@ -1163,15 +1263,14 @@ impl ComponentTree {
             .collect();
         let mut styled = self.declaring.contains(&id);
         for child in children {
-            let Some(resolved) = self.resolved_output(child) else { continue };
             let Some(entry) = self.components.get(&child) else { continue };
-            let (Some(own), Some((_, _, child_styled))) =
+            let (Some(own), Some((_, resolved, child_styled))) =
                 (entry.view.as_deref(), entry.resolved.as_deref())
             else {
                 continue;
             };
             styled |= *child_styled;
-            below.insert(own.id(), (resolved, (own.is_hidden(), own.item_index())));
+            below.insert(own.id(), (resolved.clone(), (own.is_hidden(), own.item_index())));
             // Where it sits in this output, for a child whose output this
             // component passed into another child's (content handed to a
             // container): the walk below stops at that other child.
@@ -1203,9 +1302,8 @@ impl ComponentTree {
             view
         };
         if let Some(entry) = self.components.get_mut(&id) {
-            entry.resolved = Some(Box::new((rev, resolved.clone(), styled)));
+            entry.resolved = Some(Box::new((rev, resolved, styled)));
         }
-        Some(resolved)
     }
 
     fn env_at<T: EnvValue>(&self, owner: Option<ComponentId>, key: &EnvKey<T>) -> T {
@@ -2178,17 +2276,10 @@ impl ComponentTree {
     /// move the same allocation to a `.to_owned()` at the call site with no
     /// net reduction, since `ComponentContext::child_with_props` already
     /// produces an owned `String` via `key.into()` before this is reached.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "the key is stored as an owned `String` on every path, as said above"
-    )]
-    #[allow(
-        clippy::expect_used,
-        reason = "an invariant this runtime itself just \n    /// established, not a condition an application can trigger — see \n    /// `crate::component::RenderError` for the line this crate draws between the two"
-    )]
     pub(crate) fn render_child_with_props<C, F>(
         &mut self,
         parent: ComponentId,
+        depth: usize,
         key: String,
         props: C::Props,
         generation: u64,
@@ -2198,8 +2289,47 @@ impl ComponentTree {
         C: Component,
         F: FnOnce(C::Props) -> C,
     {
+        match self.place_child::<C, F>(parent, depth, key, props, generation, constructor) {
+            Ok(id) => *self.render_or_reuse(id, generation),
+            Err(refused) => *refused,
+        }
+    }
+
+    /// Makes `parent`'s child `key`, or gives the one there is its new
+    /// props: all of a child's composition but its render. An error is the
+    /// node that stands for a child refused.
+    #[inline(never)]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "the key is stored as an owned `String` on every path, as said above"
+    )]
+    #[allow(
+        clippy::expect_used,
+        reason = "an invariant this runtime itself just established, not a condition an application \
+                  can trigger: see `crate::component::RenderError` for the line this crate draws \
+                  between the two"
+    )]
+    fn place_child<C, F>(
+        &mut self,
+        parent: ComponentId,
+        depth: usize,
+        key: String,
+        props: C::Props,
+        generation: u64,
+        constructor: F,
+    ) -> Result<ComponentId, Box<Node>>
+    where
+        C: Component,
+        F: FnOnce(C::Props) -> C,
+    {
         let props = Kept::new("a component's props", props);
         let constructor = Kept::new("a component's constructor", constructor);
+        // Before anything of it is made: a render and a splice recurse once
+        // for each component one is nested in, through the application's
+        // own code, and a stack overflow ends the process (L3-F31).
+        if depth > Node::MAX_DEPTH || self.stack_used() > RENDER_STACK {
+            return Err(Box::new(self.refuse_child(parent, &key, depth - 1)));
+        }
         if !self.composed.entry(parent).or_default().insert(key.clone()) {
             let component = self.path_of(parent);
             self.pending_render_errors
@@ -2240,6 +2370,7 @@ impl ComponentTree {
                 ComponentEntry {
                     component: Kept::new("a component", Box::new(component.into_inner())),
                     component_type: std::any::TypeId::of::<C>(),
+                    depth,
                     children: HashMap::new(),
                     view: None,
                     node_ids: HashMap::new(),
@@ -2283,23 +2414,56 @@ impl ComponentTree {
 
             self.pending_children.entry(parent).or_default().insert(key.clone(), id);
         }
-
-        self.render_or_reuse(id, generation)
+        Ok(id)
     }
 
+    /// How much of the stack is in use since the pass over the tree began.
+    fn stack_used(&self) -> usize {
+        self.stack_from.saturating_sub(stack_position())
+    }
+
+    fn render_component(&mut self, id: ComponentId, generation: u64) -> Box<Node> {
+        let (mut entry, task_scope) = self.begin_render(id, generation);
+        let render = self.renders;
+        // Messages become text against this component's locale; showing one
+        // is reading the locale (`crate::i18n`).
+        let depth = crate::i18n::depth();
+        self.enter_locale(id);
+        // Keys this render interns are rendered keys, reclaimable once no
+        // tree holds them; any other is pinned (`crate::identity`, U32).
+        let rendering = crate::identity::Rendering::enter();
+        let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            entry.component.render(self, id, generation, entry.depth, task_scope)
+        }));
+        drop(rendering);
+        match rendered {
+            Ok(mut node) => {
+                self.finish_render(id, entry, &mut node, generation, render);
+                node
+            }
+            Err(payload) => {
+                self.composed.remove(&id);
+                self.abandon_render(id, entry, depth);
+                std::panic::resume_unwind(payload);
+            }
+        }
+    }
+
+    /// Takes component `id`'s entry out of the map for its render, and
+    /// clears what only its last render said.
+    #[inline(never)]
     #[allow(
         clippy::expect_used,
-        reason = "an invariant this runtime itself just established, not a condition an application can \
-    /// trigger — see `crate::component::RenderError` for the line this crate draws between \
-    /// the two"
+        reason = "an invariant this runtime itself just established, not a condition an application \
+                  can trigger: see `crate::component::RenderError` for the line this crate draws \
+                  between the two"
     )]
-    fn render_component(&mut self, id: ComponentId, generation: u64) -> Node {
+    fn begin_render(&mut self, id: ComponentId, generation: u64) -> (ComponentEntry, TaskScope) {
         let mut entry =
             self.components.remove(&id).expect("component tree entry must exist while rendering");
 
         entry.used_generation = generation;
         self.renders += 1;
-        let render = self.renders;
         let task_scope = entry.task_scope.clone();
         self.pending_children.insert(id, entry.children.clone());
         self.composed.remove(&id);
@@ -2313,35 +2477,36 @@ impl ComponentTree {
         if let Some(previous) = self.provided.remove(&id) {
             self.provided_previous.insert(id, previous);
         }
-        // Messages become text against this component's locale; showing one
-        // is reading the locale (`crate::i18n`).
+        (entry, task_scope)
+    }
+
+    #[inline(never)]
+    fn enter_locale(&self, id: ComponentId) {
         let locale = self.env_at(Some(id), &crate::environment::keys::LOCALE);
-        let depth = crate::i18n::depth();
         crate::i18n::enter(
             locale,
             self.services.catalogues().cloned(),
             self.services.locale_service(),
         );
-        // Keys this render interns are rendered keys, reclaimable once no
-        // tree holds them; any other is pinned (`crate::identity`, U32).
-        let rendering = crate::identity::Rendering::enter();
-        let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            entry.component.render(self, id, generation, task_scope)
-        }));
-        drop(rendering);
+    }
+
+    /// Takes in what component `id`'s render made, `node`, and lets the
+    /// children go that it did not compose.
+    #[inline(never)]
+    fn finish_render(
+        &mut self,
+        id: ComponentId,
+        mut entry: ComponentEntry,
+        node: &mut Node,
+        generation: u64,
+        render: u64,
+    ) {
         self.composed.remove(&id);
-        let mut node = match rendered {
-            Ok(node) => node,
-            Err(payload) => {
-                self.abandon_render(id, entry, depth);
-                std::panic::resume_unwind(payload);
-            }
-        };
         if crate::i18n::leave() {
             let _ = self.read_env(id, &crate::environment::keys::LOCALE);
         }
         // Before any pass recurses through it (L3-F8).
-        self.cut_too_deep(id, &mut node);
+        self.cut_too_deep(id, node);
         // What this component provides below it changed a value styles
         // resolve against: the resolved outputs below it may be stale, and
         // only those (its own is resolved again, since it rendered; its
@@ -2358,7 +2523,7 @@ impl ComponentTree {
         }
         let mut node_ids = HashMap::new();
         let mut repeated = Vec::new();
-        scope_component_node_ids(id, &mut node, &mut node_ids, &mut repeated);
+        scope_component_node_ids(id, node, &mut node_ids, &mut repeated);
         for local in repeated {
             let component = self.path_of(id);
             let key = local.local_key().unwrap_or_default();
@@ -2372,7 +2537,7 @@ impl ComponentTree {
             .flat_map(|children| children.values())
             .filter_map(|child| self.components.get(child)?.view.as_deref().map(Node::id))
             .collect::<HashSet<_>>();
-        let (declares, reached, widths) = walk_own(&node, &child_roots);
+        let (declares, reached, widths) = walk_own(node, &child_roots);
         self.set_breakpoints(id, widths);
         if declares {
             self.declaring.insert(id);
@@ -2413,7 +2578,6 @@ impl ComponentTree {
             self.mark_dirty(id, RenderCause::Failure);
             std::panic::resume_unwind(payload);
         }
-        node
     }
 
     /// Undoes what [`Self::render_component`] started when the render
@@ -2426,6 +2590,7 @@ impl ComponentTree {
     /// stays cleared until it renders successfully again: while it keeps
     /// failing, its commands are not offered and a store change does not
     /// mark it (it is dirty anyway, so the next pass renders it).
+    #[inline(never)]
     fn abandon_render(&mut self, id: ComponentId, entry: ComponentEntry, depth: usize) {
         crate::i18n::truncate(depth);
         self.pending_effects.remove(&id);
@@ -2686,15 +2851,9 @@ impl ComponentTree {
     /// neither may outlive its owner. A callback that panics does not stop
     /// the rest; the panics are left in `failures`.
     fn teardown(&mut self, id: ComponentId, failures: &mut Failures, contains: bool) {
-        let Some(mut entry) = self.components.remove(&id) else {
+        let Some(mut entry) = self.begin_teardown(id, failures, contains) else {
             return;
         };
-        self.note_removed(id, &entry);
-        self.paths.remove(&id);
-        self.forget(id);
-        self.animation_requests.borrow_mut().push_back(AnimationRequest::CancelOwner(id));
-        entry.task_scope.cancel_all();
-        Self::dispose_effects(&mut entry, failures, contains);
         let mut children = entry.children.values().copied().collect::<Vec<_>>();
         children.sort_unstable();
         for child in children {
@@ -2703,9 +2862,29 @@ impl ComponentTree {
         Self::unmount(&mut entry, failures, contains);
     }
 
+    /// Takes component `id` out of the tree, before its children go: they
+    /// are still its own, and so is what it had running.
+    #[inline(never)]
+    fn begin_teardown(
+        &mut self,
+        id: ComponentId,
+        failures: &mut Failures,
+        contains: bool,
+    ) -> Option<ComponentEntry> {
+        let mut entry = self.components.remove(&id)?;
+        self.note_removed(id, &entry);
+        self.paths.remove(&id);
+        self.forget(id);
+        self.animation_requests.borrow_mut().push_back(AnimationRequest::CancelOwner(id));
+        entry.task_scope.cancel_all();
+        Self::dispose_effects(&mut entry, failures, contains);
+        Some(entry)
+    }
+
     /// Ends `entry`'s component: its `unmounted`, and then its own drop,
     /// which is its code too. Whatever the one does, the other runs, and a
     /// panic of either is its component's, left in `failures`.
+    #[inline(never)]
     fn unmount(entry: &mut ComponentEntry, failures: &mut Failures, contains: bool) {
         failures.extend(crate::panic::catch(contains, || entry.component.unmounted()).err());
         failures.extend(entry.component.release(contains));
@@ -2764,6 +2943,25 @@ pub(crate) const PUMP_BUDGET: std::time::Duration = std::time::Duration::from_mi
 /// The most passes one [`ComponentTree::pump_tasks`] makes, for a clock
 /// that does not move while it polls ([`crate::ManualExecutor`]).
 pub(crate) const PUMP_PASSES: usize = 64;
+
+/// How much of the stack the components of one pass may take, one nested in
+/// the other. The smallest stack a tree is rendered on is 1 MiB: the main
+/// thread of a Windows program and of an iPhone's, and a WebAssembly
+/// module's. What is left is for the backend's frames above the pass, for
+/// what the last component does, and for the unwinding of a panic of its.
+const RENDER_STACK: usize = 768 * 1024;
+
+/// Where on its stack this thread is: an address near the top of it, which
+/// is only ever compared (stacks grow downwards wherever Rust has a `std`).
+#[inline(never)]
+fn stack_position() -> usize {
+    let here = 0_u8;
+    std::ptr::from_ref(std::hint::black_box(&here)).addr()
+}
+
+/// The root of an output as its own component left it: its id, whether it is
+/// hidden, and its place in a list.
+type OwnRoot = (NodeId, bool, Option<usize>);
 
 /// The most times one render goes over the tree before what is still
 /// stale waits for the next one ([`RenderError::Unsettled`]). As many as a

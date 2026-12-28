@@ -52,6 +52,18 @@ measured by bisection at 256 levels: a render needed 1,039 KiB and a layout
 655 KiB, so at 128 levels a render takes about half of 1 MiB and a layout about
 a third.
 
+Components nest too, and a render recurses through each, the application's own
+`render` included. A debug build takes about 7 KiB for a component and 13 KiB for
+a boundary with a component in it. So as well as `Node::MAX_DEPTH` components in
+one another there is a limit in bytes: a component's child is refused, with the
+same `RenderError::TooDeep`, once its ancestors have taken 768 KiB of the stack.
+That is three quarters of 1 MiB, the smallest stack a tree is rendered on (the
+main thread of a Windows program and of an iPhone's, and a WebAssembly module's);
+the rest is for the backend's frames above the render, for what the last component
+does, and for a panic's unwinding. In a debug build it lets 103 small components
+nest, or 56 boundaries with one in each. Adding, updating, styling, and removing
+such a chain takes no more.
+
 ## Worst-case time
 
 Measured while other builds loaded the machine, so these times are upper

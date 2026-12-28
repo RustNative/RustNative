@@ -1420,6 +1420,11 @@ impl Node {
     /// it out about a third, leaving room for a backend's own frames
     /// (`docs/performance/core-costs.md`, `tests/depth.rs`). Real screens
     /// are tens of levels deep.
+    ///
+    /// No more components than this nest in one another either, whatever
+    /// they render: a render recurses through each of them, and takes more
+    /// of the stack for one than for a level of nodes. So it stops earlier,
+    /// with the same error, once they have taken three quarters of 1 MiB.
     pub const MAX_DEPTH: usize = crate::semantics::MAX_LEVELS;
 
     /// How many levels deep this tree is: 1 for a node with no children.

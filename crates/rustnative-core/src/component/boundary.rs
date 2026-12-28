@@ -131,11 +131,13 @@ impl<C: Component> Component for Boundary<C> {
             let depth = crate::i18n::depth();
             let props = self.props.props.clone();
             let contains = self.state.borrow().policy != SupervisionPolicy::Escalate;
+            // On the heap: a subtree of boundaries passes here once for each
+            // of them (L3-F31).
             let rendered = crate::panic::catch(contains, || {
-                context.child_with_props("content", props, C::new)
+                Box::new(context.child_with_props("content", props, C::new))
             });
             match rendered {
-                Ok(node) => return node,
+                Ok(node) => return *node,
                 Err(payload) => {
                     crate::i18n::truncate(depth);
                     let policy = context.tree.contain(context.parent, panic_message(&*payload));

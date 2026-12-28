@@ -110,10 +110,17 @@ pub enum RenderError {
     /// levels. The output is cut at that depth (containers there keep no
     /// children), so what fits stays on screen and no later pass recurses
     /// past the limit.
+    ///
+    /// Or components nested in one another as deep as the stack of the
+    /// smallest main thread allows: at most as many as levels of nodes, and
+    /// fewer where each takes much of it, as in a debug build. The child
+    /// that would have been one too many is not made; an empty container
+    /// stands in its place.
     TooDeep {
-        /// The component whose output was cut.
+        /// The component whose output was cut, or whose child was refused.
         component: String,
-        /// The most levels a tree may nest.
+        /// How many levels it nested: the most a tree may, or as many
+        /// components as were in one another.
         limit: usize,
     },
 }
