@@ -514,6 +514,15 @@ A response that breaks off is an error on every host, never the part of it
 that came. `WinHttp` also refuses one that names both a `Content-Length` and a
 `Transfer-Encoding`, since nothing there tells whether all of it came.
 
+`WinHttp` signs in nowhere by itself: a server's 401 or a proxy's 407 is the
+application's to answer. (Migration, 2026-12: Windows answered Negotiate and
+NTLM with the account of the person at the machine: by its documentation to
+servers of the local intranet, and in our test on one machine to a proxy too.
+Behind a proxy that wants such a sign-in, requests now end with its 407; there
+is no way yet to ask for the old answer.) Of a 407 to an `https` request the
+application gets the status and the headers, not the text. A proxy that refuses
+with a chunked answer ends the request in an error (WinHTTP's 12152).
+
 A client that has any pins connects only to hosts written plainly: ASCII
 letters, digits, `-`, `_` and `.`, or an IP address. Another spelling
 (`api%2Eexample.com`, full-width letters) could reach a pinned host without

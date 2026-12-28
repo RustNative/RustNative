@@ -18,7 +18,9 @@
 //! off is an error ([`expected_length`]); its response
 //! limit ends the read with an error; and redirects are followed here, not
 //! by `WinHTTP`, as [`HttpRequest::redirected`] says: at most `MAX_REDIRECTS`, never from `https` to `http`, and
-//! without credential headers to another origin. Headers reach `WinHttpAddRequestHeaders` already
+//! without credential headers to another origin. A 401 or a proxy's 407 is the
+//! application's to answer, as on the other hosts: Windows signs in nowhere by
+//! itself. Headers reach `WinHttpAddRequestHeaders` already
 //! checked by [`HttpRequest::header`], so none carries a line break
 //! (`L6-F5`).
 
@@ -42,10 +44,11 @@ use windows_sys::Win32::Networking::WinHttp::{
     WINHTTP_CALLBACK_STATUS_HANDLE_CREATED, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
     WINHTTP_CALLBACK_STATUS_READ_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
     WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE,
-    WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE,
-    WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_OPTION_CONNECT_TIMEOUT, WINHTTP_OPTION_CONTEXT_VALUE,
-    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
-    WINHTTP_OPTION_RECEIVE_TIMEOUT, WINHTTP_OPTION_RESOLVE_TIMEOUT, WINHTTP_OPTION_SEND_TIMEOUT,
+    WINHTTP_DISABLE_AUTHENTICATION, WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_ASYNC,
+    WINHTTP_FLAG_SECURE, WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_OPTION_CONNECT_TIMEOUT,
+    WINHTTP_OPTION_CONTEXT_VALUE, WINHTTP_OPTION_DISABLE_FEATURE,
+    WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, WINHTTP_OPTION_RECEIVE_TIMEOUT,
+    WINHTTP_OPTION_RESOLVE_TIMEOUT, WINHTTP_OPTION_SEND_TIMEOUT,
     WINHTTP_OPTION_SERVER_CERT_CONTEXT, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RAW_HEADERS_CRLF,
     WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect,
     WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpQueryOption,
@@ -571,8 +574,13 @@ fn exchange(
     )?;
     // Redirects are followed by `send`, which applies the policy (limit,
     // no downgrade, no credentials to another origin) that `WinHTTP`'s own
-    // following does not (it resends added headers to any host).
-    set_option(&handle, WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_DISABLE_REDIRECTS)?;
+    // following does not (it resends added headers to any host). And `WinHTTP`
+    // answers no server and no proxy that asks for a sign-in: on loopback, and
+    // by its documentation on the local intranet, it did so with the Windows
+    // account, unasked, and where it could not send the body again the
+    // application got an error in place of the 401.
+    let off = WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_AUTHENTICATION;
+    set_option(&handle, WINHTTP_OPTION_DISABLE_FEATURE, off)?;
     set_timeouts(&handle, deadline)?;
     if !headers.is_empty() {
         let headers = headers.iter().fold(String::new(), |mut all, (name, value)| {
@@ -713,6 +721,9 @@ fn next_hop(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows_sys::Win32::Networking::WinHttp::{
+        WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY,
+    };
 
     // Review A13: only the first host was asked about. Decided here, since
     // a pinned host is one with a certificate, which loopback has not.
@@ -845,9 +856,22 @@ ok",
         assert!(seen.starts_with("POST /echo") && seen.contains("X-Client: rustnative"), "{seen}");
     }
 
+    /// Whether `request` has its head and the body that announces.
+    fn whole(request: &[u8]) -> bool {
+        let Some(head) = request.windows(4).position(|window| window == b"\r\n\r\n") else {
+            return false;
+        };
+        let length = String::from_utf8_lossy(&request[..head]).lines().find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.eq_ignore_ascii_case("content-length").then(|| value.trim().parse().ok())?
+        });
+        request.len() - head - 4 >= length.unwrap_or(0_usize)
+    }
+
     /// A server that answers `count` connections, the `n`th with
-    /// `answer(port, n)`, and returns every request head it read. A test
-    /// that stops early connects the rest itself (`finish`).
+    /// `answer(port, n)`, and returns every request it read, its body too: a
+    /// connection closed with bytes unread is reset, and the answer with it.
+    /// A test that stops early connects the rest itself (`finish`).
     fn serve(
         count: usize,
         answer: impl Fn(u16, usize) -> Vec<u8> + Send + 'static,
@@ -862,7 +886,7 @@ ok",
                 let Ok((mut stream, _)) = listener.accept() else { break };
                 let mut request = Vec::new();
                 let mut buffer = [0_u8; 1024];
-                while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+                while !whole(&request) {
                     let read = stream.read(&mut buffer).unwrap_or(0);
                     if read == 0 {
                         break;
@@ -906,6 +930,95 @@ ok",
         assert!(refused.is_err());
         let seen = finish(port, 1, server).join("");
         assert!(!seen.contains("X-Injected"), "{seen}");
+    }
+
+    /// The status, whether the header with the scheme is there, and the text.
+    type Asked = (u16, bool, String);
+
+    /// What the application gets, or the error's words, when `url` with `body`
+    /// is answered with `status` and `scheme`, by the server or by a proxy;
+    /// and the start of each request that one saw. `{port}` in `url` is its.
+    fn asked_to_sign_in(
+        status: u16,
+        scheme: &'static str,
+        url: &str,
+        body: &str,
+    ) -> (Result<Asked, String>, Vec<String>) {
+        let header = if status == 407 { "Proxy-Authenticate" } else { "WWW-Authenticate" };
+        let (port, server) = serve(3, move |_, _| {
+            format!("HTTP/1.1 {status} Who\r\n{header}: {scheme}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nwhy?").into_bytes()
+        });
+        // The proxy is this session's alone, and the server itself.
+        let (agent, proxy) = (wide("test"), wide(&format!("127.0.0.1:{port}")));
+        let (kind, by) = if status == 407 {
+            (WINHTTP_ACCESS_TYPE_NAMED_PROXY, proxy.as_ptr())
+        } else {
+            (WINHTTP_ACCESS_TYPE_NO_PROXY, std::ptr::null())
+        };
+        // SAFETY: nul-terminated agent and proxy, live for the call.
+        let session = Handle::new(
+            unsafe { WinHttpOpen(agent.as_ptr(), kind, by, std::ptr::null(), WINHTTP_FLAG_ASYNC) },
+            "WinHttpOpen",
+        )
+        .unwrap();
+        let url = url.replace("{port}", &port.to_string());
+        let request =
+            HttpRequest::new(rustnative_core::Method::Post, url).body(body.as_bytes().to_vec());
+        let deadline = request.deadline_from(Instant::now());
+        let outcome =
+            send_through(&session, &CertificatePins::new(), &request, deadline).map(|answer| {
+                let mut headers = answer.headers().iter();
+                let named = headers.any(|(name, by)| name == header && by == scheme);
+                (answer.status(), named, String::from_utf8_lossy(answer.body_bytes()).into_owned())
+            });
+        let seen = finish(port, 3, server);
+        // Not printed whole: a sign-in would be in it.
+        let signed = |request: &String| request.to_ascii_lowercase().contains("authorization");
+        assert!(!seen.iter().any(signed), "{status} {scheme}, {body:?}: signed in unasked");
+        let starts = seen
+            .iter()
+            .filter_map(|it| it.lines().next())
+            .map(|line| line.replace(&port.to_string(), "PORT"));
+        (outcome.map_err(|error| error.to_string()), starts.collect())
+    }
+
+    // Found by the trial for `win-pins-early`: `WinHTTP` answered Negotiate and
+    // NTLM with the Windows account, unasked, and a request with a body failed
+    // with `ERROR_WINHTTP_RESEND_REQUEST` in place of the 401.
+    #[test]
+    fn a_sign_in_that_is_asked_for_is_the_applications_to_answer() {
+        for scheme in ["Negotiate", "NTLM", "Basic realm=\"x\""] {
+            // The proxy is asked for 127.1, a form of 127.0.0.1 that `WinHTTP`
+            // does not know for one: for that it asks no proxy.
+            for (status, url, line) in [
+                (401, "http://127.0.0.1:{port}/private", "POST /private HTTP/1.1"),
+                (407, "http://127.1:{port}/private", "POST http://127.1:PORT/private HTTP/1.1"),
+            ] {
+                for body in ["", "a body"] {
+                    let (outcome, seen) = asked_to_sign_in(status, scheme, url, body);
+                    assert_eq!(
+                        outcome,
+                        Ok((status, true, "why?".to_owned())),
+                        "{status} {scheme}, body {body:?}"
+                    );
+                    assert_eq!(seen, [line], "{status} {scheme}, body {body:?}");
+                }
+            }
+        }
+    }
+
+    // The 407 is the answer to `WinHTTP`'s own CONNECT here. It keeps the text
+    // that came with it to itself.
+    #[test]
+    fn a_proxys_sign_in_for_a_secure_request_is_the_applications_to_answer() {
+        for scheme in ["Negotiate", "NTLM", "Basic realm=\"x\""] {
+            for body in ["", "a body"] {
+                let url = "https://private.example/private";
+                let (outcome, seen) = asked_to_sign_in(407, scheme, url, body);
+                assert_eq!(outcome, Ok((407, true, String::new())), "{scheme}, body {body:?}");
+                assert_eq!(seen, ["CONNECT private.example:443 HTTP/1.1"], "{scheme}, {body:?}");
+            }
+        }
     }
 
     #[test]
@@ -1226,7 +1339,6 @@ ok",
         status: &'static str,
         count: usize,
     ) -> (Result<HttpResponse, ServiceError>, Vec<String>) {
-        use windows_sys::Win32::Networking::WinHttp::WINHTTP_ACCESS_TYPE_NAMED_PROXY;
         let (port, proxy) = serve(count, move |_, _| {
             format!("HTTP/1.1 {status}\r\nContent-Length: 4\r\nConnection: close\r\n\r\nwhy?")
                 .into_bytes()
