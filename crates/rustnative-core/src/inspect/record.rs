@@ -518,6 +518,8 @@ pub(crate) struct Recorder {
     pub(crate) started: Duration,
     policy: RecordingPolicy,
     pub(crate) inputs: Vec<RecordedInput>,
+    /// The most it keeps; [`MAX_RECORDED_INPUTS`] but in a test.
+    pub(crate) limit: usize,
     pub(crate) dropped: u64,
 }
 
@@ -530,7 +532,7 @@ pub(crate) const fn types(key: KeyCode, modifiers: KeyModifiers) -> bool {
 
 impl Recorder {
     pub(crate) fn new(started: Duration, policy: RecordingPolicy) -> Self {
-        Self { started, policy, inputs: Vec::new(), dropped: 0 }
+        Self { started, policy, inputs: Vec::new(), limit: MAX_RECORDED_INPUTS, dropped: 0 }
     }
 
     pub(crate) fn reveals(&self, node: Option<&NodeRef>) -> bool {
@@ -648,11 +650,24 @@ impl Recorder {
 /// when made [`Self::with_bodies`], and a failure's text only when made
 /// [`Self::with_error_text`]. At most [`MAX_RECORDED_EXCHANGES`]
 /// between [`Self::take`]s.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct HttpTape {
     exchanges: Arc<Lock<Vec<RecordedHttp>>>,
     bodies: bool,
     error_text: bool,
+    /// The most it keeps; [`MAX_RECORDED_EXCHANGES`] but in a test.
+    limit: usize,
+}
+
+impl Default for HttpTape {
+    fn default() -> Self {
+        Self {
+            exchanges: Arc::default(),
+            bodies: false,
+            error_text: false,
+            limit: MAX_RECORDED_EXCHANGES,
+        }
+    }
 }
 
 impl HttpTape {
@@ -750,10 +765,45 @@ impl HttpService for RecordingHttp {
             },
         };
         let mut exchanges = self.tape.exchanges.lock();
-        if exchanges.len() < MAX_RECORDED_EXCHANGES {
+        if exchanges.len() < self.tape.limit {
             exchanges.push(recorded);
         }
         drop(exchanges);
         result
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a failed expectation in a test is the test failing")]
+mod tests {
+    use super::*;
+
+    struct Answers;
+
+    #[async_trait::async_trait]
+    impl HttpService for Answers {
+        async fn execute(&self, _: HttpRequest) -> Result<HttpResponse, ServiceError> {
+            Ok(HttpResponse::new(200, Vec::new(), Vec::new()))
+        }
+    }
+
+    // L3-F41
+    #[test]
+    fn a_tape_keeps_the_first_exchanges_until_it_is_taken() {
+        assert_eq!(HttpTape::new().limit, MAX_RECORDED_EXCHANGES);
+        let tape = HttpTape { limit: 2, ..HttpTape::new() };
+        let http = RecordingHttp::new(Arc::new(Answers), tape.clone());
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let fetch = |path: &str| {
+            let request = HttpRequest::get(format!("https://api.example.com/{path}"));
+            assert!(runtime.block_on(http.execute(request)).is_ok(), "the caller is answered");
+        };
+        let kept = || tape.take().into_iter().map(|exchange| exchange.url).collect::<Vec<_>>();
+        for path in ["1", "2", "3"] {
+            fetch(path);
+        }
+        assert_eq!(kept(), ["https://api.example.com/1", "https://api.example.com/2"]);
+        fetch("4");
+        assert_eq!(kept(), ["https://api.example.com/4"], "taken, it has room again");
     }
 }

@@ -21,8 +21,8 @@ use rustnative_core::style::decl::{
     Condition, ConditionalDeclaration, Declaration, Fixed, Length, StyleProperty,
 };
 use rustnative_core::{
-    Application, Color, Component, ComponentContext, DeclarationSet, Event, LayoutStyle, Node,
-    NodeId, Size, SizeMode, StyleValue, Theme, VisualStyle, Window, classes,
+    Application, Color, Component, ComponentContext, DeclarationSet, DrawList, Event, LayoutStyle,
+    Node, NodeId, Paint, RectF, Size, SizeMode, StyleValue, Theme, VisualStyle, Window, classes,
 };
 use serde_json::{Value, json};
 
@@ -390,6 +390,34 @@ fn the_overlay_is_a_draw_list_over_the_laid_out_nodes() {
     )]);
     let list = app.overlay_draw_list(rustnative_core::WindowId::PRIMARY, &rects).unwrap();
     assert_eq!(list.commands().len(), 2, "an outline and a label");
+}
+
+/// L3-F45: a target was looked for in the event's `Debug` text. It is the node
+/// of that wire key, in whichever component it is.
+#[test]
+fn the_overlay_outlines_the_targets_of_the_last_events_the_newest_brightest() {
+    let mut app = screen();
+    let _: Value = ask(&mut app, &Request::Overlay { mode: Some(OverlayMode::Events) });
+    let path = counter_path(&app);
+    let node = |path: Option<&str>, key| app.components().find_node(path, key).unwrap();
+    let (name, password) = (node(None, "name"), node(None, "password"));
+    let (save, increment) = (node(None, "save"), node(Some(&path), "increment"));
+    let rects = [name, save, increment]
+        .into_iter()
+        .zip([0, 40, 80])
+        .map(|(node, y)| (node, rustnative_core::Rect::new(10, y, 120, 30)))
+        .collect();
+    app.dispatch(Event::Click { target: save });
+    // Not laid out, so not drawn.
+    app.dispatch(Event::TextChanged { target: password, value: "name".into() });
+    app.dispatch(Event::Click { target: increment });
+    let outline = |list: DrawList, y, alpha| {
+        let paint = Paint::color(Color::rgba(232, 17, 35, alpha)).stroke_width(2.0);
+        list.stroke_rect(RectF::new(10.0, y, 120.0, 30.0), paint)
+    };
+    let expected = outline(outline(DrawList::new(), 80.0, 255), 40.0, 245);
+    let drawn = app.overlay_draw_list(rustnative_core::WindowId::PRIMARY, &rects).unwrap();
+    assert_eq!(drawn.commands(), expected.commands());
 }
 
 #[test]

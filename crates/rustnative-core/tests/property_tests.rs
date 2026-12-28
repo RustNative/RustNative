@@ -564,32 +564,49 @@ mod layout_laws {
             }
         }
 
-        /// L3-RP7: in a window large enough for everything, a root whose
-        /// child fills the main axis ends exactly at the window's edge —
+        /// L3-RP7: in a window large enough for everything, the child that
+        /// fills a row's or a column's main axis ends exactly at its edge —
         /// fixed siblings take their space out of the share rather than
         /// pushing the filling child past the edge.
         #[test]
         fn a_filling_child_takes_exactly_what_is_left(
+            row in any::<bool>(),
             fixed in proptest::collection::vec(0u32..300, 0..4),
+            gap in 0i32..16,
             margin in 0i32..12,
         ) {
-            let mut shapes = fixed
+            let along = |size| {
+                let style = LayoutStyle::new();
+                if row { style.width(size) } else { style.height(size) }
+            };
+            let mut children = fixed
                 .iter()
-                .map(|height| Shape::Leaf {
-                    text: 1,
-                    layout: LayoutStyle::new().height(SizeMode::Fixed(*height)),
-                })
+                .map(|size| Shape::Leaf { text: 1, layout: along(SizeMode::Fixed(*size)) })
                 .collect::<Vec<_>>();
-            shapes.push(Shape::Leaf {
+            children.push(Shape::Leaf {
                 text: 1,
-                layout: LayoutStyle::new().height(SizeMode::Fill).margin(EdgeInsets::all(margin)),
+                layout: along(SizeMode::Fill).margin(EdgeInsets::all(margin)),
             });
-            let snapshot = tree(&shapes);
-            let output = layout(&snapshot, 800, 5000);
-            let filling = snapshot.children_of(NodeId::from_key("root")).last().expect("pushed");
-            let rect = output.rects[&filling.id];
-            let padding = ColumnStyle::new().padding;
-            prop_assert_eq!(rect.y + rect.height + margin + padding.bottom, 5000);
+            let snapshot = tree(&[Shape::Container {
+                row,
+                gap,
+                align: Alignment::Start,
+                layout: LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fill),
+                children,
+            }]);
+            let output = layout(&snapshot, 5000, 5000);
+            let container = snapshot.children_of(NodeId::from_key("root")).next().expect("one");
+            let filling = snapshot.children_of(container.id).last().expect("pushed");
+            let (outer, rect) = (output.rects[&container.id], output.rects[&filling.id]);
+            let (padding, _, _) = flow(container).expect("a row or a column");
+            let root = ColumnStyle::new().padding;
+            if row {
+                prop_assert_eq!(outer.width, 5000 - root.start - root.end);
+                prop_assert_eq!(rect.x + rect.width + margin + padding.end, outer.width);
+            } else {
+                prop_assert_eq!(outer.height, 5000 - root.top - root.bottom);
+                prop_assert_eq!(rect.y + rect.height + margin + padding.bottom, outer.height);
+            }
         }
 
         /// L3-RP7, in a grid: a child as long as it says, across however

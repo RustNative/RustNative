@@ -717,6 +717,22 @@ mod tests {
         assert!(store.quarantined("a/name").is_some(), "still kept");
     }
 
+    // L3-F18: what cannot be written is reported, and takes nothing with it.
+    #[test]
+    fn a_value_that_cannot_be_serialized_is_reported_and_the_last_one_stays() {
+        use std::collections::BTreeMap;
+        let store = MemoryStateStore::new();
+        // JSON has no key that is a pair.
+        let value = Persisted::new("a/cells".to_owned(), BTreeMap::new(), cache(&store));
+        value.set(&BTreeMap::new());
+        value.cache.borrow_mut().flush().unwrap();
+        value.set(&BTreeMap::from([((1u8, 2u8), 3u8)]));
+        assert_eq!(value.get(), BTreeMap::new());
+        let reported = value.cache.borrow_mut().flush().unwrap_err().to_string();
+        assert!(reported.contains("`a/cells` could not be serialized"), "{reported}");
+        assert_eq!(store.load("a/cells").unwrap().as_deref(), Some(&b"{}"[..]));
+    }
+
     #[test]
     fn a_buffer_opened_again_reads_again_what_it_had_no_change_of() {
         let store = MemoryStateStore::new();

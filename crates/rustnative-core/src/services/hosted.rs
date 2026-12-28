@@ -155,20 +155,22 @@ pub struct FileDocuments;
 #[async_trait::async_trait]
 impl DocumentService for FileDocuments {
     async fn read(&self, location: String) -> Result<Vec<u8>, ServiceError> {
-        off_thread(move || {
-            std::fs::read(&location)
-                .map_err(|error| ServiceError::new(format!("{location}: {error}")))
-        })
-        .await
+        off_thread(move || in_file(&location, |path| std::fs::read(path))).await
     }
 
     async fn write(&self, location: String, bytes: Vec<u8>) -> Result<(), ServiceError> {
-        off_thread(move || {
-            crate::fs::write_atomic(&location, &bytes)
-                .map_err(|error| ServiceError::new(format!("{location}: {error}")))
-        })
-        .await
+        off_thread(move || in_file(&location, |path| crate::fs::write_atomic(path, &bytes))).await
     }
+}
+
+/// Does `work` with the file at `location`, whose name an error says.
+fn in_file<T>(
+    location: &str,
+    work: impl FnOnce(&str) -> std::io::Result<T>,
+) -> Result<T, ServiceError> {
+    #[cfg(test)]
+    tests::WORKED_HERE.set(true);
+    work(location).map_err(|error| ServiceError::new(format!("{location}: {error}")))
 }
 
 /// Runs blocking file work on a thread of its own and awaits it.
@@ -206,6 +208,28 @@ mod tests {
     use std::io::Read as _;
 
     use super::*;
+
+    thread_local! {
+        /// Whether this thread has worked with a document's file.
+        pub(super) static WORKED_HERE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    // L3-F37: a slow disk held up the executor, and a local task's window.
+    #[cfg(feature = "threads")]
+    #[test]
+    fn a_document_s_file_is_never_touched_on_the_executor_s_thread() {
+        let path = std::env::temp_dir()
+            .join(format!("rustnative-documents-thread-{}.txt", std::process::id()));
+        let location = path.display().to_string();
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        runtime.block_on(FileDocuments.write(location.clone(), b"text".to_vec())).unwrap();
+        assert!(!WORKED_HERE.get(), "written on the executor's thread");
+        let read = runtime.block_on(FileDocuments.read(location.clone())).unwrap();
+        assert!(!WORKED_HERE.get(), "read on the executor's thread");
+        assert_eq!(read, b"text");
+        in_file(&location, |path| std::fs::remove_file(path)).unwrap();
+        assert!(WORKED_HERE.get(), "work done here is seen");
+    }
 
     // L3-F37: a write replaces the document whole rather than truncating
     // and rewriting it in place, which is what lets a crash in the middle

@@ -394,18 +394,34 @@ mod tests {
             rendered: vec![RenderInfo { component: "Root".into(), cause: "event".into() }],
             skipped: vec!["Root/list".into()],
         };
-        let kinds = [
-            TraceKind::Event { event: "Click".into(), handled: false, pass: None, target: None },
-            TraceKind::Tasks { pass: pass.clone() },
-            TraceKind::Edit { component: "Root".into(), field: "count".into(), pass },
-            TraceKind::Failure {
-                component: "Root/chart".into(),
-                message: "boom".into(),
-                attempt: 2,
-            },
-            TraceKind::RenderError { message: "twice".into() },
-        ];
-        for kind in kinds {
+        // One of each kind, each named by the one before it: a new kind does
+        // not build until it stands here.
+        let after = |kind: Option<&TraceKind>| {
+            Some(match kind {
+                None => TraceKind::Event {
+                    event: "Click".into(),
+                    handled: false,
+                    pass: None,
+                    target: None,
+                },
+                Some(TraceKind::Event { .. }) => TraceKind::Tasks { pass: pass.clone() },
+                Some(TraceKind::Tasks { .. }) => TraceKind::Edit {
+                    component: "Root".into(),
+                    field: "count".into(),
+                    pass: pass.clone(),
+                },
+                Some(TraceKind::Edit { .. }) => TraceKind::Failure {
+                    component: "Root/chart".into(),
+                    message: "boom".into(),
+                    attempt: 2,
+                },
+                Some(TraceKind::Failure { .. }) => {
+                    TraceKind::RenderError { message: "twice".into() }
+                }
+                Some(TraceKind::RenderError { .. }) => return None,
+            })
+        };
+        for kind in std::iter::successors(after(None), |kind| after(Some(kind))) {
             let entry = TraceEntry { seq: 1, window: 0, micros: 7, kind };
             let formatted = format_trace(&entry);
             assert!(formatted.iter().all(|line| !line.is_empty()), "{formatted:?}");

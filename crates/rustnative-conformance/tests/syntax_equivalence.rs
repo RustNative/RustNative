@@ -38,6 +38,44 @@ fn every_case_is_equal_in_all_three_spellings() {
     }
 }
 
+/// L3-F7: what no host can show is brought into range where a node is made, so
+/// markup gives what the builder gives, and that is in range.
+#[test]
+fn a_value_out_of_range_is_the_same_in_markup_and_in_the_builder() {
+    let one = || vec!["S".to_owned()];
+    let cases = [
+        (
+            rsx! { <Slider key="c" value=50 min=10 max=0 /> },
+            Node::slider("c", 50, 10, 0),
+            Control::Slider { value: 10, min: 0, max: 10 },
+        ),
+        (
+            rsx! { <Spinner key="c" value={-5} min=0 max=10 /> },
+            Node::spinner("c", -5, 0, 10),
+            Control::Spinner { value: 0, min: 0, max: 10 },
+        ),
+        (
+            rsx! { <Progress key="c" percent={Some(200)} /> },
+            Node::progress("c", Some(200)),
+            Control::Progress { percent: Some(100) },
+        ),
+        (
+            rsx! { <Select key="c" options={["S"]} selected={Some(1)} /> },
+            Node::select("c", ["S"], Some(1)),
+            Control::Select { options: one(), selected: None },
+        ),
+        (
+            rsx! { <ListBox key="c" items={["S"]} selected={Some(1)} /> },
+            Node::list_box("c", ["S"], Some(1)),
+            Control::ListBox { items: one(), selected: None },
+        ),
+    ];
+    for (from_macro, built, in_range) in cases {
+        assert_eq!(from_macro, built);
+        assert_eq!(from_macro.control_state(), Some(&in_range));
+    }
+}
+
 #[test]
 fn every_node_kind_and_modifier_has_a_case() {
     let covered: BTreeSet<&str> =

@@ -9,8 +9,8 @@ use crate::component::ComponentTree;
 use crate::event::{Event, KeyCode};
 use crate::identity::{NodeId, WindowId};
 use crate::inspect::{
-    MAX_RECORDED_INPUTS, NodeRef, REDACTED, RecordedEvent, RecordedInput, Recorder, Recording,
-    ReplayError, event_name, types,
+    NodeRef, REDACTED, RecordedEvent, RecordedInput, Recorder, Recording, ReplayError, event_name,
+    types,
 };
 use crate::layout::Size;
 
@@ -117,7 +117,7 @@ impl Recording {
 impl Recorder {
     /// Records `event`, dispatched to a window whose tree is `tree`.
     pub(crate) fn record(&mut self, now: Duration, tree: &ComponentTree, event: &Event) {
-        if self.inputs.len() >= MAX_RECORDED_INPUTS {
+        if self.inputs.len() >= self.limit {
             self.dropped = self.dropped.saturating_add(1);
             return;
         }
@@ -199,5 +199,50 @@ impl Recorder {
         .unwrap_or_else(unreplayable);
         let at_ms = u64::try_from(now.saturating_sub(self.started).as_millis()).unwrap_or(u64::MAX);
         self.inputs.push(RecordedInput { at_ms, event: recorded });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::inspect::{MAX_RECORDED_INPUTS, RecordingPolicy};
+    use crate::{Component, Node, Window};
+
+    struct Buttons;
+
+    impl Component for Buttons {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::column("root", ["a", "b", "c", "d", "e"].map(|key| Node::button(key, key)))
+        }
+        fn update(&mut self, _: Event) {}
+    }
+
+    // L3-F41: a recording that is never stopped does not grow without end.
+    #[test]
+    fn a_recording_keeps_the_first_inputs_and_counts_the_rest() {
+        let mut app = Application::new(Buttons, Window::new("Form", Size::new(320, 200)));
+        app.start_recording(RecordingPolicy::default());
+        let recorder = app.inspection.recorder.as_mut().unwrap();
+        assert_eq!(recorder.limit, MAX_RECORDED_INPUTS);
+        recorder.limit = 3;
+        for key in ["a", "b", "c", "d", "e"] {
+            app.dispatch(Event::Click { target: NodeId::from_key(key) });
+        }
+        let recording = app.stop_recording().unwrap();
+        let clicked = recording.inputs.iter().map(|input| match &input.event {
+            RecordedEvent::Click { node } => node.key.as_str(),
+            other => panic!("{other:?}"),
+        });
+        assert_eq!(clicked.collect::<Vec<_>>(), ["a", "b", "c"]);
+        assert_eq!(recording.dropped_inputs, 2);
     }
 }
