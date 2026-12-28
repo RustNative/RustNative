@@ -126,6 +126,8 @@ pub enum Mutation {
     /// A key with a modifier goes to the focused field, never to a
     /// command's shortcut.
     ShortcutToField,
+    /// Escape goes to the focused node, never to a command's shortcut.
+    EscapeToNode,
     /// The window is resized 100 px narrower than asked.
     ResizeShort,
     /// Every lifecycle transition arrives as low memory.
@@ -289,6 +291,12 @@ pub const ALL: &[Case] = &[
         suites::a_shortcut_reaches_its_command_before_the_focused_field,
         || MutantHost::new(Mutation::ShortcutToField),
         "Ctrl+S ran Save",
+    ),
+    (
+        "escape_closes_the_dialog_on_top",
+        suites::escape_closes_the_dialog_on_top,
+        || MutantHost::new(Mutation::EscapeToNode),
+        "what Escape did",
     ),
     (
         "a_resize_reaches_the_window_width",
@@ -694,6 +702,11 @@ impl Driver for MutantDriver {
                 {
                     self.inner.type_text(&field, &character.to_string());
                 }
+                Ok(())
+            }
+            Mutation::EscapeToNode if key == KeyCode::Escape => {
+                let target = self.inner.0.realized().focused();
+                self.inner.0.dispatch(Event::KeyDown { target, key, modifiers });
                 Ok(())
             }
             _ => self.inner.press(key, modifiers),

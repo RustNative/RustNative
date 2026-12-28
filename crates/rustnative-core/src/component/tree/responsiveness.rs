@@ -13,6 +13,7 @@ use crate::identity::ComponentId;
 use crate::node::Node;
 use crate::panic::Kept;
 use crate::scheduler::TaskHandle;
+use crate::semantics::AccessibilityRole;
 use crate::state::Store;
 
 impl ComponentTree {
@@ -207,6 +208,7 @@ impl ComponentTree {
         let mut steps: Vec<(Option<usize>, usize)> = Vec::new();
         for id in scope {
             self.binders.remove(id);
+            self.dialogs.remove(id);
         }
         let mut pending = view
             .map(|view| (view, above.hidden, above.inert, above.imposed, top, None))
@@ -222,6 +224,10 @@ impl ComponentTree {
                 if let Some(command) = node.command() {
                     let path = path_of(step, &steps, &above.path);
                     self.binders.entry(*owner).or_default().push((command, path));
+                }
+                if node.accessibility().role() == AccessibilityRole::Dialog {
+                    let path = path_of(step, &steps, &above.path);
+                    self.dialogs.entry(*owner).or_default().push(path);
                 }
                 if !hidden {
                     shown.insert(*owner);

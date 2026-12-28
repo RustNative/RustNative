@@ -180,7 +180,8 @@ impl Component for Gallery {
             },
             Chart::new,
         );
-        let gallery = [field, save, sizes, list, table, tree, dialog, toast, palette, chart];
+        // The palette is a dialog too, and the last one shown is on top.
+        let gallery = [field, save, sizes, list, table, tree, palette, dialog, toast, chart];
         // The root is as high as the window; a column in it, as its content.
         Node::column("page", [Node::column("gallery", gallery)])
     }
@@ -318,6 +319,39 @@ fn a_dialog_follows_the_hosts_button_order() {
     // Another host's idioms, as a backend would provide them.
     assert!(!Idioms::macos().confirm_first);
     let _ = IDIOMS;
+}
+
+/// What the parent heard since the last look.
+fn invoked() -> Vec<CommandId> {
+    INVOKED.with(|invoked| std::mem::take(&mut *invoked.borrow_mut()))
+}
+
+/// Presses Tab until the node `key` has the focus.
+fn tab_to(app: &mut HeadlessApp, key: &str) {
+    for _ in 0..100 {
+        let focused = app.realized().focused().and_then(NodeId::local_key);
+        if focused.as_deref() == Some(key) {
+            return;
+        }
+        app.tab();
+    }
+    panic!("Tab does not reach `{key}`");
+}
+
+// The dialog declared the cancel command for the sake of its shortcut, so the
+// invocation came to the dialog, which has no use for it, and not to the parent.
+#[test]
+fn a_dialogs_buttons_and_escape_reach_the_parent() {
+    let mut app = launch();
+    app.click(&Query::key("confirm")).unwrap();
+    assert_eq!(invoked(), [OK], "the confirming button");
+    app.click(&Query::key("cancel")).unwrap();
+    assert_eq!(invoked(), [CANCEL], "the cancelling button");
+    for inside in ["confirm", "cancel"] {
+        tab_to(&mut app, inside);
+        app.press(KeyCode::Escape, KeyModifiers::default());
+        assert_eq!(invoked(), [CANCEL], "Escape on `{inside}`");
+    }
 }
 
 #[test]

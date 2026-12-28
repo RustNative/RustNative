@@ -29,6 +29,11 @@ Actions are **commands**. A button bound to a command invokes it, and the
 component that declared the command handles it. The menu, the shortcut,
 and the button all reach the same place.
 
+Declare a command only in the component that performs it: whoever declares it
+receives it, and nobody above does. A component that only shows a button for
+another's command, as `Dialog` does for its two, may give that command a key
+with `ComponentContext::bind_shortcut`. The key does what the button does.
+
 ## The components and their accessibility
 
 Each role below is asserted by the library's tests

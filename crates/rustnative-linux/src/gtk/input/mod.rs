@@ -5,7 +5,7 @@
 //!
 //! | Controller | Phase | Does |
 //! |---|---|---|
-//! | `GtkEventControllerKey` | capture | command shortcuts first (they win over the focused widget, as an accelerator does), then `KeyDown`/`KeyUp` to the focused node; custom text targets get an input method |
+//! | `GtkEventControllerKey` | capture | command shortcuts first (they win over the focused widget, as an accelerator does, but not over an input method that is composing in it), then `KeyDown`/`KeyUp` to the focused node; custom text targets get an input method |
 //! | `GtkEventControllerLegacy` | capture | pointer, touch, and pen samples, hover, and wheel for nodes that declared interest; never consumes what a native widget needs |
 //! | `notify::focus-widget` | — | `FocusGained`/`FocusLost` |
 //! | the display's `GdkClipboard` | — | `ClipboardChanged` |
@@ -21,7 +21,7 @@ pub(crate) mod keys;
 pub(crate) mod pointer;
 mod typed;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Instant;
@@ -74,6 +74,10 @@ pub(crate) struct InputState {
     typed: Rc<RefCell<typed::Typed>>,
     /// What the node shows, and whether it was typed.
     pub(crate) typing: rustnative_core::reconcile::Typing,
+    /// Whether GTK's own text widget that has the focus is composing.
+    pub(crate) composes: Rc<Cell<bool>>,
+    /// That widget, and what hears it of it ([`InputState::watch_composing`]).
+    composed_in: Option<(gtk::Widget, glib::SignalHandlerId)>,
     clipboard: Option<(gtk::gdk::Clipboard, glib::SignalHandlerId)>,
     pub(crate) long_press: crate::gtk::timer::Timer,
 }
@@ -100,6 +104,8 @@ impl Default for InputState {
             im: None,
             typed: Rc::default(),
             typing: rustnative_core::reconcile::Typing::default(),
+            composes: Rc::default(),
+            composed_in: None,
             clipboard: None,
             long_press: crate::gtk::timer::Timer::default(),
         }
@@ -123,9 +129,42 @@ impl InputState {
             clipboard.disconnect(handler);
         }
         self.long_press.stop();
+        self.watch_composing(None);
         if let Some(im) = &self.im {
             im.set_client_widget(None::<&gtk::Widget>);
         }
+    }
+
+    /// Follows whether `focused` composes, if it is a text widget of GTK's:
+    /// its input method sees a key only after the window's controllers.
+    fn watch_composing(&mut self, focused: Option<&gtk::Widget>) {
+        if self.composed_in.as_ref().map(|(widget, _)| widget) == focused {
+            return;
+        }
+        if let Some((widget, handler)) = self.composed_in.take() {
+            widget.disconnect(handler);
+        }
+        self.composes.set(false);
+        let Some(focused) = focused else { return };
+        let composes = Rc::clone(&self.composes);
+        let handler = if let Some(text) = focused.downcast_ref::<gtk::Text>() {
+            text.connect_preedit_changed(crate::gtk::callbacks::callback!(
+                "text preedit",
+                None,
+                || (),
+                move |_, preedit| composes.set(!preedit.is_empty())
+            ))
+        } else if let Some(view) = focused.downcast_ref::<gtk::TextView>() {
+            view.connect_preedit_changed(crate::gtk::callbacks::callback!(
+                "text view preedit",
+                None,
+                || (),
+                move |_, preedit| composes.set(!preedit.is_empty())
+            ))
+        } else {
+            return;
+        };
+        self.composed_in = Some((focused.clone(), handler));
     }
 }
 
@@ -148,6 +187,11 @@ pub(crate) fn attach(
         Some(id),
         || glib::Propagation::Proceed,
         move |controller, keyval, keycode, modifier| {
+            // The input method's own, as on Windows and in a browser: Escape
+            // ends what is being composed, not the dialog it is composed in.
+            if answer(id, |registry| Ok(registry.composes(id))) == Some(true) {
+                return glib::Propagation::Proceed;
+            }
             let group = controller
                 .current_event()
                 .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
@@ -688,6 +732,11 @@ impl WindowRegistry {
         Ok(())
     }
 
+    /// Whether a text widget of GTK's is composing in `window`.
+    pub(crate) fn composes(&self, window: WindowId) -> bool {
+        self.windows.get(&window).is_some_and(|runtime| runtime.input.composes.get())
+    }
+
     /// Offers a key press to the window's command shortcuts; whether one
     /// took it.
     pub(crate) fn shortcut(
@@ -761,6 +810,7 @@ impl WindowRegistry {
             || next.and_then(|node| runtime.renderer.snapshot.get(node)).is_some_and(|node| {
                 matches!(node.control, Some(rustnative_core::Control::DatePicker { .. }))
             });
+        runtime.input.watch_composing(focus_widget.as_ref());
         let previous = std::mem::replace(&mut runtime.input.focused, next);
         if previous != next || runtime.input.im.is_none() != native_text {
             let snapshot = &runtime.renderer.snapshot;

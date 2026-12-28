@@ -16,6 +16,7 @@ use super::context::{
 use super::effects::{DeclaredEffect, EffectContext, EffectDependencies, EffectEntry};
 use super::error::RenderError;
 use super::invalidation::{RenderCause, RenderRecord};
+use crate::command::Shortcut;
 use crate::environment::{EnvKey, EnvValue, Environment, Preference, PreferenceKey, Stored};
 use crate::event::Event;
 use crate::identity::{ComponentId, NodeId};
@@ -188,6 +189,9 @@ pub struct ComponentTree {
     /// The commands each component's own nodes are bound to: where a
     /// disabled command's state must be folded into the view.
     binders: HashMap<ComponentId, Vec<(crate::command::CommandId, Vec<usize>)>>,
+    /// Where the dialogs among each component's own nodes are, shown or not,
+    /// as child indices from the window's root.
+    dialogs: HashMap<ComponentId, Vec<Vec<usize>>>,
     /// Where each component's output root sits in its parent's output, as
     /// child indices: found once by search, then checked and reused, so
     /// splicing a re-rendered child costs its path, not its parent's tree.
@@ -412,6 +416,7 @@ impl ComponentTree {
             style_rev: 0,
             above: HashMap::new(),
             binders: HashMap::new(),
+            dialogs: HashMap::new(),
             placements: HashMap::new(),
             handed: HashMap::new(),
             breakpoints: std::collections::BTreeMap::new(),
@@ -607,14 +612,7 @@ impl ComponentTree {
             self.update_visibility_of(&rendered);
             let (above, parents, paths) = (&self.above, &self.parents, &self.paths);
             self.commands.order_by(self.placed_again.drain(..), |owner| {
-                let depth =
-                    std::iter::successors(Some(owner), |id| parents.get(id).copied()).count();
-                match above.get(&owner) {
-                    Some(place) => (false, place.path.clone(), depth, String::new()),
-                    None => {
-                        (true, Vec::new(), depth, paths.get(&owner).cloned().unwrap_or_default())
-                    }
-                }
+                place_of(owner, above, parents, paths)
             });
             self.resolve_styles();
             self.commit_effects();
@@ -1455,6 +1453,15 @@ impl ComponentTree {
         self.commands.declare(owner, command);
     }
 
+    pub(crate) fn bind_shortcut(
+        &mut self,
+        owner: ComponentId,
+        command: crate::command::CommandId,
+        shortcut: Shortcut,
+    ) {
+        self.commands.bind(owner, command, shortcut);
+    }
+
     /// The focus chain for `focused`: the component owning that node, then
     /// its ancestors — the order commands are routed in.
     #[must_use]
@@ -1506,11 +1513,17 @@ impl ComponentTree {
     /// styles are resolved, as there: a style that hides a node is decided
     /// where it is shown, and says nothing about what may be done.
     fn is_usable(&self, path: &[usize]) -> bool {
+        self.is_clear(path, |at| at.is_disabled() || at.is_hidden())
+    }
+
+    /// Whether there is a node at `path`, and neither it nor a container of it
+    /// is `stopped`.
+    fn is_clear(&self, path: &[usize], stopped: impl Fn(&Node) -> bool) -> bool {
         let mut node = self.unresolved_root.as_ref().or(self.root_view.as_ref());
         let mut path = path.iter();
         while let Some(at) = node {
             crate::perf::visit(1);
-            if at.is_disabled() || at.is_hidden() {
+            if stopped(at) {
                 return false;
             }
             let Some(index) = path.next() else { return true };
@@ -1548,6 +1561,13 @@ impl ComponentTree {
         if !command.is_enabled() {
             return false;
         }
+        self.deliver_to_declarer(owner, event);
+        true
+    }
+
+    /// Delivers `event` to `owner`, which declares the command it is about,
+    /// and renders what that changed.
+    fn deliver_to_declarer(&mut self, owner: ComponentId, event: &Event) {
         self.update_component(owner, event);
         if !self.message_sink.borrow().is_empty() {
             self.drain_messages();
@@ -1557,12 +1577,89 @@ impl ComponentTree {
             reason = "a render error is kept in `last_render_error`, which the host reads after the pass"
         )]
         let _ = self.render_pass(false);
-        true
+    }
+
+    /// Where the dialog on top is: of those that are shown, the last in tree
+    /// order, which is over what comes before it, also what it is in.
+    fn dialog_on_top(&self) -> Option<&[usize]> {
+        let dialogs = self.dialogs.values().flatten().map(Vec::as_slice);
+        dialogs.filter(|path| self.is_clear(path, Node::is_hidden)).max()
+    }
+
+    /// Whether `component` is, or is in, the dialog at `dialog`.
+    fn is_in(&self, component: ComponentId, dialog: Option<&[usize]>) -> bool {
+        let place = self.above.get(&component).zip(dialog);
+        place.is_some_and(|(place, dialog)| place.path.starts_with(dialog))
+    }
+
+    /// Whether `component` is that dialog itself.
+    fn is_at(&self, component: ComponentId, dialog: Option<&[usize]>) -> bool {
+        let place = self.above.get(&component).zip(dialog);
+        place.is_some_and(|(place, dialog)| place.path == dialog)
+    }
+
+    /// Whether `component` is in a dialog that is not the one `on_top`: under
+    /// it, or hidden. What gives a key there gives it to nothing.
+    fn is_under(&self, component: ComponentId, on_top: Option<&[usize]>) -> bool {
+        let dialogs = self.dialogs.values().flatten().map(Vec::as_slice);
+        let around = dialogs.filter(|dialog| self.is_in(component, Some(dialog)));
+        around.max().is_some_and(|innermost| Some(innermost) != on_top)
+    }
+
+    /// Says in a development run, once, that a key does nothing as nobody
+    /// declares the command that `binders` give it.
+    fn say_undeclared(
+        &mut self,
+        binders: &[ComponentId],
+        key: crate::event::KeyCode,
+        modifiers: crate::event::KeyModifiers,
+    ) {
+        let undeclared = binders.iter().find_map(|binder| {
+            let bound = self.commands.bound_by(*binder).iter();
+            let mut pressed = bound.filter(|(_, shortcut)| shortcut.matches(key, modifiers));
+            let (id, shortcut) =
+                pressed.find(|(id, _)| self.commands.resolve(*id, &[]).is_none())?;
+            Some((id.name(), shortcut.label(), self.paths.get(binder).cloned().unwrap_or_default()))
+        });
+        if let Some((command, label, path)) = undeclared {
+            self.log_once(format!(
+                "rustnative-core: {label} does nothing: `{path}` gives it to the command \
+                 `{command}`, which no component declares"
+            ));
+        }
+    }
+
+    /// Who declares command `id` as a key `binder` gives it invokes it, if
+    /// the declaration is enabled and `offered`, and one of the binder's own
+    /// controls of the command could be used, where it has any.
+    fn bound_declarer(
+        &self,
+        binder: ComponentId,
+        id: crate::command::CommandId,
+        offered: impl Fn(ComponentId) -> bool,
+    ) -> Option<ComponentId> {
+        let (declarer, command) = self.commands.resolve(id, &self.chain_from(Some(binder)))?;
+        let own = self.binders.get(&binder).into_iter().flatten().filter(|(of, _)| *of == id);
+        let own = own.map(|(_, path)| self.is_usable(path)).max();
+        let usable = command.is_enabled() && own != Some(false) && offered(declarer);
+        usable.then_some(declarer)
+    }
+
+    /// The components that give a command they do not declare a key, in tree
+    /// order.
+    fn shortcut_binders(&self) -> Vec<ComponentId> {
+        let mut binders = self.commands.binders().collect::<Vec<_>>();
+        binders.sort_by_cached_key(|owner| {
+            (place_of(*owner, &self.above, &self.parents, &self.paths), *owner)
+        });
+        binders
     }
 
     /// Invokes the command whose shortcut is `key` with `modifiers`, if an
     /// enabled one is declared and one of its controls could be used now, or
-    /// none shows it (see [`crate::command`]). Returns whether one was.
+    /// none shows it (see [`crate::command`]). Returns whether the key is
+    /// taken: one was invoked, or the dialog on top gives the key to one that
+    /// is disabled.
     pub fn handle_shortcut(
         &mut self,
         key: crate::event::KeyCode,
@@ -1589,25 +1686,96 @@ impl ComponentTree {
             let items = menu.and_then(|menu| menu.offers(id));
             nodes.max(items).is_none_or(|usable| usable && !covered)
         };
-        let Some(id) = self.commands.for_shortcut(key, modifiers, &chain, offered) else {
+        let top = self.dialog_on_top();
+        // What the key a binder gives does: `None`, if that is nothing.
+        let bound = |binder: &ComponentId| {
+            let given = self.commands.bound_by(*binder).iter();
+            let mut given = given.filter(|(_, shortcut)| shortcut.matches(key, modifiers));
+            if self.is_under(*binder, top) {
+                return None;
+            }
+            let answer = given.clone().find_map(|(id, _)| {
+                let declarer =
+                    self.bound_declarer(*binder, *id, |declarer| offered(declarer, *id))?;
+                Some((declarer, *id))
+            });
+            // What is under a dialog does not get the key of a button that
+            // cannot be used now.
+            let dead = answer.is_none()
+                && self.is_at(*binder, top)
+                && given.any(|(id, _)| self.commands.resolve(*id, &[]).is_some());
+            (answer.is_some() || dead).then_some(answer)
+        };
+        let binders = self.shortcut_binders();
+        let direct = self.commands.for_shortcut(key, modifiers, &chain, offered);
+        // The nearer the focus the first, a declaration before a binding of
+        // the same component; then what is outside the focus chain. But the
+        // dialog on top comes before all that is not in it.
+        let nearer = direct
+            .and_then(|(declarer, _)| chain.iter().position(|owner| *owner == declarer))
+            .unwrap_or(chain.len());
+        let inside = chain.iter().take_while(|owner| self.is_in(**owner, top)).count();
+        let found = chain[..nearer.min(inside)]
+            .iter()
+            .find_map(&bound)
+            .or_else(|| direct.filter(|_| nearer < inside).map(Some))
+            .or_else(|| binders.iter().filter(|binder| self.is_at(**binder, top)).find_map(&bound))
+            .or_else(|| chain[..nearer].iter().find_map(&bound))
+            .or_else(|| direct.map(Some))
+            .or_else(|| binders.iter().find_map(&bound));
+        let Some(answer) = found else {
+            if crate::dev::is_dev() {
+                self.say_undeclared(&binders, key, modifiers);
+            }
             return false;
         };
-        self.invoke_command(id, focused)
+        if let Some((declarer, id)) = answer {
+            self.deliver_to_declarer(declarer, &Event::Command { id });
+        }
+        true
     }
 
     /// The shortcuts a key press can invoke now, each once: with the focus in
     /// the right place, where several components declare one. For a host that
     /// has to know them before a key is pressed.
     #[must_use]
-    pub fn shortcuts(&self) -> Vec<crate::command::Shortcut> {
+    pub fn shortcuts(&self) -> Vec<Shortcut> {
         let usable = self.usable_controls(|_| true);
+        let offered = |declarer, id| usable.get(&(declarer, id)).is_none_or(|usable| *usable);
+        let top = self.dialog_on_top();
+        let binders = self.shortcut_binders();
+        let binders = binders.iter().copied().filter(|binder| !self.is_under(*binder, top));
+        let given = binders.flat_map(|binder| {
+            self.commands.bound_by(binder).iter().map(move |(id, shortcut)| {
+                let answers = self.bound_declarer(binder, *id, |declarer| offered(declarer, *id));
+                (binder, *id, *shortcut, answers.is_some())
+            })
+        });
+        let given = given.collect::<Vec<_>>();
+        // A key the dialog on top gives to what cannot be used now does
+        // nothing, but where something in the dialog takes it.
+        let dead = |shortcut: Shortcut| {
+            given.iter().any(|(binder, id, given, answers)| {
+                *given == shortcut
+                    && !answers
+                    && self.is_at(*binder, top)
+                    && self.commands.resolve(*id, &[]).is_some()
+            })
+        };
+        let reached =
+            |owner: ComponentId, shortcut: Shortcut| self.is_in(owner, top) || !dead(shortcut);
+        let declared = self.commands.declarations().filter_map(|(declarer, command)| {
+            let answers = command.is_enabled() && offered(declarer, command.id());
+            let shortcut = command.shortcut_key().filter(|_| answers)?;
+            reached(declarer, shortcut).then_some(shortcut)
+        });
+        let bound = given.iter().filter_map(|(binder, _, shortcut, answers)| {
+            (*answers && reached(*binder, *shortcut)).then_some(*shortcut)
+        });
         let mut shortcuts = Vec::new();
-        for (declarer, command) in self.commands.declarations() {
-            let offered = usable.get(&(declarer, command.id())).is_none_or(|usable| *usable);
-            if let Some(shortcut) = command.shortcut_key().filter(|_| command.is_enabled()) {
-                if offered && !shortcuts.contains(&shortcut) {
-                    shortcuts.push(shortcut);
-                }
+        for shortcut in declared.chain(bound) {
+            if !shortcuts.contains(&shortcut) {
+                shortcuts.push(shortcut);
             }
         }
         shortcuts
@@ -2960,6 +3128,7 @@ impl ComponentTree {
         self.set_breakpoints(id, Vec::new());
         self.above.remove(&id);
         self.binders.remove(&id);
+        self.dialogs.remove(&id);
         self.hidden.remove(&id);
         self.placements.remove(&id);
         self.handed.remove(&id);
@@ -3282,6 +3451,21 @@ fn escape_key(key: &str) -> String {
         }
     }
     escaped
+}
+
+/// Where `owner` sits in the window, for tree order (see
+/// [`crate::command::Place`]).
+fn place_of(
+    owner: ComponentId,
+    above: &HashMap<ComponentId, Above>,
+    parents: &HashMap<ComponentId, ComponentId>,
+    paths: &HashMap<ComponentId, String>,
+) -> crate::command::Place {
+    let depth = std::iter::successors(Some(owner), |id| parents.get(id).copied()).count();
+    match above.get(&owner) {
+        Some(place) => (false, place.path.clone(), depth, String::new()),
+        None => (true, Vec::new(), depth, paths.get(&owner).cloned().unwrap_or_default()),
+    }
 }
 
 /// A child's fresh output, keeping what its parent set on the node it

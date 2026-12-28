@@ -69,6 +69,11 @@ fn arrows_choose_among_radio_buttons() {
 }
 
 #[test]
+fn escape_closes_the_dialog_on_top() {
+    suites::escape_closes_the_dialog_on_top(&mut HeadlessHost);
+}
+
+#[test]
 fn a_shortcut_reaches_its_command_before_the_focused_field() {
     suites::a_shortcut_reaches_its_command_before_the_focused_field(&mut HeadlessHost);
 }

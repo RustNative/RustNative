@@ -3,15 +3,19 @@
 //! realizes as the system's own controls, and the roles its tokens mark
 //! take the host's colors.
 
+use std::cell::RefCell;
+
 use rustnative_components::{
     ActionButton, ActionButtonProps, Badge, BadgeProps, ButtonVariant, Card, CardProps, Chart,
-    ChartKind, ChartProps, Series, TextField, TextFieldProps, Tone, with_roles,
+    ChartKind, ChartProps, Dialog, DialogProps, Series, TextField, TextFieldProps, Tone,
+    with_roles,
 };
 use rustnative_core::{
-    Application, Component, ComponentContext, Event, Node, Size, StyleValue, Theme, Window,
-    WindowId,
+    Application, Command, CommandId, Component, ComponentContext, Event, Node, Size, StyleValue,
+    Theme, Window, WindowId,
 };
 use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetFocus, VK_ESCAPE, VK_PROCESSKEY};
 use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
 
 use super::harness::NativeHarness;
@@ -108,4 +112,76 @@ fn native_library_components_are_host_controls_in_host_colors() {
         Some(StyleValue::Color(super::host_traits::palette().accent)),
         "the accent role is the accent chosen in Settings"
     );
+}
+
+const DELETE: CommandId = CommandId::new("test.delete");
+const KEEP: CommandId = CommandId::new("test.keep");
+
+thread_local! {
+    static HEARD: RefCell<Vec<CommandId>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Asks whether to delete, and performs both answers.
+struct Asks;
+
+impl Component for Asks {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("asks", [])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Command { id } = event {
+            HEARD.with(|heard| heard.borrow_mut().push(id));
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.command(Command::new(DELETE, "Delete"));
+        context.command(Command::new(KEEP, "Keep"));
+        let dialog = context.child_with_props::<Dialog, _>(
+            "dialog",
+            DialogProps {
+                title: "Delete the file?".into(),
+                message: "It cannot be brought back.".into(),
+                confirm: (DELETE, "Delete".into()),
+                cancel: (KEEP, "Keep".into()),
+                destructive: true,
+            },
+            Dialog::new,
+        );
+        Node::column("asks", [dialog])
+    }
+}
+
+// The dialog declared its cancel command for Escape's sake, and kept it from
+// the component that performs it.
+#[test]
+fn native_dialog_buttons_and_escape_reach_the_parent() {
+    let heard = || HEARD.with(|heard| std::mem::take(&mut *heard.borrow_mut()));
+    let mut application = Application::new(Asks::new(()), Window::new("asks", Size::new(400, 300)));
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    harness.click(WindowId::PRIMARY, "confirm");
+    assert_eq!(heard(), [DELETE], "the confirming button");
+    harness.click(WindowId::PRIMARY, "cancel");
+    assert_eq!(heard(), [KEEP], "the cancelling button");
+    for inside in ["confirm", "cancel"] {
+        let button = harness.expect_control(WindowId::PRIMARY, inside);
+        // SAFETY: a live control of this thread.
+        unsafe { SetFocus(button) };
+        harness.pump();
+        harness.press_key(WindowId::PRIMARY, u32::from(VK_ESCAPE));
+        assert_eq!(heard(), [KEEP], "Escape on `{inside}`");
+        // Windows gives the application this key for each one the input method
+        // takes, as the Escape that ends a composition.
+        harness.press_key(WindowId::PRIMARY, u32::from(VK_PROCESSKEY));
+        assert!(heard().is_empty(), "a key of the input method's");
+    }
 }

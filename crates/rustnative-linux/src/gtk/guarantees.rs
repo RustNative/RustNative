@@ -26,9 +26,9 @@ use std::time::Duration;
 use gtk::prelude::*;
 use rustnative_conformance::host::{ConformanceHost, Driver, Offer, Unsupported};
 use rustnative_core::{
-    AccessibleAction, Application, Component, Composition, Control, Event, ImageData, KeyCode,
-    KeyModifiers, LayoutStyle, Lifecycle, MenuBar, MenuItem, MotionPreference, Node, NodeId, Rect,
-    Size, SizeMode, Window, WindowId, classes,
+    AccessibleAction, Application, Command, CommandId, Component, ComponentContext, Composition,
+    Control, Event, ImageData, KeyCode, KeyModifiers, LayoutStyle, Lifecycle, MenuBar, MenuItem,
+    MotionPreference, Node, NodeId, Rect, Shortcut, Size, SizeMode, Window, WindowId, classes,
 };
 
 use super::atspi_reader::{self, Answer, Request};
@@ -279,36 +279,9 @@ impl Driver for LinuxDriver<'_> {
     // first key is one no text has and that needs no other held (xdotool
     // holds Alt for F9), and Return commits, as with a real one.
     fn compose(&mut self, key: &str, preedit: &str, commit: &str) -> Result<(), Unsupported> {
-        let letters = preedit.chars().map(|letter| letter.to_string()).collect::<Vec<_>>();
-        let keys = [&["Pause".to_owned()], &letters[..], &["Return".to_owned()]].concat();
-        let sequence = keys.iter().map(|key| format!("<{key}>")).collect::<Vec<_>>().join(" ");
-        // By one name, as GTK keeps what it read of each in the user's cache.
-        let file = gtk::glib::user_runtime_dir().join("rustnative-test-compose");
-        std::fs::write(&file, format!("{sequence} : \"{commit}\"\n")).expect("a compose file");
-        gtk::IMContextSimple::new().add_compose_file(file.to_str().expect("a path in UTF-8"));
-
-        let entry = self.harness.expect_as::<gtk::Entry>(key);
-        entry.set_im_module(Some("gtk-im-context-simple"));
-        let text = entry.delegate().and_downcast::<gtk::Text>().expect("an entry's text");
-        let composed = Rc::new(RefCell::new(Vec::new()));
-        let seen = Rc::clone(&composed);
-        let handler = text.connect_preedit_changed(crate::gtk::callbacks::callback!(
-            "test preedit",
-            None,
-            || (),
-            move |_, preedit| seen.borrow_mut().push(preedit.to_owned())
-        ));
-        self.keyboard_to_window();
-        entry.grab_focus_without_selecting();
-        entry.set_position(-1);
+        self.start_composing(key, preedit, commit);
+        xdotool(&["key", "Return"]);
         self.settle();
-        let mut typed = vec!["key"];
-        typed.extend(keys.iter().map(String::as_str));
-        xdotool(&typed);
-        self.settle();
-        text.disconnect(handler);
-        let composed = composed.take();
-        assert!(composed.iter().any(|shown| shown == preedit), "the field composed: {composed:?}");
         Ok(())
     }
 
@@ -448,6 +421,42 @@ impl LinuxDriver<'_> {
         pump_for(Duration::from_millis(100));
         self.harness.pump();
     }
+
+    /// Composes `preedit` in the field `key`, by real keys: Return commits
+    /// `commit` for it. The same two in every test of a process: GTK reads a
+    /// compose file of one name once, so a second word would not be known.
+    fn start_composing(&self, key: &str, preedit: &str, commit: &str) {
+        let letters = preedit.chars().map(|letter| letter.to_string()).collect::<Vec<_>>();
+        let keys = [&["Pause".to_owned()], &letters[..], &["Return".to_owned()]].concat();
+        let sequence = keys.iter().map(|key| format!("<{key}>")).collect::<Vec<_>>().join(" ");
+        // By one name, as GTK keeps what it read of each in the user's cache.
+        let file = gtk::glib::user_runtime_dir().join("rustnative-test-compose");
+        std::fs::write(&file, format!("{sequence} : \"{commit}\"\n")).expect("a compose file");
+        gtk::IMContextSimple::new().add_compose_file(file.to_str().expect("a path in UTF-8"));
+
+        let entry = self.harness.expect_as::<gtk::Entry>(key);
+        entry.set_im_module(Some("gtk-im-context-simple"));
+        let text = entry.delegate().and_downcast::<gtk::Text>().expect("an entry's text");
+        let composed = Rc::new(RefCell::new(Vec::new()));
+        let seen = Rc::clone(&composed);
+        let handler = text.connect_preedit_changed(crate::gtk::callbacks::callback!(
+            "test preedit",
+            None,
+            || (),
+            move |_, preedit| seen.borrow_mut().push(preedit.to_owned())
+        ));
+        self.keyboard_to_window();
+        entry.grab_focus_without_selecting();
+        entry.set_position(-1);
+        self.settle();
+        let mut typed = vec!["key"];
+        typed.extend(keys[..keys.len() - 1].iter().map(String::as_str));
+        xdotool(&typed);
+        self.settle();
+        text.disconnect(handler);
+        let composed = composed.take();
+        assert!(composed.iter().any(|shown| shown == preedit), "the field composed: {composed:?}");
+    }
 }
 
 /// Runs `xdotool` with `args` (XTest input on the private X server).
@@ -488,6 +497,65 @@ fn the_shared_guarantee_suites_hold_on_linux() {
         return;
     }
     on_gtk(|| rustnative_conformance::suites::all(&mut LinuxHost));
+}
+
+/// A field, and a command with the shortcut Escape.
+struct Escapes(Rc<RefCell<Vec<String>>>);
+
+impl Component for Escapes {
+    type Props = Rc<RefCell<Vec<String>>>;
+    type Message = ();
+    fn new(heard: Self::Props) -> Self {
+        Self(heard)
+    }
+    fn props(&self) -> &Self::Props {
+        &self.0
+    }
+    fn set_props(&mut self, heard: Self::Props) {
+        self.0 = heard;
+    }
+    fn view(&self) -> Node {
+        Node::column("root", [Node::text_input("field", "")])
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Command { .. } => self.0.borrow_mut().push("command".to_owned()),
+            Event::KeyDown { key, .. } => self.0.borrow_mut().push(format!("{key:?}")),
+            _ => {}
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let escape = Shortcut::new(KeyCode::Escape, KeyModifiers::default());
+        context.command(Command::new(CommandId::new("test.close"), "Close").shortcut(escape));
+        self.view()
+    }
+}
+
+// The window saw a key before the input method did, so Escape closed the dialog
+// a word was being composed in, and the word stayed.
+#[test]
+fn escape_ends_what_is_composed_before_it_runs_a_command() {
+    if std::env::var("RUSTNATIVE_PRIVATE_X").as_deref() != Ok("1") {
+        crate::skip::skip("the keys are sent through XTest, on a private X server");
+        return;
+    }
+    on_gtk(|| {
+        let heard = Rc::new(RefCell::new(Vec::new()));
+        let window = Window::new("Escapes", Size::new(320, 240));
+        let mut application = Application::new(Escapes::new(Rc::clone(&heard)), window);
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let mut driver = LinuxDriver { harness: &harness, logind: None };
+        // The word of the shared suite, as both are in one compose file.
+        driver.start_composing("field", "nihon", "日本");
+        heard.borrow_mut().clear();
+        let mut escape = || {
+            driver.press(KeyCode::Escape, KeyModifiers::default()).expect("Escape");
+            heard.take()
+        };
+        assert_eq!(escape(), [""; 0], "the input method's");
+        assert_eq!(escape(), ["command"], "nothing is composed any more");
+    });
 }
 
 /// A styled subtree, with a picture and a native surface, that a button

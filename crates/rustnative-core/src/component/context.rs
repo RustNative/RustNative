@@ -744,6 +744,19 @@ impl<M: Send + 'static> ComponentContext<'_, M> {
         self.tree.declare_command(self.parent, command);
     }
 
+    /// Gives `command`, which another component declares, a key for this
+    /// render: `shortcut` does what this component's controls bound to it do
+    /// (see [`crate::command`]). A component that performs the command itself
+    /// declares it with the shortcut instead ([`Self::command`]), unless it is a
+    /// dialog that is to have the key wherever the focus is.
+    pub fn bind_shortcut(
+        &mut self,
+        command: crate::command::CommandId,
+        shortcut: crate::command::Shortcut,
+    ) {
+        self.tree.bind_shortcut(self.parent, command, shortcut);
+    }
+
     /// The size classes of the node this component rendered with key `key`,
     /// from the last layout — `None` before the first one. This component
     /// re-renders when either class changes, which is how a container

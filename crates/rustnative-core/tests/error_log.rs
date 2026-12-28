@@ -149,3 +149,55 @@ fn each_mistake_in_a_render_is_written_to_the_error_log_once() {
     assert_eq!((lines.len(), about("\"same\""), about("\"other\"")), (2, 1, 1), "{lines:?}");
     assert!(lines[0].starts_with("rustnative-core: "), "{lines:?}");
 }
+
+// A dialog whose Cancel nobody performs looked right and did nothing.
+#[test]
+fn a_development_run_says_once_that_a_keys_command_is_not_declared() {
+    use rustnative_core::{
+        CommandId, Component, ComponentContext, ComponentTree, Event, KeyCode, KeyModifiers, Node,
+        Shortcut,
+    };
+    struct Unheard;
+    impl Component for Unheard {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::column("unheard", [])
+        }
+        fn update(&mut self, _: Event) {}
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let escape = Shortcut::new(KeyCode::Escape, KeyModifiers::default());
+            context.bind_shortcut(CommandId::new("test.cancel"), escape);
+            self.view()
+        }
+    }
+    const PRESSES: &str = "RUSTNATIVE_TEST_UNDECLARED_KEY";
+    if std::env::var_os(PRESSES).is_some() {
+        let mut tree = ComponentTree::new(Unheard);
+        for key in [KeyCode::Escape, KeyCode::Enter, KeyCode::Escape] {
+            assert!(!tree.handle_shortcut(key, KeyModifiers::default(), None), "goes on");
+        }
+        return;
+    }
+    let said = |development: &str| {
+        let output = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_development_run_says_once_that_a_keys_command_is_not_declared"])
+            .arg("--nocapture")
+            .env(PRESSES, "1")
+            .env("RUSTNATIVE_DEV", development)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let said = String::from_utf8(output.stderr).unwrap();
+        said.lines().filter(|line| line.contains("test.cancel")).count()
+    };
+    assert_eq!(said("1"), 1);
+    assert_eq!(said("0"), 0, "the person who uses the application is told nothing");
+}

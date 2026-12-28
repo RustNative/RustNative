@@ -24,7 +24,7 @@ use windows_sys::Win32::UI::Input::Ime::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyboardState, SetActiveWindow, SetFocus, SetKeyboardState, VK_CONTROL, VK_DOWN,
-    VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    VK_ESCAPE, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SWP_NOACTIVATE,
@@ -216,6 +216,7 @@ impl Driver for WindowsDriver<'_> {
             KeyCode::Tab => VK_TAB,
             KeyCode::Enter => VK_RETURN,
             KeyCode::Space => VK_SPACE,
+            KeyCode::Escape => VK_ESCAPE,
             KeyCode::ArrowDown => VK_DOWN,
             KeyCode::ArrowUp => VK_UP,
             KeyCode::ArrowLeft => VK_LEFT,

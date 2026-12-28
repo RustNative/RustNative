@@ -38,6 +38,9 @@ pub(crate) enum Scene {
     Rows,
     /// A field, and a Ctrl+S command.
     Shortcut,
+    /// A button that opens a dialog over the page, and another over that one
+    /// ([`Asking`]).
+    Dialogs,
     /// The window's width, read from the environment.
     Width,
     /// A node that takes pointer input.
@@ -138,6 +141,41 @@ impl Component for Dialog {
     fn update(&mut self, _: Event) {}
 }
 
+/// The commands that close the dialogs of [`Scene::Dialogs`], the lower one's
+/// first. The page performs them.
+const CLOSE: [CommandId; 2] =
+    [CommandId::new("conformance.close-lower"), CommandId::new("conformance.close-upper")];
+
+/// A dialog in the window: it gives Escape to the command of its button, which
+/// it does not perform.
+struct Asking(usize);
+
+impl Component for Asking {
+    type Props = usize;
+    type Message = ();
+    fn new(level: usize) -> Self {
+        Self(level)
+    }
+    fn props(&self) -> &usize {
+        &self.0
+    }
+    fn set_props(&mut self, level: usize) {
+        self.0 = level;
+    }
+    fn view(&self) -> Node {
+        let key = format!("no-{}", self.0);
+        let button = Node::button(key, "No").with_command(CLOSE[self.0]);
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Sure?");
+        Node::column("asking", [button]).with_accessibility(info)
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let escape = Shortcut::new(KeyCode::Escape, KeyModifiers::default());
+        context.bind_shortcut(CLOSE[self.0], escape);
+        self.view()
+    }
+}
+
 /// How many radio buttons [`Scene::Rows`] has, and how high each is: three
 /// show at a time.
 const ROWS: usize = 100;
@@ -157,6 +195,8 @@ pub(crate) struct Recorder {
     changed: bool,
     /// The rows of [`Scene::Rows`] to build.
     range: VirtualRange,
+    /// How many of [`Scene::Dialogs`] are open.
+    open: usize,
 }
 
 impl Recorder {
@@ -206,7 +246,7 @@ impl Component for Recorder {
     fn new(props: (Probe, Scene)) -> Self {
         let chosen = if props.1 == Scene::Rows { "row-0" } else { "middle" }.to_owned();
         let range = VirtualRange::EMPTY;
-        Self { props, windows: None, saved: false, chosen, changed: false, range }
+        Self { props, windows: None, saved: false, chosen, changed: false, range, open: 0 }
     }
     fn props(&self) -> &(Probe, Scene) {
         &self.props
@@ -272,6 +312,20 @@ impl Component for Recorder {
                 );
                 Node::column("root", [Node::text_input("body", "")])
             }
+            Scene::Dialogs => {
+                for close in CLOSE {
+                    context.command(Command::new(close, "Close"));
+                }
+                let dialogs = (0..self.open).map(|level| {
+                    context.child_with_props::<Asking, _>(
+                        format!("ask-{level}"),
+                        level,
+                        Asking::new,
+                    )
+                });
+                let button = Node::button("ask", "Ask");
+                Node::column("root", std::iter::once(button).chain(dialogs).collect::<Vec<_>>())
+            }
             Scene::Width => {
                 let width = context.env(&keys::WINDOW_WIDTH);
                 probe.record(format!("width:{width}"));
@@ -319,6 +373,11 @@ impl Component for Recorder {
         }
         match event {
             Event::Command { id } if id == SAVE => probe.record("command"),
+            Event::Command { id } => {
+                probe.record(id.name());
+                self.open = self.open.saturating_sub(1);
+            }
+            Event::KeyDown { key: KeyCode::Escape, .. } => probe.record("key:Escape"),
             Event::TextChanged { value, .. } => probe.record(format!("text:{value}")),
             Event::KeyDown { key: KeyCode::Character(character), .. } => {
                 probe.record(format!("key:{character}"));
@@ -366,6 +425,9 @@ impl Component for Recorder {
             Event::Toggled { target, on: true } => {
                 self.chosen = key_of(target);
                 probe.record(format!("chose:{}", self.chosen));
+            }
+            Event::Click { target } if is(target, "ask") => {
+                self.open = (self.open + 1).min(CLOSE.len());
             }
             Event::Click { target } if is(target, "go") => {
                 probe.record("click:go");
@@ -637,6 +699,33 @@ pub fn a_shortcut_reaches_its_command_before_the_focused_field(host: &mut impl C
             !events.iter().any(|event| event.eq_ignore_ascii_case("key:s")),
             "{name}: no key reached the field: {events:?}"
         );
+        Ok(())
+    });
+}
+
+/// Escape closes the dialog on top, wherever the focus is: the component that
+/// opened it hears so, though the dialog itself gave the command the key. With
+/// none open it is a key like any other.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot press
+/// Escape there and the gap is not declared.
+pub fn escape_closes_the_dialog_on_top(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "escape_closes_the_dialog_on_top", Scene::Dialogs, |driver, probe| {
+        let [lower, upper] = CLOSE.map(CommandId::name);
+        for key in ["ask", "ask", "no-1", "no-0"] {
+            driver.click(key);
+        }
+        assert_eq!(probe.events(), [upper, lower], "{name}: the dialogs' buttons");
+        driver.click("ask");
+        driver.click("ask");
+        for heard in [&[upper][..], &[upper, lower], &[upper, lower, "key:Escape"]] {
+            driver.press(KeyCode::Escape, KeyModifiers::default())?;
+            let events = probe.events();
+            assert_eq!(events[2..], *heard, "{name}: what Escape did");
+        }
         Ok(())
     });
 }

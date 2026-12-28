@@ -15,6 +15,7 @@ use crate::command::{Command, CommandId};
 use crate::component::ComponentContext;
 use crate::event::Event;
 use crate::node::Node;
+use crate::semantics::{AccessibilityInfo, AccessibilityRole};
 
 const COMMANDS: [CommandId; 3] =
     [CommandId::new("oracle.a"), CommandId::new("oracle.b"), CommandId::new("oracle.c")];
@@ -43,7 +44,7 @@ struct Spec {
     declares: Option<(usize, bool)>,
     buttons: usize,
     children: Vec<Slot>,
-    /// Whether its root declares a style.
+    /// Whether its root declares a style, and is a dialog.
     styled: bool,
     /// Whether it authors no node of its own: it renders its first child
     /// component's output as its own.
@@ -138,7 +139,9 @@ impl Component for Part {
             root = root.with_command(COMMANDS[command]);
         }
         if spec.styled {
-            root = root.with_class(rustnative_style::DeclarationSet::from_static(&STYLE));
+            root = root
+                .with_class(rustnative_style::DeclarationSet::from_static(&STYLE))
+                .with_accessibility(AccessibilityInfo::new(AccessibilityRole::Dialog));
         }
         root
     }
@@ -272,6 +275,24 @@ fn check(tree: &ComponentTree, backgrounded: bool) -> Result<(), TestCaseError> 
             prop_assert_eq!(tree.is_usable(path), !tree.is_inert(node.id()), "at {:?}", path);
         }
     }
+    // The dialogs, and which of them is on top, are those of the whole view.
+    let mut dialogs = Vec::new();
+    let mut pending =
+        tree.root_view.iter().map(|root| (root, Vec::new(), true)).collect::<Vec<_>>();
+    while let Some((node, path, above)) = pending.pop() {
+        let shown = above && !node.is_hidden();
+        if node.accessibility().role() == AccessibilityRole::Dialog {
+            dialogs.push((path.clone(), shown));
+        }
+        for (index, child) in node.child_nodes().iter().enumerate().rev() {
+            pending.push((child, [path.as_slice(), &[index]].concat(), shown));
+        }
+    }
+    let mut recorded = tree.dialogs.values().flatten().cloned().collect::<Vec<_>>();
+    recorded.sort();
+    prop_assert_eq!(&recorded, &dialogs.iter().map(|(path, _)| path.clone()).collect::<Vec<_>>());
+    let on_top = dialogs.iter().rev().find(|(_, shown)| *shown).map(|(path, _)| path.as_slice());
+    prop_assert_eq!(tree.dialog_on_top(), on_top);
     prop_assert_eq!(incremental, full);
     Ok(())
 }

@@ -31,6 +31,27 @@
 //!   also if one that invokes another component's declaration of the same
 //!   command is disabled.
 //!
+//! Only a component that performs a command declares it. One that shows a
+//! control for another's command, as a dialog does for its Cancel, may give
+//! that command a key as well ([`crate::ComponentContext::bind_shortcut`]).
+//! The key press invokes the declaration the component's own controls reach:
+//! from it up its ancestors, then the first in tree order. It answers while
+//! that declaration is enabled and one of those controls could be used, or,
+//! where it shows none, one of any that invoke the declaration. Of several
+//! that take the same key, the one nearest the focus does; but a key that the
+//! dialog on top ([`crate::AccessibilityRole::Dialog`]) gives, which is the last
+//! in tree order that is shown, comes before what is not in it, wherever the
+//! focus is. A dialog under another, or a hidden one, gives nobody a key. What
+//! is under the dialog on top does not get a key it gives a command that is
+//! disabled: Escape does what the Cancel button does, and that does nothing. A
+//! key whose command nobody declares is an ordinary key, and a development run
+//! says so once.
+//!
+//! That is about keys that are given. A shortcut that a component declares goes
+//! by the focus, then by the order in the tree, also where the component is a
+//! dialog. So a dialog that is to have Escape wherever the focus is gives it
+//! with `bind_shortcut`, to a command of its own as to another's.
+//!
 //! That keeps a person, or a client that sends what it likes, to what the
 //! interface offers. Whether they may do it at all is still for the code
 //! that does it to check.
@@ -43,6 +64,11 @@
 //!   leave the closed menu out of the view instead.
 //! - A control is disabled with the declaration it invokes, where it was
 //!   with the first in the window.
+//! - Of several different commands with one shortcut, the one declared nearest
+//!   the focus gets the key, where it was the one declared first.
+//! - The library's `Dialog` does not declare its cancel command any more, so the
+//!   component that does now hears it, from the button and from Escape. Where
+//!   nobody declares it, both do nothing.
 //! - `CommandRegistry::for_shortcut` is gone: it could not know the
 //!   controls. Use [`crate::ComponentTree::handle_shortcut`], or
 //!   [`crate::ComponentTree::shortcuts`] to list what a key can invoke.
@@ -422,6 +448,8 @@ pub struct CommandRegistry {
     /// The components that declared since the last [`Self::order_by`]:
     /// their place is not known yet.
     unplaced: Vec<ComponentId>,
+    /// The keys each component gives commands it does not declare.
+    bound: HashMap<ComponentId, Vec<(CommandId, Shortcut)>>,
     /// How many declarations are disabled: a render asks whether any is.
     disabled: usize,
 }
@@ -431,6 +459,7 @@ const UNPLACED: Place = (true, Vec::new(), 0, String::new());
 
 impl CommandRegistry {
     pub(crate) fn clear_owner(&mut self, owner: ComponentId) {
+        self.bound.remove(&owner);
         for id in self.owned.remove(&owner).unwrap_or_default() {
             crate::perf::visit(1);
             let Some(declarations) = self.declared.get_mut(&id) else { continue };
@@ -445,6 +474,22 @@ impl CommandRegistry {
                 }
             }
         }
+    }
+
+    /// Records that `owner` gives `command` the key `shortcut`.
+    pub(crate) fn bind(&mut self, owner: ComponentId, command: CommandId, shortcut: Shortcut) {
+        self.bound.entry(owner).or_default().push((command, shortcut));
+    }
+
+    /// The keys `owner` gives commands it does not declare.
+    pub(crate) fn bound_by(&self, owner: ComponentId) -> &[(CommandId, Shortcut)] {
+        self.bound.get(&owner).map_or(&[], Vec::as_slice)
+    }
+
+    /// The components that give a command a key without declaring it, in no
+    /// order.
+    pub(crate) fn binders(&self) -> impl Iterator<Item = ComponentId> {
+        self.bound.keys().copied()
     }
 
     /// Records `owner`'s declaration of `command`.
@@ -524,8 +569,8 @@ impl CommandRegistry {
             })
     }
 
-    /// The command a shortcut invokes, if any is declared, enabled, and
-    /// `offered` by the declaration the key press reaches: whether one of
+    /// The command a declared shortcut invokes, and who declares it, if any
+    /// is declared, enabled, and `offered` by the declaration the key press reaches: whether one of
     /// its controls could be used, which the tree knows
     /// ([`crate::ComponentTree::handle_shortcut`]).
     pub(crate) fn for_shortcut(
@@ -534,13 +579,19 @@ impl CommandRegistry {
         modifiers: KeyModifiers,
         focus_chain: &[ComponentId],
         offered: impl Fn(ComponentId, CommandId) -> bool,
-    ) -> Option<CommandId> {
-        self.order.values().copied().find(|id| {
-            self.resolve(*id, focus_chain).is_some_and(|(owner, command)| {
-                command.shortcut.is_some_and(|shortcut| shortcut.matches(key, modifiers))
-                    && command.enabled
-                    && offered(owner, *id)
-            })
+    ) -> Option<(ComponentId, CommandId)> {
+        let answering = self.order.values().filter_map(|id| {
+            let (owner, command) = self.resolve(*id, focus_chain)?;
+            let answers = command.shortcut.is_some_and(|shortcut| shortcut.matches(key, modifiers))
+                && command.enabled
+                && offered(owner, *id);
+            answers.then_some((owner, *id))
+        });
+        // Of several commands with one key, the one declared nearest the
+        // focus; of those outside the chain, the first declared.
+        answering.min_by_key(|(declarer, _)| {
+            let near = focus_chain.iter().position(|owner| owner == declarer);
+            near.unwrap_or(focus_chain.len())
         })
     }
 

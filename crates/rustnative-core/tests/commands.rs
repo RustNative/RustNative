@@ -2,8 +2,9 @@
 //! shortcuts, routed through the focus chain.
 
 use rustnative_core::{
-    Application, Command, CommandId, Component, ComponentContext, Event, KeyCode, KeyModifiers,
-    MenuBar, MenuItem, Node, NodeId, Shortcut, Size, Window, WindowId,
+    AccessibilityInfo, AccessibilityRole, Application, Command, CommandId, Component,
+    ComponentContext, ComponentTree, Event, KeyCode, KeyModifiers, MenuBar, MenuItem, Node, NodeId,
+    Shortcut, Size, Window, WindowId,
 };
 
 const SAVE: CommandId = CommandId::new("test.save");
@@ -610,5 +611,569 @@ fn a_disabled_menu_item_does_not_run_its_command() {
         let id = NodeId::from_key(item);
         application.dispatch(Event::MenuAction { window: WindowId::PRIMARY, item: id });
         assert_eq!(copies(&application), [copied], "{item}");
+    }
+}
+
+const CLOSE: CommandId = CommandId::new("test.close");
+const ESCAPE: Shortcut = Shortcut::new(
+    KeyCode::Escape,
+    KeyModifiers { shift: false, ctrl: false, alt: false, meta: false },
+);
+
+/// How a question stands in its [`Asks`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Asked {
+    /// How the question's own button of Close is shown; `None`: it has none.
+    button: Option<Shown>,
+    /// Whether the parent's declaration of Close is disabled.
+    disabled: bool,
+    /// Whether nobody declares Close.
+    undeclared: bool,
+    /// How the parent's own button of Close is shown, if it has one.
+    beside: Option<Shown>,
+    /// Whether the parent gives its Delete the same key.
+    contested: bool,
+}
+
+fn close_button(key: &str, shown: Shown) -> Node {
+    let button = Node::button(key, "Close").with_command(CLOSE);
+    button.disabled(shown == Shown::Disabled).hidden(shown == Shown::Hidden)
+}
+
+/// Gives Close a key without declaring it, as a dialog does its Cancel.
+struct Question(Option<Shown>);
+
+impl Component for Question {
+    type Props = Option<Shown>;
+    type Message = ();
+    fn new(button: Option<Shown>) -> Self {
+        Self(button)
+    }
+    fn props(&self) -> &Option<Shown> {
+        &self.0
+    }
+    fn set_props(&mut self, button: Option<Shown>) {
+        self.0 = button;
+    }
+    fn view(&self) -> Node {
+        let button = self.0.map(|shown| close_button("no", shown));
+        let mut inside = vec![Node::text_input("why", "")];
+        inside.extend(button);
+        Node::column("question", inside)
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.bind_shortcut(CLOSE, ESCAPE);
+        self.view()
+    }
+}
+
+/// Performs Close and Delete, and shows which it was asked for.
+struct Asks(Asked, String);
+
+impl Component for Asks {
+    type Props = Asked;
+    type Message = ();
+    fn new(asked: Asked) -> Self {
+        Self(asked, String::new())
+    }
+    fn props(&self) -> &Asked {
+        &self.0
+    }
+    fn set_props(&mut self, asked: Asked) {
+        self.0 = asked;
+    }
+    fn view(&self) -> Node {
+        Node::column("asks", [])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Command { id } = event {
+            self.1.push_str(if id == CLOSE { "close " } else { "delete " });
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if self.0.contested {
+            context.command(Command::new(DELETE, "Delete").shortcut(ESCAPE));
+        }
+        if !self.0.undeclared {
+            context.command(Command::new(CLOSE, "Close").enabled(!self.0.disabled));
+        }
+        let question = context.child_with_props::<Question, _>("q", self.0.button, Question::new);
+        let mut inside =
+            vec![Node::text_input("name", ""), Node::label("ran", self.1.clone()), question];
+        inside.extend(self.0.beside.map(|shown| close_button("close", shown)));
+        Node::column("asks", inside)
+    }
+}
+
+/// What the parent heard of Escape pressed in the field `focused`.
+fn escape(asked: Asked, focused: Option<&str>) -> String {
+    let mut application = Application::new(Asks::new(asked), window());
+    let focused = focused.map(|key| in_each_pane(&application, key)[0]);
+    let none = KeyModifiers::default();
+    let handled = application.handle_shortcut(WindowId::PRIMARY, KeyCode::Escape, none, focused);
+    let heard = copies(&application)[0].trim().to_owned();
+    assert_eq!(handled, !heard.is_empty(), "{asked:?}, the focus in {focused:?}");
+    heard
+}
+
+// A component that shows a control for another's command could give it a key
+// only by declaring it, and so kept the command from who performs it.
+#[test]
+fn a_key_a_component_gives_anothers_command_reaches_who_performs_it() {
+    let usable = Asked { button: Some(Shown::Usable), ..Asked::default() };
+    let of = |button| Asked { button: Some(button), ..usable };
+    let cases = [
+        (usable, "close"),
+        // It does what the button does, and no more.
+        (of(Shown::Disabled), ""),
+        (of(Shown::Hidden), ""),
+        (Asked { beside: Some(Shown::Usable), ..of(Shown::Hidden) }, ""),
+        (Asked { disabled: true, ..usable }, ""),
+        (Asked { undeclared: true, ..usable }, ""),
+        // With no button of its own, any that invokes the declaration says so.
+        (Asked { button: None, ..usable }, "close"),
+        (Asked { button: None, beside: Some(Shown::Usable), ..usable }, "close"),
+        (Asked { button: None, beside: Some(Shown::Disabled), ..usable }, ""),
+        // With no button at all, the declaration alone says so.
+        (Asked { button: None, disabled: true, ..usable }, ""),
+    ];
+    for (asked, heard) in cases {
+        for focused in [Some("why"), Some("name"), None] {
+            assert_eq!(escape(asked, focused), heard, "{asked:?}, the focus in {focused:?}");
+        }
+        // What a Live client is told that a key can invoke.
+        let tree = ComponentTree::new(Asks::new(asked));
+        let known = if heard.is_empty() { &[][..] } else { &[ESCAPE] };
+        assert_eq!(tree.shortcuts(), known, "{asked:?}");
+    }
+}
+
+#[test]
+fn of_two_that_take_a_key_the_nearer_to_the_focus_does() {
+    let usable = Asked { button: Some(Shown::Usable), contested: true, ..Asked::default() };
+    for (asked, focused, heard) in [
+        (usable, Some("why"), "close"),
+        (usable, Some("name"), "delete"),
+        (usable, None, "delete"),
+        (Asked { button: Some(Shown::Disabled), ..usable }, Some("why"), "delete"),
+    ] {
+        assert_eq!(escape(asked, focused), heard, "{asked:?}, the focus in {focused:?}");
+    }
+}
+
+#[test]
+fn with_no_focus_the_first_in_tree_order_that_gives_a_key_answers() {
+    /// Eight questions side by side, each asked by a parent of its own.
+    struct Many;
+    impl Component for Many {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::row("many", [])
+        }
+        fn update(&mut self, _: Event) {}
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let asked = Asked { button: Some(Shown::Usable), ..Asked::default() };
+            let each = (0..8).map(|index| {
+                context.child_with_props::<Asks, _>(format!("asks-{index}"), asked, Asks::new)
+            });
+            Node::row("many", each.collect::<Vec<_>>())
+        }
+    }
+    let mut application = Application::new(Many::new(()), window());
+    let none = KeyModifiers::default();
+    assert!(application.handle_shortcut(WindowId::PRIMARY, KeyCode::Escape, none, None));
+    assert_eq!(copies(&application), ["close ", "", "", "", "", "", "", ""]);
+    let fifth = in_each_pane(&application, "why")[4];
+    assert!(application.handle_shortcut(WindowId::PRIMARY, KeyCode::Escape, none, Some(fifth)));
+    assert_eq!(copies(&application), ["close ", "", "", "", "close ", "", "", ""]);
+}
+
+#[test]
+fn a_key_given_in_one_render_is_gone_with_the_component() {
+    /// Asks until it is closed.
+    struct Once(bool);
+    impl Component for Once {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self(true)
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::column("once", [])
+        }
+        fn update(&mut self, event: Event) {
+            if matches!(event, Event::Command { id } if id == CLOSE) {
+                self.0 = false;
+            }
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            context.command(Command::new(CLOSE, "Close"));
+            let question = self.0.then(|| {
+                context.child_with_props::<Question, _>("q", Some(Shown::Usable), Question::new)
+            });
+            Node::column("once", question)
+        }
+    }
+    let mut tree = ComponentTree::new(Once::new(()));
+    let none = KeyModifiers::default();
+    assert!(tree.handle_shortcut(KeyCode::Escape, none, None));
+    assert!(!tree.handle_shortcut(KeyCode::Escape, none, None), "the question is gone");
+    assert_eq!(tree.shortcuts(), []);
+}
+
+/// One of two dialogs: the command it gives Escape, and whether a [`Picker`]
+/// is in it.
+struct Over((CommandId, bool));
+
+/// Declares Escape for itself, as an open list does.
+struct Picker(u32);
+
+impl Component for Picker {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("picker", [])
+    }
+    fn update(&mut self, _: Event) {
+        self.0 += 1;
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.command(Command::new(DELETE, "Pick nothing").shortcut(ESCAPE));
+        Node::column(
+            "picker",
+            [Node::text_input("pick", ""), Node::label("picked", format!("{} picked", self.0))],
+        )
+    }
+}
+
+impl Component for Over {
+    type Props = (CommandId, bool);
+    type Message = ();
+    fn new(props: (CommandId, bool)) -> Self {
+        Self(props)
+    }
+    fn props(&self) -> &(CommandId, bool) {
+        &self.0
+    }
+    fn set_props(&mut self, props: (CommandId, bool)) {
+        self.0 = props;
+    }
+    fn view(&self) -> Node {
+        Node::column("over", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (close, picks) = self.0;
+        context.bind_shortcut(close, ESCAPE);
+        let picker = picks.then(|| context.child_with_props::<Picker, _>("p", (), Picker::new));
+        let field = Node::text_input(close.name(), "");
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Over");
+        Node::column("over", std::iter::once(field).chain(picker)).with_accessibility(info)
+    }
+}
+
+const LOWER: CommandId = CommandId::new("test.lower");
+const UPPER: CommandId = CommandId::new("test.upper");
+
+/// A page with one dialog open over another, and a key of its own.
+struct Stacked(Vec<CommandId>, String);
+
+impl Component for Stacked {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(vec![LOWER, UPPER], String::new())
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Command { id } = event {
+            self.0.retain(|open| *open != id);
+            self.1.push_str(id.name());
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.command(Command::new(CLOSE, "Close the page").shortcut(ESCAPE));
+        context.command(Command::new(LOWER, "Close the lower"));
+        context.command(Command::new(UPPER, "Close the upper"));
+        let heard = [Node::label("heard", self.1.clone()), Node::text_input("name", "")];
+        let open = self.0.iter().map(|id| {
+            context.child_with_props::<Over, _>(id.name(), (*id, *id == UPPER), Over::new)
+        });
+        Node::column("page", heard.into_iter().chain(open).collect::<Vec<_>>())
+    }
+}
+
+// Nothing takes the focus into a dialog that opens, so the key is pressed
+// where the person was: in the page, or in the dialog under it.
+#[test]
+fn escape_closes_the_dialog_on_top_and_no_other() {
+    for focused in [None, Some("name"), Some("test.lower"), Some("test.upper")] {
+        let mut application = Application::new(Stacked::new(()), window());
+        let press = |application: &mut Application| {
+            let at = focused.and_then(|key| in_each_pane(application, key).first().copied());
+            let none = KeyModifiers::default();
+            assert!(application.handle_shortcut(WindowId::PRIMARY, KeyCode::Escape, none, at));
+            copies(application)[0].clone()
+        };
+        let mut heard = String::new();
+        for next in ["test.upper", "test.lower", "test.close"] {
+            heard.push_str(next);
+            assert_eq!(press(&mut application), heard, "the focus in {focused:?}");
+        }
+    }
+    // What is in the dialog, and nearer the focus, comes before it.
+    let mut application = Application::new(Stacked::new(()), window());
+    let pick = in_each_pane(&application, "pick")[0];
+    let none = KeyModifiers::default();
+    assert!(application.handle_shortcut(WindowId::PRIMARY, KeyCode::Escape, none, Some(pick)));
+    assert_eq!(copies(&application), ["", "1 picked"]);
+}
+
+/// What an open dialog does with Escape.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Layer {
+    /// Gives it to a command that another performs.
+    Gives(CommandId),
+    /// Declares it for a command of its own.
+    Takes,
+    /// Declares a command of its own, and gives it the key as well.
+    Keeps,
+    /// Nothing.
+    Leaves,
+}
+use Layer::{Gives, Keeps, Leaves, Takes};
+
+/// A dialog, with what it was given to show in it.
+struct Layered((Layer, Vec<Node>), u32);
+
+impl Component for Layered {
+    type Props = (Layer, Vec<Node>);
+    type Message = ();
+    fn new(props: (Layer, Vec<Node>)) -> Self {
+        Self(props, 0)
+    }
+    fn props(&self) -> &(Layer, Vec<Node>) {
+        &self.0
+    }
+    fn set_props(&mut self, props: (Layer, Vec<Node>)) {
+        self.0 = props;
+    }
+    fn view(&self) -> Node {
+        let info = AccessibilityInfo::new(AccessibilityRole::Dialog).name("Layer");
+        let own = [Node::text_input("in", ""), Node::label("own", format!("{} own", self.1))];
+        Node::column("layer", own.into_iter().chain(self.0.1.iter().cloned()))
+            .with_accessibility(info)
+    }
+    fn update(&mut self, _: Event) {
+        self.1 += 1;
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        match self.0.0 {
+            Gives(id) => context.bind_shortcut(id, ESCAPE),
+            Takes => context.command(Command::new(DELETE, "Leave").shortcut(ESCAPE)),
+            Keeps => {
+                context.command(Command::new(DELETE, "Leave"));
+                context.bind_shortcut(DELETE, ESCAPE);
+            }
+            Leaves => {}
+        }
+        self.view()
+    }
+}
+
+/// A page with dialogs, each over those before it.
+struct Layers {
+    /// Each dialog, and whether it is on a screen that is hidden.
+    open: Vec<(Layer, bool)>,
+    /// The commands the page performs, and whether each is enabled.
+    performs: Vec<(CommandId, bool)>,
+    /// Whether it has a command of its own for Escape.
+    own: bool,
+    /// Whether it gives the last dialog a [`Picker`] and a [`Question`] of its
+    /// own to show.
+    gives: bool,
+    heard: String,
+}
+
+impl Component for Layers {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        let (open, performs) = (Vec::new(), vec![(LOWER, true), (UPPER, true)]);
+        Self { open, performs, own: false, gives: false, heard: String::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Command { id } = event {
+            self.heard.push_str(id.name());
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if self.own {
+            context.command(Command::new(CLOSE, "Close the page").shortcut(ESCAPE));
+        }
+        for (id, enabled) in &self.performs {
+            context.command(Command::new(*id, "Close a dialog").enabled(*enabled));
+        }
+        let mut page = vec![Node::text_input("name", ""), Node::label("heard", self.heard.clone())];
+        for (index, (layer, hidden)) in self.open.iter().enumerate() {
+            let mut given = Vec::new();
+            if self.gives && index + 1 == self.open.len() {
+                given.push(context.child_with_props::<Picker, _>("p", (), Picker::new));
+                given.push(context.child_with_props::<Question, _>("q", None, Question::new));
+            }
+            let props = (*layer, given);
+            let key = format!("layer-{index}");
+            let dialog = context.child_with_props::<Layered, _>(key.clone(), props, Layered::new);
+            page.push(Node::column(format!("screen-{key}"), [dialog]).hidden(*hidden));
+        }
+        Node::column("page", page)
+    }
+}
+
+/// Presses Escape with the focus nowhere, in the page, in the field of each
+/// dialog and in what it was given: whether the key was taken, and what it did.
+fn at_each(page: impl Fn() -> Layers) -> Vec<(String, (bool, String))> {
+    let press = |field: Option<(&str, usize)>| {
+        let mut application = Application::new(page(), window());
+        let at = field.map(|(key, index)| in_each_pane(&application, key)[index]);
+        let none = KeyModifiers::default();
+        let taken = application.handle_shortcut(WindowId::PRIMARY, KeyCode::Escape, none, at);
+        let did = copies(&application).into_iter().filter(|text| !text.starts_with("0 "));
+        (format!("the focus in {field:?}"), (taken, did.collect::<String>()))
+    };
+    let mut fields = vec![None, Some(("name", 0))];
+    fields.extend((0..page().open.len()).map(|index| Some(("in", index))));
+    if page().gives {
+        fields.extend([Some(("pick", 0)), Some(("why", 0))]);
+    }
+    let came = fields.into_iter().map(press).collect::<Vec<_>>();
+    // What a Live client is told is what a press can do somewhere.
+    let known = ComponentTree::new(page()).shortcuts().contains(&ESCAPE);
+    assert_eq!(known, came.iter().any(|(_, (_, did))| !did.is_empty()), "{came:?}");
+    came
+}
+
+// Review of unit A, 1: with a Cancel that could not be used on top, Escape
+// cancelled the dialog under it.
+#[test]
+fn no_dialog_under_the_one_on_top_answers_for_it() {
+    // Whether the upper one's command is declared, and enabled; whether the
+    // page has Escape itself; what comes of it.
+    for (upper, own, taken, did) in [
+        (Some(true), true, true, "test.upper"),
+        (Some(false), true, true, ""),
+        (Some(false), false, true, ""),
+        // The key of a command that nobody declares is an ordinary key.
+        (None, true, true, "test.close"),
+        (None, false, false, ""),
+    ] {
+        let mut performs = vec![(LOWER, true)];
+        performs.extend(upper.map(|enabled| (UPPER, enabled)));
+        let page = || Layers {
+            open: vec![(Gives(LOWER), false), (Gives(UPPER), false)],
+            performs: performs.clone(),
+            own,
+            ..Layers::new(())
+        };
+        for (place, came) in at_each(page) {
+            assert_eq!(came, (taken, did.to_owned()), "{upper:?}, {own}, {place}");
+        }
+    }
+}
+
+// Review of unit A, 2: a dialog that gives nobody the key was not seen, and
+// the one under it was taken for the one on top.
+#[test]
+fn a_dialog_that_gives_nobody_a_key_is_still_over_the_others() {
+    for (upper, own, wanted) in [
+        (
+            Takes,
+            true,
+            [(true, "test.close"), (true, "test.close"), (true, "test.close"), (true, "1 own")],
+        ),
+        (Takes, false, [(true, "1 own"); 4]),
+        (Leaves, true, [(true, "test.close"); 4]),
+        (Leaves, false, [(false, ""); 4]),
+    ] {
+        let layers = || vec![(Gives(LOWER), false), (upper, false)];
+        let came = at_each(|| Layers { open: layers(), own, ..Layers::new(()) });
+        let did = came.iter().map(|(_, (taken, did))| (*taken, did.as_str())).collect::<Vec<_>>();
+        assert_eq!(did, wanted, "{upper:?}, {own}: {came:?}");
+    }
+}
+
+// A shortcut that is declared goes by the focus, and here by the order in the
+// tree (`Takes` above): a dialog that is to have the key everywhere gives it.
+#[test]
+fn a_dialog_has_a_key_everywhere_by_giving_it_to_a_command_of_its_own() {
+    let open = || vec![(Gives(LOWER), false), (Keeps, false)];
+    for (place, came) in at_each(|| Layers { open: open(), own: true, ..Layers::new(()) }) {
+        assert_eq!(came, (true, "1 own".to_owned()), "{place}");
+    }
+}
+
+// Review of unit A, 3: a dialog on a screen that is hidden counted as open.
+#[test]
+fn a_dialog_that_is_hidden_answers_no_key() {
+    for (layers, own, taken, did) in [
+        (vec![(Gives(LOWER), false), (Gives(UPPER), true)], true, true, "test.lower"),
+        (vec![(Gives(UPPER), true)], true, true, "test.close"),
+        (vec![(Gives(UPPER), true)], false, false, ""),
+    ] {
+        for (place, came) in at_each(|| Layers { open: layers.clone(), own, ..Layers::new(()) }) {
+            assert_eq!(came, (taken, did.to_owned()), "{layers:?}, {own}, {place}");
+        }
+    }
+}
+
+// What a page gives a dialog to show is in the dialog, though it is the
+// page's: what takes the key there is nearer the focus than the dialog.
+#[test]
+fn what_a_dialog_was_given_to_show_takes_a_key_before_it() {
+    for enabled in [true, false] {
+        let page = || Layers {
+            open: vec![(Gives(LOWER), false)],
+            performs: vec![(LOWER, enabled), (CLOSE, true)],
+            gives: true,
+            ..Layers::new(())
+        };
+        let lower = if enabled { "test.lower" } else { "" };
+        let did = at_each(page).into_iter().map(|(_, (taken, did))| (taken, did));
+        let wanted =
+            [lower, lower, lower, "1 picked", "test.close"].map(|did| (true, did.to_owned()));
+        assert_eq!(did.collect::<Vec<_>>(), wanted, "enabled: {enabled}");
     }
 }

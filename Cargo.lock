@@ -2798,6 +2798,7 @@ dependencies = [
  "libc",
  "p256",
  "rusqlite",
+ "rustnative-components",
  "rustnative-core",
  "rustnative-server-macros",
  "rustnative-sync",

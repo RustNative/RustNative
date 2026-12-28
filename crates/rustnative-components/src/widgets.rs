@@ -692,12 +692,13 @@ impl Component for Dialog {
         self.idioms = context.env(&IDIOMS);
         self.strings = context.env(&STRINGS);
         if self.idioms.escape_dismisses {
-            // Escape invokes the cancel command wherever focus is inside.
-            let cancel = rustnative_core::Command::new(self.props.cancel.0, self.cancel_text());
-            context.command(cancel.shortcut(rustnative_core::Shortcut::new(
+            // Bound, not declared: the dialog does not perform the command,
+            // and would keep it from the component that does.
+            let escape = rustnative_core::Shortcut::new(
                 KeyCode::Escape,
                 rustnative_core::KeyModifiers::default(),
-            )));
+            );
+            context.bind_shortcut(self.props.cancel.0, escape);
         }
         self.view()
     }
