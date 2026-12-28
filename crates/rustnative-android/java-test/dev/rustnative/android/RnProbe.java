@@ -101,6 +101,11 @@ final class RnProbe {
         }
     }
 
+    /** Has the accessibility model say things as Android {@code sdk} is told them (0: as this one is). */
+    static void accessibleAs(int sdk) {
+        RnAccess.sdk = sdk == 0 ? Build.VERSION.SDK_INT : sdk;
+    }
+
     /** Whether two taps, each a surface and an action, share a pending intent. */
     static boolean sharePending(String surface, String action, String other, String otherAction) {
         return RnSurfaceActivity.pending(RnServices.context(), surface, action)

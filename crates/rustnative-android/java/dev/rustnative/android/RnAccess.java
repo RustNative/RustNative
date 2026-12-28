@@ -61,6 +61,9 @@ final class RnAccess {
     /** The extra TalkBack reads a role description from. */
     static final String ROLE_DESCRIPTION = "AccessibilityNodeInfo.roleDescription";
 
+    /** Android's version; the suite tries an older one's ways. */
+    static int sdk = Build.VERSION.SDK_INT;
+
     /** What the model says about one view (or one virtual element). */
     static final class Spec {
         String className;
@@ -102,8 +105,20 @@ final class RnAccess {
                     info.setTooltipText(description);
                 }
             }
-            if (state != null && Build.VERSION.SDK_INT >= 30) {
-                info.setStateDescription(state);
+            if (state != null) {
+                if (sdk >= 30) {
+                    info.setStateDescription(state);
+                } else {
+                    CharSequence said = name != null ? name
+                        : host instanceof TextView ? ((TextView) host).getText() : null;
+                    if (info.isEditable() || said == null || said.length() == 0) {
+                        // A description would be read in place of what is
+                        // typed, or of what a container has in it.
+                        info.setHintText(with(description, state));
+                    } else {
+                        info.setContentDescription(with(said, state));
+                    }
+                }
             }
             if ((flags & CHECKABLE) != 0) {
                 info.setCheckable(true);
@@ -111,6 +126,16 @@ final class RnAccess {
             }
             if ((flags & SELECTABLE) != 0) {
                 info.setSelected((flags & SELECTED) != 0);
+                // A screen reader's double tap is a click.
+                info.setClickable(true);
+                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
+                // Android offers to select and to clear on every view, whatever it is.
+                info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_SELECTION);
+                if ((flags & SELECTED) == 0) {
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SELECT);
+                } else {
+                    info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SELECT);
+                }
             }
             if ((flags & HEADING) != 0 && Build.VERSION.SDK_INT >= 28) {
                 info.setHeading(true);
@@ -152,6 +177,11 @@ final class RnAccess {
             }
         }
 
+        /** What is said of an element, and its state after it. */
+        private static CharSequence with(CharSequence said, String state) {
+            return said == null || said.length() == 0 ? state : said + ", " + state;
+        }
+
         /** The portable action an Android action stands for, or 0. */
         int action(int code, Bundle arguments) {
             if (code == AccessibilityNodeInfo.ACTION_CLICK && (flags & INVOKE) != 0) {
@@ -177,7 +207,8 @@ final class RnAccess {
             if (code == AccessibilityNodeInfo.ACTION_SET_TEXT && (flags & TEXT_VALUE) != 0) {
                 return ACT_SET_VALUE;
             }
-            if (code == AccessibilityNodeInfo.ACTION_SELECT && (flags & SELECTABLE) != 0) {
+            if ((code == AccessibilityNodeInfo.ACTION_SELECT || code == AccessibilityNodeInfo.ACTION_CLICK)
+                && (flags & SELECTABLE) != 0) {
                 return ACT_SELECT;
             }
             return 0;
@@ -209,6 +240,12 @@ final class RnAccess {
             // The framework's containers and canvases have no actions of
             // their own; theirs are the portable ones.
             boolean framework = host instanceof RnLayout || host instanceof RnCanvasView;
+            if (!framework && action == AccessibilityNodeInfo.ACTION_SELECT
+                && (spec.flags & SELECTABLE) != 0) {
+                // Android would draw it as selected, and tell nobody. A
+                // widget is chosen with a click.
+                action = AccessibilityNodeInfo.ACTION_CLICK;
+            }
             if (!framework && super.performAccessibilityAction(host, action, arguments)) {
                 return true;
             }

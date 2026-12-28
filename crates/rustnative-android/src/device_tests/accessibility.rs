@@ -10,7 +10,8 @@ use rustnative_core::{
     Size, SizeMode, VirtualElement, Window,
 };
 
-use super::harness::{Harness, Instrumentation, keep, on_main, with_kept};
+use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
+use crate::jni_host::{Arg, Class};
 
 /// A settings form with every kind of annotation.
 struct Form {
@@ -280,6 +281,163 @@ pub(super) fn the_tree_is_served_to_a_running_talkback(instrumentation: &Instrum
         }
         assert!(std::time::Instant::now() < deadline, "Bar A never held TalkBack's focus");
     }
+}
+
+/// Things to choose from, and what was chosen of them.
+struct Choices {
+    chosen: Vec<String>,
+}
+
+impl Component for Choices {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { chosen: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let item = |key: &str, selected| {
+            AccessibilityInfo::new(AccessibilityRole::ListItem).name(key).selected(selected)
+        };
+        Node::column(
+            "root",
+            vec![
+                Node::column("row", [Node::label("row-text", "A row")])
+                    .with_accessibility(item("row", false)),
+                Node::column("taken", [Node::label("taken-text", "Taken")])
+                    .with_accessibility(item("taken", true)),
+                Node::label("line", "A line").with_accessibility(item("line", false)),
+                Node::button("tab", "A tab").with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::Tab).name("tab").selected(false),
+                ),
+                Node::canvas(
+                    "drawn",
+                    DrawList::new(),
+                    LayoutStyle::new().height(SizeMode::Fixed(40)).width(SizeMode::Fixed(200)),
+                )
+                .with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::Canvas)
+                        .element(VirtualElement::new(
+                            "a-bar",
+                            item("a bar", false),
+                            Rect::new(0, 0, 50, 40),
+                        ))
+                        .element(VirtualElement::new(
+                            "a-taken-bar",
+                            item("a taken bar", true),
+                            Rect::new(60, 0, 50, 40),
+                        )),
+                ),
+                Node::column("busy", [Node::label("busy-text", "On its way")]).with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::Group).busy(true),
+                ),
+                Node::label("needed", "Terms").with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::Label).required(true),
+                ),
+                Node::text_input("field", "typed").with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::TextInput).required(true),
+                ),
+                Node::label("chosen", self.chosen.join(" ")),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        let (target, how) = match event {
+            Event::AccessibilityAction { target, action: AccessibleAction::Select, .. } => {
+                (target, "select")
+            }
+            Event::Click { target, .. } => (target, "click"),
+            _ => return,
+        };
+        let key = ["row", "taken", "line", "tab", "drawn"]
+            .into_iter()
+            .find(|key| target == NodeId::from_key(key))
+            .unwrap_or("another");
+        self.chosen.push(format!("{key}:{how}"));
+    }
+}
+
+fn launch_choices() {
+    on_main(|| {
+        keep(Harness::launch(Application::new(
+            Choices { chosen: Vec::new() },
+            Window::new("Choices", Size::new(360, 640)),
+        )));
+    });
+}
+
+/// The choices, as a screen reader sees them: for a moment it still sees what
+/// was on the screen before.
+fn the_choices(instrumentation: &Instrumentation) -> Vec<A11y> {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        let tree = the_tree(instrumentation);
+        if tree.iter().any(|node| node.id == "chosen") || std::time::Instant::now() > until {
+            return tree;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+// What can be selected could be chosen by touch, and not with a screen
+// reader: its double tap is a click, which nothing took, and Android's own
+// answer to the action that selects only drew it as chosen.
+pub(super) fn a_screen_reader_can_choose_what_is_selectable(instrumentation: &Instrumentation) {
+    const CLICK: i32 = 16;
+    const SELECT: i32 = 4;
+    launch_choices();
+    let tree = the_choices(instrumentation);
+    let offered = |key: &str| {
+        let flags = &find(&tree, key).flags;
+        assert!(!flags.contains('L'), "{key} offers to be chosen no more");
+        (flags.contains('k'), flags.contains('S'), flags.contains('s'))
+    };
+    assert_eq!(offered("row"), (true, true, false), "(click, select, selected)");
+    assert_eq!(offered("taken"), (true, false, true), "(click, select, selected)");
+    assert_eq!(offered("line"), (true, true, false), "(click, select, selected)");
+    assert_eq!(offered("tab"), (true, true, false), "(click, select, selected)");
+    assert_eq!(offered("a bar"), (true, true, false), "(click, select, selected)");
+    assert_eq!(offered("a taken bar"), (true, false, true), "(click, select, selected)");
+    for (key, action) in [
+        ("row", CLICK),
+        ("row", SELECT),
+        ("line", CLICK),
+        ("line", SELECT),
+        ("tab", SELECT),
+        ("a bar", CLICK),
+        ("a bar", SELECT),
+    ] {
+        assert!(instrumentation.perform_accessibility_action(key, action, 0.0), "{key} {action}");
+        instrumentation.wait_idle();
+    }
+    instrumentation.wait_for("the choices", Duration::from_secs(5), || {
+        label("chosen").split(' ').count() == 7
+    });
+    assert_eq!(
+        label("chosen"),
+        "row:select row:select line:select line:select tab:click drawn:select drawn:select"
+    );
+}
+
+// Before API 30 an element has no state of its own to tell.
+pub(super) fn an_older_android_is_told_the_state_too(instrumentation: &Instrumentation) {
+    let as_android = |sdk: i32| {
+        on_main(move || drop(java(Class::Probe, "accessibleAs", "(I)V", &[Arg::Int(sdk)])));
+    };
+    as_android(29);
+    launch_choices();
+    let tree = the_choices(instrumentation);
+    as_android(0);
+    let needed = find(&tree, "Terms");
+    assert_eq!(needed.description, "Terms, Required");
+    let field = tree.iter().find(|node| node.id == "field").expect("the field");
+    assert_eq!((field.text.as_str(), field.description.as_str()), ("typed", ""), "{field:?}");
+    // Nor is it read in place of what a container without a name has in it.
+    let busy = tree.iter().find(|node| node.id == "busy").expect("the container");
+    assert_eq!(busy.description, "", "{busy:?}");
 }
 
 // A service keeps an element's number; one it still uses after the element

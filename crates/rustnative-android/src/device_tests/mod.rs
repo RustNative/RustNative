@@ -206,6 +206,8 @@ const TESTS: &[(&str, Test)] = &[
         "accessibility::the_tree_carries_the_portable_model",
         accessibility::the_tree_carries_the_portable_model,
     ),
+    ("accessibility::a_screen_reader_can_choose_what_is_selectable", accessibility::a_screen_reader_can_choose_what_is_selectable),
+    ("accessibility::an_older_android_is_told_the_state_too", accessibility::an_older_android_is_told_the_state_too),
     (
         "accessibility::a_screen_readers_actions_reach_the_component",
         accessibility::a_screen_readers_actions_reach_the_component,

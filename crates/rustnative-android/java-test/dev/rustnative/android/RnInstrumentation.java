@@ -762,6 +762,10 @@ public class RnInstrumentation extends Instrumentation {
         if (node.isCheckable()) flags.append('c');
         if (node.isChecked()) flags.append('C');
         if (node.isSelected()) flags.append('s');
+        if (node.getActionList().contains(
+            android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SELECT)) flags.append('S');
+        if (node.getActionList().contains(
+            android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_SELECTION)) flags.append('L');
         if (android.os.Build.VERSION.SDK_INT >= 28 && node.isHeading()) flags.append('h');
         if (node.isClickable()) flags.append('k');
         if (node.isFocusable()) flags.append('f');
