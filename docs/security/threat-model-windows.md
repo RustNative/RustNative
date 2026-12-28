@@ -21,7 +21,7 @@ or test that holds it.
 | Updates | A forged update | Ed25519-signed manifests with the key pinned at build; digest checked before anything switches; side-by-side install with rollback (`update`, tested) |
 | Third-party capability packages | A package reaching beyond its purpose | Services only through `ScopedServices` and the package's declared grants; HTTP origins and file paths checked at each call (`NotGranted`, tested) |
 | Foreign native objects and escape hatches | Code outside the framework's model | Adoption is explicit (Milestone 40) and scoped to a node; nothing is ambient |
-| Inspection (`RUSTNATIVE_INSPECT`) | A local process reading or editing state | Off unless the variable is set; loopback only; per-process token, compared in constant time and published in a file only its user can read (Milestone 44; see *Files that hold secrets* below) |
+| Inspection (`RUSTNATIVE_INSPECT`) | A local process reading or editing state | Off unless the variable is set; loopback only, in every build (another address is refused); per-process token, compared in constant time and published in a file only its user can read (Milestone 44; see *Files that hold secrets* below) |
 | The development agent (`rustnative dev-agent`) | Another local user swapping the executable it runs, or reading it | Writes each build to a fresh, unpredictable name in a private per-user folder, created without following links, and runs that path (see *Files that hold secrets* below) |
 | Crash reports | Personal data in a dump | Reports stay on the machine; sending them is the application's choice, under telemetry consent |
 | Telemetry | Silent collection | Off by default; consent recorded; the OTLP exporter sends nothing without it (`docs/telemetry-policy.md`) |

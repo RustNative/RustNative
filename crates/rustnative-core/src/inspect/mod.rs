@@ -71,6 +71,7 @@ pub use record::{
     RecordedInput, Recording, RecordingHttp, RecordingPolicy, ReplayError,
 };
 pub(crate) use record::{REDACTED, Recorder, types};
+pub(crate) use server::loopback_only;
 pub use server::{
     AUTH_TIMEOUT, Endpoint, InspectServer, MAX_CONNECTIONS, MAX_FIRST_LINE, MAX_LINE,
     endpoint_directory, new_token, published_endpoint, published_endpoints,
@@ -81,8 +82,8 @@ pub use trace::{PassInfo, RenderInfo, TraceEntry, TraceKind};
 
 /// The environment variable that turns inspection on for a backend's run
 /// — in a debug build; a release build ignores it unless the application
-/// enables the core's `inspect-in-release` feature, and then binds
-/// loopback only (`L3-F20`; `docs/env-vars.md`).
+/// enables the core's `inspect-in-release` feature (`L3-F20`;
+/// `docs/env-vars.md`). It listens on loopback only.
 pub const INSPECT_VARIABLE: &str = crate::env::INSPECT.name();
 
 /// The protocol's version. A client sends it with every request; a server

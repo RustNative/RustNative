@@ -46,9 +46,14 @@ line is a `Reply`.
 
 - **Off by default.** Starting the application with `RUSTNATIVE_INSPECT=1`
   listens on loopback, on a port the system picks.
-  `RUSTNATIVE_INSPECT=<addr:port>` binds that address instead, which is how you
-  inspect a machine on the network (the token is still required). An
-  application can also call `Application::enable_inspection`.
+  `RUSTNATIVE_INSPECT=127.0.0.1:<port>` picks the port. A release build ignores
+  the variable unless the application enables core's `inspect-in-release`
+  feature. An application can also call `Application::enable_inspection`.
+- **On loopback only.** The protocol is not encrypted, so an address that
+  another machine could reach is refused, in every build, with an error that
+  says so. To inspect another machine, forward the port:
+  `ssh -L <port>:127.0.0.1:<port> <host>`; for an Android device,
+  `rustnative inspect --android` does it with `adb forward`.
 - **Authenticated.** The token is 128 bits, generated per process. It reaches
   the client out of band, in the endpoint file
   `rustnative-inspect/<pid>.json` in the user's own directory:

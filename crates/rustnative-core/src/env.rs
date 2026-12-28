@@ -53,8 +53,8 @@ impl Var {
 
 /// `RUSTNATIVE_INSPECT`: starts the inspection server. A release build
 /// reads it only when the application enables the core's
-/// `inspect-in-release` feature (and then binds loopback only; see
-/// [`crate::Application::enable_inspection_from_env`]).
+/// `inspect-in-release` feature. It listens on loopback only; see
+/// [`crate::Application::enable_inspection_from_env`].
 pub(crate) const INSPECT: Var =
     Var { name: "RUSTNATIVE_INSPECT", in_release: cfg!(feature = "inspect-in-release") };
 /// `RUSTNATIVE_FLAGS`: local feature-flag overrides.

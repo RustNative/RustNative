@@ -25,7 +25,7 @@ only), or **test only** (a test helper compiled into the library).
 
 | Variable | Read by | Release builds | What it does |
 |---|---|---|---|
-| `RUSTNATIVE_INSPECT` | `rustnative-core/src/env.rs` | ignored, unless the application enables core's `inspect-in-release` feature, and then for loopback only | Starts the inspection server (`1`, or an address in a debug build). |
+| `RUSTNATIVE_INSPECT` | `rustnative-core/src/env.rs` | ignored, unless the application enables core's `inspect-in-release` feature | Starts the inspection server, on loopback only (`1`, or a loopback address and port). |
 | `RUSTNATIVE_FLAGS` | `rustnative-core/src/env.rs` | ignored | Overrides feature flags locally (`key=value,…`). |
 | `RUSTNATIVE_PREVIEW` | `rustnative-core/src/env.rs` | ignored | Boots into the preview catalogue (`rustnative preview`). |
 | `RUSTNATIVE_DEV` | `rustnative-core/src/env.rs` | ignored | Marks a `rustnative dev` run: panic sites with their `.rsx` position, and a server's session and forgery cookies with `dev-` in place of `__Host-`. |

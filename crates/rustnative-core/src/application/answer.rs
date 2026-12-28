@@ -31,26 +31,16 @@ fn inspect_off(value: &str) -> bool {
 }
 
 /// Where `value` (of [`INSPECT_VARIABLE`], not off) asks the server to
-/// listen: `None` for loopback on a port the system picks, or an address.
-/// A `release` build binds loopback addresses only.
-fn inspect_bind(value: &str, release: bool) -> Result<Option<SocketAddr>, String> {
+/// listen: `None` for a port the system picks, or a loopback address.
+fn inspect_bind(value: &str) -> Result<Option<SocketAddr>, String> {
     match value.trim() {
         "1" => Ok(None),
         address => {
             let Ok(address) = address.parse::<SocketAddr>() else {
                 return Err(format!("{INSPECT_VARIABLE}={address} is not `1` or an address"));
             };
-            if release && !address.ip().is_loopback() {
-                return Err(format!(
-                    "{INSPECT_VARIABLE}={address}: a release build inspects on loopback only"
-                ));
-            }
-            if !address.ip().is_loopback() {
-                crate::log::error(&format!(
-                    "rustnative: inspection on {address} is reachable from other machines; \
-                     the token is all that guards it"
-                ));
-            }
+            crate::inspect::loopback_only(address)
+                .map_err(|error| format!("{INSPECT_VARIABLE}={address}: {error}"))?;
             Ok(Some(address))
         }
     }
@@ -64,7 +54,7 @@ impl Application {
     ///
     /// # Errors
     ///
-    /// The address cannot be bound.
+    /// The address cannot be bound, or is not a loopback address.
     pub fn enable_inspection(&mut self, bind: Option<SocketAddr>) -> io::Result<Endpoint> {
         // Already listening where asked: the same endpoint.
         if let Some(server) = &self.inspection.server {
@@ -82,17 +72,16 @@ impl Application {
     }
 
     /// Starts inspection when the environment asks for it:
-    /// `RUSTNATIVE_INSPECT=1` for loopback, or `RUSTNATIVE_INSPECT=<addr>`
-    /// to bind that address — then publishes the endpoint for
-    /// `rustnative inspect` and says where on standard error. What every
+    /// `RUSTNATIVE_INSPECT=1`, or `RUSTNATIVE_INSPECT=<addr>` for a loopback
+    /// address of one's own choice — then publishes the endpoint for
+    /// `rustnative inspect` and says where in the framework's log. What every
     /// backend calls as it starts running.
     ///
     /// A release build ignores the variable unless the application enables
-    /// the core's `inspect-in-release` feature, and then accepts loopback
-    /// addresses only (`L3-F20`).
+    /// the core's `inspect-in-release` feature (`L3-F20`).
     pub fn enable_inspection_from_env(&mut self) -> Option<Endpoint> {
         let value = crate::env::INSPECT.get().filter(|value| !inspect_off(value))?;
-        let bind = match inspect_bind(&value, !cfg!(debug_assertions)) {
+        let bind = match inspect_bind(&value) {
             Ok(bind) => bind,
             Err(message) => {
                 crate::log::error(&format!("rustnative: {message}"));
@@ -788,16 +777,23 @@ mod tests {
 
     // L3-F20
     #[test]
-    fn a_release_build_inspects_on_loopback_only() {
+    fn the_inspector_listens_on_loopback_only() {
         assert!(inspect_off("0") && inspect_off("") && !inspect_off("1"));
-        assert_eq!(inspect_bind("1", true), Ok(None));
+        assert_eq!(inspect_bind("1"), Ok(None));
         assert_eq!(
-            inspect_bind("127.0.0.1:9000", true),
+            inspect_bind("127.0.0.1:9000"),
             Ok(Some(SocketAddr::from(([127, 0, 0, 1], 9000))))
         );
-        assert!(inspect_bind("0.0.0.0:9000", true).is_err(), "every interface");
-        assert!(inspect_bind("0.0.0.0:9000", false).is_ok(), "a debug build may, with a warning");
-        assert!(inspect_bind("yes", false).is_err());
+        assert!(inspect_bind("[::1]:9000").is_ok());
+        assert!(inspect_bind("yes").is_err());
+        // Every interface, and one of the network's.
+        for address in ["0.0.0.0:0", "[::]:0", "192.0.2.7:9000"] {
+            let said = inspect_bind(address).unwrap_err();
+            assert!(said.contains(address) && said.contains("ssh -L"), "{said}");
+            // An application that asks for it is told the same.
+            let refused = InspectServer::start(address.parse().unwrap(), Arc::new(|| {}));
+            assert_eq!(refused.unwrap_err().kind(), io::ErrorKind::InvalidInput, "{address}");
+        }
         assert_eq!(
             crate::env::INSPECT.name(),
             INSPECT_VARIABLE,

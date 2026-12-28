@@ -651,6 +651,10 @@
 //!   (`x-rn-owner`) along, as it takes no credentials
 //!   ([`services::is_origin_header`]). A write that is redirected to another
 //!   host is one the client cannot repeat safely: give the client that host.
+//! - **The inspector listens on loopback only**, in a debug build too:
+//!   `Application::enable_inspection` and `RUSTNATIVE_INSPECT` refuse an
+//!   address that another machine could reach. Forward the port instead
+//!   (`ssh -L`, `adb forward`).
 //!
 //! # Documentation coverage
 //!

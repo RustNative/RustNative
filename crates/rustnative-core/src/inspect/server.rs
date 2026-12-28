@@ -2,9 +2,9 @@
 //!
 //! Each line a client sends is `{"token": …, "version": 1, "request":
 //! {"request": "tree", …}}`; each line the server writes back is a
-//! [`Reply`]. The listener binds loopback unless the host binds another
-//! address explicitly (a device on the network, inspected from a
-//! development machine); either way nothing is answered without the token,
+//! [`Reply`]. The listener binds loopback only, since nothing sent here is
+//! encrypted: another machine is reached by a forwarded port (`ssh -L`, or
+//! `adb forward` for a device). Nothing is answered without the token,
 //! which is generated per process and handed to the client out of band
 //! (the endpoint file `rustnative inspect` reads, or the host's own log).
 //!
@@ -205,13 +205,25 @@ fn random_bytes() -> io::Result<[u8; 16]> {
     Err(io::Error::other("this build has no random source for an inspection token"))
 }
 
+/// Refuses an `address` that other machines could reach.
+pub(crate) fn loopback_only(address: SocketAddr) -> io::Result<()> {
+    if address.ip().is_loopback() {
+        return Ok(());
+    }
+    let why = "the inspector listens on a loopback address only, because what is sent to it is \
+               not encrypted; from another machine, forward its port \
+               (`ssh -L <port>:127.0.0.1:<port> <host>`)";
+    Err(io::Error::new(io::ErrorKind::InvalidInput, why))
+}
+
 impl InspectServer {
-    /// Listens on `bind`, calling `wake` whenever a request is waiting for
-    /// [`Self::poll`].
+    /// Listens on `bind`, a loopback address, calling `wake` whenever a
+    /// request is waiting for [`Self::poll`].
     ///
     /// # Errors
     ///
-    /// The address cannot be bound.
+    /// The address cannot be bound, or is not a loopback address
+    /// (`InvalidInput`).
     pub fn start(bind: SocketAddr, wake: Arc<dyn Fn() + Send + Sync>) -> io::Result<Self> {
         Self::listen(bind, wake, AUTH_TIMEOUT)
     }
@@ -222,6 +234,7 @@ impl InspectServer {
         wake: Arc<dyn Fn() + Send + Sync>,
         handshake: Duration,
     ) -> io::Result<Self> {
+        loopback_only(bind)?;
         let listener = TcpListener::bind(bind)?;
         let endpoint =
             Endpoint { addr: listener.local_addr()?, token: new_token()?, pid: std::process::id() };
