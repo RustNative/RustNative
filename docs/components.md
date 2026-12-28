@@ -105,12 +105,15 @@ The version is there because the same item can be chosen twice.
 
 ## Adaptive navigation and the command palette
 
-`AdaptiveNavigation` picks its form from the window's size class
-(`C22-3`):
+`AdaptiveNavigation` picks its form from the size class of the space its
+parent gives it (`C22-3`), which in a split window is not the window's:
 
-- **Compact:** a bottom bar.
-- **Medium:** a rail.
-- **Expanded:** a sidebar.
+- **Compact:** a bottom bar, whose destinations share the width.
+- **Medium:** a rail, as wide as its longest name.
+- **Expanded:** a sidebar, at least 240 wide.
+
+Each form shows the whole names. A bar with more names than fit is a sign to
+have fewer destinations.
 
 `CommandPalette` filters the commands the application declared
 (`palette_matches`) and invokes the one chosen (`C20-3`).

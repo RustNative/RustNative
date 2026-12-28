@@ -48,7 +48,7 @@ The library's tests assert both orders.
 
 ## Navigation
 
-| Window width (size class) | Navigation (`AdaptiveNavigation`) |
+| Width it is given (size class) | Navigation (`AdaptiveNavigation`) |
 |---|---|
 | Compact | bottom bar |
 | Medium | rail (the Windows 11 navigation-view "compact" pane) |

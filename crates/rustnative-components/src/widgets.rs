@@ -19,7 +19,8 @@ use rustnative_core::environment::keys;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, CommandId, Component, ComponentContext, Constraints,
     EdgeInsets, Event, ImageData, ItemExtent, KeyCode, LayoutDirection, LayoutStyle, LiveRegion,
-    Node, NodeId, RowStyle, SizeMode, Store, SuspendRule, VirtualListStyle, VirtualRange, classes,
+    Node, NodeId, RowStyle, SizeClass, SizeMode, Store, SuspendRule, VirtualListStyle,
+    VirtualRange, classes,
 };
 
 use crate::behaviour::{ListSelection, Outcome, TreeItem, TreeNav};
@@ -1583,17 +1584,6 @@ impl Component for CommandPalette {
     }
 }
 
-/// Which navigation arrangement an [`AdaptiveNavigation`] uses.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NavigationStyle {
-    /// A bar of icons along the bottom: compact widths.
-    BottomBar,
-    /// A narrow rail at the side: regular widths.
-    Rail,
-    /// A labelled sidebar: expanded widths.
-    Sidebar,
-}
-
 /// Adaptive navigation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct AdaptiveNavigationProps {
@@ -1612,23 +1602,15 @@ impl Default for AdaptiveNavigationProps {
 }
 
 /// Navigation that is a bottom bar, a rail, or a sidebar by the size class
-/// of the space it was given (`C22-3`), not the window's.
+/// of the space it was given (`C22-3`), not the window's. Every form shows
+/// the whole names.
 #[derive(Debug)]
 pub struct AdaptiveNavigation {
     props: AdaptiveNavigationProps,
 }
 
-impl AdaptiveNavigation {
-    /// The arrangement for a container `width` pixels wide.
-    #[must_use]
-    pub fn style_for(width: u32) -> NavigationStyle {
-        match width {
-            0..600 => NavigationStyle::BottomBar,
-            600..840 => NavigationStyle::Rail,
-            _ => NavigationStyle::Sidebar,
-        }
-    }
-}
+/// How narrow a sidebar gets, whatever its content needs.
+const SIDEBAR: i32 = 240;
 
 impl Component for AdaptiveNavigation {
     type Props = AdaptiveNavigationProps;
@@ -1656,29 +1638,27 @@ impl Component for AdaptiveNavigation {
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let selected = context.select(&self.props.selected, |selected| *selected);
-        let size = context.container_classes("navigation");
-        let style = match size.map(|size| size.width) {
-            Some(rustnative_core::SizeClass::Compact) => NavigationStyle::BottomBar,
-            Some(rustnative_core::SizeClass::Medium) | None => NavigationStyle::Rail,
-            Some(rustnative_core::SizeClass::Expanded) => NavigationStyle::Sidebar,
-        };
+        let size = context.container_classes("navigation").map(|size| size.width);
         let destinations = self.props.destinations.iter().enumerate().map(|(index, name)| {
-            let text = match style {
-                NavigationStyle::Sidebar => name.clone(),
-                _ => name.chars().take(3).collect(),
-            };
-            Node::button(format!("destination-{index}"), text).with_accessibility(
+            Node::button(format!("destination-{index}"), name.clone()).with_accessibility(
                 AccessibilityInfo::new(AccessibilityRole::Tab)
                     .name(name.clone())
                     .selected(index == selected)
                     .focusable(true),
             )
         });
-        let bar = match style {
-            NavigationStyle::BottomBar => {
-                Node::row("destinations", destinations.collect::<Vec<_>>())
-            }
-            _ => Node::column("destinations", destinations.collect::<Vec<_>>()),
+        let bottom = size == Some(SizeClass::Compact);
+        let bar = if bottom {
+            Node::row("destinations", destinations)
+        } else {
+            let wide = size == Some(SizeClass::Expanded);
+            let least = Constraints::new().with_min_width(if wide { SIDEBAR } else { 0 });
+            Node::column_with_layout(
+                "destinations",
+                destinations,
+                LayoutStyle::new().width(SizeMode::Auto).constraints(least),
+                rustnative_core::ColumnStyle::new(),
+            )
         }
         .with_accessibility(AccessibilityInfo::new(AccessibilityRole::TabList));
         let layout = LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fill);
@@ -1688,14 +1668,15 @@ impl Component for AdaptiveNavigation {
             layout,
             rustnative_core::ColumnStyle::new(),
         );
-        match style {
-            NavigationStyle::BottomBar => Node::column_with_layout(
+        if bottom {
+            Node::column_with_layout(
                 "navigation",
                 [page, bar],
                 layout,
                 rustnative_core::ColumnStyle::new(),
-            ),
-            _ => Node::row_with_layout("navigation", [bar, page], layout, RowStyle::new()),
+            )
+        } else {
+            Node::row_with_layout("navigation", [bar, page], layout, RowStyle::new())
         }
     }
 }

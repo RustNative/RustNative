@@ -13,11 +13,12 @@ use std::time::Duration;
 
 use rustnative_components::behaviour::TreeItem;
 use rustnative_components::{
-    ActionButton, ActionButtonProps, Badge, BadgeProps, ButtonVariant, Chart, ChartKind,
-    ChartProps, CommandPalette, CommandPaletteProps, DataTable, DataTableProps, Dialog,
-    DialogProps, IDIOMS, Idioms, ListView, ListViewProps, RadioGroup, RadioGroupProps, SearchField,
-    SearchFieldProps, Section, SectionLayout, SectionedView, SectionedViewProps, Series, TextField,
-    TextFieldProps, Toast, ToastProps, Tone, TreeView, TreeViewProps, sorted_order, with_roles,
+    ActionButton, ActionButtonProps, AdaptiveNavigation, AdaptiveNavigationProps, Badge,
+    BadgeProps, ButtonVariant, Chart, ChartKind, ChartProps, CommandPalette, CommandPaletteProps,
+    DataTable, DataTableProps, Dialog, DialogProps, IDIOMS, Idioms, ListView, ListViewProps,
+    RadioGroup, RadioGroupProps, SearchField, SearchFieldProps, Section, SectionLayout,
+    SectionedView, SectionedViewProps, Series, TextField, TextFieldProps, Toast, ToastProps, Tone,
+    TreeView, TreeViewProps, sorted_order, with_roles,
 };
 use rustnative_core::{
     AccessibilityRole, AccessibilityTree, Command, CommandId, Component, ComponentContext, Event,
@@ -980,6 +981,38 @@ fn a_tree_goes_to_the_item_its_application_selects() {
 }
 
 /// A chart of two years, alone in a window.
+fn navigation(width: u32) -> HeadlessApp {
+    let mut app = HeadlessApp::launch_with(
+        Window::new("Navigation", Size::new(width, 400)),
+        Services::default(),
+        with_roles(rustnative_core::Theme::default()),
+        || {
+            AdaptiveNavigation::new(AdaptiveNavigationProps {
+                destinations: vec!["Overview".into(), "الإعدادات".into(), "👩‍👩‍👧 Family".into()],
+                ..AdaptiveNavigationProps::default()
+            })
+        },
+    );
+    app.settle();
+    app
+}
+
+#[test]
+fn navigation_shows_whole_names_in_every_form() {
+    let mut forms = Vec::new();
+    for width in [400, 700, 1000] {
+        let app = navigation(width);
+        let names = [0, 1, 2].map(|index| text(&app, &format!("destination-{index}")));
+        assert_eq!(names, ["Overview", "الإعدادات", "👩‍👩‍👧 Family"], "{width}");
+        let rect = |key: &str| app.find(&Query::key(key)).unwrap().window_rect;
+        let (first, second) = (rect("destination-0"), rect("destination-1"));
+        forms.push((first.y == second.y, rect("destinations").width));
+    }
+    let [(bar, _), (rail, narrow), (sidebar, wide)] = forms[..] else { panic!("{forms:?}") };
+    assert!(bar && !rail && !sidebar, "{forms:?}");
+    assert!(narrow < wide && wide >= 240, "{forms:?}");
+}
+
 fn chart_alone(kind: ChartKind, services: Services) -> HeadlessApp {
     let years = [Series::new("2025", [1000.5, 20.0]), Series::new("2026", [12.0, 25.0])];
     let props = ChartProps {
