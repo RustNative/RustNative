@@ -6,7 +6,8 @@
 //! The item is registered with the `StatusNotifierWatcher`; a desktop with
 //! no watcher shows no tray, and the capability is not advertised there.
 //! A click on the icon arrives as the `Activate` method, a menu choice as
-//! the menu's `Event` method with `clicked`.
+//! the menu's `Event` method with `clicked`, or in an `EventGroup`, by which
+//! a host may send several events at once (dbusmenu version 3).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -138,6 +139,14 @@ fn layout(state: &State) -> glib::Variant {
     menu_item(0, root, children)
 }
 
+/// The action of the entry of `state`'s menu that `event` of a host chooses:
+/// a click on one that is there.
+fn choice(state: &State, id: i32, event: &str) -> Option<String> {
+    let index = usize::try_from(id).ok()?.checked_sub(1)?;
+    let (action, _) = state.menu.get(index)?;
+    (event == "clicked").then(|| action.clone())
+}
+
 impl Tray {
     /// Shows a tray icon for application `id` (icon `icon`, a theme icon
     /// name) with `tooltip` and `menu`; `action` hears `"activate"` for a
@@ -220,7 +229,7 @@ impl Tray {
                 .method_call(crate::gtk::callbacks::dbus_method!(
                     "tray menu method",
                     move |method, parameters, invocation| {
-                        let mut picked = None;
+                        let mut picked = Vec::new();
                         let state = calls.borrow();
                         let reply = match method {
                             "GetLayout" => Some(glib::Variant::tuple_from_iter([
@@ -255,15 +264,28 @@ impl Tray {
                                     parameters.child_value(0).get::<i32>(),
                                     parameters.child_value(1).get::<String>(),
                                 );
-                                if event.as_deref() == Some("clicked") {
-                                    picked = id
-                                        .and_then(|id| usize::try_from(id).ok()?.checked_sub(1))
-                                        .and_then(|index| state.menu.get(index))
-                                        .map(|(id, _)| id.clone());
+                                if let (Some(id), Some(event)) = (id, event) {
+                                    picked.extend(choice(&state, id, &event));
                                 }
                                 None
                             }
-                            "EventGroup" => Some((Vec::<i32>::new(),).to_variant()),
+                            // Answered with the entries there are none of.
+                            "EventGroup" => {
+                                let events = parameters
+                                    .child_value(0)
+                                    .get::<Vec<(i32, String, glib::Variant, u32)>>()
+                                    .unwrap_or_default();
+                                let mut unknown = Vec::new();
+                                for (id, event, _, _) in &events {
+                                    let known = usize::try_from(*id)
+                                        .is_ok_and(|index| index <= state.menu.len());
+                                    if !known {
+                                        unknown.push(*id);
+                                    }
+                                    picked.extend(choice(&state, *id, event));
+                                }
+                                Some((unknown,).to_variant())
+                            }
                             "AboutToShow" => Some((false,).to_variant()),
                             "AboutToShowGroup" => {
                                 Some((Vec::<i32>::new(), Vec::<i32>::new()).to_variant())
@@ -274,7 +296,7 @@ impl Tray {
                         // with the call answered and the menu not borrowed.
                         drop(state);
                         invocation.return_value(reply.as_ref());
-                        if let Some(item) = picked {
+                        for item in picked {
                             let chosen = Rc::clone(&chosen);
                             glib::MainContext::ref_thread_default().invoke_local(
                                 crate::gtk::callbacks::callback!(
@@ -538,6 +560,71 @@ mod tests {
             assert_eq!(*chosen.borrow(), ["pause"], "the choice ran to its end");
             assert_eq!(state.borrow().menu, menu("Resume"));
             drop(shown.take());
+        });
+    }
+
+    // Several events at once: they were answered as taken, and dropped.
+    #[test]
+    fn a_menu_choice_sent_in_a_group_of_events_is_heard() {
+        let _one = ONE_ICON.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::gtk::testing::on_gtk(|| {
+            let xml = r#"<node><interface name="org.kde.StatusNotifierWatcher">
+                <method name="RegisterStatusNotifierItem"><arg type="s" direction="in"/></method>
+                </interface></node>"#;
+            let _watcher = FakeService::start(
+                WATCHER,
+                vec![Object {
+                    path: WATCHER_PATH.into(),
+                    xml: xml.into(),
+                    handler: std::sync::Arc::new(|_, _| Ok(().to_variant())),
+                }],
+            );
+            let chosen = Rc::new(RefCell::new(Vec::new()));
+            let log = Rc::clone(&chosen);
+            let menu = ["new", "quit"].map(|item| (item.to_owned(), item.to_owned())).to_vec();
+            let tray = Tray::show("notes", "notes", "Notes", menu, move |action| {
+                log.borrow_mut().push(action);
+            })
+            .expect("shown");
+            let name = tray.name.clone();
+            // The host's side, on a thread, so that this one can serve it.
+            let host = std::thread::spawn(move || {
+                let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
+                    .expect("a session bus");
+                let event = |id: i32, event: &'static str| {
+                    (id, event, glib::Variant::from_variant(&0_i32.to_variant()), 0_u32)
+                };
+                // The menu itself (0) closes, one entry is only pointed at,
+                // one is chosen, and one is gone by now.
+                let events = vec![
+                    event(1, "hovered"),
+                    event(2, "clicked"),
+                    event(0, "closed"),
+                    event(7, "clicked"),
+                ];
+                bus.call_sync(
+                    Some(&name),
+                    MENU_PATH,
+                    MENU_INTERFACE,
+                    "EventGroup",
+                    Some(&(events,).to_variant()),
+                    None,
+                    gio::DBusCallFlags::NONE,
+                    5_000,
+                    gio::Cancellable::NONE,
+                )
+                .map(|reply| reply.child_value(0).get::<Vec<i32>>())
+                .map_err(|error| error.to_string())
+            });
+            crate::gtk::testing::pump_until(
+                "the host's call",
+                std::time::Duration::from_secs(10),
+                || host.is_finished(),
+            );
+            assert_eq!(host.join().expect("the host"), Ok(Some(vec![7])), "none of them is 7");
+            crate::gtk::testing::pump_for(std::time::Duration::from_millis(50));
+            assert_eq!(*chosen.borrow(), ["quit"], "the one choice among them");
+            drop(tray);
         });
     }
 
