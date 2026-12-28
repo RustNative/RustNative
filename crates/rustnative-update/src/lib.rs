@@ -657,6 +657,9 @@ pub enum Decision {
     /// A model or data payload for application versions other than this
     /// one; it is never activated.
     Incompatible,
+    /// This version, from this very package, was rolled back here: it is
+    /// not taken again. Another package of it, or another version, is.
+    RolledBack,
     /// Take it.
     Update(Box<VerifiedManifest>),
 }

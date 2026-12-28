@@ -24,7 +24,10 @@
 //!   A version that fails twice before reaching `interactive` (it calls
 //!   [`mark_interactive`] then — Milestone 42's startup phase) is rolled
 //!   back to the previous one. One that cannot be started at all is rolled
-//!   back at once, and the previous one starts in its place.
+//!   back at once, and the previous one starts in its place. What was
+//!   rolled back is not taken again ([`Decision::RolledBack`]), unless it
+//!   ran before or another program only held its file: then its package is
+//!   not what is wrong.
 //! - **Pinning.** An installation can be pinned to its version.
 //! - **Payloads.** A manifest may carry a model rather than the
 //!   application ([`PayloadKind::Model`]), with the application versions it
@@ -97,7 +100,16 @@ impl Updater {
     ///
     /// As [`Installation::check`].
     pub fn check(&self, manifest: &[u8]) -> Result<Decision, UpdateError> {
-        self.installation.check(manifest)
+        let decision = self.installation.check(manifest)?;
+        if let Decision::Update(offered) = &decision {
+            if offered.payload == PayloadKind::Application
+                && rolled_back(self.installation.root())?
+                    .contains(&package_line(&offered.version, &offered.sha256))
+            {
+                return Ok(Decision::RolledBack);
+            }
+        }
+        Ok(decision)
     }
 
     /// Reads the package from `download` (stopped one byte past the signed
@@ -123,7 +135,7 @@ impl Updater {
             PayloadKind::Model { name, .. } => self.installation.model_directory(name)?,
         };
         // L6-F7: a strict version is one path component, never `..`.
-        let staged = Self::unpack(&versions, &manifest.version, package);
+        let staged = Self::unpack(&versions, manifest, package);
         folders::clear(&versions);
         let target = staged?;
         if matches!(manifest.payload, PayloadKind::Model { .. }) {
@@ -132,8 +144,14 @@ impl Updater {
         Ok(target)
     }
 
-    /// Unpacks `package` as `version` in `versions`, replacing one there.
-    fn unpack(versions: &Path, version: &Version, package: &[u8]) -> Result<PathBuf, UpdateError> {
+    /// Unpacks `package`, which is `manifest`'s, as its version in
+    /// `versions`, replacing one there.
+    fn unpack(
+        versions: &Path,
+        manifest: &UpdateManifest,
+        package: &[u8],
+    ) -> Result<PathBuf, UpdateError> {
+        let version = &manifest.version;
         let staging = folders::Folder::create(versions, version).map_err(io)?;
         for (name, contents) in stored_entries(package)? {
             // A package names files below itself only.
@@ -147,6 +165,10 @@ impl Updater {
             // L6-F7: flushed before the directory rename publishes it.
             write_atomically(&path, &contents)?;
         }
+        if manifest.payload == PayloadKind::Application {
+            let line = package_line(version, &manifest.sha256);
+            write_atomically(&staging.path.join(PACKAGE), line.as_bytes())?;
+        }
         staging.publish(versions, version).map_err(io)
     }
 
@@ -158,6 +180,44 @@ impl Updater {
     /// The pointers cannot be written.
     pub fn activate(&self, version: &Version) -> Result<(), UpdateError> {
         activate(self.installation.root(), version)
+    }
+}
+
+/// The file in a version's folder that says which package it came from, as a
+/// [`package_line`].
+const PACKAGE: &str = ".package";
+
+/// The version and the digest of its package, as `rolled-back` lists them.
+fn package_line(version: &Version, sha256: &str) -> String {
+    format!("{version} {}", sha256.to_ascii_lowercase())
+}
+
+/// The [`package_line`]s of what was rolled back under `root`.
+fn rolled_back(root: &Path) -> Result<Vec<String>, UpdateError> {
+    match std::fs::read(root.join("rolled-back")) {
+        Ok(text) => Ok(String::from_utf8_lossy(&text).lines().map(str::to_owned).collect()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(io(error)),
+    }
+}
+
+/// Remembers that `version` is rolled back. It is, whether or not this can be
+/// written; the worst is that it is taken once more.
+fn remember_rollback(root: &Path, version: &Version) {
+    let remember = || {
+        // A version from before this file, or without its folder, has none.
+        let package = version_directory(root, version).join(PACKAGE);
+        let package = std::fs::read_to_string(package).map_err(io)?;
+        let mut all = rolled_back(root)?;
+        if !all.contains(&package) {
+            all.push(package);
+        }
+        write_atomically(&root.join("rolled-back"), all.join("\n").as_bytes())
+    };
+    if let Err(error) = remember() {
+        rustnative_core::log::error(&format!(
+            "that {version} was rolled back could not be remembered: {error}"
+        ));
     }
 }
 
@@ -293,6 +353,34 @@ pub enum Launch {
     },
 }
 
+/// Whether `version` under `root` ever ran as far as [`mark_interactive`].
+fn reached_interactive(root: &Path, version: &Version) -> bool {
+    version_directory(root, version).join(".interactive").exists()
+}
+
+/// Why a version's program was not started.
+struct NotStarted {
+    program: PathBuf,
+    error: std::io::Error,
+}
+
+impl NotStarted {
+    /// Whether another program holds the file, which says nothing about it.
+    /// (Not where access is denied, as it is to a folder and to what is
+    /// blocked: that can stay so for ever.)
+    fn is_held(&self) -> bool {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        const ERROR_LOCK_VIOLATION: i32 = 33;
+        matches!(self.error.raw_os_error(), Some(ERROR_SHARING_VIOLATION | ERROR_LOCK_VIOLATION))
+    }
+}
+
+impl std::fmt::Display for NotStarted {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{} cannot be started: {}", self.program.display(), self.error)
+    }
+}
+
 impl Launcher {
     /// A launcher for `exe` in each version directory under `root`.
     #[must_use]
@@ -319,8 +407,7 @@ impl Launcher {
             Err(reason) => self.start_previous(&version, &reason)?,
         };
         let status = program.wait().map_err(io)?;
-        let interactive = version_directory(&self.root, &version).join(".interactive");
-        let healthy = status.success() || interactive.exists();
+        let healthy = status.success() || reached_interactive(&self.root, &version);
         if healthy {
             forget_failures(&self.root);
             return Ok(Launch::Ran { version, healthy });
@@ -336,6 +423,7 @@ impl Launcher {
             // go back to.
             let previous = read_version(&self.root, "previous")?;
             if let Some(previous) = previous.filter(|previous| *previous != version) {
+                remember_rollback(&self.root, &version);
                 write_atomically(&self.root.join("current"), previous.as_str().as_bytes())?;
                 forget_failures(&self.root);
                 return Ok(Launch::RolledBack { from: version, to: previous });
@@ -345,7 +433,7 @@ impl Launcher {
     }
 
     /// Starts `version`; an error names its program and the reason.
-    fn start(&self, version: &Version) -> Result<Child, String> {
+    fn start(&self, version: &Version) -> Result<Child, NotStarted> {
         let directory = version_directory(&self.root, version);
         let program = directory.join(&self.exe);
         let mut command = std::process::Command::new(&program);
@@ -354,8 +442,7 @@ impl Launcher {
             .env("RUSTNATIVE_UPDATE_ROOT", &self.root)
             .env("RUSTNATIVE_VERSION", version.as_str());
         // A virus scanner may hold a program that has just been unpacked.
-        retry_sharing(|| command.spawn())
-            .map_err(|error| format!("{} cannot be started: {error}", program.display()))
+        retry_sharing(|| command.spawn()).map_err(|error| NotStarted { program, error })
     }
 
     /// Starts the version before `version`, which cannot be started for
@@ -364,15 +451,18 @@ impl Launcher {
     fn start_previous(
         &self,
         version: &Version,
-        reason: &str,
+        reason: &NotStarted,
     ) -> Result<(Version, Child), UpdateError> {
         let also = |more: &str| UpdateError::Io(format!("{reason}; {more}"));
         let previous = read_version(&self.root, "previous")
             .map_err(|error| also(&format!("the version before it cannot be read: {error}")))?
             .filter(|previous| previous != version)
             .ok_or_else(|| also("there is no version before it"))?;
-        let program = self.start(&previous).map_err(|other| also(&other))?;
+        let program = self.start(&previous).map_err(|other| also(&other.to_string()))?;
         rustnative_core::log::error(&format!("{reason}; version {previous} runs in its place"));
+        if !reason.is_held() && !reached_interactive(&self.root, version) {
+            remember_rollback(&self.root, version);
+        }
         // Not after it has ended: it may have made a newer one current by then.
         let current = self.root.join("current");
         if let Err(error) = write_atomically(&current, previous.as_str().as_bytes()) {
@@ -664,7 +754,9 @@ mod tests {
             std::fs::OpenOptions::new().read(true).share_mode(0).open(stale).unwrap()
         });
         let names = |folder: &Path| -> Vec<_> {
-            std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name()).collect()
+            let entries = std::fs::read_dir(folder).unwrap();
+            let names = entries.map(|entry| entry.unwrap().file_name());
+            names.filter(|name| name != PACKAGE).collect()
         };
         for _ in 0..2 {
             let target = updater.stage(&taken, &package[..]).unwrap();
@@ -942,6 +1034,90 @@ mod tests {
             }
             let Err(UpdateError::Io(error)) = installed.launch() else { panic!("it started") };
             assert!(error.contains("2.0.0") && error.contains("no version before it"), "{error}");
+        }
+    }
+
+    // Branch review U2: the version before found the same update again, fetched
+    // it, went over to it and came back, for ever.
+    #[test]
+    fn what_was_rolled_back_is_not_taken_again_and_anything_else_is() {
+        let crashes = zip(&[("app.exe", &system("findstr.exe"))]);
+        let no_program = zip(&[("other.exe", &system("whoami.exe"))]);
+        let no_file = zip(&[("app.exe/readme", b"a folder")]);
+        let broken =
+            [("crashes", crashes, 2), ("no program", no_program, 1), ("no file", no_file, 1)];
+        for (what, package, launches) in broken {
+            let installed = Installed::new("update-again");
+            let root = &installed.0;
+            installed.unpack("1.0.0", "whoami.exe");
+            std::fs::write(root.join("current"), "1.0.0").unwrap();
+            std::fs::remove_file(root.join("previous")).unwrap();
+            let updater = Updater::new(root, APP, &keys(), "1.0.0").unwrap();
+            let offered = manifest("2.0.0", &package, 100);
+            updater.stage(&verified(&updater, &offered), &package[..]).unwrap();
+            updater.activate(&version("2.0.0")).unwrap();
+            for _ in 0..launches {
+                installed.launch().unwrap();
+            }
+            assert_eq!(installed.current(), "1.0.0", "{what}: rolled back");
+
+            assert_eq!(updater.check(&offered.sign(&SECRET)), Ok(Decision::RolledBack), "{what}");
+            let mut spelled = offered.clone();
+            spelled.sha256 = spelled.sha256.to_uppercase();
+            assert_eq!(updater.check(&spelled.sign(&SECRET)), Ok(Decision::RolledBack), "{what}");
+            let mended = zip(&[("app.exe", &system("whoami.exe"))]);
+            for other in ["2.0.0", "2.0.1"] {
+                verified(&updater, &manifest(other, &mended, 100));
+            }
+
+            // A second one does not make the first forgotten.
+            let second = manifest("2.0.1", &package, 100);
+            updater.stage(&verified(&updater, &second), &package[..]).unwrap();
+            updater.activate(&version("2.0.1")).unwrap();
+            for _ in 0..launches {
+                installed.launch().unwrap();
+            }
+            for known in [&offered, &second] {
+                let decision = updater.check(&known.sign(&SECRET));
+                assert_eq!(decision, Ok(Decision::RolledBack), "{what}: {}", known.version);
+            }
+        }
+    }
+
+    // The review of U2's mend: a good package was refused for good, as its
+    // program was damaged later, or held as it was first started.
+    #[test]
+    fn a_package_that_is_not_to_blame_for_a_rollback_is_taken_again() {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        for what in ["it ran before", "its program is held"] {
+            let installed = Installed::new("update-not-to-blame");
+            let root = &installed.0;
+            installed.unpack("1.0.0", "whoami.exe");
+            std::fs::write(root.join("current"), "1.0.0").unwrap();
+            std::fs::remove_file(root.join("previous")).unwrap();
+            let updater = Updater::new(root, APP, &keys(), "1.0.0").unwrap();
+            let package = zip(&[("app.exe", &system("whoami.exe"))]);
+            let offered = manifest("2.0.0", &package, 100);
+            updater.stage(&verified(&updater, &offered), &package[..]).unwrap();
+            updater.activate(&version("2.0.0")).unwrap();
+            let program = root.join("versions/2.0.0/app.exe");
+            let held = if what == "it ran before" {
+                mark_interactive(root, &version("2.0.0")).unwrap();
+                std::fs::remove_file(&program).unwrap();
+                None
+            } else {
+                Some(std::fs::OpenOptions::new().read(true).share_mode(0).open(&program).unwrap())
+            };
+            let ran = Launch::Ran { version: version("1.0.0"), healthy: true };
+            assert_eq!(installed.launch(), Ok(ran), "{what}");
+            assert_eq!(installed.current(), "1.0.0", "{what}: rolled back");
+            drop(held);
+
+            let again = verified(&updater, &offered);
+            updater.stage(&again, &package[..]).unwrap();
+            updater.activate(&version("2.0.0")).unwrap();
+            let ran = Launch::Ran { version: version("2.0.0"), healthy: true };
+            assert_eq!(installed.launch(), Ok(ran), "{what}: and it runs");
         }
     }
 }

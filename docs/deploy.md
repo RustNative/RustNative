@@ -242,6 +242,12 @@ then on (`Launch::Ran` with the older version; the error log says why the
 newer one did not start). When neither can be started, the error names both
 programs and both reasons.
 
+A package that was rolled back is remembered: `check` answers
+`Decision::RolledBack` to it, and takes another package of that version, or
+another version. It is not remembered when it is not to blame: the version had
+reached `interactive` before and its program was damaged later, or another
+program held the file as it was started. Then `check` offers it again.
+
 ## Generated native project files
 
 `[package] capabilities = ["internetClient", "webcam"]` in
