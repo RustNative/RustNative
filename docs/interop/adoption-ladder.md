@@ -73,8 +73,11 @@ WindowsPlatform::new().embed(host, &mut application, |root| {
 
 The host's loop runs inside the closure, which is lent the `EmbeddedRoot`;
 when it returns, the framework's windows are destroyed, and nothing of the
-host's. The root cannot outlive the closure, so it cannot be leaked past the
-borrow of the application. (Migration: `embed(parent, &mut app)` used to
+host's. `close()`, on the root and on the `ExternalLoop` of guest-runtime mode
+below, ends the guest before that and returns what saving its last state
+said; `ExternalLoop::finished` tells the host's loop. The root cannot outlive
+the closure, so it cannot be leaked past the borrow of the application.
+(Migration: `embed(parent, &mut app)` used to
 return the root, and `start_external(&mut app)` the `ExternalLoop`; a root
 leaked with `mem::forget` left windows pointing at a freed application.
 Move the code that held the root into the closure. `ExternalLoop::error`

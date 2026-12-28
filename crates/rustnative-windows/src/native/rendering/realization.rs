@@ -1437,7 +1437,7 @@ pub(super) fn set_visible(hwnd: HWND, visible: bool) {
 }
 
 /// Whether `hwnd` itself is shown, whatever it is in (see [`set_visible`]).
-pub(super) fn is_shown(hwnd: HWND) -> bool {
+pub(crate) fn is_shown(hwnd: HWND) -> bool {
     // SAFETY: `hwnd` is a live window owned by the renderer's registry;
     // `GWL_STYLE` is a documented index.
     let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };

@@ -884,12 +884,12 @@ impl OwnedRegistry {
 /// An application whose windows are up, whoever drives the loop:
 /// `run_application`, a host (`ExternalLoop`), or a host that lends a window
 /// (`EmbeddedRoot`). There is one way in ([`Self::start`]) and one way out,
-/// dropping it: its windows go, and then the application is told that it
-/// ends and its state is written (L3-F4), on a panic too.
+/// dropping it or [`Self::end`]: its windows go, and then the application is
+/// told that it ends and its state is written (L3-F4), on a panic too.
 pub(crate) struct Run<'a> {
     // Dropped first: the windows go before the application is told.
     pub(crate) registry: OwnedRegistry,
-    _ending: Ending<'a>,
+    ending: Ending<'a>,
 }
 
 impl<'a> Run<'a> {
@@ -918,34 +918,53 @@ impl<'a> Run<'a> {
         // was created and discards what was postponed for it.
         super::message_loop::start(contains, &registry)?;
         let application = registry.with(|registry| registry.application).ok_or(Error::Reentered)?;
-        Ok(Self { registry, _ending: Ending { application, _borrowed: PhantomData } })
+        Ok(Self { registry, ending: Ending { application, told: false, _borrowed: PhantomData } })
+    }
+
+    /// Ends it now, for one who has to know whether its state was written.
+    ///
+    /// # Errors
+    ///
+    /// The store refused the application's last state.
+    pub(crate) fn end(self) -> Result<(), rustnative_core::ServiceError> {
+        let Self { registry, mut ending } = self;
+        drop(registry);
+        ending.tell()
     }
 }
 
 /// Tells the application that it ends, once its windows are gone.
 struct Ending<'a> {
     application: HostRef<Application>,
+    told: bool,
     _borrowed: PhantomData<&'a mut Application>,
 }
 
-impl Drop for Ending<'_> {
-    fn drop(&mut self) {
-        if super::context::busy() {
-            // Torn down inside a callback, which has the application
-            // (`OwnedRegistry`'s own drop).
-            return;
+impl Ending<'_> {
+    /// Tells it once, however often this is called.
+    fn tell(&mut self) -> Result<(), rustnative_core::ServiceError> {
+        // Torn down inside a callback, which has the application
+        // (`OwnedRegistry`'s own drop), it is not told.
+        if std::mem::replace(&mut self.told, true) || super::context::busy() {
+            return Ok(());
         }
         // State is flushed, and components told, whether the loop ended
         // cleanly or not, so a failure elsewhere does not also lose what the
         // person was doing.
         // SAFETY: the application is borrowed for `'a`, which has not ended;
         // the registry, and every runtime with a copy of this reference, was
-        // dropped before this (`Run`'s field order), and no callback has it.
-        let flushed = unsafe {
+        // dropped before this (`Run`'s field order and `Run::end`), and no
+        // callback has it.
+        unsafe {
             self.application
                 .with(|application| application.lifecycle(rustnative_core::Lifecycle::Terminating))
-        };
-        best_effort(flushed.is_ok(), "flush_state(exit)", "unsaved state is lost");
+        }
+    }
+}
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        best_effort(self.tell().is_ok(), "flush_state(exit)", "unsaved state is lost");
     }
 }
 

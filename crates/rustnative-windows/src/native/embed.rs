@@ -13,7 +13,8 @@
 //! is lent the guest (`WindowsPlatform::with_external`,
 //! `WindowsPlatform::embed`). When the closure returns the framework's windows
 //! are destroyed, and the application hears `Lifecycle::Terminating` and has
-//! its state written, as at the end of `Platform::run`. The guest is never the
+//! its state written, as at the end of `Platform::run`; a host that has to know
+//! whether it was written calls [`ExternalLoop::close`] first. The guest is never the
 //! host's to keep, so it cannot be leaked with `mem::forget` and leave windows
 //! pointing at an `Application` whose borrow has ended (L6-F54):
 //!
@@ -67,7 +68,7 @@
 
 use std::cell::Cell;
 
-use rustnative_core::{Application, WindowId};
+use rustnative_core::{Application, ServiceError, WindowId};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     MSG, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
@@ -127,8 +128,10 @@ impl Drop for HostLoop {
 /// module documentation for the loop the host writes.
 pub struct ExternalLoop<'a> {
     // Dropped first: the windows go, and the application is told, before the
-    // loop marker and OLE.
-    run: Run<'a>,
+    // loop marker and OLE. `None` once it was closed.
+    run: Option<Run<'a>>,
+    /// What [`Self::error`] said as it was closed.
+    failed: Option<Error>,
     _host: HostLoop,
     _ole: OleApartment,
 }
@@ -154,8 +157,28 @@ impl<'a> ExternalLoop<'a> {
         super::host_traits::apply(application, &super::host_traits::read());
         // The guest lives only in `run`'s stack frame and is dropped there:
         // nothing outside `run` can own it, and so nothing can forget it.
-        let run = Run::start(application, parent)?;
-        Ok(Self { run, _host: host, _ole: ole })
+        let run = Some(Run::start(application, parent)?);
+        Ok(Self { run, failed: None, _host: host, _ole: ole })
+    }
+
+    /// Closes the application now: its windows go, it hears
+    /// `Lifecycle::Terminating`, and its state is written. Returning from the
+    /// closure does the same, but can only log a write that failed; a host
+    /// that must know (to say so, or to keep its own document open) calls
+    /// this. Closing again does nothing, and every message is the host's from
+    /// then on; [`Self::finished`] says so to its loop.
+    ///
+    /// # Errors
+    ///
+    /// The store refused the application's last state; or this was called
+    /// from inside one of the application's own callbacks, and nothing is
+    /// closed.
+    pub fn close(&mut self) -> Result<(), ServiceError> {
+        if self.run.is_some() && super::context::busy() {
+            return Err(ServiceError::new("closed from inside a callback of the application"));
+        }
+        self.failed = self.error();
+        self.run.take().map_or(Ok(()), Run::end)
     }
 
     /// Offers `message`, just retrieved by the host's loop. Returns `true`
@@ -168,27 +191,37 @@ impl<'a> ExternalLoop<'a> {
     /// A native failure while handling it (also recorded for
     /// [`Self::error`]).
     pub fn handle_message(&mut self, message: &MSG) -> Result<bool, Error> {
+        if self.run.is_none() {
+            return Ok(false);
+        }
         super::message_loop::handle_for_host(message)
     }
 
     /// Whether the application asked to end — its primary window closed,
-    /// or a native error — and with which code. The host decides what that
-    /// means for its own loop, but should end it soon: after a panic the
-    /// application's policy ends the run (`PanicPolicy::Terminate`), the
-    /// framework only records it here, and the work it had queued for its
-    /// windows is still delivered while the host keeps dispatching.
+    /// or a native error — or was closed ([`Self::close`]), and with which
+    /// code. The host decides what that means for its own loop, but should
+    /// end it soon: after a panic the application's policy ends the run
+    /// (`PanicPolicy::Terminate`), the framework only records it here, and the
+    /// work it had queued for its windows is still delivered while the host
+    /// keeps dispatching.
+    ///
+    /// 0 for one that the host closed before it asked; the code it asked with
+    /// stays. Not that all went well: [`Self::error`] says what failed, and
+    /// [`Self::close`] whether the state was saved.
     #[must_use]
     pub fn finished(&self) -> Option<i32> {
-        QUIT_REQUESTED.with(Cell::get)
+        QUIT_REQUESTED.with(Cell::get).or(self.run.is_none().then_some(0))
     }
 
     /// The first native failure a window recorded, if any: a copy, the
     /// caller's to keep. (It used to be a borrow, which a later failure —
-    /// recorded by a message sent while it was held — could free.)
+    /// recorded by a message sent while it was held — could free.) Still
+    /// answered after [`Self::close`], which itself answers what the last save
+    /// said.
     #[must_use]
     pub fn error(&self) -> Option<Error> {
-        self.run
-            .registry
+        let Some(run) = &self.run else { return self.failed.clone() };
+        run.registry
             .get(|registry| {
                 registry
                     .error
@@ -205,6 +238,7 @@ impl<'a> ExternalLoop<'a> {
     #[must_use]
     pub fn window(&self, id: WindowId) -> Option<HWND> {
         self.run
+            .as_ref()?
             .registry
             .get(|registry| {
                 registry
@@ -285,19 +319,29 @@ impl<'a> EmbeddedRoot<'a> {
         self.host.handle_message(message)
     }
 
+    /// Takes the root out of the host's window and closes the application, as
+    /// [`ExternalLoop::close`] does.
+    ///
+    /// # Errors
+    ///
+    /// As there.
+    pub fn close(&mut self) -> Result<(), ServiceError> {
+        if !super::context::busy() {
+            self.hide();
+        }
+        self.host.close()
+    }
+
     /// The first native failure the embedded tree recorded, if any; see
     /// [`ExternalLoop::error`].
     #[must_use]
     pub fn error(&self) -> Option<Error> {
         self.host.error()
     }
-}
 
-impl Drop for EmbeddedRoot<'_> {
-    fn drop(&mut self) {
-        // The host's window stays; only the root is hidden before the
-        // loop's teardown destroys it, so the host never paints a
-        // half-destroyed child.
+    /// The host's window stays; only the root is hidden before the loop's
+    /// teardown destroys it, so the host never paints a half-destroyed child.
+    fn hide(&self) {
         if let Some(hwnd) = self.host.primary() {
             // SAFETY: `hwnd` is the live root this value owns.
             ignored_by_contract(unsafe {
@@ -310,6 +354,13 @@ impl Drop for EmbeddedRoot<'_> {
     }
 }
 
+impl Drop for EmbeddedRoot<'_> {
+    fn drop(&mut self) {
+        // The loop's own drop, next, closes the application.
+        self.hide();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -319,13 +370,14 @@ mod tests {
 
     use rustnative_core::{
         Application, Component, ComponentContext, Event, Lifecycle, MemoryStateStore, Node,
-        Persisted, Platform as _, Services, Size, StateStore as _, Window,
+        Persisted, Platform as _, Services, Size, StateChange, StateStore, Window,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         PM_REMOVE, PeekMessageW, PostMessageW, SendMessageW, WM_CLOSE, WM_ENDSESSION, WM_QUIT,
     };
 
     use super::*;
+    use crate::native::rendering::realization::is_shown;
 
     struct Empty;
     impl Component for Empty {
@@ -467,6 +519,115 @@ mod tests {
             let saved = store.load("main#text").unwrap().map(String::from_utf8);
             let draft = "\"written at the end\"".to_owned();
             assert_eq!(saved, Some(Ok(draft)), "{how}: what it wrote in answer is kept");
+        }
+    }
+
+    /// Refuses every write, as a full disk does.
+    struct Full;
+
+    impl StateStore for Full {
+        fn load(&self, _: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+            Ok(None)
+        }
+        fn save(&self, _: &str, _: &[u8]) -> Result<(), ServiceError> {
+            Err(ServiceError::new("the disk is full"))
+        }
+        fn remove(&self, _: &str) -> Result<(), ServiceError> {
+            Ok(())
+        }
+        fn update(
+            &self,
+            key: &str,
+            change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+        ) -> Result<(), ServiceError> {
+            match change(None) {
+                StateChange::Save(value) => self.save(key, &value),
+                StateChange::Keep | StateChange::Remove | StateChange::SetAside => Ok(()),
+            }
+        }
+    }
+
+    /// Catches: a host that closes its own document because it cannot learn
+    /// that what was typed in the embedded one was not saved; and one whose
+    /// loop goes on for good, as it is not told that its guest has ended, or
+    /// that no longer learns of what had failed in it.
+    // Found by 2ef2e50d's review of the native hosts (7).
+    #[test]
+    fn a_host_that_closes_its_guest_learns_that_the_last_save_failed() {
+        let _lock = super::super::harness::exclusive();
+        let host = super::super::test_support::TestWindow::top_level_class();
+        for embedded in [false, true] {
+            for full in [false, true] {
+                let case = format!("embedded: {embedded}, disk full: {full}");
+                let kept = MemoryStateStore::new();
+                let store: Arc<dyn StateStore> =
+                    if full { Arc::new(Full) } else { Arc::new(kept.clone()) };
+                let heard = Rc::default();
+                let mut application = Application::with_services(
+                    Draft::new(Rc::clone(&heard)),
+                    Window::new("draft", Size::new(200, 100)),
+                    Services::default().with_state_store(store),
+                );
+                let platform = crate::WindowsPlatform::new();
+                let fails = |window| {
+                    let record = |runtime: &mut super::super::runtime::Runtime| {
+                        runtime.error = Some(Error::windows_api("a call of this test's"));
+                    };
+                    super::super::context::with_runtime(window, record).unwrap();
+                };
+                let (first, second, up) = if embedded {
+                    let close = |root: &mut EmbeddedRoot<'_>| {
+                        let window = root.hwnd();
+                        // As from inside one of the application's callbacks,
+                        // which has the state.
+                        let inside = super::super::context::exclusive(|| root.close());
+                        assert!(inside.unwrap().is_err(), "{case}: refused");
+                        // (Its host in this test is shown nowhere.)
+                        assert!(is_shown(window), "{case}: shown");
+                        fails(window);
+                        let closed = (root.close(), root.close(), is_window(window));
+                        let kept = matches!(root.error(), Some(Error::WindowsApi { .. }));
+                        assert!(kept, "{case}: {:?}", root.error());
+                        closed
+                    };
+                    platform.embed(host.hwnd, &mut application, close).unwrap()
+                } else {
+                    let close = |guest: &mut ExternalLoop<'_>| {
+                        let window = guest.primary().unwrap();
+                        let inside = super::super::context::exclusive(|| guest.close());
+                        assert!(inside.unwrap().is_err(), "{case}: refused");
+                        let wake = super::super::WM_FRAMEWORK_SCHEDULE;
+                        // SAFETY: posting to a live window of this thread.
+                        unsafe { PostMessageW(window, wake, 0, 0) };
+                        let mut queued = MSG::default();
+                        // SAFETY: a writable message; it stays in the queue.
+                        unsafe { PeekMessageW(&raw mut queued, window, wake, wake, 0) };
+                        assert_eq!(queued.message, wake, "{case}: it waits");
+                        fails(window);
+                        assert_eq!(guest.finished(), None, "{case}: it runs");
+                        let closed = (guest.close(), guest.close(), is_window(window));
+                        assert_eq!(guest.finished(), Some(0), "{case}: it has ended");
+                        let kept = matches!(guest.error(), Some(Error::WindowsApi { .. }));
+                        assert!(kept, "{case}: {:?}", guest.error());
+                        // What the host had retrieved already, or finds now.
+                        let taken = guest.handle_message(&queued).unwrap();
+                        assert!(!taken, "{case}: the host's");
+                        // SAFETY: a message for a window that is gone.
+                        unsafe {
+                            windows_sys::Win32::UI::WindowsAndMessaging::DispatchMessageW(
+                                &raw const queued,
+                            );
+                        }
+                        closed
+                    };
+                    platform.with_external(&mut application, close).unwrap()
+                };
+                assert_eq!(first.is_err(), full, "{case}: {first:?}");
+                assert_eq!(second, Ok(()), "{case}: closed already");
+                assert!(!up, "{case}: its window is gone");
+                assert_eq!(*heard.borrow(), [Lifecycle::Terminating], "{case}: told once");
+                assert_eq!(kept.load("main#text").unwrap().is_some(), !full, "{case}");
+            }
         }
     }
 
