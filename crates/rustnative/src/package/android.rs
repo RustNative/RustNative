@@ -188,6 +188,31 @@ pub fn describe(config: &Config, library: &str, options: &Options) -> Result<And
     Ok(project)
 }
 
+/// The ABIs a build has: `asked`, or `[android] abis`, or all four.
+fn abis(config: &Config, asked: &[String]) -> Vec<String> {
+    let declared = config.android.as_ref().map(|android| android.abis.as_slice());
+    match (asked, declared) {
+        ([], Some([]) | None) => TARGETS.iter().map(|(_, abi, _)| (*abi).to_owned()).collect(),
+        ([], Some(abis)) | (abis, _) => abis.to_vec(),
+    }
+}
+
+/// The Rust target of each ABI a build has, in the order of [`abis`].
+///
+/// # Errors
+///
+/// [`Error::Usage`] for an ABI that Android does not have.
+pub fn targets(config: &Config, asked: &[String]) -> Result<Vec<&'static str>> {
+    abis(config, asked)
+        .iter()
+        .map(|abi| {
+            target_for_abi(abi).ok_or_else(|| {
+                usage(format!("unknown ABI `{abi}` (arm64-v8a, armeabi-v7a, x86_64, or x86)"))
+            })
+        })
+        .collect()
+}
+
 /// Builds the libraries and writes the Gradle project; returns its folder.
 ///
 /// # Errors
@@ -195,24 +220,8 @@ pub fn describe(config: &Config, library: &str, options: &Options) -> Result<And
 /// A missing tool, a failed Cargo build, or a file that could not be
 /// written.
 pub fn prepare(root: &Path, config: &Config, options: &Options) -> Result<PathBuf> {
-    let abis: Vec<String> = if options.abis.is_empty() {
-        config
-            .android
-            .as_ref()
-            .map(|android| android.abis.clone())
-            .filter(|abis| !abis.is_empty())
-            .unwrap_or_else(|| TARGETS.iter().map(|(_, abi, _)| (*abi).to_owned()).collect())
-    } else {
-        options.abis.clone()
-    };
-    let targets = abis
-        .iter()
-        .map(|abi| {
-            target_for_abi(abi).ok_or_else(|| {
-                usage(format!("unknown ABI `{abi}` (arm64-v8a, armeabi-v7a, x86_64, or x86)"))
-            })
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let abis = abis(config, &options.abis);
+    let targets = targets(config, &options.abis)?;
     let toolchain = toolchain_for(&targets)?;
     let metadata = metadata(root, config)?;
     let project_dir = project_dir(&metadata.target_directory, config);

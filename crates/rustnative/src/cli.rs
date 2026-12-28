@@ -118,7 +118,11 @@ enum Command {
     /// bill of materials, licenses, privacy and permission manifests,
     /// accessibility results, and requirement traceability (`PLAN.md`
     /// Milestone 51).
-    Compliance,
+    Compliance {
+        /// The platform whose crates it lists: what Cargo builds for on
+        /// this machine by default.
+        platform: Option<Platform>,
+    },
     /// Add a capability package, after checking it supports this
     /// project's backends and framework version (`PLAN.md` Milestone 52).
     Add {
@@ -650,7 +654,7 @@ impl Cli {
                 Ok(())
             }
             Command::Crash { command } => crate::crash::run(&here, &command),
-            Command::Compliance => crate::compliance::run(&here),
+            Command::Compliance { platform } => crate::compliance::run(&here, platform),
             Command::Deploy { command } => crate::deploy::run(&here, command),
             Command::Update { command } => crate::deploy::run_update(&here, command),
             Command::Tokens { command: TokensCommand::Import { file, out, edits } } => {

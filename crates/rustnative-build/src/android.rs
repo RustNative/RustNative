@@ -353,12 +353,10 @@ impl AndroidProject {
         out
     }
 
-    /// The manifest (part of [`files`](Self::files), which checks the
-    /// project first).
-    fn manifest(&self) -> String {
-        let mut out = String::from(
-            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n",
-        );
+    /// Every permission the manifest asks for, by name: the project's own
+    /// and those the host library needs.
+    #[must_use]
+    pub fn manifest_permissions(&self) -> Vec<String> {
         let mut permissions = self.permissions.clone();
         // Normal permissions the host library always needs: constrained jobs
         // and the network condition read the connectivity state.
@@ -368,7 +366,16 @@ impl AndroidProject {
         }
         permissions.sort();
         permissions.dedup();
-        for permission in &permissions {
+        permissions
+    }
+
+    /// The manifest (part of [`files`](Self::files), which checks the
+    /// project first).
+    fn manifest(&self) -> String {
+        let mut out = String::from(
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\">\n",
+        );
+        for permission in &self.manifest_permissions() {
             let _ = writeln!(out, "    <uses-permission android:name=\"{}\" />", xml(permission));
         }
         if self.instrumentation {
@@ -789,6 +796,11 @@ mod tests {
         project.widgets = vec![AndroidWidget { id: "summary".into(), label: "Summary".into() }];
         project.tiles = vec![AndroidTile { id: "quick".into(), label: "Quick note".into() }];
         let plain = project.manifest();
+        let asked = plain
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("<uses-permission android:name=\""))
+            .filter_map(|rest| rest.strip_suffix("\" />"));
+        assert_eq!(asked.collect::<Vec<_>>(), project.manifest_permissions());
         assert!(!plain.contains("networkSecurityConfig") && !plain.contains("RnTestActivity"));
         project.instrumentation = true;
         let manifest = project.manifest();

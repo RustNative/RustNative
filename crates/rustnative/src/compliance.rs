@@ -1,14 +1,16 @@
 //! `rustnative compliance` (`PLAN.md` Milestone 51): compliance evidence
 //! generated from the build, into `target/compliance/`.
 //!
-//! - `sbom.cdx.json`: a `CycloneDX` 1.5 software bill of materials, from
-//!   `cargo metadata` (every crate the application links, with its purl
-//!   and license).
+//! - `sbom.cdx.json`: a `CycloneDX` 1.5 software bill of materials: every
+//!   crate the application links on one platform, from `cargo tree`, with its
+//!   license, and its purl if it is from crates.io. Not the crates of tests,
+//!   of build scripts, or of procedural macros, and not the standard library.
 //! - `licenses.md`: the crates grouped by license.
-//! - `dependency-inventory.json`: name, version, source, license.
-//! - `privacy-manifest.json` and `permissions.md`: what the application
-//!   declares it uses (capabilities, URL schemes, resources, package
-//!   capabilities).
+//! - `dependency-inventory.json`: name, version, source, license, license file.
+//! - `privacy-manifest.json` and `permissions.md`: what `rustnative.toml`
+//!   declares (URL schemes, package capabilities, development resources), the
+//!   permissions the Android build puts into its manifest, and where to look
+//!   for telemetry, which the project's configuration does not say.
 //! - `accessibility-report.json`: the outcome of the application's
 //!   accessibility tests, when it has them (the test targets named
 //!   `accessibility*`, as `tests/accessibility.rs` is), with how many ran.
@@ -29,7 +31,9 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
+use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::platform::Platform;
 use crate::project::Project;
 use crate::toolchain::cargo;
 
@@ -37,50 +41,147 @@ fn io(what: String) -> impl FnOnce(std::io::Error) -> Error {
     move |cause| Error::Io { what, cause }
 }
 
-/// A crate in the build.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A crate the application links.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Component {
     /// Its name.
     pub name: String,
     /// Its version.
     pub version: String,
-    /// Its license expression.
-    pub license: String,
-    /// Where it comes from: `registry`, `path`, or `git`.
-    pub source: String,
+    /// Where it comes from: `crates.io`, `registry` (another one), `path`, or
+    /// `git`.
+    pub source: &'static str,
+    /// Its license as an SPDX expression, if its manifest has one.
+    pub license: Option<String>,
+    /// The file with its license, if its manifest names one.
+    pub license_file: Option<String>,
 }
 
-/// The crates `metadata` (`cargo metadata --format-version 1` output)
-/// resolves for the workspace, by name.
-#[must_use]
-pub fn components(metadata: &Value) -> Vec<Component> {
-    let mut components: Vec<Component> = metadata["packages"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|package| {
-            let source = package["source"].as_str().unwrap_or_default();
-            Component {
-                name: package["name"].as_str().unwrap_or_default().to_owned(),
-                version: package["version"].as_str().unwrap_or_default().to_owned(),
-                license: package["license"].as_str().unwrap_or("NOASSERTION").to_owned(),
-                source: if source.starts_with("registry+") {
-                    "registry".into()
-                } else if source.starts_with("git+") {
-                    "git".into()
-                } else {
-                    "path".into()
-                },
-            }
-        })
-        .collect();
-    components.sort_by(|a, b| (&a.name, &a.version).cmp(&(&b.name, &b.version)));
-    components
+/// What `cargo metadata` calls crates.io, whichever protocol its index is read by.
+const CRATES_IO: &str = "registry+https://github.com/rust-lang/crates.io-index";
+
+/// The `source` of a [`Component`] from there.
+const FROM_CRATES_IO: &str = "crates.io";
+
+/// Where `package` (of `cargo metadata`) comes from.
+fn source_of(package: &Value) -> &'static str {
+    match package["source"].as_str() {
+        Some(CRATES_IO) => FROM_CRATES_IO,
+        Some(source) if source.starts_with("git+") => "git",
+        Some(_) => "registry",
+        None => "path",
+    }
 }
 
-/// The `CycloneDX` 1.5 document.
+/// `license` as an SPDX expression: Cargo still takes the older
+/// `MIT/Apache-2.0`, where `/` stands for `OR`.
+fn expression(license: &str) -> String {
+    license.split('/').map(str::trim).collect::<Vec<_>>().join(" OR ")
+}
+
+/// The crates `tree` lists (`cargo tree --prefix none -f '{p}'` output), with
+/// what `metadata` says of each. The package `application` is not a part of
+/// itself.
+///
+/// # Errors
+///
+/// [`Error::Failed`] for a line that names no package of `metadata`, which
+/// would otherwise be left out without a word.
+pub fn components(metadata: &Value, tree: &str, application: &Value) -> Result<Vec<Component>> {
+    let packages = metadata["packages"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let mut components = std::collections::BTreeSet::new();
+    for line in tree.lines().map(str::trim).filter(|line| !line.is_empty()) {
+        // `name v1.2.3 (where it is, unless it is crates.io) (*)`
+        let shown = line.strip_suffix(" (*)").unwrap_or(line);
+        let mut parts = shown.splitn(3, ' ');
+        let (name, version) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
+        let version = version.strip_prefix('v').unwrap_or(version);
+        let source = match parts.next() {
+            None => FROM_CRATES_IO,
+            Some(place) if place.starts_with("(registry ") => "registry",
+            Some(place) if place.contains("://") && place.contains('#') => "git",
+            Some(_) => "path",
+        };
+        let package = packages
+            .iter()
+            .find(|package| {
+                (package["name"].as_str(), package["version"].as_str(), source_of(package))
+                    == (Some(name), Some(version), source)
+            })
+            .ok_or_else(|| {
+                Error::Failed(format!("cargo metadata does not know what cargo tree names: {line}"))
+            })?;
+        if package["id"] != application["id"] {
+            components.insert(Component {
+                name: name.to_owned(),
+                version: version.to_owned(),
+                source,
+                license: package["license"].as_str().map(expression),
+                license_file: package["license_file"].as_str().map(str::to_owned),
+            });
+        }
+    }
+    Ok(components.into_iter().collect())
+}
+
+/// What `platform` is built for: the Rust targets of the application, none
+/// for the one Cargo builds for by default, and whether the project's
+/// WebAssembly subtrees ship with it.
+fn shipped(platform: Option<Platform>, config: &Config) -> Result<(Vec<&'static str>, bool)> {
+    Ok(match platform {
+        None | Some(Platform::Web) => (Vec::new(), true),
+        Some(Platform::Tui) => (Vec::new(), false),
+        Some(Platform::Windows) if cfg!(windows) => (Vec::new(), false),
+        Some(Platform::Windows) => (vec!["x86_64-pc-windows-msvc"], false),
+        Some(Platform::Linux) if cfg!(target_os = "linux") => (Vec::new(), false),
+        Some(Platform::Linux) => (vec!["x86_64-unknown-linux-gnu"], false),
+        Some(Platform::Android) => (crate::package::android::targets(config, &[])?, false),
+        Some(platform) => {
+            let milestone = platform.planned_milestone();
+            return Err(Error::NoBackend { platform, milestone });
+        }
+    })
+}
+
+/// The crates `package` links on `targets`, as `cargo tree` lists them: its
+/// normal dependencies and theirs. A build script's crates and a procedural
+/// macro run on the machine that builds, and those of the tests nowhere else.
+fn linked(root: &Path, package: &str, targets: &[&str]) -> Result<String> {
+    let mut command = cargo::command();
+    command.current_dir(root).args(["tree", "--locked", "--edges", "normal,no-proc-macro"]);
+    command.args(["--prefix", "none", "--format", "{p}", "--package", package]);
+    for target in targets {
+        command.args(["--target", target]);
+    }
+    let output = command
+        .stderr(std::process::Stdio::inherit())
+        .output()
+        .map_err(|cause| cargo::start_error(&command, cause))?;
+    if !output.status.success() {
+        return Err(Error::ToolFailed { tool: "cargo", code: output.status.code() });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// The `CycloneDX` 1.5 document. `built_for` says which build's crates these
+/// are.
 #[must_use]
-pub fn sbom(application: &str, version: &str, components: &[Component]) -> Value {
+pub fn sbom(application: &str, version: &str, built_for: &str, components: &[Component]) -> Value {
+    let component = |component: &Component| {
+        let mut value = json!({
+            "type": "library",
+            "name": component.name,
+            "version": component.version,
+        });
+        // The purl of another crate would name a stranger's on crates.io.
+        if component.source == FROM_CRATES_IO {
+            value["purl"] = json!(format!("pkg:cargo/{}@{}", component.name, component.version));
+        }
+        if let Some(license) = &component.license {
+            value["licenses"] = json!([{ "expression": license }]);
+        }
+        value
+    };
     json!({
         "bomFormat": "CycloneDX",
         "specVersion": "1.5",
@@ -88,31 +189,83 @@ pub fn sbom(application: &str, version: &str, components: &[Component]) -> Value
         "metadata": {
             "component": { "type": "application", "name": application, "version": version },
             "tools": [{ "vendor": "Rust Native", "name": "rustnative compliance" }],
+            "properties": [{ "name": "rustnative:built-for", "value": built_for }],
         },
-        "components": components.iter().map(|component| json!({
-            "type": "library",
-            "name": component.name,
-            "version": component.version,
-            "purl": format!("pkg:cargo/{}@{}", component.name, component.version),
-            "licenses": [{ "expression": component.license }],
-        })).collect::<Vec<_>>(),
+        "components": components.iter().map(component).collect::<Vec<_>>(),
     })
 }
 
 /// `licenses.md`.
 #[must_use]
-pub fn licenses(components: &[Component]) -> String {
-    let mut by_license: BTreeMap<&str, Vec<&Component>> = BTreeMap::new();
+pub fn licenses(built_for: &str, components: &[Component]) -> String {
+    let mut by_license: BTreeMap<Option<&str>, Vec<&Component>> = BTreeMap::new();
     for component in components {
-        by_license.entry(component.license.as_str()).or_default().push(component);
+        by_license.entry(component.license.as_deref()).or_default().push(component);
     }
-    let mut text = String::from(
-        "# Licenses\n\nGenerated by `rustnative compliance` from the build's dependency graph.\n",
+    let mut text = format!(
+        "# Licenses\n\nGenerated by `rustnative compliance`: the crates the application links, built for\n{built_for}.\n",
     );
     for (license, crates) in by_license {
+        let license = license.unwrap_or("No license expression in the crate's manifest");
         let _ = write!(text, "\n## {license}\n\n");
         for component in crates {
-            let _ = writeln!(text, "- {} {}", component.name, component.version);
+            let _ = write!(text, "- {} {}", component.name, component.version);
+            if let Some(file) = &component.license_file {
+                let _ = write!(text, ", with its license in its file `{file}`");
+            }
+            text.push('\n');
+        }
+    }
+    text
+}
+
+/// What the project declares, and the permissions its Android manifest asks
+/// for: with `[android]` in `rustnative.toml`, or when the evidence is for it.
+fn privacy(config: &Config, android: bool, components: &[Component]) -> Result<Value> {
+    let app = &config.app;
+    let mut privacy = json!({
+        "application": app.id,
+        "url_schemes": app.url_schemes,
+        "development_resources": config.resources.keys().collect::<Vec<_>>(),
+        "package_capabilities": config.package.capabilities,
+        "telemetry": {
+            "status": "not known: rustnative.toml does not say",
+            "look": if components.iter().any(|component| component.name == "rustnative-observe") {
+                "the application links rustnative-observe: where its code makes a `Telemetry`, calls \
+                 `set_consent`, and names an exporter (docs/telemetry-policy.md)"
+            } else {
+                "the application does not link rustnative-observe, the framework's telemetry: what \
+                 its own code and the crates in sbom.cdx.json send"
+            },
+        },
+    });
+    if android || config.android.is_some() {
+        let options = crate::package::android::Options::default();
+        let project = crate::package::android::describe(config, "", &options)?;
+        privacy["android_permissions"] = json!(project.manifest_permissions());
+        privacy["android_share_types"] = json!(project.share_types);
+    }
+    Ok(privacy)
+}
+
+/// `permissions.md`, from what [`privacy`] says.
+fn permissions(privacy: &Value) -> String {
+    let mut text = String::from(
+        "# Permissions\n\nWhat `rustnative.toml` declares, and what the Android build adds to it.\n\n",
+    );
+    for (key, before, after) in [
+        ("package_capabilities", "MSIX package capability `", "`"),
+        ("android_permissions", "Android permission `", "`"),
+        ("android_share_types", "takes `", "` that other Android applications share"),
+        ("url_schemes", "handles `", ":` links"),
+        (
+            "development_resources",
+            "`",
+            "`, a resource of `rustnative dev`; a release build has none",
+        ),
+    ] {
+        for value in privacy[key].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            let _ = writeln!(text, "- {before}{value}{after}");
         }
     }
     text
@@ -236,16 +389,35 @@ fn rust_files(root: &Path, directory: &str) -> Result<Vec<(String, String)>> {
         .collect()
 }
 
-/// Writes the evidence for the project containing `here`.
+/// Writes the evidence for the project containing `here`, with the crates of
+/// the build for `platform`.
 ///
 /// # Errors
 ///
-/// `cargo metadata` fails, a file cannot be read or written, or the
-/// accessibility tests failed or did not run (once every file is written).
-pub fn run(here: &Path) -> Result<()> {
+/// `platform` has no backend, Cargo fails, a file cannot be read or written,
+/// or the accessibility tests failed or did not run (once every file is
+/// written).
+pub fn run(here: &Path, platform: Option<Platform>) -> Result<()> {
     let project = Project::find(here)?;
+    let config = &project.config;
+    let (targets, web) = shipped(platform, config)?;
     let metadata = cargo::metadata(&project.root, &["--locked"])?;
-    let components = components(&metadata);
+    let package = cargo::own_package(&metadata, &project.root)
+        .ok_or_else(|| Error::Failed("this project's package is not in cargo metadata".into()))?;
+    let mut tree = linked(&project.root, package["id"].as_str().unwrap_or_default(), &targets)?;
+    let mut built_for = if targets.is_empty() {
+        let (system, processor) = (std::env::consts::OS, std::env::consts::ARCH);
+        format!("the target Cargo builds for by default on {system} {processor}")
+    } else {
+        targets.join(", ")
+    };
+    let subtrees = config.web.as_ref().filter(|_| web).map(|web| &web.subtrees);
+    for subtree in subtrees.into_iter().flatten() {
+        tree.push_str(&linked(&project.root, subtree, &["wasm32-unknown-unknown"])?);
+        let _ = write!(built_for, ", with the subtree {subtree} for wasm32-unknown-unknown");
+    }
+    let components = components(&metadata, &tree, package)?;
+    println!("compliance: {} crates, built for {built_for}", components.len());
     let out = project.root.join("target").join("compliance");
     std::fs::create_dir_all(&out).map_err(io(format!("create {}", out.display())))?;
     let write = |name: &str, contents: String| -> Result<()> {
@@ -254,51 +426,29 @@ pub fn run(here: &Path) -> Result<()> {
         println!("compliance: wrote {}", path.display());
         Ok(())
     };
-    let app = &project.config.app;
+    let app = &config.app;
     write(
         "sbom.cdx.json",
-        serde_json::to_string_pretty(&sbom(&app.name, &app.version, &components))
+        serde_json::to_string_pretty(&sbom(&app.name, &app.version, &built_for, &components))
             .unwrap_or_default(),
     )?;
-    write("licenses.md", licenses(&components))?;
+    write("licenses.md", licenses(&built_for, &components))?;
     let inventory: Vec<Value> = components
         .iter()
-        .map(|component| json!({ "name": component.name, "version": component.version, "source": component.source, "license": component.license }))
+        .map(|component| json!({ "name": component.name, "version": component.version, "source": component.source, "license": component.license, "license_file": component.license_file }))
         .collect();
     write(
         "dependency-inventory.json",
         serde_json::to_string_pretty(&inventory).unwrap_or_default(),
     )?;
 
-    let privacy = json!({
-        "application": app.id,
-        "url_schemes": app.url_schemes,
-        "resources": project.config.resources.keys().collect::<Vec<_>>(),
-        "package_capabilities": project.config.package.capabilities.clone(),
-        "telemetry": "off unless the person consents (docs/telemetry-policy.md)",
-    });
+    let privacy = privacy(config, platform == Some(Platform::Android), &components)?;
     write("privacy-manifest.json", serde_json::to_string_pretty(&privacy).unwrap_or_default())?;
-    let mut permissions =
-        String::from("# Permissions\n\nWhat the application declares it uses.\n\n");
-    for capability in privacy["package_capabilities"].as_array().into_iter().flatten() {
-        let _ = writeln!(
-            permissions,
-            "- package capability `{}`",
-            capability.as_str().unwrap_or_default()
-        );
-    }
-    for scheme in &app.url_schemes {
-        let _ = writeln!(permissions, "- handles `{scheme}:` links");
-    }
-    for resource in project.config.resources.keys() {
-        let _ = writeln!(permissions, "- the `{resource}` resource");
-    }
-    write("permissions.md", permissions)?;
+    write("permissions.md", permissions(&privacy))?;
 
     let mut sources = rust_files(&project.root, "tests")?;
     sources.extend(rust_files(&project.root, "src")?);
-    let suites =
-        cargo::own_package(&metadata, &project.root).map(accessibility_suites).unwrap_or_default();
+    let suites = accessibility_suites(package);
     let (report, evidence) = if suites.is_empty() {
         (json!({ "status": "no accessibility tests in this project", "suites": [] }), true)
     } else {
@@ -390,14 +540,49 @@ mod tests {
 
     #[test]
     fn the_sbom_is_cyclonedx_with_purls() {
+        let index = "registry+https://github.com/rust-lang/crates.io-index";
+        let git = "git+https://example.com/forked?branch=main#0123abc";
         let metadata = json!({ "packages": [
-            { "name": "serde", "version": "1.0.200", "license": "MIT OR Apache-2.0", "source": "registry+https://github.com/rust-lang/crates.io-index" },
-            { "name": "app", "version": "0.1.0", "license": null, "source": null },
+            { "id": "app", "name": "app", "version": "0.1.0", "license": null, "source": null },
+            { "id": "1", "name": "serde", "version": "1.0.200", "license": "MIT OR Apache-2.0", "source": index },
+            { "id": "2", "name": "old", "version": "0.3.0", "license": "MIT/Apache-2.0", "source": index },
+            { "id": "3", "name": "own", "version": "0.1.0", "license": null, "license_file": "LICENSE.txt", "source": null },
+            { "id": "4", "name": "own", "version": "0.1.0", "license": "ISC", "source": git },
+            { "id": "5", "name": "tester", "version": "2.0.0", "license": "MIT", "source": index },
+            { "id": "6", "name": "serde", "version": "1.0.200", "license": null, "source": "registry+https://example.com/index" },
         ] });
-        let components = components(&metadata);
-        let document = sbom("app", "0.1.0", &components);
+        let tree = "app v0.1.0 (/work/app)\nserde v1.0.200\nold v0.3.0\nserde v1.0.200 (*)\n\
+                    own v0.1.0 (/work/my own)\nown v0.1.0 (https://example.com/forked?branch=main#0123abc)\n\
+                    serde v1.0.200 (registry `ours`)\n";
+        let app = &metadata["packages"][0];
+        let found = components(&metadata, tree, app).unwrap();
+        let names: Vec<_> = found.iter().map(|one| (one.name.as_str(), one.source)).collect();
+        assert_eq!(
+            names,
+            [
+                ("old", "crates.io"),
+                ("own", "git"),
+                ("own", "path"),
+                ("serde", "crates.io"),
+                ("serde", "registry"),
+            ]
+        );
+        let document = sbom("app", "0.1.0", "x86_64-pc-windows-msvc", &found);
         assert_eq!(document["specVersion"], "1.5");
-        assert_eq!(document["components"][1]["purl"], "pkg:cargo/serde@1.0.200");
-        assert!(licenses(&components).contains("## MIT OR Apache-2.0"));
+        // A purl without more names a crate of crates.io, so no other has one.
+        let purls: Vec<_> = (0..5).map(|at| document["components"][at]["purl"].as_str()).collect();
+        let theirs = Some("pkg:cargo/serde@1.0.200");
+        assert_eq!(purls, [Some("pkg:cargo/old@0.3.0"), None, None, theirs, None]);
+        // `/` is no SPDX operator, and no license is no expression.
+        let license = |at: usize| &document["components"][at]["licenses"];
+        assert_eq!(license(0)[0]["expression"], "MIT OR Apache-2.0");
+        assert!(license(2).is_null(), "{}", license(2));
+        let text = licenses("x86_64-pc-windows-msvc", &found);
+        assert!(text.contains("## MIT OR Apache-2.0\n\n- old 0.3.0\n- serde 1.0.200\n"), "{text}");
+        let none = "## No license expression in the crate's manifest\n\n\
+                    - own 0.1.0, with its license in its file `LICENSE.txt`\n- serde 1.0.200\n";
+        assert!(text.contains(none), "{text}");
+        let unknown = components(&metadata, "ghost v1.0.0\n", app).unwrap_err().to_string();
+        assert!(unknown.contains("ghost v1.0.0"), "{unknown}");
     }
 }

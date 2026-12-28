@@ -228,16 +228,33 @@ machine (`C89`):
 
 ## Compliance evidence
 
-`rustnative compliance` writes the evidence into `target/compliance/`,
-generated from the build:
+`rustnative compliance [platform]` writes the evidence into
+`target/compliance/`. It states what it has read from the project and
+nothing else:
 
 | File | Contents |
 |---|---|
-| `sbom.cdx.json` | CycloneDX 1.5 SBOM |
-| `licenses.md` | Licenses |
-| `dependency-inventory.json` | Dependency inventory |
-| `privacy-manifest.json`, `permissions.md` | Privacy and permission manifests |
+| `sbom.cdx.json` | CycloneDX 1.5 SBOM: the crates the application links |
+| `licenses.md` | The same crates by license |
+| `dependency-inventory.json` | The same crates, and where each comes from |
+| `privacy-manifest.json`, `permissions.md` | What `rustnative.toml` declares, and the permissions in the Android manifest |
 | `accessibility-report.json` | Accessibility results |
 | `traceability.json` | Requirement traceability: each `// req: ID` comment above a test, mapped to that test |
+
+- **The crates** are those of one build, which `sbom.cdx.json` and
+  `licenses.md` name: the application's normal dependencies on `platform`
+  (`rustnative compliance android`), or on what Cargo builds for by default.
+  Run it once for each platform you ship. The WebAssembly subtrees are in
+  the list for `web` and for the default. The crates of tests, build scripts
+  and procedural macros are not, because no part of them is in the
+  application's file; neither is the standard library. Only a crate from
+  crates.io has a `purl`: for another it would name a stranger's crate. A
+  crate that names a license file instead of a license is listed with that
+  file.
+- **Android permissions** are those the build puts into the manifest, the
+  host library's own included. They are listed with an `[android]` table, or
+  for `android`.
+- **Telemetry** is `not known`, with the place to look: `rustnative.toml`
+  does not say what an application sends.
 
 See `docs/security/` for the threat models and the certification posture.

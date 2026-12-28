@@ -32,6 +32,11 @@ describes every command; the other pages here describe what each is for.
 
 - `rustnative compliance` runs the test files named `accessibility*` and
   fails when one of their tests fails or none ran.
+- `rustnative compliance [platform]` lists the crates that build links, no
+  longer every crate of the workspace: run it for each platform you ship. In
+  `privacy-manifest.json`, `resources` is now `development_resources`, and
+  `telemetry` is an object. In `dependency-inventory.json`, `source` is
+  `crates.io` for the crates from there, and `registry` for another registry's.
 - `rustnative doctor` asks for Windows' own tools on Windows only. Its JSON
   has `required` on every check.
 - A budget file starts with `schema = 2`, and `optional` is the reason a key
