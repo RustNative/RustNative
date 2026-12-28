@@ -780,7 +780,7 @@ impl ResponseCache {
 }
 
 /// Whether `headers` forbid storing the message they belong to.
-fn no_store(headers: &[(String, String)]) -> bool {
+pub(crate) fn no_store(headers: &[(String, String)]) -> bool {
     headers
         .iter()
         .filter(|(name, _)| name.eq_ignore_ascii_case("cache-control"))

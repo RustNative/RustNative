@@ -15,9 +15,26 @@
 //! in all. The limit is in the size each decoder is asked for, and the
 //! decoders keep to it before they allocate: they scale or subsample while
 //! decoding, or refuse an image that declares more (see [`ImageDecoder`]).
-//! A disk entry records the URL it was fetched from and is only ever served for that URL; one that cannot
-//! be read or decoded is fetched again. (Entries written before that format
-//! are simply fetched again and replaced.)
+//! A disk entry records the URL it was fetched from and the owner it was
+//! fetched for ([`QueryClient::set_owner`]), and is only ever served for both;
+//! one that cannot be read or decoded is fetched again. (Entries written
+//! before that format are simply fetched again.)
+//!
+//! # Whose picture it is
+//!
+//! A picture may be one person's (`/me/avatar.png`), and its URL does not say
+//! so. What one owner has fetched is therefore never shown to another, from
+//! memory or from the disk, and naming another owner removes what the
+//! previous one had in both. That holds for the client the loader was made
+//! with: a client that is there for images alone has to be told the owner too.
+//! While no owner is named, images belong to nobody in particular, and the
+//! first one named does not take them over from the disk: an application with
+//! accounts names the owner before it shows a picture that is theirs, and one
+//! without accounts never names one and keeps its cache.
+//!
+//! An answer marked `Cache-Control: no-store` is not written to the disk. It is
+//! in memory while it is shown, and for the retention time after that. One
+//! marked `private` is kept: the cache is one person's.
 //!
 //! Decoding is the host's: `rustnative_windows::WicDecoder` decodes PNG,
 //! JPEG, GIF, BMP, and TIFF with the Windows Imaging Component and
@@ -30,10 +47,13 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use rustnative_core::{ComponentContext, HttpRequest, HttpService, ImageData};
 
+use crate::http::no_store;
+use crate::mutation::Owner;
 use crate::query::{Query, QueryClient, QueryError, QueryKey, QueryState};
 
 /// Turns encoded bytes into pixels.
@@ -180,24 +200,117 @@ impl ImageDecoder for PortableDecoder {
 
 /// A stable 64-bit FNV-1a hash — the disk cache's file names, which must
 /// be the same in every run and every build. Names may collide: an entry
-/// also records its URL, and is served for that URL only (L8-F3).
+/// also records its URL and owner, and is served for those only (L8-F3).
 fn fnv(text: &str) -> u64 {
     text.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })
 }
 
-/// The start of a disk-cache entry: this, the URL's length (`u32`, little
-/// endian), the URL, then the fetched bytes.
-const ENTRY_MAGIC: &[u8] = b"RNIMG1\n";
+/// `owner` in an entry's name and record: another text for each.
+fn owner_text(owner: &Owner) -> String {
+    match owner {
+        Owner::Unknown => String::new(),
+        Owner::SignedOut => "-".to_owned(),
+        Owner::Principal(name) => format!("={name}"),
+    }
+}
 
-/// The bytes cached in `file` for `url`, when it holds an entry for exactly
-/// that URL. A hit counts as a use, for least-recently-used eviction.
-fn read_entry(file: &Path, url: &str) -> Option<Vec<u8>> {
+/// The disk cache of a loader, which its client can reach too.
+#[derive(Debug, Clone)]
+pub(crate) struct Disk {
+    directory: PathBuf,
+    /// How often entries were removed for their owner. One that was being
+    /// fetched meanwhile, on another thread, is not left behind.
+    removals: Arc<AtomicU64>,
+}
+
+impl Disk {
+    pub(crate) fn new(directory: PathBuf) -> Self {
+        Self { directory, removals: Arc::default() }
+    }
+
+    pub(crate) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// Where the image of `url` is kept that `owner` fetched.
+    fn entry(&self, owner: &Owner, url: &str) -> Entry {
+        let owner = owner_text(owner);
+        Entry {
+            file: self.directory.join(format!("{:016x}-{:016x}", fnv(&owner), fnv(url))),
+            record: format!("{}:{owner}{url}", owner.len()),
+            removals: Arc::clone(&self.removals),
+            begun: self.removals.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Removes what `owner` fetched, or everything. With what nobody in
+    /// particular fetched go the entries of a version that wrote no owner.
+    pub(crate) fn remove(&self, owner: Option<&Owner>) {
+        // Before the files are listed: see `Entry::write`.
+        self.removals.fetch_add(1, Ordering::SeqCst);
+        let whose = owner.map(|owner| format!("{:016x}-", fnv(&owner_text(owner))));
+        let Ok(listing) = std::fs::read_dir(&self.directory) else { return };
+        for entry in listing.filter_map(Result::ok) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let theirs = whose.as_ref().is_none_or(|whose| {
+                name.starts_with(whose) || (owner == Some(&Owner::Unknown) && !name.contains('-'))
+            });
+            if theirs && entry.file_type().is_ok_and(|kind| kind.is_file()) {
+                remove_entry(&entry.path());
+            }
+        }
+    }
+}
+
+fn remove_entry(file: &Path) {
+    if let Err(error) = std::fs::remove_file(file) {
+        if error.kind() != std::io::ErrorKind::NotFound {
+            rustnative_core::log::error(&format!(
+                "rustnative-data: a cached image could not be removed: {}: {error}",
+                file.display()
+            ));
+        }
+    }
+}
+
+/// One image's place in the disk cache, for whoever fetches it now.
+struct Entry {
+    file: PathBuf,
+    /// The owner, with its length before it, and the URL.
+    record: String,
+    removals: Arc<AtomicU64>,
+    /// [`Disk::removals`] as this was made.
+    begun: u64,
+}
+
+impl Entry {
+    fn read(&self) -> Option<Vec<u8>> {
+        read_entry(&self.file, &self.record)
+    }
+
+    fn write(&self, url: &str, bytes: &[u8], budget: u64) {
+        write_entry(&self.file, url, &self.record, bytes, budget);
+        // Removed for its owner meanwhile: either that saw this file, or this
+        // sees that.
+        if self.removals.load(Ordering::SeqCst) != self.begun {
+            remove_entry(&self.file);
+        }
+    }
+}
+
+/// The start of a disk-cache entry: this, the record's length (`u32`, little
+/// endian), the record ([`Entry`]), then the fetched bytes.
+const ENTRY_MAGIC: &[u8] = b"RNIMG2\n";
+
+/// The bytes cached in `file` for `record`, when it holds an entry for exactly
+/// that. A hit counts as a use, for least-recently-used eviction.
+fn read_entry(file: &Path, record: &str) -> Option<Vec<u8>> {
     let mut bytes = std::fs::read(file).ok()?;
     let rest = bytes.strip_prefix(ENTRY_MAGIC)?;
     let length = usize::try_from(u32::from_le_bytes(rest.get(..4)?.try_into().ok()?)).ok()?;
-    if rest.get(4..)?.get(..length)? != url.as_bytes() {
+    if rest.get(4..)?.get(..length)? != record.as_bytes() {
         return None;
     }
     if let Ok(handle) = std::fs::File::options().write(true).open(file) {
@@ -211,22 +324,23 @@ fn read_entry(file: &Path, url: &str) -> Option<Vec<u8>> {
     Some(bytes.split_off(start))
 }
 
-/// Writes `bytes` fetched from `url` to `file` (whole or not at all, L8-F1),
-/// then evicts the least recently used entries of its directory until it
-/// holds at most `budget` bytes (L8-F2).
-fn write_entry(file: &Path, url: &str, bytes: &[u8], budget: u64) {
-    let Ok(length) = u32::try_from(url.len()) else { return };
-    let mut entry = Vec::with_capacity(ENTRY_MAGIC.len() + 4 + url.len() + bytes.len());
+/// Writes `bytes` fetched from `url` to `file` as `record` (whole or not at
+/// all, L8-F1), readable by its owner alone, then evicts the least recently
+/// used entries of its directory until it holds at most `budget` bytes
+/// (L8-F2).
+fn write_entry(file: &Path, url: &str, record: &str, bytes: &[u8], budget: u64) {
+    let Ok(length) = u32::try_from(record.len()) else { return };
+    let mut entry = Vec::with_capacity(ENTRY_MAGIC.len() + 4 + record.len() + bytes.len());
     entry.extend_from_slice(ENTRY_MAGIC);
     entry.extend_from_slice(&length.to_le_bytes());
-    entry.extend_from_slice(url.as_bytes());
+    entry.extend_from_slice(record.as_bytes());
     entry.extend_from_slice(bytes);
     if u64::try_from(entry.len()).map_or(true, |size| size > budget) {
         return; // would evict everything else and still not fit
     }
     let Some(directory) = file.parent() else { return };
     let written = std::fs::create_dir_all(directory)
-        .and_then(|()| rustnative_core::fs::write_atomic(file, &entry));
+        .and_then(|()| rustnative_core::fs::write_atomic_private(file, &entry));
     if let Err(error) = written {
         rustnative_core::log::error(&format!(
             "rustnative-data: could not cache {url} in {}: {error}",
@@ -244,7 +358,7 @@ fn write_entry(file: &Path, url: &str, bytes: &[u8], budget: u64) {
     let Ok(listing) = std::fs::read_dir(directory) else { return };
     let mut entries = listing
         .filter_map(Result::ok)
-        // Not `write_atomic`'s temporary files (dot-prefixed).
+        // Not `write_atomic_private`'s temporary files (dot-prefixed).
         .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
         .filter_map(|entry| {
             let metadata = entry.metadata().ok().filter(std::fs::Metadata::is_file)?;
@@ -288,6 +402,9 @@ fn bounded(fit: Option<(u32, u32)>, dimensions: Option<(u32, u32)>) -> (u32, u32
     (shrink(width), shrink(height))
 }
 
+/// What the key of every image's query begins with.
+const IMAGE: &str = "image";
+
 /// The decoded images held in memory, for [`ImageLoader::memory_budget`].
 #[derive(Default)]
 struct Resident {
@@ -301,7 +418,7 @@ pub struct ImageLoader {
     client: QueryClient,
     http: Arc<dyn HttpService>,
     decoder: Arc<dyn ImageDecoder>,
-    disk: Option<PathBuf>,
+    disk: Option<Disk>,
     disk_budget: u64,
     memory_budget: usize,
     resident: Rc<RefCell<Resident>>,
@@ -310,13 +427,13 @@ pub struct ImageLoader {
 
 impl fmt::Debug for ImageLoader {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ImageLoader").field("disk", &self.disk).finish_non_exhaustive()
+        f.debug_struct("ImageLoader").field("disk", &self.directory()).finish_non_exhaustive()
     }
 }
 
 impl PartialEq for ImageLoader {
     fn eq(&self, other: &Self) -> bool {
-        self.client == other.client && self.disk == other.disk
+        self.client == other.client && self.directory() == other.directory()
     }
 }
 
@@ -356,10 +473,34 @@ impl ImageLoader {
     /// `%LOCALAPPDATA%\<app>\cache\images`), within the
     /// [disk budget](Self::disk_budget). The directory is the cache's own:
     /// eviction removes other files in it too.
+    ///
+    /// Each entry is its owner's ([`QueryClient::set_owner`]): see the
+    /// [module documentation](self).
     #[must_use]
     pub fn with_disk_cache(mut self, directory: impl Into<PathBuf>) -> Self {
-        self.disk = Some(directory.into());
+        self.disk = Some(self.client.image_disk(directory.into()));
         self
+    }
+
+    fn directory(&self) -> Option<&Path> {
+        self.disk.as_ref().map(Disk::directory)
+    }
+
+    /// Forgets every image: what is on the disk, whoever fetched it, and what
+    /// this loader's client has in memory. One that is on screen stays there
+    /// until it has been fetched again, which begins at once.
+    ///
+    /// Another person signing in needs no call of this:
+    /// [`QueryClient::set_owner`] removes what the previous one had.
+    pub fn clear(&self) {
+        if let Some(disk) = &self.disk {
+            disk.remove(None);
+        }
+        let images = QueryKey::new([IMAGE]);
+        for key in self.client.keys_under(&images) {
+            self.client.evict_unobserved(&key);
+        }
+        self.client.invalidate(images);
     }
 
     /// How many bytes the disk cache may hold (default 256 MiB); the least
@@ -397,14 +538,15 @@ impl ImageLoader {
         fit: Option<(u32, u32)>,
     ) -> QueryState<Rc<ImageData>> {
         let size = fit.map_or_else(|| "full".to_owned(), |(w, h)| format!("{w}x{h}"));
-        let key = QueryKey::new(["image", url, size.as_str()]);
+        let key = QueryKey::new([IMAGE, url, size.as_str()]);
         let limit = Self::MAX_SIDE;
-        let (http, decoder, disk, owned) =
-            (Arc::clone(&self.http), Arc::clone(&self.decoder), self.disk.clone(), url.to_owned());
+        let (http, decoder, owned) =
+            (Arc::clone(&self.http), Arc::clone(&self.decoder), url.to_owned());
+        let disk = self.disk.clone().map(|disk| (disk, self.client.owner()));
         let budget = self.disk_budget;
         let query = Query::new(key.clone(), move || {
             let (http, decoder, url) = (Arc::clone(&http), Arc::clone(&decoder), owned.clone());
-            let file = disk.as_ref().map(|directory| directory.join(format!("{:016x}", fnv(&url))));
+            let entry = disk.as_ref().map(|(disk, owner)| disk.entry(owner, &url));
             async move {
                 let decode = |bytes: &[u8]| {
                     let image =
@@ -416,15 +558,15 @@ impl ImageLoader {
                     }
                     Ok(image)
                 };
-                if let Some(file) = &file {
-                    if let Some(bytes) = read_entry(file, &url) {
+                if let Some(entry) = &entry {
+                    if let Some(bytes) = entry.read() {
                         if let Ok(image) = decode(&bytes) {
                             return Ok(image);
                         }
                         // Damaged: fetch it again rather than fail for ever
                         // (L8-F1).
                         #[expect(clippy::let_underscore_must_use, reason = "a damaged entry that stays is refused again on the next read, which fetches the image instead, as here")]
-                        let _ = std::fs::remove_file(file);
+                        let _ = std::fs::remove_file(&entry.file);
                     }
                 }
                 let response = http.execute(HttpRequest::get(url.clone())).await?;
@@ -433,8 +575,8 @@ impl ImageLoader {
                 }
                 let bytes = response.body_bytes();
                 let image = decode(bytes).map_err(QueryError::fatal)?;
-                if let Some(file) = &file {
-                    write_entry(file, &url, bytes, budget);
+                if let Some(entry) = entry.filter(|_| !no_store(response.headers())) {
+                    entry.write(&url, bytes, budget);
                 }
                 Ok(image)
             }
@@ -477,6 +619,46 @@ impl ImageLoader {
             if self.client.evict_unobserved(&held) {
                 resident.images.remove(&held);
                 total -= bytes;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The fetch runs on another thread: it can end after the person has gone.
+    #[test]
+    fn an_image_that_arrives_after_its_owner_has_gone_is_not_left_on_the_disk() {
+        let directory =
+            std::env::temp_dir().join(format!("rustnative-data-late-{}", std::process::id()));
+        let disk = Disk::new(directory.clone());
+        let ann = Owner::Principal("ann".into());
+        let begun = disk.entry(&ann, "https://img/me");
+        disk.remove(Some(&ann));
+        begun.write("https://img/me", b"late", 1024);
+        assert_eq!(disk.entry(&ann, "https://img/me").read(), None);
+        disk.entry(&ann, "https://img/me").write("https://img/me", b"new", 1024);
+        assert_eq!(disk.entry(&ann, "https://img/me").read().as_deref(), Some(&b"new"[..]));
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn no_two_owners_and_urls_have_one_record() {
+        let disk = Disk::new(PathBuf::from("images"));
+        let owners = [
+            Owner::Unknown,
+            Owner::SignedOut,
+            Owner::Principal(String::new()),
+            Owner::Principal("-".into()),
+            Owner::Principal("a".into()),
+            Owner::Principal("ah".into()),
+        ];
+        let mut records = std::collections::BTreeSet::new();
+        for owner in &owners {
+            for url in ["http://a/", "ttp://a/", "=ahttp://a/"] {
+                assert!(records.insert(disk.entry(owner, url).record), "{owner:?} {url}");
             }
         }
     }

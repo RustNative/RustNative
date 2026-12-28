@@ -2237,7 +2237,7 @@ impl QueryClient {
     /// Names who is signed in; see the [module documentation](self).
     ///
     /// Mutations are sent only while the owner they were made under is the
-    /// owner named. Naming one after [`Owner::Unknown`] drops nothing and
+    /// owner named. Naming one after [`Owner::Unknown`] drops no data and
     /// adopts the mutations made meanwhile. **Naming another owner after a
     /// known one starts over**: nothing of the previous owner's is shown,
     /// sent, or kept.
@@ -2258,12 +2258,18 @@ impl QueryClient {
     ///   does not bring back what was dropped, but sends what is made there.
     /// - [`MutationStatus::dropped`], [`MutationStatus::rejected`], and
     ///   [`Cache::held_up`](crate::Cache::held_up) start from nothing.
+    /// - The images the previous owner fetched are removed from the disk cache
+    ///   of every [`ImageLoader`](crate::ImageLoader) made with the client.
+    ///   Another owner is never shown one of them, removed or not: each is
+    ///   kept for the owner it was fetched for. What was fetched while the
+    ///   owner was unknown is removed once one is named.
     ///
     /// What the client does not hold is the application's to clear: its
     /// [`LocalTable`](crate::LocalTable)s, a
     /// [`ResponseCache`](crate::ResponseCache), and the
     /// [`HttpClient`](crate::HttpClient) with the previous person's token,
-    /// which a new one replaces in the queries and in
+    /// which a new one replaces in the queries, in an
+    /// [`ImageLoader`](crate::ImageLoader), and in
     /// [`Self::register_mutation`]. Do both in one turn of the UI thread (one
     /// event handler, say), in either order: nothing is asked or sent before
     /// the turn ends.
@@ -2275,6 +2281,7 @@ impl QueryClient {
             }
             std::mem::replace(&mut mutations.owner, owner.clone())
         };
+        self.remove_images_of(&previous);
         if previous == Owner::Unknown {
             let mut mutations = self.inner.mutations.borrow_mut();
             let unowned = std::mem::take(&mut mutations.unowned);
@@ -2298,6 +2305,11 @@ impl QueryClient {
             self.start_over();
         }
         self.advance();
+    }
+
+    /// The owner named last.
+    pub(crate) fn owner(&self) -> Owner {
+        self.inner.mutations.borrow().owner.clone()
     }
 
     /// Binds the client to the tree's background work. A client used by a

@@ -34,8 +34,10 @@
 //!   version.
 //! - [`document::DocumentError`] has a new variant, `Conflict`: `save` and
 //!   autosave answer it when another program changed the file.
-//! - [`ImageLoader`]'s disk entries have a new format (they record their
-//!   URL). Entries written before it are fetched again and replaced.
+//! - [`ImageLoader`]'s disk entries have a new format (they record their URL,
+//!   and since 2026-12 the owner they were fetched for). Entries written before
+//!   it are fetched again. [`QueryClient::set_owner`] removes the previous
+//!   owner's; an answer marked `no-store` is not written.
 //!
 //! # Migration note (2026-12, L8-F6)
 //!

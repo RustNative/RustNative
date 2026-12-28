@@ -685,6 +685,9 @@ pub(crate) struct Inner {
     /// The key whose fetch is being polled now.
     polling: RefCell<Option<QueryKey>>,
     pub(crate) mutations: RefCell<crate::mutation::Mutations>,
+    /// The disk caches of the image loaders made with the client, one for
+    /// each directory.
+    images: RefCell<Vec<crate::image::Disk>>,
 }
 
 /// The cache of queries and the runner of mutations; see the [module
@@ -786,6 +789,7 @@ impl QueryClient {
                 fetches: Cell::new(0),
                 polling: RefCell::new(None),
                 mutations: RefCell::new(crate::mutation::Mutations::default()),
+                images: RefCell::new(Vec::new()),
             }),
         }
     }
@@ -1272,6 +1276,30 @@ impl QueryClient {
             });
         }
         remove
+    }
+
+    /// The keys of the cached queries that start with `prefix`.
+    pub(crate) fn keys_under(&self, prefix: &QueryKey) -> Vec<QueryKey> {
+        self.inner.meta.borrow().keys().filter(|key| key.starts_with(prefix)).cloned().collect()
+    }
+
+    /// The disk cache of images in `directory`: the same for every loader
+    /// that names it, so that a loader can be made anew for each render.
+    pub(crate) fn image_disk(&self, directory: std::path::PathBuf) -> crate::image::Disk {
+        let mut images = self.inner.images.borrow_mut();
+        if let Some(disk) = images.iter().find(|disk| disk.directory() == directory) {
+            return disk.clone();
+        }
+        let disk = crate::image::Disk::new(directory);
+        images.push(disk.clone());
+        disk
+    }
+
+    /// Removes the images `owner` fetched from the disk.
+    pub(crate) fn remove_images_of(&self, owner: &crate::mutation::Owner) {
+        for disk in self.inner.images.borrow().iter() {
+            disk.remove(Some(owner));
+        }
     }
 
     /// Whether a cached query `key` exists.

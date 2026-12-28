@@ -267,8 +267,10 @@ if let Err(refused) = made {
 - **Another person.** `set_owner` with another owner than the one named
   before empties the query cache, cancels the fetches and mutations in
   flight, and drops the previous owner's queue from memory and the store.
+  The images they fetched go from the disk cache of every `ImageLoader` made
+  with the client.
   Local tables, a `ResponseCache`, and the `HttpClient` with the previous
-  token are the application's to replace. Replace them in the same event
+  token (in an `ImageLoader` too) are the application's to replace. Replace them in the same event
   handler as `set_owner`, in either order.
   - If the store refuses at that moment, what this client knew of is dropped
     once it accepts. What the same person makes after signing in again stays.
@@ -539,8 +541,16 @@ keyed by URL and size, so it is deduplicated, retained, and cancelled like
 any query.
 
 - Fetched bytes are also kept in a disk cache. Each entry records its URL
-  and is served for that URL only; an entry that cannot be read or decoded
-  is fetched again. Entries are written atomically.
+  and the owner it was fetched for, and is served for those only; an entry
+  that cannot be read or decoded is fetched again. Entries are written
+  atomically, readable by the user alone.
+- A picture that is one person's is never shown to another: `set_owner`
+  empties the memory and removes the previous owner's entries from the disk.
+  Tell a client that is there for images alone the owner too, and name the
+  owner before the first picture that is theirs: what was fetched before that
+  is nobody's, and is removed from the disk once an owner is named.
+- An answer marked `no-store` is not written to the disk. `ImageLoader::clear`
+  forgets every image.
 - On Windows, `WicDecoder` decodes and downscales with the Windows Imaging
   Component. `PortableDecoder` reads PPM for tests.
 - Both caches are bounded in bytes: the disk cache by

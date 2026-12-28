@@ -20,7 +20,7 @@ use rustnative_core::{
 };
 use rustnative_data::document::{DocumentController, DocumentError, ExternalChange, TextDocument};
 use rustnative_data::{
-    BackgroundWork, Constraints, FixedConditions, ImageLoader, Migrations, PortableDecoder,
+    BackgroundWork, Constraints, FixedConditions, ImageLoader, Migrations, Owner, PortableDecoder,
     QueryClient, QueryKey, QueryState, VersionedStore,
 };
 use serde_json::{Value, json};
@@ -306,7 +306,11 @@ impl HttpService for Images {
         self.fetched.lock().push(request.url().to_owned());
         let name = request.url().rsplit('/').next().unwrap();
         let body = if name == "wide" { ppm(8193, 1, 9) } else { ppm(2, 2, name.parse().unwrap()) };
-        Ok(HttpResponse::new(200, vec![], body))
+        // `https://img/no-store/7`, say.
+        let policy = ["no-store", "private"].into_iter().find(|told| request.url().contains(told));
+        let headers =
+            policy.map(|told| ("cache-control".to_owned(), format!("max-age=60, {told}")));
+        Ok(HttpResponse::new(200, headers.into_iter().collect(), body))
     }
 }
 
@@ -482,6 +486,109 @@ fn a_disk_cache_entry_is_only_ever_served_for_its_own_url() {
         ["2x2 1", "2x2 2"]
     );
     assert_eq!(next_run.fetches(), 2, "neither entry was taken for the other URL");
+}
+
+fn person(name: &str) -> Owner {
+    Owner::Principal(name.into())
+}
+
+/// Shows one picture as `owner` in a run of its own, and how often it was
+/// fetched for that.
+fn fetched_in_a_run(disk: &Path, owner: Option<Owner>, url: &'static str) -> usize {
+    let mut run = Screen::new(|loader| loader.with_disk_cache(disk));
+    if let Some(owner) = owner {
+        run.client.set_owner(owner);
+    }
+    assert_eq!(run.show(&[(url, None)]), ["2x2 7"]);
+    run.fetches()
+}
+
+// A signed out, B signed in, and `/me/avatar.png` was A's picture from the
+// disk.
+#[test]
+fn a_picture_on_the_disk_is_only_for_the_owner_who_fetched_it() {
+    let disk = scratch("owners");
+    let me = "https://img/me/7";
+    assert_eq!(fetched_in_a_run(&disk, Some(person("ann")), me), 1);
+    for other in [Some(person("bob")), Some(Owner::SignedOut), None] {
+        assert_eq!(fetched_in_a_run(&disk, other.clone(), me), 1, "{other:?} sees ann's");
+        assert_eq!(fetched_in_a_run(&disk, other.clone(), me), 0, "{other:?}'s own was kept");
+    }
+    assert_eq!(fetched_in_a_run(&disk, Some(person("ann")), me), 0, "ann's own is still there");
+}
+
+#[test]
+fn naming_another_owner_removes_the_previous_ones_pictures_from_memory_and_disk() {
+    let disk = scratch("another-owner");
+    let me = "https://img/me/7";
+    assert_eq!(fetched_in_a_run(&disk, Some(person("bob")), me), 1);
+    let of_bob = cache_files(&disk);
+
+    let mut screen = Screen::new(|loader| loader.with_disk_cache(&disk));
+    screen.client.set_owner(person("ann"));
+    screen.show(&[(me, None), ("https://img/2", None)]);
+    assert_eq!((screen.fetches(), cache_files(&disk).len()), (2, 3));
+    screen.client.set_owner(person("bob"));
+    assert_eq!(cache_files(&disk), of_bob, "ann's went, and bob's stayed");
+    assert_eq!(screen.show(&[(me, None)]), ["2x2 7"]);
+    assert_eq!(screen.fetches(), 2, "bob's own, from the disk");
+    screen.client.set_owner(person("ann"));
+    screen.show(&[(me, None)]);
+    assert_eq!(screen.fetches(), 3, "nothing of ann's was kept, in memory either");
+}
+
+// Nobody can say whose these are.
+#[test]
+fn what_was_fetched_before_an_owner_was_named_goes_once_one_is() {
+    let disk = scratch("nobodys");
+    let me = "https://img/me/7";
+    assert_eq!(fetched_in_a_run(&disk, None, me), 1);
+    assert_eq!(fetched_in_a_run(&disk, None, me), 0, "an application without accounts");
+    // As a version that recorded no owner named its files.
+    std::fs::write(disk.join("0123456789abcdef"), b"RNIMG1\n").unwrap();
+    drop({
+        let run = Screen::new(|loader| loader.with_disk_cache(&disk));
+        run.client.set_owner(person("ann"));
+        run
+    });
+    assert_eq!(cache_files(&disk), Vec::<PathBuf>::new());
+}
+
+#[test]
+fn a_picture_marked_no_store_is_not_written_to_the_disk() {
+    let disk = scratch("no-store");
+    for (url, fetches) in [("https://img/no-store/7", 1), ("https://img/private/7", 0)] {
+        assert_eq!(fetched_in_a_run(&disk, None, url), 1);
+        assert_eq!(fetched_in_a_run(&disk, None, url), fetches, "{url} in the next run");
+    }
+    assert_eq!(cache_files(&disk).len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_picture_on_the_disk_is_readable_by_its_user_alone() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let disk = scratch("private-files");
+    fetched_in_a_run(&disk, None, "https://img/7");
+    let mode = std::fs::metadata(&cache_files(&disk)[0]).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[test]
+fn a_cleared_loader_has_no_picture_in_memory_or_on_the_disk() {
+    let disk = scratch("cleared");
+    fetched_in_a_run(&disk, Some(person("bob")), "https://img/7");
+    let mut screen = Screen::new(|loader| loader.with_disk_cache(&disk));
+    screen.show(&[("https://img/1", None)]);
+    screen.show(&[("https://img/2", None)]);
+    let loader = LOADER.with(|slot| slot.borrow().clone().unwrap());
+    loader.clear();
+    assert_eq!(cache_files(&disk), Vec::<PathBuf>::new(), "bob's too");
+    assert!(!screen.client.contains(&QueryKey::new(["image", "https://img/1", "full"])));
+    assert_eq!(screen.show(&[("https://img/2", None)]), ["2x2 2"]);
+    assert_eq!(screen.fetches(), 3, "the one on screen was fetched again");
+    screen.show(&[("https://img/1", None)]);
+    assert_eq!(screen.fetches(), 4);
 }
 
 #[test]
