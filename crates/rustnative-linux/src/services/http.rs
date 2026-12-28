@@ -17,7 +17,8 @@
 //!
 //! The request's limits (`L3-F36`) are enforced here: its time limit is a
 //! timer on the HTTP thread that cancels the request; the body is read in
-//! chunks and a body past the response limit fails the request; and
+//! chunks, a body past the response limit fails the request, and so does one
+//! that breaks off ([`expected_length`]); and
 //! redirects are followed here, not by libsoup, as
 //! [`HttpRequest::redirected`] says on every backend (`L3-F35`): at most
 //! `MAX_REDIRECTS`, never from `https` to `http`, and without credential
@@ -31,7 +32,7 @@ use gio::prelude::*;
 use glib::translate::IntoGlib as _;
 use rustnative_core::services::Redirects;
 use rustnative_core::{
-    CertificatePins, HostPins, HttpRequest, HttpResponse, HttpService, ServiceError,
+    CertificatePins, HostPins, HttpRequest, HttpResponse, HttpService, Method, ServiceError,
     subject_public_key_info,
 };
 use soup::prelude::*;
@@ -214,16 +215,70 @@ async fn follow(
     let follow = request.redirect_policy() == Redirects::Follow;
     let mut request = request.clone();
     for _ in 0..=HttpRequest::MAX_REDIRECTS {
-        let (head, stream) = exchange(agent, pins, &request, refusal).await?;
+        let (head, message, stream) = exchange(agent, pins, &request, refusal).await?;
         let next = if follow { next_hop(pins, &request, &head)? } else { None };
         if let Some(next) = next {
             request = next;
         } else {
+            let expected = expected_length(request.method(), &head)?;
             let body = read_body(&stream, request.response_limit(), refusal).await?;
+            let came = came(&message, &head, &body);
+            if let Some(length) = expected.filter(|length| came < *length) {
+                return Err(ServiceError::new(format!(
+                    "the response stopped: {came} of its {length} bytes came"
+                )));
+            }
             return Ok(HttpResponse::new(head.status(), head.headers().to_vec(), body));
         }
     }
     Err(ServiceError::new(format!("more than {} redirects", HttpRequest::MAX_REDIRECTS)))
+}
+
+/// How many bytes the server sends as the body of `head`, the answer to a
+/// request of `method`, if it says so. libsoup reports a body that breaks off,
+/// also one in chunks, but not one with a `Content-Length` once the server
+/// said `Connection: close`: the end of the connection is the end of the body
+/// to it then.
+///
+/// # Errors
+///
+/// The answer names a length that is no number, or two that differ, of which
+/// libsoup takes the last. Nothing would tell a part from the whole, and
+/// RFC 9112 (section 6.3) has that handled as an error.
+fn expected_length(method: &Method, head: &HttpResponse) -> Result<Option<u64>, ServiceError> {
+    // These have no body, whatever length they name (RFC 9112, section 6.3).
+    if *method == Method::Head || matches!(head.status(), 100..=199 | 204 | 304) {
+        return Ok(None);
+    }
+    let mut lengths = values(head, "content-length").map(|length| length.parse::<u64>().ok());
+    let length = lengths.next();
+    if length == Some(None) || lengths.any(|other| Some(other) != length) {
+        return Err(ServiceError::new(
+            "the response's `Content-Length` is not one number, so nothing tells whether all of \
+             it came; its server must send only one",
+        ));
+    }
+    // Chunks say themselves where they end, and the length then says nothing.
+    let chunked = values(head, "transfer-encoding").next().is_some();
+    Ok(length.flatten().filter(|_| !chunked))
+}
+
+/// How many bytes of the body the server sent: libsoup may have decompressed
+/// what it handed over as `body`.
+fn came(message: &soup::Message, head: &HttpResponse, body: &[u8]) -> u64 {
+    let read = u64::try_from(body.len()).unwrap_or(u64::MAX);
+    // (Its count holds the answer's head too after a `100 Continue`.)
+    let encoded = values(head, "content-encoding").next().is_some();
+    let received = message.metrics().filter(|_| encoded);
+    received.map_or(read, |mut metrics| metrics.response_body_bytes_received())
+}
+
+/// The values of `head`'s headers called `wanted`, in lower case.
+fn values<'a>(head: &'a HttpResponse, wanted: &'static str) -> impl Iterator<Item = &'a str> {
+    let headers = head.headers().iter();
+    headers
+        .filter(move |(name, _)| name.eq_ignore_ascii_case(wanted))
+        .map(|(_, value)| value.as_str())
 }
 
 /// The request that follows `head`, the answer to `request`, if it is a
@@ -295,14 +350,14 @@ fn key_digest(certificate: &[u8]) -> Option<[u8; 32]> {
     sha256(subject_public_key_info(certificate).ok()?)
 }
 
-/// Sends `request` once and returns its answer's head, and the stream its
-/// body is read from.
+/// Sends `request` once and returns its answer's head, libsoup's message, and
+/// the stream the body is read from.
 async fn exchange(
     agent: &str,
     pins: &CertificatePins,
     request: &HttpRequest,
     refusal: &Refusal,
-) -> Result<(HttpResponse, gio::InputStream), ServiceError> {
+) -> Result<(HttpResponse, soup::Message, gio::InputStream), ServiceError> {
     let (uri, host) = parse(request.url())?;
     let digests = match pins.lookup(&host) {
         HostPins::Pinned(_) if uri.scheme() != "https" => {
@@ -319,6 +374,7 @@ async fn exchange(
         }
     };
     let message = soup::Message::from_uri(request.method().as_str(), &uri);
+    message.add_flags(soup::MessageFlags::COLLECT_METRICS);
     let headers = message
         .request_headers()
         .ok_or_else(|| ServiceError::new("libsoup made a message without headers"))?;
@@ -365,7 +421,7 @@ async fn exchange(
         received.foreach(|name, value| headers.push((name.to_owned(), value.to_owned())));
     }
     let status = u16::try_from(message.status().into_glib()).unwrap_or(0);
-    Ok((HttpResponse::new(status, headers, Vec::new()), stream))
+    Ok((HttpResponse::new(status, headers, Vec::new()), message, stream))
 }
 
 fn dropped() -> ServiceError {
@@ -546,6 +602,91 @@ mod tests {
         let outcome = rustnative_conformance::services::http(&Loopback { port });
         assert_eq!(outcome, rustnative_conformance::services::Outcome::Passed);
         assert_eq!(finish(port, 0, server), EXPECTED.len(), "requests sent");
+    }
+
+    /// `hello`, compressed.
+    const GZIP: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff\xcb\x48\xcd\xc9\xc9\x07\x00\x86\xa6\x10\x36\x05\x00\x00\x00";
+
+    /// What a request of `method` makes of an answer of these header lines and
+    /// this body, whose server closes the connection after it, and `says` so.
+    fn answered(
+        method: Method,
+        says: bool,
+        (status, headers, body): (&str, &str, &[u8]),
+    ) -> Result<Vec<u8>, String> {
+        let close = if says { "Connection: close\r\n" } else { "" };
+        let mut answer = format!("HTTP/1.1 {status}\r\n{close}{headers}\r\n").into_bytes();
+        answer.extend_from_slice(body);
+        let (port, server) = serve(1, move |_| answer.clone());
+        let request = HttpRequest::new(method, format!("http://127.0.0.1:{port}/"));
+        let outcome = run(SoupHttp::new().execute(request));
+        finish(port, 0, server);
+        outcome.map(|response| response.body_bytes().to_vec()).map_err(|error| error.to_string())
+    }
+
+    // Found by the conformance suite: five bytes of a hundred were a whole
+    // answer, with status 200, where the server closes the connection.
+    #[test]
+    fn an_answer_that_breaks_off_is_an_error() {
+        let zipped = "Content-Encoding: gzip\r\nContent-Length: 25\r\n";
+        for says in [true, false] {
+            for (headers, body) in [
+                ("Content-Length: 100\r\n", &b"hello"[..]),
+                ("Content-Length: 100\r\n", b""),
+                ("Transfer-Encoding: chunked\r\n", b"5\r\nhello\r\n"),
+                ("Transfer-Encoding: chunked\r\n", b"a\r\nhello"),
+                ("Transfer-Encoding: chunked\r\nContent-Length: 5\r\n", b"5\r\nhello\r\n"),
+                (zipped, &GZIP[..21]),
+            ] {
+                let made = answered(Method::Get, says, ("200 OK", headers, body));
+                assert!(made.is_err(), "{headers:?} {body:?}, says so: {says}: {made:?}");
+            }
+        }
+        let short = answered(Method::Get, true, ("200 OK", "Content-Length: 100\r\n", b"hello"));
+        assert_eq!(short, Err("the response stopped: 5 of its 100 bytes came".to_owned()));
+    }
+
+    // libsoup reads five bytes of the second, and none under `-5`.
+    #[test]
+    fn an_answer_whose_lengths_disagree_is_an_error() {
+        let answered = |lengths: &[&str]| {
+            let named = |length: &&str| format!("Content-Length: {length}\r\n");
+            let headers: String = lengths.iter().map(named).collect();
+            answered(Method::Get, true, ("200 OK", &headers, b"hello"))
+        };
+        for lengths in [&["5", "100"][..], &["100", "5"], &["-5"], &["5", "abc"], &["5, 100"]] {
+            assert!(answered(lengths).is_err(), "{lengths:?}");
+        }
+        assert_eq!(answered(&["5", "5"]), Ok(b"hello".to_vec()));
+    }
+
+    #[test]
+    fn an_answer_is_whole_where_its_length_says_nothing_of_a_body() {
+        for says in [true, false] {
+            for (headers, body) in [
+                ("Content-Length: 5\r\n", &b"hello"[..]),
+                ("", b"hello"),
+                ("Transfer-Encoding: chunked\r\n", b"5\r\nhello\r\n0\r\n\r\n"),
+                // The chunks are what counts.
+                (
+                    "Transfer-Encoding: chunked\r\nContent-Length: 100\r\n",
+                    b"5\r\nhello\r\n0\r\n\r\n",
+                ),
+                // The length is of what was sent, not of what is handed over.
+                ("Content-Encoding: gzip\r\nContent-Length: 25\r\n", GZIP),
+            ] {
+                let made = answered(Method::Get, says, ("200 OK", headers, body));
+                assert_eq!(made, Ok(b"hello".to_vec()), "{headers:?}, says so: {says}");
+            }
+            for (method, status) in [
+                (Method::Head, "200 OK"),
+                (Method::Get, "204 No Content"),
+                (Method::Get, "304 Not Modified"),
+            ] {
+                let made = answered(method, says, (status, "Content-Length: 100\r\n", b""));
+                assert_eq!(made, Ok(Vec::new()), "{status}, says so: {says}");
+            }
+        }
     }
 
     // L3-F35: as core says, and as the Windows backend does.
