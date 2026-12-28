@@ -256,6 +256,9 @@ async fn is_cut_off_after(kind: &str, mounted: bool) -> bool {
     // nor the session, and would run into the unanswered ping.
     tokio::time::pause();
     tokio::time::sleep(Duration::from_secs(600)).await;
+    // And not while it reads what is left, which the system brings in its own
+    // time: a clock that stands would run through the ten seconds at once.
+    tokio::time::resume();
     let cut_off = loop {
         match tokio::time::timeout(Duration::from_secs(10), client.next()).await {
             // All of what it did not read was kept for it.
@@ -264,7 +267,6 @@ async fn is_cut_off_after(kind: &str, mounted: bool) -> bool {
             Ok(Some(Err(_)) | None) => break true,
         }
     };
-    tokio::time::resume();
     serving.abort();
     cut_off
 }
