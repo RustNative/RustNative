@@ -78,12 +78,13 @@ use windows::Win32::UI::Accessibility::{
     UiaReturnRawElementProvider, UiaRootObjectId,
 };
 use windows::core::{BSTR, Interface, Result};
-use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, SetTimer, WM_APP};
+use windows_sys::Win32::UI::WindowsAndMessaging::{SetTimer, WM_APP};
 
 use self::patterns::Stated;
 use self::provider::{ElementProvider, HostProvider, NodeProvider, StructureProvider};
 use self::target::Target;
 use super::runtime::Runtime;
+use super::util::post;
 use super::win32::best_effort;
 
 /// Posted to a top-level window when its UI Automation event queue is not
@@ -703,8 +704,7 @@ pub(crate) fn get_object(
 /// Posts [`WM_FRAMEWORK_UIA`] so queued notifications are raised on a later,
 /// unnested turn of the loop.
 pub(crate) fn schedule(window: windows_sys::Win32::Foundation::HWND) {
-    // SAFETY: `window` is this runtime's live top-level window.
-    let posted = unsafe { PostMessageW(window, WM_FRAMEWORK_UIA, 0, 0) } != 0;
+    let posted = post(window, WM_FRAMEWORK_UIA);
     best_effort(posted, "PostMessageW(UIA)", "the notifications are raised with the next batch");
 }
 
@@ -772,7 +772,7 @@ fn provider_of(runtime: &mut Runtime, target: Target) -> Option<IRawElementProvi
 /// from now, or stops it when none waits.
 fn arm(window: windows_sys::Win32::Foundation::HWND, wait: Option<std::time::Duration>) {
     let Some(wait) = wait else {
-        super::message_loop::kill_timer(window, ANNOUNCE_TIMER_ID);
+        super::util::kill_timer(window, ANNOUNCE_TIMER_ID);
         return;
     };
     let wait = u32::try_from(wait.as_millis()).unwrap_or(u32::MAX).max(1);

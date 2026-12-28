@@ -24,6 +24,7 @@ mod controls_integration;
 mod cursor;
 #[cfg(test)]
 mod data_integration;
+mod delivered;
 pub(crate) mod dpi;
 #[cfg(test)]
 mod dpi_integration;
@@ -102,7 +103,6 @@ pub(crate) mod window_handles;
 
 pub(super) use app::run_application;
 
-use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 pub(crate) const WINDOW_CLASS_NAME: &str = "NativeRustFrameworkWindow";
@@ -113,9 +113,3 @@ pub(crate) const WM_FRAMEWORK_SCHEDULE: u32 = WM_APP + 1;
 /// resume run (`Runtime::resume`), so the next may be queued (R2).
 pub(crate) const SCHEDULE_RESUME: usize = 1;
 pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
-
-#[link(name = "user32")]
-unsafe extern "system" {
-    /// Enables or disables a top-level owner while a modal child is open.
-    pub(crate) fn EnableWindow(hwnd: HWND, enable: i32) -> i32;
-}

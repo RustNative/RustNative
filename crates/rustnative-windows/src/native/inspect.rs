@@ -21,16 +21,17 @@ use rustnative_core::{Color, NodeId, Platform, PlatformCapabilities, Rect, Windo
 use windows_sys::Win32::Foundation::{HWND, POINT};
 use windows_sys::Win32::Graphics::Gdi::MapWindowPoints;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DestroyWindow, GetParent, HWND_TOPMOST, LWA_COLORKEY, PostMessageW,
-    SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-    WM_CLOSE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    CreateWindowExW, DestroyWindow, GetParent, HWND_TOPMOST, LWA_COLORKEY, SW_SHOWNOACTIVATE,
+    SWP_NOACTIVATE, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WM_CLOSE, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 
 use super::graphics::canvas;
 use super::rendering::Renderer;
 use super::runtime::Runtime;
-use super::util::{client_rect, client_to_screen, is_window, module_instance, wide, window_rect};
+use super::util::{
+    client_rect, client_to_screen, is_window, module_instance, post, wide, window_rect,
+};
 use super::win32::{best_effort, ignored_by_contract};
 
 /// The overlay's key colour: drawn where nothing is, and keyed out.
@@ -153,8 +154,7 @@ pub(crate) fn poll(runtime: &Runtime) -> bool {
 /// flushed and placement saved.
 pub(crate) fn close_primary() {
     if let Some(primary) = super::window_handles::get(WindowId::PRIMARY) {
-        // SAFETY: a live window of this thread; the message has no pointers.
-        let posted = unsafe { PostMessageW(primary as HWND, WM_CLOSE, 0, 0) } != 0;
+        let posted = post(primary as HWND, WM_CLOSE);
         best_effort(posted, "PostMessageW(quit)", "the application stays open");
     }
 }

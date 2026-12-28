@@ -56,7 +56,7 @@ use windows_sys::Win32::UI::Input::Pointer::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, ChildWindowFromPointEx, GetMessageExtraInfo, GetParent,
-    KillTimer, MSG, SetTimer, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
+    MSG, SetTimer, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK,
     WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_POINTERDOWN, WM_POINTERUP,
     WM_POINTERUPDATE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDBLCLK,
     WM_XBUTTONDOWN, WM_XBUTTONUP, WindowFromPoint,
@@ -66,10 +66,10 @@ use super::super::context::root_window;
 use super::super::dpi::node_point;
 use super::super::runtime::Runtime;
 use super::super::util::{
-    client_to_screen, cursor_position, hiword, hiword_signed, loword, loword_signed,
+    client_to_screen, cursor_position, hiword, hiword_signed, kill_timer, loword, loword_signed,
     screen_to_client,
 };
-use super::super::win32::{best_effort, ignored_by_contract};
+use super::super::win32::best_effort;
 use super::keys::modifiers;
 
 /// The pointer id the mouse is reported under. Windows' own pointer ids
@@ -633,9 +633,7 @@ fn arm_long_press_timer(runtime: &Runtime) {
             );
         }
         None => {
-            // SAFETY: as above; killing a timer that is not set is a
-            // documented, harmless failure.
-            ignored_by_contract(unsafe { KillTimer(runtime.window, LONG_PRESS_TIMER_ID) });
+            kill_timer(runtime.window, LONG_PRESS_TIMER_ID);
         }
     }
 }

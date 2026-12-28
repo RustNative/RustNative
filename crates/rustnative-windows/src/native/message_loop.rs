@@ -13,22 +13,22 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BN_CLICKED, CBN_CLOSEUP, CBN_SELCHANGE, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, EN_CHANGE, GetMessageW, KillTimer, LBN_SELCHANGE, MSG,
-    PM_NOREMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, SIZE_MINIMIZED,
-    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, TranslateMessage, WA_INACTIVE, WM_ACTIVATE,
-    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ENABLE, WM_ENDSESSION, WM_HSCROLL, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NOTIFY,
-    WM_PAINT, WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE, WM_POWERBROADCAST,
-    WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS,
-    WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDBLCLK,
+    BN_CLICKED, CBN_CLOSEUP, CBN_SELCHANGE, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, DestroyWindow,
+    DispatchMessageW, EN_CHANGE, GetMessageW, LBN_SELCHANGE, MSG, PM_NOREMOVE, PeekMessageW,
+    RegisterClassW, SIZE_MINIMIZED, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, TranslateMessage,
+    WA_INACTIVE, WM_ACTIVATE, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN,
+    WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ENABLE, WM_ENDSESSION,
+    WM_HSCROLL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    WM_MOVE, WM_NCCREATE, WM_NOTIFY, WM_PAINT, WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE,
+    WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETFOCUS, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDBLCLK,
     WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
 };
 
 use super::container::container_proc;
 use super::context::{busy, quiet, root_window, when_free, with_runtime, with_runtime_when_free};
+use super::delivered::Delivered;
 use super::input::pointer::{
     LONG_PRESS_TIMER_ID, MOUSE_POINTER_ID, WM_FRAMEWORK_CAPTURE_LOST, WM_POINTERCAPTURECHANGED,
 };
@@ -42,8 +42,8 @@ use super::user_data::RuntimeSlot;
 use super::win32::{best_effort, ignored_by_contract, informational};
 use super::{CONTAINER_CLASS_NAME, WINDOW_CLASS_NAME, WM_FRAMEWORK_SCHEDULE, WM_MOUSELEAVE};
 use crate::Error;
-use crate::error::{NativeContext, Win32Category};
-use crate::native::util::window_text;
+use crate::error::NativeContext;
+use crate::native::util::{enable_window, kill_timer, post, post_quit, window_text};
 
 /// Whether the loop should keep going after a message, or stop because
 /// `WM_QUIT` was posted.
@@ -103,8 +103,7 @@ fn mark_interactive_when_idle() {
     let pending =
         unsafe { PeekMessageW(&raw mut peeked, std::ptr::null_mut(), 0, 0, PM_NOREMOVE) } != 0;
     if !pending && perf::mark(StartupPhase::Interactive) && perf::ends_when_interactive() {
-        // SAFETY: plain call on this thread.
-        unsafe { PostQuitMessage(0) };
+        post_quit(0);
     }
 }
 
@@ -524,19 +523,9 @@ fn register_window_class(
     if atom != 0 {
         return Ok(atom);
     }
-    // SAFETY: `GetLastError` takes no arguments and is called immediately
-    // after `RegisterClassW` reported failure, on the same thread, before
-    // any other call could overwrite the thread-local error code.
-    let error = unsafe { windows_sys::Win32::Foundation::GetLastError() };
-    if error != ERROR_CLASS_ALREADY_EXISTS {
-        return Err(Error::WindowsApi {
-            operation: "RegisterClassW",
-            code: error,
-            category: Win32Category::of(error),
-            // Class registration happens once, before any window exists,
-            // so there is no window or node to name.
-            context: NativeContext::none(),
-        });
+    let error = Error::windows_api("RegisterClassW");
+    if !matches!(error, Error::WindowsApi { code: ERROR_CLASS_ALREADY_EXISTS, .. }) {
+        return Err(error);
     }
 
     // Already registered (an earlier `run_application`, or a test harness,
@@ -608,6 +597,17 @@ pub(crate) fn guarded<R>(
             fallback()
         }
     }
+}
+
+/// [`guarded`] for a window procedure: `f` answers the message, or after a
+/// panic Windows' own default does.
+pub(crate) fn guarded_proc(
+    entry: &'static str,
+    delivered: &Delivered,
+    f: impl FnOnce(&Delivered) -> LRESULT,
+) -> LRESULT {
+    let (hwnd, ..) = delivered.parts();
+    guarded(entry, hwnd, || delivered.by_default(), || f(delivered))
 }
 
 /// The first reconciliation of a run or guest loop, as the one entry it
@@ -813,13 +813,11 @@ unsafe extern "system" fn window_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    guarded(
+    guarded_proc(
         "window_proc",
-        hwnd,
-        // SAFETY: exactly what Win32 delivered; the default handling is
-        // valid for any message.
-        || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
-        || window_proc_impl(hwnd, message, wparam, lparam),
+        // SAFETY: this procedure's own arguments, dropped before it returns.
+        &unsafe { Delivered::new(hwnd, message, wparam, lparam) },
+        window_proc_impl,
     )
 }
 
@@ -827,14 +825,10 @@ unsafe extern "system" fn window_proc(
     clippy::too_many_lines,
     reason = "the window procedure is one dispatch table: an arm per message, each delegating"
 )]
-fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // Delegating to the default window procedure, which every arm below
-    // that declines to handle a message falls back to.
-    //
-    // SAFETY: `hwnd`/`message`/`wparam`/`lparam` are exactly what Win32
-    // just delivered this callback with; `DefWindowProcW`'s documented
-    // default handling is valid for any window message.
-    let default = || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+fn window_proc_impl(delivered: &Delivered) -> LRESULT {
+    let (hwnd, message, wparam, lparam) = delivered.parts();
+    // Every arm below that declines to handle a message falls back to this.
+    let default = || delivered.by_default();
 
     // Every arm reaches the runtime through `native::context`'s one entry.
     // A message *sent* while another callback holds the runtime (a write
@@ -1107,7 +1101,7 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             // which `native::input::pointer` calls while this window's
             // runtime is borrowed — so do not resolve it here; re-post, and
             // let the posted message check the real capture state.
-            let posted = super::util::post(hwnd, WM_FRAMEWORK_CAPTURE_LOST);
+            let posted = post(hwnd, WM_FRAMEWORK_CAPTURE_LOST);
             best_effort(posted, "PostMessageW(capture lost)", "a lost capture ends at release");
             0
         }
@@ -1118,7 +1112,7 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
         windows_sys::Win32::UI::WindowsAndMessaging::WM_SETCURSOR
         | windows_sys::Win32::UI::WindowsAndMessaging::WM_INITMENUPOPUP
         | WM_SETTINGCHANGE
-        | WM_DWMCOLORIZATIONCOLORCHANGED => shell_message(hwnd, message, wparam, lparam),
+        | WM_DWMCOLORIZATIONCOLORCHANGED => shell_message(delivered),
         super::uia::WM_FRAMEWORK_UIA => {
             notify_uia(hwnd);
             0
@@ -1130,9 +1124,7 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
         clipboard::WM_CLIPBOARDUPDATE => {
             // Re-posted for the reason documented on
             // `WM_FRAMEWORK_CLIPBOARD_CHANGED`.
-            // SAFETY: `hwnd` is the live window this callback is for.
-            let posted =
-                unsafe { PostMessageW(hwnd, clipboard::WM_FRAMEWORK_CLIPBOARD_CHANGED, 0, 0) } != 0;
+            let posted = post(hwnd, clipboard::WM_FRAMEWORK_CLIPBOARD_CHANGED);
             best_effort(posted, "PostMessageW(clipboard)", "one clipboard change goes unreported");
             0
         }
@@ -1200,7 +1192,7 @@ fn close(hwnd: HWND) {
         // over, unless that is disabled, and otherwise another program's.
         let owner = with_runtime(hwnd, |runtime| runtime.modal_parent);
         if let Some(owner) = owner.filter(|owner| !owner.is_null()) {
-            super::util::enable_window(owner, true);
+            enable_window(owner, true);
         }
         // SAFETY: `hwnd` is the window that asked to close; a stale handle
         // makes the call fail, which is reported below.
@@ -1245,7 +1237,7 @@ fn destroyed(hwnd: HWND, runtime: super::context::RuntimeRef) {
         // module doc comment.
         super::window_handles::clear(runtime.window_id);
         if !runtime.modal_parent.is_null() {
-            super::util::enable_window(runtime.modal_parent, true);
+            enable_window(runtime.modal_parent, true);
         }
         // An embedded root going away ends nothing but itself.
         // Nor does one its owner destroys as it tears the run down.
@@ -1273,10 +1265,9 @@ fn menu_command(runtime: &mut Runtime, command_id: u16) {
 
 /// The window's conversation with the desktop shell: the cursor over it,
 /// a menu about to open, and a system setting changing.
-fn shell_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // SAFETY: exactly what Win32 delivered this callback with; the default
-    // procedure is valid for any message.
-    let default = || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+fn shell_message(delivered: &Delivered) -> LRESULT {
+    let (hwnd, message, wparam, lparam) = delivered.parts();
+    let default = || delivered.by_default();
     match message {
         windows_sys::Win32::UI::WindowsAndMessaging::WM_SETCURSOR => {
             // The hit-test code is the low word of `lParam`.
@@ -1657,11 +1648,4 @@ fn control_color(runtime: &Runtime, wparam: WPARAM, lparam: LPARAM) -> Option<LR
         informational(SetBkMode(hdc, transparent_mode));
     }
     Some(style.background_brush as LRESULT)
-}
-
-/// Kills timer `timer` of `hwnd`.
-pub(super) fn kill_timer(hwnd: HWND, timer: usize) {
-    // SAFETY: killing a timer of a window that is gone, or that was never
-    // set, is harmless.
-    ignored_by_contract(unsafe { KillTimer(hwnd, timer) });
 }

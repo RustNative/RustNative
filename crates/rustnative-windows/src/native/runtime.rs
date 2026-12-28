@@ -18,7 +18,7 @@ use super::input::{self, InputState};
 use super::lifecycle::StoredPlacement;
 use super::menu::build_native_menu;
 use super::rendering::Renderer;
-use super::util::{enable_window, module_instance, wide};
+use super::util::{enable_window, module_instance, post, wide};
 use super::virtual_list;
 use super::win32::{best_effort, ignored_by_contract, must_succeed};
 use super::{WINDOW_CLASS_NAME, WM_FRAMEWORK_SCHEDULE};
@@ -487,11 +487,7 @@ impl WindowRegistry {
             // Deferred: see the type-level doc comment on why this must
             // not destroy the window inline.
             runtime.destroyed = true;
-            // SAFETY: `runtime.window` is a live HWND owned by this
-            // `Runtime` for as long as it remains in `self.runtimes`
-            // (see the type-level doc comment above); `PostMessageW`
-            // takes no pointer arguments beyond the HWND itself.
-            let posted = unsafe { PostMessageW(runtime.window, WM_CLOSE, 0, 0) } != 0;
+            let posted = post(runtime.window, WM_CLOSE);
             // Best effort rather than fatal: the only documented reason
             // this fails for a live window is the target thread's message
             // queue being full, and the window is already marked

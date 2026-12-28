@@ -70,15 +70,12 @@ pub(crate) fn with_factories<R>(f: impl FnOnce(&Factories) -> R) -> Option<R> {
         cell.get_or_init(|| {
             // SAFETY: both calls take plain enum arguments and return an
             // owned interface or an error; no pointers are involved.
-            let d2d = unsafe {
-                D2D1CreateFactory::<ID2D1Factory>(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
+            unsafe {
+                Some(Factories {
+                    d2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None).ok()?,
+                    dwrite: DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED).ok()?,
+                })
             }
-            .ok()?;
-            // SAFETY: as above.
-            let dwrite =
-                unsafe { DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED) }
-                    .ok()?;
-            Some(Factories { d2d, dwrite })
         })
         .as_ref()
         .map(f)
@@ -137,9 +134,7 @@ impl Painter {
         let mut scopes: Vec<Scope> = Vec::new();
         let mut drawn = Ok(());
         let mut last_images = std::mem::take(&mut self.images);
-        // SAFETY: `target` is a live render target in a drawing state (the
-        // caller's contract); `matrix` is a valid, borrowed `Matrix3x2`.
-        unsafe { target.SetTransform(&matrix(Transform2D::identity())) };
+        set_transform(target, Transform2D::identity());
 
         for command in list.commands() {
             let done = match command {
@@ -148,8 +143,7 @@ impl Painter {
                     let next = transform.then(current);
                     transforms.push(next);
                     scopes.push(Scope::Transform);
-                    // SAFETY: as for the initial `SetTransform`.
-                    unsafe { target.SetTransform(&matrix(next)) };
+                    set_transform(target, next);
                     Ok(())
                 }
                 DrawCommand::PushClip(rect) => {
@@ -200,32 +194,20 @@ impl Painter {
         command: &DrawCommand,
         locale: &HSTRING,
     ) -> Result<()> {
-        match command {
-            DrawCommand::FillRect(rect, paint) => {
-                let brush = self.brush(target, paint.color)?;
-                // SAFETY: `rect`/`brush` are live and borrowed for the call.
-                unsafe { target.FillRectangle(&d2d_rect(*rect), &brush) };
-            }
+        let (figure, color) = match command {
+            DrawCommand::FillRect(rect, paint) => (Figure::FillRect(d2d_rect(*rect)), paint.color),
             DrawCommand::StrokeRect(rect, paint) => {
-                let brush = self.brush(target, paint.color)?;
-                // SAFETY: as above; a `None` stroke style is the documented
-                // default solid stroke.
-                unsafe {
-                    target.DrawRectangle(&d2d_rect(*rect), &brush, paint.stroke_width.get(), None);
-                }
+                (Figure::StrokeRect(d2d_rect(*rect), paint.stroke_width.get()), paint.color)
             }
             DrawCommand::FillRoundedRect(rect, radius, paint) => {
-                let brush = self.brush(target, paint.color)?;
                 let rounded = D2D1_ROUNDED_RECT {
                     rect: d2d_rect(*rect),
                     radiusX: radius.get(),
                     radiusY: radius.get(),
                 };
-                // SAFETY: as above.
-                unsafe { target.FillRoundedRectangle(&raw const rounded, &brush) };
+                (Figure::FillRounded(rounded), paint.color)
             }
             DrawCommand::FillEllipse(rect, paint) => {
-                let brush = self.brush(target, paint.color)?;
                 let ellipse = D2D1_ELLIPSE {
                     point: Vector2 {
                         X: rect.x.get() + rect.width.get() / 2.0,
@@ -234,34 +216,28 @@ impl Painter {
                     radiusX: rect.width.get() / 2.0,
                     radiusY: rect.height.get() / 2.0,
                 };
-                // SAFETY: as above.
-                unsafe { target.FillEllipse(&raw const ellipse, &brush) };
+                (Figure::FillEllipse(ellipse), paint.color)
             }
             DrawCommand::StrokeLine(from, to, paint) => {
-                let brush = self.brush(target, paint.color)?;
-                let width = paint.stroke_width.get();
-                // SAFETY: as above.
-                unsafe { target.DrawLine(vector(*from), vector(*to), &brush, width, None) };
+                let line = Figure::Line(vector(*from), vector(*to), paint.stroke_width.get());
+                (line, paint.color)
             }
             DrawCommand::FillPath(path, paint) => {
-                let geometry = geometry(&factories.d2d, path)?;
-                let brush = self.brush(target, paint.color)?;
-                // SAFETY: as above; a `None` opacity brush means none.
-                unsafe { target.FillGeometry(&geometry, &brush, None) };
+                (Figure::FillPath(geometry(&factories.d2d, path)?), paint.color)
             }
             DrawCommand::StrokePath(path, paint) => {
                 let geometry = geometry(&factories.d2d, path)?;
-                let brush = self.brush(target, paint.color)?;
-                // SAFETY: as above.
-                unsafe { target.DrawGeometry(&geometry, &brush, paint.stroke_width.get(), None) };
+                (Figure::StrokePath(geometry, paint.stroke_width.get()), paint.color)
             }
             DrawCommand::Text { origin, text, size, color } => {
                 let brush = self.brush(target, *color)?;
-                draw_text(target, &factories.dwrite, (*origin, size.get()), text, &brush, locale)?;
+                let at = (*origin, size.get());
+                return draw_text(target, &factories.dwrite, at, text, &brush, locale);
             }
             // `draw` handles the scopes, images and hit regions.
-            _ => {}
-        }
+            _ => return Ok(()),
+        };
+        paint(target, &figure, &self.brush(target, color)?);
         Ok(())
     }
 
@@ -338,14 +314,48 @@ fn upload(target: &ID2D1RenderTarget, image: &ImageData) -> Result<ID2D1Bitmap> 
     }
 }
 
+/// Draws what follows through `transform`.
+fn set_transform(target: &ID2D1RenderTarget, transform: Transform2D) {
+    // SAFETY: a live target; the matrix is borrowed for the call.
+    unsafe { target.SetTransform(&matrix(transform)) };
+}
+
+/// What is drawn in one colour, in Direct2D's own terms.
+enum Figure {
+    FillRect(D2D_RECT_F),
+    StrokeRect(D2D_RECT_F, f32),
+    FillRounded(D2D1_ROUNDED_RECT),
+    FillEllipse(D2D1_ELLIPSE),
+    Line(Vector2, Vector2, f32),
+    FillPath(ID2D1PathGeometry),
+    StrokePath(ID2D1PathGeometry, f32),
+}
+
+/// Draws `figure` with `brush`.
+fn paint(target: &ID2D1RenderTarget, figure: &Figure, brush: &ID2D1SolidColorBrush) {
+    // SAFETY: the target, the brush and the geometry are live, and the shapes
+    // are borrowed for the call. As documented, without a stroke style a line
+    // is solid, and without an opacity brush a fill is as opaque as its brush.
+    unsafe {
+        match figure {
+            Figure::FillRect(rect) => target.FillRectangle(rect, brush),
+            Figure::StrokeRect(rect, width) => target.DrawRectangle(rect, brush, *width, None),
+            Figure::FillRounded(rect) => target.FillRoundedRectangle(rect, brush),
+            Figure::FillEllipse(ellipse) => target.FillEllipse(ellipse, brush),
+            Figure::Line(from, to, width) => target.DrawLine(*from, *to, brush, *width, None),
+            Figure::FillPath(path) => target.FillGeometry(path, brush, None),
+            Figure::StrokePath(path, width) => target.DrawGeometry(path, brush, *width, None),
+        }
+    }
+}
+
 /// Closes the innermost scope.
 fn pop(target: &ID2D1RenderTarget, scopes: &mut Vec<Scope>, transforms: &mut Vec<Transform2D>) {
     match scopes.pop() {
         Some(Scope::Transform) => {
             transforms.pop();
             let current = *transforms.last().unwrap_or(&Transform2D::identity());
-            // SAFETY: as for the initial `SetTransform`.
-            unsafe { target.SetTransform(&matrix(current)) };
+            set_transform(target, current);
         }
         // SAFETY: a `Layer` scope is only recorded after a successful
         // `PushLayer`, so there is a layer to pop.

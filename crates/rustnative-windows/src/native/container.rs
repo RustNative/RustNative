@@ -5,13 +5,14 @@
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{FillRect, HDC};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, SendMessageW, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC,
-    WM_ERASEBKGND, WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_NCDESTROY, WM_NOTIFY, WM_SIZE,
+    SendMessageW, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_ERASEBKGND,
+    WM_GETOBJECT, WM_HSCROLL, WM_KILLFOCUS, WM_NCDESTROY, WM_NOTIFY, WM_SIZE,
 };
 
 use super::context::{root_window, with_runtime};
+use super::delivered::Delivered;
 use super::input::ime;
-use super::message_loop::guarded;
+use super::message_loop::guarded_proc;
 use super::rendering::styling::dc_brush;
 use super::user_data::BackgroundColorSlot;
 use super::util::client_rect;
@@ -26,21 +27,17 @@ pub(crate) unsafe extern "system" fn container_proc(
     // A container's own `GWLP_USERDATA` holds a cached background color
     // (see `WM_ERASEBKGND` below), not a `*mut Runtime`; the guard
     // resolves the owning `Runtime` through the top-level ancestor.
-    guarded(
+    guarded_proc(
         "container_proc",
-        hwnd,
-        // SAFETY: exactly what Win32 delivered; the default handling is
-        // valid for any message.
-        || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
-        || container_proc_impl(hwnd, message, wparam, lparam),
+        // SAFETY: this procedure's own arguments, dropped before it returns.
+        &unsafe { Delivered::new(hwnd, message, wparam, lparam) },
+        container_proc_impl,
     )
 }
 
-fn container_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // SAFETY: `hwnd`/`message`/`wparam`/`lparam` are exactly what Win32
-    // just delivered this callback with; `DefWindowProcW`'s documented
-    // default handling is valid for any window message.
-    let default = || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+fn container_proc_impl(delivered: &Delivered) -> LRESULT {
+    let (hwnd, message, wparam, lparam) = delivered.parts();
+    let default = || delivered.by_default();
 
     match message {
         WM_COMMAND | WM_NOTIFY | WM_HSCROLL | WM_CTLCOLORSTATIC | WM_CTLCOLOREDIT
@@ -68,12 +65,7 @@ fn container_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM)
                 super::cursor::set_cursor(runtime, wparam as HWND, hit_test)
             })
             .unwrap_or(false);
-            if set {
-                1
-            } else {
-                // SAFETY: exactly what Win32 delivered this callback with.
-                unsafe { DefWindowProcW(hwnd, message, wparam, lparam) }
-            }
+            if set { 1 } else { default() }
         }
         WM_GETOBJECT => super::uia::get_object(
             hwnd,

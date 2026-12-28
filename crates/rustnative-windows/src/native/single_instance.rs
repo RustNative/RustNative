@@ -68,12 +68,12 @@ use windows_sys::Win32::System::Threading::{
     CreateMutexW, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GetWindowThreadProcessId,
-    HWND_MESSAGE, IsIconic, RegisterClassW, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW,
-    SendMessageTimeoutW, SetForegroundWindow, ShowWindow, WM_APP, WM_CLOSE, WM_COPYDATA, WNDCLASSW,
-    WSF_VISIBLE,
+    CreateWindowExW, DestroyWindow, FindWindowExW, GetWindowThreadProcessId, HWND_MESSAGE,
+    IsIconic, RegisterClassW, SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, SendMessageTimeoutW,
+    SetForegroundWindow, ShowWindow, WM_APP, WM_CLOSE, WM_COPYDATA, WNDCLASSW, WSF_VISIBLE,
 };
 
+use super::delivered::Delivered;
 use super::util::{error_box, module_instance, post, wide};
 use super::win32::{best_effort, ignored_by_contract, must_succeed};
 
@@ -440,19 +440,18 @@ unsafe extern "system" fn listener_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    super::message_loop::guarded(
+    super::message_loop::guarded_proc(
         "listener_proc",
-        hwnd,
-        // SAFETY: exactly what Win32 delivered.
-        || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
-        || listener_proc_impl(hwnd, message, wparam, lparam),
+        // SAFETY: this procedure's own arguments, dropped before it returns.
+        &unsafe { Delivered::new(hwnd, message, wparam, lparam) },
+        listener_proc_impl,
     )
 }
 
-fn listener_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+fn listener_proc_impl(delivered: &Delivered) -> LRESULT {
+    let (_, message, _, lparam) = delivered.parts();
     if message != WM_COPYDATA {
-        // SAFETY: exactly what Win32 delivered.
-        return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+        return delivered.by_default();
     }
     // SAFETY: for `WM_COPYDATA`, `lParam` points to a `COPYDATASTRUCT` valid
     // for the duration of this call.
@@ -586,7 +585,12 @@ mod tests {
                 cbData: u32::try_from(size_of_val(units.as_slice())).unwrap(),
                 lpData: units.as_ptr().cast_mut().cast(),
             };
-            listener_proc_impl(std::ptr::null_mut(), WM_COPYDATA, 0, (&raw const data) as LPARAM);
+            let data = (&raw const data) as LPARAM;
+            // SAFETY: what Windows passes a procedure; `data` and what it
+            // points to outlive the call.
+            listener_proc_impl(&unsafe {
+                Delivered::new(std::ptr::null_mut(), WM_COPYDATA, 0, data)
+            });
             take_pending()
         };
         assert_eq!(send("myapp://open/7"), ["myapp://open/7"]);
@@ -635,12 +639,12 @@ mod tests {
                 harness.pump();
             }
             let data = COPYDATASTRUCT { dwData: COPY_DATA_TAG, ..COPYDATASTRUCT::default() };
-            let taken = listener_proc_impl(
-                std::ptr::null_mut(),
-                WM_COPYDATA,
-                0,
-                (&raw const data) as LPARAM,
-            );
+            let data = (&raw const data) as LPARAM;
+            // SAFETY: what Windows passes a procedure; `data` outlives the
+            // call.
+            let taken = listener_proc_impl(&unsafe {
+                Delivered::new(std::ptr::null_mut(), WM_COPYDATA, 0, data)
+            });
             assert_eq!(taken, 1);
             harness.pump();
             // SAFETY: as above.

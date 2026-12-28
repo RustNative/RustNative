@@ -325,7 +325,7 @@ let_ignore = 16
 raw_catch = 0
 
 [crates."rustnative-windows"]
-unsafe = 507  # U36: `OutputDebugStringW` in crash.rs; `ImmGetContext`, `ImmNotifyIME`, `ImmReleaseContext` in ime.rs; U36b: `SetTimer`, for a live region's next word; U20c: `GetWindow`, for the order of a window's children
+unsafe = 482
 allow = 31
 allow_bare = 0
 expect_attr = 41

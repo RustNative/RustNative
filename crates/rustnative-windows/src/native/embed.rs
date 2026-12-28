@@ -70,13 +70,13 @@ use std::cell::Cell;
 use rustnative_core::{Application, WindowId};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    MSG, PostQuitMessage, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
+    MSG, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos,
 };
 
 use super::app::OleApartment;
 use super::message_loop::register_window_classes;
 use super::runtime::Run;
-use super::util::{is_window, module_instance};
+use super::util::{is_window, module_instance, post_quit};
 use super::win32::{best_effort, ignored_by_contract};
 use crate::Error;
 
@@ -95,10 +95,8 @@ pub(crate) fn request_quit(code: i32) {
     if HOST_LOOPS.with(Cell::get) > 0 {
         QUIT_REQUESTED.with(|requested| requested.set(Some(code)));
     } else {
-        // SAFETY: `PostQuitMessage` takes an exit code and no pointers; it
-        // only queues `WM_QUIT` so the loop unwinds through its ordinary
-        // exit path.
-        unsafe { PostQuitMessage(code) };
+        // The loop unwinds through its ordinary exit path.
+        post_quit(code);
     }
 }
 
@@ -447,8 +445,8 @@ mod tests {
             let mut platform = crate::WindowsPlatform::new();
             match how {
                 "run" => {
-                    // SAFETY: a number; the run ends once its window is up.
-                    unsafe { PostQuitMessage(0) };
+                    // The run ends once its window is up.
+                    post_quit(0);
                     platform.run(&mut application).unwrap();
                 }
                 "a host's loop" => platform.with_external(&mut application, |_| ()).unwrap(),

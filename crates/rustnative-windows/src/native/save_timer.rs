@@ -18,8 +18,9 @@ use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::SetTimer;
 
 use super::context::{HostRef, when_free};
-use super::message_loop::{guarded, kill_timer};
+use super::message_loop::guarded;
 use super::runtime::{WindowRegistry, sync_registry};
+use super::util::kill_timer;
 use super::win32::best_effort;
 
 /// A timer that has not fired.

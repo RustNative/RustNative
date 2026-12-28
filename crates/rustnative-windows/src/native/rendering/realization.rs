@@ -46,12 +46,13 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     SendMessageW, SetParent, SetWindowPos, ShowWindow, WM_SETFONT, WS_VISIBLE,
 };
 
-use super::super::EnableWindow;
 use super::super::measure::WindowsIntrinsicMeasurer;
 use super::super::registry::{NativeObject, NativeObjectRegistry};
 use super::super::user_data::BackgroundColorSlot;
-use super::super::util::{client_rect, focus_window, focused_window, invalidate, within};
-use super::super::win32::{best_effort, ignored_by_contract, informational};
+use super::super::util::{
+    client_rect, enable_window, focus_window, focused_window, invalidate, within,
+};
+use super::super::win32::{best_effort, informational};
 use super::accessibility::AccessibilityBridge;
 use super::animated::AnimatedOverrides;
 use super::controls;
@@ -1455,9 +1456,7 @@ fn set_font(hwnd: HWND, font: HFONT, redraw: bool) {
 
 /// Whether the person can use `hwnd`.
 pub(super) fn set_enabled(hwnd: HWND, enabled: bool) {
-    // SAFETY: a live window owned by the renderer's registry; answers
-    // whether it was disabled.
-    ignored_by_contract(unsafe { EnableWindow(hwnd, i32::from(enabled)) });
+    enable_window(hwnd, enabled);
 }
 
 /// Whether the keyboard is in `object`: in its own windows, or in any inside

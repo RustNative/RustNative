@@ -28,10 +28,11 @@ use rustnative_core::SurfaceId;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::ValidateRect;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, DestroyWindow, HWND_MESSAGE, PostMessageW, SW_HIDE, SetParent, ShowWindow,
-    WM_APP, WM_ERASEBKGND, WM_GETOBJECT, WM_NCDESTROY, WM_PAINT,
+    DestroyWindow, HWND_MESSAGE, PostMessageW, SW_HIDE, SetParent, ShowWindow, WM_APP,
+    WM_ERASEBKGND, WM_GETOBJECT, WM_NCDESTROY, WM_PAINT,
 };
 
+use crate::native::delivered::Delivered;
 use crate::native::util::within;
 use crate::native::win32::{best_effort, ignored_by_contract};
 
@@ -184,20 +185,17 @@ pub(crate) unsafe extern "system" fn surface_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    crate::native::message_loop::guarded(
+    crate::native::message_loop::guarded_proc(
         "surface_proc",
-        hwnd,
-        // SAFETY: exactly what Win32 delivered; the default handling is
-        // valid for any message.
-        || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
-        || surface_proc_impl(hwnd, message, wparam, lparam),
+        // SAFETY: this procedure's own arguments, dropped before it returns.
+        &unsafe { Delivered::new(hwnd, message, wparam, lparam) },
+        surface_proc_impl,
     )
 }
 
-fn surface_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // SAFETY: exactly what Win32 delivered; the default handling is valid
-    // for any message.
-    let default = || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+fn surface_proc_impl(delivered: &Delivered) -> LRESULT {
+    let (hwnd, message, wparam, lparam) = delivered.parts();
+    let default = || delivered.by_default();
     match message {
         // The application's renderer owns every pixel: the framework
         // neither erases nor paints, only acknowledges the paint so Windows

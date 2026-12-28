@@ -9,13 +9,15 @@ use std::os::windows::ffi::OsStrExt;
 use windows_sys::Win32::Foundation::{HINSTANCE, HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{ClientToScreen, InvalidateRect, ScreenToClient};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    EnableWindow, GetActiveWindow, GetFocus, SetFocus,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild,
-    IsWindow, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW,
+    IsWindow, KillTimer, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW,
+    PostQuitMessage,
 };
 
-use super::EnableWindow;
 use super::win32::{ignored_by_contract, informational};
 
 pub(crate) fn module_instance() -> HINSTANCE {
@@ -97,12 +99,6 @@ pub(crate) fn focus_window(hwnd: HWND) {
     informational(unsafe { SetFocus(hwnd) });
 }
 
-/// Whether the person can use `hwnd`.
-pub(crate) fn enable_window(hwnd: HWND, enabled: bool) {
-    // SAFETY: any handle value; it answers whether the window was disabled.
-    ignored_by_contract(unsafe { EnableWindow(hwnd, i32::from(enabled)) });
-}
-
 /// Puts `message`, which carries nothing, in the queue of `hwnd`'s thread,
 /// from any thread. Returns whether it is there.
 pub(crate) fn post(hwnd: HWND, message: u32) -> bool {
@@ -156,6 +152,25 @@ pub(crate) fn invalidate(hwnd: HWND, erase: bool) -> bool {
     // SAFETY: any handle value (null repaints the whole desktop, which is
     // harmless); a null rectangle is the whole client area.
     unsafe { InvalidateRect(hwnd, std::ptr::null(), i32::from(erase)) != 0 }
+}
+
+/// Whether the person can use `hwnd`.
+pub(crate) fn enable_window(hwnd: HWND, enabled: bool) {
+    // SAFETY: any handle value; it answers whether the window was disabled.
+    ignored_by_contract(unsafe { EnableWindow(hwnd, i32::from(enabled)) });
+}
+
+/// Kills timer `timer` of `hwnd`, or of this thread's when that is null. One
+/// that is not set is none.
+pub(crate) fn kill_timer(hwnd: HWND, timer: usize) {
+    // SAFETY: any handle value, and any number.
+    ignored_by_contract(unsafe { KillTimer(hwnd, timer) });
+}
+
+/// Has this thread's message loop end with `code` once its queue is empty.
+pub(crate) fn post_quit(code: i32) {
+    // SAFETY: a number.
+    unsafe { PostQuitMessage(code) };
 }
 
 pub(crate) fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {

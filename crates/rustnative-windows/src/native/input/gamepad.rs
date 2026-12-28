@@ -26,11 +26,11 @@ use windows_sys::Win32::UI::Input::XboxController::{
     XINPUT_GAMEPAD_RIGHT_SHOULDER, XINPUT_GAMEPAD_RIGHT_THUMB, XINPUT_GAMEPAD_START,
     XINPUT_GAMEPAD_X, XINPUT_GAMEPAD_Y, XINPUT_STATE, XInputGetState,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
+use windows_sys::Win32::UI::WindowsAndMessaging::SetTimer;
 
 use super::super::runtime::Runtime;
-use super::super::util::active_window;
-use super::super::win32::{best_effort, ignored_by_contract};
+use super::super::util::{active_window, kill_timer};
+use super::super::win32::best_effort;
 
 /// `SetTimer` id for gamepad polling on a top-level window.
 pub(crate) const GAMEPAD_TIMER_ID: usize = 0x4652_0002;
@@ -163,8 +163,7 @@ fn set_interval(runtime: &mut Runtime, next: Option<u32>) {
             best_effort(armed, "SetTimer(gamepad)", "controller input is not polled");
         }
         None => {
-            // SAFETY: as above.
-            ignored_by_contract(unsafe { KillTimer(runtime.window, GAMEPAD_TIMER_ID) });
+            kill_timer(runtime.window, GAMEPAD_TIMER_ID);
         }
     }
 }

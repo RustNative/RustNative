@@ -7,7 +7,7 @@
 //! says. So the whole body of every such function in a backend's sources,
 //! of every COM method a `#[implement]` object answers, and of every
 //! virtual function a GLib subclass overrides is one call to the backend's
-//! guarded entry: `guarded` (or `guarded_com`) on Windows and GTK, which
+//! guarded entry: `guarded` (or `guarded_com`, `guarded_proc`) on Windows and GTK, which
 //! route into `rustnative_core::panic::guarded`; `guard` for JNI natives
 //! and the interop runtime. Nothing that calls anything may follow it.
 //!
@@ -49,7 +49,7 @@ const CRATES: [&str; 6] = [
 ];
 
 /// The entries a first statement may call.
-const ENTRIES: [&str; 3] = ["guarded", "guarded_com", "guard"];
+const ENTRIES: [&str; 4] = ["guarded", "guarded_com", "guarded_proc", "guard"];
 
 /// Host callbacks that are not wrapped: file (relative to `crates/`),
 /// function, whether it is a signal handler (and so must contain no

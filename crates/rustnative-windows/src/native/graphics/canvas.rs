@@ -37,12 +37,13 @@ use windows::core::Interface;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{BeginPaint, EndPaint, PAINTSTRUCT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    DefWindowProcW, GWLP_USERDATA, GetWindowLongPtrW, SetWindowLongPtrW, WM_ERASEBKGND,
-    WM_GETOBJECT, WM_NCDESTROY, WM_PAINT, WM_SIZE,
+    GWLP_USERDATA, GetWindowLongPtrW, SetWindowLongPtrW, WM_ERASEBKGND, WM_GETOBJECT, WM_NCDESTROY,
+    WM_PAINT, WM_SIZE,
 };
 
 use super::d2d;
-use crate::native::message_loop::guarded;
+use crate::native::delivered::Delivered;
+use crate::native::message_loop::guarded_proc;
 use crate::native::win32::best_effort;
 
 /// The registered class name for canvas windows.
@@ -180,20 +181,17 @@ pub(crate) unsafe extern "system" fn canvas_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    guarded(
+    guarded_proc(
         "canvas_proc",
-        hwnd,
-        // SAFETY: exactly what Win32 delivered; the default handling is
-        // valid for any message.
-        || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
-        || canvas_proc_impl(hwnd, message, wparam, lparam),
+        // SAFETY: this procedure's own arguments, dropped before it returns.
+        &unsafe { Delivered::new(hwnd, message, wparam, lparam) },
+        canvas_proc_impl,
     )
 }
 
-fn canvas_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // SAFETY: exactly what Win32 delivered; the default handling is valid
-    // for any message.
-    let default = || unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+fn canvas_proc_impl(delivered: &Delivered) -> LRESULT {
+    let (hwnd, message, wparam, lparam) = delivered.parts();
+    let default = || delivered.by_default();
     match message {
         WM_PAINT => {
             paint(hwnd);

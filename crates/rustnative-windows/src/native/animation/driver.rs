@@ -29,8 +29,8 @@ use std::time::Duration;
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::Graphics::Dwm::DwmFlush;
-use windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW;
 
+use super::super::util::post;
 use super::WM_FRAMEWORK_FRAME;
 
 /// How long to wait between frames when the compositor cannot pace them
@@ -124,13 +124,9 @@ impl FrameDriver {
             };
 
             for window in targets {
-                // SAFETY: `window` is a handle value a UI thread registered
-                // while its window was alive. A window destroyed since then
-                // makes `PostMessageW` fail, which is why the result is
-                // ignored rather than trusted — the window is removed from
-                // the set by `stop` on its way out either way.
-                let posted = unsafe { PostMessageW(window as HWND, WM_FRAMEWORK_FRAME, 0, 0) };
-                if posted == 0 {
+                // A UI thread registered `window` while it was alive; one
+                // destroyed since then makes this fail, and goes.
+                if !post(window as HWND, WM_FRAMEWORK_FRAME) {
                     self.stop(window);
                 }
             }
