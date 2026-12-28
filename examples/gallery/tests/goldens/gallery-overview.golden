@@ -1,19 +1,26 @@
 window "Gallery" 900x1400
 Column #gallery [0,0 900x1400]
   Row #navigation [24,24 852x1352]
-    Column #destinations [24,24 160x1304] role=TabList
-      Button #destination-0 "Overview" [24,24 112x32] role=Tab
-      Button #destination-1 "Data" [24,68 112x32] role=Tab
-      Button #destination-2 "Settings" [24,112 112x32] role=Tab
-    Column #content [196,24 632x1304]
-      Column #overview [24,24 584x564]
-        Column #card [24,24 536x188] name="Status"
-          Label #title "Status" [12,12 512x32] role=Heading { level: 3 }
-          Label #badge "New" [12,56 512x32]
-          Label #badge "Beta" [12,100 512x32]
-          Label #badge "Overdue" [12,144 512x32]
-        Column #chart [24,224 536x316]
-          Label #title "Revenue" [24,24 488x32]
+    Column #destinations [24,24 240x1304] role=TabList
+      Button #destination-0 "Overview" [24,24 192x32] role=Tab
+      Button #destination-1 "Data" [24,68 192x32] role=Tab
+      Button #destination-2 "Settings" [24,112 192x32] role=Tab
+    Column #content [276,24 552x1304]
+      Column #overview [24,24 504x640]
+        Column #card [24,24 456x188] name="Status"
+          Label #title "Status" [12,12 432x32] role=Heading { level: 3 }
+          Label #badge "New" [12,56 432x32]
+          Label #badge "Beta" [12,100 432x32]
+          Label #badge "Overdue" [12,144 432x32]
+        Column #chart [24,224 456x392]
+          Label #title "Revenue" [24,24 408x32]
           Canvas #plot [24,68 320x180] role=Table name="Revenue"
-          Label #point "Focus the chart and use the arrow keys to read its points." [24,260 488x32] role=Status
+          Column #legend [24,260 320x32]
+            Row #legend-entry-0 [0,0 156x32]
+              Column #legend-color-0 [0,10 12x12]
+              Label #legend-0 "2025" [20,0 136x32]
+            Row #legend-entry-1 [164,0 156x32]
+              Column #legend-color-1 [0,10 12x12]
+              Label #legend-1 "2026" [20,0 136x32]
+          Label #point "Focus the chart and use the arrow keys to read its points." [24,304 408x64] role=Status
   Column #toast [0,0 0x0] hidden

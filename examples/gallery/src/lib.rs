@@ -79,6 +79,7 @@ impl Gallery {
         let table = context.child_with_props::<DataTable, _>(
             "people",
             DataTableProps {
+                label: "People".into(),
                 columns: vec!["Name".into(), "Born".into()],
                 rows: vec![
                     vec!["Ada Lovelace".into(), "1815".into()],
@@ -110,6 +111,7 @@ impl Gallery {
         let sections = context.child_with_props::<SectionedView, _>(
             "library",
             SectionedViewProps {
+                label: "Library".into(),
                 sections: vec![
                     Section {
                         title: "Recent".into(),
@@ -122,7 +124,7 @@ impl Gallery {
                         items: (1..=6).map(|index| format!("Photo {index}")).collect(),
                     },
                 ],
-                height: None,
+                ..SectionedViewProps::default()
             },
             SectionedView::new,
         );

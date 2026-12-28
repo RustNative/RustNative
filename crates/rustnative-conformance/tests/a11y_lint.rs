@@ -629,7 +629,10 @@ fn every_collection_can_be_announced_in_every_state() {
     states::<SectionedView>(
         "SectionedView",
         [
-            ("empty", SectionedViewProps::default()),
+            (
+                "empty",
+                SectionedViewProps { label: "Library".into(), ..SectionedViewProps::default() },
+            ),
             (
                 "filled",
                 SectionedViewProps {
@@ -638,12 +641,14 @@ fn every_collection_can_be_announced_in_every_state() {
                         section("Photos", SectionLayout::Grid(2)),
                         section("Albums", SectionLayout::Carousel),
                     ],
-                    height: None,
+                    label: "Library".into(),
+                    ..SectionedViewProps::default()
                 },
             ),
         ],
     );
     let table = |rows, sort| DataTableProps {
+        label: "People".into(),
         columns: texts(["Name", "Age"]),
         rows,
         sort: Store::new("sort", sort),

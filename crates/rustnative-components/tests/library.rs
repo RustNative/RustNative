@@ -118,6 +118,7 @@ impl Component for Gallery {
         let table = context.child_with_props::<DataTable, _>(
             "table",
             DataTableProps {
+                label: "People".into(),
                 columns: vec!["Name".into(), "Age".into()],
                 rows: vec![
                     vec!["Ada".into(), "36".into()],
@@ -464,9 +465,12 @@ fn sections_lay_out_as_list_grid_and_carousel() {
             section("Photos", SectionLayout::Grid(3), 5),
             section("Albums", SectionLayout::Carousel, 4),
         ],
+        label: "Library".into(),
+        activated: Store::new("activated", None),
         height: None,
     };
-    let app = HeadlessApp::launch_with(
+    let activated = props.activated.clone();
+    let mut app = HeadlessApp::launch_with(
         Window::new("Sections", Size::new(600, 900)),
         Services::default(),
         with_roles(rustnative_core::Theme::default()),
@@ -485,6 +489,81 @@ fn sections_lay_out_as_list_grid_and_carousel() {
     // A carousel is one row.
     assert_eq!(rect("s2-0").y, rect("s2-3").y);
     assert!(rect("s2-3").x > rect("s2-0").x);
+    // Each list has a name, and the one that chooses hears what was chosen.
+    let name = |key: &str| app.find(&Query::key(key)).expect(key).name.clone();
+    assert_eq!(name("sections").as_deref(), Some("Library"));
+    assert_eq!(name("s1-body").as_deref(), Some("Photos"));
+    app.click(&Query::key("s1-3")).unwrap();
+    assert_eq!(activated.get(), Some((1, 3)));
+}
+
+/// The names of a table's first column, from the top.
+fn shown(app: &HeadlessApp) -> Vec<String> {
+    let mut cells = app.find_all(&Query::role(AccessibilityRole::Cell));
+    cells.sort_by_key(|cell| cell.window_rect.y);
+    cells.iter().map(|cell| cell.text.clone().unwrap_or_default()).collect()
+}
+
+#[test]
+fn a_table_sorts_as_the_host_does_and_says_so() {
+    use rustnative_core::i18n::{Date, DateStyle, InvariantLocale, LocaleService, Time};
+    /// Ö beside O, as in German.
+    struct German;
+    impl LocaleService for German {
+        fn format_number(&self, locale: &Locale, value: f64, decimals: u8) -> String {
+            InvariantLocale.format_number(locale, value, decimals)
+        }
+        fn format_currency(&self, locale: &Locale, value: f64, currency: &str) -> String {
+            InvariantLocale.format_currency(locale, value, currency)
+        }
+        fn format_date(&self, locale: &Locale, date: Date, style: DateStyle) -> String {
+            InvariantLocale.format_date(locale, date, style)
+        }
+        fn format_time(&self, locale: &Locale, time: Time) -> String {
+            InvariantLocale.format_time(locale, time)
+        }
+        fn compare(&self, _: &Locale, a: &str, b: &str) -> std::cmp::Ordering {
+            a.replace('Ö', "O").cmp(&b.replace('Ö', "O"))
+        }
+        fn to_upper(&self, locale: &Locale, text: &str) -> String {
+            InvariantLocale.to_upper(locale, text)
+        }
+        fn to_lower(&self, locale: &Locale, text: &str) -> String {
+            InvariantLocale.to_lower(locale, text)
+        }
+    }
+    let names = ["Zoo", "Nan", "Öl", "Ada", "7", "inf"];
+    let mut app = HeadlessApp::launch_with(
+        Window::new("Table", Size::new(400, 500)),
+        Services { locale: Some(std::sync::Arc::new(German)), ..Services::default() },
+        with_roles(rustnative_core::Theme::default()),
+        move || {
+            DataTable::new(DataTableProps {
+                label: "People".into(),
+                columns: vec!["Name".into()],
+                rows: names.iter().map(|name| vec![(*name).into()]).collect(),
+                ..DataTableProps::default()
+            })
+        },
+    );
+    assert_eq!(shown(&app), names, "not sorted at first");
+    let table = app.find(&Query::role(AccessibilityRole::Table)).unwrap();
+    assert_eq!(table.name.as_deref(), Some("People"));
+    let header = |app: &HeadlessApp| {
+        let node = app.find(&Query::key("header-0")).unwrap();
+        let description = node.accessibility.description_hint().map(str::to_owned);
+        (node.name.clone().unwrap(), node.text.clone().unwrap(), description)
+    };
+    assert_eq!(header(&app), ("Name".into(), "Name".into(), None));
+    app.click(&Query::key("header-0")).unwrap();
+    // A number, and then names, two of which Rust would read as numbers.
+    assert_eq!(shown(&app), ["7", "Ada", "Nan", "Öl", "Zoo", "inf"]);
+    let up = Some("Sorted ascending".to_owned());
+    assert_eq!(header(&app), ("Name".into(), "Name ▲".into(), up));
+    app.click(&Query::key("header-0")).unwrap();
+    assert_eq!(shown(&app), ["inf", "Zoo", "Öl", "Nan", "Ada", "7"]);
+    let down = Some("Sorted descending".to_owned());
+    assert_eq!(header(&app), ("Name".into(), "Name ▼".into(), down));
 }
 
 /// One badge of each tone.
@@ -580,9 +659,9 @@ fn every_badge_tone_reads_in_a_dark_scheme() {
 /// The sort key the table promises: numbers (by value) before text (by
 /// lower-cased text).
 fn table_key(cell: &str) -> (bool, f64, String) {
-    match cell.parse::<f64>() {
-        Ok(number) => (false, number, String::new()),
-        Err(_) => (true, 0.0, cell.to_lowercase()),
+    match cell.parse::<f64>().ok().filter(|number| number.is_finite()) {
+        Some(number) => (false, number, String::new()),
+        None => (true, 0.0, cell.to_lowercase()),
     }
 }
 
@@ -980,7 +1059,6 @@ fn a_tree_goes_to_the_item_its_application_selects() {
     assert_eq!(file.get(), None, "there is no such item");
 }
 
-/// A chart of two years, alone in a window.
 fn navigation(width: u32) -> HeadlessApp {
     let mut app = HeadlessApp::launch_with(
         Window::new("Navigation", Size::new(width, 400)),
@@ -1013,6 +1091,7 @@ fn navigation_shows_whole_names_in_every_form() {
     assert!(narrow < wide && wide >= 240, "{forms:?}");
 }
 
+/// A chart of two years, alone in a window.
 fn chart_alone(kind: ChartKind, services: Services) -> HeadlessApp {
     let years = [Series::new("2025", [1000.5, 20.0]), Series::new("2026", [12.0, 25.0])];
     let props = ChartProps {

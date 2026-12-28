@@ -1,41 +1,41 @@
 window "Gallery" 900x1400
 Column #gallery [0,0 900x1400]
   Row #navigation [24,24 852x1352]
-    Column #destinations [24,24 242x1304] role=TabList
-      Button #destination-0 "Overview" [24,24 194x32] role=Tab
-      Button #destination-1 "Data" [24,68 194x32] role=Tab focused
-      Button #destination-2 "Settings" [24,112 194x32] role=Tab
-    Column #content [278,24 550x1304]
-      Column #data [24,24 502x690]
-        Column #table [24,24 454x218] role=Table
-          Row #headers [24,24 406x80]
+    Column #destinations [24,24 240x1304] role=TabList
+      Button #destination-0 "Overview" [24,24 192x32] role=Tab
+      Button #destination-1 "Data" [24,68 192x32] role=Tab focused
+      Button #destination-2 "Settings" [24,112 192x32] role=Tab
+    Column #content [276,24 552x1304]
+      Column #data [24,24 504x690]
+        Column #table [24,24 456x218] role=Table name="People"
+          Row #headers [24,24 408x80]
             Button #header-0 "Name" [24,24 120x32]
             Button #header-1 "Born" [156,24 120x32]
-          Column #rows [24,116 406x78]
-            Row #row-0 [0,0 406x26]
+          Column #rows [24,116 408x78]
+            Row #row-0 [0,0 408x26]
               Label #cell-0-0 "Ada Lovelace" [24,0 120x26] role=Cell
               Label #cell-0-1 "1815" [156,0 120x26] role=Cell
-            Row #row-1 [0,26 406x26]
+            Row #row-1 [0,26 408x26]
               Label #cell-1-0 "Grace Hopper" [24,0 120x26] role=Cell
               Label #cell-1-1 "1906" [156,0 120x26] role=Cell
-            Row #row-2 [0,52 406x26]
+            Row #row-2 [0,52 408x26]
               Label #cell-2-0 "Alan Turing" [24,0 120x26] role=Cell
               Label #cell-2-1 "1912" [156,0 120x26] role=Cell
-        Column #tree [24,254 454x80] role=Tree name="Files"
-          Button #node-src "▸ src" [24,24 406x32] role=TreeItem name="src"
-        Column #sections [24,346 454x320]
-          Column #section-0 [0,0 454x216]
-            Label #s0-title "Recent" [24,24 406x32] role=Heading { level: 3 }
-            Column #s0-body [24,68 406x124] role=List
-              Button #s0-0 "Notes" [24,24 358x32] role=ListItem
-              Button #s0-1 "Plan" [24,68 358x32] role=ListItem
-          Column #section-1 [0,216 454x164]
-            Label #s1-title "Photos" [24,24 406x32] role=Heading { level: 3 }
-            Column #s1-body [24,68 406x72] role=List
-              Button #s1-0 "Photo 1" [0,0 130x32] role=ListItem
-              Button #s1-1 "Photo 2" [138,0 130x32] role=ListItem
-              Button #s1-2 "Photo 3" [276,0 130x32] role=ListItem
-              Button #s1-3 "Photo 4" [0,40 130x32] role=ListItem
-              Button #s1-4 "Photo 5" [138,40 130x32] role=ListItem
-              Button #s1-5 "Photo 6" [276,40 130x32] role=ListItem
+        Column #tree [24,254 456x80] role=Tree name="Files"
+          Button #node-src "▸ src" [24,24 408x32] role=TreeItem name="src"
+        Column #sections [24,346 456x320] role=List name="Library"
+          Column #section-0 [0,0 456x216]
+            Label #s0-title "Recent" [24,24 408x32] role=Heading { level: 3 }
+            Column #s0-body [24,68 408x124] role=List name="Recent"
+              Button #s0-0 "Notes" [24,24 360x32] role=ListItem
+              Button #s0-1 "Plan" [24,68 360x32] role=ListItem
+          Column #section-1 [0,216 456x164]
+            Label #s1-title "Photos" [24,24 408x32] role=Heading { level: 3 }
+            Column #s1-body [24,68 408x72] role=List name="Photos"
+              Button #s1-0 "Photo 1" [0,0 131x32] role=ListItem
+              Button #s1-1 "Photo 2" [139,0 131x32] role=ListItem
+              Button #s1-2 "Photo 3" [278,0 130x32] role=ListItem
+              Button #s1-3 "Photo 4" [0,40 131x32] role=ListItem
+              Button #s1-4 "Photo 5" [139,40 131x32] role=ListItem
+              Button #s1-5 "Photo 6" [278,40 130x32] role=ListItem
   Column #toast [0,0 0x0] hidden

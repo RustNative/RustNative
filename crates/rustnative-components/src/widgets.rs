@@ -12,14 +12,16 @@
 //! Every style is written against the semantic role tokens
 //! (`components.css`, `docs/tokens.md`), never against a brand value.
 
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use rustnative_core::environment::keys;
+use rustnative_core::i18n::{InvariantLocale, LocaleService as _};
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, CommandId, Component, ComponentContext, Constraints,
     EdgeInsets, Event, ImageData, ItemExtent, KeyCode, LayoutDirection, LayoutStyle, LiveRegion,
-    Node, NodeId, RowStyle, SizeClass, SizeMode, Store, SuspendRule, VirtualListStyle,
+    Locale, Node, NodeId, RowStyle, SizeClass, SizeMode, Store, SuspendRule, VirtualListStyle,
     VirtualRange, classes,
 };
 
@@ -1058,13 +1060,30 @@ pub struct Section {
 }
 
 /// A [`SectionedView`]'s sections.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SectionedViewProps {
+    /// What the sections are of: the list's accessible name.
+    pub label: String,
     /// The sections, in order.
     pub sections: Vec<Section>,
+    /// The item last chosen, as its section and its place there. The same
+    /// item again is another write ([`Store::version`]). An application opens
+    /// the item, and may set it back to `None`.
+    pub activated: Store<Option<(usize, usize)>>,
     /// Its height; `None` fills the parent, or, where the parent sizes to
     /// its content, is as high as the sections (by estimate), up to three.
     pub height: Option<u32>,
+}
+
+impl Default for SectionedViewProps {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            sections: Vec::new(),
+            activated: store("activated", None),
+            height: None,
+        }
+    }
 }
 
 /// A compositional list (`C26`): each section has a header and its own
@@ -1112,7 +1131,9 @@ impl SectionedView {
                     .with_accessibility(AccessibilityInfo::new(AccessibilityRole::Heading {
                         level: 3,
                     })),
-                body.with_accessibility(AccessibilityInfo::new(AccessibilityRole::List)),
+                body.with_accessibility(
+                    AccessibilityInfo::new(AccessibilityRole::List).name(section.title.clone()),
+                ),
             ],
         )
         .with_item_index(index)
@@ -1144,10 +1165,26 @@ impl Component for SectionedView {
             self.props.height,
             visible,
         )
+        .with_accessibility(
+            AccessibilityInfo::new(AccessibilityRole::List).name(self.props.label.clone()),
+        )
     }
     fn update(&mut self, event: Event) {
-        if let Event::VisibleRangeChanged { range, .. } = event {
-            self.range = range;
+        match event {
+            Event::VisibleRangeChanged { range, .. } => self.range = range,
+            Event::Click { target } => {
+                // Only the sections on screen can be clicked (L8-F15).
+                let chosen = self.range.indices().find_map(|index| {
+                    let items = self.props.sections.get(index)?.items.len();
+                    let place =
+                        (0..items).find(|place| target.is_key(&format!("s{index}-{place}")))?;
+                    Some((index, place))
+                });
+                if chosen.is_some() {
+                    self.props.activated.set(chosen);
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -1158,6 +1195,8 @@ pub type Sort = Option<(usize, bool)>;
 /// A data table.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DataTableProps {
+    /// What the table is of: its accessible name.
+    pub label: String,
     /// The column headers.
     pub columns: Vec<String>,
     /// The rows, one cell per column.
@@ -1172,86 +1211,93 @@ pub struct DataTableProps {
 
 impl Default for DataTableProps {
     fn default() -> Self {
-        Self { columns: Vec::new(), rows: Vec::new(), sort: store("sort", None), height: None }
+        Self {
+            label: String::new(),
+            columns: Vec::new(),
+            rows: Vec::new(),
+            sort: store("sort", None),
+            height: None,
+        }
     }
 }
 
 /// A virtualized table whose header buttons sort it. Sorting is a view —
-/// an order of row indices — and never copies the rows.
+/// an order of row indices — and never copies the rows. Text sorts as the
+/// host sorts it in the interface's language.
 #[derive(Debug)]
 pub struct DataTable {
     props: DataTableProps,
     range: VirtualRange,
+    /// The order the rows are shown in, and what it was made for. Asking the
+    /// host about each pair is too much for every scroll.
+    order: Vec<usize>,
+    ordered: Option<(Sort, Locale)>,
 }
 
-/// How a cell sorts: every number before any text, numbers by value and
-/// text by its lower-cased form. A total order (L8-F11): comparing a number
-/// with text never falls back to comparing them as text.
-#[derive(Debug)]
-enum CellKey {
+/// How a cell sorts: every number before any text, so that a number and a
+/// text are never compared as text, which is no total order (L8-F11).
+#[derive(Debug, Clone, Copy)]
+enum CellKey<'a> {
     Number(f64),
-    Text(String),
+    Text(&'a str),
 }
 
-impl CellKey {
-    fn new(cell: &str) -> Self {
-        cell.parse::<f64>().map_or_else(|_| Self::Text(cell.to_lowercase()), Self::Number)
+impl<'a> CellKey<'a> {
+    fn new(cell: &'a str) -> Self {
+        // What Rust also reads as a number can be a name: Nan, Inf.
+        let number = cell.parse::<f64>().ok().filter(|number| number.is_finite());
+        number.map_or(Self::Text(cell), Self::Number)
     }
-}
 
-// Equality is the order's, so NaN equals NaN and -0 is not 0, as `Ord`
-// requires.
-impl PartialEq for CellKey {
-    fn eq(&self, other: &Self) -> bool {
-        self.cmp(other).is_eq()
-    }
-}
-
-impl Eq for CellKey {}
-
-impl PartialOrd for CellKey {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for CellKey {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+    /// `text` says how two texts compare.
+    fn compare(self, other: Self, text: impl Fn(&str, &str) -> Ordering) -> Ordering {
         match (self, other) {
-            (Self::Number(a), Self::Number(b)) => a.total_cmp(b),
-            (Self::Number(_), Self::Text(_)) => std::cmp::Ordering::Less,
-            (Self::Text(_), Self::Number(_)) => std::cmp::Ordering::Greater,
-            (Self::Text(a), Self::Text(b)) => a.cmp(b),
+            (Self::Number(a), Self::Number(b)) => a.total_cmp(&b),
+            (Self::Number(_), Self::Text(_)) => Ordering::Less,
+            (Self::Text(_), Self::Number(_)) => Ordering::Greater,
+            (Self::Text(a), Self::Text(b)) => text(a, b),
         }
     }
 }
 
-/// The order `rows` are shown in under `sort`: numbers (by value) before
-/// text (case-insensitively). Each cell is parsed once.
-#[must_use]
-pub fn sorted_order(rows: &[Vec<String>], sort: Sort) -> Vec<usize> {
+fn order_by(rows: &[Vec<String>], sort: Sort, text: impl Fn(&str, &str) -> Ordering) -> Vec<usize> {
     let mut order = (0..rows.len()).collect::<Vec<_>>();
     if let Some((column, ascending)) = sort {
-        let key = |row: &usize| CellKey::new(rows[*row].get(column).map_or("", String::as_str));
-        if ascending {
-            order.sort_by_cached_key(key);
-        } else {
-            order.sort_by_cached_key(|row| std::cmp::Reverse(key(row)));
-        }
+        let keys = rows
+            .iter()
+            .map(|row| CellKey::new(row.get(column).map_or("", String::as_str)))
+            .collect::<Vec<_>>();
+        order.sort_by(|a, b| {
+            let (a, b) = if ascending { (a, b) } else { (b, a) };
+            keys[*a].compare(keys[*b], &text)
+        });
     }
     order
+}
+
+/// The order of `rows` under `sort`, the same on every machine: numbers (by
+/// value) before text (whatever its case, then by code point). A
+/// [`DataTable`] sorts text as the host does ([`LocaleService::compare`]).
+///
+/// [`LocaleService::compare`]: rustnative_core::i18n::LocaleService::compare
+#[must_use]
+pub fn sorted_order(rows: &[Vec<String>], sort: Sort) -> Vec<usize> {
+    order_by(rows, sort, |a, b| InvariantLocale.compare(&Locale::default(), a, b))
 }
 
 impl Component for DataTable {
     type Props = DataTableProps;
     type Message = ();
     fn new(props: DataTableProps) -> Self {
-        Self { props, range: VirtualRange::EMPTY }
+        Self { props, range: VirtualRange::EMPTY, order: Vec::new(), ordered: None }
     }
     fn props(&self) -> &DataTableProps {
         &self.props
     }
     fn set_props(&mut self, props: DataTableProps) {
+        if props.rows != self.props.rows {
+            self.ordered = None;
+        }
         self.props = props;
     }
     fn view(&self) -> Node {
@@ -1277,18 +1323,35 @@ impl Component for DataTable {
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let sort = context.select(&self.props.sort, |sort| *sort);
-        let order = sorted_order(&self.props.rows, sort);
+        let locale = context.env(&keys::LOCALE);
+        let ordered = Some((sort, locale.clone()));
+        if self.ordered != ordered {
+            let service = context.services().locale_service();
+            self.order = order_by(&self.props.rows, sort, |a, b| service.compare(&locale, a, b));
+            self.ordered = ordered;
+        }
+        let order = &self.order;
+        let strings = context.env(&STRINGS);
         let headers = self.props.columns.iter().enumerate().map(|(column, name)| {
-            let marker = match sort {
-                Some((sorted, true)) if sorted == column => " ▲",
-                Some((sorted, false)) if sorted == column => " ▼",
-                _ => "",
+            // An arrow is read out as a triangle, or not at all.
+            let info = AccessibilityInfo::new(AccessibilityRole::Button)
+                .name(name.clone())
+                .focusable(true);
+            let (marker, info) = match sort {
+                Some((sorted, true)) if sorted == column => {
+                    (" ▲", info.description(strings.sorted_ascending.clone()))
+                }
+                Some((sorted, false)) if sorted == column => {
+                    (" ▼", info.description(strings.sorted_descending.clone()))
+                }
+                _ => ("", info),
             };
             Node::button_with_layout(
                 format!("header-{column}"),
                 format!("{name}{marker}"),
                 LayoutStyle::new().width(SizeMode::Fixed(120)),
             )
+            .with_accessibility(info)
         });
         let rows = self.range.indices().filter_map(|shown| {
             let row = *order.get(shown)?;
@@ -1320,7 +1383,9 @@ impl Component for DataTable {
                 list("rows", order.len(), ItemExtent::Fixed(26), 10, self.props.height, rows),
             ],
         )
-        .with_accessibility(AccessibilityInfo::new(AccessibilityRole::Table))
+        .with_accessibility(
+            AccessibilityInfo::new(AccessibilityRole::Table).name(self.props.label.clone()),
+        )
     }
 }
 
@@ -1683,11 +1748,14 @@ impl Component for AdaptiveNavigation {
 
 #[cfg(test)]
 mod tests {
-    use std::cmp::Ordering;
-
     use proptest::prelude::*;
+    use rustnative_core::i18n::LocaleService as _;
 
-    use super::CellKey;
+    use super::{CellKey, InvariantLocale, Locale, Ordering};
+
+    fn compare(a: CellKey<'_>, b: CellKey<'_>) -> Ordering {
+        a.compare(b, |a, b| InvariantLocale.compare(&Locale::default(), a, b))
+    }
 
     /// Cells a table really mixes, and the edge cases of `f64` parsing.
     const CELLS: [&str; 18] = [
@@ -1697,11 +1765,10 @@ mod tests {
 
     fn laws(a: &str, b: &str, c: &str) {
         let (a, b, c) = (CellKey::new(a), CellKey::new(b), CellKey::new(c));
-        assert_eq!(a.cmp(&a), Ordering::Equal, "reflexive: {a:?}");
-        assert_eq!(a.cmp(&b), b.cmp(&a).reverse(), "antisymmetric: {a:?} {b:?}");
-        assert_eq!(a == b, a.cmp(&b).is_eq(), "equality agrees with the order: {a:?} {b:?}");
-        if a <= b && b <= c {
-            assert!(a <= c, "transitive: {a:?} {b:?} {c:?}");
+        assert_eq!(compare(a, a), Ordering::Equal, "reflexive: {a:?}");
+        assert_eq!(compare(a, b), compare(b, a).reverse(), "antisymmetric: {a:?} {b:?}");
+        if compare(a, b).is_le() && compare(b, c).is_le() {
+            assert!(compare(a, c).is_le(), "transitive: {a:?} {b:?} {c:?}");
         }
     }
 

@@ -14,8 +14,10 @@
 //! long date is the short one's day/month/year order with the month's
 //! name.
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ffi::{CStr, CString, c_char, c_int};
+use std::rc::Rc;
 
 use rustnative_core::Locale;
 use rustnative_core::i18n::{Date, DateStyle, LocaleService, Time};
@@ -83,7 +85,24 @@ fn candidates(tag: &str) -> Vec<String> {
     names
 }
 
-fn load(locale: &Locale) -> Option<Loaded> {
+thread_local! {
+    /// The locale asked for last, by its tag: a sort compares thousands of
+    /// pairs, and making a locale reads its data anew.
+    static LAST: RefCell<Option<(String, Option<Rc<Loaded>>)>> = const { RefCell::new(None) };
+}
+
+fn load(locale: &Locale) -> Option<Rc<Loaded>> {
+    LAST.with_borrow_mut(|last| match last {
+        Some((tag, loaded)) if tag == locale.tag() => loaded.clone(),
+        _ => {
+            let loaded = make(locale).map(Rc::new);
+            *last = Some((locale.tag().to_owned(), loaded.clone()));
+            loaded
+        }
+    })
+}
+
+fn make(locale: &Locale) -> Option<Loaded> {
     let mut names = candidates(locale.tag());
     // The person's own locale, then the C library's UTF-8 default.
     names.extend([String::new(), "C.UTF-8".to_owned()]);
@@ -264,13 +283,15 @@ impl LocaleService for LinuxLocale {
     }
 
     fn compare(&self, locale: &Locale, a: &str, b: &str) -> Ordering {
-        let (Some(loaded), Ok(first), Ok(second)) =
-            (load(locale), CString::new(a), CString::new(b))
-        else {
-            return a.cmp(b);
-        };
+        let Some(loaded) = load(locale) else { return a.cmp(b) };
+        // A NUL would end the text, so it counts only between texts that are
+        // the same without one. One pair compared another way than the rest
+        // would make no order, and a sort by it panics.
+        let [first, second] =
+            [a, b].map(|text| CString::new(text.replace('\0', "")).unwrap_or_default());
         // SAFETY: both strings are NUL-terminated; the locale is live.
-        unsafe { strcoll_l(first.as_ptr(), second.as_ptr(), loaded.0) }.cmp(&0)
+        let order = unsafe { strcoll_l(first.as_ptr(), second.as_ptr(), loaded.0) }.cmp(&0);
+        order.then_with(|| a.cmp(b))
     }
 
     fn to_upper(&self, locale: &Locale, text: &str) -> String {
@@ -309,6 +330,32 @@ mod tests {
         assert_eq!(long_date_format("%d.%m.%Y"), "%A, %-d. %B %Y");
         assert_eq!(long_date_format("%m/%d/%Y"), "%A, %B %-d, %Y");
         assert_eq!(weekday(Date { year: 2026, month: 9, day: 24 }), 4, "a Thursday");
+    }
+
+    // Review of the components' table: "b" < "C" < "a\0" < "b", as a text with
+    // a NUL was compared by its bytes.
+    #[test]
+    fn a_text_with_a_nul_has_its_place_among_the_others() {
+        if !installed("en-NZ") {
+            crate::skip::skip("the en-NZ locale is not generated on this system");
+            return;
+        }
+        let locale = Locale::new("en-NZ");
+        let sorted = ["a", "a\0", "b", "C"];
+        for (index, first) in sorted.iter().enumerate() {
+            for (other, second) in sorted.iter().enumerate() {
+                let order = LinuxLocale.compare(&locale, first, second);
+                assert_eq!(order, index.cmp(&other), "{first:?}, {second:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_locale_is_made_once_for_all_it_is_asked_for_in_a_row() {
+        let load = |tag| load(&Locale::new(tag)).expect("at least the C library's");
+        let first = load("C");
+        assert!(Rc::ptr_eq(&first, &load("C")));
+        assert!(!Rc::ptr_eq(&first, &load("en-NZ")));
     }
 
     // L6-F32

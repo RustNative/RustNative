@@ -289,7 +289,8 @@ pub trait LocaleService: Send + Sync {
     fn format_unit(&self, locale: &Locale, value: f64, unit: Unit) -> String {
         format!("{} {}", self.format_number(locale, value, 0), unit.symbol())
     }
-    /// How `a` sorts against `b` in `locale`.
+    /// How `a` sorts against `b` in `locale`. It must be one order of all
+    /// texts: a sort may panic over a comparison that contradicts itself.
     fn compare(&self, locale: &Locale, a: &str, b: &str) -> std::cmp::Ordering;
     /// `text` upper-cased by `locale`'s rules.
     fn to_upper(&self, locale: &Locale, text: &str) -> String;

@@ -55,8 +55,8 @@ Each role below is asserted by the library's tests
 | `Toast` | a label | its message is a polite status (its button is not read out); it dismisses itself |
 | `TabView` | a tab strip and a panel | a tab list and a tab panel |
 | `ListView` | a virtual list | a list, named by its `label`, with position-in-set and selection |
-| `SectionedView` | a virtual list of sections | headings, then a list per section |
-| `DataTable` | a table of cells | a table; the sort is a view over the rows |
+| `SectionedView` | a virtual list of sections | a list, named by its `label`, of headings and a list per section, named by its title |
+| `DataTable` | a table of cells | a table, named by its `label`; the header of the sorted column says how it is sorted |
 | `TreeView` | a list of tree items | a tree, named by its `label`, with level, expanded state, and position |
 | `CommandPalette` | an edit and a list | a dialog that filters the command registry |
 | `AdaptiveNavigation` | a bottom bar, rail, or sidebar | a tab list of destinations |
@@ -219,7 +219,8 @@ to animate a change:
 `SectionedView` is a compositional list. Each section has a header and its
 own layout: a list, a grid of N columns, or a carousel. The sections are
 the items of a Milestone 28 virtual list, so only the sections on screen
-exist.
+exist. `activated` is a `Store` with the item last chosen, by a click, Enter or
+Space: its section, and its place there.
 
 ## Matched geometry
 
@@ -320,6 +321,11 @@ renders every script (`TextProfile::full()`).
   changes.
 - `DataTable` sorts every number before any text. Before, it compared
   mixed cells as text, which is not a total order and could panic (L8-F11).
+  "NaN", "inf" and "infinity" are text, since a person can be called Nan.
+  Text sorts as the host sorts it (`LocaleService::compare`), which has to be
+  one order of all texts.
+- `DataTable` and `SectionedView` have a `label`, their accessible name, and
+  `SectionedView` a store for the item that was chosen (`activated`).
 - `rsx!` and `.rsx` markup evaluate every attribute value and braced
   child once, in the order written, before the node is built (U32, L2-F38).
   Before, layout attributes ran first, then constructor arguments, then

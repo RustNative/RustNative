@@ -69,6 +69,10 @@ pub struct Strings {
     pub command_palette: String,
     /// The accessible name of a command palette's query field.
     pub command: String,
+    /// What a table's header says of a column that is sorted from the least up.
+    pub sorted_ascending: String,
+    /// What it says of one that is sorted from the greatest down.
+    pub sorted_descending: String,
     /// A chart's status line before a point is focused.
     pub chart_hint: String,
     /// A chart point with no value (missing, or not a finite number):
@@ -100,6 +104,8 @@ impl Default for Strings {
             cancel: "Cancel".into(),
             command_palette: "Command palette".into(),
             command: "Command".into(),
+            sorted_ascending: "Sorted ascending".into(),
+            sorted_descending: "Sorted descending".into(),
             chart_hint: "Focus the chart and use the arrow keys to read its points.".into(),
             chart_no_value: "{series}, {category}: no value".into(),
             chart_point: "{series}, {category}: {value}".into(),
