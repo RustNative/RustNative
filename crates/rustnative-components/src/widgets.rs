@@ -971,7 +971,14 @@ impl Component for ListView {
                 if self.behaviour.selected().first().copied() != selected {
                     self.behaviour.select(selected);
                 }
-                if self.behaviour.key(key, modifiers, self.rtl) == Outcome::Selected {
+                let held = modifiers.ctrl || modifiers.alt || modifiers.meta;
+                let outcome = match key {
+                    KeyCode::Character(letter) if !held => {
+                        self.behaviour.typed(letter, &self.props.items)
+                    }
+                    _ => self.behaviour.key(key, modifiers, self.rtl),
+                };
+                if outcome == Outcome::Selected {
                     self.props.selected.set(self.behaviour.selected().first().copied());
                 }
             }

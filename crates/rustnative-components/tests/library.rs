@@ -997,6 +997,16 @@ fn a_list_goes_on_from_the_selection_whoever_made_it() {
 }
 
 #[test]
+fn a_letter_goes_to_the_item_of_a_list_that_begins_with_it() {
+    let items = Store::new("items", vec!["Apple".to_owned(), "Banana".into(), "Avocado".into()]);
+    let mut app = list_of(&items, vec![]);
+    press_in(&mut app, "list", KeyCode::Character('b'));
+    assert_eq!(stores().fruit.get(), Some(1));
+    press_in(&mut app, "list", KeyCode::Character('a'));
+    assert_eq!(stores().fruit.get(), Some(2));
+}
+
+#[test]
 fn a_list_that_loses_the_selected_item_has_none_selected() {
     let items = Store::new("items", vec!["Apple".to_owned(), "Banana".into(), "Cherry".into()]);
     let mut app = list_of(&items, vec![]);

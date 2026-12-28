@@ -71,7 +71,8 @@ Each is the host's own control.
 `rustnative_components::behaviour` holds focus, keyboard, and selection for
 composite controls. None of it depends on appearance (`C19`):
 
-- `ListSelection`: single, multiple, and range selection.
+- `ListSelection`: single, multiple, and range selection; a typed letter goes to
+  the next item that begins with it.
 - `TabsBehaviour`: tabs with automatic or manual activation.
 - `MenuNav`: menus, including type-ahead.
 - `TreeNav`: trees, with expand and collapse on the arrow keys.

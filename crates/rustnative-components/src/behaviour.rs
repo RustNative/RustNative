@@ -51,6 +51,27 @@ fn mirrored(key: KeyCode, rtl: bool) -> KeyCode {
     }
 }
 
+/// Whether the key that commands is held: Ctrl, or Command on Apple's systems.
+const fn command(modifiers: KeyModifiers) -> bool {
+    modifiers.ctrl || modifiers.meta
+}
+
+/// The next of `labels` after `from`, or the first, that begins with `letter`
+/// in either case and that `usable` lets be reached, round the end.
+fn beginning_with(
+    letter: char,
+    labels: &[impl AsRef<str>],
+    from: Option<usize>,
+    usable: impl Fn(usize) -> bool,
+) -> Option<usize> {
+    let letter = letter.to_lowercase().next()?;
+    let start = from.map_or(0, |at| at + 1);
+    (0..labels.len()).map(|offset| (start + offset) % labels.len()).find(|index| {
+        let first = labels[*index].as_ref().chars().next();
+        usable(*index) && first.and_then(|first| first.to_lowercase().next()) == Some(letter)
+    })
+}
+
 fn step(focused: usize, count: usize, key: KeyCode, page: usize) -> Option<usize> {
     let last = count.checked_sub(1)?;
     Some(match key {
@@ -65,7 +86,8 @@ fn step(focused: usize, count: usize, key: KeyCode, page: usize) -> Option<usize
 }
 
 /// Focus and selection in a list: arrows move, Space selects, Shift
-/// extends, Ctrl+A selects all (multiple selection).
+/// extends, Ctrl+A selects all (multiple selection). Command does what Ctrl
+/// does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ListSelection {
     count: usize,
@@ -121,13 +143,33 @@ impl ListSelection {
         self.anchor = self.focused;
     }
 
+    /// Goes to the next item after the focus that begins with `letter`, whose
+    /// labels are `labels`, and selects it where one item can be chosen.
+    pub fn typed(&mut self, letter: char, labels: &[impl AsRef<str>]) -> Outcome {
+        let labels = &labels[..self.count.min(labels.len())];
+        // The focus of a single selection shows only where something is
+        // selected, as for an arrow.
+        let shown = self.multiple || !self.selected.is_empty();
+        let from = shown.then_some(self.focused);
+        let Some(next) = beginning_with(letter, labels, from, |_| true) else {
+            return Outcome::Ignored;
+        };
+        self.focused = next;
+        self.anchor = next;
+        if self.multiple {
+            return Outcome::Moved;
+        }
+        self.selected = BTreeSet::from([next]);
+        Outcome::Selected
+    }
+
     /// Selects `index` as a click would.
     pub fn click(&mut self, index: usize, modifiers: KeyModifiers) -> Outcome {
         if index >= self.count {
             return Outcome::Ignored;
         }
         self.focused = index;
-        if self.multiple && modifiers.ctrl {
+        if self.multiple && command(modifiers) {
             if !self.selected.remove(&index) {
                 self.selected.insert(index);
             }
@@ -152,7 +194,7 @@ impl ListSelection {
         if let Some(next) = step(self.focused, self.count, key, self.page) {
             // A single selection begins at the focused item, which nothing
             // shows, not after it.
-            let begins = !self.multiple && !modifiers.ctrl && self.selected.is_empty();
+            let begins = !self.multiple && !command(modifiers) && self.selected.is_empty();
             let next = if begins && !matches!(key, KeyCode::Home | KeyCode::End) {
                 self.focused
             } else {
@@ -163,7 +205,7 @@ impl ListSelection {
                 self.extend_to(next);
                 return Outcome::Selected;
             }
-            if !self.multiple && !modifiers.ctrl {
+            if !self.multiple && !command(modifiers) {
                 // Single selection follows focus, as a list box does.
                 self.selected = BTreeSet::from([next]);
                 self.anchor = next;
@@ -174,7 +216,7 @@ impl ListSelection {
         match key {
             KeyCode::Space => self.click(self.focused, modifiers),
             KeyCode::Enter => Outcome::Activated,
-            KeyCode::Character('a' | 'A') if self.multiple && modifiers.ctrl => {
+            KeyCode::Character('a' | 'A') if self.multiple && command(modifiers) => {
                 self.selected = (0..self.count).collect();
                 Outcome::Selected
             }
@@ -267,12 +309,7 @@ impl MenuNav {
             }
             KeyCode::Escape => return Outcome::Closed,
             KeyCode::Character(letter) => {
-                let letter = letter.to_lowercase().next().unwrap_or(letter);
-                let count = self.labels.len();
-                let start = self.focused.map_or(0, |at| at + 1);
-                (0..count).map(|offset| (start + offset) % count).find(|index| {
-                    self.enabled[*index] && self.labels[*index].to_lowercase().starts_with(letter)
-                })
+                beginning_with(letter, &self.labels, self.focused, |index| self.enabled[index])
             }
             _ => return Outcome::Ignored,
         };
@@ -512,8 +549,8 @@ impl GridNav {
             KeyCode::ArrowUp => self.row = self.row.saturating_sub(1),
             KeyCode::ArrowRight => self.column = (self.column + 1).min(last_column),
             KeyCode::ArrowLeft => self.column = self.column.saturating_sub(1),
-            KeyCode::Home if modifiers.ctrl => (self.row, self.column) = (0, 0),
-            KeyCode::End if modifiers.ctrl => (self.row, self.column) = (last_row, last_column),
+            KeyCode::Home if command(modifiers) => (self.row, self.column) = (0, 0),
+            KeyCode::End if command(modifiers) => (self.row, self.column) = (last_row, last_column),
             KeyCode::Home => self.column = 0,
             KeyCode::End => self.column = last_column,
             KeyCode::PageDown => self.row = (self.row + self.page).min(last_row),
@@ -588,7 +625,8 @@ impl Combobox {
                 self.highlighted = filtered.first().copied();
                 Outcome::Opened
             }
-            KeyCode::ArrowDown | KeyCode::ArrowUp | KeyCode::Home | KeyCode::End => {
+            // While it is closed, Home and End are the field's: the caret's.
+            KeyCode::ArrowDown | KeyCode::ArrowUp | KeyCode::Home | KeyCode::End if self.open => {
                 match step(at.unwrap_or(0), filtered.len(), key, 5) {
                     Some(next) => {
                         self.highlighted = Some(filtered[next]);
@@ -947,6 +985,38 @@ mod tests {
         assert_eq!(grid.focused(), (2, 3));
     }
 
+    // Apple's systems have Command where the others have Ctrl.
+    #[test]
+    fn command_adds_to_a_selection_as_ctrl_does() {
+        for held in [KeyModifiers { ctrl: true, ..NONE }, KeyModifiers { meta: true, ..NONE }] {
+            let mut list = ListSelection::multiple(4);
+            list.click(0, NONE);
+            list.click(2, held);
+            assert_eq!(list.selected(), [0, 2], "{held:?}");
+            assert_eq!(list.key(KeyCode::Character('a'), held, false), Outcome::Selected);
+            assert_eq!(list.selected(), [0, 1, 2, 3], "{held:?}");
+        }
+    }
+
+    #[test]
+    fn a_letter_goes_to_the_next_item_that_begins_with_it() {
+        let labels = ["Apple", "Banana", "Äpfel", "Avocado"];
+        let mut list = ListSelection::single(labels.len());
+        assert_eq!(list.typed('a', &labels), Outcome::Selected);
+        assert_eq!(list.selected(), [0]);
+        list.typed('A', &labels);
+        assert_eq!(list.selected(), [3]);
+        list.typed('a', &labels);
+        assert_eq!(list.selected(), [0], "round the end");
+        list.typed('Ä', &labels);
+        assert_eq!(list.selected(), [2]);
+        assert_eq!(list.typed('z', &labels), Outcome::Ignored);
+        let mut many = ListSelection::multiple(labels.len());
+        many.click(1, NONE);
+        assert_eq!(many.typed('a', &labels), Outcome::Moved);
+        assert_eq!((many.focused(), many.selected()), (3, vec![1]));
+    }
+
     #[test]
     fn a_combobox_filters_and_chooses() {
         let mut combo = Combobox::new(vec!["Apple".into(), "Apricot".into(), "Banana".into()]);
@@ -956,6 +1026,8 @@ mod tests {
         assert_eq!(combo.key(KeyCode::Enter), Outcome::Selected);
         assert_eq!(combo.chosen(), Some(1));
         assert!(!combo.is_open());
+        assert_eq!(combo.key(KeyCode::Home), Outcome::Ignored, "the caret's while it is closed");
+        assert_eq!(combo.highlighted(), Some(1));
     }
 
     #[test]
