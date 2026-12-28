@@ -59,13 +59,28 @@ pub trait ServiceHost {
     }
 
     /// The notifications the host shows, oldest first (title, body), if it
-    /// can tell.
+    /// can tell; if not, [`Self::notifications_unseen`] says why.
     fn notifications_shown(&self) -> Option<Vec<(String, String)>> {
         None
     }
 
-    /// The share requests the host showed, oldest first, if it can tell.
+    /// Why the host cannot tell which notifications it shows, if it cannot: a
+    /// declared gap, as [`Self::http_redirects_hidden`] is. Without it the
+    /// [`notifications`] suite fails on a host that does not tell, rather
+    /// than pass without having looked.
+    fn notifications_unseen(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// The share requests the host showed, oldest first, if it can tell; if
+    /// not, [`Self::shares_unseen`] says why.
     fn shares_shown(&self) -> Option<Vec<ShareRequest>> {
+        None
+    }
+
+    /// Why the host cannot tell what it showed to share, if it cannot, as
+    /// [`Self::notifications_unseen`].
+    fn shares_unseen(&self) -> Option<&'static str> {
         None
     }
 }
@@ -367,6 +382,20 @@ pub fn http<H: ServiceHost>(host: &H) -> Outcome {
     Outcome::Passed
 }
 
+/// What a host showed can be looked at, or it says why not.
+fn seen_or_declared(what: &str, seen: bool, unseen: Option<&str>) {
+    match unseen {
+        None => assert!(seen, "{what}: the host does not tell what it showed, nor why not"),
+        Some(reason) => {
+            assert!(
+                !seen,
+                "{what}: the host tells what it showed, and declares it cannot: {reason}"
+            );
+            eprintln!("{what}: what is shown is not looked at: {reason}");
+        }
+    }
+}
+
 /// Notifications (U37 fix round 1): posting one succeeds, text that is not
 /// ASCII included, and a host that can tell shows exactly what was posted,
 /// in order.
@@ -378,7 +407,9 @@ pub fn notifications<H: ServiceHost>(host: &H) -> Outcome {
     let services = host.services();
     let Some(system) = services.system() else { return Outcome::Unsupported };
     let posted = [("Saved", "Your note is saved."), ("Reminder — ✓", "two\nlines")];
-    let before = host.notifications_shown().map_or(0, |shown| shown.len());
+    let before = host.notifications_shown();
+    seen_or_declared("notifications", before.is_some(), host.notifications_unseen());
+    let before = before.map_or(0, |shown| shown.len());
     for (title, body) in posted {
         ok(host.block_on(system.notify(title.to_owned(), body.to_owned())), "notify");
     }
@@ -406,7 +437,9 @@ pub fn share<H: ServiceHost>(host: &H) -> Outcome {
         .subject("A note")
         .url("https://example.com/notes/7")
         .from_node(WindowId::PRIMARY, NodeId::from_key("rustnative.conformance.share"));
-    let before = host.shares_shown().map_or(0, |shown| shown.len());
+    let before = host.shares_shown();
+    seen_or_declared("share", before.is_some(), host.shares_unseen());
+    let before = before.map_or(0, |shown| shown.len());
     ok(host.block_on(sharing.share(request.clone())), "share");
     if let Some(shown) = host.shares_shown() {
         assert_eq!(shown.get(before..), Some(&[request][..]), "shown as asked");

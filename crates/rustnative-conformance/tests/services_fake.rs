@@ -478,3 +478,47 @@ fn the_share_suite_catches_a_share_sheet_that_changes_the_request() {
     let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| services::share(&host)));
     assert!(caught.is_err(), "the suite passed a share sheet that drops the subject");
 }
+
+// Branch review C1: a host that did not tell what it showed passed both suites.
+#[test]
+fn a_host_that_does_not_tell_what_it_showed_says_why() {
+    struct Mute {
+        services: Services,
+        why: Option<&'static str>,
+        shown: bool,
+    }
+    impl ServiceHost for Mute {
+        fn services(&self) -> Services {
+            self.services.clone()
+        }
+        fn notifications_shown(&self) -> Option<Vec<(String, String)>> {
+            self.shown.then(Vec::new)
+        }
+        fn notifications_unseen(&self) -> Option<&'static str> {
+            self.why
+        }
+        fn shares_shown(&self) -> Option<Vec<rustnative_core::services::ShareRequest>> {
+            self.shown.then(Vec::new)
+        }
+        fn shares_unseen(&self) -> Option<&'static str> {
+            self.why
+        }
+    }
+    type Check = fn(&Mute) -> Outcome;
+    let checks: [(&str, Check); 2] =
+        [("notifications", services::notifications), ("share", services::share)];
+    for (name, suite) in checks {
+        let run = |why, shown| {
+            let services = FakeServices::new(scratch("mute")).services();
+            let host = Mute { services, why, shown };
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| suite(&host)))
+                .map_err(|panic| panic.downcast_ref::<String>().cloned().unwrap_or_default())
+        };
+        let gap = Some("the host has no way to ask");
+        assert_eq!(run(gap, false), Ok(Outcome::Passed), "{name}: a declared gap");
+        let said = run(None, false).expect_err("it looked at nothing");
+        assert!(said.contains("does not tell what it showed"), "{name}: {said}");
+        let said = run(gap, true).expect_err("the gap has closed");
+        assert!(said.contains("declares it cannot"), "{name}: {said}");
+    }
+}

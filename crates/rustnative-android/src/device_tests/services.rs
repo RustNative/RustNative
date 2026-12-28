@@ -662,6 +662,10 @@ impl rustnative_conformance::services::ServiceHost for Device {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+
+    fn shares_unseen(&self) -> Option<&'static str> {
+        Some("the test of the suite reads what the share sheet is asked to offer, itself")
+    }
 }
 
 pub(super) fn stored_values_and_secrets_keep_the_conformance_suites_promises(_: &Instrumentation) {
