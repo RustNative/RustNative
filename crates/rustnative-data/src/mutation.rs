@@ -66,7 +66,8 @@
 //! - Every other one is sent, in order.
 //! - One that names no queries holds up everything made after it. Name them.
 //! - Another client of this process, or another process, that has the handler
-//!   sends it. Until then no client holds it: each lists it.
+//!   sends it. Until then no client holds it: each lists it. A client looks
+//!   for such ones every ten minutes, if it has no reason to look earlier.
 //!
 //! No hold lasts: a mutation expires [`QUEUE_LIFETIME`] after it was made, by
 //! the system's clock, and there is none without an expiry. It is dropped then,
@@ -467,6 +468,10 @@ const LEASE: Duration = Duration::from_secs(30);
 /// How often a claim is renewed while the mutation is sent, and another
 /// process's progress looked at.
 const RENEW: Duration = Duration::from_secs(10);
+
+/// How often a client with nothing to wait for looks at the stored queue: what
+/// another left there, unable to send it, may be this one's to send.
+const IDLE: Duration = Duration::from_secs(10 * 60);
 
 /// The mutations' progress, as components observe it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1329,6 +1334,11 @@ impl Mutations {
         self.handlers.contains_key(&queued.kind)
     }
 
+    /// Whether this client may hold it, for no other to send.
+    fn can_send(&self, queued: &QueuedMutation) -> bool {
+        queued.owner == self.owner && self.owner != Owner::Unknown && self.has_handler(queued)
+    }
+
     /// Those of [`Self::own`] that no handler can send.
     fn unhandled(&self) -> impl Iterator<Item = &QueuedMutation> {
         self.own().filter(|queued| !self.has_handler(queued))
@@ -1770,7 +1780,10 @@ impl Mutations {
     }
 
     /// Holds what no other client of this process does, and lets go of what
-    /// has left the store.
+    /// has left the store and of what this one cannot send any more: another
+    /// client, or another process, may have [renamed] it.
+    ///
+    /// [renamed]: QueryClient::rename_mutation
     fn hold(&mut self, held: &mut BTreeMap<String, u64>, attached: bool, saved: bool) {
         let holder = self.holder;
         self.elsewhere.clear();
@@ -1782,11 +1795,7 @@ impl Mutations {
                     self.elsewhere.insert(queued.key.clone());
                 }
                 // One it cannot send is left to whoever can.
-                None if attached
-                    && queued.owner == self.owner
-                    && self.owner != Owner::Unknown
-                    && self.has_handler(queued) =>
-                {
+                None if attached && self.can_send(queued) => {
                     if !self.has_made(queued) {
                         let before = self.before(&self.queue[..at], held, queued);
                         first.extend(before.map(|one| first_key(&one.key).to_owned()));
@@ -1798,10 +1807,14 @@ impl Mutations {
         }
         self.others.extend(first);
         // Only once the store no longer has it: so no client sends one that
-        // another has just finished sending.
+        // another has just finished sending, or is sending still.
         if saved {
+            let keeps = |queued: &QueuedMutation| {
+                self.can_send(queued) || self.sending() == Some(queued.key.as_str())
+            };
             held.retain(|key, by| {
-                *by != holder || (attached && self.queue.iter().any(|entry| entry.is(key)))
+                let mut queued = self.queue.iter().filter(|entry| entry.is(key));
+                *by != holder || (attached && queued.any(|one| one.mutation().is_some_and(keeps)))
             });
         }
     }
@@ -1835,7 +1848,9 @@ impl Mutations {
         let entries = entries.flatten().filter(|at| *at > now).map(|at| {
             Duration::from_millis(at - now).clamp(Duration::from_secs(1), QUEUE_LIFETIME)
         });
-        entries.chain(renew).chain(tried).chain(unhandled).chain(followed.then_some(RENEW)).min()
+        let idle = (self.store.is_some() && known).then_some(IDLE);
+        let waits = entries.chain(renew).chain(tried).chain(unhandled).chain(idle);
+        waits.chain(followed.then_some(RENEW)).min()
     }
 }
 

@@ -59,7 +59,7 @@ use rustnative_core::{
 };
 use rustnative_data::mutation::Process as ProcessId;
 use rustnative_data::{
-    ConflictPolicy, Mutation, MutationError, MutationRequest, Owner, QueryClient,
+    ConflictPolicy, Mutation, MutationError, MutationRequest, Owner, QueryClient, QueuedMutation,
 };
 
 /// How many more steps the process lives; `None` once it has crashed.
@@ -659,6 +659,9 @@ enum Op {
     MutateLate(usize, bool, Option<u8>),
     /// A client gets that handler.
     Register(usize),
+    /// A client makes the oldest one it has no handler for one of another
+    /// kind, and gets the handler of that one, which the other client has not.
+    Rename(usize),
     /// A client learns whether the network is reachable.
     Online(usize, bool),
     Network(Network),
@@ -760,6 +763,15 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
                 let disk = &process.disks[client];
                 handle(&process.clients[client], "late", &server, &fuse, disk);
             }
+            Op::Rename(client) => {
+                let (client, disk) = (&process.clients[client], &process.disks[client]);
+                if let Some(oldest) = client.unhandled_mutations().into_iter().next() {
+                    let renamed = client.rename_mutation(&oldest.key, "new", oldest.payload);
+                    let is_it = |one: &QueuedMutation| one.key == oldest.key && one.kind == "new";
+                    assert!(!renamed || client.queued_mutations().iter().any(is_it));
+                    handle(client, "new", &server, &fuse, disk);
+                }
+            }
             Op::Online(client, online) => process.clients[client].set_online(online),
             Op::Network(network) => server.lock().network = network,
             Op::SignIn(person_index) => {
@@ -839,7 +851,9 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
     next.settle();
     // The handler that was missing comes with the next run, and not at once.
     for client in 0..2 {
-        handle(&next.clients[client], "late", &server, &fuse, &next.disks[client]);
+        for kind in ["late", "new"] {
+            handle(&next.clients[client], kind, &server, &fuse, &next.disks[client]);
+        }
     }
     // What the first run claimed, it holds for half a minute.
     for seconds in NEXT_RUN {
@@ -1313,6 +1327,33 @@ fn a_mutation_without_a_handler_is_sent_after_a_crash_at_any_point() {
     ]);
 }
 
+#[test]
+fn a_mutation_renamed_while_another_client_holds_it_is_sent() {
+    // The other one, which has no handler of the new kind, kept it to itself
+    // until it expired: after a try, during one that fails, and during one
+    // that hangs, which is not sent beside it.
+    let late = Op::MutateLate(0, true, Some(1));
+    let next = Op::MutateLate(0, false, Some(1));
+    let hangs = [Op::Network(Network::Hangs), late, next, Op::Register(1), Op::Settle];
+    crash_everywhere(&[
+        Op::Network(Network::Down),
+        late,
+        next,
+        Op::Register(1),
+        Op::Settle,
+        Op::Rename(0),
+    ]);
+    crash_everywhere(&[
+        Op::Network(Network::Down),
+        late,
+        next,
+        Op::Register(1),
+        Op::Rename(0),
+        Op::Settle,
+    ]);
+    crash_everywhere(&[&hangs[..], &[Op::Rename(0), Op::Wait(20)]].concat());
+}
+
 fn op() -> impl Strategy<Value = Op> {
     let client = || 0..2_usize;
     let kind = prop::sample::select(vec![Kind::Fine, Kind::Fine, Kind::Refused, Kind::Conflicting]);
@@ -1355,6 +1396,12 @@ fn op_or_late() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// And with some that a client makes another kind of. Apart from
+/// [`op_or_late`], whose seeds would stand for other operations.
+fn op_or_renamed() -> impl Strategy<Value = Op> {
+    prop_oneof![8 => op_or_late(), 2 => (0..2_usize).prop_map(Op::Rename)]
+}
+
 fn op_or_older() -> impl Strategy<Value = Op> {
     prop_oneof![6 => op(), 1 => Just(Op::Older)]
 }
@@ -1386,6 +1433,13 @@ proptest! {
     #[test]
     fn no_missing_handler_loses_or_repeats_a_mutation(
         ops in prop::collection::vec(op_or_late(), 1..12)
+    ) {
+        crash_everywhere(&ops);
+    }
+
+    #[test]
+    fn no_renamed_mutation_is_lost_or_repeated(
+        ops in prop::collection::vec(op_or_renamed(), 1..12)
     ) {
         crash_everywhere(&ops);
     }

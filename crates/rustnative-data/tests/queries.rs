@@ -2123,6 +2123,25 @@ fn a_window_that_gets_a_handler_late_waits_for_the_one_that_sends_the_earlier() 
     assert_eq!(payloads(&asked), ["eggs", "eggs", "after the eggs"]);
 }
 
+#[test]
+fn a_window_with_nothing_to_do_finds_what_another_cannot_send() {
+    // It has the handler all along, and nothing that makes it look.
+    let (store, asked) = (Arc::new(MemoryStateStore::new()), Asked::default());
+    let mut app = Harness::new(&["a"], &["milk"]);
+    let [first, second] = [client(), QueryClient::new()]
+        .map(|client| client.with_offline_queue(store.clone(), ConflictPolicy::ServerWins));
+    accept(&second, "rename", &asked);
+    for client in [&first, &second] {
+        client.set_owner(Owner::SignedOut);
+        client.bind(BACKGROUND.with(|slot| slot.borrow().clone().unwrap()));
+    }
+    first.mutate(Mutation::new("rename", "eggs")).unwrap();
+    app.settle();
+    assert_eq!(payloads(&asked), [""; 0]);
+    app.advance(Duration::from_secs(10 * 60));
+    assert_eq!(payloads(&asked), ["eggs"]);
+}
+
 /// Two windows' clients on one store, for the same person.
 fn two_clients(
     store: &Arc<MemoryStateStore>,
