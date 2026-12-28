@@ -413,6 +413,8 @@ const AROUND: &[(&str, &str)] = &[
     ("let x = |a| { b(a); ", " };"),
     ("let x = if a { ", " } else { b };"),
     ("let x = match a { 1 => { b(); ", " } _ => b };"),
+    ("g(rsx!(in a.cx, ", "));"),
+    ("let x = rsx! { in cx, ", " };"),
 ];
 
 /// Statements that end without a `;`, and one that compares with a block.
@@ -443,7 +445,11 @@ fn rsx_file() -> impl Strategy<Value = String> {
         .prop_map(|((before, after), element)| format!("    {before}{element}{after}\n"));
     let block = prop::sample::select(BLOCKS).prop_map(|block| format!("    {block}\n"));
     let statement = prop_oneof![statement, block];
-    let function = (prop::collection::vec(statement, 0..3), element()).prop_map(|(body, tail)| {
+    let tail = prop_oneof![
+        3 => element(),
+        1 => element().prop_map(|element| format!("rsx!(in cx, {element})")),
+    ];
+    let function = (prop::collection::vec(statement, 0..3), tail).prop_map(|(body, tail)| {
         let head = "fn v(cx: &mut ComponentContext<'_, ()>) -> Node {\n";
         format!("{head}{}    {tail}\n}}\n", body.concat())
     });
@@ -591,6 +597,33 @@ fn formats(markup: &str, expected: &str) {
         format_text(Path::new("named.rs"), &source).expect("formats"),
         format!("fn v() {{\n    rsx! {{\n        in cx,\n{inner}    }}\n}}\n")
     );
+}
+
+// The laws themselves: a call inside other markup is laid out too, which is no
+// change of what is written.
+#[test]
+fn the_layout_of_a_call_inside_other_markup_is_no_change() {
+    obeys_the_laws(
+        "named.rsx",
+        "fn v(cx: &mut ComponentContext<'_, ()>) -> Node {
+    <Column key=8><Label key={g(rsx!(<Label key=\"k\" text={x}/ >))} text=8/></Column>
+}
+",
+    );
+}
+
+// And one that cannot be read comes back token for token, which the laws see.
+#[test]
+fn a_call_inside_other_markup_that_cannot_be_read_comes_back_as_it_was() {
+    let file = |text: &str| {
+        format!(
+            "fn v() {{ rsx! {{ <Label key={{g(rsx!(<Label text=\"{text}\" / > junk))}} text=8/> }} }}\n"
+        )
+    };
+    let path = Path::new("named.rs");
+    obeys_the_laws("named.rs", &file("a"));
+    assert_ne!(parsed(path, &file("a")), parsed(path, &file("b")));
+    assert_ne!(meaning(path, &file("a")), meaning(path, &file("b")));
 }
 
 // L2-F27 said that this went wrong. It never did: the sign is read as a part

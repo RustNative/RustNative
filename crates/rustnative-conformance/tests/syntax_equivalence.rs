@@ -484,7 +484,8 @@ impl Component for Host {
         match self.spelling {
             0 => builder_cases::components(context),
             1 => macro_cases::components(context),
-            _ => markup_file::components(context),
+            2 => markup_file::components(context),
+            _ => markup_file::held(&mut markup_file::Held { context }),
         }
     }
 }
@@ -492,9 +493,10 @@ impl Component for Host {
 #[test]
 fn a_component_element_composes_like_the_builder() {
     let views: Vec<Node> =
-        (0..3).map(|spelling| ComponentTree::new(Host::new(spelling)).view()).collect();
+        (0..4).map(|spelling| ComponentTree::new(Host::new(spelling)).view()).collect();
     assert_eq!(views[0], views[1], "builder and rsx! compose the same tree");
     assert_eq!(views[0], views[2], "builder and .rsx compose the same tree");
+    assert_eq!(views[0], views[3], "and so does an rsx! with a named context in an .rsx file");
 }
 
 // It was left as it was, and `rustc` refused the file.

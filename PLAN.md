@@ -2032,9 +2032,9 @@ crate that the proc macro, the build-script compiler, and the CLI all link:
   Rust, and a `.rsx` file with no markup in it is a `.rs` file with a different
   extension;
 - **the disambiguation rule, stated once.** In expression-start position, `<`
-  followed by an identifier or by `>` begins an element; a qualified path
-  (`<T>::item`, `<T as Trait>::item`) is recognized by the `::` or `as` that
-  follows and stays Rust. The `}` that ends a statement without a `;`, as that
+  followed by an identifier, by `::`, or by `>` begins an element; a qualified
+  path (`<T>::item`, `<T as Trait>::item`) is recognized by the `::` or `as`
+  that follows and stays Rust. The `}` that ends a statement without a `;`, as that
   of an `if` above a function's tail, has an expression start after it, by
   Rust's own rule for which do; the `}` of a block inside an expression has
   not. `<` after an expression is always a comparison, and `<` in type
@@ -2047,7 +2047,8 @@ crate that the proc macro, the build-script compiler, and the CLI all link:
   compiler can, so it uses the enclosing function's `ComponentContext`
   parameter; a function with none, or with more than one, is a compile error at
   the component element, and the fix is the macro form with an explicit
-  context — which is valid in a `.rsx` file, since a `.rsx` file is Rust;
+  context — which is valid in a `.rsx` file, since a `.rsx` file is Rust, and
+  names the context for the markup in the Rust inside it as well;
 - **the lowering is a wrap.** `rustnative_build::compile_rsx()`, one line in the
   build script beside `embed_resources()`, compiles every `.rsx` file under
   `src/` into `OUT_DIR`, emitting it byte for byte except that each markup

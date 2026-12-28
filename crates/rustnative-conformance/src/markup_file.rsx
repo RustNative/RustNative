@@ -1,7 +1,7 @@
 // The `.rsx` spelling of every syntax-equivalence case: markup as a plain
 // expression, with no wrapper, lowered by `rustnative_build::compile_rsx`.
 
-use rustnative_core::{ComponentContext, Cursor, Node};
+use rustnative_core::{ComponentContext, Cursor, Node, rsx};
 
 use crate::syntax::{self, Card, values};
 
@@ -144,4 +144,18 @@ pub fn tail(items: &[&str]) -> Node {
             <Label key={*item} text={*item} />
         }
     </Column>
+}
+
+/// A context that is no parameter of a function that uses it.
+pub struct Held<'a, 'b> {
+    /// It.
+    pub context: &'a mut ComponentContext<'b, ()>,
+}
+
+/// [`components`], with the context named: only a person can name this one.
+/// The braced child is markup in the Rust inside the macro's.
+pub fn held(held: &mut Held<'_, '_>) -> Node {
+    rsx!(in held.context, <Column key="cards">
+        {<Card key="card" title="Welcome" highlighted />}
+    </Column>)
 }

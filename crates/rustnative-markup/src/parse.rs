@@ -366,6 +366,12 @@ pub(crate) fn scan_element(input: ParseStream<'_>) -> syn::Result<Element> {
     parse_element(input, TOP)
 }
 
+/// The content of an `rsx!` in a `.rsx` file, whose Rust may hold markup of
+/// its own; bounded as [`scan_element`] is.
+pub(crate) fn scan_markup(input: ParseStream<'_>) -> syn::Result<Markup> {
+    markup(input)
+}
+
 // The functions a nesting level passes through (`parse_element`,
 // `parse_child`, `parse_children_*`, `parse_if`) keep only small locals and
 // leave the token-by-token work to helpers that return before the next

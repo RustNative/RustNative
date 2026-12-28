@@ -16,11 +16,14 @@
 //! `= ( [ { , ; => ! & * | || && + - / % ^ == != <= >= < > :` or the
 //! keywords `return`, `break`, `in`, or in a block after the `}` that ends a
 //! statement (`if done { … } <Column …>`; `statement.rs` says which do)
-//! — a `<` followed by an identifier or by `>` begins an element. A qualified
-//! path (`<T>::item`, `<T as Trait>::f`) is recognized by the `::` after its
-//! closing `>` or the `as` inside it, and stays Rust. `<` after anything else
-//! is a comparison or generics. The file is tokenized by the host language's
-//! own lexer, so the rule is applied to exactly the tokens `rustc` will see.
+//! — a `<` followed by an identifier, by `::`, or by `>` begins an element. A
+//! qualified path (`<T>::item`, `<T as Trait>::f`) is recognized by the `::`
+//! after its closing `>` or the `as` inside it, and stays Rust. `<` after
+//! anything else is a comparison or generics. An `rsx!(…)` written in the file
+//! is a call of the macro like any other: its element is not wrapped again,
+//! only the markup in the Rust inside it is. The file is tokenized by the host
+//! language's own lexer, so the rule is applied to exactly the tokens `rustc`
+//! will see.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -31,7 +34,7 @@ use quote::ToTokens;
 use serde::{Deserialize, Serialize};
 use syn::parse::{ParseStream, Parser};
 
-use crate::ast::{first_component, rust_expressions};
+use crate::ast::{Element, first_component, rust_expressions};
 use crate::parse::MAX_GROUP_DEPTH;
 use crate::statement::block_end;
 
@@ -440,7 +443,8 @@ impl Scanner<'_> {
                             context.clone()
                         }
                     };
-                    self.scan_group(input, group, &inner_context, depth + 1)?;
+                    let call = calls_rsx(&tokens[..index]);
+                    self.scan_group(input, group, &inner_context, depth + 1, call)?;
                     if depth == 0 {
                         self.item_end(&tokens[index..], pending_fn.is_none() && index >= looked);
                     }
@@ -523,13 +527,15 @@ impl Scanner<'_> {
         }
     }
 
-    /// Enters the group next in `input` and scans its content.
+    /// Enters the group next in `input` and scans its content, that of an
+    /// `rsx!` with `call`.
     fn scan_group(
         &mut self,
         input: ParseStream<'_>,
         group: &proc_macro2::Group,
         context: &FnContext,
         depth: usize,
+        call: bool,
     ) -> syn::Result<()> {
         let inside;
         match group.delimiter() {
@@ -552,7 +558,39 @@ impl Scanner<'_> {
                 return Ok(());
             }
         }
+        if call && (inside.peek(syn::Token![<]) || inside.peek(syn::Token![in])) {
+            self.call_in(&inside, context, depth);
+            return Ok(());
+        }
         self.scan_in(&inside, context, depth, group.delimiter() == Delimiter::Brace)
+    }
+
+    /// Scans the markup in an `rsx!(…)`, which the macro reads as it stands.
+    /// The context it names is the one for the markup in the Rust inside it:
+    /// the function may have none, which is why a person names one.
+    fn call_in(&mut self, input: ParseStream<'_>, context: &FnContext, depth: usize) {
+        match crate::parse::scan_markup(input) {
+            Ok(markup) => {
+                let named = markup.context.map(|named| named.to_token_stream().to_string());
+                let context = named.map_or_else(|| context.clone(), FnContext::One);
+                self.rust_in(&markup.root, &context, depth);
+            }
+            Err(error) => {
+                self.error(error.span(), error.to_string());
+                drop(input.parse::<TokenStream>());
+            }
+        }
+    }
+
+    /// Scans the Rust inside `element` — attribute values, braced children,
+    /// conditions — which is `.rsx` Rust too, and may hold markup of its own.
+    fn rust_in(&mut self, element: &Element, context: &FnContext, depth: usize) {
+        for expr in rust_expressions(element) {
+            if let syn::Expr::Verbatim(stream) = expr {
+                // One expression (`parse_whole_expr`), so no statement ends in it.
+                self.scan(stream.clone(), context, depth + 1, false);
+            }
+        }
     }
 
     /// The element starting at `tokens[0]`, next in `input` (a `<` in
@@ -627,14 +665,7 @@ impl Scanner<'_> {
             end: element.close_span.byte_range().end,
             context: site_context,
         });
-        // The Rust inside the element — attribute values, braced children,
-        // conditions — is `.rsx` Rust too, and may hold markup of its own.
-        for expr in rust_expressions(&element) {
-            if let syn::Expr::Verbatim(stream) = expr {
-                // One expression (`parse_whole_expr`), so no statement ends in it.
-                self.scan(stream.clone(), context, depth + 1, false);
-            }
-        }
+        self.rust_in(&element, context, depth);
         Some(consumed)
     }
 
@@ -764,14 +795,23 @@ fn is_semicolon(token: &TokenTree) -> bool {
     matches!(token, TokenTree::Punct(punct) if punct.as_char() == ';')
 }
 
-/// Whether the tokens at a `<` may begin an element: `<` then an
-/// identifier or `>`.
+/// Whether the tokens at a `<` may begin an element: `<` then an identifier,
+/// a path from its root (`<::ui::Card …>`), or `>`.
 fn starts_element(tokens: &[TokenTree]) -> bool {
     match tokens.get(1) {
         Some(TokenTree::Ident(_)) => true,
+        Some(TokenTree::Punct(punct)) if punct.as_char() == ':' => {
+            matches!(tokens.get(3), Some(TokenTree::Ident(_)))
+        }
         Some(TokenTree::Punct(punct)) => punct.as_char() == '>',
         _ => false,
     }
+}
+
+/// Whether `before` ends with `rsx!`, by whatever path.
+fn calls_rsx(before: &[TokenTree]) -> bool {
+    matches!(before, [.., TokenTree::Ident(name), TokenTree::Punct(bang)]
+        if name == "rsx" && bang.as_char() == '!')
 }
 
 /// `<T>::item` or `<T as Trait>::item`: whether `input` begins a
@@ -1114,6 +1154,63 @@ mod tests {
         let source = "fn render(&mut self, context: &mut ComponentContext<'_, Msg>) -> Node {\n    <Column key=\"r\"><Screen key=\"s\" /></Column>\n}\n";
         let code = lowered(source);
         assert!(code.contains("::rustnative_core::rsx!(in context, <Column"), "{code}");
+    }
+
+    // It was wrapped once more, and `rsx!(in context, rsx!(…))` is refused:
+    // the way out that the error for a missing context names was none.
+    #[test]
+    fn a_macro_call_is_left_as_it_is_and_the_markup_in_its_rust_is_wrapped() {
+        for call in ["rsx!", "rsx !", "rustnative_core::rsx!", "$crate::rsx!"] {
+            for (open, close) in [("(", ")"), ("[", "]"), (" {", "}")] {
+                let source = format!(
+                    "fn f(c: C) {{ {call}{open}in c.cx, <Column key=\"a\"><Card key=\"b\" /></Column>{close} }}"
+                );
+                assert_eq!(lowered(&source), source, "unchanged");
+            }
+        }
+        let inside = |context: &str, wrapped: &str| {
+            format!(
+                "fn f(cx: &mut ComponentContext<'_, ()>) -> Node {{ rsx!({context}<Column key=\"a\">\
+                 {{a.map(|a| {wrapped})}} if a {{ {{ g({wrapped}) }} }}</Column>) }}"
+            )
+        };
+        let card = "<Card key=\"b\" />";
+        for (context, used) in [
+            ("in c.cx, ", "c . cx"),
+            ("in (C::<A, B>::get()), ", "(C ::< A , B >:: get ())"),
+            ("", "cx"),
+        ] {
+            let wrapped = format!("::rustnative_core::rsx!(in {used}, {card})");
+            assert_eq!(lowered(&inside(context, card)), inside(context, &wrapped));
+        }
+        // A macro's own `rsx!` that takes any tokens is no call yet.
+        let any = "macro_rules! m { ($($t:tt)*) => { rsx! { $($t)* } }; }";
+        assert_eq!(lowered(any), any);
+        // What the macro would refuse is an error where it stands.
+        let errors = compile("fn f() {\n    rsx!(in c <Card key=\"b\" />)\n}", &options())
+            .expect_err("no comma");
+        assert_eq!(errors[0].line, 2, "{errors:?}");
+    }
+
+    // An element moves between `rsx!` and an `.rsx` file unchanged.
+    #[test]
+    fn an_element_named_from_the_root_is_markup() {
+        let source = "fn f(cx: &mut ComponentContext<'_, ()>) -> Node { <::ui::Card key=\"a\" /> }";
+        assert_eq!(
+            lowered(source),
+            source.replace(
+                "<::ui::Card key=\"a\" />",
+                "::rustnative_core::rsx!(in cx, <::ui::Card key=\"a\" />)"
+            )
+        );
+        for rust in [
+            "fn f() -> u8 { <::a::B>::c() }",
+            "fn f() -> u8 { <::a::B as ::c::D>::e() }",
+            "fn f(a: A<::b::C>) -> bool { a < ::b::C }",
+            "type A = <::b::C as D>::E;",
+        ] {
+            assert_eq!(lowered(rust), rust, "unchanged");
+        }
     }
 
     #[test]
