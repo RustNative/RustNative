@@ -11,7 +11,7 @@
 
 mod common;
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -436,17 +436,42 @@ enum Op {
     Transactional,
     Sleep,
     Signal,
+    /// A step that is undone if the program fails later.
+    Undoable,
+    /// The program fails, and undoes what it did.
+    GiveUp,
 }
 
-/// Runs a program of `Op`s. Its `crash_at`-th piece of work panics after
-/// its effect, before the journal records it: a crash mid-step.
+/// Where the process dies: at the `at`-th of the points a run comes to (0:
+/// nowhere).
+#[derive(Default)]
+struct Crash {
+    at: u32,
+    points: AtomicU32,
+    /// Whether an outside effect had happened that the journal did not know.
+    unrecorded: AtomicBool,
+}
+
+impl Crash {
+    /// Before the journal is written: after an outside effect of its own, if
+    /// `effect`.
+    fn before_the_write(&self, effect: bool) {
+        if self.points.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
+            self.unrecorded.store(effect, Ordering::SeqCst);
+            panic!("the process died here");
+        }
+    }
+
+    /// After the journal was written, and before anything else happens.
+    fn after_the_write(&self) {
+        self.before_the_write(false);
+    }
+}
+
+/// Runs a program of `Op`s, and crashes where `crash` says.
 struct Program {
     effects: Arc<Mutex<Vec<String>>>,
-    crash_at: Arc<AtomicU32>,
-}
-
-fn crash(crash_at: &AtomicU32) {
-    assert!(crash_at.fetch_sub(1, Ordering::SeqCst) != 1, "the process died here");
+    crash: Arc<Crash>,
 }
 
 #[async_trait::async_trait]
@@ -463,14 +488,14 @@ impl Workflow for Program {
         use std::fmt::Write as _;
         let mut output = String::new();
         for (index, op) in ops.into_iter().enumerate() {
-            let crash_at = Arc::clone(&self.crash_at);
+            let crash = Arc::clone(&self.crash);
             match op {
-                Op::Step | Op::Fail => {
+                Op::Step | Op::Fail | Op::Undoable => {
                     let effects = Arc::clone(&self.effects);
                     let result = context
                         .step(&format!("op {index}"), |key| async move {
                             effects.lock().unwrap().push(key.clone());
-                            crash(&crash_at);
+                            crash.before_the_write(true);
                             if op == Op::Fail { Err(key) } else { Ok(index) }
                         })
                         .await;
@@ -478,6 +503,16 @@ impl Workflow for Program {
                         Ok(value) => write!(output, "s{value} ").unwrap(),
                         Err(WorkflowError::Failed(why)) => write!(output, "f({why}) ").unwrap(),
                         Err(other) => return Err(other),
+                    }
+                    if op == Op::Undoable {
+                        let (effects, crash) = (Arc::clone(&self.effects), Arc::clone(&self.crash));
+                        context.compensate(&format!("op {index}"), move |_| async move {
+                            // The one before it was recorded.
+                            crash.after_the_write();
+                            effects.lock().unwrap().push(format!("undo {index}"));
+                            crash.before_the_write(true);
+                            Ok(())
+                        });
                     }
                 }
                 Op::Transactional => {
@@ -488,7 +523,7 @@ impl Workflow for Program {
                                 [i64::try_from(index).unwrap()],
                             )
                             .map_err(|error| error.to_string())?;
-                            crash(&crash_at);
+                            crash.before_the_write(false);
                             Ok(index)
                         })
                         .await?;
@@ -499,28 +534,38 @@ impl Workflow for Program {
                     let value: u32 = context.signal("go").await?;
                     write!(output, "g{value} ").unwrap();
                 }
+                Op::GiveUp => return Err(WorkflowError::Failed(format!("op {index} gave up"))),
             }
+            self.crash.after_the_write();
         }
         Ok(output)
     }
 }
 
-/// Runs `ops` to the end with a crash at the `crash_at`-th piece of work (0
-/// for none). Returns the outcome, the outside effects' keys, and the rows
-/// the transactional steps wrote.
-async fn execute(ops: &[Op], crash_at: u32, name: &str) -> (Option<Status>, Vec<String>, i64) {
+/// What came of a program.
+struct Ran {
+    status: Option<Status>,
+    /// The outside effects' keys, in order.
+    keys: Vec<String>,
+    /// The rows the transactional steps wrote.
+    rows: i64,
+    crash: Arc<Crash>,
+}
+
+/// Runs `ops` to the end with a crash at the `at`-th point (0 for none).
+async fn execute(ops: &[Op], at: u32, name: &str) -> Ran {
     let effects = Arc::new(Mutex::new(Vec::new()));
+    let crash = Arc::new(Crash { at, ..Crash::default() });
     let clock = Arc::new(AtomicU64::new(1_000_000));
     let db = Db::memory(name, 1).unwrap();
     db.blocking_writer()
         .unwrap()
         .execute_batch("CREATE TABLE effects (op INTEGER NOT NULL)")
         .unwrap();
-    let engine =
-        LocalEngine::new(db.clone()).unwrap().with_clock(Arc::clone(&clock)).register(Program {
-            effects: Arc::clone(&effects),
-            crash_at: Arc::new(AtomicU32::new(crash_at)),
-        });
+    let engine = LocalEngine::new(db.clone())
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(Program { effects: Arc::clone(&effects), crash: Arc::clone(&crash) });
     engine.start::<Program>("p", &ops.to_vec()).await.unwrap();
     let signals = ops.iter().filter(|op| **op == Op::Signal).count();
     for index in 0..signals {
@@ -528,7 +573,7 @@ async fn execute(ops: &[Op], crash_at: u32, name: &str) -> (Option<Status>, Vec<
     }
     for _ in 0..40 {
         engine.run_until_idle().await;
-        if engine.status("p").unwrap() != Some(Status::Running) {
+        if !matches!(engine.status("p").unwrap(), Some(Status::Running | Status::Compensating(_))) {
             break;
         }
         clock.fetch_add(7_200_000, Ordering::SeqCst);
@@ -536,7 +581,7 @@ async fn execute(ops: &[Op], crash_at: u32, name: &str) -> (Option<Status>, Vec<
     let rows: i64 =
         db.get().unwrap().query_row("SELECT COUNT(*) FROM effects", [], |row| row.get(0)).unwrap();
     let keys = effects.lock().unwrap().clone();
-    (engine.status("p").unwrap(), keys, rows)
+    Ran { status: engine.status("p").unwrap(), keys, rows, crash }
 }
 
 #[tokio::test]
@@ -548,22 +593,43 @@ async fn replay_after_a_crash_at_any_step_gives_the_same_result_and_effects() {
         seed ^= seed << 17;
         usize::try_from(seed % below).unwrap()
     };
+    // Three times, as only every second program gives up.
+    let undoable = [Op::Undoable; 3];
     let all = [Op::Step, Op::Fail, Op::Transactional, Op::Sleep, Op::Signal];
+    let all = [&all[..], &undoable].concat();
+    let mut undone = 0;
     for program in 0..30 {
-        let ops: Vec<Op> = (0..=random(6)).map(|_| all[random(5)]).collect();
-        let (status, keys, rows) = execute(&ops, 0, &format!("program-{program}")).await;
-        assert!(matches!(status, Some(Status::Completed(_))), "{ops:?}: {status:?}");
-        let work = ops.iter().filter(|op| !matches!(op, Op::Sleep | Op::Signal)).count();
-        for crash in 1..=u32::try_from(work).unwrap() {
-            let name = format!("program-{program}-crash-{crash}");
-            let (crashed, mut crashed_keys, crashed_rows) = execute(&ops, crash, &name).await;
-            assert_eq!(crashed, status, "{ops:?}, crashing at work {crash}");
-            assert_eq!(crashed_rows, rows, "{ops:?}: transactional effects exactly once");
-            // An outside effect is at least once, with the same key.
-            crashed_keys.dedup();
-            assert_eq!(crashed_keys, keys, "{ops:?}, crashing at work {crash}");
+        let mut ops: Vec<Op> = (0..=random(6)).map(|_| all[random(8)]).collect();
+        if program % 2 == 0 {
+            ops.push(Op::GiveUp);
+        }
+        let whole = execute(&ops, 0, &format!("program-{program}")).await;
+        let mut undos = Vec::new();
+        if program % 2 == 0 {
+            let why = format!("op {} gave up", ops.len() - 1);
+            assert_eq!(whole.status, Some(Status::Failed(why)), "{ops:?}");
+            let undoable = (0..ops.len()).rev().filter(|index| ops[*index] == Op::Undoable);
+            undos.extend(undoable.map(|index| format!("undo {index}")));
+        } else {
+            assert!(matches!(whole.status, Some(Status::Completed(_))), "{ops:?}");
+        }
+        let ran = whole.keys.iter().filter(|key| key.starts_with("undo")).cloned();
+        assert_eq!(ran.collect::<Vec<_>>(), undos, "{ops:?}: undone once each, the newest first");
+        undone += undos.len();
+        for at in 1..=whole.crash.points.load(Ordering::SeqCst) {
+            let crashed = execute(&ops, at, &format!("program-{program}-crash-{at}")).await;
+            assert_eq!(crashed.status, whole.status, "{ops:?}, crashing at point {at}");
+            assert_eq!(crashed.rows, whole.rows, "{ops:?}: transactional effects exactly once");
+            // An outside effect the journal did not know of happens again,
+            // with the same key; one that it knew of never does.
+            let repeats = usize::from(crashed.crash.unrecorded.load(Ordering::SeqCst));
+            let mut keys = crashed.keys;
+            assert_eq!(keys.len(), whole.keys.len() + repeats, "{ops:?}, point {at}: {keys:?}");
+            keys.dedup();
+            assert_eq!(keys, whole.keys, "{ops:?}, crashing at point {at}");
         }
     }
+    assert!(undone > 10, "the programs undo something: {undone}");
 }
 
 /// Charges, fails to ship, and its refund always fails.
