@@ -38,7 +38,8 @@
 //!   every error, `.into()` of a text. What the queue keeps is its text.
 //! - [`deploy::DeploymentAdapter`]'s methods return a [`deploy::DeployError`]:
 //!   the revision exists, there is none of the name, there is no previous one,
-//!   or `Other` with the adapter's own error.
+//!   no other one could serve the rest of the clients, or `Other` with the
+//!   adapter's own error.
 //! - `auth::password::hash` returns a `PasswordError`,
 //!   `serverless::outbound::send` a `SendError`, and the web page's `font` a
 //!   `rustnative_web::fonts::FontError`.

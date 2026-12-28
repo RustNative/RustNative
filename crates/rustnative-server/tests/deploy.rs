@@ -90,6 +90,57 @@ async fn revisions_are_previewed_promoted_by_percentage_and_rolled_back() {
     assert_eq!(adapter.status().weights.get("r1"), Some(&100));
 }
 
+// Review of server and sync, 6: promoting the revision that already had the
+// most traffic left the rest of the clients to nobody (`503`).
+#[tokio::test]
+async fn every_client_is_served_at_every_step_of_a_promotion() {
+    let adapter = LocalAdapter::default();
+    adapter.deploy(revision("r1").await).await.unwrap();
+    let refused = adapter.promote("r1", 40).await.unwrap_err();
+    assert_eq!(refused, DeployError::NoOther(60));
+    assert!(refused.to_string().contains("the remaining 60% of clients"), "{refused}");
+    assert_eq!(adapter.status().weights.get("r1"), Some(&100), "and nothing was changed");
+
+    adapter.deploy(revision("r2").await).await.unwrap();
+    for percent in [10, 50, 60, 80, 100, 70, 0, 100] {
+        adapter.promote("r2", percent).await.unwrap();
+        let weights = adapter.status().weights;
+        assert_eq!(weights.values().map(|weight| u32::from(*weight)).sum::<u32>(), 100);
+        assert_eq!(weights.get("r2"), Some(&percent));
+        for n in 0..200 {
+            assert!(adapter.splitter().choose(&format!("10.0.0.{n}"), None).is_some());
+        }
+    }
+    adapter.rollback().await.unwrap();
+    assert_eq!(adapter.status().weights.get("r1"), Some(&100), "back to the other one");
+
+    // The one that serves most, and that a rollback goes to, takes more.
+    adapter.promote("r2", 10).await.unwrap();
+    adapter.promote("r1", 95).await.unwrap();
+    let weights = adapter.status().weights;
+    assert_eq!((weights.get("r1"), weights.get("r2")), (Some(&95), Some(&5)));
+}
+
+#[tokio::test]
+async fn a_rollback_never_goes_to_a_canary_that_was_given_up() {
+    let adapter = LocalAdapter::default();
+    adapter.deploy(revision("r1").await).await.unwrap();
+    adapter.deploy(revision("r2").await).await.unwrap();
+    for (canary, taken_back) in [(10, 95), (10, 100), (50, 60)] {
+        adapter.promote("r2", canary).await.unwrap();
+        adapter.promote("r1", taken_back).await.unwrap();
+        adapter.rollback().await.unwrap();
+        let weights = adapter.status().weights;
+        assert_eq!(weights.get("r1"), Some(&100), "{canary}, then {taken_back}: {weights:?}");
+    }
+
+    // One that had all the clients is what a rollback goes to.
+    adapter.promote("r2", 100).await.unwrap();
+    adapter.promote("r1", 100).await.unwrap();
+    adapter.rollback().await.unwrap();
+    assert_eq!(adapter.status().weights.get("r2"), Some(&100));
+}
+
 /// Any client of the public proxy could otherwise reach a revision nobody
 /// promoted: an unreviewed build, or one kept for a rollback.
 #[tokio::test]

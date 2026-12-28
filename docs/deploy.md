@@ -48,7 +48,11 @@ rustnative deploy local status
   forwarding. In code, `TrafficSplitter::with_preview_token` turns previews
   on, and a splitter without a token serves none.
 - **Moving traffic.** Promotions and rollbacks move traffic without
-  restarting anything.
+  restarting anything. What a promotion leaves goes to the heaviest of the
+  other revisions, or to the last one before it where no other has traffic.
+  Where there is neither, less than 100 percent is refused. A rollback goes to
+  the revision that served most before the newest one got its first clients, so
+  taking them back from a canary does not make the canary its goal.
 - **Revisions are immutable.** A name used once cannot be deployed again.
 - **The control API.** It listens on `127.0.0.1` only. Whoever drives it
   decides where the proxy sends every client, so `start` makes a random

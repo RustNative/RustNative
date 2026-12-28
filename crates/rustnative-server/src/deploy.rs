@@ -133,6 +133,9 @@ pub enum DeployError {
     NoRevision(String),
     /// There is no revision to go back to.
     NoPrevious,
+    /// No other revision could serve this many percent of the clients, which
+    /// the promotion would have left to nobody.
+    NoOther(u8),
     /// The target's own error.
     Other(AppError),
 }
@@ -145,6 +148,10 @@ impl std::fmt::Display for DeployError {
             }
             Self::NoRevision(name) => write!(formatter, "no revision {name}"),
             Self::NoPrevious => formatter.write_str("there is no previous revision"),
+            Self::NoOther(percent) => write!(
+                formatter,
+                "no other revision serves the remaining {percent}% of clients; nothing was changed"
+            ),
             Self::Other(error) => write!(formatter, "{error}"),
         }
     }
@@ -154,7 +161,7 @@ impl std::error::Error for DeployError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Other(error) => Some(error.as_error()),
-            Self::Exists(_) | Self::NoRevision(_) | Self::NoPrevious => None,
+            Self::Exists(_) | Self::NoRevision(_) | Self::NoPrevious | Self::NoOther(_) => None,
         }
     }
 }
@@ -176,7 +183,8 @@ pub trait DeploymentAdapter: Send + Sync {
     ///
     /// # Errors
     ///
-    /// No such revision.
+    /// No such revision, or no other one that could serve the rest of the
+    /// clients; nothing is changed then.
     async fn promote(&self, revision: &str, percent: u8) -> Result<(), DeployError>;
     /// Sends all traffic back to the previous revision.
     ///
@@ -533,20 +541,33 @@ impl DeploymentAdapter for LocalAdapter {
             if !status.revisions.iter().any(|existing| existing.name == revision) {
                 return Err(DeployError::NoRevision(revision.to_owned()));
             }
-            let current = status
+            // Who serves the rest: the heaviest of the others, also when the
+            // promoted one is the heaviest itself; with no other serving, the
+            // one a rollback goes to.
+            let other = status
                 .weights
                 .iter()
+                .filter(|(name, _)| *name != revision)
                 .max_by_key(|(_, weight)| **weight)
                 .map(|(name, _)| name.clone())
-                .filter(|name| name != revision);
+                .or_else(|| status.previous.clone().filter(|name| name != revision));
             let percent = percent.min(100);
+            if percent < 100 && other.is_none() {
+                return Err(DeployError::NoOther(100 - percent));
+            }
+            // A rollback goes to who served before the promoted one came in.
+            // One that serves already changes nothing in that: taking all the
+            // clients back from a canary must not make the canary the goal.
+            let joins = !status.weights.contains_key(revision);
             status.weights.clear();
             status.weights.insert(revision.to_owned(), percent);
-            if let Some(current) = current {
+            if let Some(other) = other {
                 if percent < 100 {
-                    status.weights.insert(current.clone(), 100 - percent);
+                    status.weights.insert(other.clone(), 100 - percent);
                 }
-                status.previous = Some(current);
+                if joins {
+                    status.previous = Some(other);
+                }
             }
             Ok(())
         })
