@@ -409,6 +409,12 @@ fn select_second(automation: &IUIAutomation, key: &str, hwnd: usize) -> Result<(
 /// does not honour what the portable model declares, as a trackbar's (30 for
 /// 3), a date picker's (the locale's date), and a spinner's (no range) do
 /// not (L4-F8, U51 A31).
+///
+/// That a radio button is not chosen a second time by the keyboard a client's
+/// choice brings it shows here only on the desktop a person sees
+/// ([`persons_desktop`]). On any other this test passes without it, and
+/// `native_a_radio_button_is_not_chosen_by_the_keyboard_that_reaches_it` is
+/// what proves it.
 #[test]
 #[ignore = "a UI Automation client's call sends real input to the desktop it is on: run it on a desktop of its own; CI runs it with --ignored"]
 fn native_uia_every_native_kind_offers_what_it_promises() {
