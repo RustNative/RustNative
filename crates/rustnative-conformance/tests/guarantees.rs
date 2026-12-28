@@ -69,6 +69,11 @@ fn arrows_choose_among_radio_buttons() {
 }
 
 #[test]
+fn arrows_go_along_tabs_and_tools() {
+    suites::arrows_go_along_tabs_and_tools(&mut HeadlessHost);
+}
+
+#[test]
 fn enter_confirms_the_dialog() {
     suites::enter_confirms_the_dialog(&mut HeadlessHost);
 }

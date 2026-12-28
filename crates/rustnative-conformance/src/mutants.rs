@@ -130,6 +130,8 @@ pub enum Mutation {
     EscapeToNode,
     /// Enter at a check box checks it, as GTK's own does.
     EnterChecks,
+    /// The arrow keys go nowhere among the buttons of a bar.
+    ArrowsStay,
     /// The window is resized 100 px narrower than asked.
     ResizeShort,
     /// Every lifecycle transition arrives as low memory.
@@ -275,6 +277,12 @@ pub const ALL: &[Case] = &[
         suites::arrows_choose_among_radio_buttons,
         || MutantHost::new(Mutation::ArrowsChooseTwice),
         "chooses the radio button it goes to, once",
+    ),
+    (
+        "arrows_go_along_tabs_and_tools",
+        suites::arrows_go_along_tabs_and_tools,
+        || MutantHost::new(Mutation::ArrowsStay),
+        "a bar is one stop",
     ),
     (
         "an_arrow_key_follows_what_its_component_did",
@@ -693,11 +701,12 @@ impl Driver for MutantDriver {
                 let focused = realized.focused();
                 let next = focused.and_then(|radio| {
                     let snapshot = realized.snapshot();
-                    snapshot.next_radio(radio, key, modifiers, |_| true, |_| true)
+                    let ltr = rustnative_core::LayoutDirection::Ltr;
+                    snapshot.next_in_group(radio, key, modifiers, ltr, |_| true, |_| true)
                 });
                 self.inner.press(key, modifiers)?;
                 let stayed = self.inner.0.realized().focused() == focused;
-                if let Some(target) = next.filter(|_| stayed) {
+                if let Some((target, _)) = next.filter(|_| stayed) {
                     self.inner.0.dispatch(Event::Toggled { target, on: true });
                 }
                 Ok(())
@@ -717,6 +726,7 @@ impl Driver for MutantDriver {
                 self.inner.0.dispatch(Event::KeyDown { target, key, modifiers });
                 Ok(())
             }
+            Mutation::ArrowsStay if key != KeyCode::Tab => Ok(()),
             Mutation::EnterChecks
                 if key == KeyCode::Enter && self.inner.focused()?.as_deref() == Some("all") =>
             {

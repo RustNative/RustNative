@@ -518,8 +518,8 @@ fn a_read_only_control_is_refused_before_it_takes_the_focus() {
     }
 }
 
-/// Two radio buttons, of which the application takes the second out of use as
-/// it gets the focus.
+/// Two radio buttons, or two tabs, of which the application takes the second
+/// out of use as it gets the focus.
 struct Taken {
     how: &'static str,
     gone: bool,
@@ -540,17 +540,29 @@ impl Component for Taken {
     }
     fn view(&self) -> Node {
         let is = |how| self.gone && self.how == how;
-        let second = Node::radio("second", "Second", false).disabled(is("disabled"));
+        let tabs = self.how.starts_with("tab");
+        let one = |key: &str, on| {
+            if tabs {
+                let info = AccessibilityInfo::new(AccessibilityRole::Tab).name(key).selected(on);
+                Node::button(key, key).with_accessibility(info.focusable(true))
+            } else {
+                Node::radio(key, key, on)
+            }
+        };
+        let second = one("second", false).disabled(is("disabled") || is("tab disabled"));
+        let second = read_only(second, self.how == "tab read-only");
         let second = (!is("removed")).then_some(second);
-        let first = Node::radio("first", "First", true);
+        let first = one("first", true);
         let chosen = Node::label("chosen", self.chosen.to_string());
-        let radios = Node::column("radios", std::iter::once(first).chain(second));
-        Node::column("root", [chosen, radios])
+        let group = Node::column("group", std::iter::once(first).chain(second));
+        let list = AccessibilityInfo::new(AccessibilityRole::TabList).name("Tabs");
+        let group = if tabs { group.with_accessibility(list) } else { group };
+        Node::column("root", [chosen, group])
     }
     fn update(&mut self, event: Event) {
         match event {
             Event::FocusGained { target } => self.gone = target == NodeId::from_key("second"),
-            Event::Toggled { .. } => self.chosen = true,
+            Event::Toggled { .. } | Event::Click { .. } => self.chosen = true,
             _ => {}
         }
     }
@@ -568,9 +580,16 @@ impl Component for Taken {
 /// have. The other cases the core refuses.
 #[test]
 fn an_arrow_does_not_choose_a_radio_button_taken_out_of_use_as_it_gets_the_focus() {
-    for (how, chosen) in
-        [("", "true"), ("disabled", "false"), ("removed", "false"), ("dialog", "false")]
-    {
+    for (how, chosen) in [
+        ("", "true"),
+        ("disabled", "false"),
+        ("removed", "false"),
+        ("dialog", "false"),
+        ("tab", "true"),
+        ("tab disabled", "false"),
+        // It holds no value.
+        ("tab read-only", "true"),
+    ] {
         let window = Window::new("Taken", Size::new(300, 200));
         let mut app = HeadlessApp::launch(window, move || Taken::new(how));
         app.tab();

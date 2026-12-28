@@ -1441,7 +1441,9 @@ impl<'a> Realizer<'a> {
             element.set("data-automation-id", id);
         }
         let natively_focusable = is_focusable_tag(&element.tag);
-        if info.is_focusable() && !natively_focusable && element.get("tabindex").is_none() {
+        // The tabs of a tab bar take the focus, so the bar itself is no stop.
+        let by_itself = !natively_focusable && native != AccessibilityRole::TabList;
+        if info.is_focusable() && by_itself && element.get("tabindex").is_none() {
             element.set("tabindex", "0");
         } else if !info.is_focusable()
             && natively_focusable

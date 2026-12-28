@@ -44,6 +44,9 @@ pub(crate) enum Scene {
     /// A page with a dialog that asks for a name and gives its commands Enter
     /// and Escape ([`Naming`]).
     Naming,
+    /// A toolbar in a row and a tab list in a column, of three buttons each,
+    /// between two buttons.
+    Bars,
     /// The window's width, read from the environment.
     Width,
     /// A node that takes pointer input.
@@ -283,7 +286,12 @@ impl Component for Recorder {
     type Props = (Probe, Scene);
     type Message = ();
     fn new(props: (Probe, Scene)) -> Self {
-        let chosen = if props.1 == Scene::Rows { "row-0" } else { "middle" }.to_owned();
+        let chosen = match props.1 {
+            Scene::Rows => "row-0",
+            Scene::Bars => "tab-1",
+            _ => "middle",
+        };
+        let chosen = chosen.to_owned();
         let range = VirtualRange::EMPTY;
         Self { props, windows: None, saved: false, chosen, changed: false, range, open: 0 }
     }
@@ -371,6 +379,35 @@ impl Component for Recorder {
                 }
                 let naming = context.child_with_props::<Naming, _>("naming", (), Naming::new);
                 Node::column("root", [Node::button("before", "Before"), naming])
+            }
+            Scene::Bars => {
+                let buttons = |name: &str, role| {
+                    let button = |at: usize| {
+                        let key = format!("{name}-{at}");
+                        let button = Node::button(&key, &key);
+                        if role != AccessibilityRole::TabList {
+                            return button;
+                        }
+                        let tab = AccessibilityInfo::new(AccessibilityRole::Tab);
+                        button.with_accessibility(
+                            tab.name(&key).selected(self.chosen == key).focusable(true),
+                        )
+                    };
+                    (0..3).map(button).collect::<Vec<_>>()
+                };
+                let bar = |node: Node, role| {
+                    node.with_accessibility(AccessibilityInfo::new(role).name("Bar"))
+                };
+                let (tools, tabs) = (AccessibilityRole::Toolbar, AccessibilityRole::TabList);
+                Node::column(
+                    "root",
+                    [
+                        Node::button("before", "Before"),
+                        bar(Node::row("tools", buttons("tool", tools)), tools),
+                        bar(Node::column("tabs", buttons("tab", tabs)), tabs),
+                        Node::button("after", "After"),
+                    ],
+                )
             }
             Scene::Width => {
                 let width = context.env(&keys::WINDOW_WIDTH);
@@ -474,6 +511,10 @@ impl Component for Recorder {
             }
             Event::Click { target } if is(target, "ask") => {
                 self.open = (self.open + 1).min(CLOSE.len());
+            }
+            Event::Click { target } if self.props.1 == Scene::Bars => {
+                self.chosen = key_of(target);
+                probe.record(format!("chose:{}", self.chosen));
             }
             Event::Click { target } if is(target, "go") => {
                 probe.record("click:go");
@@ -713,6 +754,50 @@ pub fn arrows_stay_among_the_rows_in_view(host: &mut impl ConformanceHost) {
             probe.events(),
             [1, 2, 1, 0, 6, 7].map(|row| format!("chose:row-{row}")),
             "{name}: an arrow chooses only what it goes to, and Tab nothing"
+        );
+        Ok(())
+    });
+}
+
+/// The buttons of a toolbar and the tabs of a tab list are one stop of Tab
+/// each, and the arrow keys go along them: among tabs they choose.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot press
+/// keys there and the gap is not declared.
+pub fn arrows_go_along_tabs_and_tools(host: &mut impl ConformanceHost) {
+    use KeyCode::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Tab};
+    let name = host.name();
+    run_scene(host, "arrows_go_along_tabs_and_tools", Scene::Bars, |driver, probe| {
+        let steps = [
+            (Tab, false, "before"),
+            (Tab, false, "tool-0"),
+            (ArrowRight, false, "tool-1"),
+            (ArrowRight, false, "tool-2"),
+            (ArrowRight, false, "tool-0"),
+            (ArrowLeft, false, "tool-2"),
+            (Tab, false, "tab-1"),
+            (ArrowDown, false, "tab-2"),
+            (ArrowDown, false, "tab-0"),
+            (ArrowUp, false, "tab-2"),
+            (Tab, false, "after"),
+            (Tab, true, "tab-2"),
+            (Tab, true, "tool-0"),
+            (ArrowRight, false, "tool-1"),
+            (Tab, true, "before"),
+        ];
+        let mut seen = Vec::new();
+        for (key, shift, _) in steps {
+            driver.press(key, KeyModifiers { shift, ..KeyModifiers::default() })?;
+            seen.push(driver.focused()?.unwrap_or_default());
+        }
+        let expected = steps.map(|(.., focused)| focused);
+        assert_eq!(seen, expected, "{name}: a bar is one stop, and the arrows go along it");
+        assert_eq!(
+            probe.events(),
+            ["chose:tab-2", "chose:tab-0", "chose:tab-2"],
+            "{name}: an arrow chooses a tab, and presses no tool"
         );
         Ok(())
     });

@@ -33,8 +33,8 @@ use super::input::pointer::{
     LONG_PRESS_TIMER_ID, MOUSE_POINTER_ID, WM_FRAMEWORK_CAPTURE_LOST, WM_POINTERCAPTURECHANGED,
 };
 use super::input::{
-    self, choose_next_radio, clipboard, focus_next, focused_node, key_code, modifiers,
-    press_button, set_hovered, set_pressed, sync_focus,
+    self, clipboard, focus_next, focused_node, go_in_group, key_code, modifiers, press_button,
+    set_hovered, set_pressed, sync_focus,
 };
 use super::registry::NativeObject;
 use super::runtime::Runtime;
@@ -412,7 +412,7 @@ fn key_down(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
     }
     if runtime.dispatch_or_quit(Event::KeyDown { target, key, modifiers: held }) {
         clipboard::shortcut(runtime, key, held);
-        if target.is_some_and(|radio| choose_next_radio(runtime, radio, key, held)) {
+        if target.is_some_and(|from| go_in_group(runtime, from, key, held)) {
             return MessageFlow::Consumed;
         }
         // Once for each press, as on every host.

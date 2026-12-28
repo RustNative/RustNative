@@ -62,6 +62,12 @@ pub const GAPS: &[Gap] = &[
     },
     Gap {
         backend: "android",
+        suite: "arrows_go_along_tabs_and_tools",
+        kind: Kind::Platform,
+        reason: "Android moves the focus itself, by place and without choosing, among the buttons of a bar as among any views, each a stop of Tab (`arrows_choose_among_radio_buttons`)",
+    },
+    Gap {
+        backend: "android",
         suite: "arrows_stay_among_the_rows_in_view",
         kind: Kind::Platform,
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",

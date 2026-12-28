@@ -10,10 +10,10 @@ use std::fmt::Write as _;
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, AccessibilityTree, AnimatedProperty, AnimatedValue,
-    ContentSize, FocusPlace, KeyCode, KeyModifiers, LayoutCache, LayoutDirection, LayoutEngine,
-    Node, NodeId, NodeKind, Point, Rect, ResolvedStyle, ScrollOffset, ScrollPort, Size, Tabs,
-    Theme, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange, content_clip,
-    scroll_into_view,
+    ContentSize, Event, FocusPlace, KeyCode, KeyModifiers, LayoutCache, LayoutDirection,
+    LayoutEngine, Node, NodeId, NodeKind, Point, Rect, ResolvedStyle, ScrollOffset, ScrollPort,
+    Size, Tabs, Theme, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualLists, VirtualRange,
+    content_clip, scroll_into_view,
     virtualization::{index_of, item_at},
 };
 
@@ -796,16 +796,18 @@ impl HeadlessTree {
         self.snapshot.next_focus(&self.focus_place, backwards, |_| true, in_view)
     }
 
-    /// The radio button that `key`, pressed on the radio button `focused`,
-    /// goes to and chooses ([`TreeSnapshot::next_radio`]).
-    pub(crate) fn next_radio(
+    /// Where `key`, pressed on `focused`, goes among the radio buttons, tabs
+    /// or tools beside it, and what chooses it
+    /// ([`TreeSnapshot::next_in_group`]).
+    pub(crate) fn next_in_group(
         &self,
         focused: NodeId,
         key: KeyCode,
         modifiers: KeyModifiers,
-    ) -> Option<NodeId> {
+    ) -> Option<(NodeId, Option<Event>)> {
         let in_view = |node: &TreeNode| self.in_view(node.id);
-        self.snapshot.next_radio(focused, key, modifiers, |_| true, in_view)
+        let direction = self.placement.map(|(_, direction, _)| direction).unwrap_or_default();
+        self.snapshot.next_in_group(focused, key, modifiers, direction, |_| true, in_view)
     }
 
     /// Whether the virtual lists `id` is in show it.

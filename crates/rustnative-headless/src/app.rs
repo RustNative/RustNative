@@ -903,8 +903,10 @@ impl HeadlessApp {
     /// which a component therefore never implements itself:
     ///
     /// - an arrow key goes from one radio button of a container to the next
-    ///   and chooses it, unless it is read-only, or the application takes it out
-    ///   of use, or opens a dialog, as it gets the focus;
+    ///   and chooses it, and from one tab of a list or one button of a toolbar
+    ///   to the next, which chooses a tab; unless it is a read-only radio
+    ///   button, or the application takes it out of use, or opens a dialog, as
+    ///   it gets the focus;
     /// - Enter and Space activate a button, Enter a link, and Space a check
     ///   box, a switch or a radio button;
     /// - a character, Backspace, and Enter in a field of several lines change
@@ -975,14 +977,16 @@ impl HeadlessApp {
             let tree = self.realized();
             // From a radio button that the component hid the arrow still goes
             // on, though the keyboard has left it.
-            let next = focused.and_then(|radio| tree.next_radio(radio, key, modifiers));
-            if let Some(next) = next {
-                let radio = tree.get(next).cloned();
+            let next = focused.and_then(|from| tree.next_in_group(from, key, modifiers));
+            if let Some((next, chosen)) = next {
+                let node = tree.get(next).cloned();
                 self.move_focus(Some(next), false);
                 // Not behind a dialog that the application opened as it got the
                 // focus. One that is read-only or out of use the core refuses.
-                if radio.is_some_and(|radio| self.still_there(window, &radio).is_ok()) {
-                    self.dispatch(Event::Toggled { target: next, on: true });
+                if let (Some(node), Some(chosen)) = (node, chosen) {
+                    if self.still_there(window, &node).is_ok() {
+                        self.dispatch(chosen);
+                    }
                 }
             } else if tree.focused() == focused {
                 match act(self) {

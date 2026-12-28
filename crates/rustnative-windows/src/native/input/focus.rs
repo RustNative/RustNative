@@ -58,12 +58,13 @@ pub(crate) fn focus_next(runtime: &mut Runtime, backwards: bool) {
     }
 }
 
-/// Goes from the radio button `focused`, which `key` was pressed on, to the
-/// next of its container's and has it chosen; whether there was one. Not when
+/// Goes from `focused`, which `key` was pressed on, to the next of the radio
+/// buttons, tabs or tools beside it and has it chosen, if that is what the
+/// focus does there; whether there was one. Not when
 /// what the component did about the key took the keyboard elsewhere, as to a
 /// dialog: that keeps it. (Where the component hid the button, the system gave
 /// the keyboard to a container it is in.)
-pub(crate) fn choose_next_radio(
+pub(crate) fn go_in_group(
     runtime: &mut Runtime,
     focused: NodeId,
     key: KeyCode,
@@ -76,22 +77,27 @@ pub(crate) fn choose_next_radio(
     if taken || root_window(focused_window()) != runtime.window {
         return false;
     }
-    let next = renderer.snapshot.next_radio(
+    let window = runtime.window_id;
+    let direction = runtime.with_application(|application| application.layout_direction(window));
+    let renderer = &runtime.renderer;
+    let next = renderer.snapshot.next_in_group(
         focused,
         key,
         modifiers,
+        direction,
         |node| renderer.registry.get(node.id).is_some(),
         |node| renderer.in_view(node.id),
     );
-    let Some(next) = next else { return false };
+    let Some((next, chosen)) = next else { return false };
     // A dialog it opened is not up before this key has been handled.
-    let window = runtime.window_id;
     if runtime.with_application(|application| application.has_dialog(window)) {
         return false;
     }
     focus_by_key(runtime, next);
     sync_focus(runtime);
-    runtime.dispatch_or_quit(Event::Toggled { target: next, on: true });
+    if let Some(chosen) = chosen {
+        runtime.dispatch_or_quit(chosen);
+    }
     true
 }
 

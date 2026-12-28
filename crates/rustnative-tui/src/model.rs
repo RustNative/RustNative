@@ -14,11 +14,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rustnative_core::virtualization::{index_of, item_at};
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityTree, ContentSize, Control, DrawList, EdgeInsets, FocusPlace,
-    InputInterest, KeyCode, KeyModifiers, LayoutCache, LayoutDirection, LayoutEngine, Node, NodeId,
-    NodeKind, Overflow, Point, Rect, ScrollOffset, ScrollPort, Size, StyleOverride, Tabs, Theme,
-    TreeError, TreeNode, TreeOp, TreeSnapshot, VirtualListStyle, VirtualLists, VirtualRange,
-    content_clip, scroll_into_view,
+    AccessibilityInfo, AccessibilityTree, ContentSize, Control, DrawList, EdgeInsets, Event,
+    FocusPlace, InputInterest, KeyCode, KeyModifiers, LayoutCache, LayoutDirection, LayoutEngine,
+    Node, NodeId, NodeKind, Overflow, Point, Rect, ScrollOffset, ScrollPort, Size, StyleOverride,
+    Tabs, Theme, TreeError, TreeNode, TreeOp, TreeSnapshot, VirtualListStyle, VirtualLists,
+    VirtualRange, content_clip, scroll_into_view,
 };
 use rustnative_drawlist::{GridMapping, GridRect};
 
@@ -833,18 +833,20 @@ impl TuiModel {
         )
     }
 
-    /// The radio button that `key`, pressed on the radio button `focused`,
-    /// goes to and chooses ([`TreeSnapshot::next_radio`]).
-    pub(crate) fn next_radio(
+    /// Where `key`, pressed on `focused`, goes among the radio buttons, tabs
+    /// or tools beside it, and what chooses it
+    /// ([`TreeSnapshot::next_in_group`]).
+    pub(crate) fn next_in_group(
         &self,
         focused: NodeId,
         key: KeyCode,
         modifiers: KeyModifiers,
-    ) -> Option<NodeId> {
-        self.snapshot.next_radio(
+    ) -> Option<(NodeId, Option<Event>)> {
+        self.snapshot.next_in_group(
             focused,
             key,
             modifiers,
+            self.direction,
             |node| self.is_shown(node.id),
             |node| self.in_view(node.id),
         )

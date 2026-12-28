@@ -1669,7 +1669,7 @@ impl<T: Terminal> Session<T> {
                 self.dispatch(window, Event::Toggled { target, on: true });
                 true
             }
-            (_, Some(Control::Radio { .. })) => {
+            (NodeKind::Button, _) | (_, Some(Control::Radio { .. })) => {
                 use KeyCode::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
                 if !matches!(key.code, ArrowDown | ArrowLeft | ArrowRight | ArrowUp) {
                     return false;
@@ -1684,14 +1684,15 @@ impl<T: Terminal> Session<T> {
                 }
                 let model = self.models.get(&window);
                 let next =
-                    model.and_then(|model| model.next_radio(target, key.code, key.modifiers));
+                    model.and_then(|model| model.next_in_group(target, key.code, key.modifiers));
                 // Nor behind a dialog that the component opened on the key.
                 let next = next.filter(|_| !self.application().has_dialog(window));
-                if let Some(next) = next {
-                    self.move_focus(window, Some(next), false);
-                    self.dispatch(window, Event::Toggled { target: next, on: true });
+                let Some((next, chosen)) = next else { return false };
+                self.move_focus(window, Some(next), false);
+                if let Some(chosen) = chosen {
+                    self.dispatch(window, chosen);
                 }
-                next.is_some()
+                true
             }
             (_, Some(Control::Link { .. })) if key.code == KeyCode::Enter => {
                 self.dispatch(window, Event::Click { target });

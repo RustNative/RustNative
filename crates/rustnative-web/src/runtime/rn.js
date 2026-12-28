@@ -1723,7 +1723,7 @@ export class Realizer {
     set("aria-description", a11y.desc);
     set("data-automation-id", a11y.auto);
     const nativelyFocusable = NATIVE_FOCUSABLE.includes(element.t);
-    if (a11y.focusable && !nativelyFocusable && getAttr(element, "tabindex") === null) setAttr(element, "tabindex", "0");
+    if (a11y.focusable && !nativelyFocusable && native !== "TabList" && getAttr(element, "tabindex") === null) setAttr(element, "tabindex", "0");
     else if (!a11y.focusable && nativelyFocusable && !FIELDS.includes(element.t)) setAttr(element, "tabindex", "-1");
     const type = element.t === "input" && getAttr(element, "type");
     const nativeValue = ["progress", "select", "textarea"].includes(element.t) || ["range", "number", "text", "password", "date"].includes(type);
@@ -3283,6 +3283,43 @@ class Host {
         if (date) this.say("DateChanged", target, { date });
       }
     });
+    // The tabs of a list and the buttons of a toolbar are one stop of Tab, and
+    // the arrows go along them and choose a tab (core's `next_in_group`).
+    /** @param {any} element @returns {any[]} */
+    const beside = (element) => element.matches?.("[role=tablist]>button,[role=toolbar]>button") ? [...element.parentElement.querySelectorAll(":scope>button:enabled:not([hidden])")] : [];
+    /** @param {any} event */
+    const along = (event) => {
+      const { key, target } = event;
+      const all = beside(target), at = all.indexOf(target);
+      if (at < 0 || event.defaultPrevented || event.altKey || event.ctrlKey || event.metaKey) return;
+      if (key === "Tab") {
+        // The browser goes on from here, past the others.
+        const others = all.filter((other) => other !== target).map((other) => [other, other.getAttribute("tabindex")]);
+        for (const [other] of others) other.tabIndex = -1;
+        setTimeout(() => { for (const [other, was] of others) if (was) other.setAttribute("tabindex", was); else other.removeAttribute("tabindex"); });
+      }
+      const bar = target.parentElement, ahead = getComputedStyle(bar).direction === "rtl" ? -1 : 1;
+      const step = { ArrowRight: ahead, ArrowLeft: -ahead, ArrowDown: 1, ArrowUp: -1 }[key];
+      const next = all[(at + step + all.length) % all.length];
+      // Not across a row or along a column, nor where the key moved the focus.
+      if (!step || bar.matches(/[RL]/.test(key) ? ".rn-col" : ".rn-row") || event.shiftKey || next === target || !target.matches(":focus")) return;
+      event.preventDefault();
+      next.focus();
+      if (bar.getAttribute("role") === "tablist") next.click();
+    };
+    // Tab comes to the bar's stop; any other focus stays where it was put,
+    // also one that follows a Tab at once.
+    let tabbed = false;
+    this.on("keydown", (/** @type {any} */ { key }) => {
+      tabbed = key === "Tab";
+      setTimeout(() => { tabbed = false; });
+    }, { capture: true }, globalThis);
+    this.on("focusin", (/** @type {any} */ { target }) => {
+      const all = beside(target);
+      const stop = tabbed && (all.find((tab) => tab.getAttribute("aria-selected") === "true") ?? all[0]);
+      tabbed = false;
+      if (stop && stop !== target) stop.focus();
+    });
     const down = this.key("KeyDown");
     this.on("keydown", (/** @type {any} */ event) => {
       const virtual = virtualOf(event.target);
@@ -3290,7 +3327,7 @@ class Host {
         : event.key === "ArrowUp" || event.key === "ArrowRight" ? act(virtual, ["increment"])
         : event.key === "ArrowDown" || event.key === "ArrowLeft" ? act(virtual, ["decrement"])
         : false);
-      if (handled) event.preventDefault(); else down(event);
+      if (handled) event.preventDefault(); else { down(event); along(event); }
     });
     // A node whose gestures win (`data-gestures="exclusive"`) keeps the
     // host's long-press menu from taking its long press.
@@ -3640,7 +3677,12 @@ export function perform(island, kind, args) {
     case "after": island.later(() => reply(args[1]), args[0]); break;
     case "navigate": navigate(args[0]); break;
     case "back": history.back(); break;
-    case "focus": byId(island.scope + args[0])?.focus(); break;
+    case "focus": {
+      // A tab bar's focus is its chosen tab's.
+      const at = byId(island.scope + args[0]);
+      (at?.querySelector(":scope>[role=tab][tabindex='0']") ?? at)?.focus();
+      break;
+    }
     case "copy": navigator.clipboard?.writeText(args[0]).catch(() => {}); break;
     case "notify":
       if (has("Notification") && Notification.permission === "granted") {

@@ -42,6 +42,13 @@ not, also on a host whose own answers it (GTK's check box). Each press answers o
 that opened a dialog does not confirm it while it is held down. While what it
 confirms is disabled, Enter does nothing, in the dialog or under it.
 
+The buttons of a `Toolbar`, the tabs of a `TabView` and the destinations of an
+`AdaptiveNavigation` are one stop of Tab each, and the arrow keys go along them:
+a tab or a destination is chosen as the focus comes to it, a tool is not. So is
+what an application builds itself of buttons in a container with the role
+`Toolbar`, or of buttons with the role `Tab` in a `TabList`. On Android each is a
+stop, as any view is there.
+
 ## The components and their accessibility
 
 The roles below are asserted in every state of each component

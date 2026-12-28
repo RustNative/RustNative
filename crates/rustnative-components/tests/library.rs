@@ -489,6 +489,35 @@ fn enter_does_nothing_while_what_it_confirms_is_disabled() {
 }
 
 #[test]
+fn the_arrows_choose_a_destination_and_go_along_a_toolbar() {
+    let selected = Store::new("destination", 1);
+    let bound = selected.clone();
+    let mut app = HeadlessApp::launch(Window::new("Bars", Size::new(1200, 400)), move || {
+        AdaptiveNavigation::new(AdaptiveNavigationProps {
+            destinations: vec!["Home".into(), "Mail".into(), "Files".into()],
+            selected: bound.clone(),
+            content: vec![
+                Node::row("tools", ["cut", "copy"].map(|key| Node::button(key, key)))
+                    .with_accessibility(rustnative_core::AccessibilityInfo::new(
+                        AccessibilityRole::Toolbar,
+                    )),
+            ],
+        })
+    });
+    let none = KeyModifiers::default();
+    let at = |app: &HeadlessApp| app.realized().focused().and_then(NodeId::local_key).unwrap();
+    app.tab();
+    assert_eq!(at(&app), "destination-1", "the one shown");
+    app.press(KeyCode::ArrowDown, none);
+    assert_eq!((at(&app).as_str(), selected.get()), ("destination-2", 2));
+    app.tab();
+    app.press(KeyCode::ArrowRight, none);
+    assert_eq!(at(&app), "copy");
+    app.tab();
+    assert_eq!(at(&app), "destination-2", "past the others, and round");
+}
+
+#[test]
 fn a_toast_dismisses_itself() {
     let mut app = launch();
     stores().toast.set(Some("Saved".into()));

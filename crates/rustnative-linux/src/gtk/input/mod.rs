@@ -12,9 +12,11 @@
 //!
 //! Tab traversal is GTK's own, except that a container visits its children
 //! in declarative order, as on the other backends, where GTK would sort them
-//! by position (`RnLayout`'s `focus`). The arrow keys go among the radio
-//! buttons of a container by the portable rule
-//! (`rustnative_core::TreeSnapshot::next_radio`): GTK's own stops at the ends.
+//! by position (`RnLayout`'s `focus`), and that the tabs of a tab list and the
+//! buttons of a toolbar are one stop together. The arrow keys go among those,
+//! and among the radio buttons of a container, by the portable rule
+//! (`rustnative_core::TreeSnapshot::next_in_group`): GTK's own stops at the
+//! ends.
 
 mod drop;
 pub(crate) mod keys;
@@ -30,7 +32,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use rustnative_core::{
     ClipboardAction, Composition, Event, GestureRecognizer, InputRequest, KeyCode, KeyModifiers,
-    NodeId, PointerButtons, Rect, TreeSnapshot, WheelRemainder, WindowId,
+    NodeId, NodeKind, PointerButtons, Rect, TreeSnapshot, WheelRemainder, WindowId,
 };
 
 pub(crate) use drop::sync_drop_target;
@@ -228,7 +230,7 @@ pub(crate) fn attach(
             if shortcut.unwrap_or(false) {
                 return glib::Propagation::Stop;
             }
-            if answer(id, |registry| registry.radio_key(id, key, held)).unwrap_or(false) {
+            if answer(id, |registry| registry.group_key(id, key, held)).unwrap_or(false) {
                 return glib::Propagation::Stop;
             }
             post(Work::Key { window: id, key, modifiers: held, pressed: true });
@@ -597,22 +599,40 @@ impl WindowRuntime {
 }
 
 impl WindowRegistry {
-    /// Tab with the focus nowhere, as after the focused node was removed: GTK
-    /// would start over at the window's first widget, so the portable rule
-    /// ([`rustnative_core::FocusPlace`]) says where it goes on. Whether it
+    /// Tab where GTK's own way is not the portable rule's
+    /// ([`rustnative_core::TreeSnapshot::next_focus`]). With the focus
+    /// nowhere, as after the focused node was removed, GTK would start over at
+    /// the window's first widget. And the tabs of a tab list or the buttons of
+    /// a toolbar are a stop each to it, where they are one together. Whether it
     /// moved the focus; if not, GTK's own traversal does.
     pub(crate) fn tab(&mut self, window: WindowId, backwards: bool) -> bool {
         let Some(runtime) = self.windows.get(&window) else { return false };
-        if focus_widget(&runtime.root).is_some() {
+        let renderer = &runtime.renderer;
+        let grouped = |id: NodeId| {
+            let node = renderer.snapshot.get(id);
+            // GTK knows a radio button's group.
+            node.is_some_and(|node| node.kind == NodeKind::Button)
+                && renderer.snapshot.is_in_group(id)
+        };
+        let focus = focus_widget(&runtime.root);
+        let from = focus.as_ref().and_then(|focus| renderer.registry.node_for_widget(focus));
+        // Between the parts of one control, as a date picker's, GTK goes.
+        let whole = focus.as_ref().is_none_or(|focus| {
+            let own = from.and_then(|from| renderer.registry.get(from));
+            own.is_some_and(|own| own.widget == *focus) || focus.is::<gtk::Text>()
+        });
+        if !whole {
             return false;
         }
-        let renderer = &runtime.renderer;
         let next = renderer.snapshot.next_focus(
             &runtime.input.focus_place,
             backwards,
             |node| renderer.registry.get(node.id).is_some(),
             |node| renderer.in_view(node.id),
         );
+        if focus.is_some() && ![from, next].into_iter().flatten().any(grouped) {
+            return false;
+        }
         let Some(object) = next.and_then(|next| renderer.registry.get(next)) else { return false };
         let direction = if backwards {
             gtk::DirectionType::TabBackward
@@ -633,29 +653,33 @@ impl WindowRegistry {
         runtime.renderer.registry.node_for_widget(&focus_widget(&runtime.root)?)
     }
 
-    /// The radio button that `key`, pressed on `focused`, goes to.
-    fn next_radio(
+    /// Where `key`, pressed on `focused`, goes among the radio buttons, tabs
+    /// or tools beside it, and what chooses it.
+    fn next_in_group(
         &self,
         window: WindowId,
         focused: NodeId,
         key: KeyCode,
         modifiers: KeyModifiers,
-    ) -> Option<gtk::CheckButton> {
+    ) -> Option<(gtk::Widget, Option<Event>)> {
+        let direction = self.with_application(|application| application.layout_direction(window));
         let renderer = &self.windows.get(&window)?.renderer;
-        let next = renderer.snapshot.next_radio(
+        let (next, chosen) = renderer.snapshot.next_in_group(
             focused,
             key,
             modifiers,
+            direction,
             |node| renderer.registry.get(node.id).is_some(),
             |node| renderer.in_view(node.id),
         )?;
-        renderer.registry.get(next)?.widget.downcast_ref().cloned()
+        Some((renderer.registry.get(next)?.widget.clone(), chosen))
     }
 
     /// Whether `key`, pressed on `focused`, is an arrow key that goes among
-    /// radio buttons, or that finds no other where a virtual list has them:
-    /// GTK would go on to one that nobody sees, and choose it.
-    fn goes_among_radios(
+    /// radio buttons, tabs or tools, or that finds no other radio button where
+    /// a virtual list has them: GTK would go on to one that nobody sees, and
+    /// choose it.
+    fn goes_in_group(
         &self,
         window: WindowId,
         focused: NodeId,
@@ -672,22 +696,26 @@ impl WindowRegistry {
                 && modifiers == KeyModifiers::default()
         });
         let list = radio.and_then(|radio| snapshot.get(radio.parent?));
+        let direction = self.with_application(|application| application.layout_direction(window));
         list.is_some_and(|list| list.virtualization.is_some())
-            || snapshot.next_radio(focused, key, modifiers, |_| true, |_| true).is_some()
+            || snapshot
+                .next_in_group(focused, key, modifiers, direction, |_| true, |_| true)
+                .is_some()
     }
 
-    /// An arrow key on a radio button: tells the component of the key, then
-    /// focuses and chooses the next one of its container
-    /// ([`rustnative_core::TreeSnapshot::next_radio`]), which GTK reports as
-    /// any choice. Whether the key was one.
-    pub(crate) fn radio_key(
+    /// An arrow key on a radio button, a tab or a tool: tells the component of
+    /// the key, then focuses the next one beside it, and chooses it if that is
+    /// what the focus does there
+    /// ([`rustnative_core::TreeSnapshot::next_in_group`]). Whether the key was
+    /// one.
+    pub(crate) fn group_key(
         &mut self,
         window: WindowId,
         key: KeyCode,
         modifiers: KeyModifiers,
     ) -> Result<bool, crate::Error> {
         let Some(pressed_on) = self.focused_node(window) else { return Ok(false) };
-        if !self.goes_among_radios(window, pressed_on, key, modifiers) {
+        if !self.goes_in_group(window, pressed_on, key, modifiers) {
             return Ok(false);
         }
         self.key(window, key, modifiers, true)?;
@@ -699,14 +727,19 @@ impl WindowRegistry {
         {
             return Ok(true);
         }
-        let next = self.next_radio(window, pressed_on, key, modifiers);
-        if let Some(next) = next.filter(gtk::prelude::WidgetExt::grab_focus) {
+        let next = self.next_in_group(window, pressed_on, key, modifiers);
+        if let Some((next, chosen)) = next.filter(|(next, _)| next.grab_focus()) {
             // As GTK does when a key moves it.
             if let Some(toplevel) = next.root().and_downcast::<gtk::Window>() {
                 GtkWindowExt::set_focus_visible(&toplevel, true);
             }
-            if !next.has_css_class(super::rendering::controls::READ_ONLY) {
-                next.set_active(true);
+            // GTK reports a radio button's choice as any.
+            if let Some(radio) = next.downcast_ref::<gtk::CheckButton>() {
+                if !radio.has_css_class(super::rendering::controls::READ_ONLY) {
+                    radio.set_active(true);
+                }
+            } else if let Some(chosen) = chosen {
+                self.dispatch(window, chosen)?;
             }
         }
         Ok(true)

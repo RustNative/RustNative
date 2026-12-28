@@ -1886,7 +1886,8 @@ const page = (modern) => {
   const node = {
     ...element("div"), id: "i0-editor", parentNode: root, isConnected: true, takes: true,
     ariaLabel: "Notes", ariaLabelledByElements: ["a heading"],
-    matches(selector) { return this.takes && !/not\((.*)\)/.exec(selector)[1].split(",").includes(this.localName); },
+    // It is in no bar, and only the selector of editable nodes has a `not`.
+    matches(selector) { return this.takes && /not\((.*)\)/.exec(selector)?.[1].split(",").includes(this.localName) === false; },
     getBoundingClientRect: () => ({ x: 100, y: 200, width: 300, height: 150, right: 400, bottom: 350 }),
     scrollLeft: 0, scrollTop: 0, parentElement: null,
     closest(selector) { return selector.includes("textbox") ? this : null; },

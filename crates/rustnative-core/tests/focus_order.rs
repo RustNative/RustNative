@@ -8,8 +8,8 @@
 
 use proptest::prelude::*;
 use rustnative_core::{
-    FocusPlace, ItemExtent, KeyCode, KeyModifiers, Node, NodeId, TreeNode, TreeSnapshot,
-    VirtualListStyle, perf,
+    AccessibilityInfo, AccessibilityRole, Event, FocusPlace, ItemExtent, KeyCode, KeyModifiers,
+    LayoutDirection, Node, NodeId, TreeNode, TreeSnapshot, VirtualListStyle, perf,
 };
 
 /// A tree's shape: `(hidden, disabled, children)`; no children is a button.
@@ -203,6 +203,20 @@ fn tab(snapshot: &TreeSnapshot, from: &str, backwards: bool) -> Option<String> {
     snapshot.next_focus(&place, backwards, |_| true, |_| true).and_then(NodeId::local_key)
 }
 
+/// The radio button that `key`, pressed on `from`, goes to, and chooses.
+fn radio(
+    snapshot: &TreeSnapshot,
+    from: NodeId,
+    key: KeyCode,
+    modifiers: KeyModifiers,
+    in_view: impl Fn(&TreeNode) -> bool,
+) -> Option<NodeId> {
+    let ltr = LayoutDirection::Ltr;
+    let (to, chosen) = snapshot.next_in_group(from, key, modifiers, ltr, |_| true, in_view)?;
+    assert_eq!(chosen, Some(Event::Toggled { target: to, on: true }));
+    Some(to)
+}
+
 const PLAIN: (bool, bool, bool) = (false, false, false);
 const CHOSEN: (bool, bool, bool) = (false, false, true);
 
@@ -277,7 +291,7 @@ proptest! {
             [KeyCode::ArrowDown, KeyCode::ArrowRight]
         };
         let press = |key, modifiers| {
-            snapshot.next_radio(NodeId::from_key(&format!("r{from}")), key, modifiers, |_| true, |_| true)
+            radio(&snapshot, NodeId::from_key(&format!("r{from}")), key, modifiers, |_| true)
         };
         for key in keys {
             let expected = to.map(|at| NodeId::from_key(&format!("r{at}")));
@@ -329,7 +343,7 @@ fn arrows_choose_no_radio_button_of_a_virtual_list_out_of_view_or_past_the_built
         let snapshot = rows(count, built, from, disabled);
         let in_view = |node: &TreeNode| node.item_index.is_some_and(|index| seen.contains(&index));
         let id = |index| NodeId::from_key(&format!("r{index}"));
-        let next = snapshot.next_radio(id(from), key, KeyModifiers::default(), |_| true, in_view);
+        let next = radio(&snapshot, id(from), key, KeyModifiers::default(), in_view);
         assert_eq!(next, to.map(id), "{what}");
     }
 }
@@ -354,5 +368,70 @@ fn tab_enters_a_virtual_list_of_radio_buttons_at_the_chosen_one_or_the_first_in_
         let order = snapshot.tab_order(|_| true, in_view);
         let order: Vec<_> = order.into_iter().filter_map(NodeId::local_key).collect();
         assert_eq!(order, ["a", stop, "b"]);
+    }
+}
+
+// ---- Tabs and tools --------------------------------------------------------
+
+/// `count` buttons in a row or a column of `role`, the second one selected and
+/// the third disabled.
+fn bar(role: AccessibilityRole, row: bool) -> TreeSnapshot {
+    let buttons = (0..4).map(|at| {
+        let info = AccessibilityInfo::new(AccessibilityRole::Tab).selected(at == 1).focusable(true);
+        let button = Node::button(format!("b{at}"), "x").disabled(at == 2);
+        if role == AccessibilityRole::TabList { button.with_accessibility(info) } else { button }
+    });
+    let buttons = buttons.collect::<Vec<_>>();
+    let bar = if row { Node::row("bar", buttons) } else { Node::column("bar", buttons) };
+    let bar = bar.with_accessibility(AccessibilityInfo::new(role));
+    let tree = Node::column("root", [Node::button("a", "A"), bar, Node::button("z", "Z")]);
+    TreeSnapshot::from_node(&tree).unwrap()
+}
+
+// Review of the components, 10: each was a stop, and no arrow key went on.
+#[test]
+fn the_tabs_of_a_list_and_the_buttons_of_a_toolbar_are_one_stop() {
+    for (role, stop) in [(AccessibilityRole::TabList, "b1"), (AccessibilityRole::Toolbar, "b0")] {
+        let snapshot = bar(role, true);
+        let order = snapshot.tab_order(|_| true, |_| true).into_iter();
+        assert_eq!(order.filter_map(NodeId::local_key).collect::<Vec<_>>(), ["a", stop, "z"]);
+        for from in ["b0", "b1", "b3"] {
+            assert_eq!(tab(&snapshot, from, false).as_deref(), Some("z"), "{role:?} {from}");
+            assert_eq!(tab(&snapshot, from, true).as_deref(), Some("a"), "{role:?} {from}");
+        }
+    }
+    // Another container's buttons are a stop each.
+    let snapshot = bar(AccessibilityRole::Group, true);
+    assert_eq!(snapshot.tab_order(|_| true, |_| true).len(), 5);
+}
+
+#[test]
+fn arrows_go_along_a_bar_and_choose_among_tabs() {
+    use KeyCode::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    use LayoutDirection::{Ltr, Rtl};
+    for role in [AccessibilityRole::TabList, AccessibilityRole::Toolbar] {
+        for (row, direction, key, from, to) in [
+            (true, Ltr, ArrowRight, "b0", Some("b1")),
+            (true, Ltr, ArrowRight, "b1", Some("b3")),
+            (true, Ltr, ArrowRight, "b3", Some("b0")),
+            (true, Ltr, ArrowLeft, "b0", Some("b3")),
+            (true, Rtl, ArrowLeft, "b0", Some("b1")),
+            (true, Rtl, ArrowRight, "b0", Some("b3")),
+            (true, Ltr, ArrowDown, "b0", None),
+            (false, Ltr, ArrowDown, "b0", Some("b1")),
+            (false, Rtl, ArrowUp, "b1", Some("b0")),
+            (false, Ltr, ArrowRight, "b0", None),
+            (true, Ltr, ArrowRight, "a", None),
+            (true, Ltr, KeyCode::Home, "b3", None),
+        ] {
+            let snapshot = bar(role, row);
+            let none = KeyModifiers::default();
+            let from_id = NodeId::from_key(from);
+            let next = snapshot.next_in_group(from_id, key, none, direction, |_| true, |_| true);
+            let expected = to.map(NodeId::from_key).map(|target| {
+                (target, (role == AccessibilityRole::TabList).then_some(Event::Click { target }))
+            });
+            assert_eq!(next, expected, "{role:?}, row: {row}, {direction:?}, {key:?} at {from}");
+        }
     }
 }

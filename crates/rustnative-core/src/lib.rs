@@ -639,11 +639,16 @@
 //! - **The radio buttons one container holds itself are one group for the
 //!   keyboard**, on every host that moves focus itself:
 //!   [`TreeSnapshot::next_focus`] stops at the chosen one, or the first, and
-//!   leaves them all. Such a host asks [`TreeSnapshot::next_radio`] what an
+//!   leaves them all. Such a host asks [`TreeSnapshot::next_in_group`] what an
 //!   arrow key goes to and chooses, after it dispatched the `KeyDown` and
 //!   brought its tree up to what the component made of it.
 //!   [`TreeSnapshot::tab_order`] is every stop. Give radio buttons that are
 //!   not one choice a container each.
+//! - **So are the tabs** (buttons with the role `Tab`) **of a `TabList` and the
+//!   buttons of a `Toolbar`.** An arrow key along the bar chooses a tab, with a
+//!   `Click`, and only focuses a toolbar's button. `TreeSnapshot::next_radio`
+//!   is [`TreeSnapshot::next_in_group`], which takes the window's direction
+//!   and gives the event to dispatch, if there is one.
 //! - **Of radio buttons that are the items of a virtual list the keyboard
 //!   reaches those in view**, which [`VirtualLists::shows`] tells a host: an
 //!   arrow key stops at the last of them, as it would otherwise choose one

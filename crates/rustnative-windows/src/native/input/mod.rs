@@ -20,8 +20,8 @@ pub(crate) mod pointer;
 pub(crate) mod read_only;
 
 pub(crate) use focus::{
-    choose_next_radio, focus_next, focused_node, press_button, set_hovered, set_pressed,
-    sync_focus, takes_keys, told_keyboard, window_deactivated, window_enabled, window_focused,
+    focus_next, focused_node, go_in_group, press_button, set_hovered, set_pressed, sync_focus,
+    takes_keys, told_keyboard, window_deactivated, window_enabled, window_focused,
     window_minimized,
 };
 pub(crate) use keys::{key_code, modifiers};

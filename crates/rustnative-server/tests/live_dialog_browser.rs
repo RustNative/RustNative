@@ -1,16 +1,16 @@
 //! The library's `Dialog` in a live subtree, in a real browser: its Cancel
 //! button and the Escape key reach the component that performs the command,
-//! on the server.
+//! on the server. And its bars there, by the keyboard.
 
 #![allow(clippy::unwrap_used, reason = "tests")]
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use rustnative_components::{Dialog, DialogProps};
+use rustnative_components::{Dialog, DialogProps, Toolbar, ToolbarProps};
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Command, CommandId, Component, ComponentContext, Event,
-    KeyCode, Node, NodeId, Shortcut,
+    KeyCode, LayoutStyle, Node, NodeId, Shortcut,
 };
 use rustnative_server::{MethodRouter, ServerApp, get};
 use rustnative_sync::live::{LiveApp, LiveServer};
@@ -143,6 +143,58 @@ impl<C: Component<Props = ()>> Component for Desk<C> {
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let props = LiveProps::server("/live", ());
         Node::column("desk", [context.child_with_props::<Live<C>, _>("live", props, Live::new)])
+    }
+}
+
+/// A toolbar, and a tab bar that shows its tab.
+struct Bars(usize);
+
+impl Component for Bars {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(1)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("bars", [])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::TabSelected { index, .. } = event {
+            self.0 = index;
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let tools = [DELETE, RENAME, LEAVE];
+        for id in tools {
+            context.command(Command::new(id, "Do"));
+        }
+        let props = ToolbarProps { items: tools.map(|id| (id, id.name().to_owned())).into() };
+        let toolbar = context.child_with_props::<Toolbar, _>("tools", props, Toolbar::new);
+        let tabs = Node::tab_bar("tabs", ["One", "Two", "Three"], self.0, LayoutStyle::new());
+        let shown = Node::label("shown", self.0.to_string());
+        Node::column(
+            "bars",
+            [
+                Node::button("before", "Before"),
+                toolbar,
+                tabs,
+                Node::button("after", "After"),
+                shown,
+            ],
+        )
+    }
+}
+
+struct Barred;
+
+impl LiveApp for Barred {
+    type Root = Bars;
+    fn root(&self, _: Option<Value>) -> Bars {
+        Bars::new(())
     }
 }
 
@@ -480,4 +532,74 @@ fn enter_is_kept_by_a_control_in_a_browser_as_core_says() {
     page.press_with("Enter", CTRL).unwrap();
     says("heard", "test.rename test.rename test.leave");
     says("clicks", "1");
+}
+
+// Review of the components, 10: each tool was a stop of Tab, and the tabs that
+// were not chosen could be reached by no key.
+#[test]
+fn a_toolbar_and_a_tab_bar_are_one_stop_each_in_a_browser() {
+    const SHIFT: u8 = 8;
+    let Some(browser) = browser_with_or_skip(
+        "a_toolbar_and_a_tab_bar_are_one_stop_each_in_a_browser",
+        &["Input.dispatchKeyEvent"],
+    ) else {
+        return;
+    };
+    let origin = serve_live::<Bars, _>(Barred);
+    let page = browser.page().unwrap();
+    page.goto(&origin).unwrap();
+    let runtime = rustnative_web::runtime::runtime_url("/app/_rn/");
+    let live = format!("(await import('{runtime}')).islands[0]");
+    page.wait_until(&format!("(async () => {live}?.frames > 0)()"), WAIT).unwrap();
+    page.focus("#i0-before").unwrap();
+    for (key, modifiers, text) in [
+        ("Tab", 0, "test.delete"),
+        ("ArrowDown", 0, "test.delete"),
+        ("ArrowRight", 0, "test.rename"),
+        ("ArrowLeft", 0, "test.delete"),
+        ("ArrowLeft", 0, "test.leave"),
+        ("Tab", 0, "Two"),
+        ("ArrowRight", 0, "Three"),
+        ("ArrowDown", 0, "One"),
+        ("ArrowUp", 0, "Three"),
+        ("ArrowRight", 0, "One"),
+        ("Tab", 0, "After"),
+        ("Tab", SHIFT, "One"),
+        ("Tab", SHIFT, "test.delete"),
+        ("ArrowRight", 0, "test.rename"),
+        ("Tab", SHIFT, "Before"),
+    ] {
+        page.press_with(key, modifiers).unwrap();
+        if key != "Tab" && !text.starts_with("test.") {
+            let tab = ["One", "Two", "Three"].iter().position(|tab| *tab == text).unwrap();
+            let is_shown = format!("document.getElementById('i0-shown').textContent === '{tab}'");
+            page.wait_until(&is_shown, WAIT).unwrap();
+        }
+        let at = page.eval("document.activeElement.textContent").unwrap();
+        assert_eq!(at, text, "after {key} ({modifiers})");
+    }
+    // Only Tab comes to the bar's stop. Who comes back to the window is where
+    // they were, and a tool that is given the focus has it.
+    let third = "[...document.querySelectorAll('[role=toolbar] button')][2]";
+    let text = || page.eval("document.activeElement.textContent").unwrap();
+    page.eval(&format!("{third}.focus()")).unwrap();
+    assert_eq!(text(), "test.leave");
+    page.eval(&format!("{{ {third}.blur(); {third}.focus(); }}")).unwrap();
+    assert_eq!(text(), "test.leave");
+    // Also at once after a Tab that went elsewhere.
+    let away = "document.getElementById('i0-before').focus()";
+    let tab = "dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }))";
+    page.eval(&format!("{{ {tab}; {away}; {third}.focus(); }}")).unwrap();
+    assert_eq!(text(), "test.leave");
+    // An arrow that moved the focus itself moves it no further.
+    let moves = format!("{third}.addEventListener('keydown', () => {away}, {{ once: true }})");
+    page.eval(&moves).unwrap();
+    page.press("ArrowLeft").unwrap();
+    assert_eq!(text(), "Before");
+
+    // The bar itself takes no focus: what it is given is its chosen tab's.
+    let focus =
+        format!("import('{runtime}').then((rn) => rn.perform(rn.islands[0], 'focus', ['tabs']))");
+    page.eval(&focus).unwrap();
+    page.wait_until("document.activeElement.textContent === 'One'", WAIT).unwrap();
 }
