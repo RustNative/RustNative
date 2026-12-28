@@ -307,7 +307,7 @@ pub(crate) fn mouse_message(runtime: &mut Runtime, message: &MSG) {
     }
     let screen = mouse_screen_point(message);
     if phase == PointerPhase::Move {
-        update_hover(runtime, message.hwnd);
+        update_hover(runtime, window_under(runtime, message));
     }
     let target = runtime.input.pointer.captured(MOUSE_POINTER_ID).or_else(|| {
         interested_ancestor(runtime, message.hwnd, |i| i.wants_pointer() || i.wants_gestures())
@@ -347,15 +347,32 @@ pub(crate) fn mouse_message(runtime: &mut Runtime, message: &MSG) {
 
 /// `WM_MOUSELEAVE`: the pointer left the native window it was tracked on.
 /// If it also left this top-level window altogether, hover ends; otherwise
-/// the next `WM_MOUSEMOVE` over the new window settles it.
+/// the next `WM_MOUSEMOVE` over the new window settles it. So does the next
+/// one while a window has the mouse captured, which gets them all.
 pub(crate) fn mouse_left(runtime: &mut Runtime) {
-    let under = cursor_position().map_or(std::ptr::null_mut(), |cursor| {
-        // SAFETY: `WindowFromPoint` takes a plain `POINT`.
-        unsafe { WindowFromPoint(cursor) }
-    });
-    if under.is_null() || root_window(under) != runtime.window {
+    if !capturing_window().is_null() {
+        return;
+    }
+    if cursor_position().and_then(|cursor| window_at(runtime, cursor)).is_none() {
         set_hover(runtime, None);
     }
+}
+
+/// The window of `runtime`'s tree that is seen at `screen`.
+fn window_at(runtime: &Runtime, screen: POINT) -> Option<HWND> {
+    // SAFETY: `WindowFromPoint` takes a plain `POINT`.
+    let under = unsafe { WindowFromPoint(screen) };
+    (!under.is_null() && root_window(under) == runtime.window).then_some(under)
+}
+
+/// The window that the mouse is over at `message`; null when it is over none
+/// of this tree. A window that has the mouse captured gets its messages
+/// wherever it is, so there the position says.
+pub(crate) fn window_under(runtime: &Runtime, message: &MSG) -> HWND {
+    if capturing_window().is_null() {
+        return message.hwnd;
+    }
+    window_at(runtime, mouse_screen_point(message)).unwrap_or(std::ptr::null_mut())
 }
 
 fn update_hover(runtime: &mut Runtime, hwnd: HWND) {
@@ -721,8 +738,13 @@ fn capture(runtime: &mut Runtime, pointer_id: u32, node: NodeId, implicit: bool)
 
 /// Whether the window has the mouse, as Windows says.
 fn has_capture(runtime: &Runtime) -> bool {
+    capturing_window() == runtime.window
+}
+
+/// The window of this thread that has the mouse; null when none has.
+pub(crate) fn capturing_window() -> HWND {
     // SAFETY: `GetCapture` takes no arguments.
-    unsafe { GetCapture() == runtime.window }
+    unsafe { GetCapture() }
 }
 
 fn release(runtime: &mut Runtime, pointer_id: u32) {

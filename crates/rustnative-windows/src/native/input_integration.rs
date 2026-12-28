@@ -336,6 +336,49 @@ fn native_pointer_hover_follows_the_real_cursor() {
     assert_eq!(fixture.take(), vec!["leave:pad"], "moving onto the label ends the pad's hover");
 }
 
+/// Catches: a press on a node with a gesture, which has the mouse captured,
+/// told as the mouse leaving that node, and its hover style gone for as long
+/// as the button is down.
+#[test]
+fn native_a_press_leaves_the_hover_with_what_the_mouse_is_over() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::MSG;
+
+    let fixture = Fixture::new();
+    let mut application = fixture.application(false);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let top = harness.hwnd(WindowId::PRIMARY);
+    let [pad, plain] = ["pad", "plain"].map(|key| harness.expect_control(WindowId::PRIMARY, key));
+    // The position is in the coordinates of the window the message is for.
+    let over = |control| super::util::screen_to_client(top, screen_center(control)).unwrap();
+    // Straight to the loop: from the queue would come, in between, that the
+    // real mouse is somewhere else.
+    let told = |hwnd: HWND, message, held, at: POINT| {
+        let lparam = client_point(at.x, at.y);
+        let message = MSG { hwnd, message, wParam: held, lParam: lparam, ..MSG::default() };
+        super::message_loop::handle_message(&message).unwrap();
+        let hovered = harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.hovered);
+        let entries = fixture.take().into_iter();
+        let told = entries.filter(|entry| ["enter:pad", "leave:pad"].contains(&entry.as_str()));
+        (told.collect::<Vec<_>>(), hovered == Some(NodeId::from_key("pad")))
+    };
+    let inside = POINT { x: 10, y: 20 };
+    fixture.take();
+    assert_eq!(told(pad, WM_MOUSEMOVE, 0, inside), (vec!["enter:pad".to_owned()], true));
+    assert_eq!(told(pad, WM_LBUTTONDOWN, 1, inside), (Vec::new(), true));
+    assert_eq!(pointer::capturing_window(), top, "the press has the mouse");
+    assert_eq!(told(top, WM_MOUSEMOVE, 1, over(pad)), (Vec::new(), true), "over it still");
+    let late = told(pad, super::WM_MOUSELEAVE, 0, inside);
+    assert_eq!(late, (Vec::new(), true), "the window before the press has lost it");
+    let left = told(top, WM_MOUSEMOVE, 1, over(plain));
+    assert_eq!(left, (vec!["leave:pad".to_owned()], false), "dragged off it");
+    let back = told(top, WM_MOUSEMOVE, 1, over(pad));
+    assert_eq!(back, (vec!["enter:pad".to_owned()], true), "and back");
+    let far = told(top, WM_MOUSEMOVE, 1, POINT { x: -3_000, y: -3_000 });
+    assert_eq!(far, (vec!["leave:pad".to_owned()], false), "out of the window");
+    harness.post(top, WM_LBUTTONUP, 0, client_point(1, 1));
+}
+
 /// The real cursor, saved on creation and restored on drop.
 struct RealCursor(POINT);
 

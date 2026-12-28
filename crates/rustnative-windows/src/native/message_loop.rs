@@ -252,13 +252,17 @@ fn pre_dispatch(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
     }
     match message.message {
         WM_MOUSEMOVE => {
-            let hovered = runtime.renderer.registry.id_for_hwnd(message.hwnd);
+            let under = input::pointer::window_under(runtime, message);
+            let hovered = runtime.renderer.registry.id_for_hwnd(under);
             set_hovered(runtime, hovered);
-            if hovered.is_some() {
+            if hovered.is_some() && under == message.hwnd {
                 track_mouse_leave(message.hwnd);
             }
         }
-        WM_MOUSELEAVE => set_hovered(runtime, None),
+        // While a window has the mouse, its next move says what it is over.
+        WM_MOUSELEAVE if input::pointer::capturing_window().is_null() => {
+            set_hovered(runtime, None);
+        }
         WM_LBUTTONDOWN => {
             let pressed = runtime.renderer.registry.id_for_hwnd(message.hwnd);
             set_pressed(runtime, pressed);
