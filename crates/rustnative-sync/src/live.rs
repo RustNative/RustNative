@@ -48,7 +48,7 @@
 //!
 //! The transport is a WebSocket carrying JSON frames.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
@@ -68,6 +68,39 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc as async_mpsc, o
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::Role;
+
+/// The version of the Live wire this build speaks: of [`ClientFrame`],
+/// [`ServerFrame`] and what they carry, the wire tree ([`WireNode`]) too.
+///
+/// A frame, a kind of event or an optional field that is new does not raise
+/// it: a peer passes over what it does not know, and an event a server cannot
+/// read is answered as refused. A shape that changed raises it, and so does a
+/// new kind of node or a new name in what a server sends (a role, a control, a
+/// cursor): a client that does not know it reads nothing of that tree and keeps
+/// its old screen. A server goes on reading the version before, and writes to
+/// a client of it only what that version has.
+pub const LIVE_PROTOCOL: u32 = 1;
+
+/// The oldest version this build still speaks. 0 is a peer that names none,
+/// of before the versions (2026-12): its frames are version 1's.
+pub const OLDEST_LIVE_PROTOCOL: u32 = 0;
+
+/// Of a `hello` only what every version has: the rest may be of another
+/// shape.
+#[derive(Deserialize)]
+struct Greeting {
+    frame: String,
+    #[serde(default)]
+    protocol: u32,
+}
+
+/// Whether `text` is a `hello` of a version this build does not speak.
+fn outdated(text: &str) -> bool {
+    serde_json::from_str::<Greeting>(text).is_ok_and(|greeting| {
+        greeting.frame == "hello"
+            && !(OLDEST_LIVE_PROTOCOL..=LIVE_PROTOCOL).contains(&greeting.protocol)
+    })
+}
 
 /// An event, as it travels from the client.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -231,6 +264,28 @@ impl WireEvent {
             | Self::KeyDown { .. }
             | Self::Composition { .. }
             | Self::AccessibilityAction { .. } => None,
+        }
+    }
+
+    /// Whether a person did this, and so wants to hear that nothing came of
+    /// it. The rest is a page or an input method tidying up, as an ordinary
+    /// render has it do; of a composition only the text that came of it is
+    /// lost to a person.
+    fn is_done(&self) -> bool {
+        match self {
+            Self::VisibleRangeChanged { .. } => false,
+            Self::Composition { composition, .. } => {
+                matches!(composition, WireComposition::Committed { text } if !text.is_empty())
+            }
+            Self::Click { .. }
+            | Self::TextChanged { .. }
+            | Self::Toggled { .. }
+            | Self::ValueChanged { .. }
+            | Self::SelectionChanged { .. }
+            | Self::TabSelected { .. }
+            | Self::DateChanged { .. }
+            | Self::KeyDown { .. }
+            | Self::AccessibilityAction { .. } => true,
         }
     }
 
@@ -421,6 +476,10 @@ pub enum ClientFrame {
     /// The first frame: the session to resume, and the sealed state to
     /// start from if the server no longer has it.
     Hello {
+        /// The version of this wire the client speaks ([`LIVE_PROTOCOL`]);
+        /// absent: 0.
+        #[serde(default)]
+        protocol: u32,
         /// The session to resume.
         session: Option<String>,
         /// The session's secret, from its [`ServerFrame::Welcome`]: without
@@ -451,21 +510,39 @@ pub enum ClientFrame {
 /// The number of `text`, a frame that could not be read: its event holds a
 /// number no `i64` does, or is of a kind another build has. It is answered
 /// all the same, or the client would keep it, and the value it is, for good.
-fn unreadable_event(text: &str) -> Option<u64> {
+fn unreadable_event(text: &str) -> Option<Unread> {
     // The rest is passed over, whatever is in it.
     #[derive(Deserialize)]
     struct Numbered {
         sequence: u64,
     }
+    #[derive(Deserialize)]
+    struct Kind {
+        event: String,
+    }
+    // Its event may have any shape.
+    #[derive(Deserialize)]
+    struct Named {
+        event: Kind,
+    }
     let numbered: Numbered = serde_json::from_str(text).ok()?;
     if rustnative_core::dev::is_dev() {
         rustnative_core::log::error(&format!(
             "rustnative-sync: event {} of a live session cannot be read (a number out of range, \
-             or a kind this build does not know): it is acknowledged and does nothing",
+             or a kind this build does not know): it is refused",
             numbered.sequence
         ));
     }
-    Some(numbered.sequence)
+    let page = serde_json::from_str::<Named>(text)
+        .is_ok_and(|named| named.event.event == "visible_range_changed");
+    Some(Unread { sequence: numbered.sequence, done: !page })
+}
+
+/// An event that could not be read.
+struct Unread {
+    sequence: u64,
+    /// [`WireEvent::is_done`], as far as it can be told.
+    done: bool,
 }
 
 /// What a client takes from every frame that answers events, one it cannot
@@ -476,6 +553,8 @@ struct Answer {
     snapshot: Option<Value>,
     #[serde(default)]
     sealed: Option<String>,
+    #[serde(default)]
+    refused: Vec<u64>,
 }
 
 /// What the server sends.
@@ -484,11 +563,21 @@ struct Answer {
 pub enum ServerFrame {
     /// The session this connection is.
     Welcome {
+        /// The version of this wire the server speaks ([`LIVE_PROTOCOL`]);
+        /// absent: 0. What it sends is of the lower of the two.
+        #[serde(default)]
+        protocol: u32,
         /// Its id.
         session: String,
         /// Its secret: a resume must present it, so keep it as private as
         /// the session.
         secret: String,
+    },
+    /// The server does not speak the client's version of this wire, and
+    /// closes the connection: another server may, now or after a deploy.
+    Outdated {
+        /// The version it speaks ([`LIVE_PROTOCOL`]).
+        protocol: u32,
     },
     /// The tree, with the last event it reflects and the state snapshot.
     Tree {
@@ -502,6 +591,10 @@ pub enum ServerFrame {
         /// The root component's state, sealed, to resume with.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sealed: Option<String>,
+        /// The events a person hears nothing of otherwise
+        /// ([`ServerFrame::Acknowledged`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refused: Vec<u64>,
     },
     /// The tree as a browser patches it: its elements and the rules they
     /// need, from the server's browser encoding.
@@ -519,6 +612,10 @@ pub enum ServerFrame {
         /// The root component's state, sealed, to resume with.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sealed: Option<String>,
+        /// The events a person hears nothing of otherwise
+        /// ([`ServerFrame::Acknowledged`]).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refused: Vec<u64>,
     },
     /// Events the session has taken that changed nothing it shows: what they
     /// did change is in the state (2026-12). A client that does not know
@@ -533,6 +630,12 @@ pub enum ServerFrame {
         /// is the one this connection was sent last, as in `tree` and `dom`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sealed: Option<String>,
+        /// The numbers of the events that were taken and given to no
+        /// component, because they could not be read, or name a node that is
+        /// not in the tree the session shows; only of what a person did. A
+        /// client may have heard of one before.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refused: Vec<u64>,
     },
     /// The nodes whose laid-out size a component reads (container-relative
     /// decisions), by wire key, sent when they change: the client reports
@@ -568,6 +671,11 @@ pub enum ServerFrame {
         sealed: Option<String>,
         /// The last event the state reflects.
         acknowledged: u64,
+        /// The events a person hears nothing of otherwise
+        /// ([`ServerFrame::Acknowledged`]): the instance the client goes to
+        /// knows of none.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        refused: Vec<u64>,
     },
 }
 
@@ -837,8 +945,9 @@ type Weight = Option<OwnedSemaphorePermit>;
 type Outbound = async_mpsc::Sender<Vec<ServerFrame>>;
 
 enum Command {
-    /// An event and its number; none where it could not be read.
-    Event(Option<WireEvent>, u64, Weight),
+    /// An event and its number; where it could not be read, whether a person
+    /// did it.
+    Event(Result<WireEvent, bool>, u64, Weight),
     Host(HostFacts, Weight),
     /// A connection attaches, numbered so a later detach can tell whether
     /// it is still the one attached.
@@ -1588,6 +1697,45 @@ fn apply_host(tree: &mut ComponentTree, keys: &WireKeys, facts: HostFacts) {
     tree.adopt_focus(facts.focused.and_then(|key| keys.node(&key)));
 }
 
+/// The numbers of the events of a session that no component was given
+/// ([`ServerFrame::Acknowledged`]).
+#[derive(Default)]
+struct Refused {
+    /// The last of them: a client keeps no more unanswered events than this.
+    numbers: VecDeque<u64>,
+    /// How many of the last this connection was not told of.
+    untold: usize,
+}
+
+impl Refused {
+    fn add(&mut self, sequence: u64) {
+        if self.numbers.len() == MAX_UNACKNOWLEDGED {
+            self.numbers.pop_front();
+        }
+        self.numbers.push_back(sequence);
+        self.untold = (self.untold + 1).min(self.numbers.len());
+    }
+
+    /// A connection began: the one before may have gone with the answer.
+    fn again(&mut self) {
+        self.untold = self.numbers.len();
+    }
+
+    fn tell(&mut self) -> Vec<u64> {
+        let from = self.numbers.len() - std::mem::take(&mut self.untold);
+        self.numbers.range(from..).copied().collect()
+    }
+}
+
+/// The event a component of the session is given for `event`, whose keys are
+/// those of the tree it shows; or that there is none, and whether that is to
+/// be told (`true`: a person did it).
+fn accepted(event: Result<WireEvent, bool>, keys: &WireKeys) -> Result<Event, bool> {
+    let event = event?;
+    let done = event.is_done();
+    event.into_event(keys).ok_or(done)
+}
+
 /// One session's thread: owns the tree, applies events, runs its tasks on
 /// `scheduler`, and sends the tree whenever it changed. It sleeps while there
 /// is nothing to do, and never renders what nothing changed: each open session
@@ -1636,7 +1784,9 @@ fn run_session<A: LiveApp>(
     let mut sealed_sent: Option<String> = None;
     // An event of this connection was not taken, so none after it is: the
     // client sends them all again when it has reconnected.
-    let mut refused = false;
+    let mut stopped = false;
+    // And those that were taken, and given to nobody.
+    let mut refused = Refused::default();
     // The connection has not taken what was sent last, and there may be more
     // to send since.
     let mut behind = false;
@@ -1649,16 +1799,12 @@ fn run_session<A: LiveApp>(
             // No seal could name it, so it is not taken, nor any after it: the
             // connection is closed. No client counts that far.
             Command::Event(_, sequence, _) if sequence >= EVENTS => {
-                (refused, outbound) = (true, None);
+                (stopped, outbound) = (true, None);
                 continue;
             }
             Command::Event(event, sequence, _weight) => {
                 // Events are resent after a reconnect; each is applied once.
-                if sequence > acknowledged && !refused {
-                    // An event this side cannot read, or has no node or
-                    // action for, is acknowledged and dropped, so the client
-                    // stops resending it and lets its control go.
-                    let event = event.and_then(|event| event.into_event(&keys));
+                if sequence > acknowledged && !stopped {
                     if let Some(sealing) = sealing.as_mut() {
                         match sealing.begin(sequence) {
                             Ok(true) => {}
@@ -1678,18 +1824,21 @@ fn run_session<A: LiveApp>(
                                     "a live session takes no event before its seal is used up",
                                     &error,
                                 );
-                                (refused, outbound) = (true, None);
+                                (stopped, outbound) = (true, None);
                                 continue;
                             }
                         }
                     }
-                    match event {
+                    // An event this side cannot read, or has no node or
+                    // action for, is acknowledged too, so the client stops
+                    // resending it and lets its control go.
+                    match accepted(event, &keys) {
                         // A shortcut goes to its command, routed from focus,
                         // if one of the command's controls could be used; a
                         // key no command takes is an ordinary key event.
-                        Some(Event::KeyDown { target, key, modifiers })
+                        Ok(Event::KeyDown { target, key, modifiers })
                             if tree.handle_shortcut(key, modifiers, target) => {}
-                        Some(event) => {
+                        Ok(event) => {
                             // The facts that say where the focus is may come
                             // after the text entered there.
                             if let Event::Composition { target, .. } = &event {
@@ -1697,7 +1846,8 @@ fn run_session<A: LiveApp>(
                             }
                             tree.dispatch(event);
                         }
-                        None => {}
+                        Err(true) => refused.add(sequence),
+                        Err(false) => {}
                     }
                     acknowledged = sequence;
                 }
@@ -1712,7 +1862,8 @@ fn run_session<A: LiveApp>(
                 watch_sent = None;
                 carets_sent.clear();
                 sealed_sent = None;
-                refused = false;
+                stopped = false;
+                refused.again();
             }
             // Only the connection still attached detaches: one replaced by a
             // resume leaves its successor attached.
@@ -1744,6 +1895,7 @@ fn run_session<A: LiveApp>(
                         after_ms,
                         sealed: Sealing::seal(sealing.as_mut(), root_snapshot(&tree), acknowledged),
                         acknowledged,
+                        refused: refused.tell(),
                     }]);
                 }
                 return;
@@ -1793,17 +1945,21 @@ fn run_session<A: LiveApp>(
             if sealed.is_some() {
                 sealed_sent.clone_from(&sealed);
             }
+            let refused = refused.tell();
             batch.push(match &mut browser {
-                _ if !changed => ServerFrame::Acknowledged { acknowledged, snapshot, sealed },
+                _ if !changed => {
+                    ServerFrame::Acknowledged { acknowledged, snapshot, sealed, refused }
+                }
                 Some(browser) => {
                     let (element, rules) = browser.shown(&view, &names);
-                    ServerFrame::Dom { element, rules, acknowledged, snapshot, sealed }
+                    ServerFrame::Dom { element, rules, acknowledged, snapshot, sealed, refused }
                 }
                 None => ServerFrame::Tree {
                     tree: Box::new(WireNode::from_node(&view)),
                     acknowledged,
                     snapshot,
                     sealed,
+                    refused,
                 },
             });
             last = Some(view);
@@ -2367,10 +2523,11 @@ impl<A: LiveApp> LiveServer<A> {
         let hello = async {
             loop {
                 match stream.next().await {
+                    Some(Ok(Message::Text(text))) if outdated(&text) => return Some(None),
                     Some(Ok(Message::Text(text))) => {
                         return match serde_json::from_str::<ClientFrame>(&text) {
-                            Ok(ClientFrame::Hello { session, secret, sealed, dom }) => {
-                                Some((session, secret, sealed, dom))
+                            Ok(ClientFrame::Hello { session, secret, sealed, dom, .. }) => {
+                                Some(Some((session, secret, sealed, dom)))
                             }
                             _ => None,
                         };
@@ -2381,19 +2538,31 @@ impl<A: LiveApp> LiveServer<A> {
             }
         };
         // A connection that says nothing gives its slot back.
-        let Ok(Some((session, secret, sealed, dom))) =
-            tokio::time::timeout(HELLO_TIMEOUT, hello).await
-        else {
+        let Ok(Some(hello)) = tokio::time::timeout(HELLO_TIMEOUT, hello).await else {
+            return;
+        };
+        let send =
+            |frame: &ServerFrame| Message::Text(serde_json::to_string(frame).unwrap_or_default());
+        let Some((session, secret, sealed, dom)) = hello else {
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
+            )]
+            let _ = sink.send(send(&ServerFrame::Outdated { protocol: LIVE_PROTOCOL })).await;
             return;
         };
         self.reap();
-        let send =
-            |frame: &ServerFrame| Message::Text(serde_json::to_string(frame).unwrap_or_default());
         // The client's own sealed state goes back as it came: only the instance
         // it moves to opens it.
         let elsewhere = |sealed| {
             let to = self.drain_to.lock().unwrap_or_else(PoisonError::into_inner).clone();
-            send(&ServerFrame::Drain { to, after_ms: 0, sealed, acknowledged: 0 })
+            send(&ServerFrame::Drain {
+                to,
+                after_ms: 0,
+                sealed,
+                acknowledged: 0,
+                refused: Vec::new(),
+            })
         };
         if self.draining.load(Ordering::SeqCst) {
             #[expect(
@@ -2456,7 +2625,8 @@ impl<A: LiveApp> LiveServer<A> {
             let _ = sink.send(Message::Close(None)).await;
             return;
         }
-        if sink.send(send(&ServerFrame::Welcome { session: id.clone(), secret })).await.is_err() {
+        let welcome = ServerFrame::Welcome { protocol: LIVE_PROTOCOL, session: id.clone(), secret };
+        if sink.send(send(&welcome)).await.is_err() {
             self.leave(&id, attachment, &commands);
             return;
         }
@@ -2497,12 +2667,14 @@ impl<A: LiveApp> LiveServer<A> {
                     let weight = Arc::clone(&room).acquire_many_owned(weight).await.ok();
                     let command = match serde_json::from_str(&text) {
                         Ok(ClientFrame::Event { event, sequence }) => {
-                            Command::Event(Some(event), sequence, weight)
+                            Command::Event(Ok(event), sequence, weight)
                         }
                         Ok(ClientFrame::Host(facts)) => Command::Host(facts, weight),
                         Ok(ClientFrame::Hello { .. }) => continue,
                         Err(_) => match unreadable_event(&text) {
-                            Some(sequence) => Command::Event(None, sequence, weight),
+                            Some(Unread { sequence, done }) => {
+                                Command::Event(Err(done), sequence, weight)
+                            }
                             None => continue,
                         },
                     };
@@ -2623,6 +2795,11 @@ struct ClientState {
     waiting: Vec<WireEvent>,
     /// How many events were refused.
     refused: u64,
+    /// How many the session took and gave to no component.
+    undelivered: u64,
+    /// Since when servers have said that they do not speak this client's
+    /// version of the wire, and whether that is to be told.
+    outdated: Option<(tokio::time::Instant, bool)>,
     /// What the host says of itself, and where the focus is; none until one
     /// of them was said.
     host: Option<HostFacts>,
@@ -2650,6 +2827,14 @@ pub const MAX_UNACKNOWLEDGED: usize = 128;
 /// past it the one before the last is not told.
 const MAX_MOVES: usize = 64;
 
+/// How long servers of an earlier build may be all there is, as in a rolling
+/// deploy, before a client says so; the browser runtime has the same.
+const OUTDATED_AFTER: Duration = Duration::from_secs(60);
+
+/// How long a client waits before it asks again after
+/// [`ServerFrame::Outdated`].
+const OUTDATED_RETRY: Duration = Duration::from_secs(5);
+
 /// The most bytes of text a client joins into one event.
 const MAX_JOINED: usize = 4096;
 
@@ -2666,11 +2851,21 @@ impl ClientState {
         self.session = Some(session);
         self.secret = Some(secret);
         self.connected = true;
+        self.outdated = None;
         self.sent = 0;
         // Its tree may be a new one.
         if self.moves.is_empty() {
             self.moves.extend(self.host.clone().map(|facts| (self.host_after, facts)));
         }
+    }
+
+    /// A server speaks only `protocol` of this wire. One of an earlier build
+    /// is on its way out: that is told only once it has lasted.
+    fn outdated(&mut self, protocol: u32) {
+        let now = tokio::time::Instant::now();
+        let (since, told) = self.outdated.unwrap_or((now, false));
+        let told = told || protocol > LIVE_PROTOCOL || now - since >= OUTDATED_AFTER;
+        self.outdated = Some((since, told));
     }
 
     /// Changes the host facts; whether that changed anything.
@@ -2706,17 +2901,21 @@ impl ClientState {
     }
 
     /// Takes what a frame answers.
-    fn answer(&mut self, Answer { acknowledged, snapshot, sealed }: Answer) {
+    fn answer(&mut self, Answer { acknowledged, snapshot, sealed, refused }: Answer) {
         self.snapshot = snapshot.map(Arc::new);
         if sealed.is_some() {
             self.sealed = sealed;
         }
-        self.acknowledge(acknowledged);
+        self.acknowledge(acknowledged, &refused);
     }
 
-    /// The server has done what was done up to `acknowledged`: there is
-    /// room for what waited.
-    fn acknowledge(&mut self, acknowledged: u64) {
+    /// The server has done what was done up to `acknowledged`, but gave those
+    /// in `refused` to no component: there is room for what waited.
+    fn acknowledge(&mut self, acknowledged: u64, refused: &[u64]) {
+        // One that is not kept any more was told of before.
+        let undelivered =
+            self.unacknowledged.iter().filter(|(sequence, _)| refused.contains(sequence)).count();
+        self.undelivered += undelivered as u64;
         self.acknowledged = self.acknowledged.max(acknowledged);
         let done = self.acknowledged;
         self.unacknowledged.retain(|(sequence, _)| *sequence > done);
@@ -2889,6 +3088,7 @@ impl LiveClient {
             let hello = {
                 let state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
                 ClientFrame::Hello {
+                    protocol: LIVE_PROTOCOL,
                     session: state.session.clone(),
                     secret: state.secret.clone(),
                     sealed: state.sealed.clone(),
@@ -2905,6 +3105,7 @@ impl LiveClient {
             let mut redirect = None;
             // Events wait for the server to say which session this is.
             let mut welcomed = false;
+            let mut outdated = false;
             'connection: loop {
                 tokio::select! {
                     () = inner.unsent.notified(), if welcomed => {
@@ -2921,7 +3122,7 @@ impl LiveClient {
                             break;
                         };
                         match serde_json::from_str::<ServerFrame>(&text) {
-                            Ok(ServerFrame::Welcome { session, secret }) => {
+                            Ok(ServerFrame::Welcome { session, secret, .. }) => {
                                 // Every event not yet acknowledged is unsent
                                 // on this connection.
                                 inner
@@ -2933,25 +3134,35 @@ impl LiveClient {
                                 welcomed = true;
                                 inner.unsent.notify_one();
                             }
-                            Ok(ServerFrame::Tree { tree, acknowledged, snapshot, sealed }) => {
-                                {
-                                    let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
-                                    state.tree = Some(*tree);
-                                    state.answer(Answer { acknowledged, snapshot, sealed });
-                                }
-                                inner.unsent.notify_one();
-                                inner.changed.send_modify(|version| *version += 1);
-                            }
-                            Ok(ServerFrame::Acknowledged { acknowledged, snapshot, sealed }) => {
+                            // What was done is kept, for a server that does.
+                            Ok(ServerFrame::Outdated { protocol }) => {
                                 inner
                                     .state
                                     .lock()
                                     .unwrap_or_else(PoisonError::into_inner)
-                                    .answer(Answer { acknowledged, snapshot, sealed });
+                                    .outdated(protocol);
+                                outdated = true;
+                                break;
+                            }
+                            Ok(ServerFrame::Tree { tree, acknowledged, snapshot, sealed, refused }) => {
+                                {
+                                    let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+                                    state.tree = Some(*tree);
+                                    state.answer(Answer { acknowledged, snapshot, sealed, refused });
+                                }
                                 inner.unsent.notify_one();
                                 inner.changed.send_modify(|version| *version += 1);
                             }
-                            Ok(ServerFrame::Drain { to, after_ms, sealed, acknowledged }) => {
+                            Ok(ServerFrame::Acknowledged { acknowledged, snapshot, sealed, refused }) => {
+                                inner
+                                    .state
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .answer(Answer { acknowledged, snapshot, sealed, refused });
+                                inner.unsent.notify_one();
+                                inner.changed.send_modify(|version| *version += 1);
+                            }
+                            Ok(ServerFrame::Drain { to, after_ms, sealed, acknowledged, refused }) => {
                                 {
                                     let mut state = inner.state.lock().unwrap_or_else(PoisonError::into_inner);
                                     // The session and secret stay: the
@@ -2961,7 +3172,7 @@ impl LiveClient {
                                     }
                                     // The sealed state includes these; the
                                     // new instance must not apply them again.
-                                    state.acknowledge(acknowledged);
+                                    state.acknowledge(acknowledged, &refused);
                                 }
                                 tokio::time::sleep(Duration::from_millis(after_ms)).await;
                                 redirect = (!to.is_empty()).then_some(to);
@@ -3001,6 +3212,8 @@ impl LiveClient {
             inner.changed.send_modify(|version| *version += 1);
             if let Some(to) = redirect {
                 url = to;
+            } else if outdated {
+                tokio::time::sleep(OUTDATED_RETRY).await;
             } else {
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
@@ -3082,6 +3295,28 @@ impl LiveClient {
     #[must_use]
     pub fn refused(&self) -> u64 {
         self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).refused
+    }
+
+    /// How many events the session took and gave to no component since the
+    /// client connected, as a click on a button that was gone by then. Nothing
+    /// on screen says so, as of [`refused`](Self::refused), and the wait of
+    /// [`now`](Self::now) ends then too. Only what a person did is counted.
+    #[must_use]
+    pub fn undelivered(&self) -> u64 {
+        self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).undelivered
+    }
+
+    /// Whether this client is of another build than its servers, which do not
+    /// speak its version of the wire ([`LIVE_PROTOCOL`]): the application
+    /// should offer an update. It is said at once of an older client, and of a
+    /// newer one after a minute, since a deploy may still be going on. The
+    /// client goes on asking, keeps what was done, and says no again once a
+    /// server has welcomed it. The wait of [`now`](Self::now) ends when this
+    /// changes.
+    #[must_use]
+    pub fn is_outdated(&self) -> bool {
+        let state = self.inner.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.outdated.is_some_and(|(_, told)| told)
     }
 
     /// The latest tree, with local echoes applied.
@@ -3506,7 +3741,7 @@ mod tests {
         commands.send(Command::Attach(1, outbound, None)).unwrap();
         settled(&commands);
         for sequence in 1..=50 {
-            commands.send(Command::Event(Some(click()), sequence, None)).unwrap();
+            commands.send(Command::Event(Ok(click()), sequence, None)).unwrap();
         }
         settled(&commands);
         let mut shown = Vec::new();
@@ -3525,7 +3760,7 @@ mod tests {
         assert_eq!(shown, [("0".to_owned(), 0), ("50".to_owned(), 50)]);
         // The last word of a drain has a place of its own, behind a batch
         // that nobody takes.
-        commands.send(Command::Event(Some(click()), 51, None)).unwrap();
+        commands.send(Command::Event(Ok(click()), 51, None)).unwrap();
         settled(&commands);
         commands.send(Command::Drain("ws://new".into(), 5)).unwrap();
         session.join().unwrap();
@@ -3541,6 +3776,32 @@ mod tests {
             ),
             "{last:?}"
         );
+    }
+
+    // The answer to a refused event waited for room, and the drain
+    // acknowledged it without a word: the next instance knows nothing of it.
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_drain_tells_of_what_no_component_was_given() {
+        let (commands, inbox) = Inbox::new();
+        let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
+        let session = std::thread::spawn(move || {
+            run_session(&Tally(0), Services::default(), None, &mut None, &Scheduler::new(), inbox);
+        });
+        commands.send(Command::Attach(1, outbound, None)).unwrap();
+        settled(&commands);
+        let gone = super::WireEvent::Click { target: "gone".into() };
+        for (sequence, event) in [(1, click()), (2, gone)] {
+            commands.send(Command::Event(Ok(event), sequence, None)).unwrap();
+        }
+        settled(&commands);
+        commands.send(Command::Drain("ws://new".into(), 5)).unwrap();
+        session.join().unwrap();
+        let last = std::iter::from_fn(|| frames.blocking_recv()).flatten().last();
+        let Some(ServerFrame::Drain { acknowledged: 2, refused, .. }) = last else {
+            panic!("{last:?}")
+        };
+        assert_eq!(refused, [2]);
     }
 
     /// Its root has a button that adds an editor, and takes it away again; the
@@ -3628,7 +3889,7 @@ mod tests {
         // It comes, goes, and another comes.
         for sequence in 1..=3 {
             let click = WireEvent::Click { target: "pay".into() };
-            commands.send(Command::Event(Some(click), sequence, None)).unwrap();
+            commands.send(Command::Event(Ok(click), sequence, None)).unwrap();
             settled(&commands);
         }
         let first = frames.blocking_recv().unwrap();
@@ -3936,7 +4197,7 @@ mod tests {
         commands.send(Command::Attach(1, before, None)).unwrap();
         commands.send(Command::Detach(None)).unwrap();
         for sequence in [1, 5] {
-            commands.send(Command::Event(Some(click()), sequence, None)).unwrap();
+            commands.send(Command::Event(Ok(click()), sequence, None)).unwrap();
         }
         commands.send(Command::Attach(2, after, None)).unwrap();
         commands.send(Command::Stop).unwrap();
@@ -4136,6 +4397,31 @@ mod tests {
         WireEvent::TextChanged { target: target.into(), value: value.into() }
     }
 
+    // Servers of an earlier build are what a deploy has for a while.
+    #[tokio::test(start_paused = true)]
+    async fn a_newer_native_client_waits_a_minute_before_it_says_so() {
+        let mut state = ClientState::default();
+        let told = |state: &ClientState| state.outdated.is_some_and(|(_, told)| told);
+        state.outdated(super::LIVE_PROTOCOL - 1);
+        tokio::time::advance(
+            super::OUTDATED_AFTER.saturating_sub(std::time::Duration::from_millis(1)),
+        )
+        .await;
+        state.outdated(super::LIVE_PROTOCOL - 1);
+        assert!(!told(&state), "a deploy may be going on");
+        tokio::time::advance(std::time::Duration::from_millis(1)).await;
+        state.outdated(super::LIVE_PROTOCOL - 1);
+        assert!(told(&state));
+        // A server of its own build, and another deploy.
+        state.welcome("session".into(), "secret".into());
+        assert!(!told(&state));
+        state.outdated(super::LIVE_PROTOCOL - 1);
+        assert!(!told(&state), "its minute is a new one");
+        // A server of a later build: at once.
+        state.outdated(super::LIVE_PROTOCOL + 1);
+        assert!(told(&state));
+    }
+
     // L7-F16
     #[test]
     fn what_was_done_in_a_session_that_is_gone_is_not_done_to_the_next() {
@@ -4177,7 +4463,7 @@ mod tests {
         // There is room again: the text goes out, in the order it was typed.
         state.welcome("first".into(), "secret".into());
         assert_eq!(state.unsent().len(), super::MAX_UNACKNOWLEDGED);
-        state.acknowledge(10_001);
+        state.acknowledge(10_001, &[]);
         let sent: Vec<_> = state.unsent().into_iter().map(|frame| format!("{frame:?}")).collect();
         assert!(sent[0].contains("Ada") && sent[1].contains("London"), "{sent:?}");
         assert_eq!((sent.len(), state.waiting.len()), (2, 0));
@@ -4461,8 +4747,8 @@ mod tests {
             assert_eq!(state.refused, 0, "a value waits");
             let live = client(state);
             assert_eq!(live.view(), Some(arrived(&screen(true))), "after {clicks} clicks");
-            live.inner.state.lock().unwrap_or_else(PoisonError::into_inner).acknowledge(1000);
-            live.inner.state.lock().unwrap_or_else(PoisonError::into_inner).acknowledge(1000);
+            live.inner.state.lock().unwrap_or_else(PoisonError::into_inner).acknowledge(1000, &[]);
+            live.inner.state.lock().unwrap_or_else(PoisonError::into_inner).acknowledge(1000, &[]);
             assert_eq!(live.view(), Some(arrived(&screen(false))), "the server refused them");
         }
     }
@@ -4561,7 +4847,7 @@ mod tests {
             format!("{:?}", tree.view())
         };
         assert!(shown().contains("on the server"), "the click is on its way");
-        live.inner.state.lock().unwrap_or_else(PoisonError::into_inner).acknowledge(1);
+        live.inner.state.lock().unwrap_or_else(PoisonError::into_inner).acknowledge(1, &[]);
         assert!(shown().contains("here with Some(Number(7))"), "{}", shown());
     }
 

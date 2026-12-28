@@ -1,0 +1,1675 @@
+{
+  "client": [
+    {
+      "dom": {
+        "flow": {
+          "t": "root"
+        },
+        "scope": "i0-"
+      },
+      "frame": "hello",
+      "protocol": 1,
+      "sealed": "c3",
+      "secret": "b2",
+      "session": "a1"
+    },
+    {
+      "frame": "hello",
+      "protocol": 1,
+      "session": null
+    },
+    {
+      "focused": "name",
+      "frame": "host",
+      "safe_area": [
+        20,
+        5,
+        30,
+        7
+      ],
+      "sizes": [
+        [
+          "chart",
+          300,
+          200
+        ]
+      ],
+      "viewport": [
+        1280,
+        720
+      ]
+    },
+    {
+      "frame": "host",
+      "safe_area": [
+        20,
+        5,
+        30,
+        7
+      ],
+      "sizes": [
+        [
+          "chart",
+          300,
+          200
+        ]
+      ],
+      "viewport": [
+        1280,
+        720
+      ]
+    },
+    {
+      "event": {
+        "event": "click",
+        "target": "2~save"
+      },
+      "frame": "event",
+      "sequence": 1
+    },
+    {
+      "event": {
+        "event": "text_changed",
+        "target": "name",
+        "value": "Ada 😀"
+      },
+      "frame": "event",
+      "sequence": 2
+    },
+    {
+      "event": {
+        "event": "toggled",
+        "on": true,
+        "target": "name"
+      },
+      "frame": "event",
+      "sequence": 3
+    },
+    {
+      "event": {
+        "event": "value_changed",
+        "target": "name",
+        "value": -3
+      },
+      "frame": "event",
+      "sequence": 4
+    },
+    {
+      "event": {
+        "event": "selection_changed",
+        "index": 1,
+        "target": "name"
+      },
+      "frame": "event",
+      "sequence": 5
+    },
+    {
+      "event": {
+        "event": "selection_changed",
+        "index": null,
+        "target": "name"
+      },
+      "frame": "event",
+      "sequence": 6
+    },
+    {
+      "event": {
+        "event": "tab_selected",
+        "index": 2,
+        "target": "name"
+      },
+      "frame": "event",
+      "sequence": 7
+    },
+    {
+      "event": {
+        "date": {
+          "day": 28,
+          "month": 12,
+          "year": 2026
+        },
+        "event": "date_changed",
+        "target": "name"
+      },
+      "frame": "event",
+      "sequence": 8
+    },
+    {
+      "event": {
+        "event": "visible_range_changed",
+        "first": 40,
+        "last_exclusive": 60,
+        "target": "name"
+      },
+      "frame": "event",
+      "sequence": 9
+    },
+    {
+      "event": {
+        "event": "key_down",
+        "key": {
+          "Character": "s"
+        },
+        "modifiers": {
+          "alt": false,
+          "ctrl": true,
+          "meta": false,
+          "shift": false
+        },
+        "target": "name"
+      },
+      "frame": "event",
+      "sequence": 10
+    },
+    {
+      "event": {
+        "event": "key_down",
+        "key": {
+          "Character": "s"
+        },
+        "modifiers": {
+          "alt": false,
+          "ctrl": true,
+          "meta": false,
+          "shift": false
+        },
+        "target": null
+      },
+      "frame": "event",
+      "sequence": 11
+    },
+    {
+      "event": {
+        "action": "invoke",
+        "element": "bar-1",
+        "event": "accessibility_action",
+        "target": "chart"
+      },
+      "frame": "event",
+      "sequence": 12
+    },
+    {
+      "event": {
+        "composition": "Started",
+        "event": "composition",
+        "target": "editor"
+      },
+      "frame": "event",
+      "sequence": 13
+    },
+    {
+      "event": {
+        "composition": {
+          "Updated": {
+            "cursor": 1,
+            "text": "に"
+          }
+        },
+        "event": "composition",
+        "target": "editor"
+      },
+      "frame": "event",
+      "sequence": 14
+    },
+    {
+      "event": {
+        "composition": {
+          "Committed": {
+            "text": "日本"
+          }
+        },
+        "event": "composition",
+        "target": "editor"
+      },
+      "frame": "event",
+      "sequence": 15
+    },
+    {
+      "event": {
+        "composition": "Cancelled",
+        "event": "composition",
+        "target": "editor"
+      },
+      "frame": "event",
+      "sequence": 16
+    }
+  ],
+  "names": {
+    "AccessibilityRole": [
+      "Alert",
+      "Button",
+      "Canvas",
+      "Cell",
+      "CheckBox",
+      "ComboBox",
+      "Dialog",
+      "Group",
+      "Heading",
+      "Image",
+      "Label",
+      "Link",
+      "List",
+      "ListItem",
+      "Menu",
+      "MenuItem",
+      "None",
+      "ProgressBar",
+      "RadioButton",
+      "ScrollView",
+      "Separator",
+      "Slider",
+      "SpinButton",
+      "Status",
+      "Tab",
+      "TabList",
+      "TabPanel",
+      "Table",
+      "TextInput",
+      "Toolbar",
+      "Tree",
+      "TreeItem"
+    ],
+    "Alignment": [
+      "Center",
+      "End",
+      "Start",
+      "Stretch"
+    ],
+    "Axis": [
+      "Horizontal",
+      "Vertical"
+    ],
+    "Control": [
+      "Checkbox",
+      "DatePicker",
+      "Image",
+      "Link",
+      "ListBox",
+      "MultilineText",
+      "Progress",
+      "Radio",
+      "Select",
+      "Separator",
+      "Slider",
+      "Spinner",
+      "Toggle"
+    ],
+    "Cursor": [
+      "Crosshair",
+      "Default",
+      "Help",
+      "Move",
+      "NotAllowed",
+      "Pointer",
+      "Progress",
+      "ResizeHorizontal",
+      "ResizeVertical",
+      "Text",
+      "Wait"
+    ],
+    "ItemExtent": [
+      "Estimated",
+      "Fixed"
+    ],
+    "KeyCode": [
+      "ArrowDown",
+      "ArrowLeft",
+      "ArrowRight",
+      "ArrowUp",
+      "Backspace",
+      "Character",
+      "Delete",
+      "End",
+      "Enter",
+      "Escape",
+      "Function",
+      "Home",
+      "Insert",
+      "PageDown",
+      "PageUp",
+      "Space",
+      "Tab",
+      "Unknown"
+    ],
+    "LayoutDirection": [
+      "Ltr",
+      "Rtl"
+    ],
+    "Overflow": [
+      "Clip",
+      "Scroll",
+      "Visible"
+    ],
+    "SizeMode": [
+      "Auto",
+      "Fill",
+      "Fixed"
+    ],
+    "Track": [
+      "Auto",
+      "Fixed",
+      "Fraction"
+    ],
+    "WireGesturePolicy": [
+      "defer_to_host",
+      "exclusive",
+      "simultaneous"
+    ],
+    "WireWant": [
+      "drop_target",
+      "gamepad",
+      "gestures",
+      "pointer",
+      "wheel"
+    ]
+  },
+  "nodes": [
+    {
+      "disabled": false,
+      "focusable": false,
+      "hidden": false,
+      "key": "title",
+      "kind": "label",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "Label",
+      "text": "Notes"
+    },
+    {
+      "disabled": true,
+      "focusable": true,
+      "hidden": false,
+      "key": "save",
+      "kind": "button",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "Button",
+      "text": "Save"
+    },
+    {
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "name",
+      "kind": "text_input",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "TextInput",
+      "value": "Ada"
+    },
+    {
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "pin",
+      "kind": "text_input",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "masked": true,
+      "opacity": 1.0,
+      "role": "TextInput",
+      "value": "1234"
+    },
+    {
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "tabs",
+      "kind": "tab_bar",
+      "labels": [
+        "One",
+        "Two"
+      ],
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "TabList",
+      "selected": 1
+    },
+    {
+      "disabled": false,
+      "focusable": false,
+      "hidden": false,
+      "key": "drawing",
+      "kind": "canvas",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "Canvas"
+    },
+    {
+      "disabled": false,
+      "focusable": false,
+      "hidden": false,
+      "key": "view",
+      "kind": "surface",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "Group"
+    },
+    {
+      "disabled": false,
+      "focusable": false,
+      "foreign": "month-calendar",
+      "hidden": false,
+      "key": "date",
+      "kind": "foreign",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "Group"
+    },
+    {
+      "children": [
+        {
+          "disabled": false,
+          "focusable": false,
+          "hidden": false,
+          "item_index": 4,
+          "key": "item",
+          "kind": "label",
+          "layout": {
+            "align_self": null,
+            "constraints": {
+              "max_height": null,
+              "max_width": null,
+              "min_height": 0,
+              "min_width": 0
+            },
+            "direction": null,
+            "grid": null,
+            "height": "Auto",
+            "margin": {
+              "bottom": 0,
+              "end": 0,
+              "start": 0,
+              "top": 0
+            },
+            "width": "Fill"
+          },
+          "opacity": 1.0,
+          "role": "Label",
+          "text": "Milk"
+        }
+      ],
+      "disabled": false,
+      "focusable": false,
+      "hidden": false,
+      "key": "list",
+      "kind": "column",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "Group",
+      "style": {
+        "align_items": "Stretch",
+        "gap": 12,
+        "overflow": "Clip",
+        "padding": {
+          "bottom": 24,
+          "end": 24,
+          "start": 24,
+          "top": 24
+        }
+      }
+    },
+    {
+      "children": [
+        {
+          "disabled": false,
+          "focusable": false,
+          "hidden": false,
+          "key": "row-0",
+          "kind": "label",
+          "layout": {
+            "align_self": null,
+            "constraints": {
+              "max_height": null,
+              "max_width": null,
+              "min_height": 0,
+              "min_width": 0
+            },
+            "direction": null,
+            "grid": null,
+            "height": "Auto",
+            "margin": {
+              "bottom": 0,
+              "end": 0,
+              "start": 0,
+              "top": 0
+            },
+            "width": "Fill"
+          },
+          "opacity": 1.0,
+          "role": "Label",
+          "text": "0"
+        }
+      ],
+      "disabled": false,
+      "focusable": false,
+      "hidden": false,
+      "key": "rows",
+      "kind": "column",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Fill",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "Group",
+      "style": {
+        "align_items": "Stretch",
+        "gap": 0,
+        "overflow": "Scroll",
+        "padding": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        }
+      },
+      "virtualization": {
+        "axis": "Vertical",
+        "extent": {
+          "Fixed": 24
+        },
+        "item_count": 1000,
+        "overscan": 2
+      }
+    },
+    {
+      "children": [],
+      "disabled": false,
+      "focusable": false,
+      "grid": {
+        "columns": [
+          {
+            "Fixed": 120
+          },
+          {
+            "Fraction": 1
+          }
+        ],
+        "gap": 0,
+        "padding": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "rows": []
+      },
+      "hidden": false,
+      "key": "form",
+      "kind": "column",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "Group",
+      "style": {
+        "align_items": "Stretch",
+        "gap": 0,
+        "overflow": "Clip",
+        "padding": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        }
+      }
+    },
+    {
+      "children": [
+        {
+          "disabled": false,
+          "focusable": false,
+          "hidden": false,
+          "key": "left",
+          "kind": "label",
+          "layout": {
+            "align_self": null,
+            "constraints": {
+              "max_height": null,
+              "max_width": null,
+              "min_height": 0,
+              "min_width": 0
+            },
+            "direction": null,
+            "grid": null,
+            "height": "Auto",
+            "margin": {
+              "bottom": 0,
+              "end": 0,
+              "start": 0,
+              "top": 0
+            },
+            "width": "Fill"
+          },
+          "opacity": 1.0,
+          "role": "Label",
+          "text": "L"
+        },
+        {
+          "disabled": false,
+          "focusable": false,
+          "hidden": true,
+          "key": "right",
+          "kind": "label",
+          "layout": {
+            "align_self": null,
+            "constraints": {
+              "max_height": null,
+              "max_width": null,
+              "min_height": 0,
+              "min_width": 0
+            },
+            "direction": null,
+            "grid": null,
+            "height": "Auto",
+            "margin": {
+              "bottom": 0,
+              "end": 0,
+              "start": 0,
+              "top": 0
+            },
+            "width": "Fill"
+          },
+          "opacity": 1.0,
+          "role": "Label",
+          "text": "R"
+        }
+      ],
+      "disabled": false,
+      "focusable": false,
+      "hidden": false,
+      "key": "bar",
+      "kind": "row",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "Group",
+      "style": {
+        "align_items": "Stretch",
+        "gap": 12,
+        "overflow": "Clip",
+        "padding": {
+          "bottom": 24,
+          "end": 24,
+          "start": 24,
+          "top": 24
+        }
+      }
+    },
+    {
+      "control": {
+        "Checkbox": {
+          "checked": true,
+          "label": "I agree"
+        }
+      },
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "agree",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "name": "I agree",
+      "opacity": 1.0,
+      "role": "CheckBox"
+    },
+    {
+      "control": {
+        "Radio": {
+          "label": "Small",
+          "selected": false
+        }
+      },
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "small",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "name": "Small",
+      "opacity": 1.0,
+      "role": "RadioButton"
+    },
+    {
+      "control": {
+        "Toggle": {
+          "label": "Wi-Fi",
+          "on": true
+        }
+      },
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "wifi",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "name": "Wi-Fi",
+      "opacity": 1.0,
+      "role": "CheckBox"
+    },
+    {
+      "control": {
+        "Slider": {
+          "max": 100,
+          "min": 0,
+          "value": 10
+        }
+      },
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "volume",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "Slider"
+    },
+    {
+      "control": {
+        "Progress": {
+          "percent": 40
+        }
+      },
+      "disabled": false,
+      "focusable": false,
+      "hidden": false,
+      "key": "loaded",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "ProgressBar"
+    },
+    {
+      "control": {
+        "Progress": {
+          "percent": null
+        }
+      },
+      "disabled": false,
+      "focusable": false,
+      "hidden": false,
+      "key": "waiting",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "ProgressBar"
+    },
+    {
+      "control": {
+        "Select": {
+          "options": [
+            "S",
+            "M"
+          ],
+          "selected": 0
+        }
+      },
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "size",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "ComboBox"
+    },
+    {
+      "control": {
+        "ListBox": {
+          "items": [
+            "Red",
+            "Blue"
+          ],
+          "selected": null
+        }
+      },
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "colour",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "List"
+    },
+    {
+      "control": {
+        "DatePicker": {
+          "date": {
+            "day": 28,
+            "month": 12,
+            "year": 2026
+          }
+        }
+      },
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "due",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "TextInput"
+    },
+    {
+      "control": {
+        "Spinner": {
+          "max": 99,
+          "min": 0,
+          "value": 1
+        }
+      },
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "count",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "SpinButton"
+    },
+    {
+      "control": "Separator",
+      "disabled": false,
+      "focusable": false,
+      "hidden": false,
+      "key": "line",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "Separator"
+    },
+    {
+      "control": {
+        "Link": {
+          "text": "More"
+        }
+      },
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "more",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "name": "More",
+      "opacity": 1.0,
+      "role": "Link"
+    },
+    {
+      "control": {
+        "MultilineText": {
+          "value": "one\ntwo"
+        }
+      },
+      "disabled": false,
+      "focusable": true,
+      "hidden": false,
+      "key": "text",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "TextInput"
+    },
+    {
+      "control": {
+        "Image": {
+          "image": {
+            "height": 1,
+            "pixels": [
+              1,
+              2,
+              3,
+              255
+            ],
+            "premultiplied": false,
+            "width": 1
+          }
+        }
+      },
+      "disabled": false,
+      "focusable": false,
+      "hidden": false,
+      "key": "photo",
+      "kind": "control",
+      "layout": {
+        "align_self": null,
+        "constraints": {
+          "max_height": null,
+          "max_width": null,
+          "min_height": 0,
+          "min_width": 0
+        },
+        "direction": null,
+        "grid": null,
+        "height": "Auto",
+        "margin": {
+          "bottom": 0,
+          "end": 0,
+          "start": 0,
+          "top": 0
+        },
+        "width": "Fill"
+      },
+      "opacity": 1.0,
+      "role": "Image"
+    },
+    {
+      "children": [],
+      "command": "save",
+      "cursor": "NotAllowed",
+      "description": "What it is",
+      "disabled": true,
+      "focusable": true,
+      "hidden": true,
+      "input": {
+        "policy": "simultaneous",
+        "wants": [
+          "pointer",
+          "wheel",
+          "gestures",
+          "drop_target",
+          "gamepad"
+        ]
+      },
+      "item_index": 9,
+      "key": "7~full",
+      "kind": "row",
+      "layout": {
+        "align_self": "End",
+        "constraints": {
+          "max_height": 300,
+          "max_width": 200,
+          "min_height": 20,
+          "min_width": 10
+        },
+        "direction": "Rtl",
+        "grid": {
+          "column": 2,
+          "column_span": 4,
+          "row": 1,
+          "row_span": 3
+        },
+        "height": "Fill",
+        "margin": {
+          "bottom": 3,
+          "end": 2,
+          "start": 4,
+          "top": 1
+        },
+        "width": {
+          "Fixed": 120
+        }
+      },
+      "name": "Name",
+      "opacity": 0.5,
+      "role": {
+        "Heading": {
+          "level": 2
+        }
+      },
+      "shared_id": "hero",
+      "style": {
+        "align_items": "Center",
+        "gap": 8,
+        "overflow": "Scroll",
+        "padding": {
+          "bottom": 3,
+          "end": 2,
+          "start": 4,
+          "top": 1
+        }
+      },
+      "virtualization": {
+        "axis": "Horizontal",
+        "extent": {
+          "Estimated": 30
+        },
+        "item_count": 50,
+        "overscan": 3
+      }
+    }
+  ],
+  "server": [
+    {
+      "frame": "welcome",
+      "protocol": 1,
+      "secret": "b2",
+      "session": "a1"
+    },
+    {
+      "frame": "outdated",
+      "protocol": 1
+    },
+    {
+      "acknowledged": 7,
+      "frame": "tree",
+      "refused": [
+        6,
+        7
+      ],
+      "sealed": "c3",
+      "snapshot": {
+        "count": 1
+      },
+      "tree": {
+        "disabled": false,
+        "focusable": false,
+        "hidden": false,
+        "key": "title",
+        "kind": "label",
+        "layout": {
+          "align_self": null,
+          "constraints": {
+            "max_height": null,
+            "max_width": null,
+            "min_height": 0,
+            "min_width": 0
+          },
+          "direction": null,
+          "grid": null,
+          "height": "Auto",
+          "margin": {
+            "bottom": 0,
+            "end": 0,
+            "start": 0,
+            "top": 0
+          },
+          "width": "Fill"
+        },
+        "opacity": 1.0,
+        "role": "Label",
+        "text": "Notes"
+      }
+    },
+    {
+      "acknowledged": 0,
+      "frame": "tree",
+      "snapshot": null,
+      "tree": {
+        "disabled": false,
+        "focusable": false,
+        "hidden": false,
+        "key": "title",
+        "kind": "label",
+        "layout": {
+          "align_self": null,
+          "constraints": {
+            "max_height": null,
+            "max_width": null,
+            "min_height": 0,
+            "min_width": 0
+          },
+          "direction": null,
+          "grid": null,
+          "height": "Auto",
+          "margin": {
+            "bottom": 0,
+            "end": 0,
+            "start": 0,
+            "top": 0
+          },
+          "width": "Fill"
+        },
+        "opacity": 1.0,
+        "role": "Label",
+        "text": "Notes"
+      }
+    },
+    {
+      "acknowledged": 7,
+      "element": {
+        "a": [
+          [
+            "id",
+            "i0-title"
+          ]
+        ],
+        "c": [
+          "Notes"
+        ],
+        "t": "div"
+      },
+      "frame": "dom",
+      "refused": [
+        6,
+        7
+      ],
+      "rules": [
+        [
+          "a",
+          ".a{color:red}"
+        ]
+      ],
+      "sealed": "c3",
+      "snapshot": {
+        "count": 1
+      }
+    },
+    {
+      "acknowledged": 0,
+      "element": {
+        "a": [
+          [
+            "id",
+            "i0-title"
+          ]
+        ],
+        "c": [
+          "Notes"
+        ],
+        "t": "div"
+      },
+      "frame": "dom",
+      "rules": [],
+      "snapshot": null
+    },
+    {
+      "acknowledged": 8,
+      "frame": "acknowledged",
+      "refused": [
+        8
+      ],
+      "sealed": "c3",
+      "snapshot": {
+        "count": 1
+      }
+    },
+    {
+      "acknowledged": 9,
+      "frame": "acknowledged",
+      "snapshot": null
+    },
+    {
+      "frame": "watch",
+      "keys": [
+        "chart"
+      ]
+    },
+    {
+      "area": [
+        4,
+        20,
+        1,
+        16
+      ],
+      "frame": "caret",
+      "target": "editor"
+    },
+    {
+      "frame": "shortcuts",
+      "keys": [
+        [
+          {
+            "Character": "s"
+          },
+          {
+            "alt": false,
+            "ctrl": true,
+            "meta": false,
+            "shift": false
+          }
+        ]
+      ]
+    },
+    {
+      "acknowledged": 9,
+      "after_ms": 250,
+      "frame": "drain",
+      "refused": [
+        9
+      ],
+      "sealed": "c3",
+      "to": "wss://b.example/live"
+    },
+    {
+      "acknowledged": 0,
+      "after_ms": 0,
+      "frame": "drain",
+      "sealed": null,
+      "to": ""
+    }
+  ]
+}

@@ -161,6 +161,12 @@ async fn until(what: &str, check: impl Fn() -> bool) {
     }
 }
 
+/// What `future` gives, or a failure that says what it waited for.
+async fn within<T>(what: &str, future: impl std::future::Future<Output = T>) -> T {
+    let given = tokio::time::timeout(Duration::from_secs(10), future).await;
+    given.unwrap_or_else(|_| panic!("timed out waiting for {what}"))
+}
+
 /// The key every instance of the test deployment seals state with.
 fn sealer() -> rustnative_server::auth::session::Sealer {
     rustnative_server::auth::session::Sealer::new(&rustnative_server::config::Secret::new([7; 32]))
@@ -233,8 +239,9 @@ async fn a_frame_the_client_cannot_read_still_answers_its_events() {
     use tokio_tungstenite::tungstenite::Message;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap()));
-    let (stream, _) = listener.accept().await.unwrap();
-    let mut server = tokio_tungstenite::accept_async(stream).await.unwrap();
+    let (stream, _) = within("the client to connect", listener.accept()).await.unwrap();
+    let shaken = tokio_tungstenite::accept_async(stream);
+    let mut server = within("the client's handshake", shaken).await.unwrap();
     let tree = WireNode::from_node(&Node::text_input("name", ""));
     for frame in [
         json!({ "frame": "welcome", "session": "one", "secret": "s" }),
@@ -245,13 +252,16 @@ async fn a_frame_the_client_cannot_read_still_answers_its_events() {
     until("the first tree", || label(&client, "name").is_some()).await;
     client.send(&Event::TextChanged { target: NodeId::from_key("name"), value: "Ada".into() });
     assert_eq!(label(&client, "name").as_deref(), Some("Ada"));
-    let sequence = loop {
-        let Message::Text(text) = server.next().await.unwrap().unwrap() else { continue };
-        let frame: Value = serde_json::from_str(&text).unwrap();
-        if frame["frame"] == "event" {
-            break frame["sequence"].clone();
+    let event = async {
+        loop {
+            let Message::Text(text) = server.next().await.unwrap().unwrap() else { continue };
+            let frame: Value = serde_json::from_str(&text).unwrap();
+            if frame["frame"] == "event" {
+                break frame["sequence"].clone();
+            }
         }
     };
+    let sequence = within("the client to send what was typed", event).await;
     let later = json!({
         "frame": "tree", "tree": { "key": "name", "kind": "hologram" },
         "acknowledged": sequence, "snapshot": { "name": "" },

@@ -470,6 +470,102 @@ process.stdout.write(JSON.stringify(error));
     assert_eq!(rustnative_web::runtime::RUNTIME_WASM_JS.matches("JSON.parse(").count(), 0);
 }
 
+// The page's side of the Live wire's frozen shapes (`docs/formats.md`), which
+// rustnative-sync's `live_wire_v1_still_reads_and_writes_the_same` holds the
+// server to: it sends each event as the file has it, and acts on each frame.
+#[test]
+fn a_page_speaks_the_live_wire_as_it_is_frozen() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+import { readFileSync } from "node:fs";
+const { client, server } = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const told = [];
+globalThis.CSSStyleSheet = class { cssRules = []; insertRule() {} replaceSync() {} };
+globalThis.location = new URL("https://example.test/");
+globalThis.CustomEvent = class { constructor(type, { detail } = {}) { Object.assign(this, { type, detail }); } };
+globalThis.document = { dispatchEvent: ({ type }) => { told.push(type); }, documentElement: { setAttribute: (name) => { told.push(name); } }, adoptedStyleSheets: [], getElementById: () => null, activeElement: null };
+let socket;
+globalThis.WebSocket = class { constructor() { socket = this; this.readyState = 1; } send(text) { this.sent = JSON.parse(text); } close() {} };
+const root = { contains: () => false };
+const make = () => {
+  const island = new rn.LiveIsland({ i: 0, url: "/live", flow: { t: "root" } }, root);
+  for (const name of ["reportHost", "observe", "show", "putBack", "takeOver", "later"]) island[name] = () => {};
+  return island;
+};
+const wrong = [];
+const same = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) wrong.push([what, got, want]); };
+const sorted = (value) => value && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.keys(value).sort().map((key) => [key, sorted(value[key])])) : value;
+
+// The hello, with a session to resume and without: what is absent is `null`.
+for (const hello of client.filter(({ frame }) => frame === "hello")) {
+  const island = make();
+  for (const name of ["session", "secret", "sealed"]) island[name] = hello[name] ?? null;
+  island.connect();
+  socket.onopen();
+  const want = { secret: null, sealed: null, ...hello, dom: hello.dom ?? { scope: "i0-", flow: { t: "root" } } };
+  same("hello", sorted(socket.sent), sorted(want));
+}
+
+// The events, each from what the framework calls it.
+const island = make();
+island.connect();
+const [shortcuts] = server.filter(({ frame }) => frame === "shortcuts");
+const seen = new Set();
+for (const { event, sequence } of client.filter(({ frame }) => frame === "event")) {
+  const { event: name, first, last_exclusive, ...fields } = event;
+  const type = name.replace(/(^|_)([a-z])/g, (all, before, letter) => letter.toUpperCase());
+  const range = first === undefined ? undefined : { first, last_exclusive };
+  let sent = null;
+  island.send = (what) => { sent = what; };
+  island.shortcuts = shortcuts.keys;
+  const text = event.composition?.Committed?.text;
+  if (text) island.dispatch({ type: "TextInput", target: event.target, text });
+  else island.dispatch({ type, ...fields, ...(range && { range }) }, type === "KeyDown" ? { preventDefault() {} } : undefined);
+  same(`event ${sequence}`, sorted(sent), sorted(event));
+  seen.add(name);
+}
+delete island.send;
+
+// The frames, each by what it does.
+const does = {
+  welcome: (island, frame) => [island.session, island.secret, island.welcomed, frame.session, frame.secret, true],
+  // Remembered since when, and not told yet: `rn.js` and the server are of one version here.
+  outdated: (island) => [typeof island.outdated, told.length, "number", 0],
+  dom: (island, frame) => [island.shown, island.snapshot, island.sealed, frame.element, frame.snapshot, frame.sealed ?? null],
+  acknowledged: (island, frame) => [island.unacknowledged.length, island.snapshot, island.sealed, 0, frame.snapshot, frame.sealed ?? null],
+  watch: (island, frame) => [island.watched, frame.keys],
+  caret: (island, frame) => [island.carets.get(frame.target), frame.area],
+  shortcuts: (island, frame) => [island.shortcuts, frame.keys],
+  drain: (island, frame) => [island.sealed, island.spec.url, frame.sealed, frame.to || "/live"],
+};
+const unread = [];
+for (const frame of server) {
+  const act = does[frame.frame];
+  if (!act) { unread.push(frame.frame); continue; }
+  const island = make();
+  island.connect();
+  island.edit = () => {};
+  told.length = 0;
+  island.unacknowledged = [[{ event: "click", target: "pay" }, frame.acknowledged ?? 0]];
+  island.receive(frame);
+  const both = act(island, frame);
+  same(frame.frame, both.slice(0, both.length / 2), both.slice(both.length / 2));
+  same(`${frame.frame} refuses`, told.includes("rn:live-refused"), Boolean(frame.refused?.includes(frame.acknowledged)));
+}
+process.stdout.write(JSON.stringify([wrong, [...new Set(unread)], seen.size]));
+"#;
+    let frozen: Value = serde_json::from_str(include_str!(
+        "../../rustnative-sync/tests/fixtures/formats/live-wire-v1.json"
+    ))
+    .unwrap();
+    // A browser is sent elements, and never the tree.
+    assert_eq!(run_node(script, &frozen), json!([[], ["tree"], 11]));
+}
+
 // U41 landing merge: the session's first tree put its own value back into a
 // masked field the person had emptied, which looks as if it held none.
 #[test]

@@ -365,6 +365,7 @@ fn live() {
         let url = format!("ws://{}", listener.local_addr().or_fail("read the address"));
         tokio::spawn(Arc::clone(&server).serve(listener));
         let hello = serde_json::to_string(&ClientFrame::Hello {
+            protocol: rustnative_sync::live::LIVE_PROTOCOL,
             session: None,
             secret: None,
             sealed: None,

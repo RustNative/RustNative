@@ -105,13 +105,14 @@ origin is refused).
 
 | Frame | From | Fields |
 |---|---|---|
-| `hello` | browser | `session` (to resume, or `null`), `secret` (the session's, from its `welcome`), `sealed` (the last sealed state, to start from if the server no longer has the session), `dom` (`{scope, flow}`: send elements) |
+| `hello` | browser | `protocol` (the version of these frames the browser speaks, 1; absent: 0), `session` (to resume, or `null`), `secret` (the session's, from its `welcome`), `sealed` (the last sealed state, to start from if the server no longer has the session), `dom` (`{scope, flow}`: send elements) |
 | `event` | browser | `event` (`click`, `text_changed`, `toggled`, `value_changed`, `selection_changed`, `tab_selected`, `date_changed`, `visible_range_changed`, `key_down` for a declared shortcut, and `Backspace` in a node that draws its own text, `accessibility_action`, `composition` (`"Started"`, `{"Updated": {text, cursor}}`, `{"Committed": {text}}` or `"Cancelled"`: text entered in a node that draws its own), with `target` the element id without the scope), `sequence` |
-| `welcome` | server | `session`, `secret` (a resume must present it) |
+| `welcome` | server | `protocol` (the server's), `session`, `secret` (a resume must present it) |
+| `outdated` | server | `protocol`: the server does not speak the browser's version, and closes the connection |
 | `dom` | server | `element` (the subtree's element), `rules` (the `(class, rule)` pairs it needs), `acknowledged` (the last event applied), `snapshot` (what `LiveApp::handoff` gives `Auto` mode's client module, `null` by default; never read back), `sealed` |
-| `acknowledged` | server | `acknowledged`, `snapshot`, `sealed`: events were applied and the subtree looks as it did. Here and in `dom`, `sealed` is absent while it is the one this connection was sent last |
+| `acknowledged` | server | `acknowledged`, `snapshot`, `sealed`: events were applied and the subtree looks as it did. Here and in `dom`, `sealed` is absent while it is the one this connection was sent last, and `refused` has the numbers of events that were taken and given to no component |
 | `caret` | server | `target`, `area` (`[left, top, width, height]` in the node): where a node that draws its own text draws the text being typed. Sent when it changes, and again on every connection |
-| `drain` | server | `to`, `after_ms`, `sealed`, `acknowledged`: this instance is going away |
+| `drain` | server | `to`, `after_ms`, `sealed`, `acknowledged`, `refused` (as in `acknowledged`): this instance is going away |
 
 A `host` frame is sent in its place among the events: every move of the focus
 is one, and those of a time without a connection (the last 64) come after the
@@ -156,12 +157,40 @@ progress and a number or date typed in part; then the control shows what the
 server says, its old value if the server refused the new one. (A tab bar is
 the exception: its page is the server's, so the tab changes with it.)
 
+### Versions of the frames
+
+`protocol` is one number for the frames, the events and the tree a native
+client is sent. A new frame, a new kind of event or a new optional field does
+not raise it: each side passes over what it does not know, and an event the
+server cannot read is answered as refused. A shape that changes raises it, and
+so does a new kind of node or a new name in the tree (a role, a control, a
+cursor), since an older native client reads nothing of a tree that has one. A
+server goes on speaking the version before, with only what that version has, so
+that a page from before a deploy goes on.
+
+A page that gets `outdated` stands as after a lost connection: it fires
+`rn:live-disconnected`, keeps what was done, and asks again, after 5 s at the
+most. If its version is the older one it also marks the page
+(`data-rn-update`) and fires `rn:live-outdated`, once, for the application to
+offer a reload. If it is the newer one, some servers have yet to be replaced,
+and it says so only after a minute; the mark stays when a server then speaks
+with it after all, because the service worker's own update sets the same one,
+and a reload that is offered then does no harm but was not needed. The runtime never reloads the page for
+this, since a reload starts a Live session afresh, as pressing F5 does: neither
+the session's secret nor its sealed state is ever kept in the browser's storage.
+
+### What is refused
+
 At most 128 events are kept. Past that, the last value of each control (and
 the last visible range of each list) waits and goes out as events are
 acknowledged, so no input is lost, and anything else (a click) is refused:
 the runtime dispatches `rn:live-refused` on the document, with
 `{island, event, target}` and never a value, and in development warns in the
-console. Nothing on the screen says so by itself, so an application whose
+console. It does the same for an event the server took and gave to no component:
+one it could not read, or whose node was gone by then, as a late click's. Only of
+what a person did: the ranges a list tells and a composition without text are
+not told of. An event that a component was given and ignored is not refused.
+Nothing on the screen says so by itself, so an application whose
 clicks matter should listen and show it. Within the grace period the session is still
 there. An id without its secret resumes nothing: the connection gets
 a fresh session. `sealed` is AES-256-GCM under the deployment's key, bound

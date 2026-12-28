@@ -183,7 +183,7 @@ impl Talk {
 
     fn event(&mut self, event: WireEvent) {
         self.events += 1;
-        self.tell(Command::Event(Some(event), self.events, None));
+        self.tell(Command::Event(Ok(event), self.events, None));
     }
 
     fn click(&mut self, target: &str) {

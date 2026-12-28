@@ -1890,6 +1890,59 @@ fn a_live_page_resends_to_its_own_session_only_and_keeps_a_bounded_queue() {
     assert_eq!(first, json!({ "event": "text_changed", "target": "name", "value": "Ada" }));
 }
 
+// The version of the Live wire: a page that no server speaks with stands as
+// after a lost connection, with all that was done, and says that there is
+// another build. It never reloads by itself.
+#[test]
+fn an_outdated_live_page_says_so_keeps_what_was_done_and_goes_on_asking() {
+    let Some(site) =
+        Site::start("an_outdated_live_page_says_so_keeps_what_was_done_and_goes_on_asking")
+    else {
+        return;
+    };
+    let page = live(&site);
+    page.eval(
+        "globalThis.mine = true; globalThis.told = []; \
+         for (const type of ['rn:live-outdated', 'rn:live-disconnected', 'rn:live-refused']) \
+           document.addEventListener(type, ({ detail }) => told.push([type, detail.event, detail.target])); \
+         globalThis.updates = () => document.documentElement.hasAttribute('data-rn-update'); \
+         globalThis.outdated = async (protocol) => { const count = sockets.length; \
+           sockets.at(-1).say({ frame: 'outdated', protocol }); sockets.at(-1).close(); \
+           while (sockets.length === count || !sockets.at(-1).sent.length) await new Promise((done) => setTimeout(done, 5)); };",
+    )
+    .unwrap();
+    assert_eq!(page.eval("sockets[0].sent[0].protocol").unwrap(), 1);
+    page.eval("welcome('one'); tree(0, null)").unwrap();
+    click(&page, "pay");
+    // Servers of an earlier build, for a while: a rolling deploy.
+    page.eval("outdated(0)").unwrap();
+    assert_eq!(
+        page.eval("[told.splice(0), updates()]").unwrap(),
+        json!([[["rn:live-disconnected", null, null]], false])
+    );
+    page.eval("globalThis.now = Date.now; Date.now = () => now() + 61000").unwrap();
+    page.eval("outdated(0)").unwrap();
+    let said = json!([["rn:live-outdated", null, null], ["rn:live-disconnected", null, null]]);
+    assert_eq!(page.eval("[told.splice(0), updates()]").unwrap(), json!([said, true]));
+    // Once, until a server speaks with it.
+    page.eval("outdated(0)").unwrap();
+    assert_eq!(page.eval("told.splice(0)").unwrap(), json!([["rn:live-disconnected", null, null]]));
+    page.eval("Date.now = now; welcome('one')").unwrap();
+    assert_eq!(page.eval("sent()").unwrap(), json!([{ "event": "click", "target": "pay" }]));
+    // A server of a later build: at once.
+    page.eval("document.documentElement.removeAttribute('data-rn-update')").unwrap();
+    page.eval("outdated(2)").unwrap();
+    assert_eq!(page.eval("[told.splice(0), updates()]").unwrap(), json!([said, true]));
+    assert_eq!(page.eval("[mine, sockets.at(-1).sent[0].session]").unwrap(), json!([true, "one"]));
+    // Nothing came of the click: the page hears which one, once.
+    page.eval("welcome('one')").unwrap();
+    page.eval("sockets.at(-1).say({ frame: 'acknowledged', acknowledged: 1, snapshot: null, refused: [1] })")
+        .unwrap();
+    page.eval("sockets.at(-1).say({ frame: 'acknowledged', acknowledged: 1, snapshot: null, refused: [1] })")
+        .unwrap();
+    assert_eq!(page.eval("told").unwrap(), json!([["rn:live-refused", "click", "pay"]]));
+}
+
 // L7-F32: a live island hears what a client island hears.
 #[test]
 fn a_live_page_sends_choices_tabs_and_radios_under_their_own_keys() {

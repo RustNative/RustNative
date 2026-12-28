@@ -43,6 +43,12 @@
 //! - `live::LiveServer::accept` and `accept_from` take the upgraded connection
 //!   (`AsyncRead + AsyncWrite`), and not a `WebSocketStream` on it: the server
 //!   bounds its writes and what it reads itself (L9-F4).
+//! - The Live wire has a version (`live::LIVE_PROTOCOL`): `ClientFrame::Hello`
+//!   and `ServerFrame::Welcome` have a field `protocol`, which code that builds
+//!   one sets, and `ServerFrame::Outdated` is a new variant. `Tree`, `Dom` and
+//!   `Acknowledged` have `refused`, the numbers of events that no component was
+//!   given; `LiveClient::undelivered` counts them, and
+//!   `LiveClient::is_outdated` says that the servers are of another build.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

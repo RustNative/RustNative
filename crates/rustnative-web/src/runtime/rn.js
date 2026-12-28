@@ -3859,6 +3859,10 @@ export class LiveIsland extends Host {
     this.retries = 0;
     this.frames = 0;
     this.welcomed = false;
+    // Since when servers have said that they do not speak this page's
+    // version; `Infinity` once the page was told.
+    /** @type {number | null} */
+    this.outdated = null;
   }
 
   /// Takes its place on the page.
@@ -3878,7 +3882,7 @@ export class LiveIsland extends Host {
     this.socket = socket;
     this.welcomed = false;
     socket.onopen = () => {
-      socket.send(json({ frame: "hello", session: this.session, secret: this.secret, sealed: this.sealed, dom: { scope: this.scope, flow: this.flow } }));
+      socket.send(json({ frame: "hello", protocol: PROTOCOL, session: this.session, secret: this.secret, sealed: this.sealed, dom: { scope: this.scope, flow: this.flow } }));
     };
     socket.onmessage = (message) => { if (this.socket === socket && !this.ended) this.receive(decoded(message.data)); };
     socket.onclose = () => {
@@ -3891,10 +3895,12 @@ export class LiveIsland extends Host {
   }
 
   /// The server has done what the client did up to `sequence`: there is room
-  /// for what waited.
-  /** @param {number} sequence */
-  acknowledge(sequence) {
+  /// for what waited. Of those in `refused` nothing came, and nothing on the
+  /// screen says so.
+  /** @param {number} sequence @param {number[]} [refused] */
+  acknowledge(sequence, refused = []) {
     const before = this.unanswered();
+    for (const [event, sent] of this.unacknowledged) if (refused.includes(sent)) tell("rn:live-refused", { island: this.index, event: event.event, target: event.target });
     this.unacknowledged = this.unacknowledged.filter(([, sent]) => sent > sequence);
     for (const [control, event] of this.waiting) {
       if (this.unacknowledged.length >= UNACKNOWLEDGED) break;
@@ -3970,16 +3976,30 @@ export class LiveIsland extends Host {
         for (const [event, sequence] of [...this.unacknowledged, ...this.moves.splice(0)].sort((a, b) => a[1] - b[1])) this.post(event, sequence);
         this.secret = frame.secret;
         this.retries = 0;
+        this.outdated = null;
         /** @type {any} */
         this.lastHost = null;
         this.reportHost();
+        break;
+      // The server speaks another version of these frames, and closes the
+      // connection. What was done is kept, and it is asked again as after any
+      // lost connection. Servers of an earlier build are what a rolling deploy
+      // has for a while: that is told once it has lasted.
+      case "outdated":
+        this.outdated ??= Date.now();
+        if (frame.protocol > PROTOCOL || Date.now() - this.outdated >= 60000) {
+          if (this.outdated === Infinity) break;
+          this.outdated = Infinity;
+          document.documentElement.setAttribute("data-rn-update", "");
+          tell("rn:live-outdated", { island: this.index });
+        }
         break;
       case "watch":
         this.watched = frame.keys || [];
         this.observe();
         break;
       case "dom": {
-        this.acknowledge(frame.acknowledged);
+        this.acknowledge(frame.acknowledged, frame.refused);
         this.snapshot = frame.snapshot ?? null;
         if (frame.sealed) this.sealed = frame.sealed;
         applySheet({ entries: () => frame.rules || [] });
@@ -4000,7 +4020,7 @@ export class LiveIsland extends Host {
         this.snapshot = frame.snapshot ?? null;
         if (frame.sealed) this.sealed = frame.sealed;
         // A value it refused was left on the screen until now.
-        this.acknowledge(frame.acknowledged);
+        this.acknowledge(frame.acknowledged, frame.refused);
         if (this.owed) this.putBack();
         this.takeOver();
         break;
@@ -4014,7 +4034,7 @@ export class LiveIsland extends Host {
         // The session and secret stay: the sealed state opens only with them.
         if (frame.sealed) this.sealed = frame.sealed;
         this.welcomed = false;
-        this.acknowledge(frame.acknowledged);
+        this.acknowledge(frame.acknowledged, frame.refused);
         if (frame.to) this.spec.url = frame.to;
         this.socket?.close();
         this.socket = null;
@@ -4256,6 +4276,9 @@ export class LiveIsland extends Host {
 /// The framework's event of each event sent to the server.
 /** @type {WeakMap<object, any>} */
 const asDone = new WeakMap();
+
+/// `LIVE_PROTOCOL`: the version of the frames this runtime speaks.
+const PROTOCOL = 1;
 
 /// `MAX_UNACKNOWLEDGED`: what the server takes at once after a reconnect.
 const UNACKNOWLEDGED = 128;
