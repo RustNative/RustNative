@@ -498,12 +498,13 @@ impl Journal {
     /// each 4 MiB.
     const BASE: u64 = 16 * 1024 * 1024;
 
-    /// Notes that a workflow finished.
-    fn note(&mut self) {
-        let now = Instant::now();
-        self.finished.push_back(now);
-        // As long again, for a run that is slow to delete them.
-        self.finished.retain(|finished| now.duration_since(*finished) <= 2 * KEPT);
+    /// Notes that a workflow finished, in the run that began at `began`.
+    fn note(&mut self, began: Instant) {
+        self.finished.push_back(Instant::now());
+        // As long again, for a run that is slow to delete them. From before
+        // the run: it deletes by a time of its own, and a pause after that
+        // must not count what it kept as too old.
+        self.finished.retain(|finished| began.duration_since(*finished) <= 2 * KEPT);
         let held = u64::try_from(self.finished.len()).unwrap_or(u64::MAX);
         self.most = self.most.max(held);
     }
@@ -561,6 +562,7 @@ fn durable() {
                 )
                 .await
                 .or_fail("start a workflow");
+            let began = Instant::now();
             engine.run_until_idle().await;
             match engine.status(&id).or_fail("read a workflow's status") {
                 Some(Status::Completed(_)) => done(),
@@ -572,7 +574,7 @@ fn durable() {
                 .write(|connection| Ok(connection.execute("DELETE FROM effects", [])?))
                 .await
                 .or_fail("delete the order's effects");
-            journal.note();
+            journal.note(began);
             if order % 50 == 49 {
                 journal.check();
             }
