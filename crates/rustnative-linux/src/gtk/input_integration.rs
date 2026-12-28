@@ -12,13 +12,16 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
+use gtk::glib::translate::IntoGlib as _;
 use gtk::prelude::*;
 use rustnative_core::{
-    Alignment, Application, ClipboardAction, Command, CommandId, Component, ComponentContext,
-    Composition, Cursor, DragData, DropEffect, Event, InputInterest, InputRequests, KeyCode,
-    KeyModifiers, LayoutStyle, Node, NodeId, PointerButton, PointerButtons, PointerKind,
-    PointerPhase, Rect, RowStyle, Shortcut, Size, SizeMode, WheelDelta, Window, WindowId,
+    AccessibilityInfo, AccessibilityRole, Alignment, Application, ClipboardAction, Command,
+    CommandId, Component, ComponentContext, Composition, Cursor, DragData, DropEffect, Event,
+    InputInterest, InputRequests, KeyCode, KeyModifiers, LayoutStyle, Node, NodeId, PointerButton,
+    PointerButtons, PointerKind, PointerPhase, Rect, RowStyle, Shortcut, Size, SizeMode,
+    WheelDelta, Window, WindowId,
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use super::backend::{Work, post};
 use super::input::pointer::Raw;
@@ -402,15 +405,19 @@ fn a_back_button_is_held_until_its_own_release() {
 }
 
 mod heard_im {
-    //! An input method that writes down where it is told the caret is.
+    //! An input method that writes down where it is told the caret is, and
+    //! composes what a test says.
 
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     use gtk::glib;
     use gtk::subclass::prelude::*;
 
     #[derive(Default)]
-    pub struct HeardIm(pub(super) Cell<Option<(i32, i32, i32, i32)>>);
+    pub struct HeardIm {
+        pub(super) caret: Cell<Option<(i32, i32, i32, i32)>>,
+        pub(super) composed: RefCell<&'static str>,
+    }
 
     #[glib::object_subclass]
     impl ObjectSubclass for HeardIm {
@@ -427,8 +434,17 @@ mod heard_im {
                 "HeardIm::set_cursor_location",
                 None,
                 || (),
-                || self.0.set(Some((area.x(), area.y(), area.width(), area.height()))),
+                || self.caret.set(Some((area.x(), area.y(), area.width(), area.height()))),
             );
+        }
+
+        fn preedit_string(&self) -> (glib::GString, gtk::pango::AttrList, i32) {
+            crate::gtk::backend::guarded(
+                "HeardIm::preedit_string",
+                None,
+                || (glib::GString::new(), gtk::pango::AttrList::new(), 0),
+                || ((*self.composed.borrow()).into(), gtk::pango::AttrList::new(), 1),
+            )
         }
     }
 }
@@ -459,7 +475,7 @@ fn the_input_method_is_told_where_the_caret_is() {
         });
         let told = || {
             harness.pump();
-            gtk::subclass::prelude::ObjectSubclassIsExt::imp(&im).0.get()
+            gtk::subclass::prelude::ObjectSubclassIsExt::imp(&im).caret.get()
         };
         let corner = || {
             let origin = gtk::graphene::Point::new(0.0, 0.0);
@@ -481,6 +497,228 @@ fn the_input_method_is_told_where_the_caret_is() {
             let (x, y) = corner();
             told() == Some((x + 7, y + 9, 1, 16))
         });
+    });
+}
+
+/// An editor that keeps its text itself and shows what is being composed:
+/// it takes no digits, Enter sends it, and F2 makes it read-only or not. After
+/// F3 it shows a letter only as a click asks for it, as from a task.
+struct Editor {
+    log: Log,
+    text: String,
+    composing: String,
+    read_only: bool,
+    late: Option<String>,
+}
+
+impl Component for Editor {
+    type Props = Log;
+    type Message = ();
+    fn new(log: Log) -> Self {
+        Self { log, text: String::new(), composing: String::new(), read_only: false, late: None }
+    }
+    fn props(&self) -> &Log {
+        &self.log
+    }
+    fn set_props(&mut self, log: Log) {
+        self.log = log;
+    }
+    fn view(&self) -> Node {
+        let info = AccessibilityInfo::new(AccessibilityRole::TextInput).name("Editor");
+        let info = info.focusable(true).read_only(self.read_only);
+        let shown = [Node::label("line", &self.text), Node::label("composing", &self.composing)];
+        let editor = Node::column("editor", shown).with_accessibility(info);
+        Node::column("root", [editor, Node::button("apply", "Apply")])
+    }
+    fn update(&mut self, event: Event) {
+        match &event {
+            Event::TextInput { text, .. } if self.late.is_some() => {
+                self.late.as_mut().expect("late").push_str(text);
+            }
+            Event::Click { .. } => {
+                let late = self.late.as_mut().filter(|late| !late.is_empty());
+                self.text.extend(late.map(|late| late.remove(0)));
+            }
+            Event::KeyDown { key: KeyCode::Function(3), .. } => self.late = Some(String::new()),
+            Event::TextInput { text, .. } => {
+                self.text.extend(text.chars().filter(|letter| !letter.is_ascii_digit()));
+            }
+            Event::Composition { composition: Composition::Updated { text, .. }, .. } => {
+                self.composing.clone_from(text);
+            }
+            Event::Composition { .. } => self.composing.clear(),
+            Event::KeyDown { key: KeyCode::Function(2), .. } => self.read_only ^= true,
+            Event::KeyDown { key: KeyCode::Backspace, .. } => {
+                let last = self.text.grapheme_indices(true).next_back();
+                self.text.truncate(last.map_or(0, |(at, _)| at));
+            }
+            Event::KeyDown { key: KeyCode::Enter, .. } => self.text.clear(),
+            _ => {}
+        }
+        self.log.borrow_mut().push(event);
+    }
+}
+
+// U41b, I2 on GTK: a method that corrects what it typed (ibus-unikey writes
+// "tiê" for "tie" and one more "e") was told of no text, and could take
+// nothing back.
+#[test]
+fn an_input_method_edits_the_text_before_the_caret() {
+    on_gtk(|| {
+        let log: Log = Rc::default();
+        let mut application = Application::new(
+            Editor::new(log.clone()),
+            Window::new("Surrounding", Size::new(320, 240)),
+        );
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        harness.gtk_window(WindowId::PRIMARY).expect("a window").present();
+        harness.expect("editor").grab_focus();
+        harness.pump();
+        let im: HeardIm = gtk::glib::Object::new();
+        harness.with_registry(|registry| {
+            let runtime = registry.windows.get_mut(&WindowId::PRIMARY).expect("open");
+            let snapshot = &runtime.renderer.snapshot;
+            runtime.input.take_input_method(WindowId::PRIMARY, im.clone().upcast(), snapshot);
+        });
+        let commit = |text: &str| im.emit_by_name::<()>("commit", &[&text]);
+        let compose = |text: &'static str| {
+            *gtk::subclass::prelude::ObjectSubclassIsExt::imp(&im).composed.borrow_mut() = text;
+            let step = if text.is_empty() { "preedit-end" } else { "preedit-changed" };
+            im.emit_by_name::<()>(step, &[]);
+        };
+        let press = |key| {
+            let (window, modifiers) = (WindowId::PRIMARY, KeyModifiers::default());
+            post(Work::Key { window, key, modifiers, pressed: true });
+        };
+        let shows = || {
+            harness.pump();
+            harness.expect_as::<gtk::Label>("line").text().to_string()
+        };
+        let told = || {
+            harness.pump();
+            let (text, caret, anchor) = im.surrounding_with_selection().expect("it is told");
+            let end = i32::try_from(text.len()).expect("a short text");
+            assert_eq!((caret, anchor), (end, end), "{text}");
+            text.to_string()
+        };
+        assert_eq!(told(), "", "nothing is typed yet");
+        for letter in ["t", "i", "e"] {
+            commit(letter);
+        }
+        assert_eq!((shows(), told()), ("tie".into(), "tie".into()));
+        assert!(im.delete_surrounding(-1, 1));
+        commit("ê");
+        assert_eq!((shows(), told()), ("tiê".into(), "tiê".into()));
+        // The accent of a letter alone, and what is composed after it.
+        commit("e\u{301}");
+        compose("x");
+        harness.pump();
+        log.borrow_mut().clear();
+        assert!(im.delete_surrounding(-1, 1));
+        assert_eq!((shows(), told()), ("tiêe".into(), "tiêe".into()));
+        let (target, modifiers) = (Some(NodeId::from_key("editor")), KeyModifiers::default());
+        let step = |composition| Event::Composition { target, composition };
+        assert_eq!(
+            *log.borrow(),
+            [
+                step(Composition::Cancelled),
+                Event::KeyDown { target, key: KeyCode::Backspace, modifiers },
+                Event::KeyUp { target, key: KeyCode::Backspace, modifiers },
+                Event::TextInput { target, text: "e".into() },
+                step(Composition::Started),
+                step(Composition::Updated { text: "x".into(), cursor: 1 }),
+            ]
+        );
+        compose("");
+        // More than it typed, and a place that is not before the caret.
+        assert!(!im.delete_surrounding(-9, 9) && !im.delete_surrounding(-3, 1));
+        assert_eq!((shows(), told()), ("tiêe".into(), "tiêe".into()));
+        // A key, a press, and the component's own change: other text is
+        // before the caret then.
+        let keys = harness.with_registry(|registry| {
+            registry.windows[&WindowId::PRIMARY].input.key_controller.clone().expect("a controller")
+        });
+        // As GTK does with a key that the method let through. That a modifier
+        // alone moves no caret is not tested: GTK asks for that of the event
+        // itself, and a signal emitted here has none.
+        let (left, held) = (gtk::gdk::Key::Left.into_glib(), gtk::gdk::ModifierType::empty());
+        keys.emit_by_name::<bool>("key-pressed", &[&left, &0_u32, &held]);
+        assert_eq!((shows(), told()), ("tiêe".into(), String::new()));
+        assert!(!im.delete_surrounding(-1, 1));
+        commit("n");
+        assert_eq!(told(), "n");
+        super::backend::answer(WindowId::PRIMARY, |registry| {
+            let (primary, none) = (Some(PointerButton::Primary), PointerButtons::none());
+            registry.pointer(WindowId::PRIMARY, sample(PointerPhase::Down, 5.0, 5.0, primary, none))
+        });
+        assert_eq!((shows(), told()), ("tiêen".into(), String::new()));
+        commit("g");
+        assert_eq!(told(), "g");
+        press(KeyCode::Enter);
+        assert_eq!((shows(), told()), (String::new(), String::new()), "sent");
+        // What was composed goes before it is committed, and the editor,
+        // which showed it, changes: typing all the same.
+        compose("ng");
+        harness.pump();
+        assert_eq!(harness.expect_as::<gtk::Label>("composing").text(), "ng");
+        compose("");
+        commit("ng");
+        assert_eq!((shows(), told()), ("ng".into(), "ng".into()));
+        assert!(im.delete_surrounding(-1, 1));
+        assert_eq!((shows(), told()), ("n".into(), "n".into()));
+        // A digit changes nothing here, and what the editor does after the
+        // next letter is its own doing.
+        commit("7");
+        commit("g");
+        assert_eq!(shows(), "ng");
+        press(KeyCode::Enter);
+        assert_eq!((shows(), told()), (String::new(), String::new()), "sent again");
+        // Where nothing can be typed the method is told so, not of a text
+        // that is empty: it would go on correcting what it wrote.
+        press(KeyCode::Function(2));
+        harness.pump();
+        assert!(im.surrounding_with_selection().is_none() && !im.delete_surrounding(-1, 1));
+        press(KeyCode::Function(2));
+        assert_eq!(told(), "", "it can be changed again");
+        // Letters it shows later are as much typed: the method can correct
+        // them.
+        press(KeyCode::Function(3));
+        commit("a");
+        commit("b");
+        assert_eq!((shows(), told()), (String::new(), "ab".into()));
+        harness.click("apply");
+        assert_eq!((shows(), told()), ("a".into(), "ab".into()));
+        harness.click("apply");
+        assert_eq!((shows(), told()), ("ab".into(), "ab".into()));
+        assert!(im.delete_surrounding(-1, 1));
+        assert_eq!((shows(), told()), ("a".into(), "a".into()));
+        // Those it has not shown when the focus leaves are not waited for: the
+        // editor's changes after the focus is back are its own.
+        for letter in ["c", "e", "f"] {
+            commit(letter);
+        }
+        harness.pump();
+        harness.expect("apply").grab_focus();
+        harness.pump();
+        harness.expect("editor").grab_focus();
+        harness.pump();
+        let next: HeardIm = gtk::glib::Object::new();
+        harness.with_registry(|registry| {
+            let runtime = registry.windows.get_mut(&WindowId::PRIMARY).expect("open");
+            let snapshot = &runtime.renderer.snapshot;
+            runtime.input.take_input_method(WindowId::PRIMARY, next.clone().upcast(), snapshot);
+        });
+        next.emit_by_name::<()>("commit", &[&"d"]);
+        let kept = || {
+            let line = shows();
+            (line, next.surrounding_with_selection().expect("it is told").0.to_string())
+        };
+        assert_eq!(kept(), ("a".into(), "d".into()));
+        harness.click("apply");
+        assert_eq!(kept(), ("ac".into(), "d".into()));
+        harness.click("apply");
+        assert_eq!(kept(), ("ace".into(), String::new()));
     });
 }
 

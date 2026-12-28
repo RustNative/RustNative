@@ -371,7 +371,10 @@ impl WindowRegistry {
                 self.key(window, key, modifiers, pressed)?;
             }
             Work::Composition { window, target, composition } => {
-                self.dispatch(window, Event::Composition { target, composition })?;
+                self.composition(window, target, composition)?;
+            }
+            Work::Deletion { window, target, characters } => {
+                self.deletion(window, target, characters)?;
             }
             Work::FocusChanged(window) => self.focus_changed(window)?,
             Work::LongPress(window) => self.long_press(window)?,
@@ -561,6 +564,7 @@ impl WindowRegistry {
         runtime.follow_focus();
         super::input::pointer::prune(runtime);
         let snapshot = &runtime.renderer.snapshot;
+        runtime.input.rendered(snapshot);
         runtime.surfaces.retain(|node| snapshot.contains(node));
         runtime.watch_list_scrolling();
         self.report_container_sizes(window)?;

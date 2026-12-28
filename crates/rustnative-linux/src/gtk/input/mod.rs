@@ -19,15 +19,18 @@
 mod drop;
 pub(crate) mod keys;
 pub(crate) mod pointer;
+mod typed;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Instant;
 
 use gtk::glib;
 use gtk::prelude::*;
 use rustnative_core::{
     ClipboardAction, Composition, Event, GestureRecognizer, InputRequest, KeyCode, KeyModifiers,
-    NodeId, PointerButtons, Rect, WindowId,
+    NodeId, PointerButtons, Rect, TreeSnapshot, WindowId,
 };
 
 pub(crate) use drop::sync_drop_target;
@@ -60,6 +63,10 @@ pub(crate) struct InputState {
     pub(crate) key_controller: Option<gtk::EventControllerKey>,
     /// The focused node's own ([`InputState::change_input_method`]).
     pub(crate) im: Option<gtk::IMContext>,
+    /// What that one typed since the caret last moved.
+    typed: Rc<RefCell<typed::Typed>>,
+    /// What the node shows, and whether it was typed.
+    pub(crate) typing: rustnative_core::input::Typing,
     clipboard: Option<(gtk::gdk::Clipboard, glib::SignalHandlerId)>,
     pub(crate) long_press: crate::gtk::timer::Timer,
 }
@@ -81,6 +88,8 @@ impl Default for InputState {
             drop_effect: rustnative_core::DropEffect::None,
             key_controller: None,
             im: None,
+            typed: Rc::default(),
+            typing: rustnative_core::input::Typing::default(),
             clipboard: None,
             long_press: crate::gtk::timer::Timer::default(),
         }
@@ -141,6 +150,18 @@ pub(crate) fn attach(
                 let moved =
                     plain && answer(id, |registry| Ok(registry.tab(id, held.shift))) == Some(true);
                 return if moved { glib::Propagation::Stop } else { glib::Propagation::Proceed };
+            }
+            let modifier = controller
+                .current_event()
+                .and_then(|event| event.downcast::<gtk::gdk::KeyEvent>().ok())
+                .is_some_and(|event| event.is_modifier());
+            if !modifier {
+                // It reached no input method: it edits the text, or moves
+                // the caret.
+                answer(id, |registry| {
+                    registry.caret_moves(id);
+                    Ok(())
+                });
             }
             let shortcut = answer(id, |registry| registry.shortcut(id, key, held)).unwrap_or(false);
             if shortcut {
@@ -248,17 +269,52 @@ fn input_method(
     id: WindowId,
     client: Option<&gtk::Widget>,
     node: Option<NodeId>,
+    typed: &Rc<RefCell<typed::Typed>>,
 ) -> gtk::IMContext {
     let im = gtk::IMMulticontext::new();
     im.set_client_widget(client);
+    hear(im.upcast_ref(), id, node, typed);
+    im.upcast()
+}
+
+/// Reports what `im` says of `node`, and tells it what it typed there.
+fn hear(
+    im: &gtk::IMContext,
+    id: WindowId,
+    node: Option<NodeId>,
+    typed: &Rc<RefCell<typed::Typed>>,
+) {
     let step = move |composition| {
         post(Work::Composition { window: id, target: node, composition });
     };
+    let committed = Rc::clone(typed);
     im.connect_commit(crate::gtk::callbacks::callback!(
         "connect_commit",
         None,
         || (),
-        move |_, text| step(Composition::Committed { text: text.to_owned() })
+        move |_, text| {
+            committed.borrow_mut().keep(text);
+            step(Composition::Committed { text: text.to_owned() });
+        }
+    ));
+    let asked = Rc::clone(typed);
+    im.connect_retrieve_surrounding(crate::gtk::callbacks::callback!(
+        "retrieve surrounding",
+        Some(id),
+        || false,
+        move |im| {
+            let Some(text) = asked.borrow().text().map(str::to_owned) else { return false };
+            let caret = i32::try_from(text.len()).unwrap_or(0);
+            im.set_surrounding_with_selection(&text, caret, caret);
+            true
+        }
+    ));
+    let typed = Rc::clone(typed);
+    im.connect_delete_surrounding(crate::gtk::callbacks::callback!(
+        "delete surrounding",
+        Some(id),
+        || false,
+        move |im, offset, chars| delete(im, id, node, &typed, (offset, chars))
     ));
     im.connect_preedit_start(crate::gtk::callbacks::callback!(
         "connect_preedit_start",
@@ -282,7 +338,44 @@ fn input_method(
         || (),
         move |_| step(Composition::Cancelled)
     ));
-    im.upcast()
+}
+
+/// `im` deletes the `chars` characters from `offset` on, counted from the
+/// caret in `node`; whether it may ([`typed::Typed::delete`]).
+fn delete(
+    im: &gtk::IMContext,
+    window: WindowId,
+    node: Option<NodeId>,
+    typed: &RefCell<typed::Typed>,
+    (offset, chars): (i32, i32),
+) -> bool {
+    let step = |composition| post(Work::Composition { window, target: node, composition });
+    let Some(typed::Deletion { characters, left }) = typed.borrow_mut().delete(offset, chars)
+    else {
+        return false;
+    };
+    // What is being composed stands between that and the caret.
+    let (composed, _, cursor) = im.preedit_string();
+    if !composed.is_empty() {
+        step(Composition::Cancelled);
+    }
+    post(Work::Deletion { window, target: node, characters });
+    if !left.is_empty() {
+        step(Composition::Committed { text: left });
+    }
+    if !composed.is_empty() {
+        let cursor = usize::try_from(cursor.max(0)).unwrap_or(0);
+        step(Composition::Updated { text: composed.to_string(), cursor });
+    }
+    true
+}
+
+/// Whether `node` is a text input whose text can be changed.
+fn takes_text(snapshot: &TreeSnapshot, node: Option<NodeId>) -> bool {
+    node.and_then(|node| snapshot.get(node)).is_some_and(|node| {
+        node.accessibility.role() == rustnative_core::AccessibilityRole::TextInput
+            && !node.accessibility.is_read_only()
+    })
 }
 
 impl InputState {
@@ -290,9 +383,19 @@ impl InputState {
     /// none when a native text control has the focus and brings its own.
     /// The last one goes with what it was composing; what it may still say
     /// names the node it was for, never the one focus moved to.
-    fn change_input_method(&mut self, id: WindowId, node: Option<NodeId>, native_text: bool) {
+    fn change_input_method(
+        &mut self,
+        id: WindowId,
+        node: Option<NodeId>,
+        native_text: bool,
+        snapshot: &TreeSnapshot,
+    ) {
         let Some(controller) = &self.key_controller else { return };
-        let next = (!native_text).then(|| input_method(id, controller.widget().as_ref(), node));
+        // What the last one still says is kept for nobody. Whether text is
+        // taken is known before the new one first asks.
+        self.typed = Rc::new(RefCell::new(typed::Typed::new(takes_text(snapshot, node))));
+        let next = (!native_text)
+            .then(|| input_method(id, controller.widget().as_ref(), node, &self.typed));
         controller.set_im_context(next.as_ref());
         if let Some(im) = &next {
             im.focus_in();
@@ -300,6 +403,40 @@ impl InputState {
         if let Some(last) = std::mem::replace(&mut self.im, next) {
             last.focus_out();
             last.set_client_widget(None::<&gtk::Widget>);
+        }
+    }
+
+    /// Takes `im` for the focused node's, in place of the desktop's.
+    #[cfg(test)]
+    pub(crate) fn take_input_method(
+        &mut self,
+        id: WindowId,
+        im: gtk::IMContext,
+        snapshot: &TreeSnapshot,
+    ) {
+        let takes_text = takes_text(snapshot, self.focused);
+        self.typed = Rc::new(RefCell::new(typed::Typed::new(takes_text)));
+        hear(&im, id, self.focused, &self.typed);
+        self.im = Some(im);
+    }
+
+    /// The caret may be about to move, by a key or a press: what was typed is
+    /// no longer what is before it.
+    pub(super) fn caret_moves(&mut self) {
+        self.typing.caret_moves();
+        self.typed.borrow_mut().start_again();
+    }
+
+    /// A render has changed `snapshot`: a target that changed its text by
+    /// itself has another before its caret than what was typed. A node that
+    /// takes no text is asked for none, which may be long.
+    pub(crate) fn rendered(&mut self, snapshot: &TreeSnapshot) {
+        let takes_text = self.im.is_some() && takes_text(snapshot, self.focused);
+        let changed = self.typing.changed(snapshot, self.focused.filter(|_| takes_text));
+        let mut typed = self.typed.borrow_mut();
+        typed.takes_text(takes_text);
+        if changed {
+            typed.start_again();
         }
     }
 }
@@ -445,6 +582,57 @@ impl WindowRegistry {
         Ok(true)
     }
 
+    /// [`InputState::caret_moves`], in `window`.
+    pub(crate) fn caret_moves(&mut self, window: WindowId) {
+        if let Some(runtime) = self.windows.get_mut(&window) {
+            runtime.input.caret_moves();
+        }
+    }
+
+    /// An input method said `event` of its text: what it changes, all of it
+    /// rendered here, is typed ([`rustnative_core::input::Typing`]).
+    fn typed(&mut self, window: WindowId, event: Event) -> Result<(), crate::Error> {
+        if let Some(runtime) = self.windows.get_mut(&window) {
+            runtime.input.typing.dispatching(&event);
+        }
+        let done = self.dispatch(window, event);
+        if let Some(runtime) = self.windows.get_mut(&window) {
+            runtime.input.typing.dispatched();
+        }
+        done
+    }
+
+    /// What an input method said, committed text included.
+    pub(crate) fn composition(
+        &mut self,
+        window: WindowId,
+        target: Option<NodeId>,
+        composition: Composition,
+    ) -> Result<(), crate::Error> {
+        self.typed(window, Event::Composition { target, composition })
+    }
+
+    /// An input method deleted `characters` before the caret of `target`: one
+    /// press of the key each, as a component has no other word for it. Core
+    /// drops a step of composing where the focus is not; a key is ours to
+    /// drop.
+    pub(crate) fn deletion(
+        &mut self,
+        window: WindowId,
+        target: Option<NodeId>,
+        characters: usize,
+    ) -> Result<(), crate::Error> {
+        let (key, modifiers) = (KeyCode::Backspace, KeyModifiers::default());
+        for _ in 0..characters {
+            if self.windows.get(&window).is_none_or(|runtime| runtime.input.focused != target) {
+                break;
+            }
+            self.typed(window, Event::KeyDown { target, key, modifiers })?;
+            self.typed(window, Event::KeyUp { target, key, modifiers })?;
+        }
+        Ok(())
+    }
+
     /// Offers a key press to the window's command shortcuts; whether one
     /// took it.
     pub(crate) fn shortcut(
@@ -519,7 +707,8 @@ impl WindowRegistry {
             });
         let previous = std::mem::replace(&mut runtime.input.focused, next);
         if previous != next || runtime.input.im.is_none() != native_text {
-            runtime.input.change_input_method(window, next, native_text);
+            let snapshot = &runtime.renderer.snapshot;
+            runtime.input.change_input_method(window, next, native_text, snapshot);
         }
         place_caret(runtime);
         if previous == next {
@@ -546,7 +735,8 @@ impl WindowRegistry {
                 InputRequest::EndComposition { node }
                     if node == runtime.input.focused && runtime.input.im.is_some() =>
                 {
-                    runtime.input.change_input_method(window, node, false);
+                    let snapshot = &runtime.renderer.snapshot;
+                    runtime.input.change_input_method(window, node, false, snapshot);
                 }
                 InputRequest::SetCaretArea { node, area } => {
                     if runtime.renderer.snapshot.contains(node) {

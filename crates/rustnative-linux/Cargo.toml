@@ -57,6 +57,8 @@ soup = { package = "soup3", version = "0.8", features = ["v3_4"] }
 # Canvas text: Pango layouts drawn on cairo (`gtk::canvas`), the version
 # `gtk4` 0.10 uses.
 pangocairo = "0.21"
+# Grapheme clusters (UAX #29): what one Backspace takes (`gtk::input::typed`).
+unicode-segmentation = "1.13"
 
 [dev-dependencies]
 # The shared guarantee suites (Milestone 41), run here over the GTK harness.

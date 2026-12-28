@@ -378,6 +378,9 @@ impl WindowRegistry {
                     }
                     None => pointer,
                 };
+                if phase == PointerPhase::Down {
+                    runtime.input.caret_moves();
+                }
                 let buttons = if sequence.is_none() {
                     if matches!(button, Some(PointerButton::Back | PointerButton::Forward)) {
                         runtime.input.side_buttons =

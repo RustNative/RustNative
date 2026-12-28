@@ -2569,6 +2569,7 @@ dependencies = [
  "rustnative-style",
  "soup3",
  "tokio",
+ "unicode-segmentation",
  "wayland-backend",
  "wayland-client",
  "x11",

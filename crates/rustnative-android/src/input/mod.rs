@@ -55,7 +55,7 @@ pub(crate) mod drag;
 #[cfg(target_os = "android")]
 pub(crate) use back::{back, sync_back};
 
-use rustnative_core::{Composition, Event, KeyCode, KeyModifiers, NodeId, TreeSnapshot};
+use rustnative_core::{Composition, Event, KeyCode, KeyModifiers, NodeId};
 
 /// A key event as `RnBridge.nativeKey` hands it over.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,41 +107,7 @@ pub(crate) struct InputState {
     /// Whether the soft keyboard is shown for a custom text target.
     pub(crate) keyboard_shown: bool,
     /// What that target shows, and whether it was typed.
-    pub(crate) typing: Typing,
-}
-
-/// Tells a change of its text a custom text target makes by itself from one
-/// that typing made. After the first, what the keyboard typed is no longer
-/// what is before the caret.
-#[derive(Debug, Default)]
-pub(crate) struct Typing {
-    node: Option<NodeId>,
-    /// Of the text of the node and what is in it.
-    shown: u64,
-    /// Whether the keyboard said something since that last changed.
-    heard: bool,
-}
-
-impl Typing {
-    /// Notes what `node`, the target in focus, shows in `snapshot`; whether
-    /// it changed that by itself.
-    fn changed(&mut self, snapshot: &TreeSnapshot, node: Option<NodeId>) -> bool {
-        use std::hash::{Hash as _, Hasher as _};
-        let mut hasher = std::hash::DefaultHasher::new();
-        let mut inside: Vec<NodeId> = node.into_iter().collect();
-        while let Some(node) = inside.pop().and_then(|id| snapshot.get(id)) {
-            node.text.hash(&mut hasher);
-            format!("{:?}", node.accessibility.value()).hash(&mut hasher);
-            inside.extend(snapshot.child_ids(node.id));
-        }
-        let shown = hasher.finish();
-        let same = self.node == node;
-        if same && self.shown == shown {
-            return false;
-        }
-        (self.node, self.shown) = (node, shown);
-        !std::mem::take(&mut self.heard) && same
-    }
+    pub(crate) typing: rustnative_core::input::Typing,
 }
 
 /// The most keys one deletion of an input method is: it may ask for any
@@ -379,9 +345,13 @@ mod platform {
         // Core makes the sessions of it (`Composition`'s contract).
         for event in super::text_events(target, step, text, count) {
             if let Some(runtime) = registry.windows.get_mut(&window) {
-                runtime.input.typing.heard |= step != 3;
+                runtime.input.typing.dispatching(&event);
             }
-            registry.dispatch(window, event)?;
+            let done = registry.dispatch(window, event);
+            if let Some(runtime) = registry.windows.get_mut(&window) {
+                runtime.input.typing.dispatched();
+            }
+            done?;
         }
         Ok(())
     }
@@ -488,8 +458,6 @@ mod platform {
 
 #[cfg(test)]
 mod tests {
-    use rustnative_core::{AccessibilityInfo, AccessibilityRole, Node};
-
     use super::*;
 
     // U41b, I2 on Android: a deletion went to the view alone, and the
@@ -514,27 +482,5 @@ mod tests {
         let text = "한".to_owned();
         let composition = Composition::Updated { text: text.clone(), cursor: 1 };
         assert_eq!(text_events(target, 1, text, 1), [Event::Composition { target, composition }]);
-    }
-
-    // U41b, I2 on Android.
-    #[test]
-    fn a_target_that_changes_its_text_by_itself_starts_the_keyboard_again() {
-        let editor = Some(NodeId::from_key("editor"));
-        let shown = |text: &str, value: &str, beside: &str| {
-            let info = AccessibilityInfo::new(AccessibilityRole::TextInput).text_value(value);
-            let line = Node::row("line", [Node::label("text", text)]);
-            let editor = Node::column("editor", [line]).with_accessibility(info);
-            let root = Node::column("root", [editor, Node::label("beside", beside)]);
-            TreeSnapshot::from_node(&root).unwrap()
-        };
-        let mut typing = Typing::default();
-        assert!(!typing.changed(&shown("a", "", ""), editor), "the focus comes to it");
-        typing.heard = true;
-        assert!(!typing.changed(&shown("ab", "", ""), editor), "typed");
-        assert!(!typing.changed(&shown("ab", "", "saved"), editor), "not of the target");
-        assert!(typing.changed(&shown("", "", ""), editor), "sent, and emptied");
-        assert!(typing.changed(&shown("", "line 2", ""), editor), "its value counts as text");
-        assert!(!typing.changed(&shown("", "line 2", ""), None), "the focus leaves");
-        assert!(!typing.changed(&shown("b", "", ""), editor), "and is back");
     }
 }

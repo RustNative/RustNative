@@ -72,6 +72,8 @@ pub(crate) enum Work {
         target: Option<rustnative_core::NodeId>,
         composition: rustnative_core::Composition,
     },
+    /// An input method deleted characters before the caret.
+    Deletion { window: WindowId, target: Option<rustnative_core::NodeId>, characters: usize },
     /// Keyboard focus moved within a window.
     FocusChanged(WindowId),
     /// A gesture recognizer's long-press deadline passed.
@@ -111,6 +113,9 @@ impl std::fmt::Debug for Work {
                 write!(f, "Key({window:?}, {key:?}, {pressed})")
             }
             Self::Composition { window, .. } => write!(f, "Composition({window:?})"),
+            Self::Deletion { window, characters, .. } => {
+                write!(f, "Deletion({window:?}, {characters})")
+            }
             Self::FocusChanged(window) => write!(f, "FocusChanged({window:?})"),
             Self::LongPress(window) => write!(f, "LongPress({window:?})"),
             Self::Announce(window) => write!(f, "Announce({window:?})"),
@@ -487,6 +492,7 @@ impl Backend {
             | Work::Destroyed(window)
             | Work::Key { window, .. }
             | Work::Composition { window, .. }
+            | Work::Deletion { window, .. }
             | Work::FocusChanged(window)
             | Work::LongPress(window)
             | Work::Announce(window)
