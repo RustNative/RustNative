@@ -711,6 +711,9 @@ impl<A: LiveApp> LiveServer<A> {
     /// is refused: a WebSocket carries the person's cookies, and only the
     /// application's own pages may use them.
     ///
+    /// Nothing else is checked: a live component is public today, whatever the
+    /// page that shows it asks of a person (`docs/sync.md`, "Who is served").
+    ///
     /// An image a session shows, drawn on a canvas or a node of its own, is
     /// served by `app` as a page's images are, from the same store
     /// (`ServerApp::image_bytes`), and a frame only names it: a browser

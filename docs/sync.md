@@ -221,6 +221,10 @@ Application::new(RemoteView::new(client), window)
 
   This holds a client to what the interface offers, and no more. Whether this
   person may delete is still to be checked where the deleting is done.
+- **Who is served.** Today a live component is public: whoever can reach its
+  socket is served it, also when the page that shows it is `.signed_in` or
+  `.authorized`, it is not told who is there, and signing out ends no live
+  session. Show nothing private in one until the mount takes the page's check.
 - **Reconnection.** The client reconnects with its session id and secret.
   Within the grace period the tree is still there, and nothing is lost. A
   client that was on another instance meanwhile brings that one's newer
