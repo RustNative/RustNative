@@ -3,8 +3,9 @@ name: Release
 # Plan task 1.13 step 5 (L11-F4): a tag `v*` builds the `rustnative` CLI for
 # Linux and Windows, writes a CycloneDX SBOM for it, attests the build's
 # provenance, and attaches all of it to the GitHub release. `reproducible`
-# builds the Linux CLI twice, from two checkout paths, and fails unless the
-# two binaries are byte-identical; a mismatch leaves a diffoscope report.
+# builds the Linux CLI twice more, from two checkout paths, and fails unless
+# both are the released binary byte for byte; a mismatch leaves a diffoscope
+# report.
 # `workflow_dispatch` without a tag runs everything but the release upload,
 # as a dry run. With a tag it does one thing: upload that release's crates
 # to crates.io (`publish-crates`). Pushing a tag never uploads crates.
@@ -67,9 +68,12 @@ jobs:
           - os: ubuntu-latest
             binary: rustnative
             asset: rustnative-x86_64-unknown-linux-gnu
+            # What `reproducible` builds with too.
+            build: tools/release/build-cli.sh
           - os: windows-latest
             binary: rustnative.exe
             asset: rustnative-x86_64-pc-windows-msvc.exe
+            build: cargo build --release --locked -p rustnative-cli
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -78,8 +82,8 @@ jobs:
       - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
         with:
           tool: cargo-cyclonedx
-      - name: cargo build --release -p rustnative-cli
-        run: cargo build --release --locked -p rustnative-cli
+      - name: ${{ matrix.build }}
+        run: ${{ matrix.build }}
       - name: the binary and its SBOM
         shell: bash
         run: |
@@ -201,11 +205,11 @@ jobs:
         run: ${{ matrix.python }} -I tools/release/publish.py --dry-run
 
   reproducible:
-    # The same commit built twice, in two directories, must give the same
-    # bytes: paths are remapped and every timestamp comes from the commit.
+    # The same commit built twice more, in two directories, must give the
+    # bytes that are released (`tools/release/build-cli.sh`).
     name: reproducible Linux CLI
-    needs: soak
-    if: ${{ !cancelled() && !inputs.tag && (needs.soak.result == 'success' || needs.soak.result == 'skipped') }}
+    needs: build
+    if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -218,27 +222,31 @@ jobs:
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: 1.99.1
-      - name: build twice
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rustnative-x86_64-unknown-linux-gnu
+          path: released
+      - name: build twice, and compare with what is released
         run: |
-          export SOURCE_DATE_EPOCH="$(git -C first log -1 --format=%ct)"
-          # One RUSTFLAGS for both builds: RUSTFLAGS is part of cargo's
-          # metadata hash, so a per-tree value would change symbol names.
-          export RUSTFLAGS="--remap-path-prefix=$GITHUB_WORKSPACE/first=. --remap-path-prefix=$GITHUB_WORKSPACE/second/tree=. --remap-path-prefix=$HOME=~"
           for tree in first second/tree; do
-            (cd "$tree" && cargo build --release --locked -p rustnative-cli)
+            "$tree/tools/release/build-cli.sh"
+            cp "$tree/target/release/rustnative" "${tree%/tree}.bin"
           done
-          sha256sum first/target/release/rustnative second/tree/target/release/rustnative | tee sums.txt
+          cp released/rustnative-x86_64-unknown-linux-gnu released.bin
+          sha256sum first.bin second.bin released.bin | tee sums.txt
           [ "$(cut -d' ' -f1 sums.txt | sort -u | wc -l)" = 1 ]
       - name: diffoscope report
         if: failure()
         run: |
           sudo apt-get update && sudo apt-get install -y diffoscope
-          diffoscope --html diffoscope.html first/target/release/rustnative second/tree/target/release/rustnative || true
+          for other in second released; do
+            diffoscope --html "diffoscope-$other.html" first.bin "$other.bin" || true
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure()
         with:
           name: diffoscope
-          path: diffoscope.html
+          path: diffoscope-*.html
 
   release:
     name: attach to the release

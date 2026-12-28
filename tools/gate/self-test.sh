@@ -50,5 +50,31 @@ changed() {
     cd "$root"
 }
 
+# The binary released and the ones it is compared with are built alike.
+released_cli() {
+    local tree=() at one two
+    fake "$folder/release-bin" cargo <<'FAKE'
+printf '%s\n' "$*" "$SOURCE_DATE_EPOCH" "${CARGO_ENCODED_RUSTFLAGS//$'\x1f'/$'\n'}"
+FAKE
+    for at in one two/deeper; do
+        at="$folder/release/$at"
+        mkdir -p "$at/tools/release"
+        cp tools/release/build-cli.sh "$at/tools/release/"
+        (cd "$at" && git init -q && GIT_COMMITTER_DATE="1700000000 +0000" commit released) > /dev/null
+        PATH="$folder/release-bin:$PATH" "$at/tools/release/build-cli.sh" > "$at/said" || fail "build-cli: fails"
+        # The last prefix that fits wins, and the tree is often below the home folder.
+        [ "$(tail -1 "$at/said")" = "--remap-path-prefix=$at=." ] || fail "build-cli: the tree's own path is not the last: $(cat "$at/said")"
+        [ "$(sed -n 2p "$at/said")" = 1700000000 ] || fail "build-cli: the time is not the commit's"
+    done
+    one="$(sed '$d' "$folder/release/one/said")" two="$(sed '$d' "$folder/release/two/deeper/said")"
+    [ "$one" = "$two" ] || fail "build-cli: two folders are built differently: $one / $two"
+    # Whoever builds it for a release does it with that script.
+    ! grep -n 'cargo build.*rustnative-cli' .github/workflows/release.yml | grep -v 'build: cargo build --release --locked -p rustnative-cli$' ||
+        fail "release.yml builds the command by itself"
+    [ "$(grep -c 'tools/release/build-cli.sh"\{0,1\}$' .github/workflows/release.yml)" = 2 ] ||
+        fail "release.yml: not both jobs build with build-cli.sh"
+}
+
 (changed) || exit 1
+released_cli
 echo "scripts self-test: ok"

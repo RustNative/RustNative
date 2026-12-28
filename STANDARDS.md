@@ -1630,7 +1630,9 @@ Untrusted pull requests never see secrets.
 
 **SUP-7 — Builds are reproducible.** An independent rebuild of a released
 artifact is bit-identical, and any unavoidable variance is documented.
-- *Enforcement:* E3, a reproducibility job **[Owed]** (`C131`).
+- *Enforcement:* E3, `reproducible` in `release.yml`: the released Linux
+  command is built twice more and compared, all with
+  `tools/release/build-cli.sh`. It has not run yet **[Owed]** (`C131`).
 
 **SUP-8 — Releases carry provenance.** Every released artifact has signed
 build provenance meeting SLSA Build Level 2 or higher (hosted build, signed
