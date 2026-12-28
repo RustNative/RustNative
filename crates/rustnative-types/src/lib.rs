@@ -17,7 +17,7 @@
 //! assert_eq!(Color::from_rgb_u32(0x00FF00), Some(Color::rgb(0, 255, 0)));
 //! ```
 //!
-//! # Migrating from the first release
+//! # Migrating
 //!
 //! - `SizeMode::Fixed` holds a `u32`: a negative fixed size is no longer
 //!   representable, in Rust or serialized (`{"Fixed":-4}` fails to

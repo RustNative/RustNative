@@ -1503,19 +1503,19 @@ pub(crate) mod tests {
                 || line.contains("parse::<TokenStream>")
                 || (line.contains(": TokenStream = ") && line.contains(".parse()"))
         };
-        let sources = [
-            ("ast.rs", include_str!("ast.rs")),
-            ("format.rs", include_str!("format.rs")),
-            ("lib.rs", include_str!("lib.rs")),
-            ("lower.rs", include_str!("lower.rs")),
-            ("modules.rs", include_str!("modules.rs")),
-            ("parse.rs", include_str!("parse.rs")),
-            ("rsx_file.rs", include_str!("rsx_file.rs")),
-            ("statement.rs", include_str!("statement.rs")),
-            ("table.rs", include_str!("table.rs")),
-        ];
+        // The folder itself, so that a new file is not forgotten here.
+        let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+        let sources = std::fs::read_dir(folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .map(|path| {
+                let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+                (name, std::fs::read_to_string(path).unwrap())
+            })
+            .collect::<Vec<_>>();
+        assert!(sources.iter().any(|(file, _)| file == "incremental.rs"), "{folder}");
         let mut seen = Vec::new();
-        for (file, source) in sources {
+        for (file, source) in &sources {
             let code = source.split("#[cfg(test)]").next().unwrap_or_default();
             for line in code.lines().map(str::trim).filter(|line| !line.starts_with("//")) {
                 if NEEDLES.iter().any(|needle| line.contains(needle)) && !flat(line) {
@@ -1523,12 +1523,12 @@ pub(crate) mod tests {
                         ALLOWED.iter().any(|(at, allowed, _)| *at == file && *allowed == line),
                         "{file}: `{line}` has `syn` parse Rust directly; go through `bounded_syn`"
                     );
-                    seen.push((file, line));
+                    seen.push((file.as_str(), line));
                 }
             }
         }
         for (file, line, _) in ALLOWED {
-            assert!(seen.contains(&(file, line)), "{file}: `{line}` is gone; drop it here");
+            assert!(seen.contains(&(*file, *line)), "{file}: `{line}` is gone; drop it here");
         }
     }
 }
