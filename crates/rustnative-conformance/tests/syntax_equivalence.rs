@@ -496,3 +496,10 @@ fn a_component_element_composes_like_the_builder() {
     assert_eq!(views[0], views[1], "builder and rsx! compose the same tree");
     assert_eq!(views[0], views[2], "builder and .rsx compose the same tree");
 }
+
+// It was left as it was, and `rustc` refused the file.
+#[test]
+fn an_element_is_a_functions_tail_below_a_block() {
+    assert_eq!(markup_file::tail(&[]), Node::label("empty", "Nothing here"));
+    assert_eq!(markup_file::tail(&["a"]), Node::column("items", [Node::label("a", "a")]));
+}

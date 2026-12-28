@@ -2034,8 +2034,11 @@ crate that the proc macro, the build-script compiler, and the CLI all link:
 - **the disambiguation rule, stated once.** In expression-start position, `<`
   followed by an identifier or by `>` begins an element; a qualified path
   (`<T>::item`, `<T as Trait>::item`) is recognized by the `::` or `as` that
-  follows and stays Rust. `<` after an expression is always a comparison, and
-  `<` in type position is always generics. The file is parsed by a Rust
+  follows and stays Rust. The `}` that ends a statement without a `;`, as that
+  of an `if` above a function's tail, has an expression start after it, by
+  Rust's own rule for which do; the `}` of a block inside an expression has
+  not. `<` after an expression is always a comparison, and `<` in type
+  position is always generics. The file is parsed by a Rust
   expression parser extended with that one primary expression, not scanned
   with token heuristics, so the rule is exact rather than usually right;
 - **the component context is found, not written.** A component element needs

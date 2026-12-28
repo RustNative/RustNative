@@ -415,6 +415,18 @@ const AROUND: &[(&str, &str)] = &[
     ("let x = match a { 1 => { b(); ", " } _ => b };"),
 ];
 
+/// Statements that end without a `;`, and one that compares with a block.
+const BLOCKS: &[&str] = &[
+    "if a < b { return c; }",
+    "if let Some(a) = b { a(); } else if { a } < b { c(); } else { d(); }",
+    "match a { 1 => b(), _ => {} }",
+    "for a in 0..b { c(a); }",
+    "unsafe { a() }",
+    "macro_rules! a { () => {}; }",
+    "struct S<const N: usize = { 3 }> { a: Vec<u8> }",
+    "let a = if b { 1 } else { 2 } < c;",
+];
+
 /// A `.rsx` file: functions whose tail is an element, and more before it.
 fn rsx_file() -> impl Strategy<Value = String> {
     // What stands before the first `<` is not the markup's. And `rustfmt`
@@ -429,6 +441,8 @@ fn rsx_file() -> impl Strategy<Value = String> {
     };
     let statement = (prop::sample::select(AROUND), element())
         .prop_map(|((before, after), element)| format!("    {before}{element}{after}\n"));
+    let block = prop::sample::select(BLOCKS).prop_map(|block| format!("    {block}\n"));
+    let statement = prop_oneof![statement, block];
     let function = (prop::collection::vec(statement, 0..3), element()).prop_map(|(body, tail)| {
         let head = "fn v(cx: &mut ComponentContext<'_, ()>) -> Node {\n";
         format!("{head}{}    {tail}\n}}\n", body.concat())

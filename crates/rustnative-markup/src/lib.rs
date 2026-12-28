@@ -33,6 +33,7 @@ pub mod incremental;
 pub mod lower;
 pub mod parse;
 pub mod rsx_file;
+mod statement;
 pub mod table;
 
 pub use ast::{Attr, AttrValue, Child, Element, Markup};

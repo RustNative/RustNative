@@ -12,14 +12,15 @@
 //!
 //! # The disambiguation rule
 //!
-//! In expression-start position — at the start of a group, or after one of
+//! In expression-start position — at the start of a group, after one of
 //! `= ( [ { , ; => ! & * | || && + - / % ^ == != <= >= < > :` or the
-//! keywords `return`, `break`, `in` — a `<` followed by an identifier or by
-//! `>` begins an element. A qualified path (`<T>::item`, `<T as Trait>::f`)
-//! is recognized by the `::` after its closing `>` or the `as` inside it,
-//! and stays Rust. `<` after anything else is a comparison or generics. The
-//! file is tokenized by the host language's own lexer, so the rule is
-//! applied to exactly the tokens `rustc` will see.
+//! keywords `return`, `break`, `in`, or in a block after the `}` that ends a
+//! statement (`if done { … } <Column …>`; `statement.rs` says which do)
+//! — a `<` followed by an identifier or by `>` begins an element. A qualified
+//! path (`<T>::item`, `<T as Trait>::f`) is recognized by the `::` after its
+//! closing `>` or the `as` inside it, and stays Rust. `<` after anything else
+//! is a comparison or generics. The file is tokenized by the host language's
+//! own lexer, so the rule is applied to exactly the tokens `rustc` will see.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -32,6 +33,7 @@ use syn::parse::{ParseStream, Parser};
 
 use crate::ast::{first_component, rust_expressions};
 use crate::parse::MAX_GROUP_DEPTH;
+use crate::statement::block_end;
 
 /// Where a `.rsx` file lives, so its `mod` declarations can be resolved.
 #[derive(Debug, Clone)]
@@ -194,7 +196,7 @@ struct Scanner<'a> {
 
 /// The function context a component element in this group may use.
 #[derive(Debug, Clone)]
-enum FnContext {
+pub(crate) enum FnContext {
     None,
     One(String),
     Ambiguous(Vec<String>),
@@ -281,7 +283,7 @@ pub(crate) fn read(source: &str, options: &CompileOptions) -> Result<Reading, Ve
         closed: true,
         modules: Vec::new(),
     };
-    scanner.scan(tokens, &FnContext::None, 0);
+    scanner.scan(tokens, &FnContext::None, 0, false);
     let Scanner { mut edits, errors, cuts, closed, modules, .. } = scanner;
     if options.wrapper.is_some() {
         edits.clear();
@@ -348,9 +350,10 @@ impl Scanner<'_> {
 
     /// Scans one token stream at `depth` groups and markup expressions
     /// deep: every element in it is a site, and the Rust inside an element
-    /// is scanned in turn.
-    fn scan(&mut self, stream: TokenStream, context: &FnContext, depth: usize) {
-        let scanned = (|input: ParseStream<'_>| self.scan_in(input, context, depth)).parse2(stream);
+    /// is scanned in turn. `block` says that it may be statements.
+    fn scan(&mut self, stream: TokenStream, context: &FnContext, depth: usize, block: bool) {
+        let scanned =
+            (|input: ParseStream<'_>| self.scan_in(input, context, depth, block)).parse2(stream);
         if let Err(error) = scanned {
             self.error(error.span(), error.to_string());
         }
@@ -366,6 +369,7 @@ impl Scanner<'_> {
         input: ParseStream<'_>,
         context: &FnContext,
         depth: usize,
+        block: bool,
     ) -> syn::Result<()> {
         // The group's own trees, for looking around a token; a nested
         // group is shared, not copied.
@@ -389,6 +393,8 @@ impl Scanner<'_> {
         // How far a token read so far was looked past, for the cuts between
         // the items of the file.
         let mut looked = 0;
+        // Where a statement starts, none after it known to.
+        let mut statement = 0;
         let mut index = 0;
         while index < tokens.len() {
             let token = &tokens[index];
@@ -399,7 +405,16 @@ impl Scanner<'_> {
                     index.checked_sub(1).and_then(|previous| tokens.get(previous)),
                     Some(TokenTree::Punct(p)) if p.as_char() == '<' && p.spacing() == Spacing::Joint
                 );
-                if punct.as_char() == '<' && prev != Prev::Other && !shift {
+                let tag = punct.as_char() == '<' && !shift;
+                if tag && prev == Prev::Other && block && starts_element(&tokens[index..]) {
+                    while let Some(end) = block_end(&tokens, statement).filter(|end| *end < index) {
+                        statement = end + 1;
+                    }
+                    if statement == index {
+                        prev = Prev::ExprStart;
+                    }
+                }
+                if tag && prev != Prev::Other {
                     // How far this looks is not known here, so there is no
                     // cut after a top-level one (`type A = <B as C>::D;`).
                     if depth == 0 && starts_element(&tokens[index..]) {
@@ -455,6 +470,9 @@ impl Scanner<'_> {
                     };
                 }
                 TokenTree::Punct(punct) => {
+                    if punct.as_char() == ';' {
+                        statement = index + 1;
+                    }
                     prev = classify_punct(
                         punct.as_char(),
                         punct.spacing(),
@@ -530,11 +548,11 @@ impl Scanner<'_> {
                     Some((_, next)) => Ok(((), next)),
                     None => Err(cursor.error("the scan lost its place")),
                 })?;
-                self.scan(group.stream(), context, depth);
+                self.scan(group.stream(), context, depth, false);
                 return Ok(());
             }
         }
-        self.scan_in(&inside, context, depth)
+        self.scan_in(&inside, context, depth, group.delimiter() == Delimiter::Brace)
     }
 
     /// The element starting at `tokens[0]`, next in `input` (a `<` in
@@ -613,7 +631,8 @@ impl Scanner<'_> {
         // conditions — is `.rsx` Rust too, and may hold markup of its own.
         for expr in rust_expressions(&element) {
             if let syn::Expr::Verbatim(stream) = expr {
-                self.scan(stream.clone(), context, depth + 1);
+                // One expression (`parse_whole_expr`), so no statement ends in it.
+                self.scan(stream.clone(), context, depth + 1, false);
             }
         }
         Some(consumed)
@@ -849,7 +868,7 @@ fn classify_punct(
 /// bound's `Fn(u8)` is not the parameter list; a const generic's braces
 /// are not the body). For a signature without one, the token that ends it,
 /// or `usize::MAX` where nothing does.
-fn function_body(tokens: &[TokenTree], at: usize) -> Result<(usize, FnContext), usize> {
+pub(crate) fn function_body(tokens: &[TokenTree], at: usize) -> Result<(usize, FnContext), usize> {
     for (offset, token) in tokens[at..].iter().enumerate() {
         match token {
             TokenTree::Punct(punct) if punct.as_char() == ';' => return Err(at + offset),
@@ -988,6 +1007,106 @@ mod tests {
             let expected = source.matches("<Label").count();
             assert_eq!(count, expected, "{source}\n=> {code}");
         }
+    }
+
+    // The element after it was left as it was, and `rustc` refused the file at
+    // its first attribute.
+    #[test]
+    fn markup_after_a_statement_that_ends_with_its_block_is_wrapped() {
+        for statement in [
+            "if a { return b(); }",
+            "if a { 1; } else { 2; }",
+            "if a {} else if let Some(b) = c {} else if { d } {} else {}",
+            "if x == (S { a: 1 }) && { b } < c {}",
+            "if let S { a, .. } = b {}",
+            "if a as Vec<u8> == b {} if c {}",
+            "match a { 1 => {} _ => {} }",
+            "match match a { _ => b } { _ => {} }",
+            "while a {}",
+            "while let Some(a) = { b } {}",
+            "for a in 0.. {}",
+            "for S { a } in { b } {}",
+            "for a in b { c < d; }",
+            "loop { break; }",
+            "'a: loop { break 'a; }",
+            "'a: { break 'a; }",
+            "{ a(); }",
+            "unsafe { a(); }",
+            "const { a() }",
+            "#[cfg(a)] #[allow(b)] { a(); }",
+            "a! { b }",
+            "a::b! { c < d }",
+            "::a::b! {}",
+            "macro_rules! a { () => {}; }",
+            "fn a<T: Fn(u8)>(b: T) -> Wrap<{ 3 }> where T: C { 1 }",
+            "pub(crate) const unsafe extern \"C\" fn a() {}",
+            "async fn a() {}",
+            "struct A<const B: usize = { 3 }> { c: Vec<u8> }",
+            "pub struct A;\n enum B { C { d: u8 }, E }",
+            "union A { b: u8 }",
+            "trait A: Fn(u8) -> u8 { fn b(&self) -> bool { 1 < 2 } }",
+            "impl<const N: usize> A<{ N }> for fn() -> u8 where u8: B {}",
+            "unsafe impl A for B {}",
+            "mod a { fn b() {} }",
+            "unsafe extern \"C\" { fn a(); }",
+            "extern { fn a(); }",
+            "let a = 1; if a < b {} { c } loop {}",
+            "let a = if b { 1 } else { 2 } < c; if d {}",
+        ] {
+            for (before, after) in [("", ""), ("return ", ";"), ("", ".with_id(1)")] {
+                let file = |markup: &str| {
+                    format!("fn f() -> Node {{\n    {statement}\n    {before}{markup}{after}\n}}\n")
+                };
+                let source = file("<Label key=\"a\" text=\"x\" />");
+                let expected = file("::rustnative_core::rsx!(<Label key=\"a\" text=\"x\" />)");
+                assert_eq!(lowered(&source), expected);
+                assert_rust(&expected);
+            }
+        }
+    }
+
+    // The other reading of a `<` after a `}`, in every place where it is one.
+    #[test]
+    fn a_comparison_with_a_block_stays_rust() {
+        for body in [
+            "({ a } < b)",
+            "(if a { 1 } else { 2 } < b)",
+            "[{ a } < b]",
+            "f({ a } < b, S { c } < d)",
+            "let x = { a } < b;",
+            "let x = if a { 1 } else { 2 } < b;",
+            "let x = match a { _ => 1 } < b;",
+            "let x = unsafe { a } < b;",
+            "x = loop { break 1 } < b;",
+            "x += (match a { _ => 1 } < b) as u8;",
+            "return { a } < b;",
+            "return !{ a } < b;",
+            "return m! { a } < b;",
+            "S { a } < b",
+            "a::S { b } < c",
+            "async { a } < b",
+            "async move { a } < b",
+            "|| { a } < b",
+            "x == m! { a } < b",
+            "if { a } < b {}",
+            "if a {} else if { a } < b {}",
+            "while { a } < b {}",
+            "match { a } < b { _ => {} }",
+            "for x in { a } < b {}",
+            "if a == match b { _ => 1 } < c {}",
+            "if a {} <u8>::f()",
+            "if a {} <u8 as Default>::default()",
+            "match a { _ if { b } < c => {} _ => {} }",
+            "a.b(|| if c { 1 } else { 2 } < d)",
+            "union { a } < b",
+            "default { a } < b",
+        ] {
+            let source = format!("fn f() -> bool {{ {body} }}\n");
+            assert_eq!(lowered(&source), source, "unchanged");
+        }
+        // One expression, not statements.
+        let source = "fn f() -> Node { <Label key=\"a\" text={{ a } < b} /> }";
+        assert_eq!(lowered(source).matches("rsx!(").count(), 1);
     }
 
     #[test]

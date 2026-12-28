@@ -131,3 +131,17 @@ pub fn components(context: &mut ComponentContext<'_, ()>) -> Node {
         <Card key="card" title="Welcome" highlighted />
     </Column>
 }
+
+/// An element as a function's tail, below a statement that ends with its
+/// block and not with a `;`.
+#[must_use]
+pub fn tail(items: &[&str]) -> Node {
+    if items.is_empty() {
+        return <Label key="empty" text="Nothing here" />;
+    }
+    <Column key="items">
+        for item in items {
+            <Label key={*item} text={*item} />
+        }
+    </Column>
+}

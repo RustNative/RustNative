@@ -10,7 +10,7 @@ use std::str::FromStr;
 
 use proc_macro2::{Delimiter, Group, Spacing, Span, TokenStream, TokenTree};
 use syn::ext::IdentExt;
-use syn::parse::{ParseStream, Parser};
+use syn::parse::{Parse, ParseStream, Parser};
 use syn::{Expr, Ident, Lit, Pat, Path, Token, braced};
 
 use crate::ast::{Attr, AttrValue, Child, Element, ElseBranch, IfChild, Markup, MatchArm};
@@ -801,12 +801,14 @@ fn condition(input: ParseStream<'_>, mode: Mode) -> syn::Result<Expr> {
     rust_until_body(input, mode)
 }
 
+const UNTIL_BODY: fn(ParseStream<'_>) -> syn::Result<()> =
+    |input| Expr::parse_without_eager_brace(input).map(drop);
+
 /// The condition of an `if`, the scrutinee of a `match`, or the iterated
 /// expression of a `for`: Rust up to the body's brace, by `syn`'s own rule
 /// for where such an expression ends (L2-F5).
 fn rust_until_body(input: ParseStream<'_>, mode: Mode) -> syn::Result<Expr> {
-    bounded_rust(input, mode, |input| Expr::parse_without_eager_brace(input).map(drop))
-        .map(Expr::Verbatim)
+    bounded_rust(input, mode, UNTIL_BODY).map(Expr::Verbatim)
 }
 
 /// A match arm's guard, which runs to its `=>`.
@@ -841,18 +843,44 @@ fn extent(
     rule: fn(ParseStream<'_>) -> syn::Result<()>,
     mode: Mode,
 ) -> syn::Result<TokenStream> {
-    let left = MAX_DEPTH.saturating_sub(mode.depth) + FREE_TOKENS;
-    let span = input.span();
-    let mut copy: Vec<TokenTree> = Vec::new();
     let mut cursor = input.cursor();
-    let consumed = loop {
+    let ahead = std::iter::from_fn(|| {
+        let (tree, next) = cursor.token_tree()?;
+        cursor = next;
+        Some(tree)
+    });
+    let consumed = extent_of(ahead, input.span(), rule, mode)?;
+    let taken = input.step(|cursor| {
+        let mut cursor = *cursor;
+        let mut taken = Vec::with_capacity(consumed);
+        for _ in 0..consumed {
+            let Some((tree, rest)) = cursor.token_tree() else { break };
+            taken.push(tree);
+            cursor = rest;
+        }
+        Ok((taken, cursor))
+    })?;
+    Ok(taken.into_iter().collect())
+}
+
+/// How many of `tokens`, which start at `span`, [`extent`] takes.
+fn extent_of(
+    tokens: impl Iterator<Item = TokenTree>,
+    span: Span,
+    rule: fn(ParseStream<'_>) -> syn::Result<()>,
+    mode: Mode,
+) -> syn::Result<usize> {
+    let left = MAX_DEPTH.saturating_sub(mode.depth) + FREE_TOKENS;
+    let mut tokens = tokens.peekable();
+    let mut copy: Vec<TokenTree> = Vec::new();
+    loop {
         let mut before_arrow = false;
         let mut at_end = true;
-        while let Some((tree, next)) = cursor.token_tree() {
+        while let Some(tree) = tokens.next() {
             if let TokenTree::Punct(punct) = &tree {
                 let arrow = punct.as_char() == '='
                     && punct.spacing() == proc_macro2::Spacing::Joint
-                    && next.punct().is_some_and(|(after, _)| after.as_char() == '>');
+                    && matches!(tokens.peek(), Some(TokenTree::Punct(after)) if after.as_char() == '>');
                 if arrow && !copy.is_empty() {
                     before_arrow = true;
                     at_end = false;
@@ -873,7 +901,6 @@ fn extent(
                 ));
             }
             copy.push(placeholder(&tree));
-            cursor = next;
             if brace {
                 at_end = false;
                 break;
@@ -886,25 +913,31 @@ fn extent(
             Ok(total - after.into_iter().count())
         });
         match read {
-            Ok(consumed) if consumed < total || before_arrow || at_end => break consumed,
+            Ok(consumed) if consumed < total || before_arrow || at_end => return Ok(consumed),
             // Nothing after a `=>` can mend an expression before it.
             Err(error) if at_end || before_arrow => return Err(error),
             // Read to the end of a stretch that the expression may go on
             // past, or refused where more tokens may mend it: read on.
             Ok(_) | Err(_) => {}
         }
-    };
-    let taken = input.step(|cursor| {
-        let mut cursor = *cursor;
-        let mut taken = Vec::with_capacity(consumed);
-        for _ in 0..consumed {
-            let Some((tree, rest)) = cursor.token_tree() else { break };
-            taken.push(tree);
-            cursor = rest;
-        }
-        Ok((taken, cursor))
-    })?;
-    Ok(taken.into_iter().collect())
+    }
+}
+
+/// Whether `tokens`, a word and its braces, are a loop or a block that is a
+/// statement by itself, and not a struct's value or an `async` block.
+pub(crate) fn is_block(tokens: &[TokenTree]) -> bool {
+    let Some(first) = tokens.first() else { return false };
+    let copy = tokens.iter().map(placeholder).collect();
+    let read = bounded_syn(copy, MAX_DEPTH, first.span(), Expr::parse);
+    matches!(read, Ok(Expr::Unsafe(_) | Expr::Const(_) | Expr::Loop(_)))
+}
+
+/// How many of `tokens` are the condition, scrutinee, or iterated expression
+/// they start with, up to the body's brace; `None` for one that cannot be read
+/// or is longer than [`extent`] takes.
+pub(crate) fn until_body(tokens: &[TokenTree]) -> Option<usize> {
+    let span = tokens.first()?.span();
+    extent_of(tokens.iter().cloned(), span, UNTIL_BODY, TOP).ok()
 }
 
 /// `token`, with a group's content replaced by a placeholder that is valid
@@ -1393,7 +1426,7 @@ pub(crate) mod tests {
             ),
             (
                 "parse.rs",
-                "bounded_rust(input, mode, |input| Expr::parse_without_eager_brace(input).map(drop))",
+                "|input| Expr::parse_without_eager_brace(input).map(drop);",
                 "a rule `extent` runs through `bounded_syn`",
             ),
             (
@@ -1420,8 +1453,13 @@ pub(crate) mod tests {
             ("parse.rs", "AttrValue::Lit(input.parse()?)", "one token"),
             ("parse.rs", "let lit: Lit = input.parse()?;", "one token"),
             (
+                "parse.rs",
+                "let read = bounded_syn(copy, MAX_DEPTH, first.span(), Expr::parse);",
+                "runs inside `bounded_syn`",
+            ),
+            (
                 "rsx_file.rs",
-                "let scanned = (|input: ParseStream<'_>| self.scan_in(input, context, depth)).parse2(stream);",
+                "(|input: ParseStream<'_>| self.scan_in(input, context, depth, block)).parse2(stream);",
                 "the scan: `shallow` first, then its own depth check",
             ),
             (
@@ -1466,6 +1504,7 @@ pub(crate) mod tests {
             ("lower.rs", include_str!("lower.rs")),
             ("parse.rs", include_str!("parse.rs")),
             ("rsx_file.rs", include_str!("rsx_file.rs")),
+            ("statement.rs", include_str!("statement.rs")),
             ("table.rs", include_str!("table.rs")),
         ];
         let mut seen = Vec::new();
