@@ -478,7 +478,11 @@ fn a_task_that_is_always_ready_leaves_clicks_and_painting_in_a_browser() {
         assert_eq!(page.eval(&still).unwrap(), before, "{path}: it stopped");
         let console = page.console();
         assert!(
-            !console.iter().any(|line| line.starts_with("error") || line.contains("rn:")),
+            !console
+                .iter()
+                // Edge asks for an icon that no page here names.
+                .filter(|line| !line.ends_with("/favicon.ico)"))
+                .any(|line| line.starts_with("error") || line.contains("rn:")),
             "{path}: {console:?}"
         );
     }

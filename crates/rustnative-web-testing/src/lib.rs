@@ -1101,7 +1101,10 @@ impl Page {
         messages.extend(self.take_events("Log.entryAdded").iter().map(|event| {
             let level = event.pointer("/params/entry/level").and_then(Value::as_str);
             let text = event.pointer("/params/entry/text").and_then(Value::as_str);
-            format!("{}: {}", level.unwrap_or("log"), text.unwrap_or_default())
+            // What did not load, which the text leaves out.
+            let of = event.pointer("/params/entry/url").and_then(Value::as_str);
+            let of = of.map(|url| format!(" ({url})")).unwrap_or_default();
+            format!("{}: {}{of}", level.unwrap_or("log"), text.unwrap_or_default())
         }));
         let dropped = std::mem::take(
             &mut self.connection.lock().unwrap_or_else(PoisonError::into_inner).dropped,
