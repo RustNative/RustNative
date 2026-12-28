@@ -16,6 +16,7 @@ const WAIT: Duration = Duration::from_secs(10);
 const EDITORS: &str = include_str!("fixtures/typing/editors.js");
 const RANDOM: &str = include_str!("fixtures/typing/random.js");
 const REMOVED: &str = include_str!("fixtures/typing/removed.js");
+const SECRET: &str = include_str!("fixtures/typing/secret.js");
 
 /// A page with the island `module` in `state`, as `host`.
 fn island(browser: &Browser, module: &str, state: &Value) -> (StaticServer, Page) {
@@ -23,7 +24,7 @@ fn island(browser: &Browser, module: &str, state: &Value) -> (StaticServer, Page
     for (path, script) in [("/rn.js", rustnative_web::runtime::RUNTIME_JS), ("/m.js", module)] {
         server.set(path, Response::ok("text/javascript", script));
     }
-    let island = json!({ "i": 0, "kind": "client", "name": "editors", "m": "/m.js", "fresh": true, "s": state });
+    let island = json!({ "i": 0, "kind": "client", "name": "editors", "m": "/m.js", "fresh": true, "persist": state.get("persist"), "s": state });
     let data = json!({ "config": { "version": "v1" }, "islands": [island] });
     let html = format!(
         "<!doctype html><html lang=\"en\" data-rn-build=\"v1\"><head><title>editors</title>\
@@ -749,6 +750,33 @@ fn a_browsers_own_keys_and_presses_reach_the_editor_they_are_for() {
     page.press("n").unwrap();
     shown(["n", "ほんe"], 1);
     assert_eq!(page.eval("[editor.scrollTop, editor.scrollHeight]").unwrap(), json!([0, 100]));
+}
+
+// An editor could not say that its text is a secret, and the runtime kept it in
+// the browser's storage: a `persist` island's as it was typed, any other's as
+// the page was left.
+#[test]
+fn what_is_typed_in_a_secret_editor_reaches_no_storage() {
+    const NAME: &str = "what_is_typed_in_a_secret_editor_reaches_no_storage";
+    let Some(browser) = browser_or_skip(NAME) else { return };
+    for (masked, kept) in [(true, false), (false, true)] {
+        let state = json!({ "anything": "", "masked": masked, "persist": true });
+        let (_server, page) = island(&browser, SECRET, &state);
+        page.click("#i0-e").unwrap();
+        for key in ["z", "q", "x"] {
+            page.press(key).unwrap();
+        }
+        page.wait_until("host.state.anything === 'zqx'", WAIT).unwrap();
+        let has = |what: &str| {
+            page.eval(&format!("JSON.stringify(Object.entries({what})).includes('zqx')")).unwrap()
+        };
+        assert_eq!(has("localStorage"), json!(kept), "masked {masked}: as it is typed");
+        page.eval("(dispatchEvent(new Event('pagehide')), 0)").unwrap();
+        assert_eq!(has("sessionStorage"), json!(kept), "masked {masked}: as the page is left");
+        // Nor is it an accessible value, which is an attribute of the page.
+        let markup = page.eval("document.documentElement.outerHTML.includes('zqx')").unwrap();
+        assert_eq!(markup, json!(kept), "masked {masked}: in the page's markup");
+    }
 }
 
 // What a browser says of an element that is removed with the focus is its own:

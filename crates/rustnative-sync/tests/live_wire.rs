@@ -292,7 +292,10 @@ fn wire_nodes() -> Vec<WireNode> {
             ],
             policy: WireGesturePolicy::Simultaneous,
         },
+        secret: false,
     });
+    // Since 2026-12-28.
+    nodes.push(WireNode::from_node(&Node::column("code", []).masked(true)));
     nodes
 }
 

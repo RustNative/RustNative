@@ -58,6 +58,11 @@ fn corpus() -> Vec<Node> {
             .with_accessibility(AccessibilityInfo::new(AccessibilityRole::Heading { level: 8 })),
         Node::button("go", "Go").disabled(true),
         Node::text_input("pin", "1234").masked(true),
+        Node::column("code", [Node::label("marks", "••")])
+            .with_accessibility(
+                AccessibilityInfo::new(AccessibilityRole::TextInput).text_value("zq").focusable(true),
+            )
+            .masked(true),
         Node::text_input("name", "Ada")
             .with_accessibility(AccessibilityInfo::new(AccessibilityRole::TextInput).name("Name").focusable(true)),
         Node::tab_bar("tabs", ["One", "Two", "Three"], 1, LayoutStyle::new()),

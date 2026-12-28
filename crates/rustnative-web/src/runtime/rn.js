@@ -1669,6 +1669,7 @@ export class Realizer {
     }
     const policy = gesturePolicy(node.input);
     if (policy) setAttr(element, "data-gestures", policy);
+    if (node.masked && element.t !== "input") setAttr(element, "data-rn-secret", "");
     this.accessibility(element, node, native, visibleText);
     return element;
   }
@@ -1723,7 +1724,7 @@ export class Realizer {
         set("aria-valuemin", fixed3(a11y.value.range[0]));
         set("aria-valuemax", fixed3(a11y.value.range[1]));
         set("aria-valuenow", fixed3(a11y.value.range[2]));
-      } else set("aria-valuetext", a11y.value.text);
+      } else if (!node.masked) set("aria-valuetext", a11y.value.text);
     }
     const nativeCheck = element.t === "input" && ["checkbox", "radio"].includes(getAttr(element, "type"));
     if (a11y.checked && !nativeCheck) set("aria-checked", a11y.checked);
@@ -2039,7 +2040,7 @@ export function disabled(node, value) { node.disabled = value; return node; }
 /** @param {any} node @param {unknown} value */
 export function hidden(node, value) { node.hidden = value; return node; }
 /** @param {any} node @param {unknown} value */
-export function masked(node, value) { if (node.kind === "input") node.masked = value; return node; }
+export function masked(node, value) { if (node.kind === "input" || node.children) node.masked = value; return node; }
 /** @param {any} node @param {unknown} set */
 export function withClass(node, set) { node.sets.push(set); return node; }
 /** @param {any} node @param {unknown} info */
@@ -2104,10 +2105,11 @@ function isSecret(element, name) {
   return name === "value" && element.t === "input" && getAttr(element, "type") === "password";
 }
 
-/// Whether `element` has a password input in it, empty or not.
+/// Whether `element` has in it a password input, empty or not, or a node that
+/// draws its own text and says that it is a secret (`Node::masked`).
 /** @param {any} element @returns {boolean} */
 function hasSecret(element) {
-  return !isText(element) && (isSecret(element, "value") || (element.c || []).some(hasSecret));
+  return !isText(element) && (isSecret(element, "value") || getAttr(element, "data-rn-secret") !== null || (element.c || []).some(hasSecret));
 }
 
 /// Gives the password inputs of adopted markup their values, which the

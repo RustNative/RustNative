@@ -1154,6 +1154,10 @@ impl<'a> Realizer<'a> {
         if let Some(policy) = gesture_policy(node.input()) {
             element.set("data-gestures", policy);
         }
+        // An `<input>` says it by its type.
+        if node.is_masked() && element.tag != "input" {
+            element.set("data-rn-secret", "");
+        }
         let native = if element.tag == "input" || element.tag == "select" {
             native_role(&element.tag, element.get("type"), element.get("size").is_some())
         } else {

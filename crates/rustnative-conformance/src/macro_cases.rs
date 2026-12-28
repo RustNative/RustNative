@@ -101,6 +101,7 @@ pub fn cases() -> Vec<(&'static str, Node)> {
         ("disabled", rsx! { <Button key="off" text="Off" disabled /> }),
         ("hidden", rsx! { <Label key="gone" text="Gone" hidden={true} /> }),
         ("masked", rsx! { <TextInput key="password" value="" masked /> }),
+        ("masked (editor)", rsx! { <Column key="code" masked></Column> }),
         (
             "grid",
             rsx! {

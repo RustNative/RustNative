@@ -125,6 +125,12 @@ A text input is masked with `Node::masked` (`masked` in markup). The component
 still gets the real text in `Event::TextChanged`. The inspector and
 recordings withhold it, and `Debug` of a node prints `<masked>`.
 
+A node that draws the text typed in it itself (a canvas, a surface, a column
+or a row that takes `Event::TextInput`) says with the same `masked` that it is
+a secret's. What it draws is yours: draw a mark for each character, not the
+text. The rest of this section holds for it as for a text input, but the
+keyboard is not told yet, and may suggest or learn what is typed.
+
 A host that masks shows a mark for each character, and tells assistive
 technology that the field is a password field and never what it holds.
 
@@ -137,7 +143,7 @@ read the property. The component's state holds the value too, so do not
 write it to storage yourself or give it as the state a page starts from.
 
 The runtime writes no such state to the browser's storage. Once an island has
-drawn a masked input, empty or not, nothing of that island is kept until the
+drawn a masked input or editor, empty or not, nothing of that island is kept until the
 page is left, also while a "show password" button has the input in clear:
 neither for a return to the page (back, forward), a reload for
 a new version or in development, nor of a `persist` island, whose earlier

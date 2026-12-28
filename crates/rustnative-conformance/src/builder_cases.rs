@@ -104,6 +104,7 @@ pub fn cases() -> Vec<(&'static str, Node)> {
         ("disabled", Node::button("off", "Off").disabled(true)),
         ("hidden", Node::label("gone", "Gone").hidden(true)),
         ("masked", Node::text_input("password", "").masked(true)),
+        ("masked (editor)", Node::column("code", []).masked(true)),
         (
             "grid",
             Node::grid(

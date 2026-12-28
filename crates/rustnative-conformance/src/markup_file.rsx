@@ -84,6 +84,7 @@ pub fn cases() -> Vec<(&'static str, Node)> {
         ("disabled", <Button key="off" text="Off" disabled />),
         ("hidden", <Label key="gone" text="Gone" hidden={true} />),
         ("masked", <TextInput key="password" value="" masked />),
+        ("masked (editor)", <Column key="code" masked></Column>),
         (
             "grid",
             <Grid key="form" tracks={values::grid_tracks()}>

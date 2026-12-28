@@ -580,6 +580,8 @@ impl Node {
     /// Returns `self` with its accessibility metadata replaced.
     #[must_use]
     pub fn with_accessibility(self, accessibility: AccessibilityInfo) -> Self {
+        let accessibility =
+            if self.is_masked() { accessibility.without_text_value() } else { accessibility };
         match self {
             Self::Label(mut node) => {
                 node.accessibility = accessibility;
@@ -590,11 +592,7 @@ impl Node {
                 Self::Button(node)
             }
             Self::TextInput(mut node) => {
-                node.accessibility = if node.field.masked {
-                    accessibility.without_text_value()
-                } else {
-                    accessibility
-                };
+                node.accessibility = accessibility;
                 Self::TextInput(node)
             }
             Self::TabBar(mut node) => {
@@ -1116,7 +1114,16 @@ impl Node {
     }
 
     /// Makes a [`TextInput`] a secret's field (a password, a PIN, a recovery
-    /// code) or an ordinary one again. Any other node is unchanged.
+    /// code) or an ordinary one again; or a node that draws the text typed in
+    /// it itself (a canvas, a surface, a column or a row that takes
+    /// [`crate::Event::TextInput`]). A label, a button, a tab bar and a control
+    /// are unchanged.
+    ///
+    /// Of a node that draws its own text the framework knows no text to mask:
+    /// what it draws, and the labels in it, are shown and told as they are, so
+    /// it draws the marks itself. All else here is the same for it: what is
+    /// typed is withheld, a textual accessibility value is dropped, and the web
+    /// keeps nothing of an island that has drawn it.
     ///
     /// What the person types arrives as [`crate::Event::TextChanged`] as
     /// ever. An inspector and a recording withhold it whatever their policy,
@@ -1141,23 +1148,30 @@ impl Node {
     /// assert_eq!(markup, field);
     /// ```
     #[must_use]
-    pub fn masked(self, masked: bool) -> Self {
-        match self {
-            Self::TextInput(mut node) => {
-                node.field.masked = masked;
-                if masked {
-                    node.accessibility = node.accessibility.without_text_value();
-                }
-                Self::TextInput(node)
-            }
-            other => other,
+    pub fn masked(mut self, masked: bool) -> Self {
+        match &mut self {
+            Self::TextInput(node) => node.field.masked = masked,
+            Self::Canvas(node) => node.masked = masked,
+            Self::Surface(node) => node.masked = masked,
+            Self::Column(node) => node.masked = masked,
+            Self::Row(node) => node.masked = masked,
+            Self::Label(_) | Self::Button(_) | Self::TabBar(_) | Self::Control(_) => return self,
         }
+        let accessibility = self.accessibility().clone();
+        self.with_accessibility(accessibility)
     }
 
-    /// Whether this is a secret's text field (see [`Self::masked`]).
+    /// Whether a secret is typed in this node (see [`Self::masked`]).
     #[must_use]
     pub const fn is_masked(&self) -> bool {
-        matches!(self, Self::TextInput(node) if node.field.masked)
+        match self {
+            Self::TextInput(node) => node.field.masked,
+            Self::Canvas(node) => node.masked,
+            Self::Surface(node) => node.masked,
+            Self::Column(node) => node.masked,
+            Self::Row(node) => node.masked,
+            Self::Label(_) | Self::Button(_) | Self::TabBar(_) | Self::Control(_) => false,
+        }
     }
 
     /// Hides this node (and everything inside it) or shows it again.
@@ -1749,6 +1763,8 @@ macro_rules! leaf_node {
             transitions: Vec<NodeTransition>,
             item_index: Option<usize>,
             hidden: bool,
+            // A text input's own is its field's (`Node::masked`).
+            masked: bool,
             command: Option<CommandId>,
             cursor: Option<Cursor>,
             shared_id: Option<NodeId>,
@@ -1793,6 +1809,7 @@ macro_rules! leaf_node {
                     transitions: Vec::new(),
                     item_index: None,
                     hidden: false,
+                    masked: false,
                     command: None,
                     cursor: None,
                     shared_id: None,
@@ -2007,6 +2024,8 @@ macro_rules! container_node {
             virtualization: Option<VirtualListStyle>,
             grid: Option<crate::geometry::GridStyle>,
             hidden: bool,
+            // A text input's own is its field's (`Node::masked`).
+            masked: bool,
             command: Option<CommandId>,
             cursor: Option<Cursor>,
             shared_id: Option<NodeId>,
@@ -2033,6 +2052,7 @@ macro_rules! container_node {
                     virtualization: None,
                     grid: None,
                     hidden: false,
+                    masked: false,
                     command: None,
                     cursor: None,
                     shared_id: None,
@@ -2107,6 +2127,7 @@ macro_rules! container_node {
                     virtualization: self.virtualization.clone(),
                     grid: self.grid.clone(),
                     hidden: self.hidden,
+                    masked: self.masked,
                     command: self.command.clone(),
                     cursor: self.cursor.clone(),
                     shared_id: self.shared_id,

@@ -39,6 +39,10 @@
 //! declared that command (or [`accept_commands`]); a root node whose key
 //! holds a `~` or starts with `#` travels with a leading `~`.
 //!
+//! Migration (2026-12): [`WireNode`] has a field `secret`, which code that
+//! builds one sets: `false`, or `true` for a node that draws the text typed in
+//! it and is masked ([`Node::masked`]).
+//!
 //! ```
 //! use rustnative_core::wire::WireNode;
 //! use rustnative_core::Node;
@@ -131,6 +135,10 @@ pub enum WireKind {
 
 /// A node as data; see the [module documentation](self).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "each is a field of the frozen Live wire, by its own name"
+)]
 pub struct WireNode {
     /// Its key.
     pub key: String,
@@ -177,6 +185,10 @@ pub struct WireNode {
     /// The advanced input it wants delivered (`L3-RP10`).
     #[serde(default, skip_serializing_if = "WireInput::is_none")]
     pub input: WireInput,
+    /// Whether a secret is typed in it ([`Node::masked`]), of a node that draws
+    /// its own text; a text input's content says it itself.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub secret: bool,
 }
 
 const fn one() -> f32 {
@@ -670,6 +682,7 @@ impl WireNode {
             cursor: node.cursor(),
             shared_id: node.shared_id().map(key_of),
             input: WireInput::of(node.input()),
+            secret: node.is_masked() && !matches!(node, Node::TextInput(_)),
         }
     }
 
@@ -767,7 +780,7 @@ impl WireNode {
         if !self.input.is_none() {
             node = node.with_input(self.input.interest());
         }
-        node
+        if self.secret { node.masked(true) } else { node }
     }
 }
 

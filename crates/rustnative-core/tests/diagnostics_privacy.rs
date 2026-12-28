@@ -13,8 +13,9 @@ use std::sync::Arc;
 
 use rustnative_core::inspect::{HttpTape, RecordingHttp, RecordingPolicy};
 use rustnative_core::{
-    Application, ClipboardAction, Component, Composition, Event, HttpRequest, HttpResponse,
-    HttpService, KeyCode, KeyModifiers, Node, NodeId, ServiceError, Services, Size, Window,
+    Application, ClipboardAction, Component, Composition, DrawList, Event, HttpRequest,
+    HttpResponse, HttpService, KeyCode, KeyModifiers, LayoutStyle, Node, NodeId, ServiceError,
+    Services, Size, Window,
 };
 
 const MARKER: &str = "zq-marker-7731";
@@ -628,7 +629,8 @@ fn the_trace_keeps_no_panic_message() {
     assert!(!text.contains(MARKER), "{text}");
 }
 
-/// A sign-in form whose password field is masked, and named as an app might.
+/// A sign-in form whose password field is masked, and named as an app might,
+/// with an editor for a code, which draws its own text.
 struct SignIn {
     password: String,
 }
@@ -644,7 +646,13 @@ impl Component for SignIn {
     }
     fn set_props(&mut self, (): ()) {}
     fn view(&self) -> Node {
-        Node::column("form", [Node::text_input("secret", self.password.clone()).masked(true)])
+        Node::column(
+            "form",
+            [
+                Node::text_input("secret", self.password.clone()).masked(true),
+                Node::column("code", []).masked(true),
+            ],
+        )
     }
     fn update(&mut self, _event: Event) {}
 }
@@ -652,22 +660,26 @@ impl Component for SignIn {
 // L6-F28
 #[test]
 fn a_recording_told_to_reveal_a_masked_field_still_withholds_it() {
-    let secret = NodeId::from_key("secret");
-    let mut app = Application::new(SignIn::new(()), Window::new("Form", Size::new(320, 200)));
-    app.start_recording(RecordingPolicy::default().reveal("secret"));
-    app.dispatch(Event::TextChanged { target: secret, value: MARKER.into() });
-    app.dispatch(Event::TextInput { target: Some(secret), text: MARKER.into() });
-    for character in MARKER.chars() {
-        app.dispatch(Event::KeyDown {
-            target: Some(secret),
-            key: KeyCode::Character(character),
-            modifiers: KeyModifiers::default(),
-        });
+    for (key, kept) in [("secret", "TextChanged"), ("code", "TextInput")] {
+        let secret = NodeId::from_key(key);
+        let mut app = Application::new(SignIn::new(()), Window::new("Form", Size::new(320, 200)));
+        app.start_recording(RecordingPolicy::default().reveal(key));
+        if key == "secret" {
+            app.dispatch(Event::TextChanged { target: secret, value: MARKER.into() });
+        }
+        app.dispatch(Event::TextInput { target: Some(secret), text: MARKER.into() });
+        for character in MARKER.chars() {
+            app.dispatch(Event::KeyDown {
+                target: Some(secret),
+                key: KeyCode::Character(character),
+                modifiers: KeyModifiers::default(),
+            });
+        }
+        let recording = serde_json::to_string(&app.stop_recording().unwrap()).unwrap();
+        assert!(!recording.contains(MARKER), "{recording}");
+        assert!(!typed(&recording).contains(MARKER), "key by key: {recording}");
+        assert!(recording.contains(kept), "that it happened is kept: {recording}");
     }
-    let recording = serde_json::to_string(&app.stop_recording().unwrap()).unwrap();
-    assert!(!recording.contains(MARKER), "{recording}");
-    assert!(!typed(&recording).contains(MARKER), "key by key: {recording}");
-    assert!(recording.contains("TextChanged"), "that it happened is kept: {recording}");
 }
 
 /// The dead acute accent, as GTK reports it: a key without a name here.
@@ -855,6 +867,25 @@ fn a_masked_field_tells_nobody_its_text() {
     assert_eq!(node.accessibility.value(), None, "nor the value the application described");
     let tree = rustnative_core::AccessibilityTree::from_snapshot(&snapshot);
     assert_eq!(tree.name_of(node.id), None, "a password is not its field's name");
+    // Nor does a node that draws its own text, in whichever order it is said.
+    let info = || {
+        rustnative_core::AccessibilityInfo::new(rustnative_core::AccessibilityRole::TextInput)
+            .text_value(MARKER)
+    };
+    for editor in [
+        Node::column("code", []).masked(true).with_accessibility(info()),
+        Node::column("code", []).with_accessibility(info()).masked(true),
+        Node::row("code", []).with_accessibility(info()).masked(true),
+        Node::native_surface("code", LayoutStyle::new()).with_accessibility(info()).masked(true),
+        Node::canvas("code", DrawList::new(), LayoutStyle::new())
+            .with_accessibility(info())
+            .masked(true),
+    ] {
+        assert!(editor.is_masked());
+        assert_eq!(editor.accessibility().value(), None, "{editor:?}");
+        assert!(!editor.masked(false).is_masked());
+    }
+    assert!(!Node::label("code", "x").masked(true).is_masked());
 }
 
 // L6-F28
@@ -866,6 +897,14 @@ fn a_masked_field_stays_masked_over_a_wire() {
     assert!(sent.contains(r#""kind":"text_input","value":"zq","masked":true"#), "{sent}");
     let read: WireNode = serde_json::from_str(&sent).unwrap();
     assert!(read.into_node().is_masked(), "{sent}");
+    let editor = Node::column("code", [Node::row("line", [])]).masked(true);
+    let sent = serde_json::to_string(&WireNode::from_node(&editor)).unwrap();
+    assert_eq!(sent.matches("secret").count(), 1, "{sent}");
+    let read: WireNode = serde_json::from_str(&sent).unwrap();
+    assert_eq!(read.into_node(), editor);
     let plain = serde_json::to_string(&WireNode::from_node(&Node::text_input("a", ""))).unwrap();
-    assert!(!plain.contains("masked"), "an older peer reads a plain field as before: {plain}");
+    assert!(
+        !plain.contains("masked") && !plain.contains("secret"),
+        "an older peer reads a plain field as before: {plain}"
+    );
 }

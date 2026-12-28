@@ -109,6 +109,7 @@ pub fn from_node(node: &Node) -> Value {
         "cursor": node.cursor().map(|cursor| format!("{cursor:?}")),
         "input": input(node.input()),
         "hidden": node.is_hidden(),
+        "masked": node.is_masked(),
         "disabled": node.is_disabled(),
         "command": node.command().map(|command| command.name().to_owned()),
         "shared": node.shared_id().map(key_of),
@@ -119,7 +120,7 @@ pub fn from_node(node: &Node) -> Value {
         Node::Label(label) => json!({ "kind": "label", "text": label.text() }),
         Node::Button(button) => json!({ "kind": "button", "text": button.text() }),
         Node::TextInput(input) => {
-            json!({ "kind": "input", "value": input.value(), "masked": input.is_masked() })
+            json!({ "kind": "input", "value": input.value() })
         }
         Node::TabBar(bar) => {
             json!({ "kind": "tabs", "labels": bar.tabs().labels(), "selected": bar.tabs().selected() })

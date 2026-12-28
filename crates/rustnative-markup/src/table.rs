@@ -163,6 +163,7 @@ fn container(style: &'static str) -> Vec<AttrSpec> {
     ["padding", "gap", "align_items", "overflow"]
         .into_iter()
         .map(|field| attr(field, AttrKind::Container, method(field)))
+        .chain([flag("masked", "Node::masked")])
         .collect()
 }
 
@@ -205,10 +206,13 @@ pub fn element_table() -> Vec<ElementSpec> {
         element(
             "Canvas",
             Constructor::Canvas,
-            vec![required("draw_list", AttrKind::Argument, "Node::canvas")],
+            vec![
+                required("draw_list", AttrKind::Argument, "Node::canvas"),
+                flag("masked", "Node::masked"),
+            ],
             false,
         ),
-        element("Surface", Constructor::Surface, vec![], false),
+        element("Surface", Constructor::Surface, vec![flag("masked", "Node::masked")], false),
         element(
             "Foreign",
             Constructor::Foreign,
@@ -235,7 +239,10 @@ pub fn element_table() -> Vec<ElementSpec> {
         element(
             "Grid",
             Constructor::Grid,
-            vec![required("tracks", AttrKind::Argument, "Node::grid")],
+            vec![
+                required("tracks", AttrKind::Argument, "Node::grid"),
+                flag("masked", "Node::masked"),
+            ],
             true,
         ),
         element(
