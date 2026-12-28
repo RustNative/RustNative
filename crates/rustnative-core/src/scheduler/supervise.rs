@@ -64,6 +64,12 @@ pub(crate) struct Credit {
     state: Lock<(usize, Option<Waker>)>,
 }
 
+impl Credit {
+    pub(super) fn new(window: usize) -> Self {
+        Self { state: Lock::new((window, None)) }
+    }
+}
+
 /// One undelivered item's place in its collection's window, given back when
 /// the item is delivered or dropped.
 pub(crate) struct CreditToken(Arc<Credit>);
@@ -83,7 +89,7 @@ impl Drop for CreditToken {
 }
 
 /// Waits for a place in the window.
-struct Acquire<'a>(&'a Arc<Credit>);
+pub(super) struct Acquire<'a>(pub(super) &'a Arc<Credit>);
 
 impl Future for Acquire<'_> {
     type Output = CreditToken;
@@ -301,7 +307,7 @@ impl TaskScope {
     {
         let settled = self.settlement();
         let suspension = std::sync::Arc::clone(&self.inner.suspension);
-        let credit = Arc::new(Credit { state: Lock::new((COLLECT_WINDOW, None)) });
+        let credit = Arc::new(Credit::new(COLLECT_WINDOW));
         let mut stream = Kept::new("a stream", Box::pin(stream));
         let map = Kept::new("a stream's mapping", map);
         let handle = self.scheduler().spawn_posting(

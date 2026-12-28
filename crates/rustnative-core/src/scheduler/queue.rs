@@ -19,8 +19,13 @@ use std::collections::{HashMap, VecDeque};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
+#[cfg(not(all(test, loom)))]
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::task::{Context, Wake, Waker};
+
+#[cfg(all(test, loom))]
+use loom::sync::atomic::{AtomicBool, AtomicU64};
 
 use super::ExecutorHandle;
 use crate::lock::{Lock, call_out};

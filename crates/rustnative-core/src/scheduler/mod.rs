@@ -77,6 +77,8 @@
 mod executor;
 mod host;
 mod local;
+#[cfg(all(test, loom))]
+mod models;
 mod queue;
 pub mod supervise;
 pub mod suspend;

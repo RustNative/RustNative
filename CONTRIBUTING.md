@@ -46,6 +46,10 @@ rustup target add --toolchain 1.99.1 wasm32-unknown-unknown wasm32-wasip1
 rustup target add --toolchain 1.99.1 aarch64-linux-android armv7-linux-androideabi x86_64-linux-android i686-linux-android
 ```
 
+After the lock file has changed, run `cargo fetch --locked` once before you
+build with `--offline`: Cargo asks for every package in it, those of other
+platforms too (loom is for Linux alone).
+
 In WSL with the repository on a Windows drive (`/mnt/e/...`), set
 `CARGO_TARGET_DIR` to a Linux path (for example `~/target/rustnative`)
 before `gate.sh`: building on the 9P mount is many times slower, and it

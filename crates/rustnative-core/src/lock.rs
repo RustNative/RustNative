@@ -13,29 +13,42 @@
 //! taken any other way would not be counted:
 //! `rustnative-conformance/tests/architecture.rs` refuses one.
 
+#[cfg(not(all(test, loom)))]
 use std::ops::{Deref, DerefMut};
 use std::panic::{RefUnwindSafe, UnwindSafe};
 use std::time::Duration;
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(all(test, loom))))]
 thread_local! {
     static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+// A model's threads are all on one of the system's.
+#[cfg(all(debug_assertions, test, loom))]
+loom::thread_local! {
+    static HELD: std::cell::Cell<usize> = std::cell::Cell::new(0);
 }
 
 /// A mutex whose guards are counted (see the [module documentation](self)).
 /// It is not poisoned by a panic: what it holds is what the panic left.
+#[cfg(not(all(test, loom)))]
 #[derive(Default)]
 pub(crate) struct Lock<T: ?Sized>(parking_lot::Mutex<T>);
 
 /// A held [`Lock`].
+#[cfg(not(all(test, loom)))]
 pub(crate) struct Guard<'a, T: ?Sized>(parking_lot::MutexGuard<'a, T>);
 
+#[cfg(all(test, loom))]
+pub(crate) use modelled::{Guard, Lock};
+
+#[cfg(not(all(test, loom)))]
 impl<T> Lock<T> {
     pub(crate) const fn new(value: T) -> Self {
         Self(parking_lot::Mutex::new(value))
     }
 }
 
+#[cfg(not(all(test, loom)))]
 impl<T: ?Sized> Lock<T> {
     pub(crate) fn lock(&self) -> Guard<'_, T> {
         Guard::counted(self.0.lock())
@@ -54,12 +67,14 @@ impl<T: ?Sized> Lock<T> {
 impl<T: ?Sized> UnwindSafe for Lock<T> {}
 impl<T: ?Sized> RefUnwindSafe for Lock<T> {}
 
+#[cfg(not(all(test, loom)))]
 impl<T: ?Sized + std::fmt::Debug> std::fmt::Debug for Lock<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
 }
 
+#[cfg(not(all(test, loom)))]
 impl<'a, T: ?Sized> Guard<'a, T> {
     fn counted(guard: parking_lot::MutexGuard<'a, T>) -> Self {
         #[cfg(debug_assertions)]
@@ -75,6 +90,7 @@ impl<T: ?Sized> Drop for Guard<'_, T> {
     }
 }
 
+#[cfg(not(all(test, loom)))]
 impl<T: ?Sized> Deref for Guard<'_, T> {
     type Target = T;
     fn deref(&self) -> &T {
@@ -82,6 +98,7 @@ impl<T: ?Sized> Deref for Guard<'_, T> {
     }
 }
 
+#[cfg(not(all(test, loom)))]
 impl<T: ?Sized> DerefMut for Guard<'_, T> {
     fn deref_mut(&mut self) -> &mut T {
         &mut self.0
@@ -105,7 +122,71 @@ pub(crate) fn call_out(what: &str) {
     let _ = what;
 }
 
-#[cfg(all(test, debug_assertions))]
+/// The same lock in a model (`scheduler/models.rs`): loom's, which switches
+/// threads at it, taken around the value's own, which is then never waited
+/// for. Made at its first use, as loom's cannot be a constant and some of the
+/// core's locks are in statics.
+#[cfg(all(test, loom))]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::unnecessary_wraps,
+    reason = "only in a model, where a panic is the finding; the waits are the real lock's"
+)]
+mod modelled {
+    use super::{Duration, HELD};
+
+    #[derive(Default)]
+    pub(crate) struct Lock<T: ?Sized> {
+        turn: std::sync::OnceLock<loom::sync::Mutex<()>>,
+        value: parking_lot::Mutex<T>,
+    }
+
+    /// Fields are dropped in order: the value is let go before the turn.
+    pub(crate) struct Guard<'a, T: ?Sized> {
+        value: parking_lot::MutexGuard<'a, T>,
+        _turn: loom::sync::MutexGuard<'a, ()>,
+    }
+
+    impl<T> Lock<T> {
+        pub(crate) const fn new(value: T) -> Self {
+            Self { turn: std::sync::OnceLock::new(), value: parking_lot::Mutex::new(value) }
+        }
+    }
+
+    impl<T: ?Sized> Lock<T> {
+        pub(crate) fn lock(&self) -> Guard<'_, T> {
+            let turn = self.turn.get_or_init(loom::sync::Mutex::default).lock().unwrap();
+            HELD.with(|held| held.set(held.get() + 1));
+            Guard { value: self.value.try_lock().expect("its turn came"), _turn: turn }
+        }
+
+        pub(crate) fn try_lock_for(&self, _wait: Duration) -> Option<Guard<'_, T>> {
+            Some(self.lock())
+        }
+    }
+
+    impl<T: ?Sized> std::fmt::Debug for Lock<T> {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("Lock")
+        }
+    }
+
+    impl<T: ?Sized> std::ops::Deref for Guard<'_, T> {
+        type Target = T;
+        fn deref(&self) -> &T {
+            &self.value
+        }
+    }
+
+    impl<T: ?Sized> std::ops::DerefMut for Guard<'_, T> {
+        fn deref_mut(&mut self) -> &mut T {
+            &mut self.value
+        }
+    }
+}
+
+#[cfg(all(test, debug_assertions, not(loom)))]
 mod tests {
     use super::*;
 

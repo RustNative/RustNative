@@ -81,6 +81,10 @@ inspect-in-release = []
 tokio = { workspace = true, features = ["macros", "test-util"] }
 proptest = "1"
 
+# The scheduler's models run every interleaving on Ubuntu, with `--cfg loom`.
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+loom = "0.7"
+
 [[bench]]
 name = "core_benchmarks"
 harness = false

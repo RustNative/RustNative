@@ -88,6 +88,10 @@ jobs:
       - name: cargo test
         # The GTK backend's own tests need a display; `linux-backend` runs them.
         run: cargo test --workspace --exclude rustnative-linux
+      # The scheduler's own code in every order its threads can take (plan
+      # task 3.5): built apart, with loom's locks and atomics in it.
+      - name: the scheduler's models (loom)
+        run: tools/gate/loom.sh
       # The soak scenarios (`rustnative soak`, plan task 1.7), seconds each
       # from their first round: they build and run `examples/soak-app`, so
       # they are `#[ignore]`d in the run above.
