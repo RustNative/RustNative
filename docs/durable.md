@@ -133,6 +133,9 @@ engine.signal("order-42", "approve", &true).await?;
   deleted 30 days after it finished (`LocalEngine::retain`). Starting the
   same id again within that window does nothing; after it, the id starts a
   new execution. Parked executions are kept.
+- **Unknown workflows.** An execution whose workflow is not registered on
+  this server (renamed, removed, or newer than it) waits for a server that
+  has it. An engine and its clones log each such name once.
 - **Versioning.** `version("change", oldest, newest)` gives a new
   execution `newest`. An execution that was already past that point when
   the change shipped gets `oldest`. The answer is recorded, so it never

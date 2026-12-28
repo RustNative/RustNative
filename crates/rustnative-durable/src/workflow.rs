@@ -57,11 +57,11 @@
 //! [`LocalEngine::new`] refuses another: a version 1 journal (before leases)
 //! is left as it is.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use crate::clock::{WallClock, ms};
@@ -872,6 +872,8 @@ pub struct LocalEngine {
     lease: Duration,
     crash_limit: u32,
     retain: Duration,
+    /// The kinds that wait here and are not registered, each said once.
+    unknown: Arc<Mutex<BTreeSet<String>>>,
 }
 
 /// The journal's tables.
@@ -937,6 +939,7 @@ impl LocalEngine {
             lease: Duration::from_secs(60),
             crash_limit: 5,
             retain: Duration::from_secs(30 * 86_400),
+            unknown: Arc::default(),
         })
     }
 
@@ -1134,7 +1137,18 @@ impl LocalEngine {
     }
 
     async fn run_one(&self, id: String, kind: String, input: String) -> Result<(), DbError> {
-        let Some(workflow) = self.workflows.get(kind.as_str()) else { return Ok(()) };
+        let Some(workflow) = self.workflows.get(kind.as_str()) else {
+            // It may be another server's, newer or older. If it is nobody's,
+            // this is the one place that can say so.
+            let mut unknown = self.unknown.lock().unwrap_or_else(PoisonError::into_inner);
+            if !unknown.contains(&kind) {
+                rustnative_core::log::error(&format!(
+                    "rustnative-durable: workflows: `{kind}` is not registered here: its executions wait for a server that has it"
+                ));
+                unknown.insert(kind);
+            }
+            return Ok(());
+        };
         let Some((lease, attempt, undoing)) = self.claim(&id).await? else { return Ok(()) };
         let held = (id.as_str(), lease.as_str());
         if attempt > self.crash_limit {
