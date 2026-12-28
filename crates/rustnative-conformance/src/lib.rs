@@ -16,8 +16,10 @@
 //! - **the input suites** (also [`suites`]) — Tab order, shortcuts, resize,
 //!   lifecycle, close, hover, drag, composition, paste, accessibility
 //!   actions — one per input category the driver ([`host::Driver`]) offers
-//!   (L4-F8); a backend that cannot deliver one declares it in [`gaps`],
+//!   (L4-F8), and one that a disabled or hidden node takes none; a backend that cannot deliver one declares it in [`gaps`],
 //!   mirrored by `docs/conformance/divergences.md`;
+//! - **geometry** (also [`suites`]) — padding, margins, gap and heights,
+//!   read from the host's own objects (L4-F10);
 //! - **mutant hosts** ([`mutants`]) — a faulty host per suite, or several,
 //!   each of which its suite must fail, and one per driver action that does
 //!   nothing, which some suite must notice (`tests/mutant_hosts.rs`);
@@ -96,6 +98,19 @@
 //!   `a_paste_inserts_into_the_field` and `hovering_enters_the_node` on
 //!   `windows`. A backend of your own under one of those names has to run
 //!   the suites; only the terminal's rows are left.
+//!
+//! # Migration (2026-12, hosts)
+//!
+//! - **New driver methods, both defaulted** to [`host::Unsupported`]:
+//!   `offer` (an input given to a node whatever its state) and `frame`
+//!   (where the host's object for a node lies).
+//! - **New suites:** `a_disabled_or_hidden_node_takes_no_input`,
+//!   `a_disabled_or_hidden_node_takes_no_accessibility_action` and
+//!   `padding_margin_gap_and_height_place_the_nodes`. Implement the methods,
+//!   or declare a gap for each suite.
+//! - **[`services::all`]** runs every service suite against one host and
+//!   takes the ones to leave out, each with its reason; **[`host_keys`]**
+//!   checks a backend's list of environment keys against what arrives.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 

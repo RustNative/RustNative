@@ -591,6 +591,13 @@
 //! - **Virtual elements** nest at most `Node::MAX_DEPTH` levels, as nodes
 //!   do; deeper ones are left out.
 //!
+//! # Migration note (2026-12, hosts)
+//!
+//! [`ServiceError::kind`] tells a service that is not there
+//! ([`ServiceErrorKind::Unavailable`]) from every other failure. A service
+//! of your own that finds its platform's part missing answers with
+//! [`ServiceError::unavailable`]; [`ServiceError::new`] is as before.
+//!
 //! # Migration note (2026-12, `U15b`)
 //!
 //! `RUSTNATIVE_EXIT_AT` does nothing in a release build. A script that ran
@@ -937,7 +944,7 @@ pub use component::{
 };
 pub use contracts::{
     CertificatePins, HostPins, HttpRequest, HttpResponse, HttpService, Method, Redirects,
-    ServiceError, subject_public_key_info,
+    ServiceError, ServiceErrorKind, subject_public_key_info,
 };
 pub use control::{CalendarDate, Control};
 pub use environment::{

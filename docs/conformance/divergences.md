@@ -44,6 +44,7 @@ methods").
 | android | `an_arrow_key_follows_what_its_component_did` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`) |
 | android | `arrows_choose_among_radio_buttons` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (its own `RadioGroup` does too), and chooses with Enter or a tap |
 | android | `arrows_stay_among_the_rows_in_view` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`) |
+| android | `padding_margin_gap_and_height_place_the_nodes` | unwritten | the device driver does not implement `Driver::frame` yet: a view's left, top, width and height in the window (`Harness::frame` reads them) |
 | terminal | `a_composition_commits_into_the_field` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `a_disabled_or_hidden_node_takes_no_accessibility_action` | platform | a terminal exposes no accessibility tree to assistive technology |
 | terminal | `a_focus_move_commits_what_was_composed` | platform | a terminal's input method composes outside the application and sends only committed text |

@@ -54,7 +54,7 @@ const ENTRIES: [&str; 3] = ["guarded", "guarded_com", "guard"];
 /// Host callbacks that are not wrapped: file (relative to `crates/`),
 /// function, whether it is a signal handler (and so must contain no
 /// panicking call), and why.
-const ALLOWED: [(&str, &str, bool, &str); 19] = [
+const ALLOWED: [(&str, &str, bool, &str); 23] = [
     (
         "rustnative-tui/src/term/unix.rs",
         "on_signal",
@@ -122,6 +122,30 @@ const ALLOWED: [(&str, &str, bool, &str); 19] = [
         "connect_timeout",
         false,
         "the standard library's socket in a test, which takes no callback (cfg(test))",
+    ),
+    (
+        "rustnative-windows/src/ffi.rs",
+        "PreInitialize",
+        false,
+        "a test-only listener for COM's entries and exits (cfg(test))",
+    ),
+    (
+        "rustnative-windows/src/ffi.rs",
+        "PostInitialize",
+        false,
+        "a test-only listener for COM's entries and exits (cfg(test))",
+    ),
+    (
+        "rustnative-windows/src/ffi.rs",
+        "PreUninitialize",
+        false,
+        "a test-only listener for COM's entries and exits (cfg(test))",
+    ),
+    (
+        "rustnative-windows/src/ffi.rs",
+        "PostUninitialize",
+        false,
+        "a test-only listener for COM's entries and exits (cfg(test))",
     ),
     WASM[0],
     WASM[1],

@@ -27,8 +27,8 @@ use gtk::prelude::*;
 use rustnative_conformance::host::{ConformanceHost, Driver, Offer, Unsupported};
 use rustnative_core::{
     AccessibleAction, Application, Component, Composition, Control, Event, ImageData, KeyCode,
-    KeyModifiers, LayoutStyle, Lifecycle, MenuBar, MenuItem, MotionPreference, Node, NodeId, Size,
-    SizeMode, Window, WindowId, classes,
+    KeyModifiers, LayoutStyle, Lifecycle, MenuBar, MenuItem, MotionPreference, Node, NodeId, Rect,
+    Size, SizeMode, Window, WindowId, classes,
 };
 
 use super::atspi_reader::{self, Answer, Request};
@@ -112,6 +112,20 @@ impl Driver for LinuxDriver<'_> {
         let layout =
             parent.downcast::<super::layout_widget::RnLayout>().map_err(|_| Unsupported)?;
         Ok(layout.placement(&widget).ok_or(Unsupported)?.y)
+    }
+
+    fn frame(&self, key: &str) -> Result<Rect, Unsupported> {
+        let window = self.harness.gtk_window(WindowId::PRIMARY).ok_or(Unsupported)?;
+        // What GTK gave the widget, not what the layout asked for it.
+        let bounds = self.harness.expect(key).compute_bounds(&window).ok_or(Unsupported)?;
+        #[expect(clippy::cast_possible_truncation, reason = "whole pixels of a small window")]
+        let whole = |value: f32| value.round() as i32;
+        Ok(Rect::new(
+            whole(bounds.x()),
+            whole(bounds.y()),
+            whole(bounds.width()),
+            whole(bounds.height()),
+        ))
     }
 
     fn realized_objects(&self) -> usize {

@@ -17,7 +17,7 @@
 
 use rustnative_core::ServiceError;
 use rustnative_core::product::{SecureStorage, SecureStorageTraits};
-use windows_sys::Win32::Foundation::LocalFree;
+use windows_sys::Win32::Foundation::{ERROR_NO_SUCH_LOGON_SESSION, LocalFree};
 use windows_sys::Win32::Security::Credentials::{
     CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
     CredWriteW,
@@ -62,7 +62,18 @@ fn blob(bytes: &[u8]) -> CRYPT_INTEGER_BLOB {
 }
 
 fn last(what: &str) -> ServiceError {
-    ServiceError::new(format!("{what}: {}", std::io::Error::last_os_error()))
+    refused(what, &std::io::Error::last_os_error())
+}
+
+fn refused(what: &str, error: &std::io::Error) -> ServiceError {
+    let message = format!("{what}: {error}");
+    // A logon that has no credentials (a service, a remote command): the
+    // Credential Manager answers so to every call.
+    if error.raw_os_error() == i32::try_from(ERROR_NO_SUCH_LOGON_SESSION).ok() {
+        ServiceError::unavailable(message)
+    } else {
+        ServiceError::new(message)
+    }
 }
 
 /// Encrypts `plain` for the current user (DPAPI).
@@ -190,6 +201,9 @@ impl SecureStorage for WindowsSecureStorage {
 
 #[cfg(test)]
 mod tests {
+    use rustnative_core::ServiceErrorKind;
+    use windows_sys::Win32::Foundation::ERROR_ACCESS_DENIED;
+
     use super::*;
 
     #[test]
@@ -225,6 +239,19 @@ mod tests {
         assert_eq!(store.get("token").unwrap(), None);
         store.delete("token").unwrap();
         assert!(!store.traits().hardware_backed, "stated, not claimed");
+    }
+
+    // Task 6.5. Such a logon cannot be had in a test (it takes a password or
+    // a service), so the code the Credential Manager documents for it is
+    // given here.
+    #[test]
+    fn a_logon_without_credentials_has_no_store_and_a_refusal_is_not_that() {
+        let kind = |code: u32| {
+            let error = std::io::Error::from_raw_os_error(i32::try_from(code).unwrap());
+            refused("CredReadW", &error).kind()
+        };
+        assert_eq!(kind(ERROR_NO_SUCH_LOGON_SESSION), ServiceErrorKind::Unavailable);
+        assert_eq!(kind(ERROR_ACCESS_DENIED), ServiceErrorKind::Other);
     }
 
     // L6-F20: the limit was the caller's to find out.

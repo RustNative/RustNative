@@ -18,8 +18,9 @@ use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Controls::TCM_GETITEMRECT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, VK_DELETE, VK_TAB};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowRect, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_ENDSESSION,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_QUERYENDSESSION,
+    GetWindowRect, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SWP_NOACTIVATE, SWP_NOZORDER,
+    SendMessageW, SetWindowPos, WM_ENDSESSION, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION,
 };
 
 use super::harness::NativeHarness;
@@ -38,13 +39,15 @@ struct Tabbed {
     log: Log,
     selected: usize,
     choices: Option<Persisted<u32>>,
+    /// How many lifecycle changes it heard of, counted as it hears them.
+    heard: Option<Persisted<u32>>,
 }
 
 impl Component for Tabbed {
     type Props = Log;
     type Message = ();
     fn new(log: Log) -> Self {
-        Self { log, selected: 0, choices: None }
+        Self { log, selected: 0, choices: None, heard: None }
     }
     fn props(&self) -> &Log {
         &self.log
@@ -58,6 +61,7 @@ impl Component for Tabbed {
 
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         self.choices = Some(context.persisted("choices", 0u32));
+        self.heard = Some(context.persisted("heard", 0u32));
         Node::column(
             "root",
             [
@@ -80,7 +84,12 @@ impl Component for Tabbed {
                     choices.update(|count| *count += 1);
                 }
             }
-            Event::Lifecycle(lifecycle) => events.push(format!("{lifecycle:?}")),
+            Event::Lifecycle(lifecycle) => {
+                events.push(format!("{lifecycle:?}"));
+                if let Some(heard) = &self.heard {
+                    heard.update(|count| *count += 1);
+                }
+            }
             Event::DeepLink { url } => events.push(format!("link {url}")),
             _ => {}
         }
@@ -248,6 +257,39 @@ fn low_memory_flushes_state_before_the_application_is_told() {
 
     assert!(store.keys().iter().any(|key| key.ends_with("#choices")), "flushed first");
     assert!(log.events.borrow().contains(&format!("{:?}", Lifecycle::LowMemory)));
+}
+
+// Plan task 0.4: what a component writes in answer is on the disk before the
+// message returns. Windows may end or suspend the process right after, and
+// the idle flush would come too late.
+#[test]
+fn what_is_written_in_answer_to_a_lifecycle_change_is_flushed_too() {
+    let log = Log::default();
+    let store = MemoryStateStore::new();
+    let mut application = application(&log, &store);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let window = harness.hwnd(WindowId::PRIMARY);
+    let heard = || {
+        let key = store.keys().into_iter().find(|key| key.ends_with("#heard"))?;
+        store.load(&key).unwrap()
+    };
+    let suspend = usize::try_from(PBT_APMSUSPEND).unwrap();
+    let resume = usize::try_from(PBT_APMRESUMEAUTOMATIC).unwrap();
+    for (nth, (message, wparam)) in [
+        (super::memory_watch::WM_FRAMEWORK_LOW_MEMORY, 0),
+        (WM_POWERBROADCAST, suspend),
+        (WM_POWERBROADCAST, resume),
+        (WM_ENDSESSION, 1),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        harness.send(window, message, wparam, 0);
+        let written = heard().map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        let told = log.events.borrow().last().cloned();
+        assert_eq!(written, Some((nth + 1).to_string()), "written in answer to {told:?}");
+    }
 }
 
 /// Pumps, with no event of a person, until `done`.

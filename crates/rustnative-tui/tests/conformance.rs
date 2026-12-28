@@ -18,7 +18,8 @@ use std::time::Duration;
 use rustnative_conformance::host::{ConformanceHost, Driver, Offer, Unsupported};
 use rustnative_conformance::reference::{ReferenceScreen, Variant};
 use rustnative_core::{
-    Component, IntrinsicMeasurer, KeyCode, KeyModifiers, Lifecycle, Node, NodeKind, Size, Window,
+    Component, IntrinsicMeasurer, KeyCode, KeyModifiers, Lifecycle, Node, NodeKind, Rect, Size,
+    Window,
 };
 use rustnative_drawlist::GridRect;
 use rustnative_tui::term::Signal;
@@ -60,6 +61,11 @@ impl Driver for TuiDriver {
 
     fn advance(&mut self, duration: Duration) {
         self.0.advance(duration);
+    }
+
+    fn frame(&self, key: &str) -> Result<Rect, Unsupported> {
+        let cells = self.0.node(key).unwrap_or_else(|| panic!("no `{key}` to read")).cells;
+        Ok(Rect::new(cells.x, cells.y, cells.width, cells.height))
     }
 
     fn realized_objects(&self) -> usize {

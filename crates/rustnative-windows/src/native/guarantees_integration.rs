@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use rustnative_conformance::host::{ConformanceHost, Driver, Offer, Unsupported};
 use rustnative_core::{
     AccessibleAction, Application, Component, Composition, KeyCode, KeyModifiers, Lifecycle,
-    MotionPreference, Size, Window, WindowId,
+    MotionPreference, Rect, Size, Window, WindowId,
 };
 use windows::Win32::UI::Accessibility::{IUIAutomationInvokePattern, UIA_InvokePatternId};
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -419,6 +419,12 @@ impl Driver for WindowsDriver<'_> {
 
     fn top(&self, key: &str) -> Result<i32, Unsupported> {
         Ok(screen_rect(self.harness.expect_control(WindowId::PRIMARY, key)).top)
+    }
+
+    fn frame(&self, key: &str) -> Result<Rect, Unsupported> {
+        let on_screen = screen_rect(self.harness.expect_control(WindowId::PRIMARY, key));
+        let RECT { left, top, right, bottom } = on_screen;
+        Ok(Rect::new(left, top, right - left, bottom - top))
     }
 
     // What `ime::handle` says to core of an input method's messages, whose

@@ -76,6 +76,12 @@ pub const GAPS: &[Gap] = &[
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",
     },
     Gap {
+        backend: "android",
+        suite: "padding_margin_gap_and_height_place_the_nodes",
+        kind: Kind::Unwritten,
+        reason: "the device driver does not implement `Driver::frame` yet: a view's left, top, width and height in the window (`Harness::frame` reads them)",
+    },
+    Gap {
         backend: "terminal",
         suite: "a_composition_commits_into_the_field",
         kind: Kind::Platform,

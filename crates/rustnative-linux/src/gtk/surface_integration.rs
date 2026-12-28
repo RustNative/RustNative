@@ -145,6 +145,60 @@ fn a_rendered_surface_is_a_live_native_surface_that_follows_its_node() {
     });
 }
 
+const TWICE: &str = "RUSTNATIVE_TEST_TWICE_THE_SCALE";
+
+/// Only does something as the child of the test below.
+#[test]
+fn child_lays_out_at_twice_the_scale() {
+    if std::env::var_os(TWICE).is_none() {
+        return;
+    }
+    on_gtk(|| {
+        let log: Log = Rc::default();
+        let mut application =
+            Application::new(Viewport::new(log.clone()), Window::new("Twice", Size::new(240, 200)));
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let window = harness.gtk_window(rustnative_core::WindowId::PRIMARY).expect("a window");
+        pump_until("the surface at twice the scale", Duration::from_secs(5), || {
+            harness.pump();
+            log.borrow().last().is_some_and(|(_, size)| *size == Size::new(160, 120))
+        });
+        assert_eq!(gtk::prelude::WidgetExt::scale_factor(&window), 2);
+        let scene = gtk::prelude::WidgetExt::compute_bounds(&harness.expect("scene"), &window)
+            .expect("in its window");
+        assert_eq!(
+            (scene.width().round(), scene.height().round()),
+            (80.0, 60.0),
+            "the layout stays in logical pixels"
+        );
+    });
+}
+
+// L4-F8: the shared suites cannot change a display's scale. GTK reads it from
+// the X server or `GDK_SCALE` as it starts, so another process does.
+#[test]
+fn layout_is_logical_and_surfaces_are_scaled_on_a_display_of_twice_the_scale() {
+    if std::env::var("GDK_BACKEND").as_deref() == Ok("wayland") {
+        // `GDK_SCALE` is X11's alone; a Wayland compositor states its scale,
+        // and the one of `tools/linux-session.sh` has one output, at one.
+        eprintln!("the X11 session's: the compositor's scale is not this test's to change");
+        return;
+    }
+    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+        .args(["gtk::surface_integration::child_lays_out_at_twice_the_scale", "--exact"])
+        .env(TWICE, "1")
+        .env("GDK_SCALE", "2")
+        .output()
+        .expect("the child runs");
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success() && said.contains("1 passed"), "{said}");
+}
+
 /// Whether the display server still has `surface`: X is asked by another
 /// client (an error reply on GDK's own connection ends the process). A
 /// Wayland surface cannot be asked after, so its being there is only that

@@ -18,7 +18,9 @@
 //! # Where to call it
 //!
 //! A call returns within five seconds when there is no keyring, or one that
-//! does not answer, however many calls to the service it needs. A locked keyring asks the person, who may take minutes, and a
+//! does not answer, however many calls to the service it needs; the error's
+//! kind is `Unavailable` then, and `Other` for a keyring that answered and
+//! failed after. A locked keyring asks the person, who may take minutes, and a
 //! call on the GTK thread would hold every window still until then. There it
 //! returns an error instead of asking (L6-F51): read secrets from a task
 //! (`TaskSpawner::spawn_blocking`), where it waits for the person.
@@ -94,6 +96,11 @@ fn error(what: &str, detail: impl std::fmt::Display) -> ServiceError {
     ServiceError::new(format!("the Secret Service could not {what}: {detail}"))
 }
 
+/// There is no keyring in this session, or it never answered.
+fn absent(what: &str, detail: impl std::fmt::Display) -> ServiceError {
+    ServiceError::unavailable(error(what, detail).to_string())
+}
+
 fn path(text: &str) -> Result<glib::variant::ObjectPath, ServiceError> {
     glib::variant::ObjectPath::try_from(text.to_owned())
         .map_err(|_| error("answer", format!("`{text}` is not an object path")))
@@ -157,21 +164,23 @@ impl Session {
     fn open(service: &'static str) -> Result<Self, ServiceError> {
         let started = Instant::now();
         let connection = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
-            .map_err(|e| error("be reached", e))?;
+            .map_err(|e| absent("be reached", e))?;
         let mut this = Self {
             connection,
             service,
             until: Cell::new(started + OPEN_LIMIT),
             opened: (path("/")?, None),
         };
-        this.opened = this.ask_for(
-            SESSION,
-            SERVICE_PATH,
-            SERVICE_INTERFACE,
-            "OpenSession",
-            &("plain", "".to_variant()).to_variant(),
-            "open a session",
-        )?;
+        this.opened = this
+            .ask_for(
+                SESSION,
+                SERVICE_PATH,
+                SERVICE_INTERFACE,
+                "OpenSession",
+                &("plain", "".to_variant()).to_variant(),
+                "open a session",
+            )
+            .map_err(|failure| ServiceError::unavailable(failure.error.to_string()))?;
         this.until.set(started + OPERATION_LIMIT);
         Ok(this)
     }
@@ -334,7 +343,7 @@ impl Session {
             .get()
             .ok_or_else(|| error("find the default keyring", "no path"))?;
         if collection.as_str() == "/" {
-            return Err(error(
+            return Err(absent(
                 "find the default keyring",
                 "there is none (create one in the desktop's password manager)",
             ));
@@ -471,6 +480,8 @@ impl SecureStorage for LinuxSecureStorage {
 
 #[cfg(test)]
 mod tests {
+    use rustnative_core::ServiceErrorKind;
+
     use super::*;
 
     /// A real GNOME Keyring on the test's private bus, its login keyring
@@ -535,8 +546,9 @@ mod tests {
         );
         for store in [absent, hangs] {
             let started = Instant::now();
-            assert!(store.get("token").is_err(), "{}", store.service);
+            let refused = store.get("token").expect_err(store.service);
             let took = started.elapsed();
+            assert_eq!(refused.kind(), ServiceErrorKind::Unavailable, "{refused}");
             assert!(took < Duration::from_secs(5), "{} took {took:?}", store.service);
         }
         // Review A5's shape: the session it opens after all is closed.
@@ -617,6 +629,7 @@ mod tests {
             let started = Instant::now();
             let refused = store.get("token").expect_err("the keyring is locked");
             assert!(refused.to_string().contains("from a task"), "{refused}");
+            assert_eq!(refused.kind(), ServiceErrorKind::Other, "it is there, and locked");
             assert!(started.elapsed() < Duration::from_secs(5));
             assert!(service.calls_to("Prompt").is_empty(), "nobody was asked");
             // Sent, not waited for.
@@ -664,7 +677,8 @@ mod tests {
 
         let refused = Err("the disk is full".to_owned());
         let keyring = storing("dev.rustnative.StoresNothing", vec![refused, stored()]);
-        assert!(keyring.store.put("token", b"secret").is_err());
+        let refused = keyring.store.put("token", b"secret").expect_err("the disk is full");
+        assert_eq!(refused.kind(), ServiceErrorKind::Other, "a keyring that answers is there");
         assert!(keyring.service.calls_to("Unlock").is_empty(), "it was not locked");
         assert_eq!(keyring.service.calls_to("CreateItem").len(), 1, "nor is it asked again");
     }

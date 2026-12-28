@@ -19,8 +19,8 @@ use std::time::Duration;
 
 use rustnative_core::{
     AccessibleAction, ColumnStyle, Component, ComponentContext, Composition, Event, KeyCode,
-    KeyModifiers, LayoutStyle, Lifecycle, MotionPreference, Node, NodeId, Size, SizeMode, Store,
-    Window,
+    KeyModifiers, LayoutStyle, Lifecycle, MotionPreference, Node, NodeId, Rect, Size, SizeMode,
+    Store, Window,
 };
 use rustnative_headless::HeadlessApp;
 
@@ -148,6 +148,8 @@ pub enum Mutation {
     PasteReplaces,
     /// An accessibility action goes to the node's parent.
     ActionToParent,
+    /// Every node lies where its parent does, as large as the parent.
+    PlacedAsParent,
     /// Input at a disabled or hidden node falls through to the button `go`.
     InertFallsThrough,
     /// Input waits until no task is ready, as a host does whose loop pumps
@@ -352,6 +354,12 @@ pub const ALL: &[Case] = &[
         suites::a_task_that_wakes_itself_leaves_input_and_paint,
         || MutantHost::new(Mutation::InputBehindTasks),
         "the click reached the window while the task spun",
+    ),
+    (
+        "padding_margin_gap_and_height_place_the_nodes",
+        suites::padding_margin_gap_and_height_place_the_nodes,
+        || MutantHost::new(Mutation::PlacedAsParent),
+        "the left of `first`",
     ),
     (
         "animation_frames_render_nothing",
@@ -733,6 +741,14 @@ impl Driver for MutantDriver {
             _ => top,
         };
         Ok(*last)
+    }
+
+    fn frame(&self, key: &str) -> Result<Rect, Unsupported> {
+        if self.mutation == Mutation::PlacedAsParent {
+            let parent = self.inner.0.realized().get(self.parent(key));
+            return parent.map(|node| node.window_rect).ok_or(Unsupported);
+        }
+        self.inner.frame(key)
     }
 
     fn accessibility_action(

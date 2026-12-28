@@ -13,12 +13,29 @@
 //! gap is declared in [`crate::gaps`] (and so in
 //! `docs/conformance/divergences.md`), and fails again once the gap closes
 //! while it is still declared.
+//!
+//! # What no driver changes: the text scale and the display's scale
+//!
+//! There is no driver method for either, by decision (L4-F8). A suite could
+//! only ask that "it grew": how a font grows is the platform's own, a
+//! display's scale is imposed another way on each (a thread's DPI, a
+//! variable read as the toolkit starts, a view's density), and a terminal
+//! has neither. Each backend has a test of its own instead, which knows by
+//! how much:
+//!
+//! | Backend | Text scale | Display scale |
+//! |---|---|---|
+//! | headless | `tests/layout_conformance.rs` (1.0, 1.5, 2.0) | lays out in logical pixels only |
+//! | Windows | `the_text_scale_scales_every_font_and_the_layout_follows` | `layout_is_logical_and_controls_are_scaled_at_every_scale_windows_offers` |
+//! | GTK | `a_declared_font_grows_with_the_text_scale_and_the_layout_follows` | `layout_is_logical_and_surfaces_are_scaled_on_a_display_of_twice_the_scale` |
+//! | Android | `font_scale_reaches_the_environment_and_remeasures` | `elements_keep_their_place_when_the_density_changes` |
+//! | terminal | none: the emulator's own font, which it does not tell | none: a cell is the unit, and a larger font is a resize |
 
 use std::time::Duration;
 
 use rustnative_core::{
     AccessibleAction, Component, Composition, Event, KeyCode, KeyModifiers, Lifecycle,
-    MotionPreference, NodeId, Point, PointerEvent, PointerKind, Size, Window,
+    MotionPreference, NodeId, Point, PointerEvent, PointerKind, Rect, Size, Window,
 };
 use rustnative_headless::{HeadlessApp, Query};
 
@@ -168,6 +185,16 @@ pub trait Driver {
     ///
     /// The driver cannot read where a node is drawn on its host.
     fn top(&self, _key: &str) -> Result<i32, Unsupported> {
+        Err(Unsupported)
+    }
+    /// Where the node whose key is `key` lies in its window, read from the
+    /// host's own object, in the host's own units and from an origin of its
+    /// own choice (the suites compare nodes of one window with each other).
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot read where a node lies on its host.
+    fn frame(&self, _key: &str) -> Result<Rect, Unsupported> {
         Err(Unsupported)
     }
     /// Performs `action` on the node whose key is `key`, as assistive
@@ -380,6 +407,10 @@ impl Driver for HeadlessDriver {
 
     fn top(&self, key: &str) -> Result<i32, Unsupported> {
         Ok(or_panic(&format!("find `{key}`"), self.0.drawn_rect(&Query::key(key))).y)
+    }
+
+    fn frame(&self, key: &str) -> Result<Rect, Unsupported> {
+        Ok(self.realized(key).window_rect)
     }
 
     fn accessibility_action(

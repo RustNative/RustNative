@@ -19,13 +19,40 @@ use std::time::Duration;
 /// An error returned by a platform service implementation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceError {
+    kind: ServiceErrorKind,
     message: String,
 }
 
+/// What an application can tell apart about a [`ServiceError`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ServiceErrorKind {
+    /// The service is not there: this session has none, or what provides it
+    /// never answered. Nothing was read or changed, and every call answers
+    /// so until the person's session has one: an application does without it
+    /// (asks for a password again) and does not take what it stored for lost.
+    Unavailable,
+    /// Anything else; the message says what.
+    Other,
+}
+
 impl ServiceError {
-    /// Creates a service error carrying `message`.
+    /// Creates a service error carrying `message`, of the kind
+    /// [`ServiceErrorKind::Other`].
     pub fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into() }
+        Self { kind: ServiceErrorKind::Other, message: message.into() }
+    }
+
+    /// Creates the error of a service that is not there
+    /// ([`ServiceErrorKind::Unavailable`]).
+    pub fn unavailable(message: impl Into<String>) -> Self {
+        Self { kind: ServiceErrorKind::Unavailable, message: message.into() }
+    }
+
+    /// What kind of failure this is.
+    #[must_use]
+    pub const fn kind(&self) -> ServiceErrorKind {
+        self.kind
     }
 }
 

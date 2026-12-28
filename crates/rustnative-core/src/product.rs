@@ -32,6 +32,11 @@ pub struct SecureStorageTraits {
 }
 
 /// Secrets — tokens, keys — in the host's protected store.
+///
+/// A session without the platform's store (no keyring, no logon that has
+/// credentials) answers every call with an error of the kind
+/// [`ServiceErrorKind::Unavailable`](crate::ServiceErrorKind::Unavailable):
+/// what was stored is not lost, it cannot be had in this session.
 pub trait SecureStorage: Send + Sync {
     /// What this store can promise.
     fn traits(&self) -> SecureStorageTraits;

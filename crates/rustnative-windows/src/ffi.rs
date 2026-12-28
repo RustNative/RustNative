@@ -322,7 +322,12 @@ impl Drop for Apartment {
 
 #[cfg(test)]
 mod tests {
+    use rustnative_core::ServiceError;
+    use rustnative_data::ImageDecoder;
+    use windows::Win32::System::Com::{CoRegisterInitializeSpy, IInitializeSpy};
+
     use super::*;
+    use crate::services::data::WicDecoder;
 
     /// Whether this thread is in an apartment it entered itself (another
     /// thread's multithreaded apartment includes every other thread
@@ -359,6 +364,102 @@ mod tests {
     fn a_menu_label_shows_its_ampersands() {
         assert_eq!(menu_label("Tom & Jerry"), wide_string("Tom && Jerry"));
         assert_eq!(menu_label("Save"), wide_string("Save"));
+    }
+
+    use spy::Leaving;
+
+    #[allow(
+        clippy::ref_as_ptr,
+        clippy::inline_always,
+        reason = "`windows::core::implement` generates this module's COM plumbing"
+    )]
+    mod spy {
+        use windows::Win32::System::Com::{IInitializeSpy, IInitializeSpy_Impl};
+
+        /// Sends how many entries of its thread are left after each exit.
+        #[windows::core::implement(IInitializeSpy)]
+        pub(super) struct Leaving(pub(super) std::sync::mpsc::Sender<u32>);
+
+        impl IInitializeSpy_Impl for Leaving_Impl {
+            fn PreInitialize(&self, _: u32, _: u32) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn PostInitialize(
+                &self,
+                entered: windows::core::HRESULT,
+                _: u32,
+                _: u32,
+            ) -> windows::core::Result<()> {
+                // What this answers is what the caller of `CoInitializeEx` gets.
+                entered.ok()
+            }
+            fn PreUninitialize(&self, _: u32) -> windows::core::Result<()> {
+                Ok(())
+            }
+            fn PostUninitialize(&self, left: u32) -> windows::core::Result<()> {
+                #[expect(
+                    clippy::let_underscore_must_use,
+                    reason = "a test that is over does not listen"
+                )]
+                let _ = self.0.send(left);
+                Ok(())
+            }
+        }
+    }
+
+    // Plan task 6.4: the test below enters on threads of its own; this one
+    // goes in as the file dialogs do, on the thread they are shown on.
+    #[test]
+    fn the_thread_of_a_file_dialog_leaves_com_however_the_dialog_ends() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        for (name, end) in [
+            ("shown", (|| Ok(())) as fn() -> Result<(), ServiceError>),
+            ("refused", || Err(ServiceError::new("no such folder"))),
+            ("panicked", || panic!("a dialog that panics, as this test asks")),
+        ] {
+            let (sender, exits) = std::sync::mpsc::channel();
+            let shown = runtime.block_on(crate::services::run_sta(move || {
+                assert!(in_an_apartment(), "{name}: a dialog needs COM");
+                let spy: IInitializeSpy = Leaving(sender).into();
+                // SAFETY: this thread is in COM. The spy is never revoked: it
+                // is to see the thread leave, which ends it.
+                unsafe { CoRegisterInitializeSpy(&spy) }.unwrap();
+                end()
+            }));
+            assert_eq!(shown.is_ok(), name == "shown", "{name}: {shown:?}");
+            let exits: Vec<u32> = exits.try_iter().collect();
+            assert_eq!(exits, [0], "{name}: left once, and nothing is left entered");
+        }
+    }
+
+    // Plan task 6.4: the decoder runs on whichever thread the executor has,
+    // the window's among them.
+    #[test]
+    fn a_decoder_leaves_com_as_it_found_it() {
+        type Around = fn() -> Option<Apartment>;
+        let threads: [(&str, Around); 3] = [
+            ("a thread outside COM", || None),
+            ("the window's thread", || Apartment::ole().ok()),
+            ("a thread of a dialog", || Apartment::single_threaded().ok()),
+        ];
+        for (name, around) in threads {
+            std::thread::spawn(move || {
+                let around = around();
+                let before = in_an_apartment();
+                assert_eq!(before, around.is_some(), "{name}");
+                let bmp = crate::services::data::tests::bmp();
+                assert_eq!(WicDecoder.dimensions(&bmp), Some((4, 2)), "{name}: read");
+                assert_eq!(in_an_apartment(), before, "{name}: after the size");
+                assert!(WicDecoder.decode(&bmp, Some((2, 2))).is_ok(), "{name}: decoded");
+                assert_eq!(in_an_apartment(), before, "{name}: after a picture");
+                assert!(WicDecoder.decode(b"not an image", None).is_err());
+                assert_eq!(in_an_apartment(), before, "{name}: after no picture");
+                drop(around);
+                assert!(!in_an_apartment(), "{name}: something is still entered");
+            })
+            .join()
+            .unwrap();
+        }
     }
 
     // Plan task 6.4: every way a thread of this backend enters COM leaves

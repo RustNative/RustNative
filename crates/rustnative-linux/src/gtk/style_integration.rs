@@ -10,7 +10,8 @@ use rustnative_conformance::host_keys::{Feed, HostKeys};
 use rustnative_core::{
     Application, CalendarDate, ColorScheme, ColumnStyle, Component, Contrast, Control, Event,
     ImageData, LayoutDirection, LayoutStyle, Locale, MotionPreference, Node, NodeId, Overflow,
-    Platform as _, Scalar, Size, SizeClasses, SizeMode, Window, WindowId, keys,
+    Platform as _, Scalar, Size, SizeClasses, SizeMode, Typography, VisualStyle, Window, WindowId,
+    keys,
 };
 
 use super::atspi_reader::{Answer, Request};
@@ -579,6 +580,64 @@ fn the_desktops_scheme_and_text_scale_reach_the_environment_and_follow_changes()
         drop(harness);
         drop(portal);
         settings.set_gtk_application_prefer_dark_theme(false);
+    });
+}
+
+struct Written;
+
+impl Component for Written {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let font = Typography { family: "sans-serif".to_owned(), size: 20, weight: 400 };
+        let declared = VisualStyle::new().typography(font);
+        Node::column(
+            "root",
+            [Node::label("label", "Written").with_style(declared), Node::button("below", "Below")],
+        )
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+// L4-F8: the shared suites cannot change the text scale.
+#[test]
+fn a_declared_font_grows_with_the_text_scale_and_the_layout_follows() {
+    on_gtk(|| {
+        let mut application =
+            Application::new(Written::new(()), Window::new("Written", Size::new(240, 160)));
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        // The font's height in pixels, the label's, and the button's top.
+        let measured = |harness: &Harness| {
+            let window = harness.gtk_window(WindowId::PRIMARY).expect("a window");
+            let label = harness.expect("label").downcast::<gtk::Label>().expect("a label");
+            let context = label.pango_context();
+            let font = context.font_description().expect("a font");
+            assert!(font.is_size_absolute(), "given in pixels");
+            let bounds = |widget: &gtk::Widget| widget.compute_bounds(&window).expect("placed");
+            let below = bounds(&harness.expect("below"));
+            (font.size() / gtk::pango::SCALE, bounds(label.upcast_ref()).height(), below.y())
+        };
+        super::testing::wait_frames(&harness.expect("label"), 2);
+        let before = measured(&harness);
+        assert_eq!(before.0, 20, "the declared font");
+        harness.with_registry(|registry| {
+            registry.with_application(|application| {
+                application.set_environment(&keys::TEXT_SCALE, Scalar::new(1.5));
+            });
+            registry.render(WindowId::PRIMARY).expect("rendered");
+        });
+        super::testing::wait_frames(&harness.expect("label"), 2);
+        let after = measured(&harness);
+        assert_eq!(after.0, 30, "one and a half times the declared font");
+        assert!(after.1 > before.1 && after.2 > before.2, "{before:?}, then {after:?}");
     });
 }
 

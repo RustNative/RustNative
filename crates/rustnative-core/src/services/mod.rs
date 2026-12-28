@@ -20,8 +20,9 @@ pub use url_policy::UrlPolicy;
 
 pub use crate::contracts::{
     CREDENTIAL_HEADERS, CertificatePins, ExtensionMethod, HostPins, HttpRequest, HttpResponse,
-    HttpService, IDEMPOTENCY_KEY, Method, OWNER, Redirects, SIGNED_OUT, ServiceError, check_header,
-    is_credential_header, is_origin_header, origin, same_origin, subject_public_key_info,
+    HttpService, IDEMPOTENCY_KEY, Method, OWNER, Redirects, SIGNED_OUT, ServiceError,
+    ServiceErrorKind, check_header, is_credential_header, is_origin_header, origin, same_origin,
+    subject_public_key_info,
 };
 
 use std::fmt;

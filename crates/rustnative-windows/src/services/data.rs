@@ -138,11 +138,11 @@ impl ImageDecoder for WicDecoder {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// A 4x2 BMP (24-bit, bottom-up), which every Windows can decode.
-    fn bmp() -> Vec<u8> {
+    pub(crate) fn bmp() -> Vec<u8> {
         let row = 4 * 3; // already a multiple of four
         let size = 54 + row * 2;
         let mut out = Vec::new();

@@ -9,8 +9,10 @@
 //! holds, for every suite, a host that breaks exactly what the suite checks:
 //! `tests/mutant_hosts.rs` fails if any suite passes against its mutant.
 
+mod geometry;
 mod input;
 
+pub use geometry::padding_margin_gap_and_height_place_the_nodes;
 pub use input::{
     a_close_request_reaches_the_root, a_composition_commits_into_the_field,
     a_disabled_or_hidden_node_takes_no_accessibility_action,
@@ -860,7 +862,7 @@ pub fn reduced_motion_ends_what_is_moving(host: &mut impl ConformanceHost) {
 
 /// Every suite, in order: the five behavioural guarantees, then one suite
 /// per input category of the driver (L4-F8), then the responsiveness of a
-/// window whose task wakes itself, then animation.
+/// window whose task wakes itself, then where the nodes lie, then animation.
 pub fn all(host: &mut impl ConformanceHost) {
     typing_renders_only_the_owning_component(host);
     scrolling_renders_nothing(host);
@@ -887,6 +889,7 @@ pub fn all(host: &mut impl ConformanceHost) {
     a_disabled_or_hidden_node_takes_no_input(host);
     a_disabled_or_hidden_node_takes_no_accessibility_action(host);
     a_task_that_wakes_itself_leaves_input_and_paint(host);
+    padding_margin_gap_and_height_place_the_nodes(host);
     animation_frames_render_nothing(host);
     reduced_motion_arrives_at_once(host);
     reduced_motion_ends_what_is_moving(host);
@@ -919,6 +922,7 @@ pub const NAMES: &[&str] = &[
     "a_disabled_or_hidden_node_takes_no_input",
     "a_disabled_or_hidden_node_takes_no_accessibility_action",
     "a_task_that_wakes_itself_leaves_input_and_paint",
+    "padding_margin_gap_and_height_place_the_nodes",
     "animation_frames_render_nothing",
     "reduced_motion_arrives_at_once",
     "reduced_motion_ends_what_is_moving",
