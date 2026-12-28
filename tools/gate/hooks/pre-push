@@ -9,7 +9,7 @@
 # files changed between the upstream (or origin/master) and HEAD.
 # `git push --no-verify` skips it.
 set -eu
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../../.."
 tools/gate/gate.sh lint
 base="$(git rev-parse --verify --quiet '@{u}' || git rev-parse --verify --quiet origin/master || true)"
 [ -n "$base" ] || { echo "pre-push: no upstream to compare with; tests skipped"; exit 0; }
