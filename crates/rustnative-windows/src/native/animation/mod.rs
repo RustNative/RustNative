@@ -66,11 +66,19 @@ impl FrameClock for RealClock {
 pub(crate) struct AnimationState {
     timeline: Timeline,
     clock: Box<dyn FrameClock>,
+    /// The time of the last frame drawn.
+    #[cfg(test)]
+    drawn: Duration,
 }
 
 impl Default for AnimationState {
     fn default() -> Self {
-        Self { timeline: Timeline::new(), clock: Box::new(RealClock::default()) }
+        Self {
+            timeline: Timeline::new(),
+            clock: Box::new(RealClock::default()),
+            #[cfg(test)]
+            drawn: Duration::ZERO,
+        }
     }
 }
 
@@ -80,6 +88,13 @@ impl AnimationState {
     #[cfg(test)]
     pub(crate) fn set_clock(&mut self, clock: Box<dyn FrameClock>) {
         self.clock = clock;
+    }
+
+    /// Whether a frame has been drawn for the time the clock says now, or
+    /// nothing moves.
+    #[cfg(test)]
+    pub(crate) fn is_drawn(&self) -> bool {
+        !self.timeline.is_active() || self.drawn == self.clock.now()
     }
 
     /// The window's timeline, for tests that assert on what is running.
@@ -179,6 +194,10 @@ pub(crate) fn frame(runtime: &mut Runtime) {
     let output = runtime.animation.timeline.tick(now);
     for frame in &output.frames {
         runtime.renderer.apply_animation_frame(frame);
+    }
+    #[cfg(test)]
+    {
+        runtime.animation.drawn = now;
     }
     for finished in output.finished {
         // A transition ending is the backend's own business; only an

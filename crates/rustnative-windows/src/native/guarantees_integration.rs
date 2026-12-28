@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use rustnative_conformance::host::{ConformanceHost, Driver, Offer, Unsupported};
 use rustnative_core::{
     AccessibleAction, Application, Component, Composition, KeyCode, KeyModifiers, Lifecycle,
-    MotionPreference, Rect, Size, Window, WindowId,
+    ManualFrameClock, MotionPreference, Rect, Size, Window, WindowId,
 };
 use windows::Win32::UI::Accessibility::{IUIAutomationInvokePattern, UIA_InvokePatternId};
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -45,6 +45,17 @@ struct WindowsHost;
 
 struct WindowsDriver<'a> {
     harness: &'a mut NativeHarness,
+    /// What the primary window's animations are timed by.
+    frames: ManualFrameClock,
+}
+
+impl<'a> WindowsDriver<'a> {
+    fn new(harness: &'a mut NativeHarness) -> Self {
+        let frames = ManualFrameClock::new();
+        let clock = Box::new(frames.clone());
+        harness.with_runtime_mut(WindowId::PRIMARY, |runtime| runtime.animation.set_clock(clock));
+        Self { harness, frames }
+    }
 }
 
 /// The process on a window station of its logon session's that is not the
@@ -198,13 +209,24 @@ impl Driver for WindowsDriver<'_> {
         screen_rect(container).top - screen_rect(first).top
     }
 
+    // What moves does so by the driver's own clock, so that a machine that
+    // stands still for a second takes no second from it. The frames are the
+    // frame driver's.
     fn advance(&mut self, duration: Duration) {
+        self.frames.advance(duration);
         let until = Instant::now() + duration;
         while Instant::now() < until {
             self.harness.pump();
             std::thread::sleep(Duration::from_millis(5));
         }
         self.harness.pump();
+        let late = Instant::now() + Duration::from_secs(20);
+        while !self.harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.animation.is_drawn())
+        {
+            assert!(Instant::now() < late, "no frame came for what moves");
+            std::thread::sleep(Duration::from_millis(1));
+            self.harness.pump();
+        }
     }
 
     fn realized_objects(&self) -> usize {
@@ -511,7 +533,7 @@ impl ConformanceHost for WindowsHost {
         // SAFETY: `application` is declared before the harness and outlives
         // it (the harness is dropped at the end of this scope, first).
         let mut harness = unsafe { NativeHarness::attach(&mut application) };
-        script(&mut WindowsDriver { harness: &mut harness });
+        script(&mut WindowsDriver::new(&mut harness));
     }
 }
 
@@ -544,7 +566,8 @@ use windows_sys::Win32::UI::Controls::EM_POSFROMCHAR;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, EndMenu, GetClassNameW, GetWindowTextLengthW,
     GetWindowTextW, KillTimer, MF_STRING, SC_SIZE, SetTimer, TPM_RETURNCMD, TrackPopupMenu,
-    UISF_HIDEFOCUS, WM_CANCELMODE, WM_CTLCOLORSTATIC, WM_GETFONT, WM_QUERYUISTATE, WM_SYSCOMMAND,
+    UISF_HIDEFOCUS, WM_CANCELMODE, WM_COMMAND, WM_CTLCOLORSTATIC, WM_GETFONT, WM_QUERYUISTATE,
+    WM_SYSCOMMAND,
 };
 
 /// The GDI objects, USER objects, and kernel handles this process has.
@@ -716,24 +739,50 @@ impl Component for Busy {
     }
 }
 
-unsafe extern "system" fn end_menu(_: HWND, _: u32, timer: usize, _: u32) {
-    // SAFETY: ends this thread's menu mode and kills this timer; neither
-    // takes pointers.
-    unsafe {
-        EndMenu();
-        KillTimer(std::ptr::null_mut(), timer);
-    }
+/// What [`tick`] does inside a modal loop.
+struct Inside {
+    log: Log,
+    /// The button that starts the work, until it is pressed.
+    start: Option<HWND>,
+    until: Instant,
+    end: Box<dyn Fn()>,
 }
 
-static SIZING_WINDOW: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+thread_local! {
+    static INSIDE: RefCell<Option<Inside>> = const { RefCell::new(None) };
+}
 
-unsafe extern "system" fn end_sizing(_: HWND, _: u32, timer: usize, _: u32) {
-    let hwnd = SIZING_WINDOW.load(std::sync::atomic::Ordering::Relaxed) as HWND;
-    // SAFETY: cancels the sizing loop of this thread's window and kills
-    // this timer.
-    unsafe {
-        windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(hwnd, WM_CANCELMODE, 0, 0);
-        KillTimer(std::ptr::null_mut(), timer);
+/// Has [`tick`] called inside the modal loop that this thread enters next:
+/// it presses `start` there, and calls `end` once the work and the animation
+/// that this starts have arrived, or after a time in which they always would.
+fn inside_the_next_loop(log: &Log, start: HWND, end: impl Fn() + 'static) {
+    let until = Instant::now() + Duration::from_secs(20);
+    let inside = Inside { log: log.clone(), start: Some(start), until, end: Box::new(end) };
+    INSIDE.with(|kept| *kept.borrow_mut() = Some(inside));
+    // SAFETY: a timer of this thread, which `tick` kills.
+    unsafe { SetTimer(std::ptr::null_mut(), 0, 10, Some(tick)) };
+}
+
+unsafe extern "system" fn tick(_: HWND, _: u32, timer: usize, _: u32) {
+    let start = INSIDE.with(|inside| inside.borrow_mut().as_mut()?.start.take());
+    if let Some(button) = start {
+        // SAFETY: a live control of this thread, and its own notification.
+        unsafe {
+            let parent = windows_sys::Win32::UI::WindowsAndMessaging::GetParent(button);
+            SendMessageW(parent, WM_COMMAND, 0, button as isize);
+        }
+    }
+    let done = INSIDE.with(|inside| {
+        inside.borrow_mut().take_if(|inside| {
+            let log = inside.log.borrow();
+            let arrived = log.contains(&"task") && log.contains(&"animation");
+            arrived || Instant::now() > inside.until
+        })
+    });
+    if let Some(inside) = done {
+        // SAFETY: this timer, of this thread.
+        unsafe { KillTimer(std::ptr::null_mut(), timer) };
+        (inside.end)();
     }
 }
 
@@ -745,16 +794,19 @@ fn the_application_keeps_running_inside_a_menu_loop() {
     let log = Log::default();
     let mut application = Application::new(Busy::new(log.clone()), window());
     // SAFETY: `application` outlives the harness.
-    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let harness = unsafe { NativeHarness::attach(&mut application) };
     let window = harness.hwnd(WindowId::PRIMARY);
-    harness.click(WindowId::PRIMARY, "start");
+    let start = harness.expect_control(WindowId::PRIMARY, "start");
     let item = super::util::wide("Nothing");
+    inside_the_next_loop(&log, start, || {
+        // SAFETY: ends this thread's menu mode.
+        unsafe { EndMenu() };
+    });
     // SAFETY: a popup menu owned by this test, tracked on this thread's
-    // window, ended by the thread timer, and destroyed.
+    // window, ended from inside its loop, and destroyed.
     unsafe {
         let menu = CreatePopupMenu();
         AppendMenuW(menu, MF_STRING, 1, item.as_ptr());
-        SetTimer(std::ptr::null_mut(), 0, 600, Some(end_menu));
         TrackPopupMenu(menu, TPM_RETURNCMD, 10, 10, 0, window, std::ptr::null());
         DestroyMenu(menu);
     }
@@ -770,14 +822,16 @@ fn the_application_keeps_running_inside_the_size_loop() {
     let log = Log::default();
     let mut application = Application::new(Busy::new(log.clone()), window());
     // SAFETY: `application` outlives the harness.
-    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let harness = unsafe { NativeHarness::attach(&mut application) };
     let window = harness.hwnd(WindowId::PRIMARY);
-    harness.click(WindowId::PRIMARY, "start");
-    SIZING_WINDOW.store(window as isize, std::sync::atomic::Ordering::Relaxed);
+    let start = harness.expect_control(WindowId::PRIMARY, "start");
+    inside_the_next_loop(&log, start, move || {
+        // SAFETY: cancels the sizing loop of this thread's window.
+        unsafe { SendMessageW(window, WM_CANCELMODE, 0, 0) };
+    });
     // SAFETY: enters the system's keyboard sizing loop on this thread's
-    // window; the thread timer cancels it.
+    // window, which is ended from inside.
     unsafe {
-        SetTimer(std::ptr::null_mut(), 0, 600, Some(end_sizing));
         windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(
             window,
             WM_SYSCOMMAND,
@@ -915,7 +969,7 @@ fn a_tab_that_leaves_the_focus_where_it_is_scrolls_nothing() {
     let mut application = Application::new(OneStop, window());
     // SAFETY: `application` outlives the harness.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
-    let mut driver = WindowsDriver { harness: &mut harness };
+    let mut driver = WindowsDriver::new(&mut harness);
     let tab = |driver: &mut WindowsDriver<'_>| {
         assert!(driver.press(KeyCode::Tab, KeyModifiers::default()).is_ok());
         driver.focused().ok().flatten()
@@ -941,7 +995,7 @@ fn a_control_given_the_focus_back_scrolls_nothing() {
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
     let window = harness.hwnd(WindowId::PRIMARY);
     let button = harness.expect_control(WindowId::PRIMARY, "only");
-    let mut driver = WindowsDriver { harness: &mut harness };
+    let mut driver = WindowsDriver::new(&mut harness);
     // The runtime looks where the focus is after each message.
     let focus = |driver: &mut WindowsDriver<'_>, hwnd| {
         focus_window(hwnd);
