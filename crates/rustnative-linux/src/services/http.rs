@@ -186,7 +186,10 @@ async fn send(
     request: &HttpRequest,
 ) -> Result<HttpResponse, ServiceError> {
     let refusal = Refusal::default();
-    let (clock, limit) = (refusal.clone(), request.time_limit());
+    // GLib counts milliseconds in 32 bits, and the binding cuts off the rest:
+    // a limit past them would be a short one, or none at all (`L3-F36`).
+    let longest = std::time::Duration::from_millis(u32::MAX.into());
+    let (clock, limit) = (refusal.clone(), request.time_limit().min(longest));
     let timer = glib::MainContext::ref_thread_default().spawn_local(async move {
         glib::timeout_future(limit).await;
         clock.refuse("the request timed out".to_owned());
@@ -667,6 +670,20 @@ mod tests {
         let outcome = run(SoupHttp::new().execute(request));
         let _ = finish(port, 1, server);
         assert!(outcome.is_err_and(|error| error.to_string().contains("limit")));
+    }
+
+    // L3-F36: 2^32 milliseconds, some 50 days, were none for GLib.
+    #[test]
+    fn a_time_limit_longer_than_glib_counts_is_not_a_short_one() {
+        for limit in [std::time::Duration::from_millis(1 << 32), std::time::Duration::MAX] {
+            let (port, server) = serve(1, |_| {
+                b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+            });
+            let request = HttpRequest::get(format!("http://127.0.0.1:{port}/")).timeout(limit);
+            let outcome = run(SoupHttp::new().execute(request));
+            let _ = finish(port, 1, server);
+            assert_eq!(outcome.map(|response| response.status()).ok(), Some(200), "{limit:?}");
+        }
     }
 
     #[test]

@@ -292,6 +292,58 @@ mod tests {
         );
         assert!(outcome.is_err(), "{outcome:?}");
     }
+
+    /// Answers every request with a redirect to the next, `took` after it
+    /// came by the test's clock, and records the time each was given.
+    struct Slow {
+        clock: crate::clock::ManualClock,
+        took: std::time::Duration,
+        given: std::sync::Mutex<Vec<std::time::Duration>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::services::HttpService for Slow {
+        async fn execute(
+            &self,
+            request: crate::services::HttpRequest,
+        ) -> Result<crate::services::HttpResponse, crate::services::ServiceError> {
+            self.given.lock().unwrap().push(request.time_limit());
+            self.clock.advance(self.took);
+            let next = vec![("Location".to_owned(), "/next".to_owned())];
+            Ok(crate::services::HttpResponse::new(302, next, Vec::new()))
+        }
+    }
+
+    // L3-F36: a scope makes each redirect a request of its own, and gave
+    // each the whole time again: 30 seconds could last 180.
+    #[test]
+    fn a_scopes_redirects_share_the_requests_one_time_limit() {
+        let seconds = std::time::Duration::from_secs;
+        let clock = crate::clock::ManualClock::new();
+        clock.advance(seconds(100));
+        let slow = std::sync::Arc::new(Slow {
+            clock: clock.clone(),
+            took: seconds(12),
+            given: std::sync::Mutex::default(),
+        });
+        let services = crate::services::Services::default()
+            .with_http(slow.clone())
+            .with_clock(std::sync::Arc::new(clock));
+        let origin = "https://api.example.com";
+        let grants = GrantSet::none().with(Grant::Origins(vec![origin.into()]));
+        let http = ScopedServices::new(services, grants).http().unwrap();
+        let ask = |limit| {
+            let request = crate::services::HttpRequest::get(format!("{origin}/v1")).timeout(limit);
+            let outcome = crate::scheduler::block_on_for_test(http.get().execute(request));
+            (outcome.unwrap_err().to_string(), std::mem::take(&mut *slow.given.lock().unwrap()))
+        };
+        let (error, given) = ask(seconds(30));
+        assert_eq!(given, [seconds(30), seconds(18), seconds(6)], "{error}");
+        assert!(error.contains("timed out"), "{error}");
+        // Without a limit it is the number of redirects that ends it.
+        let (error, given) = ask(std::time::Duration::MAX);
+        assert!(error.contains("redirects") && given.len() == 6, "{error}: {given:?}");
+    }
 }
 
 /// An [`crate::services::HttpService`] that refuses requests to origins
@@ -299,9 +351,11 @@ mod tests {
 /// time gets no further than a literal one — and follows redirects itself
 /// (the inner service is asked not to), checking every hop before it is
 /// requested, so a granted server cannot redirect the scope to an origin
-/// it was not granted (`L3-F35`).
+/// it was not granted (`L3-F35`). The hops share the request's one time
+/// limit: each is given what the ones before it left (`L3-F36`).
 struct OriginGuard {
     inner: std::sync::Arc<dyn crate::services::HttpService>,
+    clock: std::sync::Arc<dyn crate::clock::Clock>,
     grants: GrantSet,
 }
 
@@ -312,6 +366,7 @@ impl crate::services::HttpService for OriginGuard {
         request: crate::services::HttpRequest,
     ) -> Result<crate::services::HttpResponse, crate::services::ServiceError> {
         let follow = request.redirect_policy() == crate::services::Redirects::Follow;
+        let ends = self.clock.now().saturating_add(request.time_limit());
         let mut request = request.redirects(crate::services::Redirects::Stop);
         let mut hops = 0;
         loop {
@@ -325,7 +380,11 @@ impl crate::services::HttpService for OriginGuard {
                     "not granted: {to} is outside this scope's origins"
                 )));
             }
-            let response = self.inner.execute(request.clone()).await?;
+            let left = ends.saturating_sub(self.clock.now());
+            if left.is_zero() {
+                return Err(crate::services::ServiceError::new("the request timed out"));
+            }
+            let response = self.inner.execute(request.clone().timeout(left)).await?;
             let next = if follow { request.redirected(&response) } else { None };
             let Some(next) = next else { return Ok(response) };
             hops += 1;
@@ -381,6 +440,7 @@ impl ScopedServices {
         }
         Some(Granted::new(std::sync::Arc::new(OriginGuard {
             inner: http,
+            clock: self.services.clock(),
             grants: self.grants.clone(),
         })))
     }

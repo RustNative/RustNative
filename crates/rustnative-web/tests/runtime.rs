@@ -2815,6 +2815,33 @@ setTimeout(() => process.stdout.write(JSON.stringify(order)), 50);
     );
 }
 
+/// L3-F36: `setTimeout` counts milliseconds in 31 bits, and one asked for a
+/// longer time fires at once: a subtree asleep for a month was asked again
+/// and again without a pause.
+#[test]
+fn a_subtree_that_sleeps_for_months_is_not_asked_without_a_pause() {
+    if node_program().is_none() {
+        eprintln!("skipped: no node (set RUSTNATIVE_NODE)");
+        return;
+    }
+    let script = r#"
+import * as rn from "./rn.mjs";
+import { readFileSync } from "node:fs";
+const wasm = (await import("./rn-wasm.mjs")).default(rn);
+const answers = JSON.parse(readFileSync(process.argv[2], "utf8"));
+const exports = { rn_deadline: () => answers.shift() };
+globalThis.fetch = async () => ({ ok: true, headers: { get: () => "application/wasm" } });
+WebAssembly.instantiateStreaming = async () => ({ instance: { exports } });
+const subtree = await wasm.loadSubtree("module.wasm", () => {}, () => {});
+const waits = [];
+while (answers.length) waits.push(subtree.deadline());
+process.stdout.write(JSON.stringify(waits));
+"#;
+    let month = 31.0 * 24.0 * 60.0 * 60.0 * 1000.0;
+    let waits = run_node(script, &json!([-1.0, 0.0, 1500.5, month, 1e22]));
+    assert_eq!(waits, json!([-1, 0, 1500.5, 2_147_483_647, 2_147_483_647]));
+}
+
 /// L7-F14: a body and a stored value cross to a WebAssembly subtree and
 /// back byte for byte, whatever they hold; what an earlier runtime stored
 /// as text (frozen: `rn:w:`, until 2026-12) is read as the bytes it was.

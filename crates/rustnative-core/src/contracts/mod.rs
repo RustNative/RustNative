@@ -14,7 +14,7 @@ pub use redirect::{origin, same_origin};
 
 use std::error::Error;
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::AppError;
 
@@ -402,7 +402,8 @@ impl HttpRequest {
     }
 
     /// Sets how long the whole request may take, from connecting to the
-    /// last byte of the response; past it the request fails.
+    /// last byte of the response, through every redirect; past it the
+    /// request fails. `Duration::MAX` is as good as no limit.
     #[must_use]
     pub const fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
@@ -452,6 +453,16 @@ impl HttpRequest {
     #[must_use]
     pub const fn time_limit(&self) -> Duration {
         self.timeout
+    }
+
+    /// When the request must have ended, if it starts at `now`: its time
+    /// limit later, or a year later where that is sooner. No request takes
+    /// a year, and a time further off than the clock counts, which
+    /// `Duration::MAX` leads to, is one it cannot say.
+    #[must_use]
+    pub fn deadline_from(&self, now: Instant) -> Instant {
+        const YEAR: Duration = Duration::from_secs(365 * 24 * 60 * 60);
+        now.checked_add(self.timeout.min(YEAR)).unwrap_or(now)
     }
 
     /// The largest response body the request accepts.
@@ -790,6 +801,18 @@ mod tests {
         assert_eq!(request.body_bytes(), b"hi");
         assert_eq!(request.time_limit(), HttpRequest::DEFAULT_TIMEOUT);
         assert_eq!(request.redirect_policy(), Redirects::Follow);
+    }
+
+    // L3-F36: `timeout(Duration::MAX)`, the plain way to ask for no limit,
+    // is past what an `Instant` counts to, and every such request panicked.
+    #[test]
+    fn a_request_without_a_limit_has_a_far_deadline() {
+        let now = Instant::now();
+        let ends =
+            |limit| HttpRequest::get("https://example.test").timeout(limit).deadline_from(now);
+        assert_eq!(ends(Duration::from_millis(1500)), now + Duration::from_millis(1500));
+        assert_eq!(ends(Duration::ZERO), now);
+        assert!(ends(Duration::MAX) > now + Duration::from_secs(100 * 24 * 60 * 60));
     }
 
     #[test]

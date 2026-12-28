@@ -155,7 +155,9 @@ export default (rn) => {
       // (`rn_wake` with a negative delay), so it may ask for the next (R2).
       /** @param {boolean} resumed */
       pump: (resumed) => exports.rn_pump(resumed ? 1 : 0) === 1,
-      deadline: () => exports.rn_deadline(),
+      // In the 31 bits `setTimeout` counts: a longer wait would fire at once,
+      // again and again (L3-F36); after this one the module is asked anew.
+      deadline: () => Math.min(exports.rn_deadline(), 2147483647),
       // The view is written first; only then is the buffer's address known.
       // `first`: the page may take this one as its first; names begin with it.
       /** @param {boolean} first */

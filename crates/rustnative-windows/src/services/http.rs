@@ -2,7 +2,8 @@
 //! with certificate pinning as declared policy (`PLAN.md` Milestone 47,
 //! `C34`).
 //!
-//! Each request runs on the blocking pool with `WinHTTP`'s synchronous API.
+//! Each request runs on the blocking pool, which waits for the steps of a
+//! `WinHTTP` request opened for asynchronous calls ([`Exchange`]).
 //! For a host with pins ([`CertificatePins`]), the request is sent in two
 //! steps: the headers first — which completes the TLS handshake — then,
 //! only once the key of the server's certificate matches a pin, the body. A
@@ -13,8 +14,7 @@
 //! with pins connects to no host it cannot look up ([`HostPins::NotPlain`]).
 //!
 //! The request's limits (`L3-F36`) are enforced here: its time limit is
-//! one deadline, and every blocking call's `WinHTTP` timeout is set from the
-//! time left just before it, so none ends after the deadline; its response
+//! one deadline, past which no step is waited for; its response
 //! limit ends the read with an error; and redirects are followed here, not
 //! by `WinHTTP`, as [`HttpRequest::redirected`] says: at most `MAX_REDIRECTS`, never from `https` to `http`, and
 //! without credential headers to another origin. Headers reach `WinHttpAddRequestHeaders` already
@@ -22,7 +22,9 @@
 //! (`L6-F5`).
 
 use std::ffi::c_void;
+use std::mem::ManuallyDrop;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Instant;
 
 use rustnative_core::services::Redirects;
@@ -32,19 +34,29 @@ use rustnative_core::{
 };
 use windows_sys::Win32::Networking::WinHttp::{
     URL_COMPONENTS, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ADDREQ_FLAG_ADD,
-    WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_SECURE, WINHTTP_INTERNET_SCHEME_HTTPS,
-    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_RECEIVE_TIMEOUT,
+    WINHTTP_ASYNC_RESULT, WINHTTP_CALLBACK_FLAG_DATA_AVAILABLE,
+    WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE, WINHTTP_CALLBACK_FLAG_READ_COMPLETE,
+    WINHTTP_CALLBACK_FLAG_REQUEST_ERROR, WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE,
+    WINHTTP_CALLBACK_FLAG_WRITE_COMPLETE, WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING,
+    WINHTTP_CALLBACK_STATUS_HANDLE_CREATED, WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE,
+    WINHTTP_CALLBACK_STATUS_READ_COMPLETE, WINHTTP_CALLBACK_STATUS_REQUEST_ERROR,
+    WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE, WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE,
+    WINHTTP_DISABLE_REDIRECTS, WINHTTP_FLAG_ASYNC, WINHTTP_FLAG_SECURE,
+    WINHTTP_INTERNET_SCHEME_HTTPS, WINHTTP_OPTION_CONNECT_TIMEOUT, WINHTTP_OPTION_CONTEXT_VALUE,
+    WINHTTP_OPTION_DISABLE_FEATURE, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+    WINHTTP_OPTION_RECEIVE_TIMEOUT, WINHTTP_OPTION_RESOLVE_TIMEOUT, WINHTTP_OPTION_SEND_TIMEOUT,
     WINHTTP_OPTION_SERVER_CERT_CONTEXT, WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_RAW_HEADERS_CRLF,
     WINHTTP_QUERY_STATUS_CODE, WinHttpAddRequestHeaders, WinHttpCloseHandle, WinHttpConnect,
-    WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
-    WinHttpQueryHeaders, WinHttpQueryOption, WinHttpReadData, WinHttpReceiveResponse,
-    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts, WinHttpWriteData,
+    WinHttpCrackUrl, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpQueryOption,
+    WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest, WinHttpSetOption,
+    WinHttpSetStatusCallback, WinHttpWriteData,
 };
 use windows_sys::Win32::Security::Cryptography::{
     BCRYPT_SHA256_ALG_HANDLE, BCryptHash, CERT_CONTEXT, CertFreeCertificateContext,
 };
 
 use super::run_blocking;
+use crate::native::win32::ignored_by_contract;
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -55,7 +67,7 @@ fn last_error(what: &str) -> ServiceError {
     ServiceError::new(format!("{what} failed: {error}")).with_source(error)
 }
 
-/// A `WinHTTP` handle, closed when dropped.
+/// A `WinHTTP` handle, closed when dropped, or null once it was.
 struct Handle(*mut c_void);
 
 impl Handle {
@@ -66,8 +78,10 @@ impl Handle {
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        // SAFETY: a handle WinHTTP returned, closed exactly once.
-        unsafe { WinHttpCloseHandle(self.0) };
+        if !self.0.is_null() {
+            // SAFETY: a handle WinHTTP returned, closed exactly once.
+            unsafe { WinHttpCloseHandle(self.0) };
+        }
     }
 }
 
@@ -223,35 +237,30 @@ fn query_status(request: &Handle) -> Result<u16, ServiceError> {
     u16::try_from(status).map_err(|_| ServiceError::new("an out-of-range status code"))
 }
 
-fn query_headers(request: &Handle) -> Vec<(String, String)> {
-    let mut size = 0_u32;
-    // SAFETY: a null buffer asks for the size needed, in bytes.
-    unsafe {
-        WinHttpQueryHeaders(
-            request.0,
-            WINHTTP_QUERY_RAW_HEADERS_CRLF,
-            std::ptr::null(),
-            std::ptr::null_mut(),
-            &raw mut size,
-            std::ptr::null_mut(),
-        );
-    }
-    let mut buffer = vec![0_u16; usize::try_from(size).unwrap_or(0) / 2 + 1];
-    // SAFETY: the buffer holds the `size` bytes WinHTTP asked for.
+/// Writes the response's header lines into `into`, if they fit; whether they
+/// did, and how many units they take.
+fn raw_headers(request: &Handle, into: &mut [u16]) -> (bool, usize) {
+    let mut size = u32::try_from(size_of_val(into)).unwrap_or(u32::MAX);
+    // SAFETY: `into` is `size` bytes long, and WinHTTP writes no more; it
+    // answers in `size` how many it wrote, or needs.
     let ok = unsafe {
         WinHttpQueryHeaders(
             request.0,
             WINHTTP_QUERY_RAW_HEADERS_CRLF,
             std::ptr::null(),
-            buffer.as_mut_ptr().cast(),
+            into.as_mut_ptr().cast(),
             &raw mut size,
             std::ptr::null_mut(),
         )
     };
-    if ok == 0 {
-        return Vec::new();
-    }
-    let text = String::from_utf16_lossy(&buffer[..usize::try_from(size).unwrap_or(0) / 2]);
+    (ok != 0, usize::try_from(size).unwrap_or(0) / 2)
+}
+
+fn query_headers(request: &Handle) -> Vec<(String, String)> {
+    let (_, needed) = raw_headers(request, &mut []);
+    let mut buffer = vec![0_u16; needed + 1];
+    let (true, length) = raw_headers(request, &mut buffer) else { return Vec::new() };
+    let text = String::from_utf16_lossy(&buffer[..length.min(needed)]);
     text.split("\r\n")
         .skip(1) // the status line
         .filter_map(|line| line.split_once(':'))
@@ -259,80 +268,200 @@ fn query_headers(request: &Handle) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Sets one `u32` option on `handle`. An option refused fails the request:
-/// a time limit or a redirect policy that was not applied must not pass for
-/// one that was (`L6-F60`).
-fn set_option(handle: &Handle, option: u32, value: u32) -> Result<(), ServiceError> {
-    // SAFETY: each option used here takes one `u32`, whose size is passed.
-    if unsafe { WinHttpSetOption(handle.0, option, (&raw const value).cast(), 4) } == 0 {
+/// Sets one option on `handle`. An option refused fails the request: a time
+/// limit or a redirect policy that was not applied must not pass for one that
+/// was (`L6-F60`).
+fn set_option<T: Copy>(handle: &Handle, option: u32, value: T) -> Result<(), ServiceError> {
+    let size = u32::try_from(size_of::<T>()).unwrap_or(0);
+    // SAFETY: `value` is live for the call, and its size is passed, which
+    // WinHTTP holds against the option's own.
+    if unsafe { WinHttpSetOption(handle.0, option, (&raw const value).cast(), size) } == 0 {
         return Err(last_error("WinHttpSetOption"));
     }
     Ok(())
 }
 
-/// The milliseconds left before `deadline`, at least 1 (0 would mean "no
-/// timeout" to `WinHTTP`), or an error once it has passed.
-fn remaining(deadline: Instant) -> Result<u32, ServiceError> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    if left.is_zero() {
-        return Err(ServiceError::new("the request timed out"));
-    }
-    Ok(u32::try_from(left.as_millis()).unwrap_or(u32::MAX).max(1))
+/// What `WinHTTP` tells of a call that runs on.
+enum Step {
+    /// It is done; a read, with so many bytes.
+    Done(usize),
+    /// It failed, with this error.
+    Failed(u32),
 }
 
-fn read_body(request: &Handle, limit: usize, deadline: Instant) -> Result<Vec<u8>, ServiceError> {
-    let mut body = Vec::new();
-    loop {
-        set_option(request, WINHTTP_OPTION_RECEIVE_TIMEOUT, remaining(deadline)?)?;
-        let mut available = 0_u32;
-        // SAFETY: WinHTTP writes the count into `available`.
-        if unsafe { WinHttpQueryDataAvailable(request.0, &raw mut available) } == 0 {
-            return Err(last_error("WinHttpQueryDataAvailable"));
+/// Told by `WinHTTP`, on a thread of its own or within a call, how a request
+/// comes on. `context` is the [`Sender`] [`Exchange::open`] lent the request.
+unsafe extern "system" fn on_status(
+    _handle: *mut c_void,
+    context: usize,
+    status: u32,
+    information: *mut c_void,
+    length: u32,
+) {
+    crate::native::message_loop::guarded(
+        "http status",
+        std::ptr::null_mut(),
+        || (),
+        || {
+            // SAFETY: the one count `Exchange::open` left with the request.
+            // It is given back at the last of its messages only.
+            let steps = unsafe {
+                Arc::from_raw(std::ptr::with_exposed_provenance::<Sender<Step>>(context))
+            };
+            if status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING {
+                return;
+            }
+            let steps = ManuallyDrop::new(steps);
+            let step = match status {
+                WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
+                | WINHTTP_CALLBACK_STATUS_WRITE_COMPLETE
+                | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE => Step::Done(0),
+                WINHTTP_CALLBACK_STATUS_READ_COMPLETE => {
+                    Step::Done(usize::try_from(length).unwrap_or(0))
+                }
+                WINHTTP_CALLBACK_STATUS_REQUEST_ERROR => {
+                    // SAFETY: with this status `information` is the result
+                    // of the call that failed, alive while this runs.
+                    Step::Failed(unsafe { (*information.cast::<WINHTTP_ASYNC_RESULT>()).dwError })
+                }
+                _ => return,
+            };
+            // The exchange listens until its handle is closed; past that
+            // nobody asks.
+            ignored_by_contract(steps.send(step));
+        },
+    );
+}
+
+/// One request, and its time limit. A blocking call of `WinHTTP` does not end
+/// at a time: its timeouts begin again with each byte that comes, and closing
+/// its handle does not wake it. So the request is made of asynchronous calls,
+/// and each is waited for until the deadline at most ([`Self::finish`]); a
+/// server that sends its head a byte at a time, or takes the body as slowly,
+/// holds nobody longer (`L6-F5`, `L3-F36`).
+struct Exchange {
+    handle: Handle,
+    /// What `on_status` is called with.
+    context: usize,
+    /// Disconnected once `WinHTTP` is done with the request for good.
+    told: Receiver<Step>,
+    deadline: Instant,
+    // Kept alive for `handle`.
+    _connection: Handle,
+}
+
+impl Exchange {
+    /// Takes `handle`, a request nothing was asked of yet.
+    fn open(handle: Handle, connection: Handle, deadline: Instant) -> Result<Self, ServiceError> {
+        let (steps, told) = channel();
+        let steps = Arc::new(steps);
+        let context = Arc::as_ptr(&steps).expose_provenance();
+        set_option(&handle, WINHTTP_OPTION_CONTEXT_VALUE, context)?;
+        // The header's `WINHTTP_CALLBACK_FLAG_HANDLES`, and of its
+        // `_ALL_COMPLETIONS` those of a request: `windows-sys` has
+        // neither.
+        let wanted = WINHTTP_CALLBACK_FLAG_SENDREQUEST_COMPLETE
+            | WINHTTP_CALLBACK_FLAG_HEADERS_AVAILABLE
+            | WINHTTP_CALLBACK_FLAG_DATA_AVAILABLE
+            | WINHTTP_CALLBACK_FLAG_READ_COMPLETE
+            | WINHTTP_CALLBACK_FLAG_WRITE_COMPLETE
+            | WINHTTP_CALLBACK_FLAG_REQUEST_ERROR
+            | WINHTTP_CALLBACK_STATUS_HANDLE_CREATED
+            | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
+        // SAFETY: a live request without a callback; `on_status` takes the
+        // context just set.
+        let before = unsafe { WinHttpSetStatusCallback(handle.0, Some(on_status), wanted, 0) };
+        // The answer is the callback before, none here, or the invalid one.
+        if before.is_some() {
+            return Err(last_error("WinHttpSetStatusCallback"));
         }
-        if available == 0 {
+        // From here on it is the request's, and `on_status` drops it.
+        std::mem::forget(steps);
+        Ok(Self { handle, context, told, deadline, _connection: connection })
+    }
+
+    /// Waits for the call of `what`, which answered `started`: what it did,
+    /// or an error, also when the deadline comes first. Either way `WinHTTP`
+    /// uses no buffer of that call when this returns.
+    fn finish(&mut self, started: i32, what: &str) -> Result<usize, ServiceError> {
+        if started == 0 {
+            return Err(last_error(what));
+        }
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        let step = if left.is_zero() { None } else { self.told.recv_timeout(left).ok() };
+        match step {
+            Some(Step::Done(count)) => Ok(count),
+            Some(Step::Failed(error)) => {
+                let error = i32::from_ne_bytes(error.to_ne_bytes());
+                let error = std::io::Error::from_raw_os_error(error);
+                Err(ServiceError::new(format!("{what} failed: {error}")).with_source(error))
+            }
+            None => {
+                self.close();
+                Err(ServiceError::new("the request timed out"))
+            }
+        }
+    }
+
+    /// Ends the request, whatever is under way, and waits until `WinHTTP`
+    /// let go of it, which it does at once: measured on Windows 11 (26100),
+    /// within 2 ms while it looked up a name that took it 1.3 s, connected,
+    /// waited for a TLS answer or waited for the head.
+    fn close(&mut self) {
+        drop(std::mem::replace(&mut self.handle, Handle(std::ptr::null_mut())));
+        while self.told.recv().is_ok() {}
+    }
+}
+
+impl Drop for Exchange {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+fn read_body(exchange: &mut Exchange, limit: usize) -> Result<Vec<u8>, ServiceError> {
+    const PART: u32 = 16 << 10;
+    let mut body = Vec::new();
+    let mut part = vec![0_u8; PART as usize];
+    loop {
+        // SAFETY: `part` is that long, and outlives the call, which is over
+        // when `finish` returns.
+        let started = unsafe {
+            WinHttpReadData(exchange.handle.0, part.as_mut_ptr().cast(), PART, std::ptr::null_mut())
+        };
+        let read = part.get(..exchange.finish(started, "WinHttpReadData")?).unwrap_or_default();
+        if read.is_empty() {
             return Ok(body);
         }
-        if body.len().saturating_add(usize::try_from(available).unwrap_or(usize::MAX)) > limit {
+        if body.len() + read.len() > limit {
             return Err(ServiceError::new(format!(
                 "the response is larger than the request's limit of {limit} bytes"
             )));
         }
-        let start = body.len();
-        body.resize(start + usize::try_from(available).unwrap_or(0), 0);
-        let mut read = 0_u32;
-        // SAFETY: the buffer has `available` bytes free from `start`.
-        if unsafe {
-            WinHttpReadData(request.0, body[start..].as_mut_ptr().cast(), available, &raw mut read)
-        } == 0
-        {
-            return Err(last_error("WinHttpReadData"));
-        }
-        body.truncate(start + usize::try_from(read).unwrap_or(0));
-        if read == 0 {
-            return Ok(body);
-        }
+        body.extend_from_slice(read);
     }
 }
 
 /// One exchange's answer, before its body is read.
 struct Answer {
-    handle: Handle,
+    exchange: Exchange,
     status: u16,
     headers: Vec<(String, String)>,
-    // Kept alive for `handle`.
-    _connection: Handle,
 }
 
-/// Sets each phase's timeout to the time left before `deadline`, so no
-/// blocking call outlives it (`L3-F36`): `WinHttpSendRequest` resolves,
-/// connects, and sends one after another, so those three share what is
-/// left; each later call gets all of it, set again just before it.
-fn set_timeouts(handle: &Handle, deadline: Instant) -> Result<(), ServiceError> {
-    let left = i32::try_from(remaining(deadline)?).unwrap_or(i32::MAX);
-    let third = (left / 3).max(1);
-    // SAFETY: a live request handle; the timeouts are in milliseconds.
-    if unsafe { WinHttpSetTimeouts(handle.0, third, third, third, left) } == 0 {
-        return Err(last_error("WinHttpSetTimeouts"));
+/// Has no limit of `WinHTTP`'s own, some of which are shorter, end `request`
+/// before `deadline`, which [`Exchange::finish`] keeps.
+fn set_timeouts(request: &Handle, deadline: Instant) -> Result<(), ServiceError> {
+    let left = deadline.saturating_duration_since(Instant::now()).as_millis();
+    let left = i32::try_from(left).unwrap_or(i32::MAX).max(1);
+    for option in [
+        WINHTTP_OPTION_RESOLVE_TIMEOUT,
+        WINHTTP_OPTION_CONNECT_TIMEOUT,
+        WINHTTP_OPTION_SEND_TIMEOUT,
+        WINHTTP_OPTION_RECEIVE_TIMEOUT,
+        WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
+    ] {
+        set_option(request, option, left)?;
     }
     Ok(())
 }
@@ -410,16 +539,24 @@ fn exchange(
     }
     let length =
         u32::try_from(body.len()).map_err(|_| ServiceError::new("the body is too large"))?;
+    let mut exchange = Exchange::open(handle, connection, deadline)?;
     // Headers only: the body follows once the certificate is checked.
     // SAFETY: a live request; no additional headers or optional data; the
     // total length announces the body written below.
-    if unsafe { WinHttpSendRequest(handle.0, std::ptr::null(), 0, std::ptr::null(), 0, length, 0) }
-        == 0
-    {
-        return Err(last_error("WinHttpSendRequest"));
-    }
+    let started = unsafe {
+        WinHttpSendRequest(
+            exchange.handle.0,
+            std::ptr::null(),
+            0,
+            std::ptr::null(),
+            0,
+            length,
+            exchange.context,
+        )
+    };
+    exchange.finish(started, "WinHttpSendRequest")?;
     if let Some(digests) = digests {
-        if !digests.contains(&server_key(&handle)?) {
+        if !digests.contains(&server_key(&exchange.handle)?) {
             return Err(ServiceError::new(format!(
                 "{} presented a certificate that matches none of its pins",
                 target.host
@@ -427,29 +564,19 @@ fn exchange(
         }
     }
     if !body.is_empty() {
-        // Only the write is left of the send phase: it gets all the time
-        // left (review N5).
-        let left = i32::try_from(remaining(deadline)?).unwrap_or(i32::MAX);
-        // SAFETY: a live request handle; the timeouts are in milliseconds.
-        if unsafe { WinHttpSetTimeouts(handle.0, left, left, left, left) } == 0 {
-            return Err(last_error("WinHttpSetTimeouts"));
-        }
-        let mut written = 0_u32;
-        // SAFETY: the body buffer and its length.
-        if unsafe { WinHttpWriteData(handle.0, body.as_ptr().cast(), length, &raw mut written) }
-            == 0
-        {
-            return Err(last_error("WinHttpWriteData"));
-        }
+        // SAFETY: the body and its length; it outlives the call, which is
+        // over when `finish` returns.
+        let started = unsafe {
+            WinHttpWriteData(exchange.handle.0, body.as_ptr().cast(), length, std::ptr::null_mut())
+        };
+        exchange.finish(started, "WinHttpWriteData")?;
     }
-    set_option(&handle, WINHTTP_OPTION_RECEIVE_TIMEOUT, remaining(deadline)?)?;
     // SAFETY: a live request whose body has been written.
-    if unsafe { WinHttpReceiveResponse(handle.0, std::ptr::null_mut()) } == 0 {
-        return Err(last_error("WinHttpReceiveResponse"));
-    }
-    let status = query_status(&handle)?;
-    let headers = query_headers(&handle);
-    Ok(Answer { handle, status, headers, _connection: connection })
+    let started = unsafe { WinHttpReceiveResponse(exchange.handle.0, std::ptr::null_mut()) };
+    exchange.finish(started, "WinHttpReceiveResponse")?;
+    let status = query_status(&exchange.handle)?;
+    let headers = query_headers(&exchange.handle);
+    Ok(Answer { exchange, status, headers })
 }
 
 fn send(
@@ -457,7 +584,7 @@ fn send(
     pins: &CertificatePins,
     request: &HttpRequest,
 ) -> Result<HttpResponse, ServiceError> {
-    let deadline = Instant::now() + request.time_limit();
+    let deadline = request.deadline_from(Instant::now());
     let agent = wide(agent);
     // SAFETY: nul-terminated agent; null proxy strings with the automatic
     // proxy access type, as documented.
@@ -468,7 +595,7 @@ fn send(
                 WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                 std::ptr::null(),
                 std::ptr::null(),
-                0,
+                WINHTTP_FLAG_ASYNC,
             )
         },
         "WinHttpOpen",
@@ -477,11 +604,11 @@ fn send(
     let mut request = request.clone();
     for _ in 0..=HttpRequest::MAX_REDIRECTS {
         let target = crack(request.url())?;
-        let answer = exchange(&session, pins, &target, &request, deadline)?;
+        let mut answer = exchange(&session, pins, &target, &request, deadline)?;
         let head = HttpResponse::new(answer.status, answer.headers, Vec::new());
         let next = if follow { next_hop(&request, pins, &target.host, &head) } else { None };
         let Some(next) = next else {
-            let body = read_body(&answer.handle, request.response_limit(), deadline)?;
+            let body = read_body(&mut answer.exchange, request.response_limit())?;
             return Ok(HttpResponse::new(head.status(), head.headers().to_vec(), body));
         };
         request = next?;
@@ -898,6 +1025,95 @@ ok",
         assert!(outcome.is_err(), "{outcome:?}");
         assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
         drop(server);
+    }
+
+    // L6-F5, L3-F36: the body's reads are each given the time that is left,
+    // but a response's head is one call, and a receive timeout counts from
+    // the last byte: a server that sends one in time each time keeps it.
+    #[test]
+    fn a_trickling_head_still_ends_at_the_deadline() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let mut buffer = [0_u8; 1024];
+            #[expect(
+                clippy::let_underscore_must_use,
+                reason = "the test server only drains the request before answering"
+            )]
+            let _ = stream.read(&mut buffer);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nX-Slow: {}\r\nContent-Length: 0\r\n\r\n",
+                "x".repeat(50)
+            );
+            for byte in head.as_bytes() {
+                if stream.write_all(std::slice::from_ref(byte)).is_err() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+        let request = HttpRequest::get(format!("http://127.0.0.1:{port}/"))
+            .timeout(std::time::Duration::from_millis(800));
+        let started = Instant::now();
+        let outcome = send("test", &CertificatePins::new(), &request);
+        let took = started.elapsed();
+        assert!(outcome.is_err(), "{outcome:?}");
+        assert!(took < std::time::Duration::from_secs(4), "{took:?}");
+        drop(server);
+    }
+
+    // L3-F36: the same for a server that is slow to take the body, which is
+    // one call too.
+    #[test]
+    fn a_server_that_takes_the_body_slowly_does_not_hold_the_request() {
+        use std::io::Read;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let mut buffer = [0_u8; 16 << 10];
+            while stream.read(&mut buffer).is_ok_and(|read| read > 0) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        });
+        let request =
+            HttpRequest::new(rustnative_core::Method::Post, format!("http://127.0.0.1:{port}/"))
+                .body(vec![b'x'; 8 << 20])
+                .timeout(std::time::Duration::from_millis(800));
+        let started = Instant::now();
+        let outcome = send("test", &CertificatePins::new(), &request);
+        let took = started.elapsed();
+        assert!(outcome.is_err(), "{outcome:?}");
+        assert!(took < std::time::Duration::from_millis(1500), "{took:?}");
+        drop(server);
+    }
+
+    // ERR-1: what `WinHTTP` reports later lost its cause, unlike what a call
+    // of it answers at once.
+    #[test]
+    fn a_request_that_the_system_fails_keeps_the_systems_error() {
+        use std::error::Error as _;
+        let (port, server) = serve(1, |_, _| Vec::new());
+        let request = HttpRequest::get(format!("http://127.0.0.1:{port}/"));
+        let outcome = send("test", &CertificatePins::new(), &request);
+        let _ = finish(port, 1, server);
+        let error = outcome.unwrap_err();
+        let cause = error.source().and_then(|cause| cause.downcast_ref::<std::io::Error>());
+        assert!(cause.and_then(std::io::Error::raw_os_error).is_some(), "{error:?}");
+    }
+
+    // L3-F36: `Duration::MAX`, the plain way to ask for no limit, failed
+    // every request.
+    #[test]
+    fn a_request_may_ask_for_no_time_limit() {
+        let (port, server) = serve(1, |_, _| EMPTY.to_vec());
+        let request =
+            HttpRequest::get(format!("http://127.0.0.1:{port}/")).timeout(std::time::Duration::MAX);
+        let outcome = send("test", &CertificatePins::new(), &request);
+        let _ = finish(port, 1, server);
+        assert_eq!(outcome.map(|response| response.status()).ok(), Some(200));
     }
 
     #[test]

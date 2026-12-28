@@ -80,7 +80,7 @@ const RESPONSE: &str = "Ldev/rustnative/android/RnHttp$Response;";
 
 impl AndroidHttp {
     fn send(&self, request: &HttpRequest) -> Result<HttpResponse, ServiceError> {
-        let deadline = Instant::now() + request.time_limit();
+        let deadline = request.deadline_from(Instant::now());
         let mut request = request.clone();
         let follow = request.redirect_policy() == Redirects::Follow;
         // The request itself, and each redirect: every hop connects again, held

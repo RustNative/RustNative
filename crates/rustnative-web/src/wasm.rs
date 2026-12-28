@@ -318,8 +318,11 @@ pub fn fetch(request: &HttpRequest) -> Value {
         "method": request.method().as_str(),
         "headers": request.headers(),
         "body": bytes_text(request.body_bytes()),
-        // The request's limits (L3-F36), which `rn-wasm.js` applies.
-        "timeout": u64::try_from(request.time_limit().as_millis()).unwrap_or(u64::MAX),
+        // The request's limits (L3-F36), which `rn-wasm.js` applies. It
+        // reads a timeout of 0 as none, so what is left of a millisecond is one.
+        "timeout": u64::try_from(request.time_limit().as_nanos().div_ceil(1_000_000))
+            .unwrap_or(u64::MAX)
+            .max(1),
         "limit": request.response_limit(),
         "redirect": if request.redirect_policy() == Redirects::Stop { "manual" } else { "follow" },
     })
@@ -360,6 +363,25 @@ pub fn fetched(request: &HttpRequest, answer: &Value) -> Result<HttpResponse, Se
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
+    use rustnative_core::HttpRequest;
+
+    // L3-F36: a limit under a millisecond was sent as 0, which the runtime
+    // reads as no limit.
+    #[test]
+    fn a_time_limit_under_a_millisecond_is_still_one() {
+        let sent = |limit| {
+            super::fetch(&HttpRequest::get("https://example.test").timeout(limit))["timeout"]
+                .as_u64()
+        };
+        assert_eq!(sent(Duration::from_micros(300)), Some(1));
+        assert_eq!(sent(Duration::ZERO), Some(1));
+        assert_eq!(sent(Duration::from_micros(1500)), Some(2));
+        assert_eq!(sent(Duration::from_secs(30)), Some(30_000));
+        assert_eq!(sent(Duration::MAX), Some(u64::MAX));
+    }
+
     // L7-F14, L7.10
     #[test]
     fn every_byte_crosses_to_the_runtime_and_back_unchanged() {
