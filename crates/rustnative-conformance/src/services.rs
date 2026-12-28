@@ -406,6 +406,45 @@ pub fn share<H: ServiceHost>(host: &H) -> Outcome {
     Outcome::Passed
 }
 
+/// Runs every suite against `host`, but those `left_out` names, each with
+/// the reason: where else it runs, why no test may run it, or that the backend
+/// implements no such service. A service that is neither offered nor left out
+/// is a fault, so a new suite is a decision each backend has to make.
+///
+/// # Panics
+///
+/// A promise is broken; a suite found its service missing; or `left_out`
+/// names no suite, or gives no reason.
+pub fn all<H: ServiceHost>(host: &H, left_out: &[(&str, &str)]) {
+    type Check<H> = (&'static str, fn(&H) -> Outcome);
+    let suites: [Check<H>; SUITES.len()] = [
+        ("storage", storage),
+        ("clipboard", clipboard),
+        ("secure_storage", secure_storage),
+        ("state_store", state_store),
+        ("documents", documents),
+        ("work", work),
+        ("http", http),
+        ("notifications", notifications),
+        ("share", share),
+    ];
+    for (name, reason) in left_out {
+        assert!(suites.iter().any(|(suite, _)| suite == name), "no suite is called `{name}`");
+        assert!(!reason.is_empty(), "`{name}` is left out for no reason");
+    }
+    for (name, suite) in suites {
+        if let Some((_, reason)) = left_out.iter().find(|(left, _)| *left == name) {
+            eprintln!("{name}: left out: {reason}");
+            continue;
+        }
+        assert_eq!(
+            suite(host),
+            Outcome::Passed,
+            "`{name}`: the host offers no such service, and it is not left out by name"
+        );
+    }
+}
+
 /// A suite run against the core's fakes.
 pub type Suite = fn(&FakeServices) -> Outcome;
 

@@ -147,21 +147,58 @@ fn notification_server(
     )
 }
 
-/// The conformance suites' host: the real services on the GTK thread, and a
-/// notification server of the test's own.
+/// The conformance suites' host: the real services on the GTK thread, a
+/// notification server of the test's own, and a folder of its own, removed
+/// with it.
 struct Desktop {
     server: FakeService,
+    directory: std::path::PathBuf,
 }
+
+impl Drop for Desktop {
+    fn drop(&mut self) {
+        let removed = std::fs::remove_dir_all(&self.directory);
+        if !std::thread::panicking() {
+            removed.expect("the folder is removed");
+        }
+    }
+}
+
+/// The suites [`Desktop`] does not run.
+const LEFT_OUT: [(&str, &str); 5] = [
+    ("storage", "the backend implements no `StorageService`: an application brings its own"),
+    (
+        "secure_storage",
+        "`services::secure_storage::tests::a_secret_round_trips_through_the_keyring_and_is_deleted` \
+         runs it, with a keyring daemon of its own",
+    ),
+    ("work", "the backend implements no `WorkScheduler`"),
+    (
+        "http",
+        "`services::http::tests::the_client_keeps_the_conformance_suites_http_promises` runs it, \
+         with a server of its own",
+    ),
+    ("share", "the backend implements no `ShareService`"),
+];
 
 impl rustnative_conformance::services::ServiceHost for Desktop {
     fn services(&self) -> rustnative_core::Services {
         rustnative_core::Services::default()
             .with_clipboard(Arc::new(crate::LinuxClipboard))
             .with_system(Arc::new(crate::LinuxSystem::named("Notes")))
+            .with_state_store(Arc::new(
+                crate::FileStateStore::in_directory(self.directory.join("state")).expect("a store"),
+            ))
+            .with_documents(Arc::new(rustnative_core::services::FileDocuments))
     }
 
     fn block_on<F: Future>(&self, future: F) -> F::Output {
         glib::MainContext::default().block_on(future)
+    }
+
+    fn document_location(&self) -> Option<String> {
+        // As a file dialog answers: a path, with a space and beyond ASCII.
+        Some(self.directory.join("Entwürfe – 1.txt").display().to_string())
     }
 
     fn notifications_shown(&self) -> Option<Vec<(String, String)>> {
@@ -173,14 +210,15 @@ impl rustnative_conformance::services::ServiceHost for Desktop {
     }
 }
 
-// Task 6.2
+// Task 6.2; Task 3.10 step 2
 #[test]
 fn the_services_keep_the_conformance_suites_promises() {
-    use rustnative_conformance::services::{Outcome, clipboard, notifications};
     on_gtk(|| {
-        let desktop = Desktop { server: notification_server(Arc::default(), &["body"]) };
-        assert_eq!(clipboard(&desktop), Outcome::Passed);
-        assert_eq!(notifications(&desktop), Outcome::Passed);
+        let directory =
+            std::env::temp_dir().join(format!("rustnative-services-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("a folder");
+        let server = notification_server(Arc::default(), &["body"]);
+        rustnative_conformance::services::all(&Desktop { server, directory }, &LEFT_OUT);
     });
 }
 

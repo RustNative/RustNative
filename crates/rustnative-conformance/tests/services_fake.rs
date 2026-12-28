@@ -28,6 +28,37 @@ fn the_core_fakes_keep_every_contract_they_offer() {
     }
 }
 
+// Task 3.10 step 2: what a backend runs, and what it may leave out.
+#[test]
+fn every_suite_runs_or_is_left_out_by_name() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let every = SUITES.map(|(name, _)| (name, "a test of this test"));
+    let host = FakeServices::new(scratch("left-out"));
+    services::all(&host, &[]);
+    services::all(&host, &every);
+    let refused = |host: &dyn Fn()| {
+        let refused = catch_unwind(AssertUnwindSafe(host)).expect_err("it must fail");
+        refused.downcast_ref::<String>().cloned().unwrap_or_default()
+    };
+    let bare = Without(Services::default());
+    let all_but_http: Vec<_> = every.into_iter().filter(|(name, _)| *name != "http").collect();
+    let said = refused(&|| services::all(&bare, &all_but_http));
+    assert!(said.contains("`http`: the host offers no such service"), "{said}");
+    let said = refused(&|| services::all(&host, &[("https", "no such suite")]));
+    assert!(said.contains("no suite is called `https`"), "{said}");
+    let said = refused(&|| services::all(&host, &[("http", "")]));
+    assert!(said.contains("left out for no reason"), "{said}");
+}
+
+/// A host of the given services and nothing else.
+struct Without(Services);
+
+impl ServiceHost for Without {
+    fn services(&self) -> Services {
+        self.0.clone()
+    }
+}
+
 #[test]
 fn a_host_without_a_service_is_unsupported_not_failed() {
     struct Bare;

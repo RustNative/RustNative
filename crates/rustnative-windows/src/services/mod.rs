@@ -3,6 +3,9 @@
 //! async execution helpers below.
 
 pub mod clipboard;
+#[cfg(test)]
+#[cfg(windows)]
+mod conformance;
 #[cfg(windows)]
 pub mod data;
 pub mod dialogs;
