@@ -356,11 +356,12 @@ impl Runtime {
     }
 }
 
-/// Reconciles the registry's windows with the application's, with no
-/// runtime borrowed. A failure is recorded on the registry, where
-/// `run_application` (and `ExternalLoop::error`) collect it, and ends the
-/// run.
-pub(super) fn sync_registry(registry: HostRef<WindowRegistry>) {
+/// Runs `f` against a run's registry with no runtime borrowed; `None` while
+/// a callback holds the framework's state.
+fn with_registry<R>(
+    registry: HostRef<WindowRegistry>,
+    f: impl FnOnce(&mut WindowRegistry) -> R,
+) -> Option<R> {
     // SAFETY: `registry` was built from the `&mut WindowRegistry`
     // `run_application` (or a guest loop, or the harness) owns for the whole
     // run (point 2 of `native::context`'s module docs), and postponed work
@@ -368,14 +369,36 @@ pub(super) fn sync_registry(registry: HostRef<WindowRegistry>) {
     // the only borrow of the framework's state: no `Runtime` is borrowed
     // while it runs, and the windows it creates have their messages
     // postponed until it ends.
-    let _ = super::context::exclusive(|| unsafe {
-        registry.with(|registry| {
-            if let Err(error) = registry.sync() {
-                registry.error.get_or_insert(error);
-                super::embed::request_quit(1);
-            }
-        });
+    super::context::exclusive(|| unsafe { registry.with(f) })
+}
+
+/// Reconciles the registry's windows with the application's, with no
+/// runtime borrowed. A failure is recorded on the registry, where
+/// `run_application` (and `ExternalLoop::error`) collect it, and ends the
+/// run.
+pub(super) fn sync_registry(registry: HostRef<WindowRegistry>) {
+    let _ = with_registry(registry, |registry| {
+        if let Err(error) = registry.sync() {
+            registry.error.get_or_insert(error);
+            super::embed::request_quit(1);
+        }
     });
+}
+
+/// The windows of the application `hwnd` is one of, itself included: the
+/// primary first, and the rest in the order they were opened. None while a
+/// callback holds the framework's state.
+pub(super) fn windows_beside(hwnd: HWND) -> Vec<HWND> {
+    let registry = super::context::with_runtime(hwnd, |runtime| runtime.registry).flatten();
+    let windows = registry.and_then(|registry| {
+        with_registry(registry, |registry| {
+            let windows = registry.runtimes.iter().map(|(id, runtime)| (*id, runtime.window));
+            windows.filter(|(_, window)| super::util::is_window(*window)).collect::<Vec<_>>()
+        })
+    });
+    let mut windows = windows.unwrap_or_default();
+    windows.sort_unstable_by_key(|(id, _)| (*id != WindowId::PRIMARY, *id));
+    windows.into_iter().map(|(_, window)| window).collect()
 }
 
 /// Owns every top-level `Runtime` for one `run_application` call and

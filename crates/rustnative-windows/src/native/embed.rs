@@ -324,7 +324,7 @@ mod tests {
         Persisted, Platform as _, Services, Size, StateStore as _, Window,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        PM_REMOVE, PeekMessageW, PostMessageW, WM_CLOSE, WM_QUIT,
+        PM_REMOVE, PeekMessageW, PostMessageW, SendMessageW, WM_CLOSE, WM_ENDSESSION, WM_QUIT,
     };
 
     use super::*;
@@ -470,6 +470,35 @@ mod tests {
             let draft = "\"written at the end\"".to_owned();
             assert_eq!(saved, Some(Ok(draft)), "{how}: what it wrote in answer is kept");
         }
+    }
+
+    /// Catches: an application in a host's window that hears nothing of the
+    /// session's end: Windows tells top-level windows, and its primary one is
+    /// a child of the host's (L3-F4).
+    #[test]
+    fn an_embedded_applications_windows_hear_the_session_end_from_one_of_their_own() {
+        let _lock = super::super::harness::exclusive();
+        let host = super::super::test_support::TestWindow::top_level_class();
+        let (root, second) = (Rc::default(), Rc::default());
+        let mut application = Application::new(
+            Draft::new(Rc::clone(&root)),
+            Window::new("draft", Size::new(200, 100)),
+        );
+        let id = application.open_window(
+            Draft::new(Rc::clone(&second)),
+            Window::new("second", Size::new(200, 100)),
+            None,
+        );
+        crate::WindowsPlatform::new()
+            .embed(host.hwnd, &mut application, |_| {
+                let window = super::super::window_handles::get(id).expect("the window is up");
+                // SAFETY: a live window of this thread, and a message with
+                // no pointers: what Windows sends as the session ends.
+                unsafe { SendMessageW(window as HWND, WM_ENDSESSION, 1, 0) };
+                assert_eq!(*root.borrow(), [Lifecycle::Terminating]);
+                assert_eq!(*second.borrow(), [Lifecycle::Terminating]);
+            })
+            .unwrap();
     }
 
     /// Started from inside one of the backend's own callbacks, a guest is

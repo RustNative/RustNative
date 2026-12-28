@@ -1336,11 +1336,7 @@ fn session_message(hwnd: HWND, message: u32, wparam: WPARAM) -> LRESULT {
             0
         }
         super::memory_watch::WM_FRAMEWORK_LOW_MEMORY => {
-            with_runtime_when_free("low_memory", hwnd, |runtime| {
-                if super::lifecycle::is_primary(runtime) {
-                    super::lifecycle::notify(runtime, rustnative_core::Lifecycle::LowMemory);
-                }
-            });
+            super::lifecycle::tell(hwnd, rustnative_core::Lifecycle::LowMemory);
             0
         }
         WM_QUERYENDSESSION => {
@@ -1359,22 +1355,12 @@ fn session_message(hwnd: HWND, message: u32, wparam: WPARAM) -> LRESULT {
             // the process at any moment after this returns, so the
             // application is told, and what it writes in answer flushed, now.
             if wparam != 0 {
-                with_runtime_when_free("WM_ENDSESSION", hwnd, |runtime| {
-                    if super::lifecycle::is_primary(runtime) {
-                        super::lifecycle::notify(runtime, rustnative_core::Lifecycle::Terminating);
-                    } else {
-                        super::lifecycle::flush(runtime);
-                    }
-                });
+                super::lifecycle::hear(hwnd, rustnative_core::Lifecycle::Terminating);
             }
             0
         }
         WM_POWERBROADCAST => {
-            with_runtime_when_free("WM_POWERBROADCAST", hwnd, move |runtime| {
-                if super::lifecycle::is_primary(runtime) {
-                    super::lifecycle::power_broadcast(runtime, u32::try_from(wparam).unwrap_or(0));
-                }
-            });
+            super::lifecycle::power_broadcast(hwnd, u32::try_from(wparam).unwrap_or(0));
             1
         }
         _ => 0,

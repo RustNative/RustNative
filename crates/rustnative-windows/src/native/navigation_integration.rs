@@ -292,6 +292,90 @@ fn what_is_written_in_answer_to_a_lifecycle_change_is_flushed_too() {
     }
 }
 
+/// What the windows of an application heard of its life: each a name, and
+/// what it was told.
+type Told = Rc<RefCell<Vec<(&'static str, Lifecycle)>>>;
+
+/// Notes what it is told of the application's life, and writes a draft in
+/// answer, as one that saves on exit does.
+struct Drafting {
+    name: &'static str,
+    told: Told,
+    draft: Option<Persisted<String>>,
+}
+
+impl Component for Drafting {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { name: "", told: Told::default(), draft: None }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("name", self.name)
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.draft = Some(context.persisted("draft", String::new()));
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::Lifecycle(lifecycle) = event {
+            self.told.borrow_mut().push((self.name, lifecycle));
+            if let Some(draft) = &self.draft {
+                draft.set(&format!("{lifecycle:?}"));
+            }
+        }
+    }
+}
+
+/// Only the primary window's components were told that the machine sleeps or
+/// that the session ends, and a draft another window saves then was lost
+/// (L3-F4). Windows sends both to every top-level window in turn, in an
+/// order of its own: each window's root hears it once.
+#[test]
+fn every_window_hears_that_the_machine_sleeps_or_the_session_ends() {
+    let told = Told::default();
+    let store = MemoryStateStore::new();
+    let of = |name| Drafting { name, told: told.clone(), draft: None };
+    let window = |name: &'static str| Window::new(name, Size::new(240, 120)).with_state_key(name);
+    let services = Services::default().with_state_store(Arc::new(store.clone()));
+    let mut application = Application::with_services(of("first"), window("first"), services);
+    let second = application.open_window(of("second"), window("second"), None);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let (first, second) = (harness.hwnd(WindowId::PRIMARY), harness.hwnd(second));
+    let power = |event: u32| (WM_POWERBROADCAST, usize::try_from(event).unwrap());
+    let drafts = || {
+        ["first", "second"].map(|name| {
+            let bytes = store.load(&format!("{name}#draft")).unwrap().unwrap_or_default();
+            String::from_utf8(bytes).unwrap()
+        })
+    };
+
+    for ((message, wparam), windows, lifecycle) in [
+        (power(PBT_APMSUSPEND), [first, second], Lifecycle::Suspending),
+        (power(PBT_APMRESUMEAUTOMATIC), [first, second], Lifecycle::Resuming),
+        (power(PBT_APMSUSPEND), [second, first], Lifecycle::Suspending),
+        ((WM_ENDSESSION, 1), [second, first], Lifecycle::Terminating),
+    ] {
+        for window in windows {
+            harness.send(window, message, wparam, 0);
+        }
+        assert_eq!(told.take(), [("first", lifecycle), ("second", lifecycle)], "{lifecycle:?}");
+        if lifecycle != Lifecycle::Resuming {
+            let draft = format!("\"{lifecycle:?}\"");
+            assert_eq!(drafts(), [draft.clone(), draft], "what each wrote in answer is kept");
+        }
+    }
+    // The watcher of the machine's memory posts to the primary window alone.
+    harness.send(first, super::memory_watch::WM_FRAMEWORK_LOW_MEMORY, 0, 0);
+    let low = Lifecycle::LowMemory;
+    assert_eq!(told.take(), [("first", low), ("second", low)]);
+}
+
 /// Pumps, with no event of a person, until `done`.
 fn pump_until(
     harness: &mut NativeHarness,

@@ -3,15 +3,17 @@
 //!
 //! | Windows says | The application hears | State |
 //! |---|---|---|
-//! | `WM_QUERYENDSESSION` (sign-out, shutdown) | `Lifecycle::Terminating` | flushed before and after |
+//! | `WM_QUERYENDSESSION` (sign-out or shutdown asked) | nothing | flushed |
+//! | `WM_ENDSESSION` (it goes ahead) | `Lifecycle::Terminating` | flushed before and after |
 //! | `WM_POWERBROADCAST` / `PBT_APMSUSPEND` | `Lifecycle::Suspending` | flushed before and after |
 //! | `WM_POWERBROADCAST` / `PBT_APMRESUMEAUTOMATIC` | `Lifecycle::Resuming` | — |
 //! | the low-memory resource notification (`native::memory_watch`) | `Lifecycle::LowMemory` | flushed before and after |
 //! | the last window closed (the loop ends) | `Lifecycle::Terminating` | flushed before and after |
 //! | a changed value has waited long enough (`native::save_timer`) | nothing | written on a thread, as `Application::save_when_due` decides |
 //!
-//! An application whose windows are still up when Windows has said that the
-//! session ends hears `Lifecycle::Terminating` again as they close.
+//! "The application" is every window's root, the primary's first, as
+//! `Application::lifecycle` promises. One whose windows are still up after
+//! `WM_ENDSESSION` hears `Lifecycle::Terminating` again as its loop ends.
 //!
 //! "Before and after": before the event, so what was written is on disk
 //! even if Windows does not wait; after it, so what the components write
@@ -29,13 +31,15 @@
 
 use rustnative_core::{Lifecycle, StateStore, WindowId};
 use serde::{Deserialize, Serialize};
-use windows_sys::Win32::Foundation::{POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{MONITOR_DEFAULTTONULL, MonitorFromRect};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetWindowPlacement, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SW_SHOWMAXIMIZED, SW_SHOWNORMAL,
-    SetWindowPlacement, WINDOWPLACEMENT,
+    GA_ROOT, GetWindowPlacement, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SW_SHOWMAXIMIZED,
+    SW_SHOWNORMAL, SetWindowPlacement, WINDOWPLACEMENT,
 };
 
+use super::context::{ancestor, when_free, with_runtime};
+use super::message_loop::guarded;
 use super::runtime::Runtime;
 use super::win32::best_effort;
 
@@ -60,26 +64,65 @@ pub(crate) fn flush(runtime: &Runtime) {
     runtime.request_window_sync();
 }
 
-/// Reports a lifecycle step to the application, flushing persisted state
-/// before it and again after the components answered it, as
-/// `Application::lifecycle` does (L3-F4): the system may not wait for the
-/// next save after a suspend or a session end.
-pub(crate) fn notify(runtime: &mut Runtime, lifecycle: Lifecycle) {
-    let flushed = runtime.with_application(rustnative_core::Application::flush_state);
-    best_effort(flushed.is_ok(), "flush_state(lifecycle)", "the writes stay buffered");
-    // The flushes are done here rather than by `Application::lifecycle` so
-    // the event goes through `Runtime::dispatch`, which re-renders and
-    // applies what the component did in answer.
-    runtime.dispatch_or_quit(rustnative_core::Event::Lifecycle(lifecycle));
-    let flushed = runtime.with_application(rustnative_core::Application::flush_state);
-    best_effort(flushed.is_ok(), "flush_state(lifecycle answer)", "the writes stay buffered");
+/// Reports a lifecycle step to the application whose window `hwnd` is, once
+/// no callback holds its state: to every window's root, the primary's first,
+/// flushing persisted state before it and again after the components answered
+/// it, as `Application::lifecycle` does (L3-F4). The system may not wait for
+/// the next save after a suspend or a session end.
+///
+/// The flushes and the order are kept here rather than by
+/// `Application::lifecycle` so that each window's event goes through its
+/// `Runtime::dispatch`, which re-renders and applies what the component did
+/// in answer. A panic is that window's, and keeps nothing from the others.
+pub(crate) fn tell(hwnd: HWND, lifecycle: Lifecycle) {
+    when_free("lifecycle", hwnd, move || tell_now(hwnd, lifecycle));
+}
+
+fn tell_now(hwnd: HWND, lifecycle: Lifecycle) {
+    let write = |when: &'static str| {
+        let flushed = with_runtime(hwnd, |runtime| {
+            runtime.with_application(rustnative_core::Application::flush_state)
+        });
+        best_effort(matches!(flushed, None | Some(Ok(()))), when, "the writes stay buffered");
+    };
+    write("flush_state(lifecycle)");
+    for window in super::runtime::windows_beside(hwnd) {
+        guarded(
+            "lifecycle",
+            window,
+            || (),
+            || {
+                with_runtime(window, |runtime| {
+                    if !runtime.destroyed {
+                        runtime.dispatch_or_quit(rustnative_core::Event::Lifecycle(lifecycle));
+                    }
+                });
+            },
+        );
+    }
+    write("flush_state(lifecycle answer)");
+}
+
+/// [`tell`], for a message Windows sends to each of the application's
+/// top-level windows: one of them answers for all, so nothing is told twice.
+/// That is the primary window, or the first other one where the primary is a
+/// child of a host's window and hears nothing itself.
+pub(crate) fn hear(hwnd: HWND, lifecycle: Lifecycle) {
+    when_free("lifecycle", hwnd, move || {
+        let speaks = super::runtime::windows_beside(hwnd)
+            .into_iter()
+            .find(|window| ancestor(*window, GA_ROOT) == *window);
+        if speaks == Some(hwnd) {
+            tell_now(hwnd, lifecycle);
+        }
+    });
 }
 
 /// `WM_POWERBROADCAST`: the machine is going to sleep or waking up.
-pub(crate) fn power_broadcast(runtime: &mut Runtime, event: u32) {
+pub(crate) fn power_broadcast(hwnd: HWND, event: u32) {
     match event {
-        PBT_APMSUSPEND => notify(runtime, Lifecycle::Suspending),
-        PBT_APMRESUMEAUTOMATIC => notify(runtime, Lifecycle::Resuming),
+        PBT_APMSUSPEND => hear(hwnd, Lifecycle::Suspending),
+        PBT_APMRESUMEAUTOMATIC => hear(hwnd, Lifecycle::Resuming),
         _ => {}
     }
 }
@@ -192,10 +235,4 @@ pub(crate) fn saved_placement(store: &dyn StateStore) -> Option<(RECT, bool)> {
         RECT { left: saved.left, top: saved.top, right: saved.right, bottom: saved.bottom },
         saved.maximized,
     ))
-}
-
-/// Whether `hwnd` is the window lifecycle notifications are reported for:
-/// the primary one, so a multi-window application hears each step once.
-pub(crate) fn is_primary(runtime: &Runtime) -> bool {
-    runtime.window_id == WindowId::PRIMARY
 }
