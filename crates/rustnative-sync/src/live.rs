@@ -43,7 +43,8 @@
 //! - A client that does not read is sent the newest tree when it reads again,
 //!   not each one, and is cut off by the bound every listener here has
 //!   ([`rustnative_core::listen::WriteDeadline`]). One that says nothing is
-//!   asked after 20 s, and cut off when it has not answered in 40 s. Its
+//!   asked after 20 s, and cut off when it has not answered in 40 s and the
+//!   time that reading what it was sent takes on a slow line. Its
 //!   session waits for it, as after any lost connection.
 //!
 //! The transport is a WebSocket carrying JSON frames.
@@ -824,6 +825,18 @@ const PING_AFTER: Duration = Duration::from_secs(20);
 /// How long it has to say anything then. A phone without network never does,
 /// and nothing else tells: its connection would stay open for good (`L9-F4`).
 const ANSWER_WITHIN: Duration = Duration::from_secs(40);
+
+/// The bytes sent before a ping that its answer is waited for longer for. The
+/// system takes a write long before the client has it, and the ping comes
+/// behind: a client on a slow line answers late, and is not gone. Bounded, as
+/// one that is gone keeps its place for as long.
+const MOST_UNREAD: u64 = 1 << 20;
+
+/// How long an answer to a ping may take behind `unread` bytes, at the
+/// slowest a client may read.
+fn answer_within(unread: u64) -> Duration {
+    ANSWER_WITHIN + Duration::from_secs(unread.min(MOST_UNREAD) / MIN_SEND_RATE)
+}
 
 /// What may wait for a connection that is writing: one batch of frames, and
 /// the last word of a drain. While a batch waits its session makes no other:
@@ -2728,6 +2741,9 @@ impl<A: LiveApp> LiveServer<A> {
         let quiet = tokio::time::sleep(PING_AFTER);
         tokio::pin!(quiet);
         let mut asked = false;
+        // The bytes sent, and those before the last ping that was answered: a
+        // ping says how many were sent before it, and its answer repeats it.
+        let (mut written, mut read) = (0_u64, 0_u64);
         'connection: loop {
             tokio::select! {
                 // What has arrived first: a client is not silent whose word
@@ -2754,6 +2770,12 @@ impl<A: LiveApp> LiveServer<A> {
                     let text = match message {
                         Some(Ok(Message::Text(text))) => text,
                         Some(Ok(Message::Close(_)) | Err(_)) | None => break,
+                        Some(Ok(Message::Pong(before))) => {
+                            if let Ok(before) = before.try_into().map(u64::from_be_bytes) {
+                                read = read.max(before.min(written));
+                            }
+                            continue;
+                        }
                         Some(Ok(_)) => continue,
                     };
                     // Nothing more is read while the session is behind.
@@ -2779,7 +2801,9 @@ impl<A: LiveApp> LiveServer<A> {
                     #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
                     let _ = commands.send(Command::Room);
                     for frame in batch.iter().flatten() {
-                        if sink.send(send(frame)).await.is_err() {
+                        let frame = send(frame);
+                        written += u64::try_from(frame.len()).unwrap_or(u64::MAX);
+                        if sink.send(frame).await.is_err() {
                             break 'connection;
                         }
                     }
@@ -2789,11 +2813,13 @@ impl<A: LiveApp> LiveServer<A> {
                 }
                 () = &mut quiet => {
                     // The network may be gone without a word of it.
-                    if asked || sink.send(Message::Ping(Vec::new())).await.is_err() {
+                    let ping = Message::Ping(written.to_be_bytes().to_vec());
+                    if asked || sink.send(ping).await.is_err() {
                         break;
                     }
                     asked = true;
-                    quiet.as_mut().reset(tokio::time::Instant::now() + ANSWER_WITHIN);
+                    let within = answer_within(written - read);
+                    quiet.as_mut().reset(tokio::time::Instant::now() + within);
                 }
             }
         }

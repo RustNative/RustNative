@@ -186,8 +186,12 @@ Application::new(RemoteView::new(client), window)
   (`rustnative_core::listen::WriteDeadline`, the bound a `ServerApp` has; one
   a server is mounted on uses its own `header_timeout` and `min_send_rate`).
   A client that says nothing for 20 s is asked with a WebSocket ping, which a
-  browser and `LiveClient` answer by themselves, and cut off 40 s later if it
-  has not. A connection is cut off at once when its client has come back on
+  browser and `LiveClient` answer by themselves. It has 40 s for its answer, and
+  the time that reading what it was sent and has not answered yet takes at
+  4 KiB a second, counted up to 1 MiB (256 s): the ping comes behind that on a
+  slow line. So one that is gone keeps its connection about a minute, and
+  5 minutes 16 seconds at most. What is sent after the ping gives it no more
+  time. A connection is cut off at once when its client has come back on
   another. What a client sends waits for its session up to 4 MiB; then the
   connection is not read until there is room. The session of a client that was
   cut off stays for the grace period, as after any lost connection, and then
@@ -387,7 +391,8 @@ Application::new(RemoteView::new(client), window)
     `WebSocketStream` on it, so that a listener of your own has the same
     bounds: pass what you gave `WebSocketStream::from_raw_socket`. A client
     of your own has to answer a ping, which a WebSocket library does when it
-    is read from.
+    is read from. Its answer has to repeat what the ping says, as RFC 6455 asks:
+    the server knows by it how much the client has read.
   - **Migration (layer-solidity L3-F30).** A session rendered its whole tree
     some 40 times a second, whether or not anything had changed. It renders
     what changed now, when it changes, as every other host does. A `render`

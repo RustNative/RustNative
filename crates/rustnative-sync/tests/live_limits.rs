@@ -16,7 +16,7 @@ use rustnative_core::{Component, Event, Node};
 use rustnative_server::ServerApp;
 use rustnative_sync::live::{LiveApp, LiveServer, MAX_CLIENT_FRAME};
 use serde_json::{Value, json};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, DuplexStream};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::Message;
@@ -128,16 +128,53 @@ async fn a_client_that_does_not_read_gives_its_place_back() {
     drop(client);
 }
 
+/// Holds its place for `seconds` more, give or take one.
+async fn ends_after(serving: &mut JoinHandle<()>, seconds: u64) {
+    let early = tokio::time::timeout(Duration::from_secs(seconds - 1), &mut *serving).await;
+    assert!(early.is_err(), "it ended before {seconds} s");
+    let ended = tokio::time::timeout(Duration::from_secs(2), serving).await;
+    ended.unwrap_or_else(|_| panic!("it holds its place after {seconds} s")).unwrap();
+}
+
+// In a minute; and as much later as reading what it has not answered takes, at
+// 4 KiB a second and counted up to 1 MiB: 256 s, however much it was.
 #[tokio::test]
 async fn a_client_that_says_nothing_gives_its_place_back() {
-    let server = server(ScreenApp(LONG, None));
-    let (mut client, serving) = connect(&server, &Value::Null).await;
-    // It has read everything, so no write waits, and then its network is gone.
+    for (text, seconds) in [(0, 60), (LONG, 316), (2 * LONG, 316)] {
+        let server = server(ScreenApp(text, None));
+        let (mut client, mut serving) = connect(&server, &Value::Null).await;
+        // It has read everything, so no write waits, and then its network is
+        // gone.
+        next(&mut client, "shortcuts").await;
+        tokio::time::pause();
+        ends_after(&mut serving, seconds).await;
+        tokio::time::resume();
+        assert_eq!(server.sessions(), 1, "the session waits for it to come back");
+        drop(client);
+    }
+}
+
+// What is sent after the ping gives it no more time: a screen that changes by
+// itself would keep the place of a client that is gone for good.
+#[tokio::test]
+async fn what_is_sent_after_a_ping_gives_no_time_to_answer_it() {
+    // 64 KiB take 16 s at the slowest.
+    let text = 1 << 16;
+    let (open, gate) = mpsc::channel();
+    let server = server(ScreenApp(text, Some(Arc::new(Mutex::new(gate)))));
+    let (mut client, mut serving) = connect(&server, &Value::Null).await;
     next(&mut client, "shortcuts").await;
+    // Its last word, which its session deals with once the ping is out.
+    client.send(click(1, 0)).await.unwrap();
     tokio::time::pause();
-    let ended = tokio::time::timeout(Duration::from_secs(600), serving).await;
-    ended.expect("it holds its place for good").unwrap();
-    assert_eq!(server.sessions(), 1, "the session waits for it to come back");
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    tokio::time::resume();
+    drop(open);
+    // It takes the ping and the next screen, and answers neither.
+    client.get_mut().read_exact(&mut vec![0; text]).await.unwrap();
+    assert!(!serving.is_finished());
+    tokio::time::pause();
+    ends_after(&mut serving, 76 - 30).await;
     drop(client);
 }
 
@@ -158,6 +195,52 @@ async fn a_client_that_only_reads_keeps_its_place() {
     client.send(click(1, 0)).await.unwrap();
     assert_eq!(next(&mut client, "tree").await["acknowledged"], 1);
     assert!(!serving.is_finished());
+}
+
+// The system takes what is written long before a slow line has brought it, and
+// the ping waits behind that: a client twice as fast as one must be was cut off,
+// and again each time it came back, as it was sent the whole tree anew.
+#[tokio::test]
+async fn a_client_on_a_slow_line_keeps_its_place() {
+    let server = server(ScreenApp(LONG, None));
+    // All the server writes is taken at once, and comes at 8 KiB a second.
+    let (system, far) = tokio::io::duplex(LONGER);
+    let (near, line) = tokio::io::duplex(1 << 14);
+    let serving = tokio::spawn(async move { server.accept(far).await });
+    let (mut arriving, mut leaving) = tokio::io::split(system);
+    let (mut up, mut down) = tokio::io::split(line);
+    let upward = tokio::spawn(async move { tokio::io::copy(&mut up, &mut leaving).await });
+    let (began, first_bytes) = tokio::sync::oneshot::channel();
+    let downward = tokio::spawn(async move {
+        let (mut began, mut bytes) = (Some(began), [0; 8192]);
+        loop {
+            let taken = arriving.read(&mut bytes).await.unwrap();
+            if taken == 0 || down.write_all(&bytes[..taken]).await.is_err() {
+                break;
+            }
+            if taken == bytes.len() {
+                if let Some(began) = began.take() {
+                    began.send(()).unwrap();
+                }
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+    });
+    let mut client = WebSocketStream::from_raw_socket(near, Role::Client, None).await;
+    client.send(hello(&Value::Null)).await.unwrap();
+    next(&mut client, "welcome").await;
+    // The tree has been written, and only its first bytes are here.
+    let reading = tokio::spawn(async move {
+        next(&mut client, "shortcuts").await;
+        client
+    });
+    first_bytes.await.unwrap();
+    tokio::time::pause();
+    let client = reading.await.unwrap();
+    assert!(!serving.is_finished(), "it read all along, and was cut off");
+    drop(client);
+    upward.abort();
+    downward.abort();
 }
 
 // Each took a place for as long as its write was let wait: with one session a
