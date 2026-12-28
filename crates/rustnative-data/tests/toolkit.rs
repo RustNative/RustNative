@@ -930,6 +930,18 @@ fn a_cached_response_belongs_to_the_account_that_got_it() {
 }
 
 #[test]
+fn a_response_cache_prints_no_access_token() {
+    let cache = ResponseCache::new();
+    let client = HttpClient::new(Arc::new(FakeServer::default()), "https://api.example.com")
+        .with(cache.clone())
+        .with(BearerAuth::new("fresh", || Box::pin(async { Ok(String::new()) })));
+    let answer = block_on(client.execute(HttpRequest::get(client.url("todo/1")))).unwrap();
+    assert_eq!(answer.status(), 200, "the token was right, and the answer is kept");
+    let printed = format!("{cache:?} {client:?}");
+    assert!(!printed.contains("fresh") && !printed.contains("Bearer"), "{printed}");
+}
+
+#[test]
 fn a_response_cache_is_bounded_and_keeps_nothing_marked_no_store() {
     // L8-F16 (3)
     let tagged = |headers: &[(&str, &str)]| {

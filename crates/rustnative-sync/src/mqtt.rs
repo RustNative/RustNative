@@ -61,6 +61,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rustnative_core::panic::catch_async;
+use rustnative_core::secret::Secret;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc};
@@ -692,7 +693,7 @@ pub struct Acl {
 struct AclUser {
     // ponytail: the password is kept as given; an application with a
     // credential store implements `Authority` over its own hashes.
-    password: Vec<u8>,
+    password: Secret<Vec<u8>>,
     publish: Vec<String>,
     subscribe: Vec<String>,
 }
@@ -717,7 +718,7 @@ impl Acl {
         self.users.insert(
             name.to_owned(),
             AclUser {
-                password: password.to_vec(),
+                password: Secret::new(password.to_vec()),
                 publish: owned(publish),
                 subscribe: owned(subscribe),
             },
@@ -741,7 +742,7 @@ impl Authority for Acl {
         };
         let owner = self.users.keys().filter(|user| claims(user)).max_by_key(|user| user.len());
         let own_id = owner.is_some_and(|owner| owner == name);
-        (rustnative_core::secret::constant_time_eq(password, &user.password) && own_id)
+        (rustnative_core::secret::constant_time_eq(password, user.password.expose()) && own_id)
             .then(|| Principal::named(name))
     }
     fn may_publish(&self, principal: &Principal, topic: &str) -> bool {

@@ -43,10 +43,8 @@ use crate::event::{KeyCode, KeyModifiers};
 use crate::identity::WindowId;
 use crate::lock::Lock;
 use crate::log::{scrubbed, without_query};
+use crate::secret::REDACTED;
 use crate::services::{HttpRequest, HttpResponse, HttpService, Method, ServiceError};
-
-/// Text recorded in place of a redacted value.
-pub(crate) const REDACTED: &str = "[redacted]";
 
 /// The most inputs a recording keeps; later ones are counted, not kept.
 pub const MAX_RECORDED_INPUTS: usize = 100_000;

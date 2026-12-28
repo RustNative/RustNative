@@ -64,13 +64,14 @@ use crate::capability::PlatformCapabilities;
 use crate::identity::{NodeId, WindowId};
 use crate::layout::Rect;
 
+pub(crate) use crate::secret::REDACTED;
 pub use overlay::OverlayMode;
 pub(crate) use overlay::draw as draw_overlay;
 pub use record::{
     HttpTape, MAX_RECORDED_EXCHANGES, MAX_RECORDED_INPUTS, NodeRef, RecordedEvent, RecordedHttp,
     RecordedInput, Recording, RecordingHttp, RecordingPolicy, ReplayError,
 };
-pub(crate) use record::{REDACTED, Recorder, types};
+pub(crate) use record::{Recorder, types};
 pub(crate) use server::loopback_only;
 pub use server::{
     AUTH_TIMEOUT, Endpoint, InspectServer, MAX_CONNECTIONS, MAX_FIRST_LINE, MAX_LINE,

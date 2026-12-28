@@ -181,6 +181,20 @@ pub fn is_origin_header(name: &str) -> bool {
         || [IDEMPOTENCY_KEY, OWNER].iter().any(|own| own.eq_ignore_ascii_case(name))
 }
 
+/// Headers as `Debug` prints them: of one that carries credentials
+/// ([`is_credential_header`]) or gives them (`Set-Cookie`), the name alone.
+struct Printed<'a>(&'a [(String, String)]);
+
+impl fmt::Debug for Printed<'_> {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let headers = self.0.iter().map(|(name, value)| {
+            let hidden = is_credential_header(name) || name.eq_ignore_ascii_case("set-cookie");
+            (name, if hidden { crate::secret::REDACTED } else { value.as_str() })
+        });
+        formatter.debug_list().entries(headers).finish()
+    }
+}
+
 /// What a request does when the server answers with a redirect
 /// (`L3-F36`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -233,7 +247,11 @@ pub enum Redirects {
 /// `Result` (add `?`), an extension verb is made with [`Method::parse`]
 /// instead of `Method::Other(String)`, and requests that never set the
 /// new limits get the defaults above where they had none before.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` prints the value of a header that carries credentials
+/// ([`CREDENTIAL_HEADERS`]) as `[redacted]`. It prints the rest: a key in the
+/// URL, in the body, or in a header of the application's own is in it.
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpRequest {
     method: Method,
     url: String,
@@ -242,6 +260,22 @@ pub struct HttpRequest {
     timeout: Duration,
     max_response_bytes: usize,
     redirects: Redirects,
+}
+
+impl fmt::Debug for HttpRequest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { method, url, headers, body, timeout, max_response_bytes, redirects } = self;
+        formatter
+            .debug_struct("HttpRequest")
+            .field("method", method)
+            .field("url", url)
+            .field("headers", &Printed(headers))
+            .field("body", body)
+            .field("timeout", timeout)
+            .field("max_response_bytes", max_response_bytes)
+            .field("redirects", redirects)
+            .finish()
+    }
 }
 
 impl HttpRequest {
@@ -363,11 +397,26 @@ impl HttpRequest {
 }
 
 /// A received HTTP response.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// `Debug` prints the value of `Set-Cookie`, and of the headers it hides in an
+/// [`HttpRequest`], as `[redacted]`.
+#[derive(Clone, PartialEq, Eq)]
 pub struct HttpResponse {
     status: u16,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+}
+
+impl fmt::Debug for HttpResponse {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { status, headers, body } = self;
+        formatter
+            .debug_struct("HttpResponse")
+            .field("status", status)
+            .field("headers", &Printed(headers))
+            .field("body", body)
+            .finish()
+    }
 }
 
 impl HttpResponse {
@@ -564,6 +613,26 @@ impl CertificatePins {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_request_or_response_prints_no_credential() {
+        let named = ["Authorization", "proxy-authorization", "COOKIE", "Set-Cookie"];
+        let headers = named.map(|name| (name.to_owned(), "hunter2".to_owned()));
+        let request = headers
+            .iter()
+            .cloned()
+            .try_fold(HttpRequest::get("https://example.com"), |request, (name, value)| {
+                request.header(name, value)
+            })
+            .and_then(|request| request.header("accept", "text/plain"))
+            .unwrap();
+        let response = HttpResponse::new(200, headers.to_vec(), Vec::new());
+        for printed in [format!("{request:?}"), format!("{response:#?}")] {
+            assert!(!printed.contains("hunter2"), "{printed}");
+            assert!(named.iter().all(|name| printed.contains(name)), "{printed}");
+        }
+        assert!(format!("{request:?}").contains("text/plain"), "the others are printed");
+    }
 
     // U44's review A1: a host written another way had no pins, and was
     // connected to.

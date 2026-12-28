@@ -35,6 +35,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::task::{Context, Poll, Wake, Waker};
 
 use parking_lot::Mutex;
+use rustnative_core::secret::Secret;
 use rustnative_core::services::{IDEMPOTENCY_KEY, OWNER, origin, same_origin};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, Method, ServiceError};
 use serde::Serialize;
@@ -367,7 +368,7 @@ pub struct BearerAuth {
 }
 
 struct TokenState {
-    token: String,
+    token: Secret<String>,
     /// How many refreshes have finished.
     refreshes: u64,
     /// Why the last one failed, if it did.
@@ -432,7 +433,7 @@ impl BearerAuth {
     ) -> Self {
         Self {
             state: Mutex::new(TokenState {
-                token: token.into(),
+                token: Secret::new(token.into()),
                 refreshes: 0,
                 failed: None,
                 running: Running::No,
@@ -454,7 +455,7 @@ impl BearerAuth {
     /// The token to use after a 401 to a request sent when `seen` refreshes
     /// had finished: from the refresh that finished since, the one running,
     /// or a new one.
-    async fn refreshed(&self, mut seen: u64) -> Result<String, ServiceError> {
+    async fn refreshed(&self, mut seen: u64) -> Result<Secret<String>, ServiceError> {
         let mut joined = false;
         std::future::poll_fn(|context| self.poll_refresh(&mut seen, &mut joined, context)).await
     }
@@ -470,7 +471,7 @@ impl BearerAuth {
         seen: &mut u64,
         joined: &mut bool,
         context: &Context<'_>,
-    ) -> Poll<Result<String, ServiceError>> {
+    ) -> Poll<Result<Secret<String>, ServiceError>> {
         if REFRESHING.with_borrow(|refreshing| refreshing.contains(&self.address())) {
             return Poll::Ready(Err(ServiceError::new(
                 "the request that refreshes the access token was itself answered 401: send it \
@@ -515,7 +516,7 @@ impl BearerAuth {
         drop(swapped);
         drop(polling);
         let mut state = self.state.lock();
-        let Poll::Ready(outcome) = polled else {
+        let Poll::Ready(outcome) = polled.map_ok(Secret::new) else {
             let missed = matches!(
                 std::mem::replace(&mut state.running, Running::Yes(running)),
                 Running::Polled(true)
@@ -564,13 +565,15 @@ impl Interceptor for BearerAuth {
             let state = self.state.lock();
             (state.token.clone(), state.refreshes)
         };
-        let response =
-            next.run(with_header(&request, "Authorization", &format!("Bearer {token}"))?).await?;
+        let response = next
+            .run(with_header(&request, "Authorization", &format!("Bearer {}", token.expose()))?)
+            .await?;
         if response.status() != 401 {
             return Ok(response);
         }
         let fresh = self.refreshed(seen).await?;
-        next.run(with_header(&request, "Authorization", &format!("Bearer {fresh}"))?).await
+        next.run(with_header(&request, "Authorization", &format!("Bearer {}", fresh.expose()))?)
+            .await
     }
 }
 
@@ -694,16 +697,23 @@ impl Interceptor for Logging {
 /// **It does not see what the host adds**, such as the cookies of the
 /// host's own cookie store. Where those say who is asking, call
 /// [`Self::clear`] when someone signs in or out.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ResponseCache {
     entries: Arc<Mutex<CacheEntries>>,
     capacity: usize,
 }
 
+impl fmt::Debug for ResponseCache {
+    /// Not what it keeps: the headers of a request have its access token.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ResponseCache").field("capacity", &self.capacity).finish_non_exhaustive()
+    }
+}
+
 /// A request's URL and headers.
 type CacheKey = (String, Vec<(String, String)>);
 
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct CacheEntries {
     /// Each with its `ETag` and when it was last used.
     by_request: HashMap<CacheKey, (String, HttpResponse, u64)>,

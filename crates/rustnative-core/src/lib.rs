@@ -141,7 +141,7 @@
 //! | [`dev`] | What a development run adds |
 //! | [`environment`] | Typed values flowing down the tree, and preferences flowing up |
 //! | [`localization`] | Pseudo-localization |
-//! | [`secret`] | Secrets on the local machine: how a token is compared, and the private files it is kept in |
+//! | [`secret`] | Secrets on the local machine: a value that is not printed, how a token is compared, and the private files it is kept in |
 //! | [`surfaces`] | Surfaces beyond the main window: tray, jump list, taskbar progress |
 //! | [`state`] | Shared stores read by slice |
 //! | [`i18n`] | Typed message catalogues and locale selection |

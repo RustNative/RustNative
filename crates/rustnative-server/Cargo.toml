@@ -47,8 +47,6 @@ p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
 hkdf = "0.12"
 hmac = "0.12"
 sha2 = "0.10"
-# `config::Secret` clears itself; already in the tree through aes-gcm.
-zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
 [dev-dependencies]
 hyper = { version = "1", features = ["client", "server", "http1"] }

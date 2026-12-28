@@ -46,6 +46,9 @@ futures-core = "0.3"
 # `secret::constant_time_eq`: the token comparison the inspection server,
 # the development agent, and `rustnative-server` share.
 subtle = "2.6"
+# `secret::Secret` clears itself. The server has it through `aes-gcm` anyway;
+# every client has this one crate more for it.
+zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 
 # Safe system calls std lacks: `secret`'s owner check (`geteuid`) and
 # `O_NOFOLLOW`, and the state store's lock (`flock`; std's `File::lock` needs

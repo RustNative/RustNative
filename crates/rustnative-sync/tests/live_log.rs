@@ -56,6 +56,10 @@ impl LiveApp for ButtonApp {
     }
 }
 
+/// How long [`visit`] waits: a server that never closes is a failure, and not
+/// a run without an end.
+const LIMIT: Duration = Duration::from_secs(20);
+
 /// Says `hello` to `server`, and then clicks if it is to; every frame until
 /// the server closes, or the first with a seal.
 async fn visit(server: &Arc<LiveServer<ButtonApp>>, hello: Value, click: bool) -> Vec<Value> {
@@ -70,14 +74,22 @@ async fn visit(server: &Arc<LiveServer<ButtonApp>>, hello: Value, click: bool) -
         client.send(Message::Text(frame.to_string())).await.unwrap();
     }
     let mut frames = Vec::new();
-    while let Some(Ok(Message::Text(text))) = client.next().await {
-        frames.push(serde_json::from_str::<Value>(&text).unwrap());
-        if !click && frames.last().unwrap()["sealed"].is_string() {
-            break;
+    let reading = async {
+        while let Some(Ok(Message::Text(text))) = client.next().await {
+            frames.push(serde_json::from_str::<Value>(&text).unwrap());
+            if !click && frames.last().unwrap()["sealed"].is_string() {
+                break;
+            }
         }
-    }
+    };
+    let ended = tokio::time::timeout(LIMIT, reading).await.is_ok();
+    let what = if click { "the server to close" } else { "a frame with a seal, or the end" };
+    assert!(ended, "waited {LIMIT:?} for {what}; it had sent {frames:?}");
     drop(client);
-    serving.await.unwrap();
+    let Ok(done) = tokio::time::timeout(LIMIT, serving).await else {
+        panic!("waited {LIMIT:?} for the server to be done with a client that has gone");
+    };
+    done.unwrap();
     frames
 }
 

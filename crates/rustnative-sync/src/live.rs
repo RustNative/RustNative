@@ -58,6 +58,7 @@ use std::time::{Duration, Instant};
 use futures_util::{SinkExt, StreamExt};
 use rustnative_core::listen::{MIN_SEND_RATE, WRITE_WINDOW, WriteDeadline};
 use rustnative_core::panic::catch_async;
+use rustnative_core::secret::Secret;
 use rustnative_core::wire::{ComponentNames, WireKeys, WireKind, WireNode};
 use rustnative_core::{
     Component, ComponentId, ComponentTree, Composition, Control, Event, HostWake, InputRequest,
@@ -467,8 +468,18 @@ pub struct HostFacts {
     pub focused: Option<String>,
 }
 
-/// What the client sends.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// What `Debug` prints for a secret or a seal of a frame.
+struct Hidden;
+
+impl std::fmt::Debug for Hidden {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[redacted]")
+    }
+}
+
+/// What the client sends. `Debug` prints neither the session's secret nor its
+/// sealed state.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum ClientFrame {
     /// The client's host facts, when they change; the latest wins, so they are
@@ -506,6 +517,25 @@ pub enum ClientFrame {
         /// Its number.
         sequence: u64,
     },
+}
+
+impl std::fmt::Debug for ClientFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Host(facts) => f.debug_tuple("Host").field(facts).finish(),
+            Self::Hello { protocol, session, secret, sealed, dom } => f
+                .debug_struct("Hello")
+                .field("protocol", protocol)
+                .field("session", session)
+                .field("secret", &secret.as_ref().map(|_| Hidden))
+                .field("sealed", &sealed.as_ref().map(|_| Hidden))
+                .field("dom", dom)
+                .finish(),
+            Self::Event { event, sequence } => {
+                f.debug_struct("Event").field("event", event).field("sequence", sequence).finish()
+            }
+        }
+    }
 }
 
 /// The number of `text`, a frame that could not be read: its event holds a
@@ -558,8 +588,9 @@ struct Answer {
     refused: Vec<u64>,
 }
 
-/// What the server sends.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+/// What the server sends. `Debug` prints neither the session's secret nor its
+/// sealed state.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "frame", rename_all = "snake_case")]
 pub enum ServerFrame {
     /// The session this connection is.
@@ -678,6 +709,59 @@ pub enum ServerFrame {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         refused: Vec<u64>,
     },
+}
+
+impl std::fmt::Debug for ServerFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Welcome { protocol, session, secret: _ } => f
+                .debug_struct("Welcome")
+                .field("protocol", protocol)
+                .field("session", session)
+                .field("secret", &Hidden)
+                .finish(),
+            Self::Outdated { protocol } => {
+                f.debug_struct("Outdated").field("protocol", protocol).finish()
+            }
+            Self::Tree { tree, acknowledged, snapshot, sealed, refused } => f
+                .debug_struct("Tree")
+                .field("tree", tree)
+                .field("acknowledged", acknowledged)
+                .field("snapshot", snapshot)
+                .field("sealed", &sealed.as_ref().map(|_| Hidden))
+                .field("refused", refused)
+                .finish(),
+            Self::Dom { element, rules, acknowledged, snapshot, sealed, refused } => f
+                .debug_struct("Dom")
+                .field("element", element)
+                .field("rules", rules)
+                .field("acknowledged", acknowledged)
+                .field("snapshot", snapshot)
+                .field("sealed", &sealed.as_ref().map(|_| Hidden))
+                .field("refused", refused)
+                .finish(),
+            Self::Acknowledged { acknowledged, snapshot, sealed, refused } => f
+                .debug_struct("Acknowledged")
+                .field("acknowledged", acknowledged)
+                .field("snapshot", snapshot)
+                .field("sealed", &sealed.as_ref().map(|_| Hidden))
+                .field("refused", refused)
+                .finish(),
+            Self::Watch { keys } => f.debug_struct("Watch").field("keys", keys).finish(),
+            Self::Caret { target, area } => {
+                f.debug_struct("Caret").field("target", target).field("area", area).finish()
+            }
+            Self::Shortcuts { keys } => f.debug_struct("Shortcuts").field("keys", keys).finish(),
+            Self::Drain { to, after_ms, sealed, acknowledged, refused } => f
+                .debug_struct("Drain")
+                .field("to", to)
+                .field("after_ms", after_ms)
+                .field("sealed", &sealed.as_ref().map(|_| Hidden))
+                .field("acknowledged", acknowledged)
+                .field("refused", refused)
+                .finish(),
+        }
+    }
 }
 
 /// A server-interactive application: how to build the root component,
@@ -1064,7 +1148,7 @@ struct SessionHandle {
     /// By tokio's clock, which [`LiveServer::reap_in_time`] sleeps by.
     detached_at: Option<tokio::time::Instant>,
     /// The secret its creator was sent; a resume must present it.
-    secret: String,
+    secret: Secret<String>,
     /// The client address that created it, for the per-client ceiling.
     client: Option<IpAddr>,
     /// When the seal it was resumed from expires, in seconds since the Unix
@@ -1098,7 +1182,7 @@ struct Arrival {
 /// The session a connection attached to.
 struct Joined {
     id: String,
-    secret: String,
+    secret: Secret<String>,
     commands: Commands,
     frames: FrameWindow,
     room: Arc<Semaphore>,
@@ -1154,7 +1238,7 @@ fn attach_held(
     offered: Option<u64>,
     arrival: Arrival,
 ) -> Result<Option<Joined>, Arrival> {
-    let held = sessions.get_mut(id).filter(|held| same_secret(&held.secret, secret));
+    let held = sessions.get_mut(id).filter(|held| same_secret(held.secret.expose(), secret));
     let Some(held) = held else { return Err(arrival) };
     if arrival.attachment < held.attachment {
         return Ok(None);
@@ -1431,7 +1515,8 @@ impl Used {
 #[derive(Serialize, Deserialize)]
 struct SealedState {
     session: String,
-    secret: String,
+    #[serde(serialize_with = "exposed")]
+    secret: Secret<String>,
     /// Counts up with each seal of the session: an instance that has seen
     /// version `n` of a session opens nothing older.
     version: u64,
@@ -1440,10 +1525,16 @@ struct SealedState {
     state: Value,
 }
 
+/// A secret as it is, where a [`Secret`] writes `[redacted]`: this goes into a
+/// seal.
+fn exposed<S: serde::Serializer>(secret: &Secret<String>, to: S) -> Result<S::Ok, S::Error> {
+    to.serialize_str(secret.expose())
+}
+
 /// State opened from a seal, and the session it belongs to.
 struct Opened {
     session: String,
-    secret: String,
+    secret: Secret<String>,
     version: u64,
     expires: u64,
     state: Value,
@@ -1469,7 +1560,7 @@ impl Seal {
     fn seal(&self, session: &str, secret: &str, version: u64, state: Value) -> Option<String> {
         let sealed = SealedState {
             session: session.to_owned(),
-            secret: secret.to_owned(),
+            secret: Secret::new(secret.to_owned()),
             version,
             expires: unix_now().saturating_add(self.lifetime.as_secs()),
             state,
@@ -1482,7 +1573,8 @@ impl Seal {
     /// is still current is for the caller, who knows what it has seen.
     fn open(&self, sealed: &str, session: &str, secret: &str) -> Option<Opened> {
         let opened: SealedState = serde_json::from_slice(&self.open_bytes(sealed)?).ok()?;
-        let owned = same_secret(&opened.session, session) & same_secret(&opened.secret, secret);
+        let owned =
+            same_secret(&opened.session, session) & same_secret(opened.secret.expose(), secret);
         (owned && opened.expires > unix_now()).then_some(Opened {
             session: opened.session,
             secret: opened.secret,
@@ -1586,7 +1678,7 @@ static NOT_SEALED: Mutex<Seldom> = Mutex::new(Seldom { said: None, left_out: 0 }
 struct Sealing {
     seal: Seal,
     session: String,
-    secret: String,
+    secret: Secret<String>,
     /// The last version sealed, and the one that followed the last event,
     /// both shared with the session's handle.
     issued: Arc<AtomicU64>,
@@ -1678,7 +1770,7 @@ impl Sealing {
         let version = version.ok_or("the session has no version left")?;
         let sealed = self
             .seal
-            .seal(&self.session, &self.secret, version, state.clone())
+            .seal(&self.session, self.secret.expose(), version, state.clone())
             .ok_or("the operating system gave no random numbers")?;
         self.issued.store(version, Ordering::SeqCst);
         Seldom::rest(&NOT_SEALED, "live sessions' states are sealed again", "were not said");
@@ -2221,7 +2313,7 @@ impl<A: LiveApp> LiveServer<A> {
         client: Option<IpAddr>,
         arrival: Arrival,
     ) -> Option<Joined> {
-        let fresh = (token()?, token()?);
+        let fresh = (token()?, Secret::new(token()?));
         let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
         // Asked before the session has a place, and nothing is used up: no
         // one waits for the database with a session half made.
@@ -2250,7 +2342,8 @@ impl<A: LiveApp> LiveServer<A> {
         let arrival = match &opened {
             None => arrival,
             Some(Opened { session, secret, version, .. }) => {
-                match attach_held(&mut sessions, session, secret, Some(*version), arrival) {
+                match attach_held(&mut sessions, session, secret.expose(), Some(*version), arrival)
+                {
                     Ok(joined) => return joined,
                     Err(arrival) => arrival,
                 }
@@ -2271,7 +2364,7 @@ impl<A: LiveApp> LiveServer<A> {
         // would be attached to it.
         let floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
         let opened = opened.filter(|opened| match sessions.get(&opened.session) {
-            Some(held) => same_secret(&held.secret, &opened.secret),
+            Some(held) => same_secret(held.secret.expose(), opened.secret.expose()),
             None => floors.get(&opened.session).is_none_or(|(floor, _)| opened.version >= *floor),
         });
         drop(floors);
@@ -2651,7 +2744,7 @@ impl<A: LiveApp> LiveServer<A> {
                     Some(Ok(Message::Text(text))) => {
                         return match serde_json::from_str::<ClientFrame>(&text) {
                             Ok(ClientFrame::Hello { session, secret, sealed, dom, .. }) => {
-                                Some(Some((session, secret, sealed, dom)))
+                                Some(Some((session, secret.map(Secret::new), sealed, dom)))
                             }
                             _ => None,
                         };
@@ -2706,17 +2799,17 @@ impl<A: LiveApp> LiveServer<A> {
         // Only state this deployment sealed for this very session and secret
         // becomes a session's state; anything else starts fresh.
         let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
-        let opened = seal
-            .zip(sealed.as_deref())
-            .zip(session.as_ref().zip(secret.as_ref()))
-            .and_then(|((seal, sealed), (session, secret))| seal.open(sealed, session, secret));
+        let opened =
+            seal.zip(sealed.as_deref()).zip(session.as_ref().zip(secret.as_ref())).and_then(
+                |((seal, sealed), (session, secret))| seal.open(sealed, session, secret.expose()),
+            );
         // A resume needs the id and the secret its creator was sent; an id
         // alone, guessed or observed, resumes nothing.
         let held = match session.as_ref().zip(secret.as_ref()) {
             Some((id, secret)) => {
                 let offered = opened.as_ref().map(|opened| opened.version);
                 let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
-                attach_held(&mut sessions, id, secret, offered, arrival)
+                attach_held(&mut sessions, id, secret.expose(), offered, arrival)
             }
             None => Err(arrival),
         };
@@ -2751,6 +2844,7 @@ impl<A: LiveApp> LiveServer<A> {
             let _ = sink.send(Message::Close(None)).await;
             return;
         }
+        let secret = secret.expose().clone();
         let welcome = ServerFrame::Welcome { protocol: LIVE_PROTOCOL, session: id, secret };
         if sink.send(send(&welcome)).await.is_err() {
             return;
@@ -2910,7 +3004,7 @@ struct ClientState {
     acknowledged: u64,
     session: Option<String>,
     /// The session's secret, which a resume presents.
-    secret: Option<String>,
+    secret: Option<Secret<String>>,
     /// Shared with each look at it ([`Seen`]): it is as large as the
     /// application makes it.
     snapshot: Option<Arc<Value>>,
@@ -2984,7 +3078,7 @@ impl ClientState {
             self.moves.clear();
         }
         self.session = Some(session);
-        self.secret = Some(secret);
+        self.secret = Some(Secret::new(secret));
         self.connected = true;
         self.outdated = None;
         self.sent = 0;
@@ -3225,7 +3319,7 @@ impl LiveClient {
                 ClientFrame::Hello {
                     protocol: LIVE_PROTOCOL,
                     session: state.session.clone(),
-                    secret: state.secret.clone(),
+                    secret: state.secret.as_ref().map(|secret| secret.expose().clone()),
                     sealed: state.sealed.clone(),
                     dom: None,
                 }
@@ -3809,11 +3903,72 @@ mod tests {
     };
 
     use super::{
-        Arc, Changed, ClientInner, ClientModules, ClientState, Command, HostFacts, Inbox, LiveApp,
-        LiveClient, Mutex, Notify, PoisonError, RenderMode, Scheduler, ServerFrame, Subtree,
-        SubtreeProps, Value, WireEvent, WireNode, apply_host, async_mpsc, mpsc, readable,
+        Arc, Changed, ClientFrame, ClientInner, ClientModules, ClientState, Command, HostFacts,
+        Inbox, LiveApp, LiveClient, Mutex, Notify, PoisonError, RenderMode, Scheduler, ServerFrame,
+        Subtree, SubtreeProps, Value, WireEvent, WireNode, apply_host, async_mpsc, mpsc, readable,
         run_session, watch,
     };
+
+    #[test]
+    fn no_frame_prints_a_secret_or_a_sealed_state() {
+        let secret = || "hunter2".to_owned();
+        let sealed = || Some(secret());
+        let session = || "one".to_owned();
+        let hello = ClientFrame::Hello {
+            protocol: 41,
+            session: Some(session()),
+            secret: sealed(),
+            sealed: sealed(),
+            dom: None,
+        };
+        let tree = Box::new(WireNode::from_node(&Node::label("a", "A")));
+        let (acknowledged, snapshot) = (7, None::<Value>);
+        let refused = || vec![43];
+        let frames = [
+            ServerFrame::Welcome { protocol: 41, session: session(), secret: secret() },
+            ServerFrame::Tree {
+                tree,
+                acknowledged,
+                snapshot: None,
+                sealed: sealed(),
+                refused: refused(),
+            },
+            ServerFrame::Dom {
+                element: Value::Null,
+                rules: Value::Null,
+                acknowledged,
+                snapshot: None,
+                sealed: sealed(),
+                refused: refused(),
+            },
+            ServerFrame::Acknowledged {
+                acknowledged,
+                snapshot,
+                sealed: sealed(),
+                refused: refused(),
+            },
+            ServerFrame::Drain {
+                to: session(),
+                after_ms: 0,
+                sealed: sealed(),
+                acknowledged,
+                refused: refused(),
+            },
+        ];
+        let sent = serde_json::to_string(&hello).unwrap();
+        assert_eq!(sent.matches("hunter2").count(), 2, "it is sent as it is: {sent}");
+        let sent = serde_json::to_string(&frames).unwrap();
+        assert_eq!(sent.matches("hunter2").count(), frames.len(), "and so are these: {sent}");
+        for printed in [format!("{hello:?}")].into_iter().chain(frames.map(|f| format!("{f:?}"))) {
+            assert!(!printed.contains("hunter2"), "{printed}");
+            assert!(printed.contains("[redacted]"), "{printed}");
+            // What tells two frames apart is still there.
+            let said = ["protocol: 41", "refused: [43]"].iter().any(|said| printed.contains(said));
+            assert!(said, "{printed}");
+        }
+        let outdated = ServerFrame::Outdated { protocol: 41 };
+        assert_eq!(format!("{outdated:?}"), "Outdated { protocol: 41 }");
+    }
 
     struct Plain;
 
@@ -4225,7 +4380,7 @@ mod tests {
         super::Sealing {
             seal: seal(None),
             session: "one".to_owned(),
-            secret: "secret".to_owned(),
+            secret: super::Secret::new("secret".to_owned()),
             issued: Arc::new(issued.into()),
             settled: Arc::new(issued.into()),
             last: None,
@@ -4275,8 +4430,8 @@ mod tests {
             // Not one with another secret.
             let (other, _other) = arrival(3);
             let other = server.start_session(opened("another", 7), None, other).await.unwrap();
-            assert_eq!(server.sessions.lock().unwrap()["one"].secret, "secret");
-            assert_ne!(other.secret, "secret");
+            assert_eq!(server.sessions.lock().unwrap()["one"].secret.expose(), "secret");
+            assert_ne!(other.secret.expose(), "secret");
             // As a moment later, nobody has to be asked.
             if let Some(db) = db {
                 db.writer().unwrap().execute_batch("DROP TABLE _live_seals").unwrap();
@@ -4524,7 +4679,7 @@ mod tests {
         let handle = super::SessionHandle {
             commands,
             detached_at: None,
-            secret: "secret".to_owned(),
+            secret: super::Secret::new("secret".to_owned()),
             client: None,
             expires: 0,
             attachment: 0,

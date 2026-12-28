@@ -331,7 +331,8 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
 - `Redirect::see_other` and `temporary` take a path on this site. Use
   `Redirect::external` for another.
 - `Secret<T>` needs `T: Zeroize`, has no `==` (use `constant_time_eq`), and
-  in a settings type's defaults counts as missing, not as `[redacted]`.
+  in a settings type's defaults counts as missing, not as `[redacted]`. The
+  type is `rustnative_core::secret::Secret`; `config::Secret` is the same one.
 - `Chunks::send` is async (it was `send_async`).
 - `TrafficSplitter` passes on neither the fields about one connection
   (`Connection`, what it names, `Upgrade`, …) nor what a client says of where
@@ -474,7 +475,7 @@ removes or changes in other tables, and what a trigger writes.
 - **Configuration.** `Config` layers defaults, a TOML file, the
   environment, and a secrets directory, then validates the result into the
   application's own type. There is no global. `Secret<T>` never prints, and
-  is overwritten when it is dropped.
+  is overwritten when it is dropped; copies made of its value are not.
   `config::key(name, value)` reads a 32-byte key (64 hexadecimal digits).
   A missing key stops a release build, with how to make one, and is random
   for the run in a debug build. A malformed key stops both.

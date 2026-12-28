@@ -11,6 +11,7 @@
 //! the server does with a `415`, having stored nothing.
 
 use rustnative_core::format::{OtherFormat, check};
+use rustnative_core::secret::Secret;
 use rustnative_core::{HttpRequest, HttpService, Method};
 
 use crate::replica::{Pull, PullReply, Push, PushReply, SyncError, SyncTransport, Wait, Waited};
@@ -39,7 +40,8 @@ struct Enveloped<T> {
 pub struct HttpSync {
     http: std::sync::Arc<dyn HttpService>,
     base: String,
-    headers: Vec<(String, String)>,
+    /// One of them may be the access token.
+    headers: Vec<(String, Secret<String>)>,
 }
 
 impl HttpSync {
@@ -51,6 +53,7 @@ impl HttpSync {
         base: &str,
         headers: Vec<(String, String)>,
     ) -> Self {
+        let headers = headers.into_iter().map(|(name, value)| (name, Secret::new(value))).collect();
         Self { http, base: base.trim_end_matches('/').to_owned(), headers }
     }
 
@@ -67,7 +70,7 @@ impl HttpSync {
             .body(body);
         for (name, value) in &self.headers {
             request = request
-                .header(name.clone(), value.clone())
+                .header(name.clone(), value.expose().clone())
                 .map_err(|error| SyncError::Unreachable(error.to_string()))?;
         }
         let response = self

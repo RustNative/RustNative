@@ -2579,6 +2579,7 @@ dependencies = [
  "subtle",
  "taffy",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -2759,7 +2760,6 @@ dependencies = [
  "toml",
  "tower-service",
  "web-subtree",
- "zeroize",
 ]
 
 [[package]]

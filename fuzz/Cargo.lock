@@ -1367,6 +1367,7 @@ dependencies = [
  "serde_json",
  "subtle",
  "tokio",
+ "zeroize",
 ]
 
 [[package]]
@@ -1476,7 +1477,6 @@ dependencies = [
  "tokio",
  "toml",
  "tower-service",
- "zeroize",
 ]
 
 [[package]]

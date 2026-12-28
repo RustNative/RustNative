@@ -36,78 +36,13 @@ use std::fmt;
 use std::path::Path;
 
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserializer, Serialize};
 use serde_json::{Map, Value};
-use zeroize::Zeroize;
 
-/// A value that must not be logged: `Debug` and `Display` print
-/// `[redacted]`, and reading it is an explicit [`Secret::expose`]. It is
-/// overwritten with zeros when it is dropped (a copy the program made of
-/// what `expose` gave is the program's to clear).
-///
-/// Migration, 2026-12: `T` must be [`Zeroize`] (byte arrays, `String`, and
-/// `Vec<u8>` are), and there is no `==`, whose time tells how much of a
-/// guess was right; compare with [`crate::constant_time_eq`].
-///
-/// ```compile_fail,E0369
-/// use rustnative_server::config::Secret;
-/// let same = Secret::new([1u8; 32]) == Secret::new([1u8; 32]);
-/// ```
-#[derive(Clone, Default)]
-pub struct Secret<T: Zeroize>(T);
+pub use rustnative_core::secret::Secret;
 
-impl<T: Zeroize> Drop for Secret<T> {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
-}
-
-impl<T: Zeroize> Secret<T> {
-    /// Wraps `value`.
-    pub const fn new(value: T) -> Self {
-        Self(value)
-    }
-
-    /// The value, for the one place that needs it.
-    pub const fn expose(&self) -> &T {
-        &self.0
-    }
-}
-
-impl<T: Zeroize> fmt::Debug for Secret<T> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(REDACTED)
-    }
-}
-
-impl<T: Zeroize> fmt::Display for Secret<T> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(REDACTED)
-    }
-}
-
-impl<'de, T: Zeroize + Deserialize<'de>> Deserialize<'de> for Secret<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // The error for a value of the wrong type quotes it. serde's for no
-        // value at all has only the setting's name, which says what to set.
-        T::deserialize(deserializer).map(Self).map_err(|error| {
-            if error.to_string().starts_with("missing field `") {
-                error
-            } else {
-                serde::de::Error::custom("a secret that cannot be read as its type")
-            }
-        })
-    }
-}
-
+/// What a [`Secret`] prints and serializes as.
 const REDACTED: &str = "[redacted]";
-
-/// Serializes as `"[redacted]"`, so a configuration dump cannot leak it.
-impl<T: Zeroize> Serialize for Secret<T> {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(REDACTED)
-    }
-}
 
 /// Why configuration could not be built.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -157,14 +92,14 @@ fn key_in(
         rustnative_core::log::error(&format!(
             "rustnative-server: {name} is not set: using a random key for this run; what it seals (sessions, tokens) does not open after a restart"
         ));
-        crate::security::fill_random(&mut key.0);
+        crate::security::fill_random(key.expose_mut());
         return Ok(key);
     }
     if digits.len() != 64 {
         return Err(refused("is not a key"));
     }
     let digit = |byte: u8| char::from(byte).to_digit(16).and_then(|digit| u8::try_from(digit).ok());
-    for (byte, pair) in key.0.iter_mut().zip(digits.chunks_exact(2)) {
+    for (byte, pair) in key.expose_mut().iter_mut().zip(digits.chunks_exact(2)) {
         let (Some(high), Some(low)) = (digit(pair[0]), digit(pair[1])) else {
             return Err(refused("is not a key"));
         };
@@ -560,6 +495,8 @@ impl<'de> Deserializer<'de> for Lenient {
 
 #[cfg(test)]
 mod tests {
+    use serde::Deserialize;
+
     use super::*;
 
     // U47: a missing or malformed key was 32 zero bytes in one example, a
@@ -737,19 +674,6 @@ mod tests {
         assert!(!wrong.contains("hunter2"), "{wrong}");
         let broken = Config::new().toml("a = 1\npassword = \"hunter2").unwrap_err().to_string();
         assert!(!broken.contains("hunter2") && broken.contains("line 2"), "{broken}");
-    }
-
-    #[test]
-    fn a_dropped_secret_is_cleared() {
-        struct Watched<'a>(&'a std::cell::Cell<bool>);
-        impl Zeroize for Watched<'_> {
-            fn zeroize(&mut self) {
-                self.0.set(true);
-            }
-        }
-        let cleared = std::cell::Cell::new(false);
-        drop(Secret::new(Watched(&cleared)));
-        assert!(cleared.get());
     }
 
     // L9-F21

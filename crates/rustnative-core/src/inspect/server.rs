@@ -53,7 +53,7 @@ pub const MAX_CONNECTIONS: usize = 16;
 pub const AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Where an inspection server listens, and the token it requires.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Endpoint {
     /// The address.
     pub addr: SocketAddr,
@@ -96,6 +96,19 @@ impl Endpoint {
         crate::format::check("the application's inspection endpoint", contents, FILE_FORMAT)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         Ok(serde_json::from_value(value).ok())
+    }
+}
+
+/// Without the token: whoever has it drives the application.
+impl std::fmt::Debug for Endpoint {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let Self { addr, pid, .. } = self;
+        formatter
+            .debug_struct("Endpoint")
+            .field("addr", addr)
+            .field("token", &format_args!("{}", super::REDACTED))
+            .field("pid", pid)
+            .finish()
     }
 }
 
@@ -656,6 +669,13 @@ fn exchange(client: &mut BufReader<Timed>, line: &str) -> io::Result<Reply> {
 #[allow(clippy::unwrap_used, reason = "a failed expectation in a test is the test failing")]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_endpoint_prints_no_token() {
+        let addr = ([127, 0, 0, 1], 7).into();
+        let printed = format!("{:?}", Endpoint { addr, token: "t0ken".to_owned(), pid: 42 });
+        assert_eq!(printed, "Endpoint { addr: 127.0.0.1:7, token: [redacted], pid: 42 }");
+    }
 
     #[test]
     #[cfg_attr(miri, ignore = "it opens a TCP socket and waits on it in another thread")]
