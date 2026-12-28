@@ -320,8 +320,10 @@ async fn a_client_that_never_reads_its_response_gives_its_slot_back() {
 }
 
 // L9-F43: a client that keeps reading its response, but below
-// `min_send_rate`, is cut off too, and its slot serves another client. Windows
-// took the whole response in one write, so nothing waited on the reader there.
+// `min_send_rate`, is cut off too, and its slot serves another client. On
+// Windows this passes without the small pieces of `WriteDeadline` as well, so
+// it does not hold them: the tests in rustnative-core `listen/deadline.rs` and
+// `both_listeners_cut_a_client_off_that_does_not_read` (rustnative-sync) do.
 #[tokio::test]
 async fn a_client_that_reads_too_slowly_gives_its_slot_back() {
     let timeout = Duration::from_millis(500);

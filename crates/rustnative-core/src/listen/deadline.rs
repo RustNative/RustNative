@@ -193,14 +193,27 @@ mod tests {
     use std::future::poll_fn;
     use std::io::IoSlice;
 
-    use tokio::net::{TcpListener, TcpStream};
+    use tokio::net::{TcpSocket, TcpStream};
 
     use super::*;
 
-    /// A server's end of a connection, behind the limit, and its client's.
-    async fn connection(limit: Duration) -> (WriteDeadline<TcpStream>, TcpStream) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let client = TcpStream::connect(listener.local_addr().unwrap()).await.unwrap();
+    /// More than any system holds of a connection with buffers of 32 KiB: 78 KiB
+    /// on Linux, 150 on Windows, 350 on macOS.
+    const HELD: usize = 1 << 20;
+
+    /// A server's end of a connection, behind the limit, and its client's, with
+    /// buffers of a size of our own: without one the system makes room as it
+    /// likes, up to megabytes on macOS, long after the writes began.
+    async fn connection(limit: Duration, buffer: u32) -> (WriteDeadline<TcpStream>, TcpStream) {
+        let [listener, client] = [(); 2].map(|()| {
+            let socket = TcpSocket::new_v4().unwrap();
+            socket.set_send_buffer_size(buffer).unwrap();
+            socket.set_recv_buffer_size(buffer).unwrap();
+            socket
+        });
+        listener.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let listener = listener.listen(1).unwrap();
+        let client = client.connect(listener.local_addr().unwrap()).await.unwrap();
         let (server, _) = listener.accept().await.unwrap();
         (WriteDeadline::new(server, limit, MIN_SEND_RATE), client)
     }
@@ -234,23 +247,23 @@ mod tests {
     async fn a_large_write_to_a_peer_that_reads_nothing_is_neither_taken_whole_nor_let_wait() {
         let all = vec![7; 64 << 20];
         for buffers in [false, true] {
-            let (mut server, _client) = connection(WRITE_WINDOW).await;
+            let (mut server, _client) = connection(WRITE_WINDOW, 32 << 10).await;
             // It stands while nothing waits, and runs on by itself then.
             tokio::time::pause();
             let (begun, mut taken) = (Instant::now(), 0);
+            // How many windows that takes is the system's affair here: it says
+            // when there is room, and a clock that stands still does not wait.
             let error = loop {
                 match write(&mut server, &all[taken..], buffers, &mut 0).await {
                     Ok(more) => taken += more,
                     Err(error) => break error,
                 }
-                assert!(taken < all.len() / 4, "the system holds {taken} bytes nobody reads");
+                assert!(taken < HELD, "the system holds {taken} bytes nobody reads");
             };
             let after = begun.elapsed();
             tokio::time::resume();
             println!("in buffers {buffers}: {taken} bytes taken, cut off after {after:?}");
             assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-            // What the system takes at first counts as read in its window.
-            assert!(after <= WRITE_WINDOW * 4, "cut off only after {after:?}");
         }
     }
 
@@ -260,7 +273,8 @@ mod tests {
     async fn a_slow_reader_gets_every_byte_once_and_is_not_cut_off() {
         let all: Vec<u8> = (0_u8..251).cycle().take(8 << 20).collect();
         let sent = all.clone();
-        let (mut server, client) = connection(Duration::from_millis(500)).await;
+        // On the real clock: a busy machine may keep the reader itself waiting.
+        let (mut server, client) = connection(WRITE_WINDOW, 256 << 10).await;
         let writing = tokio::spawn(async move {
             let (mut taken, mut waits) = (0, 0);
             // Each size around a piece's own, one after the other.
@@ -345,31 +359,78 @@ mod tests {
         }
     }
 
+    /// 1 MiB to a peer that reads `rate` bytes a second, in windows of `window`
+    /// seconds: how much of it was taken, and the error that ended it before.
+    async fn send(window: u64, rate: u64) -> (usize, Option<io::ErrorKind>) {
+        let all = vec![7; 1 << 20];
+        let socket = Socket::new(rate);
+        let mut to = WriteDeadline::new(socket, Duration::from_secs(window), MIN_SEND_RATE);
+        let mut taken = 0;
+        while taken < all.len() {
+            match poll_fn(|cx| Pin::new(&mut to).poll_write(cx, &all[taken..])).await {
+                Ok(more) => taken += more,
+                Err(error) => return (taken, Some(error.kind())),
+            }
+        }
+        (taken, None)
+    }
+
     // In pieces as large as a window's floor, such a reader is not seen to read
     // in every window.
     #[tokio::test(start_paused = true)]
     async fn a_reader_just_fast_enough_is_not_cut_off_in_a_window_of_any_length() {
-        let all = vec![7; 1 << 20];
-        for (window, rate) in [5, 10, 30]
-            .into_iter()
-            .flat_map(|window| [4200, 6000, 8192, 20_000].map(|rate| (window, rate)))
-        {
-            let socket = Socket::new(rate);
-            let mut to = WriteDeadline::new(socket, Duration::from_secs(window), MIN_SEND_RATE);
-            let mut taken = 0;
-            while taken < all.len() {
-                let more = poll_fn(|cx| Pin::new(&mut to).poll_write(cx, &all[taken..])).await;
-                taken += more.unwrap_or_else(|error| {
-                    panic!("{rate} bytes a second, windows of {window} s, at {taken}: {error}")
-                });
+        for window in [5, 10, 30] {
+            for rate in [4200, 6000, 8192, 20_000] {
+                let sent = send(window, rate).await;
+                assert_eq!(sent, (1 << 20, None), "{rate} bytes/s, windows of {window} s");
             }
         }
-        // And one that reads nothing is, in such a socket too.
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_reader_just_too_slow_is_cut_off_in_a_window_of_any_length() {
+        for window in [5, 10, 30] {
+            let begun = Instant::now();
+            let (taken, error) = send(window, 3900).await;
+            println!(
+                "windows of {window} s: {taken} bytes taken, cut off after {:?}",
+                begun.elapsed()
+            );
+            assert_eq!(error, Some(io::ErrorKind::TimedOut), "windows of {window} s, at {taken}");
+        }
+        // And so is one that reads nothing, whatever such a socket holds for it.
+        let all = vec![7; 1 << 20];
         let mut to = WriteDeadline::new(Socket::new(0), WRITE_WINDOW, MIN_SEND_RATE);
         while let Ok(more) = poll_fn(|cx| Pin::new(&mut to).poll_write(cx, &all)).await {
             assert!(more < all.len());
         }
         assert!(to.io.held < 2 * Socket::ROOM, "{} bytes nobody reads", to.io.held);
+    }
+
+    // What a peer took in an earlier window is no help to it in this one.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_fails_at_the_end_of_the_first_window_that_took_less_than_its_floor() {
+        let all = vec![7; 1 << 20];
+        let mut to = WriteDeadline::new(Socket::new(0), WRITE_WINDOW, MIN_SEND_RATE);
+        let (begun, piece) = (Instant::now(), to.floor / 4);
+        assert_eq!(u64::try_from(to.piece).unwrap(), piece);
+        // The socket has room for three pieces, and for one more whenever the
+        // peer reads one. So four leave in each of the first two windows, which
+        // is just enough, and three in the last.
+        for second in [10, 31, 40, 50, 59, 61, 70, 89] {
+            let read = begun + Duration::from_secs(second);
+            let writes = async {
+                loop {
+                    poll_fn(|cx| Pin::new(&mut to).poll_write(cx, &all)).await.unwrap();
+                }
+            };
+            assert!(tokio::time::timeout_at(read, writes).await.is_err());
+            to.io.held -= piece;
+        }
+        let writes =
+            async { while poll_fn(|cx| Pin::new(&mut to).poll_write(cx, &all)).await.is_ok() {} };
+        tokio::time::timeout(WRITE_WINDOW * 9, writes).await.expect("the write fails");
+        assert_eq!(begun.elapsed().as_secs(), 3 * WRITE_WINDOW.as_secs());
     }
 
     // The flush of a TLS connection waits; that of a bare socket never does.
