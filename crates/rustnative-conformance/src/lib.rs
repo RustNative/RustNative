@@ -27,6 +27,9 @@
 //!   window has it;
 //! - **random nests** ([`nests`]) — containers in one another, for a
 //!   backend's own test that the focus is seen as fully as they allow;
+//! - **host keys** ([`host_keys`]) — every environment key a backend's host
+//!   feeds, seen by a component in one of its real windows; on the headless
+//!   backend in `tests/host_keys.rs`;
 //! - **service contracts** ([`services`]) — what every implementation of a
 //!   core service promises, run against the core's fakes in
 //!   `tests/services_fake.rs`;
@@ -100,6 +103,7 @@ pub mod builder_cases;
 pub mod certificates;
 pub mod gaps;
 pub mod host;
+pub mod host_keys;
 pub mod macro_cases;
 pub mod mutants;
 pub mod nests;
