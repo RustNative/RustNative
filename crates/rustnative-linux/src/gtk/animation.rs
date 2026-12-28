@@ -91,14 +91,9 @@ impl WindowRegistry {
             runtime.animation.timeline.move_position(node, by);
         }
         for request in runtime.renderer.take_transitions() {
-            runtime.animation.timeline.transition(
-                request.node,
-                request.property,
-                request.from,
-                request.to,
-                request.transition,
-                now,
-            );
+            if let Some(frame) = runtime.animation.timeline.request(&request, now) {
+                runtime.renderer.apply_animation_frame(&frame, &runtime.root);
+            }
         }
         for node in runtime.renderer.forgotten_nodes() {
             runtime.animation.timeline.forget(node);

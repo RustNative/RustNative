@@ -14,8 +14,8 @@ mod common;
 use std::time::Duration;
 
 use rustnative_core::{
-    AnimatedProperty, Component, Control, Event, KeyCode, KeyModifiers, MotionPreference, Node,
-    NodeId, Transition,
+    AnimatedProperty, AnimatedValue, Animation, AnimationRequests, Component, ComponentContext,
+    Control, Event, Fill, KeyCode, KeyModifiers, MotionPreference, Node, NodeId, Transition,
 };
 use rustnative_tui::TuiHarness;
 use rustnative_tui::grid::Attrs;
@@ -166,6 +166,62 @@ fn a_transition_runs_on_the_timeline_through_faint_to_gone() {
     assert_eq!(fade_attrs(&terminal), Some(Attrs::DIM), "past half way: faint");
     terminal.advance(Duration::from_millis(250));
     assert_eq!(fade_attrs(&terminal), None, "at zero: not drawn");
+}
+
+/// A label its component animates, whose opacity then changes to where that
+/// left it, and then to full with no transition declared.
+#[derive(Default)]
+struct Kept {
+    step: u8,
+    animations: Option<AnimationRequests>,
+}
+
+impl Component for Kept {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self::default()
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let label = Node::label("fade", "Fading text");
+        let quick = Transition::new(Duration::from_millis(100));
+        let label = match self.step {
+            0 | 1 => label.with_transition(AnimatedProperty::Opacity, quick),
+            2 => label.with_transition(AnimatedProperty::Opacity, quick).with_opacity(0.25),
+            _ => label,
+        };
+        common::dense("root", vec![Node::button("next", "Next"), label])
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.animations = Some(context.animations());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        let Event::KeyDown { key: KeyCode::Function(2), .. } = event else { return };
+        self.step += 1;
+        if let (1, Some(animations)) = (self.step, &self.animations) {
+            let quick = Transition::new(Duration::from_millis(100));
+            let low = AnimatedValue::opacity(0.25);
+            let fade = Animation::new(AnimatedProperty::Opacity, low, quick);
+            animations.animate("fade", fade.fill(Fill::Forwards));
+        }
+    }
+}
+
+// Review of core: a change to what is drawn already has nothing to animate,
+// and the value drawn was kept for good.
+#[test]
+fn what_an_animation_left_is_the_trees_again_once_the_tree_says_the_same() {
+    let mut terminal = TuiHarness::launch(common::window("kept"), 80, 24, || Kept::new(()));
+    for expected in [Attrs::DIM, Attrs::DIM, Attrs::NONE] {
+        terminal.press(KeyCode::Function(2), KeyModifiers::default());
+        terminal.advance(Duration::from_millis(400));
+        assert_eq!(fade_attrs(&terminal), Some(expected));
+    }
 }
 
 #[test]

@@ -100,7 +100,7 @@ pub(crate) struct Renderer {
     /// changed it: their list's origin moved.
     pub(crate) rebased: Vec<(NodeId, Point)>,
     /// Transitions found, waiting for the window's timeline.
-    pub(crate) pending_transitions: Vec<super::animated::TransitionRequest>,
+    pub(crate) pending_transitions: Vec<rustnative_core::TransitionRequest>,
     /// Nodes arriving in place of one with the same shared identity.
     pub(crate) matched: Vec<rustnative_core::MatchedGeometry>,
     /// The portable accessibility model, applied to the views.

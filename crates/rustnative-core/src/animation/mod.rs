@@ -43,10 +43,12 @@
 //! [`ReducedMotion`] says. Turned on while something moves, it ends that
 //! on the next frame too.
 
+mod changes;
 mod matched;
 mod overrides;
 mod timeline;
 
+pub use changes::TransitionRequest;
 pub use matched::{MatchedGeometry, matched_geometry, matched_geometry_of};
 pub use overrides::{AnimatedOverrides, NodeOverrides};
 pub use timeline::{Finished, Frame, TickOutput, Timeline};

@@ -34,7 +34,7 @@ use std::collections::{BTreeSet, HashMap};
 use rustnative_core::{
     AnimatedProperty, AnimatedValue, ControlState, Frame, LayoutCache, LayoutEngine, LayoutResult,
     NodeId, NodeKind, Overflow, Point, Rect, Scalar, ScrollPort, Size, StyleOverride, Theme,
-    Transition, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualRange, VisualStyle,
+    TransitionRequest, TreeDiff, TreeNode, TreeOp, TreeSnapshot, VirtualRange, VisualStyle,
     scroll_into_view,
 };
 use windows_sys::Win32::Foundation::{HWND, WPARAM};
@@ -1281,66 +1281,7 @@ impl Renderer {
     /// what each was before (L3-F30); a node appearing does not transition:
     /// there is nothing on screen to move from.
     fn collect_appearance_transitions(&mut self, diff: &TreeDiff) {
-        let mut found = Vec::new();
-        for operation in diff.operations() {
-            let TreeOp::Update(node) = operation else { continue };
-            if node.transitions.is_empty() {
-                continue;
-            }
-            let Some(previous) = diff.previous(node.id) else {
-                continue;
-            };
-            let overrides = self.animated.get(node.id);
-            for declared in &node.transitions {
-                let (from, to) = match declared.property {
-                    AnimatedProperty::Opacity => (
-                        AnimatedValue::Scalar(overrides.opacity.unwrap_or(previous.opacity)),
-                        AnimatedValue::Scalar(node.opacity),
-                    ),
-                    AnimatedProperty::Background => {
-                        let before = overrides
-                            .background
-                            .or(previous.visual_style.properties().background_override());
-                        let after = node.visual_style.properties().background_override();
-                        match (before, after) {
-                            (Some(before), Some(after)) => {
-                                (AnimatedValue::Color(before), AnimatedValue::Color(after))
-                            }
-                            // Nothing resolved a color for this node, so
-                            // there is nothing to interpolate between.
-                            _ => continue,
-                        }
-                    }
-                    AnimatedProperty::Foreground => {
-                        let before = overrides
-                            .foreground
-                            .or(previous.visual_style.properties().foreground_override());
-                        let after = node.visual_style.properties().foreground_override();
-                        match (before, after) {
-                            (Some(before), Some(after)) => {
-                                (AnimatedValue::Color(before), AnimatedValue::Color(after))
-                            }
-                            _ => continue,
-                        }
-                    }
-                    // Geometry transitions are found by the layout pass,
-                    // which is the only place that knows the rectangles.
-                    _ => continue,
-                };
-                if from != to {
-                    found.push(TransitionRequest {
-                        node: node.id,
-                        property: declared.property,
-                        from,
-                        to,
-                        transition: declared.transition,
-                    });
-                }
-            }
-        }
-        for request in &found {
-            self.pin_transition_start(request);
-        }
+        let found = self.animated.appearance_changes(diff);
         self.pending_transitions.extend(found);
     }
 
@@ -1375,31 +1316,9 @@ impl Renderer {
             else {
                 continue;
             };
-            let overrides = self.animated.get(node.id);
-            for declared in &node.transitions {
-                let (from, to) = match declared.property {
-                    AnimatedProperty::Position => (
-                        AnimatedValue::Offset(
-                            overrides
-                                .position
-                                .unwrap_or(Point::new(previous.x, previous.y).moved_by(moved)),
-                        ),
-                        AnimatedValue::Offset(Point::new(new.x, new.y)),
-                    ),
-                    AnimatedProperty::Size => (
-                        AnimatedValue::Size(overrides.size.unwrap_or(previous.size())),
-                        AnimatedValue::Size(new.size()),
-                    ),
-                    _ => continue,
-                };
-                geometry.push(TransitionRequest {
-                    node: node.id,
-                    property: declared.property,
-                    from,
-                    to,
-                    transition: declared.transition,
-                });
-            }
+            let at = Point::new(previous.x, previous.y).moved_by(moved);
+            let previous = Rect::new(at.x, at.y, previous.width, previous.height);
+            geometry.extend(self.animated.geometry_changes(node, previous, new));
         }
         // Matched geometry: Windows has no shared-element transition of its
         // own, so the arriving node's position and size animate from the
@@ -1624,19 +1543,4 @@ fn item_at(snapshot: &TreeSnapshot, list: NodeId, index: usize) -> Option<NodeId
 /// Which item of its virtual list `node` realizes.
 fn index_of(snapshot: &TreeSnapshot, node: NodeId) -> Option<usize> {
     rustnative_core::virtualization::index_of(snapshot, node)
-}
-
-/// A transition the renderer found and `native::animation` will start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TransitionRequest {
-    /// The node to animate.
-    pub(crate) node: NodeId,
-    /// Which property moved.
-    pub(crate) property: AnimatedProperty,
-    /// What it is showing now.
-    pub(crate) from: AnimatedValue,
-    /// What the new tree says it should be.
-    pub(crate) to: AnimatedValue,
-    /// How the node asked it to move.
-    pub(crate) transition: Transition,
 }

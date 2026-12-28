@@ -13,10 +13,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use rustnative_core::{
-    AnimatedProperty, AnimatedValue, Animation, AnimationRequests, ColumnStyle, Component,
-    ComponentContext, Easing, Event, ItemExtent, LayoutStyle, ManualFrameClock, MotionPreference,
-    Node, NodeId, Point, Size, SizeMode, Transition, VirtualListStyle, VirtualRange, Window,
-    WindowId,
+    AccessibilityInfo, AccessibilityRole, AnimatedProperty, AnimatedValue, Animation,
+    AnimationRequests, ColumnStyle, Component, ComponentContext, Easing, Event, ItemExtent,
+    LayoutStyle, ManualFrameClock, MotionPreference, Node, NodeId, Point, Size, SizeMode,
+    Transition, VirtualListStyle, VirtualRange, Window, WindowId,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -40,6 +40,8 @@ struct Mover {
     props: Props,
     expanded: bool,
     faded: bool,
+    /// What it says of its panel: a change that moves nothing.
+    described: &'static str,
     swapped: bool,
     animations: Option<AnimationRequests>,
 }
@@ -58,7 +60,14 @@ impl Component for Mover {
     type Message = ();
 
     fn new(props: Props) -> Self {
-        Self { props, expanded: false, faded: false, swapped: false, animations: None }
+        Self {
+            props,
+            expanded: false,
+            faded: false,
+            described: "",
+            swapped: false,
+            animations: None,
+        }
     }
     fn props(&self) -> &Props {
         &self.props
@@ -81,7 +90,11 @@ impl Component for Mover {
                 Node::column_with_layout("panel", [], fixed(100, 40), ColumnStyle::new())
                     .with_transition(AnimatedProperty::Position, linear())
                     .with_transition(AnimatedProperty::Opacity, linear())
-                    .with_opacity(if self.faded { 0.5 } else { 1.0 }),
+                    .with_opacity(if self.faded { 0.5 } else { 1.0 })
+                    .with_accessibility(
+                        AccessibilityInfo::new(AccessibilityRole::Group)
+                            .description(self.described),
+                    ),
                 // One photo, shown small or large: the two nodes share an
                 // identity, so the large one grows out of the small one.
                 if self.swapped {
@@ -96,6 +109,8 @@ impl Component for Mover {
                 Node::button("swap", "Swap"),
                 Node::button("fade", "Fade"),
                 Node::button("slide", "Slide"),
+                Node::button("pulse", "Pulse"),
+                Node::button("tell", "Tell"),
             ],
         )
     }
@@ -129,6 +144,16 @@ impl Component for Mover {
                         .from(AnimatedValue::Offset(Point::new(0, 0))),
                     );
                 }
+            }
+            Event::Click { target } if *target == NodeId::from_key("pulse") => {
+                if let Some(animations) = &self.animations {
+                    let low = AnimatedValue::opacity(0.0);
+                    animations
+                        .animate("panel", Animation::new(AnimatedProperty::Opacity, low, linear()));
+                }
+            }
+            Event::Click { target } if *target == NodeId::from_key("tell") => {
+                self.described = "told";
             }
             Event::AnimationFinished { property, .. } => {
                 self.props.log.borrow_mut().push(format!("finished:{property:?}"));
@@ -250,6 +275,50 @@ fn native_transition_moves_the_control_without_rerendering() {
         renders_after_click,
         "not one frame caused a component render"
     );
+}
+
+/// A change turned back before its first frame moves nothing.
+///
+/// Catches a transition that is not called off (review of core): the control
+/// went all the way to where it is not, and jumped back at the end.
+#[test]
+fn native_transition_turned_back_before_its_first_frame_does_not_run() {
+    let fixture = Fixture::new();
+    let mut application = fixture.application();
+    let mut harness = fixture.attach(&mut application);
+    let start = top_of(&harness, "panel");
+    let panel = harness.expect_control(WindowId::PRIMARY, "panel");
+
+    for key in ["go", "fade", "go", "fade"] {
+        harness.click(WindowId::PRIMARY, key);
+    }
+    let idle = |harness: &NativeHarness| {
+        harness.with_runtime(WindowId::PRIMARY, |runtime| runtime.animation.timeline().is_empty())
+    };
+    assert!(idle(&harness), "there is nothing left to animate");
+    fixture.frame(&mut harness, Duration::from_millis(50));
+    assert_eq!(top_of(&harness, "panel"), start);
+    assert_eq!(alpha(panel), None, "opaque, as it was");
+}
+
+/// A render that leaves the opacity alone leaves the component's own
+/// animation of it alone, though the node declares a transition of it.
+#[test]
+fn native_transition_does_not_take_over_a_components_own_animation() {
+    let fixture = Fixture::new();
+    let mut application = fixture.application();
+    let mut harness = fixture.attach(&mut application);
+    let panel = harness.expect_control(WindowId::PRIMARY, "panel");
+
+    harness.click(WindowId::PRIMARY, "pulse");
+    fixture.frame(&mut harness, Duration::from_millis(25));
+    harness.click(WindowId::PRIMARY, "tell");
+    fixture.frame(&mut harness, Duration::from_millis(25));
+    let midway = alpha(panel).expect("fading makes the node layered");
+    assert!((126..=129).contains(&midway), "halfway from 255 to 0, got {midway}");
+    fixture.frame(&mut harness, Duration::from_millis(50));
+    assert_eq!(fixture.entries(), ["finished:Opacity"], "it was the component's to the end");
+    assert_eq!(alpha(panel), None, "and the tree's again after it");
 }
 
 /// Matched geometry (`C25`): a node arriving with the shared identity of

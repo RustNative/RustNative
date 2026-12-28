@@ -33,7 +33,8 @@ use rustnative_core::{
     AnimatedProperty, AnimatedValue, AnimationOwner, AnimationRequest, Application, Capability,
     Clock, ColorScheme, Control, Event, KeyCode, Lifecycle, Locale, MotionPreference, NodeId,
     NodeKind, PanicAction, PanicReport, PlatformCapabilities, Point, PointerButton, PointerButtons,
-    PointerEvent, PointerKind, Scalar, Size, Theme, Timeline, TreeError, WheelDelta, WindowId,
+    PointerEvent, PointerKind, Scalar, Size, Theme, Timeline, TransitionRequest, TreeError,
+    WheelDelta, WindowId,
 };
 use rustnative_drawlist::GridMapping;
 
@@ -1135,19 +1136,17 @@ impl<T: Terminal> Session<T> {
         for ((node, property), (to, transition)) in &after {
             if let Some((from, _)) = before.get(&(*node, *property)) {
                 if from != to {
-                    let shown = self
-                        .animated
-                        .get(&id)
-                        .and_then(|values| values.get(&(*node, *property)))
-                        .copied();
-                    timeline.transition(
-                        *node,
-                        *property,
-                        shown.unwrap_or(*from),
-                        *to,
-                        *transition,
-                        now,
-                    );
+                    let held = self.animated.entry(id).or_default();
+                    let request = TransitionRequest {
+                        node: *node,
+                        property: *property,
+                        from: held.get(&(*node, *property)).copied().unwrap_or(*from),
+                        to: *to,
+                        transition: *transition,
+                    };
+                    if let Some(frame) = timeline.request(&request, now) {
+                        apply_frame(held, &frame);
+                    }
                 }
             }
         }

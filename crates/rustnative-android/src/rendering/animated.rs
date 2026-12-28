@@ -7,22 +7,12 @@
 use std::collections::HashMap;
 
 use rustnative_core::{
-    AnimatedProperty, AnimatedValue, Frame, NodeId, Point, Rect, Transition, TreeDiff, TreeOp,
+    AnimatedProperty, AnimatedValue, Frame, NodeId, Point, Rect, TransitionRequest, TreeDiff,
 };
 
 use super::controls;
 use super::realization::Renderer;
 use crate::Error;
-
-/// A transition the renderer found and the window's timeline will start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TransitionRequest {
-    pub(crate) node: NodeId,
-    pub(crate) property: AnimatedProperty,
-    pub(crate) from: AnimatedValue,
-    pub(crate) to: AnimatedValue,
-    pub(crate) transition: Transition,
-}
 
 impl Renderer {
     /// Transitions found since this was last called.
@@ -45,60 +35,7 @@ impl Renderer {
     /// screen, and pins each at its starting value so applying `next` does
     /// not make it jump before the first frame.
     pub(crate) fn collect_appearance_transitions(&mut self, diff: &TreeDiff) {
-        let mut found = Vec::new();
-        // Only the nodes the diff updated can have changed, and it keeps
-        // what each was (L3-F30).
-        for operation in diff.operations() {
-            let TreeOp::Update(node) = operation else { continue };
-            if node.transitions.is_empty() {
-                continue;
-            }
-            let Some(previous) = diff.previous(node.id) else { continue };
-            let overrides = self.animated.get(node.id);
-            for declared in &node.transitions {
-                let (from, to) = match declared.property {
-                    AnimatedProperty::Opacity => (
-                        AnimatedValue::Scalar(overrides.opacity.unwrap_or(previous.opacity)),
-                        AnimatedValue::Scalar(node.opacity),
-                    ),
-                    AnimatedProperty::Background => {
-                        let before = overrides
-                            .background
-                            .or(previous.visual_style.properties().background_override());
-                        match (before, node.visual_style.properties().background_override()) {
-                            (Some(before), Some(after)) => {
-                                (AnimatedValue::Color(before), AnimatedValue::Color(after))
-                            }
-                            _ => continue,
-                        }
-                    }
-                    AnimatedProperty::Foreground => {
-                        let before = overrides
-                            .foreground
-                            .or(previous.visual_style.properties().foreground_override());
-                        match (before, node.visual_style.properties().foreground_override()) {
-                            (Some(before), Some(after)) => {
-                                (AnimatedValue::Color(before), AnimatedValue::Color(after))
-                            }
-                            _ => continue,
-                        }
-                    }
-                    _ => continue,
-                };
-                if from != to {
-                    found.push(TransitionRequest {
-                        node: node.id,
-                        property: declared.property,
-                        from,
-                        to,
-                        transition: declared.transition,
-                    });
-                }
-            }
-        }
-        for request in &found {
-            self.animated.set(request.node, request.property, Some(request.from));
-        }
+        let found = self.animated.appearance_changes(diff);
         self.pending_transitions.extend(found);
     }
 
@@ -130,33 +67,9 @@ impl Renderer {
             else {
                 continue;
             };
-            let overrides = self.animated.get(node.id);
-            for declared in &node.transitions {
-                let (from, to) = match declared.property {
-                    AnimatedProperty::Position => (
-                        AnimatedValue::Offset(
-                            overrides
-                                .position
-                                .unwrap_or(Point::new(previous.x, previous.y).moved_by(moved)),
-                        ),
-                        AnimatedValue::Offset(Point::new(new.x, new.y)),
-                    ),
-                    AnimatedProperty::Size => (
-                        AnimatedValue::Size(overrides.size.unwrap_or(previous.size())),
-                        AnimatedValue::Size(new.size()),
-                    ),
-                    _ => continue,
-                };
-                if from != to {
-                    geometry.push(TransitionRequest {
-                        node: node.id,
-                        property: declared.property,
-                        from,
-                        to,
-                        transition: declared.transition,
-                    });
-                }
-            }
+            let at = Point::new(previous.x, previous.y).moved_by(moved);
+            let previous = Rect::new(at.x, at.y, previous.width, previous.height);
+            geometry.extend(self.animated.geometry_changes(node, previous, new));
         }
         // Matched geometry: the arriving node moves from the leaving node's
         // rectangle.

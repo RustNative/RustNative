@@ -91,7 +91,7 @@ pub(crate) struct Renderer {
     /// Per-frame animated values (`rustnative_core::AnimatedOverrides`).
     pub(super) animated: AnimatedOverrides,
     /// Transitions found, waiting for the window's timeline.
-    pub(super) pending_transitions: Vec<super::animated::TransitionRequest>,
+    pub(super) pending_transitions: Vec<rustnative_core::TransitionRequest>,
     /// Nodes removed, whose animations are over.
     pub(super) removed_nodes: Vec<NodeId>,
     /// Nodes whose rectangle counts from elsewhere, and by how much that

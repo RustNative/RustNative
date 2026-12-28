@@ -76,14 +76,9 @@ pub(crate) fn after_render(registry: &mut WindowRegistry, window: WindowId) -> R
         runtime.animation.timeline.move_position(node, by);
     }
     for request in renderer.take_transitions() {
-        runtime.animation.timeline.transition(
-            request.node,
-            request.property,
-            request.from,
-            request.to,
-            request.transition,
-            now,
-        );
+        if let Some(frame) = runtime.animation.timeline.request(&request, now) {
+            renderer.apply_animation_frame(&frame)?;
+        }
     }
     for node in renderer.forgotten_nodes() {
         runtime.animation.timeline.forget(node);

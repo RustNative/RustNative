@@ -959,7 +959,7 @@ pub use accessibility::{
 pub use affinity::{ThreadAffinity, UiThread};
 pub use animation::{
     AnimatedOverrides, Finished, Frame, FrameClock, ManualFrameClock, MatchedGeometry,
-    NodeOverrides, TickOutput, Timeline, matched_geometry, matched_geometry_of,
+    NodeOverrides, TickOutput, Timeline, TransitionRequest, matched_geometry, matched_geometry_of,
 };
 pub use application::Application;
 pub use capability::{Capability, PlatformCapabilities, SurfaceKind};

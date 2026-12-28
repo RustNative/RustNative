@@ -222,6 +222,10 @@ const TESTS: &[(&str, Test)] = &[
         graphics::a_transition_runs_across_frames_and_settles,
     ),
     (
+        "graphics::a_transition_turned_back_at_once_does_not_run",
+        graphics::a_transition_turned_back_at_once_does_not_run,
+    ),
+    (
         "graphics::a_hundred_thousand_rows_realize_a_screenful_and_recycle",
         graphics::a_hundred_thousand_rows_realize_a_screenful_and_recycle,
     ),

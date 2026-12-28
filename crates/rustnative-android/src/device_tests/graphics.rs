@@ -46,7 +46,7 @@ impl Component for Fader {
     }
     fn update(&mut self, event: Event) {
         if matches!(event, Event::Click { .. }) {
-            self.faded = true;
+            self.faded = !self.faded;
         }
     }
 }
@@ -261,6 +261,35 @@ pub(super) fn a_transition_runs_across_frames_and_settles(instrumentation: &Inst
         "a frame partway through the transition: {samples:?}"
     );
     assert!(alpha("box") < 0.01, "it settled at its target");
+}
+
+// Review of core: the way to invisible ran on, and the box was back at its end.
+pub(super) fn a_transition_turned_back_at_once_does_not_run(instrumentation: &Instrumentation) {
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            Fader::new(()),
+            Window::new("Fader", Size::new(300, 300)),
+        ));
+        harness.click("fade");
+        harness.click("fade");
+        keep(harness);
+    });
+    // As long as the transition takes, and more. No time passes for certain
+    // between the clicks, or a little: it may have begun to fade.
+    let mut lowest = 1.0_f32;
+    for _ in 0..80 {
+        lowest = lowest.min(alpha("box"));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    instrumentation.wait_for("the transition to end", Duration::from_secs(5), move || {
+        with_kept(|harness| {
+            harness.with_registry(|registry| {
+                !registry.windows[&WindowId::PRIMARY].animation.timeline.is_active()
+            })
+        })
+    });
+    assert!(lowest > 0.5, "it faded to {lowest}");
+    assert!(alpha("box") > 0.99, "it is as it was");
 }
 
 /// A hundred thousand rows, of which only the visible range is rendered.

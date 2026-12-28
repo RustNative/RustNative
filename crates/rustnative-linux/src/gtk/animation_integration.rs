@@ -8,10 +8,10 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use rustnative_core::{
-    AnimatedProperty, AnimatedValue, Animation, AnimationRequests, ColumnStyle, Component,
-    ComponentContext, Easing, Event, ItemExtent, LayoutStyle, ManualFrameClock, MotionPreference,
-    Node, NodeId, Point, Size, SizeMode, Transition, VirtualListStyle, VirtualRange, Window,
-    WindowId,
+    AccessibilityInfo, AccessibilityRole, AnimatedProperty, AnimatedValue, Animation,
+    AnimationRequests, ColumnStyle, Component, ComponentContext, Easing, Event, ItemExtent,
+    LayoutStyle, ManualFrameClock, MotionPreference, Node, NodeId, Point, Size, SizeMode,
+    Transition, VirtualListStyle, VirtualRange, Window, WindowId,
 };
 
 use super::testing::{Harness, on_gtk};
@@ -26,6 +26,7 @@ struct Mover {
     props: Props,
     expanded: bool,
     faded: bool,
+    told: bool,
     animations: Option<AnimationRequests>,
 }
 
@@ -41,7 +42,7 @@ impl Component for Mover {
     type Props = Props;
     type Message = ();
     fn new(props: Props) -> Self {
-        Self { props, expanded: false, faded: false, animations: None }
+        Self { props, expanded: false, faded: false, told: false, animations: None }
     }
     fn props(&self) -> &Props {
         &self.props
@@ -62,10 +63,16 @@ impl Component for Mover {
                 Node::column_with_layout("panel", [], fixed(100, 40), ColumnStyle::new())
                     .with_transition(AnimatedProperty::Position, linear())
                     .with_transition(AnimatedProperty::Opacity, linear())
-                    .with_opacity(if self.faded { 0.5 } else { 1.0 }),
+                    .with_opacity(if self.faded { 0.5 } else { 1.0 })
+                    .with_accessibility(
+                        AccessibilityInfo::new(AccessibilityRole::Group)
+                            .description(if self.told { "told" } else { "" }),
+                    ),
                 Node::button("go", "Go"),
                 Node::button("fade", "Fade"),
                 Node::button("slide", "Slide"),
+                Node::button("pulse", "Pulse"),
+                Node::button("tell", "Tell"),
             ],
         )
     }
@@ -95,6 +102,14 @@ impl Component for Mover {
                     );
                 }
             }
+            Event::Click { target } if *target == NodeId::from_key("pulse") => {
+                if let Some(animations) = &self.animations {
+                    let low = AnimatedValue::opacity(0.0);
+                    animations
+                        .animate("panel", Animation::new(AnimatedProperty::Opacity, low, linear()));
+                }
+            }
+            Event::Click { target } if *target == NodeId::from_key("tell") => self.told = true,
             Event::AnimationFinished { property, .. } => {
                 self.props.log.borrow_mut().push(format!("finished {property:?}"));
             }
@@ -158,6 +173,51 @@ fn a_transition_moves_through_frames_and_ends_where_the_tree_says() {
         frame(&harness);
         assert_eq!(panel_y(&harness), start + 80, "at the laid-out position");
         assert_eq!(props.renders.get(), renders + 1, "frames never render: only the click did");
+    });
+}
+
+// Review of core: it went all the way to where the panel is not, and jumped
+// back at the end.
+#[test]
+fn a_transition_turned_back_before_its_first_frame_does_not_run() {
+    on_gtk(|| {
+        let (mut application, _) = launch();
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let clock = manual_clock(&harness);
+        let start = panel_y(&harness);
+        for key in ["go", "fade", "go", "fade"] {
+            harness.click(key);
+        }
+        harness.with_registry(|registry| {
+            assert!(registry.windows[&WindowId::PRIMARY].animation.timeline.is_empty());
+        });
+        clock.advance(Duration::from_millis(50));
+        frame(&harness);
+        assert_eq!(panel_y(&harness), start);
+        assert!(harness.expect("panel").opacity() > 0.99, "opaque, as it was");
+    });
+}
+
+#[test]
+fn a_transition_does_not_take_over_a_components_own_animation() {
+    on_gtk(|| {
+        let (mut application, props) = launch();
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let clock = manual_clock(&harness);
+        harness.click("pulse");
+        clock.advance(Duration::from_millis(25));
+        frame(&harness);
+        harness.click("tell");
+        clock.advance(Duration::from_millis(25));
+        frame(&harness);
+        let midway = harness.expect("panel").opacity();
+        assert!((midway - 0.5).abs() < 0.01, "halfway from 1 to 0, got {midway}");
+        clock.advance(Duration::from_millis(50));
+        frame(&harness);
+        assert_eq!(*props.log.borrow(), ["finished Opacity"], "the component's to the end");
+        assert!(harness.expect("panel").opacity() > 0.99, "and the tree's again after it");
     });
 }
 
