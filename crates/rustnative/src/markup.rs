@@ -20,6 +20,7 @@ use rustnative_markup::format::{comments, format_markup_within};
 use rustnative_markup::{CompileOptions, Markup, compile, lower, parse_markup};
 
 use crate::error::{Error, Result};
+use crate::files::Edits;
 
 /// The private wrapper the formatter lowers `.rsx` markup into, so it can
 /// tell its own wrappers from `rsx!` calls a developer wrote.
@@ -172,7 +173,7 @@ fn find_sites(tokens: TokenStream, name: &str, sites: &mut Vec<MacroSite>) {
 /// Lets proc-macro2 forget the text this thread has lexed (its span
 /// source map keeps every file otherwise, L2-F26). Every span made before
 /// it becomes invalid, so the caller must hold none: call it between whole
-/// operations, as `rustnative fmt` does between files.
+/// operations, as [`format_files`] does between files.
 pub fn forget_lexed_text() {
     proc_macro2::extra::invalidate_current_thread_spans();
 }
@@ -351,6 +352,79 @@ fn compile_rsx(path: &Path, source: &str, wrapper: Option<&str>) -> Result<Strin
     })
 }
 
+/// What `rustnative fmt` does with `files`: formats each and replaces it
+/// whole, or with `check` only looks whether it would change.
+///
+/// A file that cannot be formatted, for whatever reason, is left as it is
+/// and keeps nothing from the others.
+///
+/// # Errors
+///
+/// Which files could not be formatted and why, and with `check` which would
+/// change; or `rustfmt` is not there, which is no fault of any file.
+pub fn format_files(files: &[PathBuf], check: bool, edits: Edits) -> Result<()> {
+    format_each(files, check, edits, format_file)
+}
+
+/// [`format_files`] with the formatter `format`.
+fn format_each(
+    files: &[PathBuf],
+    check: bool,
+    edits: Edits,
+    format: impl Fn(&Path) -> Result<String>,
+) -> Result<()> {
+    let mut failed = Vec::new();
+    let mut unformatted = Vec::new();
+    for file in files {
+        // A panic is the formatter's own fault, and no more a reason to
+        // leave the other files.
+        let outcome = rustnative_core::panic::catch(true, || {
+            let formatted = format(file)?;
+            let current = std::fs::read_to_string(file)
+                .map_err(|cause| Error::Io { what: format!("read {}", file.display()), cause })?;
+            if formatted == current {
+                return Ok(());
+            }
+            if check {
+                unformatted.push(file.display().to_string());
+            } else if edits.write(file, formatted)? {
+                println!("Formatted {}", file.display());
+            }
+            Ok(())
+        });
+        // Nothing lexed from the file outlives its turn, so proc-macro2's
+        // per-thread source map may forget it: a project of many files costs
+        // one file's map, not all of them (L2-F26).
+        forget_lexed_text();
+        match outcome {
+            Ok(Ok(())) => {}
+            Ok(Err(error @ Error::ToolMissing { .. })) => return Err(error),
+            Ok(Err(error)) => failed.push(error.to_string()),
+            Err(payload) => failed.push(format!(
+                "{}: the formatter panicked, which is a fault of its own: {}",
+                file.display(),
+                rustnative_core::panic::panic_message(&*payload)
+            )),
+        }
+    }
+    let mut said = Vec::new();
+    if !failed.is_empty() {
+        said.push(format!("could not be formatted, and left as it is:\n  {}", failed.join("\n  ")));
+    }
+    if !unformatted.is_empty() {
+        said.push(format!("not formatted:\n  {}", unformatted.join("\n  ")));
+    }
+    if said.is_empty() { Ok(()) } else { Err(Error::Usage(said.join("\n"))) }
+}
+
+/// `error`, about the file at `path`, which it does not name.
+fn in_file(path: &Path, error: Error) -> Error {
+    match error {
+        Error::Usage(message) => Error::Usage(format!("{}: {message}", path.display())),
+        other => other,
+    }
+}
+
 /// Formats one file's markup — and, for a `.rsx` file, its Rust through
 /// `rustfmt` — returning the formatted text, in the file's own line
 /// endings (those of its first line, as `rustfmt` decides).
@@ -382,7 +456,7 @@ fn format_text(path: &Path, raw: &str) -> Result<String> {
     let formatted = if is_rsx(path) {
         format_rsx(path, &source)?
     } else {
-        format_macro_calls(&source, "rsx", false)?
+        format_macro_calls(&source, "rsx", false).map_err(|error| in_file(path, error))?
     };
     keeps_comments(path, &source, &formatted)?;
     let crlf =
@@ -513,13 +587,15 @@ fn format_rsx(path: &Path, source: &str) -> Result<String> {
 
 fn format_rsx_once(path: &Path, source: &str) -> Result<String> {
     let lowered = compile_rsx(path, source, Some(FORMAT_MARKER))?;
-    let formatted_rust = rustfmt(&lowered)?;
+    let formatted_rust = rustfmt(&lowered).map_err(|error| in_file(path, error))?;
     let marker_name = FORMAT_MARKER.trim_end_matches('!');
-    let mut with_markup = format_macro_calls(&formatted_rust, marker_name, true)?;
+    let mut with_markup = format_macro_calls(&formatted_rust, marker_name, true)
+        .map_err(|error| in_file(path, error))?;
     // Markup inside a braced expression of other markup is copied with
     // that expression, wrapper and all: unwrap again until none is left.
     while with_markup.contains(FORMAT_MARKER) {
-        let next = format_macro_calls(&with_markup, marker_name, true)?;
+        let next = format_macro_calls(&with_markup, marker_name, true)
+            .map_err(|error| in_file(path, error))?;
         if next == with_markup {
             return Err(Error::Usage(format!(
                 "{}: the formatter could not unwrap its own markup wrapper",
@@ -529,7 +605,7 @@ fn format_rsx_once(path: &Path, source: &str) -> Result<String> {
         with_markup = next;
     }
     // `rsx!` calls the developer wrote in the `.rsx` file are formatted too.
-    format_macro_calls(&with_markup, "rsx", false)
+    format_macro_calls(&with_markup, "rsx", false).map_err(|error| in_file(path, error))
 }
 
 fn rustfmt(source: &str) -> Result<String> {
@@ -639,6 +715,28 @@ mod tests {
         let expanded = expand_file(&rsx).expect("expands");
         assert!(expanded.contains("button_with_layout(\"b\", \"Go\", __layout)"), "{expanded}");
         assert!(expanded.contains("screen.rsx:2"), "{expanded}");
+    }
+
+    // Whatever is wrong with one file, the others have their turn.
+    #[test]
+    fn a_file_the_formatter_panics_on_keeps_nothing_from_the_others() {
+        let folder =
+            std::env::temp_dir().join(format!("rustnative-fmt-each-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let files = ["a.rs", "b.rs", "c.rs"].map(|name| folder.join(name));
+        for file in &files {
+            std::fs::write(file, "old").unwrap();
+        }
+        let format = |path: &Path| {
+            assert!(!path.ends_with("b.rs"), "on purpose");
+            Ok("new".to_owned())
+        };
+        let error = format_each(&files, false, Edits::default(), format).unwrap_err().to_string();
+        let texts = files.each_ref().map(|file| std::fs::read_to_string(file).unwrap());
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(texts, ["new", "old", "new"]);
+        assert!(error.contains("b.rs: the formatter panicked"), "{error}");
+        assert!(!error.contains("a.rs") && !error.contains("c.rs"), "{error}");
     }
 
     #[test]

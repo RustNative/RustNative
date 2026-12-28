@@ -363,6 +363,54 @@ fn expand_and_fmt_work_on_a_markup_project() {
     assert!(output.status.success(), "the template is formatted: {}", stderr(&output));
 }
 
+#[test]
+fn fmt_names_the_files_it_cannot_format_and_formats_the_others() {
+    let folder = scratch("fmt-each");
+    let call = |markup: &str| format!("fn v() -> Node {{\n    rsx! {{ {markup} }}\n}}\n");
+    let texts = [
+        ("a_crossed.rs", call(r#"<Column key="a"></Row>"#)),
+        ("b_untokenized.rs", "fn v() { rsx! { ".to_owned()),
+        ("c_crossed.rsx", "fn v() -> Node {\n    <Column key=\"c\"></Row>\n}\n".to_owned()),
+        ("d_no_rust.rsx", "fn fn v() -> Node {\n    <Row key=\"d\" />\n}\n".to_owned()),
+        ("e_good.rs", call(r#"<Row   key="e"/>"#)),
+        ("f_good.rsx", "fn v()->Node{\n    <Row   key=\"f\"/>\n}\n".to_owned()),
+    ];
+    for (name, text) in &texts {
+        std::fs::write(folder.join(name), text).unwrap();
+    }
+    let missing = "0_missing.rs";
+    let run = |check: &[&str]| {
+        let names = texts.iter().map(|(name, _)| *name);
+        rustnative()
+            .current_dir(&folder)
+            .arg("fmt")
+            .args(check)
+            .arg(missing)
+            .args(names)
+            .output()
+            .expect("rustnative runs")
+    };
+    let read = |name: &str| std::fs::read_to_string(folder.join(name)).unwrap();
+    let is_bad = |name: &str| !name.contains("good");
+
+    let checked = run(&["--check"]);
+    assert_eq!(checked.status.code(), Some(2), "{}", stderr(&checked));
+    for (name, text) in &texts {
+        assert!(stderr(&checked).contains(name), "{name} is named:\n{}", stderr(&checked));
+        assert_eq!(read(name), *text, "`--check` writes nothing");
+    }
+
+    let run = run(&[]);
+    let said = stderr(&run);
+    assert_eq!(run.status.code(), Some(2), "{said}");
+    assert!(said.contains(missing), "{said}");
+    for (name, text) in &texts {
+        assert_eq!(said.contains(name), is_bad(name), "{name}:\n{said}");
+        assert_eq!(read(name) == *text, is_bad(name), "{name}:\n{said}");
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// Sends one message as an editor does.
 #[expect(clippy::needless_pass_by_value, reason = "callers build the value in the call")]
 fn send(input: &mut std::process::ChildStdin, value: serde_json::Value) {

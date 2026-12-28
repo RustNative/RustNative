@@ -261,10 +261,11 @@ enum Command {
     /// Format `.rsx` files (Rust and markup together) and the `rsx!` calls
     /// in `.rs` files — every such file in the project if none is named.
     ///
-    /// Every comment and the file's line endings are kept; a comment in a
-    /// tight spot (between `if` and its condition, inside `</Name >`, just
-    /// after `<>`) moves to the next line. Files are written only when
-    /// all of them format, each replaced whole.
+    /// Every comment and the file's line endings are kept; a comment inside
+    /// a closing tag (`</Name /* here */>`) moves behind it. A file that
+    /// cannot be formatted is named and left as it is; the others are
+    /// formatted all the same, each replaced whole, and the command fails at
+    /// the end.
     Fmt {
         /// The files to format.
         files: Vec<PathBuf>,
@@ -709,38 +710,7 @@ impl Cli {
                 } else {
                     files
                 };
-                // Every file is formatted before any is written, so one that
-                // does not format leaves the others as they were; each write
-                // replaces its file whole (temp file, then rename).
-                let mut changed = Vec::new();
-                for file in &files {
-                    let formatted = crate::markup::format_file(file)?;
-                    // Nothing lexed from the file outlives `format_file`, so
-                    // proc-macro2's per-thread source map may forget it: a
-                    // project of many files costs one file's map, not all
-                    // of them (L2-F26).
-                    crate::markup::forget_lexed_text();
-                    let current = std::fs::read_to_string(file).map_err(|cause| Error::Io {
-                        what: format!("read {}", file.display()),
-                        cause,
-                    })?;
-                    if formatted != current {
-                        changed.push((file, formatted));
-                    }
-                }
-                let mut unformatted = Vec::new();
-                for (file, formatted) in changed {
-                    if check {
-                        unformatted.push(file.display().to_string());
-                    } else if edits.write(file, formatted)? {
-                        println!("Formatted {}", file.display());
-                    }
-                }
-                if unformatted.is_empty() {
-                    Ok(())
-                } else {
-                    Err(Error::Usage(format!("not formatted:\n  {}", unformatted.join("\n  "))))
-                }
+                crate::markup::format_files(&files, check, edits)
             }
             Command::Lsp { server } => crate::lsp::serve(&server),
             Command::EchoLsp => crate::lsp::echo_server(),
