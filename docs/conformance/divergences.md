@@ -39,17 +39,43 @@ methods").
 | Backend | Suite | Kind | Why, and what closes it |
 | --- | --- | --- | --- |
 | android | `a_composition_commits_into_the_field` | platform | an Android keyboard composes every word it types, and the field reports each step as its text (`TextWatcher`): holding the change back until the commit would keep live text from the component |
+| android | `a_read_only_control_takes_no_change` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
+| android | `a_read_only_field_can_be_copied_from` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
 | android | `an_arrow_key_follows_what_its_component_did` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`) |
 | android | `arrows_choose_among_radio_buttons` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (its own `RadioGroup` does too), and chooses with Enter or a tap |
 | android | `arrows_stay_among_the_rows_in_view` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`) |
+| android | `assistive_technology_is_told_what_is_read_only` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
+| linux | `a_read_only_control_takes_no_change` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
+| linux | `a_read_only_field_can_be_copied_from` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
+| linux | `assistive_technology_is_told_what_is_read_only` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
 | terminal | `a_composition_commits_into_the_field` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `a_disabled_or_hidden_node_takes_no_accessibility_action` | platform | a terminal exposes no accessibility tree to assistive technology |
 | terminal | `a_focus_move_commits_what_was_composed` | platform | a terminal's input method composes outside the application and sends only committed text |
+| terminal | `a_read_only_control_takes_no_change` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
+| terminal | `a_read_only_field_can_be_copied_from` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
 | terminal | `an_accessibility_invoke_reaches_the_node` | platform | a terminal exposes no accessibility tree to assistive technology |
 | terminal | `animation_frames_render_nothing` | platform | the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there |
+| terminal | `assistive_technology_is_told_what_is_read_only` | platform | a terminal exposes no accessibility tree to assistive technology |
 | terminal | `composed_text_arrives_once` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `reduced_motion_arrives_at_once` | platform | the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there |
 | terminal | `reduced_motion_ends_what_is_moving` | platform | the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there |
+| windows | `a_read_only_control_takes_no_change` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
+| windows | `a_read_only_field_can_be_copied_from` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
+| windows | `assistive_technology_is_told_what_is_read_only` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
+
+## Means a read-only suite lacks
+
+The read-only suites change every kind of control with each means a person has
+for it: the keyboard and assistive technology for all, the pointer for those
+that hold no text, a paste and an input method for text. Each row is one a
+backend's driver does not have. The table is
+`rustnative_conformance::gaps::MEANS`, kept equal by the same test: a means
+that is missing and not here fails the suite, and so does one that works and
+is here.
+
+| Backend | Means | Controls | Kind | Why, and what closes it |
+| --- | --- | --- | --- | --- |
+| terminal | InputMethod | Text, Masked, Multiline | platform | a terminal's input method composes outside the application and sends only committed text |
 
 ## Behavioural differences
 

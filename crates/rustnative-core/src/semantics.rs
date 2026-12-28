@@ -495,7 +495,22 @@ impl AccessibilityInfo {
         self
     }
 
-    /// Marks the node's value as not editable.
+    /// Marks the node's value as one a person can read and not change: of a
+    /// text field of any kind, a spinner, a check box, a radio button, a
+    /// toggle, a slider, a select, a list box or a date picker.
+    ///
+    /// The control keeps its place in the Tab order, and its text can be
+    /// selected and copied (but for a masked field's). Nothing the person
+    /// does changes it, and the application hears of no change; assistive
+    /// technology says that it is read-only. The application still changes
+    /// it, by what it renders. A select, a list or a calendar may open and be
+    /// looked through, which chooses nothing, and a key the control has no use
+    /// for goes on as from any other: a shortcut to its command, Enter to the
+    /// default button. (A control that is out of use is
+    /// [`Node::disabled`](crate::Node::disabled): it takes no focus.)
+    ///
+    /// It is what a person's own controls do, not a check: a server decides
+    /// itself what a person may change.
     #[must_use]
     pub const fn read_only(mut self, read_only: bool) -> Self {
         self.read_only = read_only;

@@ -13,7 +13,7 @@
 //! all.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -24,7 +24,7 @@ use rustnative_core::{
 };
 use rustnative_headless::HeadlessApp;
 
-use crate::host::{ConformanceHost, Driver, HeadlessDriver, Offer, Unsupported};
+use crate::host::{ConformanceHost, Driver, HeadlessDriver, Means, Offer, Unsupported};
 use crate::suites;
 
 /// One action of the [`Driver`], for [`Mutation::Skip`].
@@ -62,6 +62,8 @@ pub enum Action {
     AccessibilityAction,
     /// [`Driver::offer`].
     Offer,
+    /// [`Driver::change`].
+    Change,
 }
 
 /// Every action a driver takes (its observations — focus, scroll offset,
@@ -83,6 +85,7 @@ pub const ACTIONS: &[Action] = &[
     Action::SetMotion,
     Action::AccessibilityAction,
     Action::Offer,
+    Action::Change,
 ];
 
 /// The fault a [`MutantHost`] injects.
@@ -164,6 +167,22 @@ pub enum Mutation {
     /// Less motion asked for while something moves takes it back to where it
     /// was.
     ReducedMotionTurnsBack,
+    /// A read-only control takes what the person does to it: it shows that,
+    /// whether or not the application is told.
+    ReadOnlyChanges,
+    /// Whether a control is read-only is what it was when it was made.
+    ReadOnlyAsMade,
+    /// A read-only control that the application gave a value takes a person's
+    /// from then on.
+    EditableOnceGiven,
+    /// An arrow key chooses the read-only radio button beside the focused one.
+    ArrowChoosesReadOnly,
+    /// The driver does not have one of the [`Means`], and nothing says so.
+    Without(Means),
+    /// Nothing can be copied from a read-only field.
+    ReadOnlyCopiesNothing,
+    /// Assistive technology is told that a read-only control can be changed.
+    ReadOnlyUntold,
     /// One action does nothing (U36: an action no suite witnesses is an
     /// action no suite tests).
     Skip(Action),
@@ -409,6 +428,39 @@ pub const ALL: &[Case] = &[
         || MutantHost::new(Mutation::ReducedMotionTurnsBack),
         "the panel moved",
     ),
+    (
+        "a_read_only_control_takes_no_change",
+        suites::a_read_only_control_takes_no_change,
+        || MutantHost::new(Mutation::ReadOnlyChanges),
+        "Date: the read-only one was changed by",
+    ),
+    (
+        "a_read_only_field_can_be_copied_from",
+        suites::a_read_only_field_can_be_copied_from,
+        || MutantHost::new(Mutation::ReadOnlyCopiesNothing),
+        "copied \"\" from `held`",
+    ),
+    (
+        "assistive_technology_is_told_what_is_read_only",
+        suites::assistive_technology_is_told_what_is_read_only,
+        || MutantHost::new(Mutation::ReadOnlyUntold),
+        "`held` is told as read-only: false",
+    ),
+];
+
+/// Further faults of [`suites::a_read_only_control_takes_no_change`], each
+/// with part of the message it fails with there.
+pub const READ_ONLY: &[(Mutation, &str)] = &[
+    (Mutation::ReadOnlyAsMade, "Date: the editable one did not change by Keyboard"),
+    (Mutation::EditableOnceGiven, "Date: the read-only one was changed by Keyboard"),
+    (Mutation::ArrowChoosesReadOnly, "Radio: the read-only one was changed by ArrowDown"),
+    (Mutation::Without(Means::Keyboard), "Date: the driver does not change it by Keyboard"),
+    (Mutation::Without(Means::Pointer), "Date: the driver does not change it by Pointer"),
+    (Mutation::Without(Means::Paste), "Multiline: the driver does not change it by Paste"),
+    (
+        Mutation::Without(Means::InputMethod),
+        "Multiline: the driver does not change it by InputMethod",
+    ),
 ];
 
 /// What the wrapper shows: which instance of the root (a new number is a
@@ -491,6 +543,12 @@ impl<C: Component> Component for Wrapper<C> {
 }
 
 struct MutantDriver {
+    /// The controls a fault let a person change.
+    changed: Vec<String>,
+    /// The controls a person came to, and whether each was read-only then.
+    made: BTreeMap<String, bool>,
+    /// Whether the application has given its value ([`Mutation::EditableOnceGiven`]).
+    given: bool,
     inner: HeadlessDriver,
     faults: Faults,
     mutation: Mutation,
@@ -521,6 +579,15 @@ impl MutantDriver {
         tree.get(self.inner.id(key)).is_some_and(|node| !node.transitions.is_empty())
     }
 
+    /// The control `key` changes, read-only or not: it shows so, and the
+    /// application is told.
+    fn force(&mut self, key: &str) -> Result<(), Unsupported> {
+        let event = self.inner.change_of(key).ok_or(Unsupported)?;
+        self.inner.0.dispatch(event);
+        self.changed.push(key.to_owned());
+        Ok(())
+    }
+
     fn parent(&self, key: &str) -> NodeId {
         let id = self.inner.id(key);
         self.inner.0.realized().get(id).and_then(|node| node.parent).unwrap_or(id)
@@ -536,6 +603,7 @@ impl Driver for MutantDriver {
             return;
         }
         self.inner.click(key);
+        self.given = key == "given" || (self.given && key != "again");
         match self.mutation {
             Mutation::RenderAfterClick => self.remount(),
             Mutation::LeakPerClick => self.leak(),
@@ -587,6 +655,7 @@ impl Driver for MutantDriver {
             return Ok(());
         }
         match self.mutation {
+            Mutation::ArrowChoosesReadOnly if key == KeyCode::ArrowDown => self.force("held"),
             Mutation::TabBackwards if key == KeyCode::Tab => {
                 let modifiers = KeyModifiers { shift: !modifiers.shift, ..modifiers };
                 self.inner.press(key, modifiers)
@@ -788,6 +857,42 @@ impl Driver for MutantDriver {
             && !self.inner.realized(key).is_interactable();
         self.inner.offer(if falls { "go" } else { key }, input)
     }
+
+    fn change(&mut self, key: &str, means: Means) -> Result<(), Unsupported> {
+        if self.skips(Action::Change) {
+            return Ok(());
+        }
+        let read_only = self.inner.is_read_only(key);
+        let made = *self.made.entry(key.to_owned()).or_insert(read_only);
+        match self.mutation {
+            Mutation::Without(missing) if missing == means => Err(Unsupported),
+            Mutation::ReadOnlyAsMade if made && !read_only => Ok(()),
+            Mutation::ReadOnlyAsMade if !made && read_only => self.force(key),
+            Mutation::ReadOnlyChanges if read_only => self.force(key),
+            Mutation::EditableOnceGiven if read_only && self.given => self.force(key),
+            _ => self.inner.change(key, means),
+        }
+    }
+
+    fn shown(&self, key: &str) -> Result<String, Unsupported> {
+        let shown = self.inner.shown(key)?;
+        let changed = self.changed.iter().filter(|changed| *changed == key).count();
+        Ok(if changed == 0 { shown } else { format!("{shown}, changed {changed} times") })
+    }
+
+    fn copied(&mut self, key: &str) -> Result<String, Unsupported> {
+        if self.mutation == Mutation::ReadOnlyCopiesNothing && self.inner.is_read_only(key) {
+            return Ok(String::new());
+        }
+        self.inner.copied(key)
+    }
+
+    fn told_read_only(&self, key: &str) -> Result<bool, Unsupported> {
+        if self.mutation == Mutation::ReadOnlyUntold {
+            return Ok(false);
+        }
+        self.inner.told_read_only(key)
+    }
 }
 
 impl ConformanceHost for MutantHost {
@@ -822,6 +927,9 @@ impl ConformanceHost for MutantHost {
             HeadlessApp::launch(window, root)
         };
         let mut driver = MutantDriver {
+            changed: Vec::new(),
+            made: BTreeMap::new(),
+            given: false,
             inner: HeadlessDriver(app),
             faults,
             mutation: self.mutation,

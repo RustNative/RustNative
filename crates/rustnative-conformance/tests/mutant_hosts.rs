@@ -7,7 +7,8 @@
 use std::any::Any;
 use std::panic::catch_unwind;
 
-use rustnative_conformance::mutants::{ACTIONS, ALL, MutantHost, Mutation};
+use rustnative_conformance::host::Means;
+use rustnative_conformance::mutants::{ACTIONS, ALL, MutantHost, Mutation, READ_ONLY};
 use rustnative_conformance::suites;
 
 #[test]
@@ -61,6 +62,23 @@ fn every_suite_fails_against_the_host_that_breaks_it() {
     }
 }
 
+#[test]
+fn the_read_only_suites_see_each_further_fault() {
+    let assistive = (
+        suites::assistive_technology_is_told_what_is_read_only as fn(&mut MutantHost),
+        Mutation::Without(Means::Assistive),
+        "Date: the driver does not change it by Assistive",
+    );
+    let further = READ_ONLY.iter().map(|(mutation, expected)| {
+        (suites::a_read_only_control_takes_no_change as fn(&mut MutantHost), *mutation, *expected)
+    });
+    for (suite, mutation, expected) in further.chain([assistive]) {
+        let failure = catch_unwind(|| suite(&mut MutantHost::new(mutation))).err();
+        let failure = failure.map(|payload| message(payload.as_ref())).unwrap_or_default();
+        assert!(failure.contains(expected), "{mutation:?}: not `{expected}` in: {failure}");
+    }
+}
+
 // U38 fix round 1 (review M3): a host that never runs a suite's script
 // reaches none of its assertions; every suite fails on it all the same.
 #[test]
@@ -103,7 +121,7 @@ fn every_suite_all_runs_is_named_in_order() {
 }
 
 /// Every public function that takes a conformance host, in `suites.rs` and
-/// `suites/input.rs`, is a suite `NAMES` lists, so none can be defined and
+/// the files of `suites/`, is a suite `NAMES` lists, so none can be defined and
 /// then run nowhere (U38 re-review 1, R6).
 #[test]
 fn every_suite_defined_is_named() {
@@ -111,6 +129,7 @@ fn every_suite_defined_is_named() {
         include_str!("../src/suites.rs"),
         include_str!("../src/suites/geometry.rs"),
         include_str!("../src/suites/input.rs"),
+        include_str!("../src/suites/read_only.rs"),
     ]
     .iter()
     .flat_map(|source| source.split("pub fn ").skip(1))

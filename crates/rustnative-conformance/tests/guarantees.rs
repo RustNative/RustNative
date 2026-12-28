@@ -232,3 +232,20 @@ fn a_disabled_or_hidden_node_takes_no_input() {
 fn a_disabled_or_hidden_node_takes_no_accessibility_action() {
     suites::a_disabled_or_hidden_node_takes_no_accessibility_action(&mut HeadlessHost);
 }
+
+// What a read-only control is, for each kind of control with a value.
+
+#[test]
+fn a_read_only_control_takes_no_change() {
+    suites::a_read_only_control_takes_no_change(&mut HeadlessHost);
+}
+
+#[test]
+fn a_read_only_field_can_be_copied_from() {
+    suites::a_read_only_field_can_be_copied_from(&mut HeadlessHost);
+}
+
+#[test]
+fn assistive_technology_is_told_what_is_read_only() {
+    suites::assistive_technology_is_told_what_is_read_only(&mut HeadlessHost);
+}

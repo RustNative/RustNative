@@ -7,8 +7,9 @@
 //! The driver covers every input category of the backend checklist (L4-F8):
 //! pointer clicks, typing, scrolling, keys and shortcuts, focus, resizing,
 //! lifecycle, closing, hovering, dragging, composition, pasting, the motion
-//! preference, assistive-technology actions, and input offered to a node
-//! that takes none. A category a backend's driver cannot reach
+//! preference, assistive-technology actions, input offered to a node that
+//! takes none, and a change of every control with a value by each [`Means`] a
+//! person has. A category a backend's driver cannot reach
 //! answers [`Unsupported`]; the suite that needs it then fails unless the
 //! gap is declared in [`crate::gaps`] (and so in
 //! `docs/conformance/divergences.md`), and fails again once the gap closes
@@ -34,10 +35,11 @@
 use std::time::Duration;
 
 use rustnative_core::{
-    AccessibleAction, Component, Composition, Event, KeyCode, KeyModifiers, Lifecycle,
-    MotionPreference, NodeId, Point, PointerEvent, PointerKind, Rect, Size, Window,
+    AccessibleAction, CalendarDate, Component, Composition, Event, KeyCode, KeyModifiers,
+    Lifecycle, MotionPreference, NodeId, Point, PointerEvent, PointerKind, Rect, Size, Window,
 };
-use rustnative_headless::{HeadlessApp, Query};
+use rustnative_core::{Control, NodeKind};
+use rustnative_headless::{HeadlessApp, Query, QueryError};
 
 /// A driver cannot perform this kind of input on its host yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +56,22 @@ pub enum Offer {
     Text(char),
     /// Assistive technology's Invoke.
     Invoke,
+}
+
+/// What a person changes a control's value with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Means {
+    /// Keys: a character into a text, an arrow on a slider, Space on a
+    /// check box.
+    Keyboard,
+    /// The mouse, a finger, or the wheel.
+    Pointer,
+    /// The clipboard.
+    Paste,
+    /// An input method, or a keyboard on the screen.
+    InputMethod,
+    /// Assistive technology.
+    Assistive,
 }
 
 /// What a suite does to a running application, the way a person would, and
@@ -226,6 +244,53 @@ pub trait Driver {
     fn offer(&mut self, _key: &str, _input: Offer) -> Result<(), Unsupported> {
         Err(Unsupported)
     }
+    /// Does by `means` what changes the value of the control whose key is
+    /// `key`: any change, from any value it holds. It focuses the control
+    /// first where `means` needs that, and closes what it opened.
+    ///
+    /// The same for a read-only control, on which it has to change nothing:
+    /// so it goes the person's way, through the platform's own event path. A
+    /// setter of the native control (`append`, `set_text`) does not ask
+    /// whether it is read-only, and shows nothing here.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot do it, or it changes no control of this kind on its
+    /// host. Of the means every host has ([`crate::suites::read_only`]) that
+    /// needs a row in [`crate::gaps::MEANS`].
+    fn change(&mut self, _key: &str, _means: Means) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
+    /// What the control whose key is `key` shows as its value, read from the
+    /// host's own object, in the host's own words (the suites compare it
+    /// only with itself).
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot read what a control shows on its host.
+    fn shown(&self, _key: &str) -> Result<String, Unsupported> {
+        Err(Unsupported)
+    }
+    /// What a person gets who selects the whole text of the field whose key
+    /// is `key` and copies it. A driver that shares the clipboard with the
+    /// person at the machine reads what is selected instead, and that the
+    /// field offers to copy it.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot select or copy on its host.
+    fn copied(&mut self, _key: &str) -> Result<String, Unsupported> {
+        Err(Unsupported)
+    }
+    /// Whether the host tells assistive technology that the control whose
+    /// key is `key` is read-only, asked as assistive technology asks.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot ask as assistive technology does on its host.
+    fn told_read_only(&self, _key: &str) -> Result<bool, Unsupported> {
+        Err(Unsupported)
+    }
 }
 
 /// A backend the suites can run on.
@@ -289,6 +354,67 @@ impl HeadlessDriver {
 
     pub(crate) fn set_field(&mut self, key: &str, value: &str) {
         or_panic(&format!("set `{key}`"), self.0.set_text(&Query::key(key), value));
+    }
+
+    /// A person presses in the field `key` and composes there: a native field
+    /// takes the focus, shows the composition in place, and inserts the
+    /// committed text, raising one change.
+    fn compose_in(&mut self, key: &str, preedit: &str, commit: &str) -> Result<(), QueryError> {
+        let before = self.field_value(key);
+        self.0.click(&Query::key(key))?;
+        let target = Some(self.id(key));
+        self.0.dispatch(Event::Composition { target, composition: Composition::Started });
+        self.0.dispatch(Event::Composition {
+            target,
+            composition: Composition::Updated {
+                text: preedit.to_owned(),
+                cursor: preedit.chars().count(),
+            },
+        });
+        self.0.dispatch(Event::Composition {
+            target,
+            composition: Composition::Committed { text: commit.to_owned() },
+        });
+        self.0.set_text(&Query::key(key), &format!("{before}{commit}"))
+    }
+
+    /// What the application hears when a person changes the control `key`:
+    /// another value than it holds, whatever that is.
+    pub(crate) fn change_of(&self, key: &str) -> Option<Event> {
+        let node = or_panic(&format!("find `{key}`"), self.0.find(&Query::key(key)));
+        let target = node.id;
+        let another = |chosen: Option<usize>| Some(usize::from(chosen == Some(0)));
+        Some(match node.control.as_ref() {
+            None if node.kind == NodeKind::TextInput => {
+                Event::TextChanged { target, value: format!("{}c", self.field_value(key)) }
+            }
+            Some(Control::MultilineText { value }) => {
+                Event::TextChanged { target, value: format!("{value}c") }
+            }
+            Some(Control::Checkbox { checked: on, .. } | Control::Toggle { on, .. }) => {
+                Event::Toggled { target, on: !on }
+            }
+            Some(Control::Radio { .. }) => Event::Toggled { target, on: true },
+            Some(Control::Slider { value, min, .. } | Control::Spinner { value, min, .. }) => {
+                let value = if value > min { value - 1 } else { value + 1 };
+                Event::ValueChanged { target, value }
+            }
+            Some(Control::Select { selected, .. } | Control::ListBox { selected, .. }) => {
+                Event::SelectionChanged { target, index: another(*selected) }
+            }
+            Some(Control::DatePicker { date }) => {
+                let day = if date.day() > 1 { date.day() - 1 } else { 2 };
+                let date = CalendarDate::new(date.year(), date.month(), day)?;
+                Event::DateChanged { target, date }
+            }
+            _ => return None,
+        })
+    }
+
+    /// Whether the control `key` is read-only.
+    pub(crate) fn is_read_only(&self, key: &str) -> bool {
+        let node = or_panic(&format!("find `{key}`"), self.0.find(&Query::key(key)));
+        node.accessibility.is_read_only()
     }
 }
 
@@ -364,24 +490,7 @@ impl Driver for HeadlessDriver {
     }
 
     fn compose(&mut self, key: &str, preedit: &str, commit: &str) -> Result<(), Unsupported> {
-        // A native field takes focus, shows the composition in place, and
-        // inserts the committed text, raising one change.
-        let before = self.field_value(key);
-        or_panic(&format!("focus `{key}`"), self.0.type_text(&Query::key(key), ""));
-        let target = Some(self.id(key));
-        self.0.dispatch(Event::Composition { target, composition: Composition::Started });
-        self.0.dispatch(Event::Composition {
-            target,
-            composition: Composition::Updated {
-                text: preedit.to_owned(),
-                cursor: preedit.chars().count(),
-            },
-        });
-        self.0.dispatch(Event::Composition {
-            target,
-            composition: Composition::Committed { text: commit.to_owned() },
-        });
-        self.set_field(key, &format!("{before}{commit}"));
+        or_panic(&format!("compose in `{key}`"), self.compose_in(key, preedit, commit));
         Ok(())
     }
 
@@ -443,6 +552,45 @@ impl Driver for HeadlessDriver {
             }),
         }
         Ok(())
+    }
+
+    fn change(&mut self, key: &str, means: Means) -> Result<(), Unsupported> {
+        let query = Query::key(key);
+        let result = match (self.change_of(key).ok_or(Unsupported)?, means) {
+            (Event::TextChanged { .. }, Means::Pointer) => return Err(Unsupported),
+            (Event::TextChanged { .. }, Means::Keyboard) => self.0.type_text(&query, "c"),
+            (Event::TextChanged { .. }, Means::InputMethod) => self.compose_in(key, "k", "c"),
+            (Event::TextChanged { value, .. }, _) => self.0.set_text(&query, &value),
+            (_, Means::Paste | Means::InputMethod) => return Err(Unsupported),
+            (Event::Toggled { .. }, Means::Pointer) => self.0.click(&query),
+            (Event::Toggled { .. }, _) => self.0.toggle(&query),
+            (Event::ValueChanged { value, .. }, _) => self.0.set_value(&query, value),
+            (Event::SelectionChanged { index: Some(index), .. }, _) => self.0.choose(&query, index),
+            (Event::DateChanged { date, .. }, _) => self.0.pick_date(&query, date),
+            _ => return Err(Unsupported),
+        };
+        match result {
+            // The person does it all the same, and nothing comes of it.
+            Err(QueryError::NotInteractable { reason, .. }) if reason == "it is read-only" => {}
+            result => or_panic(&format!("change `{key}` by {means:?}"), result),
+        }
+        Ok(())
+    }
+
+    fn shown(&self, key: &str) -> Result<String, Unsupported> {
+        let node = or_panic(&format!("find `{key}`"), self.0.find(&Query::key(key)));
+        Ok(match &node.control {
+            Some(control) => format!("{control:?}"),
+            None => node.text.clone().unwrap_or_default(),
+        })
+    }
+
+    fn copied(&mut self, key: &str) -> Result<String, Unsupported> {
+        Ok(self.field_value(key))
+    }
+
+    fn told_read_only(&self, key: &str) -> Result<bool, Unsupported> {
+        Ok(self.is_read_only(key))
     }
 }
 

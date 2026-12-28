@@ -181,8 +181,8 @@ pub enum QueryError {
         matches: Vec<String>,
     },
     /// The node exists but a person could not do what the test asked:
-    /// it is disabled, hidden, off screen, behind a dialog, or the wrong kind
-    /// of control.
+    /// it is disabled, read-only, hidden, off screen, behind a dialog, or the
+    /// wrong kind of control.
     NotInteractable {
         /// The node.
         node: String,

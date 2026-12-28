@@ -20,6 +20,9 @@
 //!   mirrored by `docs/conformance/divergences.md`;
 //! - **geometry** (also [`suites`]) — padding, margins, gap and heights,
 //!   read from the host's own objects (L4-F10);
+//! - **read-only controls** ([`suites::read_only`]) — for every kind of
+//!   control with a value, what a person can and cannot do with a read-only
+//!   one;
 //! - **mutant hosts** ([`mutants`]) — a faulty host per suite, or several,
 //!   each of which its suite must fail, and one per driver action that does
 //!   nothing, which some suite must notice (`tests/mutant_hosts.rs`);
@@ -68,6 +71,18 @@
 //!   it twice, fails every suite.
 //! - **[`suites::NAMES`]** lists every suite in [`suites::all`] by name,
 //!   for gap tables and reports.
+//!
+//! # Migration (read-only controls)
+//!
+//! - **New driver methods, all defaulted** to [`host::Unsupported`]:
+//!   `change` (a person's change of any control with a value, by one of
+//!   [`host::Means`]), `shown`, `copied` and `told_read_only`.
+//! - **New suites:** `a_read_only_control_takes_no_change`,
+//!   `a_read_only_field_can_be_copied_from` and
+//!   `assistive_technology_is_told_what_is_read_only`, each over every
+//!   [`suites::read_only::Kind`]. Implement the methods, or declare a gap
+//!   for each suite; one of the [`host::Means`] a driver cannot do goes into
+//!   [`gaps::MEANS`].
 //!
 //! # Migration (layer-solidity U36)
 //!

@@ -11,6 +11,7 @@
 
 mod geometry;
 mod input;
+pub mod read_only;
 
 pub use geometry::padding_margin_gap_and_height_place_the_nodes;
 pub use input::{
@@ -24,6 +25,10 @@ pub use input::{
     arrows_choose_among_radio_buttons, arrows_stay_among_the_rows_in_view,
     composed_text_arrives_once, hovering_enters_the_node, tab_moves_focus_in_order,
     tab_scrolls_the_focused_control_into_view,
+};
+pub use read_only::{
+    a_read_only_control_takes_no_change, a_read_only_field_can_be_copied_from,
+    assistive_technology_is_told_what_is_read_only,
 };
 
 use std::cell::{Cell, RefCell};
@@ -866,7 +871,8 @@ pub fn reduced_motion_ends_what_is_moving(host: &mut impl ConformanceHost) {
 
 /// Every suite, in order: the five behavioural guarantees, then one suite
 /// per input category of the driver (L4-F8), then the responsiveness of a
-/// window whose task wakes itself, then where the nodes lie, then animation.
+/// window whose task wakes itself, then where the nodes lie, then animation,
+/// then what a read-only control is.
 pub fn all(host: &mut impl ConformanceHost) {
     typing_renders_only_the_owning_component(host);
     scrolling_renders_nothing(host);
@@ -897,6 +903,9 @@ pub fn all(host: &mut impl ConformanceHost) {
     animation_frames_render_nothing(host);
     reduced_motion_arrives_at_once(host);
     reduced_motion_ends_what_is_moving(host);
+    a_read_only_control_takes_no_change(host);
+    a_read_only_field_can_be_copied_from(host);
+    assistive_technology_is_told_what_is_read_only(host);
 }
 
 /// The name of every suite [`all`] runs, in order.
@@ -930,4 +939,7 @@ pub const NAMES: &[&str] = &[
     "animation_frames_render_nothing",
     "reduced_motion_arrives_at_once",
     "reduced_motion_ends_what_is_moving",
+    "a_read_only_control_takes_no_change",
+    "a_read_only_field_can_be_copied_from",
+    "assistive_technology_is_told_what_is_read_only",
 ];

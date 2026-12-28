@@ -13,9 +13,9 @@ use std::time::Duration;
 
 use rustnative_core::environment::SizeClass;
 use rustnative_core::{
-    ColumnStyle, Component, ComponentContext, Control, Event, ExtentCache, ItemExtent, LayoutStyle,
-    Lifecycle, Node, NodeId, ServiceError, Services, Size, SizeMode, StateChange, StateStore,
-    Store, Theme, VirtualListStyle, VirtualRange, Window,
+    ColumnStyle, Component, ComponentContext, Control, Event, ExtentCache, ItemExtent, KeyCode,
+    KeyModifiers, LayoutStyle, Lifecycle, Node, NodeId, ServiceError, Services, Size, SizeMode,
+    StateChange, StateStore, Store, Theme, VirtualListStyle, VirtualRange, Window,
 };
 use rustnative_headless::{HeadlessApp, Query};
 
@@ -641,4 +641,95 @@ fn a_delay_armed_after_another_fires_within_the_same_advance() {
         HeadlessApp::launch(Window::new("sleeps", Size::new(300, 200)), || TwoSleeps::new(()));
     app.advance(Duration::from_millis(500));
     assert!(app.find(&Query::text("done")).is_ok(), "both delays fired within one advance");
+}
+
+/// Controls that `read_only` says a person can only read, but the first radio
+/// button, which is always theirs; and what it hears of them. A second letter
+/// in the text makes it read-only.
+struct Reads {
+    read_only: bool,
+    name: String,
+    heard: Vec<Event>,
+}
+
+impl Component for Reads {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { read_only: true, name: String::new(), heard: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let mark = |node: Node, name: &str| {
+            let info = node.accessibility().clone().name(name).focusable(true);
+            node.with_accessibility(info.read_only(self.read_only))
+        };
+        let heard = self.heard.iter().map(|event| match event {
+            Event::TextChanged { value, .. } => format!("text {value}"),
+            Event::Toggled { target, on } => format!("{} {on}", target.local_key().unwrap()),
+            other => format!("{other:?}"),
+        });
+        Node::column(
+            "root",
+            [
+                Node::label("heard", heard.collect::<Vec<_>>().join(", ")),
+                mark(Node::text_input("name", &self.name), "Name"),
+                mark(Node::checkbox("tick", "Tick", false), "Tick"),
+                mark(Node::slider("volume", 5, 0, 10), "Volume"),
+                Node::radio("mine", "Mine", true),
+                mark(Node::radio("theirs", "Theirs", false), "Theirs"),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match &event {
+            Event::TextChanged { value, .. } => {
+                self.name.clone_from(value);
+                self.read_only = value.len() > 1;
+            }
+            Event::Toggled { .. } | Event::ValueChanged { .. } | Event::TextInput { .. } => {}
+            _ => return,
+        }
+        self.heard.push(event);
+    }
+}
+
+/// No key changes a control that is read-only, as on a host, and none is
+/// refused for what it would have done; an arrow goes to a read-only radio
+/// button and does not choose it.
+#[test]
+fn no_key_changes_a_read_only_control() {
+    let mut app = HeadlessApp::launch(Window::new("reads", Size::new(300, 300)), || Reads::new(()));
+    let plain = KeyModifiers::default();
+    for (at, keys) in [
+        ("name", vec![KeyCode::Character('A'), KeyCode::Space, KeyCode::Backspace]),
+        ("tick", vec![KeyCode::Space, KeyCode::Enter]),
+        ("volume", vec![KeyCode::ArrowUp, KeyCode::Home]),
+        ("mine", vec![KeyCode::ArrowDown]),
+    ] {
+        app.press(KeyCode::Tab, plain);
+        assert_eq!(app.realized().focused(), Some(NodeId::from_key(at)));
+        for key in keys {
+            app.press(key, plain);
+        }
+    }
+    assert_eq!(app.realized().focused(), Some(NodeId::from_key("theirs")));
+    app.press(KeyCode::Space, plain);
+    assert_eq!(app.find(&Query::key("heard")).unwrap().text.clone().unwrap_or_default(), "");
+}
+
+/// A field that becomes read-only as a person types in it takes no more.
+#[test]
+fn typing_ends_where_a_field_becomes_read_only() {
+    let mut app = HeadlessApp::launch(Window::new("reads", Size::new(300, 300)), || Reads {
+        read_only: false,
+        ..Reads::new(())
+    });
+    let refused = app.type_text(&Query::key("name"), "abc").unwrap_err().to_string();
+    assert!(refused.contains("read-only; 2 of 3 characters were typed"), "{refused}");
+    let heard = app.find(&Query::key("heard")).unwrap().text.clone();
+    assert_eq!(heard.as_deref(), Some("text a, text ab"));
 }

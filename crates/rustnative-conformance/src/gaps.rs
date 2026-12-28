@@ -9,6 +9,9 @@
 //! whose gap is still declared fails too, so the table cannot keep claiming
 //! a gap that has closed.
 
+use crate::host::Means;
+use crate::suites::read_only::Kind as Control;
+
 /// Why a backend's driver cannot reach a category.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -47,6 +50,18 @@ pub const GAPS: &[Gap] = &[
     },
     Gap {
         backend: "android",
+        suite: "a_read_only_control_takes_no_change",
+        kind: Kind::Unwritten,
+        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
+    },
+    Gap {
+        backend: "android",
+        suite: "a_read_only_field_can_be_copied_from",
+        kind: Kind::Unwritten,
+        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
+    },
+    Gap {
+        backend: "android",
         suite: "an_arrow_key_follows_what_its_component_did",
         kind: Kind::Platform,
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",
@@ -62,6 +77,30 @@ pub const GAPS: &[Gap] = &[
         suite: "arrows_stay_among_the_rows_in_view",
         kind: Kind::Platform,
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",
+    },
+    Gap {
+        backend: "android",
+        suite: "assistive_technology_is_told_what_is_read_only",
+        kind: Kind::Unwritten,
+        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
+    },
+    Gap {
+        backend: "linux",
+        suite: "a_read_only_control_takes_no_change",
+        kind: Kind::Unwritten,
+        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
+    },
+    Gap {
+        backend: "linux",
+        suite: "a_read_only_field_can_be_copied_from",
+        kind: Kind::Unwritten,
+        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
+    },
+    Gap {
+        backend: "linux",
+        suite: "assistive_technology_is_told_what_is_read_only",
+        kind: Kind::Unwritten,
+        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
     },
     Gap {
         backend: "terminal",
@@ -83,6 +122,18 @@ pub const GAPS: &[Gap] = &[
     },
     Gap {
         backend: "terminal",
+        suite: "a_read_only_control_takes_no_change",
+        kind: Kind::Unwritten,
+        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
+    },
+    Gap {
+        backend: "terminal",
+        suite: "a_read_only_field_can_be_copied_from",
+        kind: Kind::Unwritten,
+        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
+    },
+    Gap {
+        backend: "terminal",
         suite: "an_accessibility_invoke_reaches_the_node",
         kind: Kind::Platform,
         reason: "a terminal exposes no accessibility tree to assistive technology",
@@ -92,6 +143,12 @@ pub const GAPS: &[Gap] = &[
         suite: "animation_frames_render_nothing",
         kind: Kind::Platform,
         reason: "the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there",
+    },
+    Gap {
+        backend: "terminal",
+        suite: "assistive_technology_is_told_what_is_read_only",
+        kind: Kind::Platform,
+        reason: "a terminal exposes no accessibility tree to assistive technology",
     },
     Gap {
         backend: "terminal",
@@ -111,7 +168,61 @@ pub const GAPS: &[Gap] = &[
         kind: Kind::Platform,
         reason: "the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there",
     },
+    Gap {
+        backend: "windows",
+        suite: "a_read_only_control_takes_no_change",
+        kind: Kind::Unwritten,
+        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
+    },
+    Gap {
+        backend: "windows",
+        suite: "a_read_only_field_can_be_copied_from",
+        kind: Kind::Unwritten,
+        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
+    },
+    Gap {
+        backend: "windows",
+        suite: "assistive_technology_is_told_what_is_read_only",
+        kind: Kind::Unwritten,
+        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
+    },
 ];
+
+/// A means a backend's driver does not have, of those the read-only suites try
+/// on a kind of control ([`Control::means`], and assistive technology).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MissingMeans {
+    /// The backend, as its [`crate::host::ConformanceHost::name`] answers.
+    pub backend: &'static str,
+    /// The means.
+    pub means: Means,
+    /// The kinds of control it does not change there.
+    pub controls: &'static [Control],
+    /// Whether the platform or the harness is the obstacle.
+    pub kind: Kind,
+    /// Why, and what would close it.
+    pub reason: &'static str,
+}
+
+/// Every means that is missing. What is not here has to work, and what works
+/// must not be here: a click or a paste that changes a read-only control on a
+/// host whose driver has none is seen by nobody.
+pub const MEANS: &[MissingMeans] = &[MissingMeans {
+    backend: "terminal",
+    means: Means::InputMethod,
+    controls: &[Control::Text, Control::Masked, Control::Multiline],
+    kind: Kind::Platform,
+    reason: "a terminal's input method composes outside the application and sends only committed text",
+}];
+
+/// Whether [`MEANS`] says that `backend`'s driver changes no `control` by
+/// `means`.
+#[must_use]
+pub fn lacks(backend: &str, control: Control, means: Means) -> bool {
+    MEANS
+        .iter()
+        .any(|gap| gap.backend == backend && gap.means == means && gap.controls.contains(&control))
+}
 
 /// Whether `suite` is declared as a gap on `backend`.
 #[must_use]

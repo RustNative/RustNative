@@ -4,8 +4,10 @@
 
 use std::path::Path;
 
-use rustnative_conformance::gaps::{GAPS, Kind};
+use rustnative_conformance::gaps::{GAPS, Kind, MEANS, lacks};
+use rustnative_conformance::host::Means;
 use rustnative_conformance::suites;
+use rustnative_conformance::suites::read_only;
 
 const BACKENDS: &[&str] = &["android", "headless", "linux", "terminal", "windows"];
 
@@ -76,6 +78,45 @@ fn every_gap_names_a_backend_and_a_suite_that_exist() {
     assert_eq!(keys.len(), GAPS.len(), "a gap is listed once");
 }
 
+// What a driver of the read-only suites cannot do is on the page as well.
+#[test]
+fn the_page_lists_exactly_the_missing_means() {
+    let Some(page) = page() else { return };
+    let section = page.split("## Means a read-only suite lacks").nth(1).unwrap_or_default();
+    let section = section.split("\n## ").next().unwrap_or_default();
+    let rows: Vec<&str> = section
+        .lines()
+        .filter(|line| line.starts_with("| ") && !line.starts_with("| ---"))
+        .skip(1)
+        .collect();
+    let declared: Vec<String> = MEANS
+        .iter()
+        .map(|gap| {
+            let controls: Vec<String> =
+                gap.controls.iter().map(|control| format!("{control:?}")).collect();
+            let kind = if gap.kind == Kind::Platform { "platform" } else { "unwritten" };
+            let (controls, means) = (controls.join(", "), gap.means);
+            format!("| {} | {means:?} | {controls} | {kind} | {} |", gap.backend, gap.reason)
+        })
+        .collect();
+    assert_eq!(rows, declared, "docs/conformance/divergences.md and gaps::MEANS differ");
+}
+
+#[test]
+fn a_missing_means_is_of_a_backend_and_a_control_that_need_it() {
+    for gap in MEANS {
+        assert!(BACKENDS.contains(&gap.backend), "unknown backend `{}`", gap.backend);
+        assert_ne!(gap.backend, "headless", "the reference backend has no driver gaps");
+        for control in gap.controls {
+            let needed = gap.means == Means::Assistive || control.means().contains(&gap.means);
+            assert!(needed, "no suite asks {:?} of {control:?}", gap.means);
+        }
+    }
+    assert!(lacks("terminal", read_only::Kind::Text, Means::InputMethod));
+    assert!(!lacks("terminal", read_only::Kind::Text, Means::Keyboard));
+    assert!(!lacks("windows", read_only::Kind::Text, Means::InputMethod));
+}
+
 // U38 re-review 1, R2: the whole table is pinned, kinds included, so a new
 // gap passes neither by calling itself `Platform` nor by moving a row there.
 #[test]
@@ -84,17 +125,29 @@ fn the_gaps_are_exactly_these() {
         GAPS.iter().map(|gap| (gap.backend, gap.suite, gap.kind)).collect();
     let pinned = [
         ("android", "a_composition_commits_into_the_field", Kind::Platform),
+        ("android", "a_read_only_control_takes_no_change", Kind::Unwritten),
+        ("android", "a_read_only_field_can_be_copied_from", Kind::Unwritten),
         ("android", "an_arrow_key_follows_what_its_component_did", Kind::Platform),
         ("android", "arrows_choose_among_radio_buttons", Kind::Platform),
         ("android", "arrows_stay_among_the_rows_in_view", Kind::Platform),
+        ("android", "assistive_technology_is_told_what_is_read_only", Kind::Unwritten),
+        ("linux", "a_read_only_control_takes_no_change", Kind::Unwritten),
+        ("linux", "a_read_only_field_can_be_copied_from", Kind::Unwritten),
+        ("linux", "assistive_technology_is_told_what_is_read_only", Kind::Unwritten),
         ("terminal", "a_composition_commits_into_the_field", Kind::Platform),
         ("terminal", "a_disabled_or_hidden_node_takes_no_accessibility_action", Kind::Platform),
         ("terminal", "a_focus_move_commits_what_was_composed", Kind::Platform),
+        ("terminal", "a_read_only_control_takes_no_change", Kind::Unwritten),
+        ("terminal", "a_read_only_field_can_be_copied_from", Kind::Unwritten),
         ("terminal", "an_accessibility_invoke_reaches_the_node", Kind::Platform),
         ("terminal", "animation_frames_render_nothing", Kind::Platform),
+        ("terminal", "assistive_technology_is_told_what_is_read_only", Kind::Platform),
         ("terminal", "composed_text_arrives_once", Kind::Platform),
         ("terminal", "reduced_motion_arrives_at_once", Kind::Platform),
         ("terminal", "reduced_motion_ends_what_is_moving", Kind::Platform),
+        ("windows", "a_read_only_control_takes_no_change", Kind::Unwritten),
+        ("windows", "a_read_only_field_can_be_copied_from", Kind::Unwritten),
+        ("windows", "assistive_technology_is_told_what_is_read_only", Kind::Unwritten),
     ];
     assert_eq!(
         declared, pinned,
