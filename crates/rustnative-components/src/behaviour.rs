@@ -12,8 +12,9 @@
 //! use rustnative_core::{KeyCode, KeyModifiers};
 //!
 //! let mut list = ListSelection::multiple(4);
-//! assert_eq!(list.key(KeyCode::ArrowDown, KeyModifiers::default()), Outcome::Moved);
-//! assert_eq!(list.key(KeyCode::Space, KeyModifiers::default()), Outcome::Selected);
+//! let none = KeyModifiers::default();
+//! assert_eq!(list.key(KeyCode::ArrowDown, none, false), Outcome::Moved);
+//! assert_eq!(list.key(KeyCode::Space, none, false), Outcome::Selected);
 //! assert_eq!(list.selected(), vec![1]);
 //! ```
 
@@ -38,6 +39,16 @@ pub enum Outcome {
     Opened,
     /// Something closed (Escape).
     Closed,
+}
+
+/// `key` as it is meant where the layout goes from right to left (`rtl`): the
+/// next item is to the left there, so Left and Right change places.
+fn mirrored(key: KeyCode, rtl: bool) -> KeyCode {
+    match key {
+        KeyCode::ArrowLeft if rtl => KeyCode::ArrowRight,
+        KeyCode::ArrowRight if rtl => KeyCode::ArrowLeft,
+        key => key,
+    }
 }
 
 fn step(focused: usize, count: usize, key: KeyCode, page: usize) -> Option<usize> {
@@ -135,8 +146,9 @@ impl ListSelection {
         self.selected = (low..=high).collect();
     }
 
-    /// Handles a key press.
-    pub fn key(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Outcome {
+    /// Handles a key press; right-to-left layouts swap Left and Right.
+    pub fn key(&mut self, key: KeyCode, modifiers: KeyModifiers, rtl: bool) -> Outcome {
+        let key = mirrored(key, rtl);
         if let Some(next) = step(self.focused, self.count, key, self.page) {
             // A single selection begins at the focused item, which nothing
             // shows, not after it.
@@ -194,13 +206,10 @@ impl TabsBehaviour {
 
     /// Handles a key press; right-to-left layouts swap the arrows.
     pub fn key(&mut self, key: KeyCode, rtl: bool) -> Outcome {
-        let key = match (key, rtl) {
-            (KeyCode::ArrowLeft, true) => KeyCode::ArrowRight,
-            (KeyCode::ArrowRight, true) => KeyCode::ArrowLeft,
-            (KeyCode::ArrowUp | KeyCode::ArrowDown, _) => return Outcome::Ignored,
-            (other, _) => other,
-        };
-        match step(self.selected, self.count, key, 1) {
+        if matches!(key, KeyCode::ArrowUp | KeyCode::ArrowDown) {
+            return Outcome::Ignored;
+        }
+        match step(self.selected, self.count, mirrored(key, rtl), 1) {
             Some(next) if next != self.selected => {
                 self.selected = next;
                 Outcome::Selected
@@ -371,13 +380,13 @@ impl TreeNav {
         out
     }
 
-    /// Handles a key press.
-    pub fn key(&mut self, key: KeyCode) -> Outcome {
+    /// Handles a key press; right-to-left layouts swap Left and Right.
+    pub fn key(&mut self, key: KeyCode, rtl: bool) -> Outcome {
         let visible =
             self.visible().into_iter().map(|(item, _)| item.id.clone()).collect::<Vec<_>>();
         let Some(focused) = self.focused.clone() else { return Outcome::Ignored };
         let at = visible.iter().position(|id| *id == focused).unwrap_or(0);
-        match key {
+        match mirrored(key, rtl) {
             KeyCode::ArrowDown | KeyCode::ArrowUp | KeyCode::Home | KeyCode::End => {
                 match step(at, visible.len(), key, 1) {
                     Some(next) => {
@@ -444,11 +453,11 @@ impl GridNav {
         (self.row, self.column)
     }
 
-    /// Handles a key press.
-    pub fn key(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Outcome {
+    /// Handles a key press; right-to-left layouts swap Left and Right.
+    pub fn key(&mut self, key: KeyCode, modifiers: KeyModifiers, rtl: bool) -> Outcome {
         let (last_row, last_column) = (self.rows.saturating_sub(1), self.columns.saturating_sub(1));
         let before = (self.row, self.column);
-        match key {
+        match mirrored(key, rtl) {
             KeyCode::ArrowDown => self.row = (self.row + 1).min(last_row),
             KeyCode::ArrowUp => self.row = self.row.saturating_sub(1),
             KeyCode::ArrowRight => self.column = (self.column + 1).min(last_column),
@@ -598,10 +607,10 @@ impl DateEntry {
         (1..=day).rev().find_map(|day| CalendarDate::new(year, month, day)).unwrap_or_default()
     }
 
-    /// Handles a key press.
-    pub fn key(&mut self, key: KeyCode) -> Outcome {
+    /// Handles a key press; right-to-left layouts swap Left and Right.
+    pub fn key(&mut self, key: KeyCode, rtl: bool) -> Outcome {
         let (year, month, day) = (self.date.year(), self.date.month(), self.date.day());
-        let delta: i32 = match key {
+        let delta: i32 = match mirrored(key, rtl) {
             KeyCode::ArrowLeft => {
                 self.segment = match self.segment {
                     DateSegment::Day => DateSegment::Month,
@@ -652,10 +661,10 @@ mod tests {
     fn a_multiple_selection_extends_with_shift() {
         let mut list = ListSelection::multiple(5);
         list.click(1, NONE);
-        list.key(KeyCode::ArrowDown, SHIFT);
-        list.key(KeyCode::ArrowDown, SHIFT);
+        list.key(KeyCode::ArrowDown, SHIFT, false);
+        list.key(KeyCode::ArrowDown, SHIFT, false);
         assert_eq!(list.selected(), vec![1, 2, 3]);
-        assert_eq!(list.key(KeyCode::End, NONE), Outcome::Moved);
+        assert_eq!(list.key(KeyCode::End, NONE, false), Outcome::Moved);
         assert_eq!(list.focused(), 4);
     }
 
@@ -665,10 +674,10 @@ mod tests {
         let mut list = ListSelection::multiple(10);
         list.click(9, NONE);
         list.set_count(3);
-        list.key(KeyCode::ArrowUp, SHIFT);
+        list.key(KeyCode::ArrowUp, SHIFT, false);
         assert_eq!(list.selected(), vec![1, 2]);
         list.set_count(0);
-        assert_eq!(list.key(KeyCode::ArrowDown, SHIFT), Outcome::Ignored);
+        assert_eq!(list.key(KeyCode::ArrowDown, SHIFT, false), Outcome::Ignored);
         assert_eq!(list.selected(), Vec::<usize>::new());
     }
 
@@ -681,8 +690,8 @@ mod tests {
             label: id.into(),
         };
         let mut tree = TreeNav::new(vec![item("src", None), item("main.rs", Some("src"))]);
-        tree.key(KeyCode::ArrowRight);
-        tree.key(KeyCode::ArrowRight);
+        tree.key(KeyCode::ArrowRight, false);
+        tree.key(KeyCode::ArrowRight, false);
         assert_eq!(tree.focused(), Some("main.rs"));
         tree.set_items(vec![
             item("src", None),
@@ -759,6 +768,41 @@ mod tests {
         assert_eq!(tabs.selected(), 2);
     }
 
+    // Only the tabs did: in an Arabic application Left closed the item whose
+    // children are drawn towards the left, and Right moved a grid's focus left.
+    #[test]
+    fn left_and_right_change_places_in_right_to_left_layouts() {
+        let (left, right) = (KeyCode::ArrowLeft, KeyCode::ArrowRight);
+        let mut list = ListSelection::multiple(3);
+        list.key(left, NONE, true);
+        assert_eq!(list.focused(), 1);
+        list.key(right, NONE, true);
+        assert_eq!(list.focused(), 0);
+
+        let mut grid = GridNav::new(1, 3);
+        grid.key(left, NONE, true);
+        assert_eq!(grid.focused(), (0, 1));
+
+        let item = |id: &str, parent: Option<&str>| TreeItem {
+            id: id.into(),
+            parent: parent.map(Into::into),
+            label: id.into(),
+        };
+        let mut tree = TreeNav::new(vec![item("src", None), item("main", Some("src"))]);
+        assert_eq!(tree.key(right, true), Outcome::Ignored);
+        assert_eq!(tree.key(left, true), Outcome::Opened);
+        tree.key(left, true);
+        assert_eq!(tree.focused(), Some("main"));
+        tree.key(right, true);
+        assert_eq!(tree.focused(), Some("src"));
+
+        let mut entry = DateEntry::new(CalendarDate::default());
+        entry.key(left, true);
+        assert_eq!(entry.segment(), DateSegment::Month);
+        entry.key(right, true);
+        assert_eq!(entry.segment(), DateSegment::Year);
+    }
+
     #[test]
     fn a_menu_skips_disabled_items_wraps_and_jumps_by_letter() {
         let mut menu =
@@ -786,23 +830,23 @@ mod tests {
             item("README", None),
         ]);
         assert_eq!(tree.visible().len(), 2);
-        assert_eq!(tree.key(KeyCode::ArrowRight), Outcome::Opened);
+        assert_eq!(tree.key(KeyCode::ArrowRight, false), Outcome::Opened);
         assert_eq!(tree.visible().len(), 3);
-        tree.key(KeyCode::ArrowRight);
+        tree.key(KeyCode::ArrowRight, false);
         assert_eq!(tree.focused(), Some("main.rs"));
-        tree.key(KeyCode::ArrowLeft);
+        tree.key(KeyCode::ArrowLeft, false);
         assert_eq!(tree.focused(), Some("src"));
-        assert_eq!(tree.key(KeyCode::ArrowLeft), Outcome::Closed);
+        assert_eq!(tree.key(KeyCode::ArrowLeft, false), Outcome::Closed);
     }
 
     #[test]
     fn a_grid_moves_by_cell_and_to_its_corners() {
         let mut grid = GridNav::new(3, 4);
-        grid.key(KeyCode::ArrowRight, NONE);
-        grid.key(KeyCode::ArrowDown, NONE);
+        grid.key(KeyCode::ArrowRight, NONE, false);
+        grid.key(KeyCode::ArrowDown, NONE, false);
         assert_eq!(grid.focused(), (1, 1));
         let ctrl = KeyModifiers { ctrl: true, ..NONE };
-        grid.key(KeyCode::End, ctrl);
+        grid.key(KeyCode::End, ctrl, false);
         assert_eq!(grid.focused(), (2, 3));
     }
 
@@ -820,15 +864,15 @@ mod tests {
     #[test]
     fn date_entry_keeps_the_day_valid() {
         let mut entry = DateEntry::new(CalendarDate::new(2024, 1, 31).unwrap_or_default());
-        entry.key(KeyCode::ArrowRight);
-        entry.key(KeyCode::ArrowUp);
+        entry.key(KeyCode::ArrowRight, false);
+        entry.key(KeyCode::ArrowUp, false);
         assert_eq!(entry.date(), CalendarDate::new(2024, 2, 29).unwrap_or_default());
-        entry.key(KeyCode::ArrowRight);
-        entry.key(KeyCode::ArrowUp);
+        entry.key(KeyCode::ArrowRight, false);
+        entry.key(KeyCode::ArrowUp, false);
         assert_eq!(entry.date(), CalendarDate::new(2024, 2, 1).unwrap_or_default(), "wraps");
         let last = CalendarDate::new(CalendarDate::MAX_YEAR, 1, 1).unwrap_or_default();
         let mut entry = DateEntry::new(last);
-        entry.key(KeyCode::ArrowUp);
+        entry.key(KeyCode::ArrowUp, false);
         assert_eq!(entry.date(), last, "stops at the last year");
     }
 }

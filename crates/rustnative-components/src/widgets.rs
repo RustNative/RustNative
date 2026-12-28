@@ -15,14 +15,20 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use rustnative_core::environment::keys;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, CommandId, Component, ComponentContext, Constraints,
-    EdgeInsets, Event, ImageData, ItemExtent, KeyCode, LayoutStyle, LiveRegion, Node, NodeId,
-    RowStyle, SizeMode, Store, SuspendRule, VirtualListStyle, VirtualRange, classes,
+    EdgeInsets, Event, ImageData, ItemExtent, KeyCode, LayoutDirection, LayoutStyle, LiveRegion,
+    Node, NodeId, RowStyle, SizeMode, Store, SuspendRule, VirtualListStyle, VirtualRange, classes,
 };
 
 use crate::behaviour::{ListSelection, Outcome, TreeItem, TreeNav};
 use crate::idioms::{IDIOMS, Idioms, STRINGS, Strings};
+
+/// Whether the layout `context` renders in goes from right to left.
+fn is_rtl<M: Send + 'static>(context: &mut ComponentContext<'_, M>) -> bool {
+    context.env(&keys::LAYOUT_DIRECTION) == LayoutDirection::Rtl
+}
 
 fn clicked(event: &Event, key: &str) -> bool {
     matches!(event, Event::Click { target } if *target == NodeId::from_key(key))
@@ -904,6 +910,7 @@ pub struct ListView {
     range: VirtualRange,
     /// Headers and items in order, rebuilt only when the props change.
     rows: Vec<ListRow>,
+    rtl: bool,
 }
 
 /// One row of a sectioned list: a header or an item.
@@ -935,7 +942,7 @@ impl Component for ListView {
     fn new(props: ListViewProps) -> Self {
         let behaviour = ListSelection::single(props.items.len());
         let rows = Self::rows(&props);
-        Self { props, behaviour, range: VirtualRange::EMPTY, rows }
+        Self { props, behaviour, range: VirtualRange::EMPTY, rows, rtl: false }
     }
     fn props(&self) -> &ListViewProps {
         &self.props
@@ -957,7 +964,7 @@ impl Component for ListView {
                 if self.behaviour.selected().first().copied() != selected {
                     self.behaviour.select(selected);
                 }
-                if self.behaviour.key(key, modifiers) == Outcome::Selected {
+                if self.behaviour.key(key, modifiers, self.rtl) == Outcome::Selected {
                     self.props.selected.set(self.behaviour.selected().first().copied());
                 }
             }
@@ -982,6 +989,7 @@ impl Component for ListView {
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let selected = context.select(&self.props.selected, |selected| *selected);
+        self.rtl = is_rtl(context);
         // The application would read the index of an item that is gone. A list
         // without items may be one whose items are still to come.
         let items = self.props.items.len();
@@ -1329,6 +1337,7 @@ pub struct TreeViewProps {
 pub struct TreeView {
     props: TreeViewProps,
     nav: TreeNav,
+    rtl: bool,
 }
 
 impl Component for TreeView {
@@ -1336,7 +1345,7 @@ impl Component for TreeView {
     type Message = ();
     fn new(props: TreeViewProps) -> Self {
         let nav = TreeNav::new(props.items.clone());
-        Self { props, nav }
+        Self { props, nav, rtl: false }
     }
     fn props(&self) -> &TreeViewProps {
         &self.props
@@ -1361,6 +1370,9 @@ impl Component for TreeView {
                 "  "
             } else if expanded.contains(&item.id) {
                 "▾ "
+            } else if self.rtl {
+                // Towards the children, as the open arrow of either layout.
+                "◂ "
             } else {
                 "▸ "
             };
@@ -1384,7 +1396,7 @@ impl Component for TreeView {
     fn update(&mut self, event: Event) {
         match event {
             Event::KeyDown { key, .. } => {
-                self.nav.key(key);
+                self.nav.key(key, self.rtl);
             }
             Event::Click { target } => {
                 // Only shown rows are matched, so a click interns only keys
@@ -1401,6 +1413,10 @@ impl Component for TreeView {
             }
             _ => {}
         }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.rtl = is_rtl(context);
+        self.view()
     }
 }
 

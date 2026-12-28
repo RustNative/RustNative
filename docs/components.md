@@ -83,6 +83,12 @@ The library's components are built on these. A custom-drawn or terminal
 control uses the same types, so its keyboard behaviour matches the
 library's.
 
+Left and Right are the directions the user sees: where the layout goes from
+right to left, `key(…, rtl)` lets them change places, so that Left opens a
+tree's item and moves on in a grid, the tabs, and a date. The library's
+components pass the environment's `LAYOUT_DIRECTION`. A `Chart` draws its
+categories from left to right in every layout, and its arrows follow the plot.
+
 ## Adaptive navigation and the command palette
 
 `AdaptiveNavigation` picks its form from the window's size class
@@ -344,6 +350,9 @@ renders every script (`TextProfile::full()`).
 
 - The store bound to a `ListView` becomes `None` when the item it names is gone.
   While the list has no items it stays, as they may still be loading.
+- `ListSelection::key`, `TreeNav::key`, `GridNav::key`, and `DateEntry::key`
+  take `rtl: bool` last, as `TabsBehaviour::key` does.
+
 ## Further reading
 
 - `docs/idioms/windows.md`: the per-host idioms.

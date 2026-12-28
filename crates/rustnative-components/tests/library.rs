@@ -21,8 +21,8 @@ use rustnative_components::{
 };
 use rustnative_core::{
     AccessibilityRole, AccessibilityTree, Command, CommandId, Component, ComponentContext, Event,
-    KeyCode, KeyModifiers, LiveAnnouncements, Node, NodeId, Services, Size, Store, VirtualRange,
-    Window, rsx,
+    KeyCode, KeyModifiers, LiveAnnouncements, Locale, Node, NodeId, Services, Size, Store,
+    VirtualRange, Window, rsx,
 };
 use rustnative_headless::{HeadlessApp, Query};
 
@@ -903,4 +903,18 @@ fn a_section_after_the_last_item_shows_its_header() {
     let (sold, ordered) = (Query::key("section-1"), Query::key("section-2"));
     let top = |query| app.find(query).unwrap().window_rect.y;
     assert!(top(&sold) < top(&ordered));
+}
+
+#[test]
+fn a_tree_opens_towards_its_children_from_right_to_left() {
+    let mut app = launch();
+    assert_eq!(text(&app, "node-src"), "▸ src");
+    app.application_mut().set_locale(Locale::new("ar"));
+    app.settle();
+    assert_eq!(text(&app, "node-src"), "◂ src", "its children are to the left");
+    press_in(&mut app, "tree", KeyCode::ArrowRight);
+    assert!(app.find(&Query::key("node-main")).is_err(), "away from them");
+    press_in(&mut app, "tree", KeyCode::ArrowLeft);
+    assert!(app.find(&Query::key("node-main")).is_ok());
+    assert_eq!(text(&app, "node-src"), "▾ src");
 }
