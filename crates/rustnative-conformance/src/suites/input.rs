@@ -15,7 +15,7 @@ use rustnative_core::{
 
 use super::{Probe, is, run, window};
 use crate::gaps;
-use crate::host::{ConformanceHost, Driver, Unsupported};
+use crate::host::{ConformanceHost, Driver, Offer, Unsupported};
 
 const SAVE: CommandId = CommandId::new("conformance.save");
 
@@ -50,6 +50,58 @@ pub(crate) enum Scene {
     Action,
     /// A button, in a window kept open until it is pressed.
     Unsaved,
+    /// A button and a field; and the same disabled, hidden, in a disabled
+    /// column and in a hidden one ([`INERT`]).
+    Inert,
+}
+
+/// The buttons and fields of [`Scene::Inert`] that take no input.
+const INERT: [(&str, &str); 4] = [
+    ("off", "off-field"),
+    ("away", "away-field"),
+    ("in-off", "in-off-field"),
+    ("in-away", "in-away-field"),
+];
+
+/// [`Scene::Inert`]'s tree. Each button's label is its key.
+fn inert_scene() -> Node {
+    let pair = |(button, field): (&'static str, &'static str)| {
+        [Node::button(button, button), Node::text_input(field, "")]
+    };
+    let [off, away, in_off, in_away] = INERT.map(pair);
+    let inside = |key: &'static str, nodes: [Node; 2]| Node::column(key, nodes);
+    Node::column(
+        "root",
+        pair(("go", "field"))
+            .into_iter()
+            .chain(off.map(|node| node.disabled(true)))
+            .chain(away.map(|node| node.hidden(true)))
+            .chain([
+                inside("off-column", in_off).disabled(true),
+                inside("away-column", in_away).hidden(true),
+            ]),
+    )
+}
+
+/// What [`Scene::Inert`] records of an event: input of a person's, with the
+/// node it was for.
+fn heard(event: &Event) -> Option<String> {
+    let of = |target: &rustnative_core::NodeId| key_of(*target);
+    let focused = |target: &Option<rustnative_core::NodeId>| {
+        target.map_or_else(|| "nobody".to_owned(), key_of)
+    };
+    Some(match event {
+        Event::Click { target } => format!("click:{}", of(target)),
+        Event::AccessibilityAction { target, .. } => format!("action:{}", of(target)),
+        Event::TextChanged { target, value } => format!("text:{}:{value}", of(target)),
+        Event::TextInput { target, text } => format!("typed:{}:{text}", focused(target)),
+        // Hosts name a letter's key by either case of the letter.
+        Event::KeyDown { target, key: KeyCode::Character(letter), .. } => {
+            format!("key:{}:{}", focused(target), letter.to_ascii_lowercase())
+        }
+        Event::KeyDown { target, key, .. } => format!("key:{}:{key:?}", focused(target)),
+        _ => return None,
+    })
 }
 
 /// What a component does about an arrow key on a radio button.
@@ -254,10 +306,17 @@ impl Component for Recorder {
                 Node::column("root", [Node::button("go", "Go")])
             }
             Scene::Action => Node::column("root", [Node::button("go", "Go")]),
+            Scene::Inert => inert_scene(),
         }
     }
     fn update(&mut self, event: Event) {
-        let probe = &self.props.0;
+        let (probe, scene) = &self.props;
+        if *scene == Scene::Inert {
+            if let Some(heard) = heard(&event) {
+                probe.record(heard);
+            }
+            return;
+        }
         match event {
             Event::Command { id } if id == SAVE => probe.record("command"),
             Event::TextChanged { value, .. } => probe.record(format!("text:{value}")),
@@ -863,4 +922,103 @@ pub fn an_accessibility_invoke_reaches_the_node(host: &mut impl ConformanceHost)
         assert_eq!(reached, 1, "{name}: Invoke reached `go` once: {events:?}");
         Ok(())
     });
+}
+
+/// Offers `input` to `key`, and returns what that let the component hear.
+fn offered(
+    driver: &mut dyn Driver,
+    probe: &Probe,
+    key: &str,
+    input: Offer,
+) -> Result<Vec<String>, Unsupported> {
+    let before = probe.events().len();
+    driver.offer(key, input)?;
+    Ok(probe.events().split_off(before))
+}
+
+/// Offers `input` to `key`, which takes none, and fails if anybody hears of
+/// it. A key press at another node, or at none, and the character it types
+/// there, are no fault: that is where the host says the keyboard is.
+fn nobody_hears(
+    name: &str,
+    driver: &mut dyn Driver,
+    probe: &Probe,
+    key: &str,
+    input: Offer,
+) -> Result<(), Unsupported> {
+    let mut heard = offered(driver, probe, key, input)?;
+    heard.retain(|event| {
+        let mut words = event.split(':');
+        let pressed = matches!(words.next(), Some("key" | "typed"));
+        let at = words.next().unwrap_or_default();
+        !pressed || INERT.iter().any(|(button, field)| [button, field].contains(&&at))
+    });
+    assert!(heard.is_empty(), "{name}: {input:?} at `{key}` reached nobody: {heard:?}");
+    Ok(())
+}
+
+/// Whether `events` holds `expected` once.
+fn once(events: &[String], expected: &str) -> bool {
+    events.iter().filter(|event| event.as_str() == expected).count() == 1
+}
+
+/// A click, a key and typed text at a node that is disabled or hidden,
+/// itself or through a container, reach nobody, however far the host lets
+/// them in; the same input at their enabled twins is heard, before and after.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot offer
+/// such input there and the gap is not declared.
+pub fn a_disabled_or_hidden_node_takes_no_input(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(host, "a_disabled_or_hidden_node_takes_no_input", Scene::Inert, |driver, probe| {
+        let typed = offered(driver, probe, "field", Offer::Text('x'))?;
+        assert!(once(&typed, "text:field:x"), "{name}: the field takes text: {typed:?}");
+        let pressed = offered(driver, probe, "field", Offer::Key('k'))?;
+        assert!(once(&pressed, "key:field:k"), "{name}: the field takes a key: {pressed:?}");
+        // The click takes the keyboard out of the field on a host where
+        // what a disabled one is refused would be typed there instead.
+        let clicked = offered(driver, probe, "go", Offer::Click)?;
+        assert!(once(&clicked, "click:go"), "{name}: the button takes a click: {clicked:?}");
+        for (button, field) in INERT {
+            nobody_hears(name, driver, probe, button, Offer::Click)?;
+            nobody_hears(name, driver, probe, button, Offer::Key('k'))?;
+            nobody_hears(name, driver, probe, field, Offer::Text('x'))?;
+            nobody_hears(name, driver, probe, field, Offer::Key('k'))?;
+        }
+        let clicked = offered(driver, probe, "go", Offer::Click)?;
+        assert!(once(&clicked, "click:go"), "{name}: the button still does: {clicked:?}");
+        Ok(())
+    });
+}
+
+/// Assistive technology's Invoke at a button that is disabled or hidden,
+/// itself or through a container, reaches nobody, as an action or as a click;
+/// at the enabled one it does, before and after.
+///
+/// # Panics
+///
+/// When the guarantee does not hold on the host, or the driver cannot
+/// perform accessibility actions there and the gap is not declared.
+pub fn a_disabled_or_hidden_node_takes_no_accessibility_action(host: &mut impl ConformanceHost) {
+    let name = host.name();
+    run_scene(
+        host,
+        "a_disabled_or_hidden_node_takes_no_accessibility_action",
+        Scene::Inert,
+        |driver, probe| {
+            let takes = |driver: &mut dyn Driver| {
+                let heard = offered(driver, probe, "go", Offer::Invoke)?;
+                let reached = once(&heard, "action:go") != once(&heard, "click:go");
+                assert!(reached, "{name}: the button takes an Invoke: {heard:?}");
+                Ok(())
+            };
+            takes(driver)?;
+            for (button, _) in INERT {
+                nobody_hears(name, driver, probe, button, Offer::Invoke)?;
+            }
+            takes(driver)
+        },
+    );
 }

@@ -7,7 +7,8 @@
 //! The driver covers every input category of the backend checklist (L4-F8):
 //! pointer clicks, typing, scrolling, keys and shortcuts, focus, resizing,
 //! lifecycle, closing, hovering, dragging, composition, pasting, the motion
-//! preference, and assistive-technology actions. A category a backend's driver cannot reach
+//! preference, assistive-technology actions, and input offered to a node
+//! that takes none. A category a backend's driver cannot reach
 //! answers [`Unsupported`]; the suite that needs it then fails unless the
 //! gap is declared in [`crate::gaps`] (and so in
 //! `docs/conformance/divergences.md`), and fails again once the gap closes
@@ -19,11 +20,24 @@ use rustnative_core::{
     AccessibleAction, Component, Composition, Event, KeyCode, KeyModifiers, Lifecycle,
     MotionPreference, NodeId, Point, PointerEvent, PointerKind, Size, Window,
 };
-use rustnative_headless::{HeadlessApp, Query, QueryError};
+use rustnative_headless::{HeadlessApp, Query};
 
 /// A driver cannot perform this kind of input on its host yet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Unsupported;
+
+/// One input for [`Driver::offer`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Offer {
+    /// A click.
+    Click,
+    /// A character's key, pressed and released.
+    Key(char),
+    /// A character typed into a field.
+    Text(char),
+    /// Assistive technology's Invoke.
+    Invoke,
+}
 
 /// What a suite does to a running application, the way a person would, and
 /// what it reads back from the host's own objects to see that each action
@@ -169,6 +183,22 @@ pub trait Driver {
     ) -> Result<(), Unsupported> {
         Err(Unsupported)
     }
+    /// Offers `input` to the node whose key is `key`, whether or not the host
+    /// lets a person at it: a disabled node, a hidden one. It goes in at the
+    /// lowest point the driver reaches (a message to the control itself, a
+    /// signal of its widget), past what the host would check first, so that
+    /// what the backend and core make of it is seen. A key or a character is
+    /// for the node alone: if the host refuses it the focus, no other field
+    /// may be typed into. Where the host has nothing to offer it to (no
+    /// object, no place on the screen) there is nothing to do, and the
+    /// answer is `Ok`.
+    ///
+    /// # Errors
+    ///
+    /// The driver cannot offer this input on its host, to any node.
+    fn offer(&mut self, _key: &str, _input: Offer) -> Result<(), Unsupported> {
+        Err(Unsupported)
+    }
 }
 
 /// A backend the suites can run on.
@@ -192,13 +222,19 @@ pub struct HeadlessHost;
 /// hosts ([`crate::mutants`]) wrap it.
 pub(crate) struct HeadlessDriver(pub(crate) HeadlessApp);
 
-fn or_panic<T>(what: &str, result: Result<T, QueryError>) -> T {
+fn or_panic<T, E: std::fmt::Display>(what: &str, result: Result<T, E>) -> T {
     result.unwrap_or_else(|error| panic!("{what}: {error}"))
 }
 
 impl HeadlessDriver {
     pub(crate) fn id(&self, key: &str) -> NodeId {
         or_panic(&format!("find `{key}`"), self.0.find(&Query::key(key))).id
+    }
+
+    /// The node whose key is `key`, hidden or not.
+    pub(crate) fn realized(&self, key: &str) -> &rustnative_headless::RealizedNode {
+        let node = self.0.realized().nodes().find(|node| node.key.as_deref() == Some(key));
+        or_panic(key, node.ok_or("no such node is realized"))
     }
 
     pub(crate) fn field_value(&self, key: &str) -> String {
@@ -353,6 +389,28 @@ impl Driver for HeadlessDriver {
     ) -> Result<(), Unsupported> {
         let target = self.id(key);
         self.0.dispatch(Event::AccessibilityAction { target, element: None, action });
+        Ok(())
+    }
+
+    fn offer(&mut self, key: &str, input: Offer) -> Result<(), Unsupported> {
+        let target = self.realized(key).id;
+        let modifiers = KeyModifiers::default();
+        match input {
+            Offer::Click => self.0.dispatch(Event::Click { target }),
+            Offer::Key(character) => {
+                let (target, key) = (Some(target), KeyCode::Character(character));
+                self.0.dispatch(Event::KeyDown { target, key, modifiers });
+                self.0.dispatch(Event::KeyUp { target, key, modifiers });
+            }
+            Offer::Text(character) => {
+                self.0.dispatch(Event::TextChanged { target, value: character.to_string() });
+            }
+            Offer::Invoke => self.0.dispatch(Event::AccessibilityAction {
+                target,
+                element: None,
+                action: AccessibleAction::Invoke,
+            }),
+        }
         Ok(())
     }
 }

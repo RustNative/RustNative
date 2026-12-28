@@ -24,7 +24,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::prelude::*;
-use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
+use rustnative_conformance::host::{ConformanceHost, Driver, Offer, Unsupported};
 use rustnative_core::{
     AccessibleAction, Application, Component, Composition, Control, Event, ImageData, KeyCode,
     KeyModifiers, LayoutStyle, Lifecycle, MenuBar, MenuItem, MotionPreference, Node, NodeId, Size,
@@ -348,6 +348,44 @@ impl Driver for LinuxDriver<'_> {
         // before it emits `clicked`, so wait past that before reading.
         pump_for(Duration::from_millis(500));
         self.harness.pump();
+        Ok(())
+    }
+
+    // At the widget itself, which emits its signals and takes insertions
+    // while it is insensitive or hidden. A key is the keyboard's: it goes to
+    // the widget if GTK gives it the focus, and otherwise to no widget.
+    fn offer(&mut self, key: &str, input: Offer) -> Result<(), Unsupported> {
+        let Some(widget) = self.harness.widget(WindowId::PRIMARY, key) else { return Ok(()) };
+        match input {
+            Offer::Click => self.harness.click(key),
+            Offer::Key(character) => {
+                self.keyboard_to_window();
+                if !widget.grab_focus() {
+                    gtk::prelude::GtkWindowExt::set_focus(&self.window(), gtk::Widget::NONE);
+                }
+                xdotool(&["key", &character.to_string()]);
+                self.settle();
+            }
+            Offer::Text(character) => {
+                let entry = self.harness.expect_as::<gtk::Entry>(key);
+                let mut position = entry.position();
+                entry.insert_text(&character.to_string(), &mut position);
+                self.harness.pump();
+            }
+            Offer::Invoke => {
+                let title = self.window().title().map(|title| title.to_string());
+                let tree = atspi_reader::window(&title.unwrap_or_default());
+                let name = self.harness.expect_as::<gtk::Button>(key).label();
+                // A hidden widget is not in the tree.
+                let Some(target) = tree.named(&name.unwrap_or_default()) else { return Ok(()) };
+                let (bus, path) = (target.bus.clone(), target.path.clone());
+                // The one action of a button; whether GTK ran it is its answer.
+                drop(atspi_reader::ask(Request::DoAction { bus, path, index: 0 }));
+                // See `accessibility_action`.
+                pump_for(Duration::from_millis(500));
+                self.harness.pump();
+            }
+        }
         Ok(())
     }
 }

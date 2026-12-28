@@ -47,6 +47,18 @@ pub const GAPS: &[Gap] = &[
     },
     Gap {
         backend: "android",
+        suite: "a_disabled_or_hidden_node_takes_no_accessibility_action",
+        kind: Kind::Unwritten,
+        reason: "the device driver does not implement `Driver::offer` yet: an action performed on the view's own accessibility node, whatever its state",
+    },
+    Gap {
+        backend: "android",
+        suite: "a_disabled_or_hidden_node_takes_no_input",
+        kind: Kind::Unwritten,
+        reason: "the device driver does not implement `Driver::offer` yet: a click, a key and a character given to the view itself, whatever its state",
+    },
+    Gap {
+        backend: "android",
         suite: "an_arrow_key_follows_what_its_component_did",
         kind: Kind::Platform,
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",
@@ -68,6 +80,12 @@ pub const GAPS: &[Gap] = &[
         suite: "a_composition_commits_into_the_field",
         kind: Kind::Platform,
         reason: "a terminal's input method composes outside the application and sends only committed text",
+    },
+    Gap {
+        backend: "terminal",
+        suite: "a_disabled_or_hidden_node_takes_no_accessibility_action",
+        kind: Kind::Platform,
+        reason: "a terminal exposes no accessibility tree to assistive technology",
     },
     Gap {
         backend: "terminal",

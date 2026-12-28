@@ -1,6 +1,8 @@
 //! Where the framework writes what went wrong and nobody asked about: a
 //! failure an error boundary contained, a mistake in how the application
-//! composes its components ([`crate::RenderError`]).
+//! composes its components ([`crate::RenderError`]); in a development run
+//! ([`crate::dev::is_dev`]) also input at a node that is disabled or hidden,
+//! which nobody hears of.
 //!
 //! Standard error, unless the platform's own log is somewhere else and its
 //! host says so with [`set_error_log`]:

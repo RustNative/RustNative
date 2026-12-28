@@ -15,7 +15,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::time::Duration;
 
-use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
+use rustnative_conformance::host::{ConformanceHost, Driver, Offer, Unsupported};
 use rustnative_conformance::reference::{ReferenceScreen, Variant};
 use rustnative_core::{
     Component, IntrinsicMeasurer, KeyCode, KeyModifiers, Lifecycle, Node, NodeKind, Size, Window,
@@ -132,6 +132,25 @@ impl Driver for TuiDriver {
         }
         self.0.press(KeyCode::End, KeyModifiers::default());
         self.0.paste(text);
+        Ok(())
+    }
+
+    // A terminal has one keyboard and no controls: a click at the node's own
+    // cells is how a person would give it the focus, and what is typed then
+    // goes wherever the focus is. A hidden node has no cells.
+    fn offer(&mut self, key: &str, input: Offer) -> Result<(), Unsupported> {
+        let shown = self.0.node(key).is_some_and(|node| !node.visible_cells.is_empty());
+        match input {
+            Offer::Click if shown => self.0.click_key(key),
+            Offer::Click => {}
+            Offer::Key(character) | Offer::Text(character) => {
+                if shown && self.0.focused_key().as_deref() != Some(key) {
+                    self.0.click_key(key);
+                }
+                self.0.type_text(&character.to_string());
+            }
+            Offer::Invoke => return Err(Unsupported),
+        }
         Ok(())
     }
 }

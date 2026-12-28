@@ -6,7 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
+use rustnative_conformance::host::{ConformanceHost, Driver, Offer, Unsupported};
 use rustnative_core::{
     AccessibleAction, Application, Component, Composition, KeyCode, KeyModifiers, Lifecycle,
     MotionPreference, Size, Window, WindowId,
@@ -458,6 +458,49 @@ impl Driver for WindowsDriver<'_> {
                 invoke.Invoke().unwrap_or_else(|error| panic!("invoking `{name}`: {error}"));
             }
         });
+        self.harness.pump();
+        Ok(())
+    }
+
+    // To the control's own window, which takes messages while it is disabled
+    // or hidden: the notification of a click, a key press, and a character
+    // (an EDIT inserts one, disabled or not).
+    fn offer(&mut self, key: &str, input: Offer) -> Result<(), Unsupported> {
+        let Some(target) = self.harness.control(WindowId::PRIMARY, key) else { return Ok(()) };
+        match input {
+            Offer::Click => self.harness.click(WindowId::PRIMARY, key),
+            Offer::Key(character) => {
+                // SAFETY: `target` is a live window of this thread; Windows
+                // refuses a disabled one the focus.
+                unsafe { SetFocus(target) };
+                let virtual_key = usize::from(character.to_ascii_uppercase() as u8);
+                self.harness.post(target, WM_KEYDOWN, virtual_key, 0);
+                self.harness.post(target, WM_KEYUP, virtual_key, 0);
+            }
+            Offer::Text(character) => {
+                self.harness.send(target, WM_CHAR, usize::from(character as u8), 1);
+            }
+            Offer::Invoke => {
+                let target = target as usize;
+                with_client(self.harness, move |automation| {
+                    // SAFETY: plain UI Automation client calls on a live
+                    // window; Windows' provider refuses at a disabled one,
+                    // and may offer none at a hidden one.
+                    unsafe {
+                        let invoke = automation
+                            .ElementFromHandle(windows::Win32::Foundation::HWND(target as _))
+                            .and_then(|element| {
+                                element.GetCurrentPatternAs::<IUIAutomationInvokePattern>(
+                                    UIA_InvokePatternId,
+                                )
+                            });
+                        if let Ok(invoke) = invoke {
+                            drop(invoke.Invoke());
+                        }
+                    }
+                });
+            }
+        }
         self.harness.pump();
         Ok(())
     }

@@ -220,3 +220,15 @@ fn leaves_nothing(name: &str, walk: &[Step]) -> Result<(), QueryError> {
     }
     Ok(())
 }
+
+// Plan E1: core refuses input at a disabled or hidden node.
+
+#[test]
+fn a_disabled_or_hidden_node_takes_no_input() {
+    suites::a_disabled_or_hidden_node_takes_no_input(&mut HeadlessHost);
+}
+
+#[test]
+fn a_disabled_or_hidden_node_takes_no_accessibility_action() {
+    suites::a_disabled_or_hidden_node_takes_no_accessibility_action(&mut HeadlessHost);
+}

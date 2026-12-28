@@ -24,7 +24,7 @@ use rustnative_core::{
 };
 use rustnative_headless::HeadlessApp;
 
-use crate::host::{ConformanceHost, Driver, HeadlessDriver, Unsupported};
+use crate::host::{ConformanceHost, Driver, HeadlessDriver, Offer, Unsupported};
 use crate::suites;
 
 /// One action of the [`Driver`], for [`Mutation::Skip`].
@@ -60,6 +60,8 @@ pub enum Action {
     SetMotion,
     /// [`Driver::accessibility_action`].
     AccessibilityAction,
+    /// [`Driver::offer`].
+    Offer,
 }
 
 /// Every action a driver takes (its observations — focus, scroll offset,
@@ -80,6 +82,7 @@ pub const ACTIONS: &[Action] = &[
     Action::Paste,
     Action::SetMotion,
     Action::AccessibilityAction,
+    Action::Offer,
 ];
 
 /// The fault a [`MutantHost`] injects.
@@ -145,6 +148,8 @@ pub enum Mutation {
     PasteReplaces,
     /// An accessibility action goes to the node's parent.
     ActionToParent,
+    /// Input at a disabled or hidden node falls through to the button `go`.
+    InertFallsThrough,
     /// Input waits until no task is ready, as a host does whose loop pumps
     /// again from inside itself: a task that wakes itself keeps the click
     /// from ever arriving (L3-F22).
@@ -329,6 +334,18 @@ pub const ALL: &[Case] = &[
         suites::an_accessibility_invoke_reaches_the_node,
         || MutantHost::new(Mutation::ActionToParent),
         "Invoke reached `go` once",
+    ),
+    (
+        "a_disabled_or_hidden_node_takes_no_input",
+        suites::a_disabled_or_hidden_node_takes_no_input,
+        || MutantHost::new(Mutation::InertFallsThrough),
+        "Click at `off` reached nobody",
+    ),
+    (
+        "a_disabled_or_hidden_node_takes_no_accessibility_action",
+        suites::a_disabled_or_hidden_node_takes_no_accessibility_action,
+        || MutantHost::new(Mutation::InertFallsThrough),
+        "Invoke at `off` reached nobody",
     ),
     (
         "a_task_that_wakes_itself_leaves_input_and_paint",
@@ -732,6 +749,15 @@ impl Driver for MutantDriver {
             return Ok(());
         }
         self.inner.accessibility_action(key, action)
+    }
+
+    fn offer(&mut self, key: &str, input: Offer) -> Result<(), Unsupported> {
+        if self.skips(Action::Offer) {
+            return Ok(());
+        }
+        let falls = self.mutation == Mutation::InertFallsThrough
+            && !self.inner.realized(key).is_interactable();
+        self.inner.offer(if falls { "go" } else { key }, input)
     }
 }
 

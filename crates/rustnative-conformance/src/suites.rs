@@ -13,10 +13,11 @@ mod input;
 
 pub use input::{
     a_close_request_reaches_the_root, a_composition_commits_into_the_field,
-    a_drag_reports_its_movement, a_focus_move_commits_what_was_composed,
-    a_lifecycle_change_reaches_the_root, a_paste_inserts_into_the_field,
-    a_refused_close_keeps_the_window, a_resize_reaches_the_window_width,
-    a_shortcut_reaches_its_command_before_the_focused_field,
+    a_disabled_or_hidden_node_takes_no_accessibility_action,
+    a_disabled_or_hidden_node_takes_no_input, a_drag_reports_its_movement,
+    a_focus_move_commits_what_was_composed, a_lifecycle_change_reaches_the_root,
+    a_paste_inserts_into_the_field, a_refused_close_keeps_the_window,
+    a_resize_reaches_the_window_width, a_shortcut_reaches_its_command_before_the_focused_field,
     an_accessibility_invoke_reaches_the_node, an_arrow_key_follows_what_its_component_did,
     arrows_choose_among_radio_buttons, arrows_stay_among_the_rows_in_view,
     composed_text_arrives_once, hovering_enters_the_node, tab_moves_focus_in_order,
@@ -883,6 +884,8 @@ pub fn all(host: &mut impl ConformanceHost) {
     a_focus_move_commits_what_was_composed(host);
     a_paste_inserts_into_the_field(host);
     an_accessibility_invoke_reaches_the_node(host);
+    a_disabled_or_hidden_node_takes_no_input(host);
+    a_disabled_or_hidden_node_takes_no_accessibility_action(host);
     a_task_that_wakes_itself_leaves_input_and_paint(host);
     animation_frames_render_nothing(host);
     reduced_motion_arrives_at_once(host);
@@ -913,6 +916,8 @@ pub const NAMES: &[&str] = &[
     "a_focus_move_commits_what_was_composed",
     "a_paste_inserts_into_the_field",
     "an_accessibility_invoke_reaches_the_node",
+    "a_disabled_or_hidden_node_takes_no_input",
+    "a_disabled_or_hidden_node_takes_no_accessibility_action",
     "a_task_that_wakes_itself_leaves_input_and_paint",
     "animation_frames_render_nothing",
     "reduced_motion_arrives_at_once",

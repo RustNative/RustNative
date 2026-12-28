@@ -331,6 +331,8 @@ pub struct ComponentTree {
     focused: Option<NodeId>,
     /// The input-method composition in progress, if there is one.
     composing: Option<composition::Composing>,
+    /// The nodes a development run has said it refused input at.
+    refused_at: HashSet<NodeId>,
 }
 
 impl ComponentTree {
@@ -462,6 +464,7 @@ impl ComponentTree {
             unskippable: std::collections::BTreeSet::new(),
             focused: None,
             composing: None,
+            refused_at: HashSet::new(),
         };
         let root_scope =
             TaskScope::new(tree.scheduler.clone(), Rc::clone(&tree.local), ComponentId::ROOT);
@@ -1834,6 +1837,7 @@ impl ComponentTree {
         let routed = event.target().map(|target| self.route(target));
         if let Some(Some((_, global, _))) = routed {
             if acts_on_target(&event) && self.is_inert(global) {
+                self.say_refused(global, &event);
                 return false;
             }
         }
@@ -1871,6 +1875,21 @@ impl ComponentTree {
         }
 
         handled || had_messages
+    }
+
+    /// In a development run, says that `event` was refused at the disabled
+    /// or hidden node `global`: the first time for each node. What was typed
+    /// or chosen stays out of the line.
+    fn say_refused(&mut self, global: NodeId, event: &Event) {
+        if !crate::dev::is_dev() || !self.refused_at.insert(global) {
+            return;
+        }
+        let node = global.local_key().unwrap_or_else(|| crate::wire::key_of(global));
+        crate::log::error(&format!(
+            "rustnative-core: {} at `{node}` reached nobody: the node, or what it lies in, is \
+             disabled or hidden (said once for each node)",
+            crate::inspect::event_name(event)
+        ));
     }
 
     /// The owner of the node `target` names (its global id, or a local key
