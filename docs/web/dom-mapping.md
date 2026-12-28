@@ -77,8 +77,18 @@ HTML semantics first, ARIA where HTML has none:
 - range values as `aria-valuemin`/`-max`/`-now` where the element has no
   native value; checked, expanded, selected, busy, live-region, and
   position-in-set states as their `aria-*` attributes;
-- read-only and required as the HTML attributes on form controls, and
-  `aria-readonly`/`aria-required` elsewhere; disabled likewise;
+- required as the HTML attribute on form controls, and `aria-required`
+  elsewhere; disabled likewise;
+- read-only as `readonly` on a text, number or date field, and as
+  `aria-readonly` elsewhere (on a radio button, for which ARIA has none, as
+  `aria-disabled`). A date has both, as Chromium does not tell assistive
+  technology of its `readonly`. HTML does nothing with `readonly` on a check box, radio
+  button, slider or select: the runtime takes back what a person does to one,
+  and a select has its other options disabled. On a page without JavaScript a
+  person can still tick such a box or move such a slider; in a form it posts
+  what the page gave it all the same, from a hidden field. (Not in an island's
+  markup inside a form.) That keeps an honest person's form right; a request
+  can hold anything, and the handler decides what may change;
 - `labelled_by`, `described_by`, and `controls` as `aria-labelledby`,
   `aria-describedby`, and `aria-controls`, resolved to the element ids of the
   named nodes (a key names a node of the naming node's own component, or

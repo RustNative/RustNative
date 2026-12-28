@@ -15,6 +15,7 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+use rustnative_conformance::suites::read_only::{Kind, Value::Choice};
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, CalendarDate, Color, ColumnStyle, Constraints,
     ControlState, Cursor, DrawList, EdgeInsets, GridPlacement, GridStyle, HttpRequest, ItemExtent,
@@ -342,6 +343,8 @@ fn the_javascript_realizer_writes_what_the_rust_one_writes() {
     ];
     let mut corpus = corpus();
     corpus.extend(kept_lists());
+    corpus.extend(Kind::ALL.iter().map(|kind| kind.node("held", &kind.first(), true)));
+    corpus.push(Kind::Select.node("held", &Choice(None), true));
     let cases: Vec<Value> = corpus
         .iter()
         .flat_map(|node| flows.iter().map(move |flow| (node, flow)))

@@ -1626,10 +1626,10 @@ export class Realizer {
         if (data.percent != null) setAttr(element, "value", String(data.percent));
         return decorate(element, "ProgressBar");
       }
-      case "Select": return decorate(options(el("select"), data.options, data.selected), "ComboBox");
+      case "Select": return decorate(options(el("select"), data.options, data.selected, node.a11y.readonly), "ComboBox");
       case "ListBox": {
         const select = el("select", { size: minOf(10, maxOf(2, data.items.length)) });
-        return decorate(options(select, data.items, data.selected), "List");
+        return decorate(options(select, data.items, data.selected, node.a11y.readonly), "List");
       }
       case "DatePicker": return decorate(el("input", { type: "date", value: dateText(data.date) }), "TextInput");
       case "Separator": return decorate(el("hr"), "Separator");
@@ -1735,7 +1735,17 @@ export class Realizer {
     if (a11y.checked && !ticks(type)) set("aria-checked", a11y.checked);
     set("aria-expanded", a11y.expanded);
     set("aria-selected", a11y.selected);
-    if (a11y.readonly) FORM_CONTROLS.includes(element.t) ? set("readonly", "") : set("aria-readonly", true);
+    // HTML does nothing with `readonly` on a tick, a slider or a select, and
+    // ARIA knows no read-only radio.
+    if (a11y.readonly) {
+      if (type === "radio") set("aria-disabled", true);
+      else {
+        const held = FORM_CONTROLS.includes(element.t) && element.t !== "select" && !["checkbox", "range"].includes(type);
+        if (held) set("readonly", "");
+        // Chromium tells nobody of a date that has the first alone.
+        if (!held || type === "date") set("aria-readonly", true);
+      }
+    }
     if (a11y.required) FORM_CONTROLS.includes(element.t) ? set("required", "") : set("aria-required", true);
     if (a11y.busy) set("aria-busy", true);
     if (a11y.live) set("aria-live", a11y.live);
@@ -1748,13 +1758,13 @@ export class Realizer {
   }
 }
 
-/** @param {any} select @param {any[]} items @param {unknown} selected */
-function options(select, items, selected) {
+/** @param {any} select @param {any[]} items @param {unknown} selected @param {boolean} held */
+function options(select, items, selected, held) {
   if (selected == null) {
     select.c.push(el("option", { value: "", selected: "", disabled: "", hidden: "" }));
   }
   items.forEach((/** @type {string} */ text, /** @type {number} */ index) => {
-    select.c.push(el("option", { value: index, ...(selected === index && { selected: "" }) }, text));
+    select.c.push(el("option", { value: index, ...(selected === index ? { selected: "" } : held && { disabled: "" }) }, text));
   });
   return select;
 }
@@ -4501,6 +4511,17 @@ const UNACKNOWLEDGED = 128;
 /// a control counts, and it shows on the screen at once. `WireEvent::value_of`
 /// has the same ones.
 const VALUES = ["text_changed", "value_changed", "toggled", "selection_changed", "tab_selected", "date_changed"];
+
+// A person can change a read-only tick, slider or select all the same: it shows
+// what it was given again before the page sees it, or any island hears of it.
+if (has("document")) for (const type of ["click", "input", "change"]) document.addEventListener(type, (/** @type {any} */ event) => {
+  const at = event.target;
+  if (!at.matches?.("select[aria-readonly=true],input:is([aria-readonly=true],[type=radio][aria-disabled=true])")) return;
+  if (type === "click") { if (ticks(at.type)) event.preventDefault(); return; }
+  if (at.type === "range") at.value = at.defaultValue;
+  for (const option of at.options ?? []) option.selected = option.defaultSelected;
+  event.stopImmediatePropagation();
+}, true);
 
 /// What the event of a number, slider or date field says is in it; `null`
 /// where that is no whole number both sides count exactly, one out of the

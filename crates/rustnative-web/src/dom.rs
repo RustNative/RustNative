@@ -315,6 +315,28 @@ fn is_form_control(tag: &str) -> bool {
     matches!(tag, "button" | "input" | "select" | "textarea")
 }
 
+/// Whether HTML does nothing with `readonly` on `element`, a control whose
+/// value a person changes.
+fn is_changed_all_the_same(element: &Element) -> bool {
+    element.tag == "select"
+        || (element.tag == "input"
+            && matches!(element.get("type"), Some("checkbox" | "radio" | "range")))
+}
+
+/// The value `element`, one of those, posts in a form.
+fn posted(element: &Element) -> Option<&str> {
+    if element.tag == "select" {
+        return element.children.iter().find_map(|child| match child {
+            Child::Element(option) if option.get("selected").is_some() => {
+                option.get("value").filter(|value| !value.is_empty())
+            }
+            _ => None,
+        });
+    }
+    let ticks = element.get("type") != Some("range");
+    (!ticks || element.get("checked").is_some()).then(|| element.get("value").unwrap_or("on"))
+}
+
 fn is_focusable_tag(tag: &str) -> bool {
     matches!(tag, "button" | "input" | "select" | "textarea" | "a")
 }
@@ -369,6 +391,8 @@ pub struct Realizer<'a> {
     flows: Vec<(usize, Flow, bool)>,
     /// The path of the component whose form is being realized.
     form: Option<String>,
+    /// What the read-only controls of that form post ([`Self::hold`]).
+    held: Vec<Element>,
     /// What is wrong with the names of a form's fields.
     problems: Vec<String>,
     /// The files of the images placed.
@@ -431,6 +455,7 @@ impl<'a> Realizer<'a> {
             session: false,
             flows: Vec::new(),
             form: None,
+            held: Vec::new(),
             problems: Vec::new(),
             files: RefCell::default(),
             container: None,
@@ -550,6 +575,26 @@ impl<'a> Realizer<'a> {
         name
     }
 
+    /// Lets `element`, a read-only control that a person can change without
+    /// JavaScript, post what the page gave it whatever they do to it: a hidden
+    /// field has its name.
+    fn hold(&mut self, element: &mut Element) {
+        if !self.in_form() || !is_changed_all_the_same(element) {
+            return;
+        }
+        let value = posted(element).map(str::to_owned);
+        let name = element.get("name").map(str::to_owned);
+        element.attrs.retain(|(name, _)| name != "name");
+        if let (Some(name), Some(value), false) = (name, value, self.disabled) {
+            self.held.push(
+                Element::new("input")
+                    .attr("type", "hidden")
+                    .attr("name", name)
+                    .attr("value", value),
+            );
+        }
+    }
+
     /// Whether what is being realized posts with a form the page renders. An
     /// island in one does not: the browser realizes it with no form around it.
     fn in_form(&self) -> bool {
@@ -659,6 +704,7 @@ impl<'a> Realizer<'a> {
         let mut element = self.kind(node, flow);
         if let Some(action) = form {
             self.form = outer;
+            element.children.splice(0..0, self.held.drain(..).map(Child::Element));
             self.check_fields(&element);
             // A form that posts without JavaScript: the request-forgery
             // token rides along as a field.
@@ -951,6 +997,7 @@ impl<'a> Realizer<'a> {
                 None,
             );
         };
+        let read_only = node.accessibility().is_read_only();
         match control {
             Control::Checkbox { label, checked } | Control::Toggle { label, on: checked } => {
                 let switch = matches!(control, Control::Toggle { .. });
@@ -1012,7 +1059,8 @@ impl<'a> Realizer<'a> {
                 )
             }
             Control::Select { options, selected } => {
-                let element = options_element(Element::new("select"), options, *selected);
+                let element =
+                    options_element(Element::new("select"), options, *selected, read_only);
                 self.decorate(
                     element,
                     node,
@@ -1029,6 +1077,7 @@ impl<'a> Realizer<'a> {
                     Element::new("select").attr("size", size.to_string()),
                     items,
                     *selected,
+                    read_only,
                 );
                 self.decorate(
                     element,
@@ -1158,6 +1207,9 @@ impl<'a> Realizer<'a> {
             input.set("disabled", "");
         }
         self.accessibility(&mut input, node.accessibility(), native, Some(label));
+        if node.accessibility().is_read_only() {
+            self.hold(&mut input);
+        }
         let wrapper = Element::new("label").child(input).text(label.to_owned());
         let mut wrapper = self.classes(
             wrapper,
@@ -1220,6 +1272,9 @@ impl<'a> Realizer<'a> {
             native
         };
         self.accessibility(&mut element, node.accessibility(), native, visible_text);
+        if node.accessibility().is_read_only() {
+            self.hold(&mut element);
+        }
         let elements = node.accessibility().elements();
         if !elements.is_empty() {
             // An image's children are presentational to assistive
@@ -1432,8 +1487,15 @@ impl<'a> Realizer<'a> {
             element.set("aria-selected", selected.to_string());
         }
         if info.is_read_only() {
-            if is_form_control(&element.tag) {
+            if element.get("type") == Some("radio") {
+                // ARIA knows a read-only group of radios, and no radio.
+                element.set("aria-disabled", "true");
+            } else if is_form_control(&element.tag) && !is_changed_all_the_same(element) {
                 element.set("readonly", "");
+                // Chromium tells nobody of a date that has the first alone.
+                if element.get("type") == Some("date") {
+                    element.set("aria-readonly", "true");
+                }
             } else {
                 element.set("aria-readonly", "true");
             }
@@ -1473,7 +1535,14 @@ impl<'a> Realizer<'a> {
     }
 }
 
-fn options_element(mut select: Element, options: &[String], selected: Option<usize>) -> Element {
+/// `select` with its `options`. A read-only one has no other to choose: HTML
+/// has no such state for it.
+fn options_element(
+    mut select: Element,
+    options: &[String],
+    selected: Option<usize>,
+    read_only: bool,
+) -> Element {
     if selected.is_none() {
         // Nothing chosen: an empty, unselectable first option, so the
         // browser does not show the first real one as chosen.
@@ -1490,6 +1559,7 @@ fn options_element(mut select: Element, options: &[String], selected: Option<usi
             Element::new("option")
                 .attr("value", index.to_string())
                 .flag("selected", selected == Some(index))
+                .flag("disabled", read_only && selected != Some(index))
                 .text(option.clone()),
         );
     }
