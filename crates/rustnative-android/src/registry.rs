@@ -57,6 +57,8 @@ pub(crate) struct WindowRuntime {
     pub(crate) input: crate::input::InputState,
     /// Whether the activity currently claims the system back gesture.
     pub(crate) back_claimed: bool,
+    /// What the host last said of its activity.
+    pub(crate) traits: Option<crate::host_traits::HostTraits>,
     /// Whether the activity is started (visible).
     pub(crate) started: bool,
     /// Whether the activity was stopped since it was last seen (a start then
@@ -97,6 +99,7 @@ impl WindowRuntime {
             wake_pending: Arc::new(AtomicBool::new(false)),
             input: crate::input::InputState::default(),
             back_claimed: false,
+            traits: None,
             started: false,
             backgrounded: false,
             menu: None,
@@ -927,19 +930,39 @@ impl WindowRegistry {
     }
 
     /// Reads the host's traits, feeds them into the environment, and
-    /// realizes what that changed in every window.
+    /// realizes what that changed in every window. Each window has those of
+    /// its own activity, which may be on another display; the application
+    /// has one environment, and the first window's stand in it.
     pub(crate) fn refresh_host_traits(&mut self) -> Result<(), Error> {
-        let Some(activity) = self.windows.values().find_map(|runtime| runtime.activity.clone())
-        else {
+        let mut shown: Vec<(WindowId, JavaRef)> = self
+            .windows
+            .iter()
+            .filter_map(|(id, runtime)| Some((*id, runtime.activity.clone()?)))
+            .collect();
+        shown.sort_unstable_by_key(|(id, _)| *id);
+        let mut read = HashMap::new();
+        let mut everywhere = false;
+        for (at, (id, activity)) in shown.iter().enumerate() {
+            let traits = crate::host_traits::read(activity)?;
+            if at == 0 {
+                everywhere = traits != self.traits;
+                self.traits = traits.clone();
+                self.with_application(|application| {
+                    crate::host_traits::apply(application, &traits);
+                });
+            }
+            read.insert(*id, traits);
+        }
+        if read.is_empty() {
             return Ok(());
-        };
-        let traits = crate::host_traits::read(&activity)?;
-        let changed = traits != self.traits;
-        self.traits = traits.clone();
-        self.with_application(|application| crate::host_traits::apply(application, &traits));
+        }
         let windows: Vec<WindowId> = self.windows.keys().copied().collect();
         for window in windows {
-            if let Some(runtime) = self.windows.get_mut(&window) {
+            let mut changed = everywhere;
+            if let (Some(runtime), Some(traits)) =
+                (self.windows.get_mut(&window), read.remove(&window))
+            {
+                changed |= runtime.traits.as_ref().is_some_and(|before| *before != traits);
                 runtime.density = traits.density;
                 if let Some(renderer) = runtime.renderer.as_mut() {
                     renderer.styles.set_baseline(
@@ -949,6 +972,7 @@ impl WindowRegistry {
                         renderer.restyle_all();
                     }
                 }
+                runtime.traits = Some(traits);
             }
             crate::environment::window_changed(self, window);
             if changed {

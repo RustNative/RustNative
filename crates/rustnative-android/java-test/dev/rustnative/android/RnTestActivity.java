@@ -15,6 +15,25 @@ public class RnTestActivity extends RnActivity {
         return super.dispatchTouchEvent(event);
     }
 
+    /** Resources as on another display, or null. */
+    private android.content.res.Resources elsewhere;
+
+    /** Puts the activity on a display {@code times} as dense, as far as it can tell (1: back). */
+    void onDisplay(float times) {
+        elsewhere = null;
+        if (times != 1) {
+            android.content.res.Configuration other =
+                new android.content.res.Configuration(getResources().getConfiguration());
+            other.densityDpi = Math.round(other.densityDpi * times);
+            elsewhere = createConfigurationContext(other).getResources();
+        }
+    }
+
+    @Override
+    public android.content.res.Resources getResources() {
+        return elsewhere == null ? super.getResources() : elsewhere;
+    }
+
     @Override
     boolean hostsSuite() {
         return true;

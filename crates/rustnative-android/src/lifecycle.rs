@@ -178,7 +178,11 @@ mod platform {
                 registry.render(window)?;
             }
             protocol::LC_MULTI_WINDOW => {
-                registry.traits.multi_window = argument != 0;
+                if let Some(traits) =
+                    registry.windows.get_mut(&window).and_then(|runtime| runtime.traits.as_mut())
+                {
+                    traits.multi_window = argument != 0;
+                }
                 crate::environment::window_changed(registry, window);
                 registry.render(window)?;
             }

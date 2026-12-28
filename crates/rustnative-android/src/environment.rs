@@ -57,7 +57,8 @@ pub(crate) fn window_changed(registry: &mut crate::registry::WindowRegistry, win
     let area = safe_area(&runtime.insets, runtime.density, direction);
     let width = runtime.size.width;
     let display = crate::posture::display_width(runtime);
-    let mode = window_mode(registry.traits.multi_window, runtime.pixels.0, display);
+    let shares = runtime.traits.as_ref().is_some_and(|traits| traits.multi_window);
+    let mode = window_mode(shares, runtime.pixels.0, display);
     let posture = crate::posture::read(runtime);
     let precision =
         if runtime.input.fine_pointer { PointerPrecision::Fine } else { PointerPrecision::Coarse };

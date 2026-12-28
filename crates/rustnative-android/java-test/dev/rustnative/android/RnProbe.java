@@ -106,6 +106,11 @@ final class RnProbe {
         RnAccess.sdk = sdk == 0 ? Build.VERSION.SDK_INT : sdk;
     }
 
+    /** See {@link RnTestActivity#onDisplay}. */
+    static void onDisplay(android.app.Activity activity, float times) {
+        ((RnTestActivity) activity).onDisplay(times);
+    }
+
     /** Whether two taps, each a surface and an action, share a pending intent. */
     static boolean sharePending(String surface, String action, String other, String otherAction) {
         return RnSurfaceActivity.pending(RnServices.context(), surface, action)

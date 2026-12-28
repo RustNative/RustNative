@@ -336,6 +336,83 @@ pub(super) fn a_second_window_is_an_activity_until_it_closes(instrumentation: &I
     instrumentation.bring_to_front();
 }
 
+/// Has [`Opener`] open its second window, and waits for that.
+fn open_second(instrumentation: &Instrumentation) {
+    on_main(|| {
+        super::harness::keep(Harness::launch(Application::new(
+            Opener::new(()),
+            Window::new("Opener", Size::new(360, 400)),
+        )));
+        super::harness::with_kept(|harness| harness.click("open"));
+    });
+    let soon = std::time::Duration::from_secs(10);
+    instrumentation.wait_for("the second window", soon, || shown() == [true, true]);
+}
+
+/// Of each window, the primary one first, whether its views are there.
+fn shown() -> Vec<bool> {
+    each_window(|runtime| runtime.renderer.is_some())
+}
+
+fn each_window<R>(read: impl Fn(&crate::registry::WindowRuntime) -> R) -> Vec<R> {
+    super::harness::with_kept(|harness| {
+        harness.with_registry(|registry| {
+            let mut windows: Vec<_> = registry.windows.iter().collect();
+            windows.sort_unstable_by_key(|(id, _)| **id);
+            windows.into_iter().map(|(_, runtime)| read(runtime)).collect()
+        })
+    })
+}
+
+/// Closes [`Opener`]'s second window, and brings the first one back.
+fn close_second(instrumentation: &Instrumentation) {
+    on_main(|| {
+        super::harness::with_kept(|harness| {
+            harness.with_registry(|registry| {
+                let second = registry.windows.keys().copied().max().expect("a window");
+                registry.close_requested(second).expect("asked to close");
+            });
+        });
+    });
+    let soon = std::time::Duration::from_secs(10);
+    instrumentation.wait_for("the window to go", soon, || shown() == [true]);
+    instrumentation.bring_to_front();
+}
+
+// Whichever window came first gave all of them its display's density.
+pub(super) fn a_window_has_the_density_of_its_own_display(instrumentation: &Instrumentation) {
+    /// The dots per inch of each window, with the first one's display
+    /// `times` as dense as it is.
+    fn densities(times: f32) -> Vec<i64> {
+        on_main(move || {
+            java(
+                Class::Probe,
+                "onDisplay",
+                "(Landroid/app/Activity;F)V",
+                &[Arg::Obj(&super::harness::test_activity()), Arg::Float(times)],
+            );
+            super::harness::with_kept(|harness| {
+                harness.with_registry(|registry| {
+                    registry.refresh_host_traits().expect("the traits");
+                });
+            });
+            each_window(|runtime| {
+                #[expect(clippy::cast_possible_truncation, reason = "a density is small")]
+                let dots = (runtime.density * 160.0).round() as i64;
+                dots
+            })
+        })
+    }
+    open_second(instrumentation);
+    let before = densities(1.0);
+    let moved = densities(2.0);
+    let back = densities(1.0);
+    close_second(instrumentation);
+    assert_eq!(before[0], before[1], "both are on one display");
+    assert_eq!(moved, [2 * before[0], before[1]], "the first one's display is twice as dense");
+    assert_eq!(back, before);
+}
+
 /// Keeps its window whenever that is asked to close, and asks again itself.
 struct Stays {
     windows: Option<WindowRequests>,
