@@ -738,20 +738,29 @@ impl ComponentTree {
         // and needs no mark, since only a rendered parent prunes.
         let children = self.path_children.remove(&id).unwrap_or_default();
         let mut deepest = 0;
-        for child in children {
+        for (at, child) in children.into_iter().enumerate() {
             // The child's own previous output: what it set on its
             // root itself, as opposed to what this parent added.
-            let previous_root = self
-                .components
-                .get(&child)
-                .and_then(|entry| entry.view.as_ref())
-                .map(|own| (own.id(), own.is_hidden(), own.item_index()));
+            let previous_root = self.root_of(child);
             let previous_resolved = self
                 .components
                 .get(&child)
                 .and_then(|entry| entry.resolved.as_ref())
                 .map(|(_, own, _)| (own.is_hidden(), own.item_index()));
-            let fresh = self.render_or_reuse(child, generation);
+            let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.render_or_reuse(child, generation)
+            }));
+            let fresh = rendered.unwrap_or_else(|payload| {
+                // `view` goes with the panic, and the new outputs of the
+                // children before this one with it: they are kept, and no
+                // longer dirty, so it is this component that has to take
+                // them, by rendering again (L3-F2). So it is with this
+                // child, if it panicked once it had its new output.
+                if at > 0 || self.root_of(child) != previous_root {
+                    self.mark_dirty(id, RenderCause::Failure);
+                }
+                std::panic::resume_unwind(payload)
+            });
             let fresh_depth = fresh.depth();
             if let Some((previous_root, hidden, index)) = previous_root {
                 // Where it was spliced last time, or else where
@@ -785,6 +794,12 @@ impl ComponentTree {
             entry.view = Some(view.clone());
         }
         view
+    }
+
+    /// Component `id`'s own output's root, with what it set on it itself.
+    fn root_of(&self, id: ComponentId) -> Option<(NodeId, bool, Option<usize>)> {
+        let own = self.components.get(&id)?.view.as_ref()?;
+        Some((own.id(), own.is_hidden(), own.item_index()))
     }
 
     /// Puts `child`'s re-resolved output into `parent`'s resolved output at
@@ -2319,7 +2334,15 @@ impl ComponentTree {
         entry.children = self.pending_children.remove(&id).unwrap_or_default();
         self.components.insert(id, entry);
 
-        self.prune_unused_children(id, generation);
+        // A child whose end panics leaves this component with its new output
+        // and nobody who took it (L3-F2).
+        let pruned = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.prune_unused_children(id, generation);
+        }));
+        if let Err(payload) = pruned {
+            self.mark_dirty(id, RenderCause::Failure);
+            std::panic::resume_unwind(payload);
+        }
         node
     }
 

@@ -1332,3 +1332,192 @@ fn a_store_keeps_changing_after_a_panic_inside_an_update() {
     assert_eq!(store.get(), 12, "later updates apply");
     let _ = seen();
 }
+
+// ---------------------------------------------------------------------
+// L3-F2: what rendered before a sibling's panic is not lost
+// ---------------------------------------------------------------------
+
+thread_local! {
+    /// What [`Twin`]s show, and which of them panic next: as it renders, and
+    /// as the child it no longer has is unmounted.
+    static SHOWN: Store<u32> = Store::new("shown", 0);
+    static TWIN_FAILS: Cell<Option<&'static str>> = const { Cell::new(None) };
+    static LEAVING_FAILS: Cell<bool> = const { Cell::new(false) };
+    static TWINS_RENDERS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// Shows its name and [`SHOWN`], in a node that is another one each time.
+struct Twin(&'static str);
+
+impl Component for Twin {
+    type Props = &'static str;
+    type Message = ();
+    fn new(name: &'static str) -> Self {
+        Self(name)
+    }
+    fn props(&self) -> &&'static str {
+        &self.0
+    }
+    fn set_props(&mut self, _: &'static str) {}
+    fn view(&self) -> Node {
+        Node::label("twin", self.0)
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let shown = context.select(&SHOWN.with(Store::clone), |shown| *shown);
+        let fails = TWIN_FAILS.get() == Some(self.0);
+        if fails {
+            TWIN_FAILS.set(None);
+        }
+        assert!(!fails, "a twin failed on purpose");
+        let leaving = (shown == 0).then(|| context.child::<Leaving>("leaving"));
+        let label = Node::label(format!("label-{shown}"), format!("{} {shown}", self.0));
+        Node::column(format!("twin-{shown}"), [label].into_iter().chain(leaving))
+    }
+}
+
+/// The child a [`Twin`] has at first.
+#[derive(Default)]
+struct Leaving;
+
+impl Component for Leaving {
+    type Props = ();
+    type Message = ();
+    unit_component!(Leaving);
+    fn view(&self) -> Node {
+        Node::column("leaving", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn unmounted(&mut self) {
+        assert!(!LEAVING_FAILS.take(), "a child failed to leave on purpose");
+    }
+}
+
+/// Renders when it is clicked, and nothing else with it.
+#[derive(Default)]
+struct Poke;
+
+impl Component for Poke {
+    type Props = ();
+    type Message = ();
+    unit_component!(Poke);
+    fn view(&self) -> Node {
+        Node::button("poke", "Poke")
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+/// Two [`Twin`]s side by side, the second in a boundary or not.
+struct Twins(bool);
+
+impl Component for Twins {
+    type Props = bool;
+    type Message = ();
+    fn new(guarded: bool) -> Self {
+        Self(guarded)
+    }
+    fn props(&self) -> &bool {
+        &self.0
+    }
+    fn set_props(&mut self, _: bool) {}
+    fn view(&self) -> Node {
+        Node::column("twins", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        TWINS_RENDERS.set(TWINS_RENDERS.get() + 1);
+        let a = context.child_with_props("a", "a", Twin::new);
+        let b = if self.0 {
+            context.boundary::<Twin>("b", "b", SupervisionPolicy::Isolate, |_| {
+                Node::label("fallback", "fallback")
+            })
+        } else {
+            context.child_with_props("b", "b", Twin::new)
+        };
+        Node::column("twins", [a, b])
+    }
+}
+
+/// [`Twins`], and above them a component whose other child is a [`Poke`].
+struct TwinsScreen(bool);
+
+impl Component for TwinsScreen {
+    type Props = bool;
+    type Message = ();
+    fn new(guarded: bool) -> Self {
+        Self(guarded)
+    }
+    fn props(&self) -> &bool {
+        &self.0
+    }
+    fn set_props(&mut self, _: bool) {}
+    fn view(&self) -> Node {
+        Node::column("screen", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let twins = context.child_with_props("twins", self.0, Twins::new);
+        let poke = context.child::<Poke>("poke");
+        Node::column("screen", [twins, poke])
+    }
+}
+
+/// Shows `shown` in both twins of `tree`; returns the panic that escaped.
+fn show(tree: &mut ComponentTree, shown: u32) -> Option<String> {
+    SHOWN.with(|store| store.set(shown));
+    let pumped = catch_unwind(AssertUnwindSafe(|| tree.pump_tasks()));
+    let _ = seen();
+    pumped.err().map(|panic| rustnative_core::scheduler::panic_message(&*panic))
+}
+
+#[test]
+fn an_output_rendered_before_a_siblings_panic_is_shown_by_the_next_render() {
+    quiet();
+    SHOWN.with(|store| store.set(0));
+    let mut tree = ComponentTree::new(TwinsScreen::new(false));
+    assert_eq!(labels(&tree), ["a 0", "b 0"]);
+    TWIN_FAILS.set(Some("b"));
+    assert_eq!(show(&mut tree, 1).as_deref(), Some("a twin failed on purpose"));
+    assert!(click(&mut tree, "poke"));
+    assert_eq!(labels(&tree), ["a 1", "b 1"]);
+
+    // The first one that panics loses nobody's output.
+    let renders = TWINS_RENDERS.get();
+    TWIN_FAILS.set(Some("a"));
+    assert_eq!(show(&mut tree, 2).as_deref(), Some("a twin failed on purpose"));
+    assert!(click(&mut tree, "poke"));
+    assert_eq!(labels(&tree), ["a 2", "b 2"]);
+    assert_eq!(TWINS_RENDERS.get(), renders, "their parent need not render");
+}
+
+#[test]
+fn an_output_beside_a_contained_panic_is_shown_at_once() {
+    quiet();
+    SHOWN.with(|store| store.set(0));
+    let mut tree = ComponentTree::new(TwinsScreen::new(true));
+    TWIN_FAILS.set(Some("b"));
+    assert_eq!(show(&mut tree, 1), None);
+    assert_eq!(labels(&tree), ["a 1", "fallback"]);
+    assert_eq!(tree.take_failures().len(), 1);
+}
+
+#[test]
+fn an_output_whose_component_panics_as_a_child_leaves_is_shown_by_the_next_render() {
+    quiet();
+    SHOWN.with(|store| store.set(0));
+    let mut tree = ComponentTree::new(TwinsScreen::new(false));
+    LEAVING_FAILS.set(true);
+    // The first to render is a.
+    assert_eq!(show(&mut tree, 1).as_deref(), Some("a child failed to leave on purpose"));
+    assert!(click(&mut tree, "poke"));
+    assert_eq!(labels(&tree), ["a 1", "b 1"]);
+
+    // Nor is the output of a window's root, which no parent takes.
+    SHOWN.with(|store| store.set(0));
+    let mut tree = ComponentTree::new(Twin("root"));
+    LEAVING_FAILS.set(true);
+    assert_eq!(show(&mut tree, 1).as_deref(), Some("a child failed to leave on purpose"));
+    SHOWN.with(|store| store.update(|_| {}));
+    let _ = tree.pump_tasks();
+    assert_eq!(labels(&tree), ["root 1"]);
+}

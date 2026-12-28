@@ -1,7 +1,9 @@
 //! The runtime's incremental walks against a full recomputation (L3-F30):
 //! after every render, the owners, visibility, placements, and inertness
 //! a tree brought up to date for what rendered must equal what a fresh
-//! tree, rendering the same model whole, computes.
+//! tree, rendering the same model whole, computes. So they must after a
+//! render that no boundary contained the panic of, once the tree has
+//! rendered again (L3-F2).
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -64,6 +66,8 @@ static STYLE: [rustnative_style::ConditionalDeclaration; 1] =
 thread_local! {
     /// Every component's spec, by its path (`r`, `r/k1`, …).
     static SPECS: RefCell<HashMap<String, Spec>> = RefCell::new(HashMap::new());
+    /// The component whose next render panics, by its path.
+    static FAILS: RefCell<Option<String>> = const { RefCell::new(None) };
 }
 
 /// A component of the generated tree: its path, and the content its
@@ -120,6 +124,11 @@ impl Component for Part {
                 wrap = wrap.with_command(COMMANDS[command]);
             }
             children.push(wrap);
+        }
+        let fails = FAILS.with(|fails| fails.borrow_mut().take_if(|path| path == own_path));
+        if fails.is_some() {
+            // Without the hook, which would print it.
+            std::panic::resume_unwind(Box::new("a render failed on purpose"));
         }
         if let Some(child) = bare {
             return child;
@@ -406,6 +415,8 @@ proptest! {
         tree in specs("r".to_owned(), 3),
         declarers in proptest::collection::vec((any::<usize>(), any::<bool>()), 3),
         edits in proptest::collection::vec((any::<u8>(), any::<usize>(), any::<usize>(), any::<bool>()), 1..12),
+        // Of each edit: the component that panics in the render after it.
+        fails in proptest::collection::vec(proptest::option::of(any::<usize>()), 12),
     ) {
         let mut specs: HashMap<String, Spec> = tree.into_iter().collect();
         let mut paths = specs.keys().cloned().collect::<Vec<_>>();
@@ -424,7 +435,7 @@ proptest! {
         check(&live, false)?;
         let mut next = 0;
         let mut backgrounded = false;
-        for edit in edits {
+        for (edit, fails) in edits.into_iter().zip(fails) {
             // The window goes to the background or comes back.
             if edit.0 % 12 == 11 {
                 backgrounded = edit.3;
@@ -440,6 +451,19 @@ proptest! {
             for path in changed {
                 if let Some(id) = component_of(&live, &path) {
                     live.mark_dirty(id, RenderCause::Event);
+                }
+            }
+            if let Some(fails) = fails {
+                let path = &paths[fails % paths.len()];
+                if let Some(id) = component_of(&live, path) {
+                    live.mark_dirty(id, RenderCause::Event);
+                    FAILS.with(|cell| *cell.borrow_mut() = Some(path.clone()));
+                    let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        live.render_pass(false)
+                    }));
+                    // It may have gone with this very edit, unrendered.
+                    let unused = FAILS.with(|cell| cell.borrow_mut().take());
+                    prop_assert_eq!(rendered.is_err(), unused.is_none());
                 }
             }
             prop_assert!(live.render_pass(false).is_ok());

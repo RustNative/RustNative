@@ -4,12 +4,13 @@
 //! and a render that panics, in every order a random program puts them
 //! (Task 3.2).
 //!
-//! What holds for all of them: nothing escapes, two runs of one program do
-//! the same things in the same order, every effect that ran is cleaned up
-//! once, no event reaches a component through a node that is disabled,
-//! hidden, or gone, a component hears whole composition sessions, one at a
-//! time in a window, and every window that opened is open until it is
-//! closed.
+//! What holds for all of them: nothing escapes but the panic of a render no
+//! boundary is above, after which the host goes on; the screen shows each
+//! component as it last rendered; two runs of one program do the same things
+//! in the same order; every effect that ran is cleaned up once; no event
+//! reaches a component through a node that is disabled, hidden, or gone; a
+//! component hears whole composition sessions, one at a time in a window;
+//! and every window that opened is open until it is closed.
 
 #![allow(
     clippy::unwrap_used,
@@ -47,7 +48,7 @@ enum Op {
     SetProps(u8),
     /// Has it spawn a task that finishes with [`Message::Run`].
     Spawn(u8),
-    /// Has its next render panic, if the boundary would contain that.
+    /// Has its next render panic: in 1 and 3 the boundary contains that.
     Fail(u8),
     /// Runs tasks and deferred work once the transaction is over.
     Flush,
@@ -130,8 +131,12 @@ struct Slot {
     value: Cell<u8>,
     spawns: Cell<u8>,
     fails: Cell<bool>,
+    /// How many renders of components there have ended.
+    renders: Cell<u32>,
     /// Whether its last render left it usable, whatever it is inside.
     usable: Cell<bool>,
+    /// What its last render showed.
+    says: RefCell<String>,
     callback: RefCell<Option<Callback<Message>>>,
 }
 
@@ -190,7 +195,7 @@ impl World {
                     self.look(Some(slot));
                 }
                 Op::Fail(slot) => {
-                    self.slot(slot).fails.set(slot % 2 == 1);
+                    self.slot(slot).fails.set(true);
                     self.look(Some(slot));
                 }
                 Op::Flush => self.flush.set(true),
@@ -408,12 +413,15 @@ impl<const TYPE: u8> Component for Scripted<TYPE> {
             })
         });
         let inner = (slot < 2).then(|| world.compose(slot + 2, context)).flatten();
-        assert!(!at.fails.take(), "a render failed on purpose");
+        assert!(!at.fails.take(), "{ON_PURPOSE}");
         let (disabled, hidden) = (value % 3 == 1, value % 3 == 2);
         at.usable.set(!disabled && !hidden);
-        Node::column("box", std::iter::once(Node::button("go", "Go")).chain(inner))
-            .disabled(disabled)
-            .hidden(hidden)
+        let renders = at.renders.get() + 1;
+        at.renders.set(renders);
+        let says = format!("{slot} for the {renders}. time: {value}, {count}, {shade}");
+        at.says.replace(says.clone());
+        let own = [Node::button("go", "Go"), Node::label("says", says)];
+        Node::column("box", own.into_iter().chain(inner)).disabled(disabled).hidden(hidden)
     }
 }
 
@@ -452,6 +460,24 @@ impl Component for Screen {
             std::iter::once(Node::button("go", "Go")).chain(children.into_iter().flatten()),
         )
     }
+}
+
+const ON_PURPOSE: &str = "a render failed on purpose";
+
+/// Calls the application as a host does that carries on after a panic
+/// ([`rustnative_core::PanicPolicy::ReportAndContinue`]). What the panic left
+/// to render is rendered in the next turn: here one that changes nothing.
+fn host(world: &World, application: &mut Application, call: &mut dyn FnMut(&mut Application)) {
+    let went = catch_unwind(AssertUnwindSafe(|| call(application)));
+    let Err(payload) = went else { return };
+    if rustnative_core::scheduler::panic_message(&*payload) != ON_PURPOSE {
+        std::panic::resume_unwind(payload);
+    }
+    world.note("a panic reached the host".to_owned());
+    host(world, application, &mut |application| {
+        world.count.0.update(|_| {});
+        application.pump_tasks();
+    });
 }
 
 /// Keeps the panics made on purpose out of the test's output.
@@ -524,12 +550,18 @@ fn play(program: &[(u8, Act, Vec<Op>)]) -> Result<Vec<String>, String> {
             let target = buttons[usize::from(*pick) % buttons.len()];
             *world.open.borrow_mut() = application.window_ids();
             for event in events(*act, target, &mut focused) {
-                application.dispatch(event);
+                host(&world, &mut application, &mut |application| {
+                    application.dispatch(event.clone());
+                });
             }
             if world.flush.take() {
                 executor.run_until_stalled();
-                application.pump_tasks();
-                application.pump_deferred();
+                host(&world, &mut application, &mut |application| {
+                    application.pump_tasks();
+                });
+                host(&world, &mut application, &mut |application| {
+                    application.pump_deferred();
+                });
             }
             assert_eq!(*world.faults.borrow(), Vec::<String>::new());
             assert_eq!(application.window_ids().len(), 1 + world.others.get(), "windows");
@@ -544,6 +576,14 @@ fn play(program: &[(u8, Act, Vec<Op>)]) -> Result<Vec<String>, String> {
             let rendered = rendered.map(|record| (record.path.clone(), record.cause.clone()));
             world.note(format!("rendered {:?}", rendered.collect::<Vec<_>>()));
             view.visit(&mut |node, _, _| {
+                if let Node::Label(label) = node {
+                    // L3-F2: a render whose output was lost is not seen here.
+                    let slot = label.text().chars().next().and_then(|slot| slot.to_digit(10));
+                    if let Some(slot) = slot {
+                        let says = &world.slots[slot as usize].says;
+                        assert_eq!(label.text(), *says.borrow(), "an old output is shown");
+                    }
+                }
                 world.note(format!("shows {:?}", node.id().local_key()));
             });
         }
@@ -632,6 +672,30 @@ fn a_program_reaches_every_kind_of_change() {
         assert!(log.iter().any(|seen| seen == line), "no {line:?} in:\n{}", log.join("\n"));
     }
     assert_eq!(log.iter().filter(|line| line.starts_with("0 hears Click")).count(), 1);
+}
+
+/// L3-F2: 0 has a new output, and then 2, inside it or beside it, panics.
+#[test]
+fn a_program_reaches_a_panic_no_boundary_contains() {
+    let program = [
+        (0, Act::Click, vec![Op::Mount(0), Op::Mount(2), Op::Mount(1)]),
+        (0, Act::Click, vec![Op::Store(0), Op::Fail(2)]),
+        (0, Act::Click, vec![Op::Store(1), Op::Fail(0), Op::Fail(3)]),
+    ];
+    let log = play(&program).unwrap();
+    let escaped =
+        |log: &[String]| log.iter().filter(|line| *line == "a panic reached the host").count();
+    assert_eq!(escaped(&log), 2, "{}", log.join("\n"));
+
+    // Beside 1, which is older and so renders first, in a parent that does
+    // not render itself: `play` sees that 1's new output is on the screen.
+    let program = [
+        (0, Act::Click, vec![Op::Mount(1)]),
+        (0, Act::Click, vec![Op::Mount(0)]),
+        (1, Act::Click, vec![Op::Fail(0)]),
+    ];
+    let log = play(&program).unwrap();
+    assert_eq!(escaped(&log), 1, "{}", log.join("\n"));
 }
 
 #[test]
