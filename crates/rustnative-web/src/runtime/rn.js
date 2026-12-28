@@ -3857,7 +3857,8 @@ export class LiveIsland extends Host {
     this.told = 0;
     /** @type {any[]} */
     this.moves = [];
-    this.hold(() => this.socket?.close());
+    // 1000: its session is done with too.
+    this.hold(() => this.socket?.close(1000));
     this.retries = 0;
     this.frames = 0;
     this.welcomed = false;

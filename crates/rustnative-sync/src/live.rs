@@ -70,7 +70,8 @@ use serde_json::Value;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc as async_mpsc, oneshot, watch};
 use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::protocol::Role;
+use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
 
 /// The version of the Live wire this build speaks: of [`ClientFrame`],
 /// [`ServerFrame`] and what they carry, the wire tree ([`WireNode`]) too.
@@ -1417,11 +1418,13 @@ struct Attached<'a, A: LiveApp> {
     id: String,
     attachment: u64,
     commands: Commands,
+    /// The client will not come back.
+    over: bool,
 }
 
 impl<A: LiveApp> Drop for Attached<'_, A> {
     fn drop(&mut self) {
-        self.server.leave(&self.id, self.attachment, &self.commands);
+        self.server.leave(&self.id, self.attachment, &self.commands, self.over);
     }
 }
 
@@ -2828,10 +2831,12 @@ impl<A: LiveApp> LiveServer<A> {
     }
 
     /// Connection `attachment` is done with session `id`, which waits for the
-    /// next one for the grace period; or is let go, when its thread has ended.
-    /// Nothing changes when another connection has taken the session over.
-    fn leave(&self, id: &str, attachment: u64, commands: &mpsc::Sender<Command>) {
-        let ended = commands.send(Command::Detach(Some(attachment))).is_err();
+    /// next one for the grace period; or is let go, when its thread has ended,
+    /// or once it has done what it was told, when its client is done with it
+    /// too (`over`). Nothing changes when another connection has taken the
+    /// session over.
+    fn leave(&self, id: &str, attachment: u64, commands: &mpsc::Sender<Command>, over: bool) {
+        let ended = commands.send(Command::Detach(Some(attachment))).is_err() || over;
         let lifetime = self.seal_lifetime();
         let mut sessions = self.sessions.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(handle) = sessions.get_mut(id).filter(|handle| handle.attachment == attachment)
@@ -2840,6 +2845,8 @@ impl<A: LiveApp> LiveServer<A> {
         };
         handle.detached_at = Some(tokio::time::Instant::now());
         if ended {
+            // An error is that it has ended already.
+            drop(handle.commands.send(Command::Stop));
             if let Some(floor) = lifetime.map(|lifetime| handle.floor(lifetime)) {
                 let mut floors = self.floors.lock().unwrap_or_else(PoisonError::into_inner);
                 floors.insert(id.to_owned(), floor);
@@ -3207,8 +3214,13 @@ impl<A: LiveApp> LiveServer<A> {
             drop(sink.send(last).await);
             return;
         };
-        let attached =
-            Attached { server: self, id: id.clone(), attachment, commands: Arc::clone(&commands) };
+        let mut attached = Attached {
+            server: self,
+            id: id.clone(),
+            attachment,
+            commands: Arc::clone(&commands),
+            over: false,
+        };
         // Its thread has ended (another instance was first, or it panicked):
         // the client comes back, and gets the state its seal has, if it opens.
         if !alive {
@@ -3264,6 +3276,12 @@ impl<A: LiveApp> LiveServer<A> {
                     }
                     let text = match message {
                         Some(Ok(Message::Text(text))) => text,
+                        // Its last word was that it is done, and not only that
+                        // this connection is.
+                        Some(Ok(Message::Close(Some(last)))) if last.code == CloseCode::Normal => {
+                            attached.over = true;
+                            break;
+                        }
                         Some(Ok(Message::Close(_)) | Err(_)) | None => break,
                         Some(Ok(Message::Pong(before))) => {
                             if let Ok(before) = before.try_into().map(u64::from_be_bytes) {
@@ -3384,10 +3402,19 @@ impl<A: LiveApp> LiveServer<A> {
     }
 }
 
-/// The client side: one connection, kept up.
+/// The client side: one connection, kept up for as long as there is a clone of
+/// this. When the last one goes, what was done here is sent if the connection
+/// is up, and the connection and its session on the server end. A wait of
+/// [`now`](Self::now) is no clone, and ends with it.
+///
+/// Migration (2026-12): the connection of a client that was dropped went on for
+/// ever. Keep the client for as long as something shows it, as [`RemoteView`]
+/// does.
 #[derive(Clone)]
 pub struct LiveClient {
     inner: Arc<ClientInner>,
+    /// Its going tells the connection.
+    _open: Arc<oneshot::Sender<()>>,
 }
 
 struct ClientInner {
@@ -3731,14 +3758,16 @@ impl LiveClient {
             changed: watch::channel(0).0,
             unsent: Notify::new(),
         });
-        tokio::spawn(catch_async(Self::maintain(Arc::clone(&inner), url.to_owned(), who)));
-        Self { inner }
+        let (open, gone) = oneshot::channel();
+        tokio::spawn(catch_async(Self::maintain(Arc::clone(&inner), url.to_owned(), who, gone)));
+        Self { inner, _open: Arc::new(open) }
     }
 
     async fn maintain(
         inner: Arc<ClientInner>,
         mut url: String,
         who: impl Fn() -> Vec<(String, String)> + Send + Sync + 'static,
+        mut gone: oneshot::Receiver<()>,
     ) {
         use tokio_tungstenite::tungstenite::Error;
 
@@ -3747,10 +3776,9 @@ impl LiveClient {
             inner.changed.send_modify(|version| *version += 1);
         };
         loop {
-            let connecting = match handshake(&url, who()) {
-                Ok(request) => tokio_tungstenite::connect_async(request).await,
-                Err(error) => Err(error),
-            };
+            let connecting =
+                async { tokio_tungstenite::connect_async(handshake(&url, who())?).await };
+            let Some(connecting) = unless(&mut gone, connecting).await else { return };
             let socket = match connecting {
                 Ok((socket, _)) => socket,
                 // As the server has it: the person may not be here. Too often,
@@ -3763,7 +3791,10 @@ impl LiveClient {
                     return;
                 }
                 Err(_) => {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let pause = tokio::time::sleep(Duration::from_millis(100));
+                    if unless(&mut gone, pause).await.is_none() {
+                        return;
+                    }
                     continue;
                 }
             };
@@ -3791,6 +3822,26 @@ impl LiveClient {
             let mut outdated = false;
             'connection: loop {
                 tokio::select! {
+                    _ = &mut gone => {
+                        let frames = if welcomed {
+                            inner.state.lock().unwrap_or_else(PoisonError::into_inner).unsent()
+                        } else {
+                            Vec::new()
+                        };
+                        let farewell = async {
+                            for frame in frames {
+                                let frame = serde_json::to_string(&frame).unwrap_or_default();
+                                sink.send(Message::Text(frame)).await?;
+                            }
+                            let done = CloseFrame { code: CloseCode::Normal, reason: "".into() };
+                            sink.send(Message::Close(Some(done))).await?;
+                            // Until the server has it all.
+                            while stream.next().await.is_some_and(|frame| frame.is_ok()) {}
+                            Ok::<_, Error>(())
+                        };
+                        drop(tokio::time::timeout(HELLO_TIMEOUT, farewell).await);
+                        return;
+                    }
                     () = inner.unsent.notified(), if welcomed => {
                         let frames = inner.state.lock().unwrap_or_else(PoisonError::into_inner).unsent();
                         for frame in frames {
@@ -3861,7 +3912,10 @@ impl LiveClient {
                                     // new instance must not apply them again.
                                     state.acknowledge(acknowledged, &refused);
                                 }
-                                tokio::time::sleep(Duration::from_millis(after_ms)).await;
+                                let pause = tokio::time::sleep(Duration::from_millis(after_ms));
+                                if unless(&mut gone, pause).await.is_none() {
+                                    return;
+                                }
                                 redirect = (!to.is_empty()).then_some(to);
                                 break;
                             }
@@ -3899,10 +3953,11 @@ impl LiveClient {
             inner.changed.send_modify(|version| *version += 1);
             if let Some(to) = redirect {
                 url = moved(&url, to);
-            } else if outdated {
-                tokio::time::sleep(OUTDATED_RETRY).await;
-            } else {
-                tokio::time::sleep(Duration::from_millis(50)).await;
+                continue;
+            }
+            let pause = if outdated { OUTDATED_RETRY } else { Duration::from_millis(50) };
+            if unless(&mut gone, tokio::time::sleep(pause)).await.is_none() {
+                return;
             }
         }
     }
@@ -4087,6 +4142,15 @@ fn moved(here: &str, to: String) -> String {
 
 /// `rustnative_web::live::PART`, which this has not without a server.
 const PART: &str = "_rn_live";
+
+/// What `work` comes to, or none if `gone` is first.
+async fn unless<T>(gone: &mut oneshot::Receiver<()>, work: impl Future<Output = T>) -> Option<T> {
+    tokio::select! {
+        biased;
+        _ = gone => None,
+        done = work => Some(done),
+    }
+}
 
 /// The request that opens a connection to `url`, with `headers`.
 #[expect(clippy::result_large_err, reason = "the error of the library that takes the request")]
@@ -5349,6 +5413,7 @@ mod tests {
                 changed: watch::channel(0).0,
                 unsent: Notify::new(),
             }),
+            _open: Arc::new(super::oneshot::channel().0),
         }
     }
 

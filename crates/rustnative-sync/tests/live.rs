@@ -219,6 +219,22 @@ async fn a_screen_survives_a_reconnect_and_a_deploy() {
     assert_eq!(old.sessions(), 0);
 }
 
+// Whole-branch review, finding 5: the connection went on for ever, and its
+// session with it, so one client had all the sessions it may have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_screen_can_be_opened_again_and_again() {
+    let (server, url) = server().await;
+    for _ in 0..=rustnative_sync::live::DEFAULT_MAX_SESSIONS_PER_CLIENT {
+        let client = LiveClient::connect(&url);
+        until("a tree", || client.view().is_some()).await;
+        // One clone is enough to keep it.
+        let same = client.clone();
+        drop(client);
+        assert!(same.is_connected());
+    }
+    until("the last session's end", || server.sessions() == 0).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn typing_is_echoed_before_the_server_answers() {
     let (_server, url) = server().await;

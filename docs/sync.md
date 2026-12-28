@@ -276,6 +276,11 @@ Application::new(RemoteView::new(client), window)
     `server.mount::<()>(app, "/live/clock", |route| route.public())`.
     `LiveServer::serve` and `accept` have no application and ask nobody:
     whoever reaches the listener is served, and a development run says so.
+- **The end.** A `LiveClient` ends with its last clone: it sends what was done,
+  if its connection is up, and closes with the code 1000, on which the server
+  lets the session go at once. The browser runtime does so when its page is left
+  for another. Any other end is a lost connection, and the session waits for the
+  grace period.
 - **Reconnection.** The client reconnects with its session id and secret.
   Within the grace period the tree is still there, and nothing is lost. A
   client that was on another instance meanwhile brings that one's newer
@@ -465,6 +470,11 @@ Application::new(RemoteView::new(client), window)
     Prefer `LiveRoute::live` on the page's route, with `LiveProps::here`.
     `ServerFrame` has a new kind, `Denied`. A session sealed before this by a
     mounted server starts fresh once.
+  - **Migration (whole-branch review, finding 5).** Dropping the last clone of a
+    `LiveClient` ends its connection and its session, which went on for ever:
+    keep it for as long as something shows it, as `RemoteView` does. A client of
+    another make that closes with 1000 and means to come back should close with
+    another code, or none.
   - **Migration (layer-solidity, live-guard).** `LiveClient::changed` is gone,
     and `LiveClient::now` in its place gives what there is and the wait for
     what comes after it in one step. `changed` counted from the first poll of

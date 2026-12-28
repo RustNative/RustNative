@@ -80,15 +80,37 @@ impl Component for Office {
     fn update(&mut self, _: Event) {}
 }
 
-fn serve() -> String {
+/// A page without a live part.
+struct Yard;
+
+impl Component for Yard {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("yard", "The yard")
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+fn serve() -> (String, Arc<LiveServer<SalariesApp>>) {
     let runtime =
         tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
-    let live = LiveServer::new(SalariesApp, Duration::from_secs(30));
+    let live = LiveServer::new(SalariesApp, Duration::from_secs(3600));
     live.set_browser_encoding(Arc::new(rustnative_web::live::encode));
     let sessions = Sessions::new(&Secret::new([7; 32]), Duration::from_secs(3600));
     let (before, after) = sessions.middleware();
     let page = || async {
         Page::new::<Office>(Head::new("Office", "A live part not everybody gets."), ()).lang("en")
+    };
+    let elsewhere = || async {
+        Page::new::<Yard>(Head::new("Yard", "A page without a live part."), ()).lang("en")
     };
     // Below a prefix, and with a query: the address of the part has both.
     let app = ServerApp::new()
@@ -97,6 +119,8 @@ fn serve() -> String {
         .before(Authentication::<String>::sessions().middleware())
         .after(after)
         .route("/salaries", get(page).signed_in::<String>().live::<String>("table", &live))
+        .route("/lobby", get(page).public().live::<String>("table", &live))
+        .route("/elsewhere", get(elsewhere).public())
         .route(
             "/in",
             get(|session: Session| async move {
@@ -118,7 +142,7 @@ fn serve() -> String {
     std::thread::spawn(move || {
         runtime.block_on(app.into_service().serve(listener, std::future::pending()))
     });
-    format!("http://localhost:{port}/app")
+    (format!("http://localhost:{port}/app"), live)
 }
 
 const WAIT: Duration = Duration::from_secs(20);
@@ -128,7 +152,7 @@ fn a_live_part_leaves_the_page_of_who_signs_out_and_the_rest_stays() {
     let name = "a_live_part_leaves_the_page_of_who_signs_out_and_the_rest_stays";
     let needs = ["Page.addScriptToEvaluateOnNewDocument"];
     let Some(browser) = browser_with_or_skip(name, &needs) else { return };
-    let app = serve();
+    let (app, _live) = serve();
     let page = browser.page().unwrap();
     // Every connection is counted, and what the application is told.
     page.call(
@@ -166,4 +190,26 @@ fn a_live_part_leaves_the_page_of_who_signs_out_and_the_rest_stays() {
     let opened = page.eval("opened").unwrap();
     page.eval("new Promise((done) => setTimeout(done, 1500))").unwrap();
     assert_eq!(page.eval("opened").unwrap(), opened);
+}
+
+// Finding 5: it waited for the grace period, and a client may have only so many.
+#[test]
+fn a_session_ends_when_its_page_is_left() {
+    let name = "a_session_ends_when_its_page_is_left";
+    let Some(browser) = browser_with_or_skip(name, &[]) else { return };
+    let (app, live) = serve();
+    let page = browser.page().unwrap();
+    // Nobody signs in: Safari has no session over `http://localhost`.
+    page.goto(&format!("{app}/lobby")).unwrap();
+    let runtime = rustnative_web::runtime::runtime_url("/app/_rn/");
+    let framed = format!("(async () => (await import('{runtime}')).islands[0]?.frames > 0)()");
+    page.wait_until(&framed, WAIT).unwrap();
+    assert_eq!(live.sessions(), 1);
+    page.eval("globalThis.same = true").unwrap();
+    page.eval(&format!("import('{runtime}').then((it) => {{ it.navigate('/app/elsewhere'); }})"))
+        .unwrap();
+    page.wait_until("document.getElementById('yard') !== null", WAIT).unwrap();
+    assert_eq!(page.eval("globalThis.same").unwrap(), true, "the page was loaded anew");
+    page.wait_until("new Promise((done) => setTimeout(() => done(true), 500))", WAIT).unwrap();
+    assert_eq!(live.sessions(), 0);
 }

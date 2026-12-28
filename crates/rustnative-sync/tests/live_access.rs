@@ -550,6 +550,31 @@ async fn a_store_that_cannot_say_who_is_there_ends_the_connection() {
     assert_eq!(same.session, known.session);
 }
 
+// Finding 5
+#[tokio::test]
+async fn what_was_done_last_is_sent_before_a_client_ends() {
+    let site = site(NEVER).await;
+    let ada = site.sign_in("/in/ada").await;
+    let url = format!("ws://{}{PAGE}", site.address);
+    let client = LiveClient::connect_as(&url, move || vec![("cookie".to_owned(), ada.clone())]);
+    while client.view().is_none() {
+        let (_, changed) = client.now();
+        tokio::time::timeout(SOON, changed).await.expect("no tree came");
+    }
+    client.send(&Event::Click { target: NodeId::from_key("press") });
+    let (_, changed) = client.now();
+    drop(client);
+    // Its waits end with it.
+    tokio::time::timeout(SOON, changed).await.expect("the wait goes on");
+    let done = async {
+        while site.live.sessions() > 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(SOON, done).await.expect("the session goes on");
+    assert_eq!(site.pressed.load(Ordering::SeqCst), 1);
+}
+
 // It went to the other server's own address of the drain, as all parts of all
 // pages did.
 #[tokio::test]
