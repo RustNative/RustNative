@@ -1125,6 +1125,95 @@ fn mappers_extend_and_replace_what_the_backend_applies() {
     });
 }
 
+/// Two fields, and what was reported of them.
+struct Fields {
+    log: Rc<RefCell<Vec<(String, String)>>>,
+    count: u32,
+}
+
+impl Component for Fields {
+    type Props = Rc<RefCell<Vec<(String, String)>>>;
+    type Message = ();
+    fn new(log: Self::Props) -> Self {
+        Self { log, count: 0 }
+    }
+    fn props(&self) -> &Self::Props {
+        &self.log
+    }
+    fn set_props(&mut self, log: Self::Props) {
+        self.log = log;
+    }
+    fn view(&self) -> Node {
+        let notes = rustnative_core::Control::MultilineText { value: format!("n{}", self.count) };
+        Node::column(
+            "root",
+            [
+                Node::text_input("name", format!("v{}", self.count)),
+                Node::control("notes", notes),
+                Node::button("next", "Next"),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Click { .. } => self.count += 1,
+            Event::TextChanged { target, value } => {
+                self.log.borrow_mut().push((target.local_key().unwrap_or_default(), value));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// L6-F21 on GTK: what a text mapper writes was reported as the person's, as
+/// the field was made and at each update.
+#[test]
+fn what_a_mapper_writes_is_not_reported_as_the_persons() {
+    use crate::{MappedProperty, MapperMode, MapperTarget, register_mapper};
+    on_gtk(|| {
+        let log = Rc::default();
+        let mut application = Application::new(
+            Fields::new(Rc::clone(&log)),
+            Window::new("Fields", Size::new(320, 240)),
+        );
+        for (key, mode) in [("name", MapperMode::Extend), ("notes", MapperMode::Replace)] {
+            register_mapper(
+                application.ui_thread(),
+                MapperTarget::Key(key.into()),
+                MappedProperty::Text,
+                mode,
+                |context| {
+                    let value = context.node.text.clone().unwrap_or_default();
+                    if let Some(entry) = context.widget.downcast_ref::<gtk::Entry>() {
+                        entry.set_text(&format!("<{value}>"));
+                    }
+                    let scrolled = context.widget.downcast_ref::<gtk::ScrolledWindow>();
+                    if let Some(view) = scrolled
+                        .and_then(gtk::ScrolledWindow::child)
+                        .and_downcast::<gtk::TextView>()
+                    {
+                        view.buffer().set_text("by the mapper");
+                    }
+                },
+            );
+        }
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        harness.pump();
+        assert!(log.borrow().is_empty(), "as the fields were made: {log:?}");
+        harness.click("next");
+        harness.pump();
+        crate::clear_mappers();
+        assert!(log.borrow().is_empty(), "at an update: {log:?}");
+        let entry = harness.expect_as::<gtk::Entry>("name");
+        assert_eq!(entry.text(), "<v1>", "written all the same");
+        // The person's own is still heard.
+        entry.insert_text("!", &mut 4);
+        harness.pump();
+        assert_eq!(*log.borrow(), [("name".to_owned(), "<v1>!".to_owned())]);
+    });
+}
+
 /// Two fixed-width labels in a row.
 struct TwoInARow;
 

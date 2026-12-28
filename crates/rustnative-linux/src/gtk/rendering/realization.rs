@@ -32,7 +32,7 @@ use rustnative_core::{
 
 use super::controls;
 use super::styling::StyleSheet;
-use super::{NativeRegistry, unparent};
+use super::{HostObject, NativeRegistry, unparent};
 use crate::Error;
 use crate::gtk::layout_widget::{RnLayout, RnList, from_right, offset_of, scroll_to};
 use crate::gtk::measure::{GtkMeasurer, Prototypes};
@@ -210,6 +210,16 @@ impl Focus {
     }
 }
 
+/// Gives `object` the text of `node`: a registered mapper does, or
+/// `built_in`. Either writes for the framework, so what the widget says about
+/// it is muted: a mapper's text is never reported as the person's, as on
+/// Windows (L6-F21).
+fn write_text(object: &HostObject, node: &TreeNode, built_in: impl FnOnce()) {
+    object.quietly(|| {
+        crate::mappers::apply(&object.widget, node, MappedProperty::Text, built_in);
+    });
+}
+
 impl Renderer {
     pub(crate) fn new(window: rustnative_core::WindowId, styles: Rc<RefCell<StyleSheet>>) -> Self {
         Self {
@@ -345,10 +355,7 @@ impl Renderer {
                         made.push(node.id);
                         replaced = true;
                     } else if let Some(object) = self.registry.get(node.id) {
-                        let widget = object.widget.clone();
-                        crate::mappers::apply(&widget, node, MappedProperty::Text, || {
-                            controls::update(object, node);
-                        });
+                        write_text(object, node, || controls::update(object, node));
                         self.apply_appearance(node);
                     }
                 }
@@ -463,10 +470,7 @@ impl Renderer {
         let Some(object) = self.pool.get_mut(&key).map(|parked| parked.swap_remove(index)) else {
             return false;
         };
-        let widget = object.widget.clone();
-        crate::mappers::apply(&widget, node, MappedProperty::Text, || {
-            controls::update(&object, node);
-        });
+        write_text(&object, node, || controls::update(&object, node));
         self.registry.adopt(node.id, object);
         self.apply_appearance(node);
         true
@@ -476,7 +480,7 @@ impl Renderer {
         let object = controls::create(node, self.window)?;
         self.content_of(node.parent, window_root).append(&object.widget);
         // Created with its text; a registered mapper has its say now.
-        crate::mappers::apply(&object.widget, node, MappedProperty::Text, || {});
+        write_text(&object, node, || {});
         self.registry.insert(node.id, object);
         self.apply_appearance(node);
         Ok(())
