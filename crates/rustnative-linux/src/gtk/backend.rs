@@ -376,6 +376,7 @@ impl Backend {
         self.finished.set(true);
         self.queue.borrow_mut().clear();
         self.later.borrow_mut().clear();
+        super::rendering::controls::forget_typed();
         if let Ok(mut registry) = self.registry.try_borrow_mut() {
             registry.release_all();
         }
@@ -474,14 +475,16 @@ impl Backend {
         );
     }
 
-    /// Runs every queued item, unless work is already running (which will
-    /// drain the queue itself when it finishes).
+    /// Runs every queued item, each after what was typed before it, unless
+    /// work is already running (which will drain the queue itself when it
+    /// finishes).
     pub(crate) fn drain(&self) {
         if self.busy.get() {
             return;
         }
         loop {
-            let Some(work) = self.queue.borrow_mut().pop_front() else { break };
+            let typed = super::rendering::controls::next_typed();
+            let Some(work) = typed.or_else(|| self.queue.borrow_mut().pop_front()) else { break };
             if self.finished.get() {
                 // Nothing runs after the application ended; the queue is
                 // discarded with the backend.

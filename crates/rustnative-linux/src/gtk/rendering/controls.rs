@@ -28,6 +28,9 @@
 //! through [`HostObject::quietly`], so a component hears about what the
 //! person did and never about what it rendered.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
+
 use gtk::glib;
 use gtk::prelude::*;
 use rustnative_core::{
@@ -43,6 +46,27 @@ use crate::gtk::layout_widget::{RnControl, RnLayout, RnList};
 /// Reports `event` for `window` through the backend queue.
 fn report(window: WindowId, event: Event) {
     post(Work::Event(window, event));
+}
+
+thread_local! {
+    /// The multi-line fields the person has changed and no component has
+    /// heard of yet, in that order.
+    static TYPED: RefCell<VecDeque<(WindowId, NodeId, gtk::TextBuffer)>> =
+        const { RefCell::new(VecDeque::new()) };
+}
+
+/// The next change of a multi-line field that waits to be reported. The
+/// backend takes them before any other work: what the person did after typing
+/// (the click that saves it) finds the text already told.
+pub(crate) fn next_typed() -> Option<Work> {
+    let (window, target, buffer) = TYPED.with(|typed| typed.borrow_mut().pop_front())?;
+    let value = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+    Some(Work::Event(window, Event::TextChanged { target, value }))
+}
+
+/// Forgets what was typed in a run that is over.
+pub(crate) fn forget_typed() {
+    TYPED.with(|typed| typed.borrow_mut().clear());
 }
 
 /// What `node`, a container, does with content beyond its bounds; `None`
@@ -496,18 +520,24 @@ fn create_control(
             let buffer = view.buffer();
             // A replacement (a paste over a selection, `set_text`) is a
             // deletion and an insertion, each emitting `changed`; the person
-            // made one change, so one is reported, once the buffer settles.
-            let pending = std::rc::Rc::new(std::cell::Cell::new(false));
+            // made one change, so one is reported: once the buffer settles,
+            // or before whatever else happens ([`next_typed`]).
             let handler = buffer.connect_changed(crate::gtk::callbacks::callback!(
                 "text buffer changed",
                 Some(window),
                 || (),
                 move |buffer| {
-                    if pending.replace(true) {
+                    let waits = TYPED.with(|typed| {
+                        let mut typed = typed.borrow_mut();
+                        let waits = typed.iter().any(|(_, _, of)| of == buffer);
+                        if !waits {
+                            typed.push_back((window, id, buffer.clone()));
+                        }
+                        waits
+                    });
+                    if waits {
                         return;
                     }
-                    let buffer = buffer.downgrade();
-                    let pending = std::rc::Rc::clone(&pending);
                     glib::idle_add_local_full(
                         glib::Priority::HIGH_IDLE,
                         crate::gtk::callbacks::callback!(
@@ -515,12 +545,8 @@ fn create_control(
                             Some(window),
                             || glib::ControlFlow::Break,
                             move || {
-                                pending.set(false);
-                                if let Some(buffer) = buffer.upgrade() {
-                                    let value = buffer
-                                        .text(&buffer.start_iter(), &buffer.end_iter(), false)
-                                        .to_string();
-                                    report(window, Event::TextChanged { target: id, value });
+                                if let Some(backend) = crate::gtk::backend::current() {
+                                    backend.drain();
                                 }
                                 glib::ControlFlow::Break
                             }

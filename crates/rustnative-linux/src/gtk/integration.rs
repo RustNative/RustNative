@@ -1165,6 +1165,66 @@ impl Component for Fields {
     }
 }
 
+/// The text of a multi-line field is reported once it has settled, which was
+/// after the click that saves it, when that came first.
+#[test]
+fn what_is_typed_in_a_notes_field_is_heard_before_the_click_after_it() {
+    struct Notes {
+        text: String,
+        saved: Rc<RefCell<Vec<String>>>,
+    }
+    impl Component for Notes {
+        type Props = Rc<RefCell<Vec<String>>>;
+        type Message = ();
+        fn new(saved: Self::Props) -> Self {
+            Self { text: String::new(), saved }
+        }
+        fn props(&self) -> &Self::Props {
+            &self.saved
+        }
+        fn set_props(&mut self, saved: Self::Props) {
+            self.saved = saved;
+        }
+        fn view(&self) -> Node {
+            let notes = rustnative_core::Control::MultilineText { value: self.text.clone() };
+            Node::column("root", [Node::control("notes", notes), Node::button("save", "Save")])
+        }
+        fn update(&mut self, event: Event) {
+            match event {
+                Event::TextChanged { value, .. } => {
+                    self.text = value;
+                    self.saved.borrow_mut().push("a change".to_owned());
+                }
+                Event::Click { .. } => self.saved.borrow_mut().push(self.text.clone()),
+                _ => {}
+            }
+        }
+    }
+    on_gtk(|| {
+        let saved = Rc::default();
+        let mut application = Application::new(
+            Notes::new(Rc::clone(&saved)),
+            Window::new("Notes", Size::new(320, 240)),
+        );
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let view = harness
+            .expect_as::<gtk::ScrolledWindow>("notes")
+            .child()
+            .and_downcast::<gtk::TextView>()
+            .expect("a text view");
+        let save = harness.expect_as::<gtk::Button>("save");
+        // Both in one turn of the main loop, as when the person is quicker
+        // than a busy application.
+        view.buffer().insert_at_cursor("draft");
+        save.emit_clicked();
+        view.buffer().set_text("final");
+        save.emit_clicked();
+        harness.pump();
+        assert_eq!(*saved.borrow(), ["a change", "draft", "a change", "final"]);
+    });
+}
+
 /// L6-F21 on GTK: what a text mapper writes was reported as the person's, as
 /// the field was made and at each update.
 #[test]
