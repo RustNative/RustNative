@@ -11,8 +11,9 @@
 //! - **A message sent again** runs again, unless it has an idempotency key
 //!   ([`EdgeRequest::key`]): then it runs once, and a repeat gets the first
 //!   answer. See [below](#a-message-with-a-key).
-//!   - `503` means that no message took effect in the actor's storage: it may
-//!     be sent again.
+//!   - `503` means that the actor could not be read, or that a write was
+//!     refused. A message with a key did not run for this request; one without
+//!     may have stored a part. It may be sent again.
 //!   - `500` means that it ran and its reply cannot be written. The answer is
 //!     marked as one to a write that ran ([`EdgeAnswer::headers`]), so
 //!     `Endpoint::write` and the service worker do not send it again.
@@ -69,7 +70,8 @@
 //!   again; that is logged, and the answer that made room says
 //!   `x-rn-dedupe-forgot`.
 //! - **All that one message writes has to fit in one value of the host's
-//!   store.** A store that refuses it answers `503`, with the reason in the
+//!   store**, beside its reply and the list of the actor's keys (about 40 KB
+//!   when full). A store that refuses it answers `503`, with the reason in the
 //!   log, and nothing has happened, however often it is sent again. Without a
 //!   key each write is a value of its own.
 //! - An effect outside the actor's storage (a payment, a mail) can happen
@@ -333,6 +335,10 @@ async fn alarm<A: Actor>(
 ///   before it wrote.
 /// - A limit on the size of one value is a limit on what one such message can
 ///   write. The store must refuse a larger one, not shorten it.
+/// - What it takes inside a note it must also take by itself, under its own
+///   name: a copy that is refused for good stops the actor, which then answers
+///   `503` to every request, its alarm's too. A limit on the length of a name
+///   is such a limit: keep ids and keys below it.
 #[async_trait::async_trait]
 pub trait AlarmClock: Backend {
     /// The time `actor`'s alarm is set for, if it is due at `now`.

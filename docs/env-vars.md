@@ -89,6 +89,7 @@ only), or **test only** (a test helper compiled into the library).
 | `REMOTE_ADDR` | `rustnative-server/src/serverless.rs` | honoured: CGI/WAGI's request | The client's address. |
 | `HTTP_*` | `rustnative-server/src/serverless.rs` | honoured: CGI/WAGI's request headers | The request's headers. |
 | `HTTP_AUTHORIZATION` | `rustnative-durable/src/edge.rs` | honoured: CGI's request header | The request's credentials. |
+| `HTTP_IDEMPOTENCY_KEY` | `rustnative-durable/src/edge.rs` | honoured: CGI's request header | The key under which the request's message runs once. |
 | `RUSTNATIVE_LIMIT_DEADLINE_MS` | `rustnative-server/src/serverless.rs` | honoured: the host's limit, as it states it | How long a request may take, in milliseconds. |
 | `RUSTNATIVE_LIMIT_MEMORY_BYTES` | `rustnative-server/src/serverless.rs` | honoured: the host's limit, as it states it | How much memory a request may use. |
 | `RUSTNATIVE_LIMIT_RESPONSE_BYTES` | `rustnative-server/src/serverless.rs` | honoured: the host's limit, as it states it | How large an answer may be. |

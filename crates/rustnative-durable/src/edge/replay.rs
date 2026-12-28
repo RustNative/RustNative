@@ -155,7 +155,14 @@ async fn finish(
     }
     backend.note(actor, &done.key, Some(&encoded(&done.kept)?)).await?;
     for key in &done.forget {
-        backend.note(actor, key, None).await?;
+        // Not an error of the actor's: an answer that stays behind is given
+        // to a repeat, and a store that refuses only this would stop it.
+        if let Err(failure) = backend.note(actor, key, None).await {
+            rustnative_core::log::error(&format!(
+                "rustnative-durable: the answer kept for a forgotten key of actor {actor:?} stays \
+                 in the store ({failure})"
+            ));
+        }
     }
     record.done = None;
     backend.note(actor, RECORD, Some(&encoded(record)?)).await
@@ -228,28 +235,44 @@ mod tests {
     use crate::{Actor, ActorContext, Backend, Storage};
 
     /// A store that takes `left` more writes and then none (its process has
-    /// stopped), and no value larger than `largest`.
+    /// stopped), and no value larger than `largest`; `keeps` deletes nothing.
     struct Store {
         values: Mutex<BTreeMap<String, String>>,
         left: Mutex<usize>,
         largest: usize,
+        keeps: bool,
     }
 
     impl Store {
         fn new(largest: usize) -> Arc<Self> {
-            Arc::new(Self { values: Mutex::default(), left: Mutex::new(usize::MAX), largest })
+            let left = Mutex::new(usize::MAX);
+            Arc::new(Self { values: Mutex::default(), left, largest, keeps: false })
+        }
+
+        /// A store that refuses every delete.
+        fn keeping() -> Arc<Self> {
+            let (values, left) = (Mutex::default(), Mutex::new(usize::MAX));
+            Arc::new(Self { values, left, largest: usize::MAX, keeps: true })
         }
 
         /// This store as it is, taking `left` more writes.
         fn stopping_after(&self, left: usize) -> Arc<Self> {
             let values = Mutex::new(self.values.lock().unwrap().clone());
-            Arc::new(Self { values, left: Mutex::new(left), largest: self.largest })
+            Arc::new(Self {
+                values,
+                left: Mutex::new(left),
+                largest: self.largest,
+                keeps: self.keeps,
+            })
         }
 
         fn write(&self, key: String, value: Option<&str>) -> Result<(), StorageError> {
             let mut left = self.left.lock().unwrap();
             if *left == 0 {
                 return Err(StorageError("stopped".into()));
+            }
+            if self.keeps && value.is_none() {
+                return Err(StorageError("this store deletes nothing".into()));
             }
             if value.is_some_and(|value| value.len() > self.largest) {
                 return Err(StorageError("the value is too large".into()));
@@ -402,6 +425,20 @@ mod tests {
             assert_eq!(message(&store, "tea", Some(key)).status, 400, "{key:?}");
         }
         assert_eq!(store.count("one tea"), 3);
+    }
+
+    #[test]
+    fn a_store_that_does_not_delete_does_not_stop_the_actor() {
+        let store = Store::keeping();
+        for number in 0..=KEYS {
+            message(&store, "tea", Some(&number.to_string()));
+        }
+        // The first key is forgotten, and its answer is still there.
+        let next = message(&store, "tea", None);
+        assert_eq!((next.status, next.body), (200, (KEYS + 2).to_string()));
+        let again = message(&store, "tea", Some("0"));
+        assert_eq!((again.status, again.body.as_str()), (200, "1"));
+        assert_eq!(header(&again, REPLAYED), Some("1"));
     }
 
     /// Leaves a task behind that goes on writing.
