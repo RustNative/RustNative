@@ -14,7 +14,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use rustnative_core::{
     Application, Component, ComponentContext, Event, Lifecycle, MemoryStateStore, Node, Persisted,
-    Platform as _, Services, Size, StateStore as _, Window, WindowId,
+    Platform as _, Services, Size, StateStore as _, Window, WindowId, WindowPresentation,
 };
 
 use super::testing::{CHILD_LIMIT, Harness, on_gtk, pump_until};
@@ -709,6 +709,76 @@ fn a_window_opens_where_it_was_closed() {
                 super::lifecycle::x11_position(&window) == Some((x, y))
             });
         }
+    });
+}
+
+/// Writes down how its window is presented.
+struct Presented {
+    seen: Rc<RefCell<Vec<WindowPresentation>>>,
+}
+
+impl Component for Presented {
+    type Props = Rc<RefCell<Vec<WindowPresentation>>>;
+    type Message = ();
+    fn new(seen: Self::Props) -> Self {
+        Self { seen }
+    }
+    fn props(&self) -> &Self::Props {
+        &self.seen
+    }
+    fn set_props(&mut self, seen: Self::Props) {
+        self.seen = seen;
+    }
+    fn view(&self) -> Node {
+        Node::label("presented", "presented")
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::WindowStateChanged { state, .. } = event {
+            self.seen.borrow_mut().push(state);
+        }
+    }
+}
+
+// Minimizing a window does not resize it, and only a resize was looked at.
+// The private X server has no window manager, so the test says what one
+// says: `_NET_WM_STATE` on the window.
+#[test]
+fn a_window_hears_that_it_is_minimized_and_that_it_is_back() {
+    use WindowPresentation::{Maximized, Minimized, Normal};
+    if std::env::var("RUSTNATIVE_PRIVATE_X").as_deref() != Ok("1") {
+        crate::skip::skip("needs the private X server (tools/linux-session.sh xvfb)");
+        return;
+    }
+    on_gtk(|| {
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let mut application = Application::new(
+            Presented::new(Rc::clone(&seen)),
+            Window::new("Presented", Size::new(240, 120)),
+        );
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let window = harness.gtk_window(WindowId::PRIMARY).expect("the window");
+        let hears = |states: &[&std::ffi::CStr], expected: &[WindowPresentation]| {
+            seen.borrow_mut().clear();
+            super::lifecycle::say_x11_state(&window, states);
+            pump_until("the window to hear of its state", SOON, || {
+                harness.pump();
+                seen.borrow().len() >= expected.len()
+            });
+            super::testing::pump_for(Duration::from_millis(50));
+            // A frame that goes with a maximized window's border resizes it,
+            // and a resize tells the state once more.
+            let mut heard = seen.borrow().clone();
+            heard.dedup();
+            assert_eq!(heard, expected, "{states:?}");
+        };
+        let hidden = c"_NET_WM_STATE_HIDDEN";
+        let maximized = [c"_NET_WM_STATE_MAXIMIZED_VERT", c"_NET_WM_STATE_MAXIMIZED_HORZ"];
+        hears(&[hidden], &[Minimized]);
+        hears(&[], &[Normal]);
+        hears(&maximized, &[Maximized]);
+        hears(&[maximized[0], maximized[1], hidden], &[Minimized]);
+        hears(&maximized, &[Maximized]);
     });
 }
 

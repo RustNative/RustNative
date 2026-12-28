@@ -52,6 +52,9 @@ pub(crate) enum Work {
     Resume(WindowId),
     /// A window's content area changed size.
     Resized(WindowId, Size),
+    /// The desktop minimized, maximized or restored a window, or gave it the
+    /// whole screen.
+    PresentationChanged(WindowId),
     /// The person asked to close a window.
     CloseRequested(WindowId),
     /// A window's native object is gone.
@@ -110,6 +113,7 @@ impl std::fmt::Debug for Work {
             Self::Pump(window) => write!(f, "Pump({window:?})"),
             Self::Resume(window) => write!(f, "Resume({window:?})"),
             Self::Resized(window, size) => write!(f, "Resized({window:?}, {size:?})"),
+            Self::PresentationChanged(window) => write!(f, "PresentationChanged({window:?})"),
             Self::CloseRequested(window) => write!(f, "CloseRequested({window:?})"),
             Self::Destroyed(window) => write!(f, "Destroyed({window:?})"),
             Self::Lifecycle(lifecycle) => write!(f, "Lifecycle({lifecycle:?})"),
@@ -495,6 +499,7 @@ impl Backend {
             | Work::Pump(window)
             | Work::Resume(window)
             | Work::Resized(window, _)
+            | Work::PresentationChanged(window)
             | Work::CloseRequested(window)
             | Work::Destroyed(window)
             | Work::Key { window, .. }

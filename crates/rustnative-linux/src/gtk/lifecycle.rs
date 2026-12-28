@@ -362,6 +362,32 @@ pub(super) fn x11_position(window: &gtk::Window) -> Option<(i32, i32)> {
     (translated != 0).then_some((x, y))
 }
 
+/// Says of `window` what a window manager says: that it is in `states`
+/// (`_NET_WM_STATE`), and in no other.
+#[cfg(test)]
+pub(super) fn say_x11_state(window: &gtk::Window, states: &[&std::ffi::CStr]) {
+    let (display, xid) = x11(window).expect("a window on X11");
+    // SAFETY: a live display and window; `atoms` outlives the call, which
+    // copies its `atoms.len()` elements of format 32, a C `long` each, as
+    // `Atom` is.
+    super::x11::request(&display, |display| unsafe {
+        let atom = |name: &std::ffi::CStr| {
+            x11::xlib::XInternAtom(display, name.as_ptr(), x11::xlib::False)
+        };
+        let atoms: Vec<x11::xlib::Atom> = states.iter().map(|name| atom(name)).collect();
+        x11::xlib::XChangeProperty(
+            display,
+            xid,
+            atom(c"_NET_WM_STATE"),
+            x11::xlib::XA_ATOM,
+            32,
+            x11::xlib::PropModeReplace,
+            atoms.as_ptr().cast(),
+            i32::try_from(atoms.len()).expect("a few states"),
+        )
+    });
+}
+
 /// Saves `window`'s placement in `store`; called as the primary window
 /// closes. A store that panics is one that refuses, as wherever core writes
 /// to it: the window still goes.

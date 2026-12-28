@@ -76,7 +76,9 @@ Hidden means:
 - a node marked `hidden`, such as the screens under the top one of a
   `NavigationStack`, or non-selected tabs;
 - a minimized window (`WindowStateChanged` to `Minimized`, which the
-  application turns into `ComponentTree::set_backgrounded`).
+  application turns into `ComponentTree::set_backgrounded`). A Wayland
+  compositor does not say that it minimized a window, so there nothing is
+  suspended for it.
 
 Each task states what suspension means for it:
 

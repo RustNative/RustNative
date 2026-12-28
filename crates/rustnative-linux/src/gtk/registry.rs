@@ -56,6 +56,8 @@ pub(crate) struct WindowRuntime {
     pub(crate) renderer: Renderer,
     /// The content size the tree is laid out at.
     pub(crate) size: Size,
+    /// How the application was last told the window is presented.
+    presentation: WindowPresentation,
     /// The window this one is modal to, if any.
     pub(crate) modal_parent: Option<WindowId>,
     /// Whether a placement may be stored that could not be read: this
@@ -376,6 +378,7 @@ impl WindowRegistry {
                 self.pump(window)?;
             }
             Work::Resized(window, size) => self.resized(window, size)?,
+            Work::PresentationChanged(window) => self.presentation_changed(window)?,
             Work::CloseRequested(window) => self.close_requested(window)?,
             Work::Destroyed(window) => {
                 // Usually this backend's own `destroy`, whose window has
@@ -575,6 +578,7 @@ impl WindowRegistry {
         runtime.size = size;
         let presentation =
             runtime.window.as_ref().map_or(WindowPresentation::Normal, presentation_of);
+        runtime.presentation = presentation;
         self.with_application(|application| {
             application.dispatch_to_window(window, Event::WindowResized { window, size });
             application.dispatch_to_window(
@@ -587,6 +591,17 @@ impl WindowRegistry {
         self.render(window)?;
         self.relayout(window)?;
         self.after_change(window)
+    }
+
+    /// Tells `window` how it is presented now, if that is news: a window that
+    /// is minimized, or comes back at the size it had, is not resized.
+    fn presentation_changed(&mut self, window: WindowId) -> Result<(), Error> {
+        let Some(runtime) = self.windows.get_mut(&window) else { return Ok(()) };
+        let state = runtime.window.as_ref().map_or(WindowPresentation::Normal, presentation_of);
+        if std::mem::replace(&mut runtime.presentation, state) == state {
+            return Ok(());
+        }
+        self.dispatch(window, Event::WindowStateChanged { window, state })
     }
 
     fn close_requested(&mut self, window: WindowId) -> Result<(), Error> {
@@ -851,6 +866,25 @@ impl WindowRegistry {
                 || (),
                 move |_| post_later(Work::ScaleChanged(id))
             ));
+            // The surface is made as the window is realized, and tells what
+            // the desktop does with it.
+            window.connect_realize(crate::gtk::callbacks::callback!(
+                "window realize",
+                None,
+                || (),
+                move |window| {
+                    let Some(surface) = window.surface() else { return };
+                    surface.connect_notify_local(
+                        Some("state"),
+                        crate::gtk::callbacks::callback!(
+                            "surface state",
+                            None,
+                            || (),
+                            move |_, _| post_later(Work::PresentationChanged(id))
+                        ),
+                    );
+                }
+            ));
             window.connect_close_request(crate::gtk::callbacks::callback!(
                 "connect_close_request",
                 None,
@@ -890,6 +924,7 @@ impl WindowRegistry {
             root,
             renderer: Renderer::new(id, Rc::clone(&self.styles)),
             size,
+            presentation: WindowPresentation::Normal,
             modal_parent,
             placement_unread,
             wake_pending: Arc::clone(&wake_pending),
@@ -994,18 +1029,19 @@ impl WindowRegistry {
     }
 }
 
-/// A window's presentation, read from GTK.
+/// A window's presentation, read from GTK. One that is minimized is still
+/// said to be maximized, which it is again when it comes back.
 fn presentation_of(window: &gtk::Window) -> WindowPresentation {
-    if window.is_fullscreen() {
-        WindowPresentation::Fullscreen
-    } else if window.is_maximized() {
-        WindowPresentation::Maximized
-    } else if window
+    if window
         .surface()
         .and_downcast::<gtk::gdk::Toplevel>()
         .is_some_and(|toplevel| toplevel.state().contains(gtk::gdk::ToplevelState::MINIMIZED))
     {
         WindowPresentation::Minimized
+    } else if window.is_fullscreen() {
+        WindowPresentation::Fullscreen
+    } else if window.is_maximized() {
+        WindowPresentation::Maximized
     } else {
         WindowPresentation::Normal
     }
