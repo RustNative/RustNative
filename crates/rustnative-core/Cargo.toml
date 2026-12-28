@@ -56,6 +56,11 @@ zeroize = { version = "1.9", default-features = false, features = ["alloc"] }
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1.1.6", default-features = false, features = ["std", "fs", "process"] }
 
+# What std lacks to give a new file on Windows the access list of the one it
+# replaces (`fs::access`): the core has no unsafe code of its own.
+[target.'cfg(windows)'.dependencies]
+rustnative-file-access.workspace = true
+
 [features]
 # The markup syntax (`rsx!`, and `.rsx` files, which lower to it). On by
 # default so it is not a second-class opt-in; a feature so a constrained

@@ -1,0 +1,21 @@
+[package]
+name = "rustnative-file-access"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Part of Rust Native's core, not for applications: creates a file on Windows with the access list of the one it replaces"
+repository.workspace = true
+homepage.workspace = true
+readme.workspace = true
+exclude.workspace = true
+keywords = ["windows", "acl", "file", "permissions", "framework"]
+categories = ["filesystem", "os::windows-apis"]
+
+[lints]
+workspace = true
+
+# Its own few features, not the workspace's list: a server on Windows has the
+# core, and with it this crate, but none of the backend's.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = ">=0.59, <=0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Storage_FileSystem"] }

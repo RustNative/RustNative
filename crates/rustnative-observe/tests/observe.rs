@@ -900,9 +900,47 @@ fn a_replaced_log_keeps_its_permissions_and_a_link_is_not_replaced() {
     let mode =
         |path: &std::path::Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     let modes = (mode(&path), mode(&old));
+    // As a process leaves it that stops before it makes the new file.
+    std::fs::remove_file(&path).unwrap();
+    drop(FileExporter::open(&path, 300).unwrap());
+    let next = mode(&path);
     std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(next, 0o600, "made after the full one was moved");
     assert!(kept && !moved, "the link is written through, not moved");
     assert_eq!(modes, (0o600, 0o600));
+}
+
+// U48 review L1: on Windows a log's own access list stays with its name.
+#[cfg(windows)]
+#[test]
+fn a_replaced_log_keeps_its_access_list() {
+    let directory = std::env::temp_dir().join(format!("rn-observe-list-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let path = directory.join("app.log");
+    std::fs::write(&path, "").unwrap();
+    let icacls = |arguments: &[&str]| {
+        let output = std::process::Command::new("icacls").arg(&path).args(arguments).output();
+        String::from_utf8_lossy(&output.unwrap().stdout).into_owned()
+    };
+    // Its owner alone, by an entry of its own.
+    let list = icacls(&["/inheritance:r", "/grant:r", "*S-1-3-4:F"]);
+    let old = icacls(&[]);
+    let telemetry = Telemetry::granted();
+    let file = FileExporter::open(&path, 300).unwrap();
+    let tracer = Tracer::new("app", &telemetry, vec![Box::new(file)]);
+    for _ in 0..10 {
+        tracer.log(Level::Info, "a line", &[], None);
+    }
+    drop(tracer);
+    let (new, moved) = (icacls(&[]), directory.join("app.log.1").exists());
+    // As a process leaves it that stops before it makes the new file.
+    std::fs::remove_file(&path).unwrap();
+    drop(FileExporter::open(&path, 300).unwrap());
+    let next = icacls(&[]);
+    std::fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(next, old, "made after the full one was moved");
+    assert!(moved, "the log was full: {list}");
+    assert_eq!(new, old);
 }
 
 #[test]

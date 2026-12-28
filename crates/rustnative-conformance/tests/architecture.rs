@@ -449,6 +449,26 @@ const CORE_FORBIDDEN: [&str; 10] = [
     "rustnative-web",
 ];
 
+/// The core's own few calls of an operating system: this crate, on this
+/// target, for the core alone.
+const CORE_CALLS: (&str, &str) = ("rustnative-file-access", "cfg(windows)");
+
+/// Every package but the core that depends on [`CORE_CALLS`].
+fn core_calls_violations(meta: &Value) -> Vec<String> {
+    let packages = meta["packages"].as_array().unwrap();
+    packages
+        .iter()
+        .filter(|package| package["name"] != "rustnative-core")
+        .filter(|package| {
+            let mut dependencies = package["dependencies"].as_array().unwrap().iter();
+            dependencies.any(|dependency| dependency["name"] == CORE_CALLS.0)
+        })
+        .map(|package| {
+            format!("2.4: {} is for the core alone, not {}", CORE_CALLS.0, package["name"])
+        })
+        .collect()
+}
+
 fn core_dependency_violations(meta: &Value) -> Vec<String> {
     let mut bad = Vec::new();
     for (name, target) in deps_of(meta, "rustnative-core") {
@@ -459,6 +479,10 @@ fn core_dependency_violations(meta: &Value) -> Vec<String> {
         // only.
         if ["libc", "rustix"].contains(&name.as_str()) && target.as_deref() != Some("cfg(unix)") {
             bad.push(format!("2.4: rustnative-core depends on {name} beyond Unix ({target:?})"));
+        }
+        // What `std` lacks to keep a replaced file's access list.
+        if name == CORE_CALLS.0 && target.as_deref() != Some(CORE_CALLS.1) {
+            bad.push(format!("2.4: rustnative-core depends on {name} beyond Windows ({target:?})"));
         }
     }
     bad
@@ -483,6 +507,8 @@ fn backend_dependency_violations(meta: &Value, backends: &[&str]) -> Vec<String>
 fn principle_2_4_the_core_depends_on_no_backend_and_no_os_binding() {
     let bad = core_dependency_violations(&metadata());
     assert!(bad.is_empty(), "{bad:#?}");
+    let bad = core_calls_violations(&metadata());
+    assert!(bad.is_empty(), "{bad:#?}");
 }
 
 #[test]
@@ -496,7 +522,7 @@ fn no_backend_depends_on_another_backend() {
 /// The core's files that may branch on the host: the filesystem's
 /// permission and replace semantics, through `std`, which one module owns
 /// (Task 1.11).
-const CORE_OS_FILES: [&str; 1] = ["fs.rs"];
+const CORE_OS_FILES: [&str; 2] = ["fs.rs", "fs/access.rs"];
 const PLATFORM_CFGS: [&str; 4] = ["target_os", "target_family", "windows", "unix"];
 
 fn names_platform(stream: &TokenStream) -> bool {
@@ -1245,7 +1271,16 @@ fn every_check_rejects_the_canary() {
     expect(
         "the core's dependencies",
         &core_dependency_violations(&meta),
-        &["must not depend on windows-sys", "libc beyond Unix"],
+        &[
+            "must not depend on windows-sys",
+            "libc beyond Unix",
+            "rustnative-file-access beyond Windows",
+        ],
+    );
+    expect(
+        "the core's own calls",
+        &core_calls_violations(&meta),
+        &["for the core alone, not \"rustnative-linux\""],
     );
     expect(
         "backend dependencies",

@@ -342,6 +342,7 @@ contract it is held to.
 | Crate | What it owns |
 |---|---|
 | `rustnative-core` | the portable runtime: components, identity, the tree and its diff, layout, styling, the scheduler, the environment, capabilities, service contracts, accessibility, animation, input, inspection — no operating-system code |
+| `rustnative-file-access` | the few Windows calls the core needs so that a replaced file keeps its access list; not for applications |
 | `rustnative-types` | the `no_std` value types every layer passes around (geometry, colour, scalars) |
 | `rustnative-markup`, `rustnative-macros` | the markup grammar once, and `rsx!`, `classes!`, `styles!` over it |
 | `rustnative-style` | the style vocabulary, the Tailwind v4.1.13 utility table, `app.css`, and every backend's capability table and unit mapping |

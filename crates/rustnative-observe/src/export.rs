@@ -356,8 +356,10 @@ impl Exporter for StdoutExporter {
 ///   `lost()` tell of them, so ask before you drop the exporter.
 /// - **Only a regular file is replaced.** A link, a device or a pipe
 ///   (`/dev/stdout`) is written to without a limit.
-/// - **The new file has the old one's permissions**, not its owner or an
-///   access list set on the file itself.
+/// - **The new file allows who the old one allowed** to read and write it,
+///   from its first moment ([`rustnative_core::fs::create_log`]). Where that
+///   cannot be kept, there is no new file, and lines are lost. So does one
+///   that [`Self::open`] makes where only the file beside it is there.
 /// - **When the file beside it cannot be replaced**, a full file takes no
 ///   more lines, and they are lost: the limit holds.
 /// - **One exporter to a file**: a second one is refused while the first
@@ -465,6 +467,30 @@ fn appending() -> OpenOptions {
     options
 }
 
+/// The file beside the log at `path` that holds the lines before.
+fn beside(path: &Path) -> PathBuf {
+    let mut full = path.to_path_buf().into_os_string();
+    full.push(".1");
+    full.into()
+}
+
+/// Opens the log at `path`, or makes it. A process may have moved the full one
+/// away and stopped before it made the next: the full one says then who may
+/// read and write the new one.
+fn open_log(path: &Path) -> io::Result<File> {
+    let full = beside(path);
+    let is = |path: &Path| std::fs::symlink_metadata(path).map(|entry| entry.file_type().is_file());
+    let missing = is(path).is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+    if missing && is(&full).unwrap_or(false) {
+        match rustnative_core::fs::create_log(path, &appending().open(full)?) {
+            // Made by another process meanwhile.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            made => return made,
+        }
+    }
+    appending().create(true).open(path)
+}
+
 struct LogFile {
     file: File,
     /// None for what is not a regular file: a terminal has many writers.
@@ -558,24 +584,16 @@ impl LogFile {
         match std::fs::symlink_metadata(&self.path) {
             Ok(entry) if !entry.file_type().is_file() => return Ok(()),
             Ok(_) => {
-                let mut full = self.path.clone().into_os_string();
-                full.push(".1");
-                std::fs::rename(&self.path, full)?;
+                std::fs::rename(&self.path, beside(&self.path))?;
             }
             // Already moved, by a call that then could not make the new file.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
-        let permissions = self.file.metadata()?.permissions();
-        // A new file or none: nothing put there meanwhile is followed.
-        let file = appending().create_new(true).open(&self.path)?;
-        if let Err(error) = file.set_permissions(permissions) {
-            // Gone again, so that the next line tries once more, and does
-            // not move an empty file over the full one.
-            std::fs::remove_file(&self.path).ok();
-            return Err(error);
-        }
-        self.file = file;
+        // A new file or none: nothing put there meanwhile is followed. Where
+        // it fails, there is none, so that the next line tries once more,
+        // and does not move an empty file over the full one.
+        self.file = rustnative_core::fs::create_log(&self.path, &self.file)?;
         self.lines.written = 0;
         self.lines.torn = false;
         Ok(())
@@ -615,8 +633,8 @@ impl FileExporter {
     ///
     /// # Errors
     ///
-    /// The file cannot be opened, another exporter has it, or the system gave
-    /// no thread.
+    /// The file cannot be opened, or not be made as open as the full one beside
+    /// it, another exporter has it, or the system gave no thread.
     pub fn open(path: impl AsRef<Path>, max_bytes: u64) -> io::Result<Self> {
         let path = path.as_ref().to_path_buf();
         // Claimed before it is opened, which makes it: another process may be
@@ -629,7 +647,7 @@ impl FileExporter {
             let claim = Claim::new(place.clone())?;
             Some((lock_beside(&place)?, claim))
         };
-        let file = appending().create(true).open(&path)?;
+        let file = open_log(&path)?;
         let entry = file.metadata()?;
         let written = entry.len();
         // An earlier process may have stopped inside a line.

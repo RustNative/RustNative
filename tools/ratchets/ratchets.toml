@@ -73,7 +73,7 @@ raw_catch = 0
 
 [crates."rustnative-core"]
 unsafe = 1
-allow = 34
+allow = 35  # replace-access: `fs::access` has one signature for every system, also where nothing can fail
 allow_bare = 0
 expect_attr = 33  # U36: `log::standard_error` has nowhere to say that stderr cannot be written
 unwrap = 13
@@ -113,6 +113,17 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 5
+raw_catch = 0
+
+[crates."rustnative-file-access"]
+unsafe = 8  # the calls of `src/system.rs`, and its docs' words on them: the crate is there so that the core has none
+allow = 1  # a conversion that one version of windows-sys needs and another does not
+allow_bare = 0
+expect_attr = 1  # taking the read-only attribute from a file, to remove it
+unwrap = 0
+expect = 0
+panic = 0
+let_ignore = 0
 raw_catch = 0
 
 [crates."rustnative-headless"]

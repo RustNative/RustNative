@@ -65,7 +65,8 @@ it writes nothing, not even to standard output.
     `FileExporter::open(path, max_bytes)` replaces a full file and keeps the
     one before as `<path>.1`; `lost()` counts what it could not write. Only
     a regular file is replaced: a link or `/dev/stdout` grows without a
-    limit. The new file has the old one's permissions. A
+    limit. The new file allows who the old one allowed to read and write it
+    (its mode, owner, group and access list, as `rustnative_core::fs` says). A
     second exporter on a file is refused, whichever process has it open:
     give each a file of its own. An empty `<path>.lock` beside the file says
     that it is in use, and stays there. It belongs to the user who ran the

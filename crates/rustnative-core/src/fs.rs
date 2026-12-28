@@ -19,13 +19,38 @@
 //! to NTFS's journal. A crash at any moment leaves the old file or the new
 //! one.
 //!
-//! The temporary file is created readable by its owner only (`0600` on
-//! Unix) and written and flushed so; only then, before the rename makes it
-//! visible, is it given its final mode: the old file's, or for a new file
-//! what `std::fs::write` gives one (`0666` less the umask). So the new
-//! contents are never readable by more people than the final file allows.
-//! [`write_atomic_private`] keeps the result owner-only whatever the old
-//! file allowed.
+//! # Who may read and write it
+//!
+//! A file that replaces another allows who the old one allowed; a new file
+//! gets what `std::fs::write` gives one. The new contents are at no moment
+//! open to more people than that, and where the old file's access cannot be
+//! read or kept, the write fails and the old file stays. What is kept:
+//!
+//! - **On Unix**, the temporary file is owner-only (`0600`) until it is
+//!   written. Then it gets the old file's mode, its group, and its owner
+//!   where the process may set them. A file of another person becomes the
+//!   writer's, and loses its set-user-id and set-group-id bits. A group
+//!   that cannot be set leaves its rights cut down to those everybody else
+//!   has.
+//! - **On Linux**, the POSIX access list too. The default list of the
+//!   folder counts for a new file alone.
+//! - **On Windows**, the temporary file is created with the old file's
+//!   access list, integrity label and attributes, and with its owner where
+//!   the process may set it. Where the system makes another list of it (a
+//!   share, another file system), the write goes on only if that allows
+//!   nobody more. An encrypted file is replaced by an encrypted one or not
+//!   at all.
+//! - **Not kept**: access lists of macOS and of NFS version 4, and other
+//!   extended attributes. An entry of such a list that refuses somebody is
+//!   lost with it. On a Windows domain's file server, a central access
+//!   policy and the resource attributes a condition may name are not looked
+//!   at: the new file has those its folder hands down.
+//!
+//! The old file is looked at once, before the new one is written. Whoever
+//! changes its access in between has to do it again.
+//!
+//! [`write_atomic_private`] keeps the result owner-only on Unix whatever
+//! the old file allowed.
 //!
 //! # Private files
 //!
@@ -62,7 +87,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime};
 
+use access::Access;
+
 use crate::lock::Lock;
+
+mod access;
 
 /// The extension of a temporary file [`write_atomic`] has not committed yet.
 pub(crate) const TEMPORARY_EXTENSION: &str = "tmp";
@@ -136,19 +165,21 @@ pub(crate) fn rename(from: &Path, to: &Path) -> io::Result<()> {
 /// Replaces the file at `path` with `bytes`, atomically (see the
 /// [module documentation](self)).
 ///
-/// The new file keeps the old one's permissions; a file that did not exist
-/// gets what `std::fs::write` would give it (`0666` less the umask). A
-/// symbolic link at `path` is followed, so the file it names is replaced
-/// and the link stays. A crash can leave a temporary file
-/// (`.<name>.<process>-<n>.tmp`) beside the destination; nothing reads it, and
-/// [`sweep_abandoned`] removes it.
+/// The new file allows who the old one allowed to read and write it, as the
+/// module documentation says; a file that did not exist gets what
+/// `std::fs::write` would give it. A symbolic link at `path` is followed, so
+/// the file it names is replaced and the link stays. A crash can leave a
+/// temporary file (`.<name>.<process>-<n>.tmp`) beside the destination;
+/// nothing reads it, and [`sweep_abandoned`] removes it.
 ///
 /// # Errors
 ///
-/// The temporary file could not be created, written, flushed, or renamed
-/// (the destination is then untouched), or the rename could not be
-/// flushed (the new contents are in place but may not survive a power
-/// loss).
+/// Who may read and write the old file could not be told, or not be kept
+/// ([`io::ErrorKind::PermissionDenied`]), or the temporary file could not be
+/// created, written, flushed, or renamed (the destination is then
+/// untouched, unless a share renamed it and its answer was lost), or the
+/// rename could not be flushed (the new contents are in place but may not
+/// survive a power loss).
 ///
 /// # Example
 ///
@@ -177,8 +208,9 @@ pub fn write_atomic_timed(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<Op
 
 /// [`write_atomic`] for a secret (a signing key, a token): the new file is
 /// readable and writable by its owner only (`0600` on Unix) even when the
-/// old one allowed more. On Windows a file takes its folder's access list,
-/// as with [`write_atomic`]; keep secrets under the user's own profile.
+/// old one allowed more. On Windows it allows who the old file allowed, and
+/// a new one takes its folder's access list, as with [`write_atomic`]; keep
+/// secrets under the user's own profile.
 ///
 /// Used for persisted component state, which can hold what the person
 /// typed. It is also what a writer of keys or tokens should call that may
@@ -321,21 +353,52 @@ fn locked(_: &Path) -> io::Result<Option<File>> {
     Err(io::ErrorKind::Unsupported.into())
 }
 
-/// Writes `bytes` into the temporary `file` while it is owner-only, gives
-/// it its final mode only then, before the rename makes it visible, and
-/// flushes it. It owns the file, so the file is closed when it returns,
-/// before the rename (a `drop` is no call at all where `File` holds
-/// nothing, the browser's, and clippy refuses one there).
+/// Creates the empty log file at `path`, opened to append, for the one at
+/// `old` that is full and was moved away: it allows who that one allows, as
+/// [`write_atomic`]'s new file does, from its first moment. On Windows
+/// others may read, rename and delete it while it is open, but not write to
+/// it.
+///
+/// # Errors
+///
+/// There is a file at `path`, it cannot be created, or who may read and
+/// write `old` could not be told or not be kept.
+///
+/// # Example
+///
+/// ```
+/// let folder = std::env::temp_dir();
+/// let (path, full) = (folder.join("rustnative-log-example"), folder.join("rustnative-log-example.1"));
+/// let old = std::fs::File::options().append(true).create(true).open(&full)?;
+/// let new = rustnative_core::fs::create_log(&path, &old)?;
+/// assert_eq!(new.metadata()?.len(), 0);
+/// # drop((old, new));
+/// # std::fs::remove_file(path)?;
+/// # std::fs::remove_file(full)?;
+/// # Ok::<(), std::io::Error>(())
+/// ```
+pub fn create_log(path: impl AsRef<Path>, old: &std::fs::File) -> io::Result<std::fs::File> {
+    Access::of(old)?.create_log(path.as_ref())
+}
+
+/// Writes `bytes` into the temporary `file`, gives it its final access only
+/// then, before the rename makes it visible, and flushes it.
 fn fill(
-    mut file: File,
+    file: &mut std::fs::File,
     temporary: &Path,
     bytes: &[u8],
-    permissions: Option<std::fs::Permissions>,
+    access: &Access,
 ) -> io::Result<()> {
     file.write_all(bytes)?;
     note("write", temporary);
-    if let Some(permissions) = permissions {
-        file.set_permissions(permissions)?;
+    access.give(file)?;
+    if cfg!(windows) {
+        // Windows promises the time of the last write only once the file is
+        // closed, which comes after the write has told it. A time that was
+        // set stays. Without one, the next save may ask about a change that
+        // was its own.
+        let modified = file.metadata().and_then(|metadata| metadata.modified());
+        modified.and_then(|modified| file.set_modified(modified)).ok();
     }
     file.sync_all()?;
     note("flush", temporary);
@@ -352,49 +415,38 @@ fn write(path: &Path, bytes: &[u8], private: bool) -> io::Result<Option<SystemTi
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "the path names no file"))?;
-    let (temporary, file) = create_temporary(&directory, name)?;
-    let written = fill(file, &temporary, bytes, final_permissions(&path, private));
-    // Of the closed temporary file, which no one else writes; the rename
-    // keeps it.
-    let modified = std::fs::metadata(&temporary).and_then(|metadata| metadata.modified()).ok();
+    let access = Access::for_replacing(&path, &directory, private)?;
+    let (temporary, mut file) = create_temporary(&directory, name, &access)?;
+    let written = fill(&mut file, &temporary, bytes, &access);
+    // Of the file itself, written and flushed: whoever puts another there
+    // meanwhile does not change it, and the rename keeps it.
+    let modified = file.metadata().and_then(|metadata| metadata.modified()).ok();
     if let Err(error) = written.and_then(|()| rename(&temporary, &path)) {
-        #[expect(
-            clippy::let_underscore_must_use,
-            reason = "the write or rename already failed and that error is returned; a temporary file left behind is a stray, not a loss"
-        )]
-        let _ = std::fs::remove_file(&temporary);
+        discard(&file, &temporary);
         return Err(error);
     }
-    sync_rename(&directory, &path).map(|()| modified)
+    sync_rename(file, &directory, &path).map(|()| modified)
 }
 
-/// The mode the new file gets: the old file's, or for a new file what
-/// `std::fs::write` would give it (`0666` less the umask) — owner-only
-/// when `private`.
-#[cfg(unix)]
-#[allow(
-    clippy::unnecessary_wraps,
-    reason = "one signature for both platforms; on Windows there can be nothing to set"
-)]
-fn final_permissions(path: &Path, private: bool) -> Option<std::fs::Permissions> {
-    use std::os::unix::fs::PermissionsExt as _;
-    let mode = if private {
-        0o600
-    } else {
-        std::fs::metadata(path)
-            .map_or_else(|_| 0o666 & !umask(), |existing| existing.permissions().mode())
-    };
-    Some(std::fs::Permissions::from_mode(mode))
+/// Removes the temporary file of a write that failed. Its access list may
+/// not let this process delete it, but the handle that made it does.
+///
+/// The handle follows the file through a rename. One that took place, and of
+/// which only the answer was lost (a share), has made it the document, and
+/// the old one is gone: so it is removed only while its own name is there.
+#[cfg(windows)]
+fn discard(file: &std::fs::File, temporary: &Path) {
+    if std::fs::symlink_metadata(temporary).is_ok() {
+        // The write has failed and says so; a temporary file left behind is
+        // a stray, not a loss.
+        rustnative_file_access::remove(file).ok();
+    }
 }
 
-/// Windows: a file takes its folder's access list; only the old file's
-/// read-only attribute carries over. `None` leaves the temporary file's.
-#[cfg(not(unix))]
-fn final_permissions(path: &Path, private: bool) -> Option<std::fs::Permissions> {
-    (!private)
-        .then(|| std::fs::metadata(path).ok())
-        .flatten()
-        .map(|existing| existing.permissions())
+#[cfg(not(windows))]
+fn discard(_: &std::fs::File, temporary: &Path) {
+    // As above.
+    std::fs::remove_file(temporary).ok();
 }
 
 /// The process's umask, read once from the mode a probe file is created
@@ -429,12 +481,13 @@ fn destination(path: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// A new file `.<name>.<process>-<count>.tmp` in `directory`, owner-only,
-/// never one that already exists: two writers of one destination, in one
-/// process or two, never share a temporary file.
+/// A new file `.<name>.<process>-<count>.tmp` in `directory`, open to nobody
+/// whom `access` does not allow, never one that already exists: two writers
+/// of one destination, in one process or two, never share a temporary file.
 fn create_temporary(
     directory: &Path,
     name: &std::ffi::OsStr,
+    access: &Access,
 ) -> io::Result<(PathBuf, std::fs::File)> {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let process = process_id();
@@ -444,7 +497,7 @@ fn create_temporary(
         file_name.push(name);
         file_name.push(format!(".{process}-{count}.{TEMPORARY_EXTENSION}"));
         let temporary = directory.join(file_name);
-        match create_private_file(&temporary) {
+        match access.create(&temporary) {
             Ok(file) => return Ok((temporary, file)),
             // A leftover of a crashed run with the same process id.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -506,35 +559,37 @@ pub fn retry_sharing<T>(mut operation: impl FnMut() -> io::Result<T>) -> io::Res
     }
 }
 
-/// Makes the rename durable. On Unix a rename is in the directory, which
-/// is flushed itself. Windows cannot open a directory to flush it; there
-/// the replaced file is flushed (`FlushFileBuffers`), which commits its
-/// metadata, the rename included, to NTFS's journal.
-fn sync_rename(directory: &Path, path: &Path) -> io::Result<()> {
+/// Makes the rename durable: a rename is in the directory, which is flushed
+/// itself.
+#[cfg(not(windows))]
+fn sync_rename(_file: std::fs::File, directory: &Path, _: &Path) -> io::Result<()> {
     if cfg!(unix) {
         std::fs::File::open(directory)?.sync_all()?;
         note("flush", directory);
-        Ok(())
-    } else if cfg!(windows) {
-        if std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly()) {
-            // Cannot be opened to flush (it kept the old file's read-only
-            // attribute); the rename has happened.
-            return Ok(());
-        }
-        match retry_sharing(|| std::fs::OpenOptions::new().write(true).open(path)) {
-            Ok(file) => {
-                file.sync_all()?;
-                note("flush", path);
-                Ok(())
-            }
-            // Already replaced or moved by another writer, whose own flush
-            // commits what follows.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
-        }
-    } else {
-        Ok(())
     }
+    Ok(())
+}
+
+/// Makes the rename durable. Windows cannot open a directory to flush it;
+/// there the replaced file is flushed (`FlushFileBuffers`), which commits
+/// its metadata, the rename included, to NTFS's journal.
+#[cfg(windows)]
+fn sync_rename(file: std::fs::File, _: &Path, path: &Path) -> io::Result<()> {
+    // `file` may be deleted by its handle, which keeps out whoever opens it
+    // now and does not allow that. So it is closed before the flush, which
+    // can take a while.
+    match std::fs::OpenOptions::new().write(true).open(path) {
+        Ok(again) => {
+            drop(file);
+            again.sync_all()?;
+        }
+        // This process may not write to it (a read-only file, or by its
+        // access list), somebody holds it, or another writer has replaced it
+        // since: `file` is the one that was renamed.
+        Err(_) => file.sync_all()?,
+    }
+    note("flush", path);
+    Ok(())
 }
 
 /// The per-user directory `name` lives in (see the module's table). It is
@@ -833,6 +888,61 @@ mod tests {
         assert!(next.is_some(), "it is given back, not only closed");
         drop(copy);
         assert!(try_lock(&path).unwrap().is_none(), "the old copy ends nobody else's");
+    }
+
+    // Taken while the file is still open to be written: what the system
+    // does when it is closed must not change it, or the next save of a
+    // document finds a file that somebody else seems to have written.
+    #[test]
+    fn a_saved_file_keeps_the_time_the_save_told() {
+        let path = scratch("timed").join("document.txt");
+        for text in ["", "new", "a longer one"] {
+            for _ in 0..20 {
+                let told = write_atomic_timed(&path, text.as_bytes()).unwrap();
+                let kept = std::fs::metadata(&path).unwrap().modified().unwrap();
+                assert_eq!(told, Some(kept), "{text:?}");
+            }
+        }
+    }
+
+    // A share or a stick may set the time as the file is closed, as writing
+    // does here.
+    #[cfg(windows)]
+    #[test]
+    fn nothing_moves_the_time_of_a_written_file_but_another_writer() {
+        let directory = scratch("time-set");
+        let path = directory.join("document.txt");
+        let access = Access::for_replacing(&path, &directory, false).unwrap();
+        let (temporary, mut file) =
+            create_temporary(&directory, "document.txt".as_ref(), &access).unwrap();
+        fill(&mut file, &temporary, b"new", &access).unwrap();
+        let told = file.metadata().unwrap().modified().unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        file.write_all(b", and more").unwrap();
+        file.sync_all().unwrap();
+        assert_eq!(file.metadata().unwrap().modified().unwrap(), told);
+    }
+
+    // A share can rename the file and lose the answer; the clean-up then has
+    // the document in its hand, and the old one is gone already.
+    #[test]
+    fn a_rename_that_took_place_is_not_cleaned_up() {
+        let directory = scratch("renamed");
+        let path = directory.join("document.txt");
+        std::fs::write(&path, b"old").unwrap();
+        let access = Access::for_replacing(&path, &directory, false).unwrap();
+        let make = || create_temporary(&directory, "document.txt".as_ref(), &access).unwrap();
+        let (temporary, mut file) = make();
+        fill(&mut file, &temporary, b"new", &access).unwrap();
+        std::fs::rename(&temporary, &path).unwrap();
+        discard(&file, &temporary);
+        drop(file);
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+
+        let (temporary, file) = make();
+        discard(&file, &temporary);
+        drop(file);
+        assert!(!temporary.exists(), "one that was not renamed is removed");
     }
 
     #[cfg(unix)]
