@@ -53,11 +53,18 @@ fn compiling_a_file_again_and_again_keeps_no_memory() {
         wrapper: None,
     };
     drop(compile(&source, &options).expect("compiles"));
-    let before = LIVE.load(Ordering::Relaxed);
-    for _ in 0..100 {
-        drop(compile(&source, &options).expect("compiles"));
-    }
-    let kept = LIVE.load(Ordering::Relaxed) - before;
-    // 100 lexes of a 20 KB file kept would be over 2 MB.
-    assert!(kept < 64 * 1024, "{kept} bytes kept after 100 compiles of {} bytes", source.len());
+    let mut heap = LIVE.load(Ordering::Relaxed);
+    let mut kept: Vec<_> = (0..9)
+        .map(|_| {
+            for _ in 0..10 {
+                drop(compile(&source, &options).expect("compiles"));
+            }
+            let before = std::mem::replace(&mut heap, LIVE.load(Ordering::Relaxed));
+            (heap - before) / 10
+        })
+        .collect();
+    // The median: a table that takes more room once is in one step of nine.
+    println!("bytes kept a compile, in steps of ten: {kept:?}");
+    kept.sort_unstable();
+    assert!(kept[4] < 16, "{} bytes kept a compile of {} bytes", kept[4], source.len());
 }

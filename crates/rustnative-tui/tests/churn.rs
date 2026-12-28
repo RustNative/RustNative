@@ -91,23 +91,41 @@ impl Component for Churn {
     }
 }
 
-/// The heap after `warm` frames and after `warm + measured` more, from
-/// `frame`, which advances the screen one frame.
-fn growth(mut frame: impl FnMut(), warm: usize, measured: usize) -> (isize, isize) {
-    for _ in 0..warm {
-        frame();
-    }
-    let before = LIVE.load(Ordering::Relaxed);
-    for _ in 0..measured {
-        frame();
-    }
-    (before, LIVE.load(Ordering::Relaxed))
-}
+/// How often the heap is compared with what it was one sweep before.
+const STEPS: usize = 9;
 
-/// Frames warmed up, then measured, per backend: fewer unoptimized, where
-/// a frame costs far more (each run is still several sweeps of the key
-/// table).
-const FRAMES: usize = if cfg!(debug_assertions) { 600 } else { 3_000 };
+/// The bytes a frame leaves behind, from `frame`, which advances the screen
+/// one frame.
+///
+/// The heap is read right after each sweep of the key table: between two
+/// sweeps it holds the names of the frames since. And the answer is the median
+/// of the steps from one reading to the next, not their sum: a hash table may
+/// double at any frame, the 500th or the 10,000th, by up to 45 KB and once.
+/// That is one step of nine, where what a frame leaves behind is in each.
+///
+/// Not seen: a leak in fewer than every second sweep, so one rarer than about
+/// 480 frames. The weekly soak (`headless-churn`, `tui-churn`) is for that.
+fn growth(mut frame: impl FnMut()) -> isize {
+    let mut heap = Vec::with_capacity(STEPS + 2);
+    let mut keys = NodeId::interned_keys();
+    for at in 0_isize.. {
+        frame();
+        let now = NodeId::interned_keys();
+        if now < keys {
+            heap.push((at, LIVE.load(Ordering::Relaxed)));
+            // The first step is still the start of the application.
+            if heap.len() == STEPS + 2 {
+                break;
+            }
+        }
+        keys = now;
+        assert!(at < 6_000, "the key table is no longer swept: {now} keys");
+    }
+    let mut steps: Vec<_> =
+        heap.windows(2).skip(1).map(|two| (two[1].1 - two[0].1) / (two[1].0 - two[0].0)).collect();
+    steps.sort_unstable();
+    steps[STEPS / 2]
+}
 
 /// Each backend's test runs on its own thread, so another test's
 /// allocations (the harness runs tests in parallel) would blur the count:
@@ -115,31 +133,21 @@ const FRAMES: usize = if cfg!(debug_assertions) { 600 } else { 3_000 };
 #[test]
 fn the_heap_plateaus_while_every_frame_has_new_ids_and_colours() {
     let mut app = HeadlessApp::launch(Window::new("Churn", Size::new(480, 600)), || Churn::new(()));
-    let (before, after) = growth(
-        || {
-            app.press(KeyCode::Function(5), KeyModifiers::default());
-            app.settle();
-        },
-        FRAMES,
-        FRAMES,
-    );
-    let headless = (after - before) / isize::try_from(FRAMES).unwrap_or(isize::MAX);
+    let headless = growth(|| {
+        app.press(KeyCode::Function(5), KeyModifiers::default());
+        app.settle();
+    });
     drop(app);
 
     let mut terminal =
         TuiHarness::launch(Window::new("Churn", Size::new(0, 0)), 100, 30, || Churn::new(()));
-    let (before, after) = growth(
-        || {
-            terminal.press(KeyCode::Function(5), KeyModifiers::default());
-            terminal.settle();
-            // A terminal takes what is written each frame; the kept
-            // output's own bound is the harness's test.
-            drop(terminal.take_written());
-        },
-        FRAMES,
-        FRAMES,
-    );
-    let tui = (after - before) / isize::try_from(FRAMES).unwrap_or(isize::MAX);
+    let tui = growth(|| {
+        terminal.press(KeyCode::Function(5), KeyModifiers::default());
+        terminal.settle();
+        // A terminal takes what is written each frame; the kept
+        // output's own bound is the harness's test.
+        drop(terminal.take_written());
+    });
     eprintln!(
         "bytes a frame: headless {headless}, terminal {tui}; interned keys {}",
         NodeId::interned_keys()
