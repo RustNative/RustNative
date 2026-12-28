@@ -361,6 +361,57 @@ async fn cached_pages_are_reused_until_their_tag_is_invalidated() {
     assert_eq!(renders.load(Ordering::SeqCst), 2);
 }
 
+// Review of server and sync, 9: a handler that read before the change stored
+// its answer after the invalidation, for the whole time to live.
+#[tokio::test]
+async fn an_answer_overtaken_by_an_invalidation_is_not_stored() {
+    let notes = Arc::new(AtomicU32::new(1));
+    let (reading, go_on) =
+        (Arc::new(tokio::sync::Notify::new()), Arc::new(tokio::sync::Semaphore::new(0)));
+    let shared = (notes.clone(), reading.clone(), go_on.clone());
+    let app = ServerApp::new().route(
+        "/notes",
+        get(move || {
+            let (notes, reading, go_on) = shared.clone();
+            async move {
+                let read = notes.load(Ordering::SeqCst);
+                reading.notify_one();
+                go_on.acquire().await.unwrap().forget();
+                format!("notes {read}")
+            }
+        })
+        .public()
+        .cached(&["notes"], Duration::from_secs(60)),
+    );
+    let cache = app.response_cache();
+    let service = app.into_service();
+    let fetch = |service: rustnative_server::AppService| async move {
+        let request = Request::builder().uri("/notes").body(Bytes::new()).unwrap();
+        let response = service.handle(request, None).await;
+        String::from_utf8(response.body().to_vec()).unwrap()
+    };
+
+    let early = tokio::spawn(fetch(service.clone()));
+    reading.notified().await;
+    notes.store(2, Ordering::SeqCst);
+    cache.invalidate("others");
+    cache.invalidate("notes");
+    go_on.add_permits(2);
+    assert_eq!(early.await.unwrap(), "notes 1", "it goes to whoever asked for it");
+    assert_eq!(fetch(service.clone()).await, "notes 2", "and to nobody else");
+    // That one said that it reads too.
+    reading.notified().await;
+
+    // Another tag's invalidation meanwhile keeps nothing out.
+    cache.invalidate("notes");
+    let again = tokio::spawn(fetch(service.clone()));
+    reading.notified().await;
+    cache.invalidate("others");
+    go_on.add_permits(1);
+    again.await.unwrap();
+    assert_eq!(cache.len(), 1);
+}
+
 #[tokio::test]
 async fn a_response_carrying_one_visitor_s_secrets_is_never_replayed_to_another() {
     // A rendered page is `no-store`: it carries its request's CSP nonce and

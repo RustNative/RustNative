@@ -1124,6 +1124,10 @@ impl AppService {
         let guard = ScopeGuard(context.scope.clone());
         let cached = cache_key.as_ref().and_then(|(key, _, _)| app.cache.get(key));
         let hit = cached.is_some();
+        let caching = cache_key.is_some();
+        // Before the handler reads: see `ResponseCache::invalidate`.
+        let fill =
+            cache_key.filter(|_| !hit).map(|(key, tags, ttl)| app.cache.fill(key, tags, ttl));
         let request = crate::web::request_info(context, &nonce, &csrf, &owner);
         let explain = app.web.explain.load(Ordering::Relaxed)
             && context.query.split('&').any(|pair| pair == "_rn_explain");
@@ -1149,9 +1153,9 @@ impl AppService {
         };
         drop(guard);
         let streaming = response.extensions().get::<crate::body::Streaming>().is_some();
-        if let Some((key, tags, ttl)) = cache_key.filter(|_| !streaming) {
-            if !hit && !personal.read() {
-                app.cache.put(key, &response, tags, ttl);
+        if caching && !streaming {
+            if let Some(fill) = fill.filter(|_| !personal.read()) {
+                fill.put(&response);
             }
             response
                 .headers_mut()

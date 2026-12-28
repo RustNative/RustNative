@@ -2,7 +2,9 @@
 //! regeneration): a public `GET` route declared `cached` keeps its
 //! rendered response until it expires or a tag it carries is invalidated
 //! — `cache.invalidate("notes")` when notes change regenerates every page
-//! that shows them on its next request. The cache's state is queryable
+//! that shows them on its next request. An answer that was being made when
+//! its tag was invalidated goes to whoever asked and is not stored: it may
+//! show what was there before. The cache's state is queryable
 //! (`ServerApp::cache_inspection`, behind a policy).
 //!
 //! Only public routes are cached, and a cached response never carries a
@@ -21,7 +23,7 @@
 //! its expiry is dropped first.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -39,13 +41,77 @@ struct Entry {
 /// The cache; cloning shares it.
 #[derive(Clone)]
 pub struct ResponseCache {
-    entries: Arc<Mutex<HashMap<String, Entry>>>,
+    state: Arc<Mutex<State>>,
     capacity: usize,
+}
+
+/// What a cache holds, and what is being made for it.
+#[derive(Default)]
+struct State {
+    entries: HashMap<String, Entry>,
+    /// The answers being made: their tags, and whether one was invalidated
+    /// since. As many as requests run.
+    making: HashMap<u64, (&'static [&'static str], bool)>,
+    next: u64,
+}
+
+/// A place for one answer, taken before it is made ([`ResponseCache::fill`]).
+pub(crate) struct Fill {
+    cache: ResponseCache,
+    id: u64,
+    key: String,
+    tags: &'static [&'static str],
+    ttl: Duration,
+}
+
+impl Drop for Fill {
+    fn drop(&mut self) {
+        self.cache.lock().making.remove(&self.id);
+    }
 }
 
 impl Default for ResponseCache {
     fn default() -> Self {
-        Self { entries: Arc::default(), capacity: Self::DEFAULT_CAPACITY }
+        Self { state: Arc::default(), capacity: Self::DEFAULT_CAPACITY }
+    }
+}
+
+impl Fill {
+    /// Stores the answer, unless it must not be shared or one of its tags
+    /// was invalidated while it was made.
+    pub(crate) fn put(mut self, response: &Response) {
+        if !response.status().is_success()
+            || response.headers().contains_key(http::header::SET_COOKIE)
+            || !shareable(response)
+        {
+            return;
+        }
+        let now = Instant::now();
+        let entry = Entry {
+            response: response.clone(),
+            tags: self.tags.to_vec(),
+            expires: now + self.ttl,
+            hits: 0,
+        };
+        let key = std::mem::take(&mut self.key);
+        let mut state = self.cache.lock();
+        if state.making.get(&self.id).is_none_or(|(_, stale)| *stale) {
+            return;
+        }
+        let entries = &mut state.entries;
+        if entries.len() >= self.cache.capacity && !entries.contains_key(&key) {
+            entries.retain(|_, entry| entry.expires > now);
+            if entries.len() >= self.cache.capacity {
+                let soonest = entries
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.expires)
+                    .map(|(key, _)| key.clone());
+                if let Some(soonest) = soonest {
+                    entries.remove(&soonest);
+                }
+            }
+        }
+        entries.insert(key, entry);
     }
 }
 
@@ -97,12 +163,16 @@ impl ResponseCache {
     /// An empty cache holding at most `capacity` responses.
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
-        Self { entries: Arc::default(), capacity: capacity.max(1) }
+        Self { state: Arc::default(), capacity: capacity.max(1) }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// A fresh cached response for `key`.
     pub(crate) fn get(&self, key: &str) -> Option<Response> {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let entries = &mut self.lock().entries;
         let entry = entries.get_mut(key)?;
         if entry.expires <= Instant::now() {
             entries.remove(key);
@@ -112,43 +182,20 @@ impl ResponseCache {
         Some(entry.response.clone())
     }
 
-    /// Stores a response.
-    pub(crate) fn put(
-        &self,
-        key: String,
-        response: &Response,
-        tags: &[&'static str],
-        ttl: Duration,
-    ) {
-        if !response.status().is_success()
-            || response.headers().contains_key(http::header::SET_COOKIE)
-            || !shareable(response)
-        {
-            return;
-        }
-        let now = Instant::now();
-        let entry =
-            Entry { response: response.clone(), tags: tags.to_vec(), expires: now + ttl, hits: 0 };
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
-        if entries.len() >= self.capacity && !entries.contains_key(&key) {
-            entries.retain(|_, entry| entry.expires > now);
-            if entries.len() >= self.capacity {
-                let soonest = entries
-                    .iter()
-                    .min_by_key(|(_, entry)| entry.expires)
-                    .map(|(key, _)| key.clone());
-                if let Some(soonest) = soonest {
-                    entries.remove(&soonest);
-                }
-            }
-        }
-        entries.insert(key, entry);
+    /// Announces that the answer for `key` is about to be made. Call this
+    /// before anything it shows is read.
+    pub(crate) fn fill(&self, key: String, tags: &'static [&'static str], ttl: Duration) -> Fill {
+        let mut state = self.lock();
+        let id = state.next;
+        state.next += 1;
+        state.making.insert(id, (tags, false));
+        Fill { cache: self.clone(), id, key, tags, ttl }
     }
 
     /// How many responses are cached.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.entries.lock().unwrap_or_else(PoisonError::into_inner).len()
+        self.lock().entries.len()
     }
 
     /// Whether nothing is cached.
@@ -157,9 +204,14 @@ impl ResponseCache {
         self.len() == 0
     }
 
-    /// Drops every response carrying `tag`; returns how many.
+    /// Drops every response carrying `tag`; returns how many. One that is
+    /// being made now is not stored either.
     pub fn invalidate(&self, tag: &str) -> usize {
-        let mut entries = self.entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let State { entries, making, .. } = &mut *state;
+        for (tags, stale) in making.values_mut() {
+            *stale |= tags.contains(&tag);
+        }
         let before = entries.len();
         entries.retain(|_, entry| !entry.tags.contains(&tag));
         before - entries.len()
@@ -170,9 +222,8 @@ impl ResponseCache {
     pub fn entries(&self) -> Vec<CachedEntry> {
         let now = Instant::now();
         let mut listed: Vec<CachedEntry> = self
-            .entries
             .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .entries
             .iter()
             .map(|(key, entry)| CachedEntry {
                 key: key.split('\u{0}').next().unwrap_or_default().to_owned(),
@@ -217,19 +268,11 @@ mod tests {
     #[test]
     fn a_response_that_must_not_be_shared_is_not_stored() {
         let cache = ResponseCache::new();
-        cache.put("page".into(), &response(Some("no-store")), &[], Duration::from_secs(60));
-        cache.put(
-            "mine".into(),
-            &response(Some("max-age=0, private")),
-            &[],
-            Duration::from_secs(60),
-        );
-        cache.put(
-            "public".into(),
-            &response(Some("public, max-age=60")),
-            &[],
-            Duration::from_secs(60),
-        );
+        for (key, control) in
+            [("page", "no-store"), ("mine", "max-age=0, private"), ("public", "public, max-age=60")]
+        {
+            cache.fill(key.into(), &[], Duration::from_secs(60)).put(&response(Some(control)));
+        }
         assert_eq!(cache.len(), 1);
         assert!(cache.get("public").is_some());
     }
@@ -248,7 +291,9 @@ mod tests {
     fn the_cache_is_bounded() {
         let cache = ResponseCache::with_capacity(3);
         for index in 0..10_u64 {
-            cache.put(index.to_string(), &response(None), &[], Duration::from_secs(60 + index));
+            cache
+                .fill(index.to_string(), &[], Duration::from_secs(60 + index))
+                .put(&response(None));
         }
         assert_eq!(cache.len(), 3);
         assert!(cache.get("9").is_some(), "the newest stays");
