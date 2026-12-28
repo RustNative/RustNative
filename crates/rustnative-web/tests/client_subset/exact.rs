@@ -696,3 +696,68 @@ fn a_part_with_a_view_or_an_update_is_not_the_state() {
     let title = parts::Title { text: "none".into() };
     agree(parts::Parts { title, rows: Vec::new() }, &[click("add"), click("b")], false);
 }
+
+/// Constants that need others, in an order of no meaning (web review 15).
+#[rustnative_web::client]
+pub mod ordered {
+    use rustnative_core::{Event, Node};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    const LAST: i32 = MIDDLE + 1;
+    const MIDDLE: i32 = FIRST + STEP;
+    const NAMES: [&str; 2] = [NAME, OTHER];
+    const LIMITS: Limits = Limits { low: FIRST, high: LAST };
+    const CALLED: i32 = doubled(1);
+    const MADE: Limits = Limits::made();
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Limits {
+        pub low: i32,
+        pub high: i32,
+    }
+
+    impl Limits {
+        const fn made() -> Self {
+            Self { low: FACTOR, high: FACTOR }
+        }
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Ordered {
+        pub log: Vec<String>,
+        pub limits: Limits,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    const fn doubled(value: i32) -> i32 {
+        if value > FIRST { value } else { FACTOR }
+    }
+
+    impl Ordered {
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            self.limits = LIMITS;
+            self.log.push(format!("{} {} {}", LAST, MIDDLE, CALLED));
+            self.log.push(format!("{} {}", NAMES[0], NAMES[1]));
+            self.log.push(format!("{} {}", MADE.low, MADE.high));
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+
+    const FACTOR: i32 = 2;
+    const FIRST: i32 = 1;
+    const STEP: i32 = 10;
+    const NAME: &str = "name";
+    const OTHER: &str = "other";
+}
+
+#[test]
+fn constants_are_made_in_the_order_they_need_each_other() {
+    let limits = ordered::Limits { low: 0, high: 0 };
+    agree(ordered::Ordered { log: Vec::new(), limits }, &[click("a")], false);
+}

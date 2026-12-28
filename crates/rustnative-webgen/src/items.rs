@@ -1241,6 +1241,67 @@ fn shape(items: &[syn::Item], state: &str) -> String {
     rustnative_style::web::class_name("", &text)
 }
 
+/// Where the module's constants are in `items`, each after those that its
+/// value needs: Rust takes them in any order, and JavaScript has none before
+/// the line that makes it (web review 15). What the functions it calls need
+/// counts too.
+fn constants_in_order(items: &[syn::Item]) -> Vec<usize> {
+    use quote::ToTokens;
+
+    fn names(tokens: proc_macro2::TokenStream, out: &mut Vec<String>) {
+        for token in tokens {
+            match token {
+                proc_macro2::TokenTree::Ident(name) => out.push(name.to_string()),
+                proc_macro2::TokenTree::Group(group) => names(group.stream(), out),
+                _ => {}
+            }
+        }
+    }
+    // By name: a constant with its place, a function or a method without.
+    let mut known: HashMap<String, Vec<(Option<usize>, proc_macro2::TokenStream)>> = HashMap::new();
+    let mut know = |name: &syn::Ident, place, tokens| {
+        known.entry(name.to_string()).or_default().push((place, tokens));
+    };
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            syn::Item::Const(item) => {
+                know(&item.ident, Some(index), item.expr.to_token_stream());
+            }
+            syn::Item::Fn(item) => know(&item.sig.ident, None, item.block.to_token_stream()),
+            syn::Item::Impl(item) => {
+                for item in &item.items {
+                    if let syn::ImplItem::Fn(method) = item {
+                        know(&method.sig.ident, None, method.block.to_token_stream());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    fn visit(
+        name: &str,
+        known: &mut HashMap<String, Vec<(Option<usize>, proc_macro2::TokenStream)>>,
+        order: &mut Vec<usize>,
+    ) {
+        // Each once: taken out as it is come to.
+        for (place, tokens) in known.remove(name).unwrap_or_default() {
+            let mut needs = Vec::new();
+            names(tokens, &mut needs);
+            for name in needs {
+                visit(&name, known, order);
+            }
+            order.extend(place);
+        }
+    }
+    let mut order = Vec::new();
+    for item in items {
+        if let syn::Item::Const(item) = item {
+            visit(&item.ident.to_string(), &mut known, &mut order);
+        }
+    }
+    order
+}
+
 /// The state type, the one whose inherent methods are `view` and `update`,
 /// and the message type `M` of its `update`'s `&mut Effects<M>` (web
 /// review 14).
@@ -1373,40 +1434,39 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
     let Some((_, items)) = &mut module.content else {
         return Err(vec![syn::Error::new(span, "`#[client]` needs an inline module")]);
     };
+    for index in constants_in_order(items) {
+        let Some(syn::Item::Const(item)) = items.get(index) else { continue };
+        let mut cx = Cx::new(&info, &mut css, &mut tokens, &mut server_fns);
+        let ty = info.read(&item.ty);
+        // The Rust stays as written: a constant is evaluated when
+        // it compiles, where an overflow is already an error, and a
+        // checked `rt::` call is not `const`.
+        let mut expr = item.expr.clone();
+        match cx.expr(&mut expr, Some(&ty)) {
+            // What rustc would refuse in a function it accepts here,
+            // as the constant stays as it is written.
+            Ok(_) if cx.float_kinds().iter().any(|it| matches!(it, FloatK::Var(_))) => {
+                cx.error(refuse(
+                    item.expr.span(),
+                    "a float in a constant whose type the subset cannot see",
+                    "write its type, as in `0.5_f32`",
+                ));
+            }
+            Ok(value) if !value.has_statements() => {
+                let line = format!("const {} = {};", ident(&item.ident.to_string()), value.js);
+                cx.w.line(&line, Some(item.ident.span()));
+            }
+            Ok(_) => {
+                cx.error(refuse(item.expr.span(), "this constant", "a constant is one expression"));
+            }
+            Err(()) => {}
+        }
+        let (written, mut refusals) = cx.finish();
+        out.append(written);
+        errors.append(&mut refusals);
+    }
     for item in items.iter_mut() {
         match item {
-            syn::Item::Const(item) => {
-                let mut cx = Cx::new(&info, &mut css, &mut tokens, &mut server_fns);
-                let ty = info.read(&item.ty);
-                // The Rust stays as written: a constant is evaluated when
-                // it compiles, where an overflow is already an error, and a
-                // checked `rt::` call is not `const`.
-                let mut expr = item.expr.clone();
-                match cx.expr(&mut expr, Some(&ty)) {
-                    // What rustc would refuse in a function it accepts here,
-                    // as the constant stays as it is written.
-                    Ok(_) if cx.float_kinds().iter().any(|it| matches!(it, FloatK::Var(_))) => cx
-                        .error(refuse(
-                            item.expr.span(),
-                            "a float in a constant whose type the subset cannot see",
-                            "write its type, as in `0.5_f32`",
-                        )),
-                    Ok(value) if !value.has_statements() => {
-                        let line =
-                            format!("const {} = {};", ident(&item.ident.to_string()), value.js);
-                        cx.w.line(&line, Some(item.ident.span()));
-                    }
-                    Ok(_) => cx.error(refuse(
-                        item.expr.span(),
-                        "this constant",
-                        "a constant is one expression",
-                    )),
-                    Err(()) => {}
-                }
-                let (written, mut refusals) = cx.finish();
-                out.append(written);
-                errors.append(&mut refusals);
-            }
             syn::Item::Fn(item) => {
                 let name = ident(&item.sig.ident.to_string());
                 function(
