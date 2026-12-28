@@ -197,7 +197,6 @@ fn list(ops: &[Op]) -> DrawList {
     })
 }
 
-// Selected by `-- property` (the nightly 100 000-case run).
 mod property {
     use super::*;
 

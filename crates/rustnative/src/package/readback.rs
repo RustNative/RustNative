@@ -70,8 +70,8 @@ fn contents(files: &[File], names: &[String]) -> Vec<u8> {
 }
 
 proptest! {
-    // Each case starts eight processes, so `PROPTEST_CASES` does not set
-    // how many there are.
+    // Each case starts eight processes, so 24 unless `PROPTEST_CASES` says
+    // another number, which goes before this one. 100 000 take half an hour.
     #![proptest_config(ProptestConfig::with_cases(24))]
 
     #[test]

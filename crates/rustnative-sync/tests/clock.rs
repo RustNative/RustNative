@@ -48,7 +48,6 @@ fn a_full_counter_moves_to_the_next_millisecond_instead_of_repeating() {
     assert!(second > first, "two local stamps are never equal: {first:?} {second:?}");
 }
 
-// Selected by `-- property` (the nightly 100 000-case run).
 mod property {
     use super::*;
 

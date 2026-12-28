@@ -73,7 +73,6 @@ fn sequence(replica: u64, ops: &[(u8, u8)]) -> Rga<char> {
     text
 }
 
-// Selected by `-- property` (the nightly 100 000-case run).
 mod property {
     use super::*;
 

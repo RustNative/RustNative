@@ -1751,7 +1751,6 @@ mod tests {
         assert_ne!(same_file("file:///c:/A.rs"), same_file("file:///c:/a.rs"));
     }
 
-    // Selected by `-- property` (the nightly 100 000-case run).
     mod property {
         use super::*;
         use proptest::prelude::*;

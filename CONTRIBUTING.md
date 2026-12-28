@@ -66,6 +66,10 @@ must not share the Windows build's target directory.
 - `docs/api/sealing-audit.md` holds a decision for every exhaustive public
   enum and unsealed public trait (`sealing.py`, in CI's `public-api` job).
 - `tools/ratchets/modes.py` fails when a script loses its executable bit.
+- `tools/ratchets/property.py` fails on a property test that the night, which
+  runs each by its name with 100 000 cases, cannot name, or that does not
+  follow `PROPTEST_CASES`. A `proptest!` block of `#[test]` functions does
+  both, with any `proptest_config`.
 - `tools/ratchets/quarantine.toml` lists the tests CI skips and the CI jobs
   that do not block, each with an owner, an expiry and a reason.
   `quarantine.py` fails once an entry expires, and when a job is

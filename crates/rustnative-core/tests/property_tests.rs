@@ -2370,16 +2370,21 @@ mod flexbox {
         taffy::Size { width: size.width, height: size.height }.map(|side| px(SizeMode::px(side)))
     }
 
-    // Task 3.3 step 4: the mapping says a browser's flexbox computes what the
-    // engine would.
-    #[test]
-    #[allow(clippy::float_cmp, reason = "whole numbers on both sides")]
-    fn a_page_places_columns_and_rows_where_the_engine_does() {
-        let left_out = std::cell::Cell::new(0);
-        proptest!(ProptestConfig::with_cases(2_000), |(
+    proptest! {
+        // One tree in twenty is left out below, and the night draws 100,000.
+        #![proptest_config(ProptestConfig {
+            max_global_rejects: 20_000,
+            ..ProptestConfig::with_cases(2_000)
+        })]
+
+        // Task 3.3 step 4: the mapping says a browser's flexbox computes what
+        // the engine would.
+        #[test]
+        #[allow(clippy::float_cmp, reason = "whole numbers on both sides")]
+        fn a_page_places_columns_and_rows_where_the_engine_does(
             item in item(),
             (width, height) in window(),
-        )| {
+        ) {
             let mut pair = Pair { web: TaffyTree::new(), ids: Vec::new() };
             pair.web.disable_rounding();
             let (node, element) = pair.add(&item, false, Alignment::Stretch);
@@ -2389,11 +2394,11 @@ mod flexbox {
             let snapshot = TreeSnapshot::from_node(&root).expect("unique keys");
             let window = Size::new(width, height);
             let ours = LayoutEngine::new().layout_with(&snapshot, window, &Letters);
-            // The mapping names this difference too: a CSS box holds its padding.
+            // The mapping names this difference too: a CSS box holds its
+            // padding. (`proptest` fails when it leaves out too many.)
             if pair.ids.iter().any(|(id, _, padding)| {
                 ours[id].width < padding.horizontal() || ours[id].height < padding.vertical()
             }) {
-                left_out.set(left_out.get() + 1);
                 return Err(TestCaseError::reject("a box smaller than its padding"));
             }
 
@@ -2431,8 +2436,7 @@ mod flexbox {
                 let page = [location.x, location.y, size.width, size.height].map(f64::from);
                 prop_assert_eq!(engine, page, "{:?}", id);
             }
-        });
-        println!("left out for a box smaller than its padding: {} beside 2000", left_out.get());
+        }
     }
 
     /// Lays the page out as a browser does.

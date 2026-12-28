@@ -104,6 +104,11 @@ modes() {
     "$PYTHON" -I tools/ratchets/modes.py --self-test && "$PYTHON" -I tools/ratchets/modes.py
 }
 
+# The night runs each property test, and each follows `PROPTEST_CASES`.
+property() {
+    "$PYTHON" -I tools/ratchets/property.py --self-test && "$PYTHON" -I tools/ratchets/property.py
+}
+
 # The crates can be published in an order, and each package holds what it
 # needs and nothing stray (Task 9.4). Compiles nothing; CI's
 # `publish-dry-run` job builds the packages.
@@ -141,6 +146,7 @@ step quarantine quarantine
 step claims claims
 step sealing sealing
 step modes modes
+step property property
 step publishable publishable
 step pinned-actions pinned_actions
 step toolchains toolchains_agree

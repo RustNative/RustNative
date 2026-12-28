@@ -624,7 +624,6 @@ key-password-env = "B"
         std::fs::remove_dir_all(&root).unwrap();
     }
 
-    // Selected by `-- property` (the nightly 100 000-case run).
     mod property {
         use super::*;
         use proptest::prelude::*;

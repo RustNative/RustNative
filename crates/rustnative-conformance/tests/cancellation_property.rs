@@ -420,7 +420,6 @@ fn pending_at_unmount(records: &[Record], counts: &mut [u32; KINDS.len()]) {
     }
 }
 
-// Selected by `-- property` (the nightly 100 000-case run).
 mod property {
     use super::*;
 

@@ -80,7 +80,6 @@ fn step() -> impl Strategy<Value = Step> {
     ]
 }
 
-// Selected by `-- property` (the nightly 100 000-case run).
 mod property {
     use super::*;
 
@@ -182,7 +181,6 @@ fn sync_step() -> impl Strategy<Value = SyncStep> {
     ]
 }
 
-// Selected by `-- property` (the nightly 100 000-case run).
 mod property_synced {
     use super::*;
 

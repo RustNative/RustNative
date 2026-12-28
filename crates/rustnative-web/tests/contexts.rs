@@ -650,7 +650,6 @@ fn hostile_tree(text: &str) -> Element {
         .child(Element::new(&named).text("inside"))
 }
 
-// Selected by `-- property` (the nightly 100 000-case run).
 mod property {
     use super::*;
 
