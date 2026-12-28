@@ -247,7 +247,7 @@ fn configure_common_options(
     request: &rustnative_core::FileDialogRequest,
     extra_options: windows::Win32::UI::Shell::FILEOPENDIALOGOPTIONS,
 ) -> Result<(), rustnative_core::ServiceError> {
-    use windows::Win32::UI::Shell::FOS_FORCEFILESYSTEM;
+    use windows::Win32::UI::Shell::{FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS};
     use windows::core::HSTRING;
 
     if let Some(title) = &request.title {
@@ -267,7 +267,9 @@ fn configure_common_options(
     unsafe { dialog.SetOptions(FOS_FORCEFILESYSTEM | extra_options) }
         .map_err(|error| to_service_error("IFileDialog::SetOptions", &error))?;
 
-    if !request.filters.is_empty() {
+    // A dialog that chooses folders refuses file types, and has no file to
+    // show or hide by them.
+    if !request.filters.is_empty() && !extra_options.contains(FOS_PICKFOLDERS) {
         let specs: Vec<(HSTRING, HSTRING)> = request
             .filters
             .iter()
@@ -322,16 +324,16 @@ fn resolve_file_system_path(
     // and it is deallocated via `CoTaskMemFree` immediately after,
     // pairing `GetDisplayName`'s documented "caller must free with
     // `CoTaskMemFree`" contract exactly once.
-    let text = unsafe { path.to_string() }.map_err(|error| {
-        rustnative_core::ServiceError::new(format!("PWSTR::to_string: {error}")).with_source(error)
-    })?;
+    let text = unsafe { path.to_string() };
     // SAFETY: `path.0` is the same `CoTaskMemAlloc`-allocated pointer
     // `GetDisplayName` returned, freed here exactly once, after its last
     // use (`to_string` above).
     unsafe {
         windows::Win32::System::Com::CoTaskMemFree(Some(path.0.cast()));
     }
-    Ok(Some(text))
+    text.map(Some).map_err(|error| {
+        rustnative_core::ServiceError::new(format!("PWSTR::to_string: {error}")).with_source(error)
+    })
 }
 
 #[cfg(windows)]
@@ -370,14 +372,13 @@ mod tests {
         let dialog: IFileDialog =
             unsafe { CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER) }
                 .expect("the shell has a file dialog");
-        // A folder dialog takes no file types, so they go to another kind.
         configure_common_options(&dialog, &request, FILEOPENDIALOGOPTIONS::default())
-            .expect("it is taken");
-        let folders = FileDialogRequest { filters: Vec::new(), ..request };
-        configure_common_options(&dialog, &folders, FOS_PICKFOLDERS).expect("it is taken");
+            .expect("a dialog for files takes file types");
+        configure_common_options(&dialog, &request, FOS_PICKFOLDERS)
+            .expect("one for folders opens without them");
         // SAFETY: a live dialog.
         let options = unsafe { dialog.GetOptions() }.expect("it has options");
         assert!(options.contains(FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM), "{options:?}");
-        assert!(resolve_owner(&folders).is_none());
+        assert!(resolve_owner(&request).is_none());
     }
 }
