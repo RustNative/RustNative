@@ -2798,6 +2798,10 @@ impl Cx<'_> {
         span: Span,
     ) -> R<V> {
         let int = Ty::Int(IntK::I32);
+        // `$r` is the receiver and `$0` an argument, all put in at once: a
+        // variable may be called `info$1` (web review, the small ones).
+        let receiver = r;
+        let r = "$r";
         let (expected, js): (Vec<Ty>, String) = match (ty, method) {
             (Ty::Layout, "width" | "height") => {
                 (vec![Ty::SizeMode], format!("rn.w({r}, \"{method}\", $0)"))
@@ -2903,11 +2907,15 @@ impl Cx<'_> {
             }
         };
         let (args, _) = arguments_once(self, &mut all, &mut call.args, &expected)?;
-        let mut js = js;
-        for (index, argument) in args.iter().enumerate().rev() {
-            js = js.replace(&format!("${index}"), argument);
+        let mut parts = js.split('$');
+        let mut filled = parts.next().unwrap_or_default().to_owned();
+        for part in parts {
+            let (hole, rest) = part.split_at(1);
+            let index = hole.parse::<usize>().ok();
+            filled.push_str(index.map_or(receiver, |index| args[index].as_str()));
+            filled.push_str(rest);
         }
-        Ok(all.finish(js, ty.clone()))
+        Ok(all.finish(filled, ty.clone()))
     }
 
     // ------------------------------------------------------------ macros ----

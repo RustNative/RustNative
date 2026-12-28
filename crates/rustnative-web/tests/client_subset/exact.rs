@@ -837,3 +837,60 @@ fn a_raw_name_is_the_name_without_its_mark() {
     };
     agree(start, &[click("a"), click("b"), click("c")], false);
 }
+
+/// A loop's own counter, and a builder on a name used twice (web review, the
+/// small ones).
+#[rustnative_web::client]
+pub mod counted {
+    use rustnative_core::{Event, LayoutStyle, Node, SizeMode};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Counted {
+        pub log: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    impl Counted {
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            for mut index in 0..4 {
+                index += 1;
+                self.log.push(format!("{index}"));
+                index *= 10;
+                if index > 20 {
+                    self.log.push(format!("{index}"));
+                }
+            }
+            for mut index in 1..=2_u8 {
+                index += 100;
+                self.log.push(format!("{index}"));
+            }
+            let mut turns = 0;
+            let found: i32 = 'turns: loop {
+                turns += 1;
+                for step in 0..3 {
+                    if turns + step > 5 {
+                        break 'turns turns * 10 + step;
+                    }
+                }
+            };
+            self.log.push(format!("{found}"));
+        }
+
+        pub fn view(&self) -> Node {
+            let wide = LayoutStyle::default();
+            let wide = wide.width(SizeMode::Fill);
+            let wide = wide.height(SizeMode::Fixed(20));
+            let wide = wide.width(SizeMode::Fixed(10));
+            Node::label_with_layout("root", self.log.join("; "), wide)
+        }
+    }
+}
+
+#[test]
+fn a_loops_own_variable_and_a_shadowed_builder_agree() {
+    agree(counted::Counted { log: Vec::new() }, &[click("a")], false);
+}

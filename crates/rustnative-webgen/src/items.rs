@@ -333,6 +333,8 @@ pub struct Cx<'a> {
     pub self_ty: Option<String>,
     /// Inside a loop used as a value: the temporary its `break` assigns.
     pub break_target: Option<Option<String>>,
+    /// The label of the innermost `loop`, as JavaScript has it.
+    pub break_label: Option<String>,
     /// The type a value-`break` gave.
     pub break_ty: Option<Ty>,
     /// The integer kinds rewritten arithmetic names (`rt::add::<K>`), by
@@ -365,6 +367,7 @@ impl<'a> Cx<'a> {
             server_fns,
             self_ty: None,
             break_target: None,
+            break_label: None,
             break_ty: None,
             kinds: Vec::new(),
             moves: std::cell::RefCell::new(Vec::new()),

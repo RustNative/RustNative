@@ -68,8 +68,9 @@ framework type by its name, and the module compiles only if each such name
 (`Point`, `Color`) is the framework's type or one the module declares. `#[serde(rename)]`
 and the other renaming attributes are refused, on a type, a field or a
 variant: the generated code reads Rust field names. `#[cfg]` inside the module
-is refused too, as the module is translated before Rust decides whether it
-holds.
+is refused too, and so is a `#[cfg_attr]` that holds `serde`, `derive`,
+`default` or `cfg`, as the module is translated before Rust decides whether
+it holds.
 
 ## What is in the subset
 
@@ -86,7 +87,8 @@ and the other types in `rustnative_core`'s view vocabulary).
 `if let` and let chains, `match` with guards and every pattern shape the
 types above allow — a constant the module declares and a number's `MAX` or
 `MIN` among them —, `while`, `while let`, `loop` with `break` values,
-`for` over ranges and iterators, labelled `break` and `continue`, `return`,
+`for` over ranges and iterators, `break` and `continue` with a loop's label (a
+`break` with a value leaves the innermost `loop` only), `return`,
 closures, method calls, struct literals and update syntax, indexing,
 compound assignment, and `as` casts between numbers.
 
@@ -125,6 +127,9 @@ and `saturating_*` families, `rem_euclid`, `abs_diff`, `is_power_of_two`;
 for floats, the rounding functions, `sqrt`, the trigonometric and
 exponential functions, `powi`, `powf`, `is_nan`, `is_finite`, and the usual
 constants (`MAX`, `MIN`, `PI`, `E`, `EPSILON`, …).
+Rust leaves the precision of the trigonometric and exponential functions, of
+`powi`, `powf` and `hypot` open, so their last digits may differ between the
+browser and the server, as they do between two systems.
 
 **Collections.** `Vec`'s `push`, `pop`, `insert`, `remove`, `swap_remove`,
 `truncate`, `clear`, `get`, `get_mut`, `first`, `first_mut`, `last`,
@@ -362,7 +367,9 @@ refused, or mean what Rust means where it did not before:
 - **Refused now, since the web review.** A pattern that names a variant of
   an enum from outside the module (`Status::Open` of a server's type): its
   serialized name was guessed. Declare the enum in the module, or give the
-  page a `bool` or a number.
+  page a `bool` or a number. A `#[cfg]` or `#[cfg_attr(test, derive(..))]`
+  inside the module, a block with a label, a `break` that gives an outer loop
+  its value, and a second type with a `view` and an `update`.
 - **Accepted now.** A short-circuiting consumer after a closure adapter
   (`.map(f).find(g)`, `.filter(f).take(n)`), which was refused while
   iterators were eager; `&mut` parameters, `&mut self` methods that assign

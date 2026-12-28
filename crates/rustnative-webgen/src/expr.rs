@@ -273,12 +273,11 @@ impl Cx<'_> {
         let result: R<()> = match expr {
             syn::Expr::If(_) => self.if_expr(expr, None, None).map(|_| ()),
             syn::Expr::Match(_) => self.match_expr(expr, None, None).map(|_| ()),
-            syn::Expr::Block(block) => {
+            syn::Expr::Block(block) => self.unlabelled(block).map(|()| {
                 self.w.open("{", Some(span));
                 self.block_into(&mut block.block, None, None);
                 self.w.close("}");
-                Ok(())
-            }
+            }),
             syn::Expr::Loop(_) | syn::Expr::While(_) | syn::Expr::ForLoop(_) => {
                 self.loop_expr(expr, None).map(|_| ())
             }
@@ -304,7 +303,15 @@ impl Cx<'_> {
                     .as_ref()
                     .map(|label| format!(" {}", label_js(label)))
                     .unwrap_or_default();
-                if let Some(value) = &mut brk.expr {
+                let named = brk.label.as_ref().map(label_js);
+                if brk.expr.is_some() && named.is_some() && named != self.break_label {
+                    // The value would be the innermost `loop`'s here.
+                    self.fail(
+                        span,
+                        "a `break` that gives an outer loop its value",
+                        "set a variable first",
+                    )
+                } else if let Some(value) = &mut brk.expr {
                     match self.break_target.clone().flatten() {
                         Some(target) => self.kept(value, None).map(|value| {
                             let ty = value.ty.clone();
@@ -703,6 +710,7 @@ impl Cx<'_> {
                 Ok(seq(pre, target, ty))
             }
             syn::Expr::Block(block) => {
+                self.unlabelled(block)?;
                 let target = self.temp();
                 let mut pre = vec![format!("let {target};")];
                 let mut ty = Ty::Unit;
@@ -1358,6 +1366,14 @@ impl Cx<'_> {
         Ok(ty)
     }
 
+    /// Refuses a block with a label: a `break` would leave it.
+    fn unlabelled(&mut self, block: &syn::ExprBlock) -> R<()> {
+        if block.label.is_none() {
+            return Ok(());
+        }
+        self.fail(block.span(), "a block with a label", "use a function that returns, or a `loop`")
+    }
+
     /// The type of a value that is one of two branches': where one has none
     /// (it returns, or goes on with a loop) the other's.
     fn either(&mut self, one: Ty, other: Ty) -> Ty {
@@ -1519,9 +1535,12 @@ impl Cx<'_> {
                     .unwrap_or_default();
                 self.w.open(&format!("{label}while (true) {{"), Some(span));
                 let saved = self.break_target.replace(target.map(ToOwned::to_owned));
+                let name = looped.label.as_ref().map(|label| label_js(&label.name));
+                let outside = std::mem::replace(&mut self.break_label, name);
                 let outer = self.break_ty.take();
                 self.block_into(&mut looped.body, None, None);
                 self.break_target = saved;
+                self.break_label = outside;
                 self.w.close("}");
                 Ok(std::mem::replace(&mut self.break_ty, outer).unwrap_or(Ty::Unit))
             }
@@ -1580,8 +1599,16 @@ impl Cx<'_> {
                             "<"
                         };
                         self.push_scope();
+                        // What the body does to a `mut` variable of its own
+                        // is nothing to the count (web review, the small
+                        // ones).
+                        let counter = pat.mutability.is_some().then(|| self.temp());
                         let variable = self.bind(&unraw(&pat.ident), ty);
-                        self.w.open(&format!("{label}for (let {variable} = {start}, {bound} = {end}; {variable} {comparison} {bound}; {variable}++) {{"), Some(span));
+                        let count = counter.as_ref().unwrap_or(&variable);
+                        self.w.open(&format!("{label}for (let {count} = {start}, {bound} = {end}; {count} {comparison} {bound}; {count}++) {{"), Some(span));
+                        if counter.is_some() {
+                            self.w.line(&format!("let {variable} = {count};"), None);
+                        }
                         self.block_into(&mut looped.body, None, None);
                         self.w.close("}");
                         self.pop_scope();

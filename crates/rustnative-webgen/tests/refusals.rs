@@ -1018,3 +1018,26 @@ fn an_attribute_that_changes_the_program_is_refused_wherever_it_stands() {
     });
     assert!(same.is_empty(), "{same:?}");
 }
+
+/// Found beside web review 8: the label of a block was left out, so the
+/// module did not load, and a value was given to the innermost loop.
+#[test]
+fn a_break_that_leaves_more_than_a_loop_is_refused() {
+    refused(
+        quote!('a: {
+            if self.count > 1 {
+                break 'a;
+            }
+            self.count = 2;
+        }),
+        "a block with a label",
+    );
+    refused(
+        quote!(self.count = 'a: { if self.count > 1 { break 'a 3; } 2 };),
+        "a block with a label",
+    );
+    refused(
+        quote!(self.count = 'a: loop { let _x: i32 = loop { break 'a 3; }; };),
+        "a `break` that gives an outer loop its value",
+    );
+}
