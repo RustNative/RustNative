@@ -40,7 +40,9 @@
 //!    says which mutation, why, and how often, so an application can show it
 //!    and offer to give it up ([`QueryClient::discard`]).
 //! 5. **Told that it is offline** ([`QueryClient::set_online`]), the client
-//!    sends nothing until it is told otherwise.
+//!    sends nothing until it is told otherwise. It still takes over what
+//!    others left, and no other client of the process sends that then: tell
+//!    all of them the same.
 //! 6. **Without a handler for its kind** (a new version renamed it, say, or
 //!    registers it late), it stays in the queue, unsent, until one is
 //!    registered, which starts it, or until it expires. It is the one
@@ -2335,6 +2337,10 @@ impl QueryClient {
     /// [rejected](MutationStatus::rejected) and rolled back, though the first
     /// request had its effect: what is shown is right again once the queries
     /// it names have been asked for anew.
+    ///
+    /// Another client of this process may be sending it as it was, which this
+    /// one sees up to half a minute late. Then this is `true`, and the answer
+    /// to that request settles the renamed mutation too.
     #[must_use]
     pub fn rename_mutation(&self, key: &str, kind: impl Into<String>, payload: Value) -> bool {
         let renamed = {
