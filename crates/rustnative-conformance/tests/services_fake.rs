@@ -435,6 +435,31 @@ fn the_http_suite_holds_a_host_to_its_redirect_declaration() {
     assert!(caught.is_err(), "the suite passed a host that refuses every request not following");
 }
 
+/// A client that takes what came of a response for all of it, when that is
+/// how the response at this path breaks off.
+struct Short(&'static str);
+
+#[async_trait::async_trait]
+impl rustnative_core::HttpService for Short {
+    async fn execute(
+        &self,
+        request: rustnative_core::HttpRequest,
+    ) -> Result<rustnative_core::HttpResponse, ServiceError> {
+        if request.url().ends_with(self.0) {
+            return Ok(rustnative_core::HttpResponse::new(200, Vec::new(), b"hello".to_vec()));
+        }
+        services::FixtureHttp.execute(request).await
+    }
+}
+
+#[test]
+fn the_http_suite_catches_a_response_that_broke_off() {
+    for path in ["/short", "/cut"] {
+        let host = broken("http-short", |services| services.with_http(Arc::new(Short(path))));
+        catches(services::http, &host, "a response that broke off taken for a whole one");
+    }
+}
+
 /// A system service that reports a notification posted and shows nothing.
 struct Silent;
 

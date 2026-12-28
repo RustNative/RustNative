@@ -14,7 +14,8 @@
 //! with pins connects to no host it cannot look up ([`HostPins::NotPlain`]).
 //!
 //! The request's limits (`L3-F36`) are enforced here: its time limit is
-//! one deadline, past which no step is waited for; its response
+//! one deadline, past which no step is waited for; a response that breaks
+//! off is an error ([`expected_length`]); its response
 //! limit ends the read with an error; and redirects are followed here, not
 //! by `WinHTTP`, as [`HttpRequest::redirected`] says: at most `MAX_REDIRECTS`, never from `https` to `http`, and
 //! without credential headers to another origin. Headers reach `WinHttpAddRequestHeaders` already
@@ -29,7 +30,7 @@ use std::time::Instant;
 
 use rustnative_core::services::Redirects;
 use rustnative_core::{
-    CertificatePins, HostPins, HttpRequest, HttpResponse, HttpService, ServiceError,
+    CertificatePins, HostPins, HttpRequest, HttpResponse, HttpService, Method, ServiceError,
     subject_public_key_info,
 };
 use windows_sys::Win32::Networking::WinHttp::{
@@ -419,7 +420,52 @@ impl Drop for Exchange {
     }
 }
 
-fn read_body(exchange: &mut Exchange, limit: usize) -> Result<Vec<u8>, ServiceError> {
+/// How many bytes the body of `head`, the answer to a request of `method`,
+/// has, if it says so. `WinHTTP` reports chunks that break off, but a
+/// connection that closes before `Content-Length` bytes came is the end of
+/// the body to it. It is not asked to decompress, so what it hands over is
+/// what was sent.
+///
+/// # Errors
+///
+/// The answer names a length and a transfer coding, and `WinHTTP` then reports
+/// no chunk that is missing either; or it names two lengths, of which
+/// `WinHTTP` takes the first. Nothing would tell a part from the whole, and
+/// RFC 9112 (section 6.3) has both handled as errors.
+fn expected_length(method: &Method, head: &HttpResponse) -> Result<Option<u64>, ServiceError> {
+    // These have no body, whatever length they name (RFC 9112, section 6.3).
+    if *method == Method::Head || matches!(head.status(), 100..=199 | 204 | 304) {
+        return Ok(None);
+    }
+    let values = |wanted: &'static str| {
+        let headers = head.headers().iter();
+        headers.filter(move |(name, _)| name.eq_ignore_ascii_case(wanted)).map(|(_, value)| value)
+    };
+    // Not left to `WinHTTP`, which refuses one header that is no number, but
+    // not two that differ.
+    let mut lengths = values("content-length").map(|length| length.parse::<u64>().ok());
+    let length = lengths.next();
+    if length == Some(None) || lengths.any(|other| Some(other) != length) {
+        return Err(ServiceError::new(
+            "the response's `Content-Length` is not one number, so nothing tells whether all of \
+             it came; its server must send only one",
+        ));
+    }
+    let length = length.flatten();
+    if length.is_some() && values("transfer-encoding").next().is_some() {
+        return Err(ServiceError::new(
+            "the response has both a `Content-Length` and a `Transfer-Encoding` header, so nothing \
+             tells whether all of it came; its server must send only one",
+        ));
+    }
+    Ok(length)
+}
+
+fn read_body(
+    exchange: &mut Exchange,
+    limit: usize,
+    expected: Option<u64>,
+) -> Result<Vec<u8>, ServiceError> {
     const PART: u32 = 16 << 10;
     let mut body = Vec::new();
     let mut part = vec![0_u8; PART as usize];
@@ -431,7 +477,13 @@ fn read_body(exchange: &mut Exchange, limit: usize) -> Result<Vec<u8>, ServiceEr
         };
         let read = part.get(..exchange.finish(started, "WinHttpReadData")?).unwrap_or_default();
         if read.is_empty() {
-            return Ok(body);
+            let came = u64::try_from(body.len()).unwrap_or(u64::MAX);
+            return match expected {
+                Some(length) if came < length => Err(ServiceError::new(format!(
+                    "the response stopped: {came} of its {length} bytes came"
+                ))),
+                _ => Ok(body),
+            };
         }
         if body.len() + read.len() > limit {
             return Err(ServiceError::new(format!(
@@ -608,7 +660,8 @@ fn send(
         let head = HttpResponse::new(answer.status, answer.headers, Vec::new());
         let next = if follow { next_hop(&request, pins, &target.host, &head) } else { None };
         let Some(next) = next else {
-            let body = read_body(&mut answer.exchange, request.response_limit())?;
+            let length = expected_length(request.method(), &head)?;
+            let body = read_body(&mut answer.exchange, request.response_limit(), length)?;
             return Ok(HttpResponse::new(head.status(), head.headers().to_vec(), body));
         };
         request = next?;
@@ -923,18 +976,13 @@ ok",
     #[test]
     fn the_client_keeps_the_conformance_suites_http_promises() {
         // L6-F60: the suite every host runs, against the real client.
-        const ECHO: &[u8] = b"HTTP/1.1 200 OK\r\nX-Conformance: yes\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
-        const MOVED: &[u8] = b"HTTP/1.1 302 Found\r\nLocation: /conformance/echo\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        // The suite's requests in order: echo; moved, followed to echo;
-        // moved, not followed; echo, not following.
-        let expected = [ECHO, MOVED, ECHO, MOVED, ECHO];
-        let (port, server) = serve(expected.len(), move |_, n| expected[n].to_vec());
+        use rustnative_conformance::services::{HTTP_REQUESTS as EXPECTED, http_answer};
+        let (port, server) = serve(EXPECTED.len(), move |_, n| http_answer(EXPECTED[n]).to_vec());
         let outcome = rustnative_conformance::services::http(&Loopback { port });
         assert_eq!(outcome, rustnative_conformance::services::Outcome::Passed);
-        let seen = finish(port, expected.len(), server);
+        let seen = finish(port, EXPECTED.len(), server);
         let paths: Vec<_> = seen.iter().filter_map(|head| head.split(' ').nth(1)).collect();
-        let (echo, moved) = ("/conformance/echo", "/conformance/moved");
-        assert_eq!(paths, [echo, moved, echo, moved, echo], "what the server was asked");
+        assert_eq!(paths, EXPECTED, "what the server was asked");
     }
 
     #[test]
@@ -1114,6 +1162,79 @@ ok",
         let outcome = send("test", &CertificatePins::new(), &request);
         let _ = finish(port, 1, server);
         assert_eq!(outcome.map(|response| response.status()).ok(), Some(200));
+    }
+
+    /// What a request of `method` makes of `answer`, sent and then closed.
+    fn answered(method: Method, answer: impl Into<String>) -> Result<Vec<u8>, String> {
+        let answer = answer.into();
+        let (port, server) = serve(1, move |_, _| answer.clone().into_bytes());
+        let request = HttpRequest::new(method, format!("http://127.0.0.1:{port}/"));
+        let outcome = send("test", &CertificatePins::new(), &request);
+        let _ = finish(port, 1, server);
+        outcome.map(|response| response.body_bytes().to_vec()).map_err(|error| error.to_string())
+    }
+
+    // Found with L6-F5: `WinHTTP` ends a body where its connection closes, and
+    // five bytes of a hundred were a whole answer, with status 200.
+    #[test]
+    fn an_answer_that_breaks_off_is_an_error() {
+        let short = answered(Method::Get, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhello");
+        assert_eq!(short, Err("the response stopped: 5 of its 100 bytes came".to_owned()));
+        for chunks in [
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\na\r\nhello",
+            // `WinHTTP` reports neither of these when a length is named too.
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 100\r\n\r\n5\r\nhello\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\na\r\nhello",
+        ] {
+            let error = answered(Method::Get, chunks).unwrap_err();
+            // The owner of a server that names both has to know which two.
+            let both = chunks.contains("Content-Length");
+            for header in ["`Content-Length`", "`Transfer-Encoding`"] {
+                assert_eq!(error.contains(header), both, "{chunks:?}: {error}");
+            }
+        }
+    }
+
+    // `WinHTTP` reads five bytes of each of the first two.
+    #[test]
+    fn an_answer_whose_lengths_disagree_is_an_error() {
+        for (first, second) in [("5", "100"), ("100", "5")] {
+            let error = answered_with_lengths(&[first, second]).unwrap_err();
+            assert!(error.contains("`Content-Length` is not one number"), "{error}");
+        }
+        for odd in ["5, 100", "5, 5", "abc", "-5", "", "99999999999999999999999"] {
+            assert!(answered_with_lengths(&[odd]).is_err(), "{odd:?}");
+            assert!(answered_with_lengths(&["5", odd]).is_err(), "5 and {odd:?}");
+        }
+        assert_eq!(answered_with_lengths(&["5", "5"]), Ok(b"hello".to_vec()));
+    }
+
+    /// What a request makes of `hello` under a `Content-Length` header for
+    /// each of `lengths`.
+    fn answered_with_lengths(lengths: &[&str]) -> Result<Vec<u8>, String> {
+        let lengths: String =
+            lengths.iter().flat_map(|length| ["Content-Length: ", *length, "\r\n"]).collect();
+        answered(Method::Get, format!("HTTP/1.1 200 OK\r\n{lengths}\r\nhello"))
+    }
+
+    #[test]
+    fn an_answer_is_whole_where_its_length_says_nothing_of_a_body() {
+        let hello = Ok(b"hello".to_vec());
+        for whole in [
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nhello",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+        ] {
+            assert_eq!(answered(Method::Get, whole), hello, "{whole:?}");
+        }
+        for (method, empty) in [
+            (Method::Head, "HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\n"),
+            (Method::Get, "HTTP/1.1 204 No Content\r\nContent-Length: 100\r\n\r\n"),
+            (Method::Get, "HTTP/1.1 304 Not Modified\r\nContent-Length: 100\r\n\r\n"),
+        ] {
+            assert_eq!(answered(method, empty), Ok(Vec::new()), "{empty:?}");
+        }
     }
 
     #[test]

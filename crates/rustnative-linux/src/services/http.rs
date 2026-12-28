@@ -537,19 +537,15 @@ mod tests {
     // L3-F35: the suite every host runs, against the real client.
     #[test]
     fn the_client_keeps_the_conformance_suites_http_promises() {
-        const ECHO: &[u8] = b"HTTP/1.1 200 OK\r\nX-Conformance: yes\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello";
-        const MOVED: &[u8] = b"HTTP/1.1 302 Found\r\nLocation: /conformance/echo\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        // The suite's requests in order: echo; moved, followed to echo;
-        // moved, not followed; echo, not following.
-        let expected = [ECHO, MOVED, ECHO, MOVED, ECHO];
+        use rustnative_conformance::services::{HTTP_REQUESTS as EXPECTED, http_answer};
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let (port, server) = serve(expected.len(), move |_| {
+        let (port, server) = serve(EXPECTED.len(), move |_| {
             let n = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            expected[n].to_vec()
+            http_answer(EXPECTED[n]).to_vec()
         });
         let outcome = rustnative_conformance::services::http(&Loopback { port });
         assert_eq!(outcome, rustnative_conformance::services::Outcome::Passed);
-        assert_eq!(finish(port, 0, server), expected.len(), "requests sent");
+        assert_eq!(finish(port, 0, server), EXPECTED.len(), "requests sent");
     }
 
     // L3-F35: as core says, and as the Windows backend does.

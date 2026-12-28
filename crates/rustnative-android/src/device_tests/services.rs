@@ -953,10 +953,7 @@ impl rustnative_conformance::services::ServiceHost for Loopback {
 }
 
 pub(super) fn the_client_keeps_the_conformance_suites_http_promises(_: &Instrumentation) {
-    let port = loopback(|path| match path {
-        "/conformance/moved" => answer("302 Found", "Location: /conformance/echo\r\n", ""),
-        _ => answer("200 OK", "X-Conformance: yes\r\n", "hello"),
-    });
+    let port = loopback(|path| rustnative_conformance::services::http_answer(path).to_vec());
     assert_eq!(
         rustnative_conformance::services::http(&Loopback(port)),
         rustnative_conformance::services::Outcome::Passed

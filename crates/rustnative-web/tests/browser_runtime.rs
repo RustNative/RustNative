@@ -6,7 +6,9 @@
 
 use std::sync::Arc;
 
-use rustnative_conformance::services::{Outcome, ServiceHost, clipboard, http, storage};
+use rustnative_conformance::services::{
+    HTTP_REQUESTS, Outcome, ServiceHost, clipboard, http, http_answer, storage,
+};
 use rustnative_core::{
     ClipboardService, HttpRequest, HttpResponse, HttpService, ServiceError, Services,
     StorageService,
@@ -2985,10 +2987,9 @@ impl ServiceHost for Bridged {
 fn the_client_keeps_the_conformance_suites_http_promises() {
     let test = "the_client_keeps_the_conformance_suites_http_promises";
     let Some(site) = Site::start(test) else { return };
-    let echo = Response::ok("text/plain", "hello").header("x-conformance", "yes");
-    let moved = Response { status: 302, ..Response::ok("text/plain", "") };
-    site.server.set("/conformance/echo", echo);
-    site.server.set("/conformance/moved", moved.header("location", "/conformance/echo"));
+    for path in HTTP_REQUESTS {
+        site.server.set_raw(path, http_answer(path));
+    }
     site.server.set("/", Response::ok("text/html", "<!doctype html><title>t</title>"));
     let page = site.browser.page().unwrap();
     page.goto(&site.server.url("/")).unwrap();

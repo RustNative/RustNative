@@ -334,7 +334,9 @@ pub fn work<H: ServiceHost>(host: &H) -> Outcome {
 /// headers, and body as the server sent them; a redirect is followed by
 /// default and handed back as it is under [`Redirects::Stop`], or refused
 /// with an error by a host that declares it cannot see one
-/// ([`ServiceHost::http_redirects_hidden`]).
+/// ([`ServiceHost::http_redirects_hidden`]); and a response that breaks off
+/// is an error, not the part of it that came. The server answers as
+/// [`http_answer`] says.
 ///
 /// # Panics
 ///
@@ -379,8 +381,51 @@ pub fn http<H: ServiceHost>(host: &H) -> Outcome {
         HttpRequest::get(echo).redirects(Redirects::Stop).timeout(std::time::Duration::MAX);
     let plain = ok(host.block_on(http.execute(request)), "GET echo, not following, no limit");
     assert_eq!((plain.status(), plain.body_bytes()), (200, &b"hello"[..]), "no redirect to stop");
+    // Both ways a body says where it ends (L3-F28).
+    for (path, what) in
+        [("short", "fewer bytes than its `Content-Length`"), ("cut", "chunks without the last one")]
+    {
+        let request = HttpRequest::get(format!("{origin}/conformance/{path}"));
+        let broken = host.block_on(http.execute(request));
+        assert!(broken.is_err(), "{what} passed for a whole response: {broken:?}");
+    }
     Outcome::Passed
 }
+
+/// What the fixture server of [`http`] sends back for a `GET` of `path`, byte
+/// for byte; it closes the connection after it. The suite asks for the paths
+/// in [`HTTP_REQUESTS`].
+#[must_use]
+pub fn http_answer(path: &str) -> &'static [u8] {
+    match path {
+        "/conformance/echo" => {
+            b"HTTP/1.1 200 OK\r\nX-Conformance: yes\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello"
+        }
+        "/conformance/moved" => {
+            b"HTTP/1.1 302 Found\r\nLocation: /conformance/echo\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        }
+        // The two that break off.
+        "/conformance/short" => {
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nhello"
+        }
+        "/conformance/cut" => {
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n"
+        }
+        _ => b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    }
+}
+
+/// The paths [`http`] has the server asked for, in order: a redirect that is
+/// followed is two.
+pub const HTTP_REQUESTS: [&str; 7] = [
+    "/conformance/echo",
+    "/conformance/moved",
+    "/conformance/echo",
+    "/conformance/moved",
+    "/conformance/echo",
+    "/conformance/short",
+    "/conformance/cut",
+];
 
 /// What a host showed can be looked at, or it says why not.
 fn seen_or_declared(what: &str, seen: bool, unseen: Option<&str>) {
@@ -610,6 +655,9 @@ impl FixtureHttp {
 impl HttpService for FixtureHttp {
     async fn execute(&self, mut request: HttpRequest) -> Result<HttpResponse, ServiceError> {
         for _ in 0..=HttpRequest::MAX_REDIRECTS {
+            if request.url().ends_with("/short") || request.url().ends_with("/cut") {
+                return Err(ServiceError::new("the response stopped"));
+            }
             let response = Self::answer(request.url());
             let next = match request.redirect_policy() {
                 Redirects::Stop => None,

@@ -1527,7 +1527,14 @@ impl Response {
     }
 }
 
-type Routes = Arc<Mutex<HashMap<String, Response>>>;
+type Routes = Arc<Mutex<HashMap<String, Answer>>>;
+
+/// What a [`StaticServer`] sends for a path.
+#[derive(Debug, Clone)]
+enum Answer {
+    Response(Response),
+    Raw(Vec<u8>),
+}
 
 /// Serves fixed responses on a loopback port until dropped.
 #[derive(Debug)]
@@ -1558,10 +1565,17 @@ impl StaticServer {
 
     /// Answers `path` (with or without a query) with `response`.
     pub fn set(&self, path: &str, response: Response) {
-        self.routes
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .insert(path.to_owned(), response);
+        self.answer(path, Answer::Response(response));
+    }
+
+    /// Answers `path` with `answer`, head and body as they are, and closes
+    /// the connection: also what no server should send.
+    pub fn set_raw(&self, path: &str, answer: impl Into<Vec<u8>>) {
+        self.answer(path, Answer::Raw(answer.into()));
+    }
+
+    fn answer(&self, path: &str, answer: Answer) {
+        self.routes.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_owned(), answer);
     }
 
     /// `http://127.0.0.1:<port>`.
@@ -1668,15 +1682,17 @@ fn serve(stream: TcpStream, routes: &Routes) {
             return;
         }
         let path = target.split('?').next().unwrap_or("/");
-        let response = {
+        let answer = {
             let routes = routes.lock().unwrap_or_else(PoisonError::into_inner);
             routes.get(&target).or_else(|| routes.get(path)).cloned()
         }
-        .unwrap_or(Response {
-            status: 404,
-            headers: vec![("content-type".into(), "text/plain".into())],
-            body: b"not found".to_vec(),
+        .unwrap_or_else(|| {
+            Answer::Response(Response { status: 404, ..Response::ok("text/plain", "not found") })
         });
+        let response = match answer {
+            Answer::Response(response) => response,
+            Answer::Raw(bytes) => return best_effort(writer.write_all(&bytes)),
+        };
         let mut head = format!(
             "HTTP/1.1 {} X\r\ncontent-length: {}\r\n",
             response.status,

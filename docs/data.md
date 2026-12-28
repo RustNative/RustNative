@@ -510,6 +510,10 @@ On Linux and Android the check comes before the headers too. An answer that
 did not come over a connection with a pinned key, such as a proxy's own, is
 refused. Plain HTTP and redirects are refused for a pinned host.
 
+A response that breaks off is an error on every host, never the part of it
+that came. `WinHttp` also refuses one that names both a `Content-Length` and a
+`Transfer-Encoding`, since nothing there tells whether all of it came.
+
 A client that has any pins connects only to hosts written plainly: ASCII
 letters, digits, `-`, `_` and `.`, or an IP address. Another spelling
 (`api%2Eexample.com`, full-width letters) could reach a pinned host without
