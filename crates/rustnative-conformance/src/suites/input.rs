@@ -470,8 +470,11 @@ pub fn an_arrow_key_follows_what_its_component_did(host: &mut impl ConformanceHo
             for _ in 0..2 {
                 driver.press(KeyCode::Tab, KeyModifiers::default())?;
             }
-            assert_eq!(driver.focused()?.as_deref(), Some("middle"), "{name}: Tab enters there");
+            let entered = driver.focused()?;
+            // First, so that a driver that cannot press it answers for the
+            // whole suite: such a host may let Tab in elsewhere.
             driver.press(KeyCode::ArrowDown, KeyModifiers::default())?;
+            assert_eq!(entered.as_deref(), Some("middle"), "{name}: Tab enters there");
             let expected: Vec<String> = chosen.iter().map(|key| format!("chose:{key}")).collect();
             assert_eq!(
                 probe.events(),
