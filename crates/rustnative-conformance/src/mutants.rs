@@ -106,8 +106,8 @@ pub enum Mutation {
     /// Renders the whole tree again after every click: a click is more
     /// renders than messages.
     RenderAfterClick,
-    /// After every click, a fresh instance of the tree starts its tasks
-    /// again, so a task outlives the component that was unmounted.
+    /// What a component's task sends still arrives once it is unmounted: the
+    /// suite's own task runs a second time in a scope that nothing closes.
     TaskOutlivesUnmount,
     /// Leaks one realized object per click.
     LeakPerClick,
@@ -418,11 +418,13 @@ type Faults = Store<(u32, u32)>;
 struct Wrapped<C: Component> {
     root: Rc<dyn Fn() -> C>,
     faults: Faults,
+    /// [`Mutation::TaskOutlivesUnmount`].
+    outlives: bool,
 }
 
 impl<C: Component> Clone for Wrapped<C> {
     fn clone(&self) -> Self {
-        Self { root: Rc::clone(&self.root), faults: self.faults.clone() }
+        Self { root: Rc::clone(&self.root), faults: self.faults.clone(), outlives: self.outlives }
     }
 }
 
@@ -456,6 +458,17 @@ impl<C: Component> Component for Wrapper<C> {
         let (instance, leaked) = context.select(&self.props.faults, |faults| *faults);
         let root = (self.props.root)();
         let props = root.props().clone();
+        let probe = (&props as &dyn std::any::Any).downcast_ref::<suites::Probe>().cloned();
+        if let Some(probe) = probe.filter(|_| self.props.outlives) {
+            context.effect("outlives", (), move |effects| {
+                let delay = effects.sleep(suites::LOAD);
+                effects.task_scope().spawn_local(async move {
+                    delay.await;
+                    probe.record(suites::LOADED);
+                });
+                Box::new(|| {})
+            });
+        }
         let mut root = Some(root);
         let child =
             context.child_with_props::<C, _>(format!("instance-{instance}"), props, move |_| {
@@ -524,7 +537,7 @@ impl Driver for MutantDriver {
         }
         self.inner.click(key);
         match self.mutation {
-            Mutation::RenderAfterClick | Mutation::TaskOutlivesUnmount => self.remount(),
+            Mutation::RenderAfterClick => self.remount(),
             Mutation::LeakPerClick => self.leak(),
             _ => {}
         }
@@ -799,8 +812,11 @@ impl ConformanceHost for MutantHost {
                 | Mutation::LeakPerClick
         );
         let app = if wrapped {
-            let props =
-                Wrapped { root: Rc::new(root) as Rc<dyn Fn() -> C>, faults: faults.clone() };
+            let props = Wrapped {
+                root: Rc::new(root) as Rc<dyn Fn() -> C>,
+                faults: faults.clone(),
+                outlives: self.mutation == Mutation::TaskOutlivesUnmount,
+            };
             HeadlessApp::launch(window, move || Wrapper::new(props.clone()))
         } else {
             HeadlessApp::launch(window, root)

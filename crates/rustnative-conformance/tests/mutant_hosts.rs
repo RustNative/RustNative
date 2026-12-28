@@ -128,3 +128,49 @@ fn every_suite_defined_is_named() {
         "a suite is defined but not in `suites::NAMES` (and `all`), or the reverse"
     );
 }
+
+// Branch review C2: this one mounted the whole tree anew, and the message that
+// failed the suite was the new component's, not the unmounted one's.
+#[test]
+fn the_mutant_whose_task_outlives_its_component_mounts_nothing_anew() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+    use std::time::Duration;
+
+    use rustnative_conformance::host::ConformanceHost as _;
+    use rustnative_conformance::suites::Probe;
+    use rustnative_core::{Component, Event, Node, Size, Window};
+
+    struct Counted(Probe, Rc<Cell<u32>>);
+    impl Component for Counted {
+        type Props = Probe;
+        type Message = ();
+        fn new(_: Probe) -> Self {
+            unreachable!("the host is given the root")
+        }
+        fn props(&self) -> &Probe {
+            &self.0
+        }
+        fn set_props(&mut self, probe: Probe) {
+            self.0 = probe;
+        }
+        fn view(&self) -> Node {
+            Node::button("press", "Press")
+        }
+        fn update(&mut self, _: Event) {}
+        fn unmounted(&mut self) {
+            self.1.set(self.1.get() + 1);
+        }
+    }
+
+    let (probe, unmounted) = (Probe::default(), Rc::new(Cell::new(0)));
+    let root = (probe.clone(), Rc::clone(&unmounted));
+    let window = Window::new("counted", Size::new(100, 100));
+    let mut host = MutantHost::new(Mutation::TaskOutlivesUnmount);
+    host.run(window, move || Counted(root.0.clone(), Rc::clone(&root.1)), &mut |driver| {
+        driver.click("press");
+        driver.advance(Duration::from_millis(200));
+        assert_eq!(unmounted.get(), 0, "the tree is the one that was mounted");
+        assert_eq!(probe.events(), ["loaded"], "and the task it stands for has sent");
+    });
+}

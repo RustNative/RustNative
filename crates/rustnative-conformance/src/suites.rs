@@ -350,6 +350,10 @@ pub fn one_message_is_one_render(host: &mut impl ConformanceHost) {
 // Scope-bound cancellation
 // ---------------------------------------------------------------------------
 
+/// How long the loader's work takes, and what it sends then.
+pub(crate) const LOAD: Duration = Duration::from_millis(40);
+pub(crate) const LOADED: &str = "loaded";
+
 struct Loader {
     probe: Probe,
 }
@@ -371,10 +375,10 @@ impl Component for Loader {
     }
     fn render(&mut self, context: &mut ComponentContext<'_, &'static str>) -> Node {
         context.effect("load", (), |effects| {
-            let delay = effects.sleep(Duration::from_millis(40));
+            let delay = effects.sleep(LOAD);
             effects.spawn(async move {
                 delay.await;
-                "loaded"
+                LOADED
             });
             Box::new(|| {})
         });
@@ -455,7 +459,7 @@ pub fn no_message_after_unmount(host: &mut impl ConformanceHost) {
         driver.advance(Duration::from_millis(200));
         assert_eq!(
             probe.events(),
-            vec!["loaded".to_owned()],
+            vec![LOADED.to_owned()],
             "{name}: a mounted component's task delivers"
         );
     });
