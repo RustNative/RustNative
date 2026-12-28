@@ -710,3 +710,16 @@ fn a_name_a_pattern_binds_can_be_no_constant() {
     }
     assert!(rust.contains("let State { count } = self"), "{rust}");
 }
+
+#[test]
+fn a_rest_pattern_before_an_element_needs_to_know_how_many_there_are() {
+    let uncounted = "`..` before an element of this value";
+    let errors = module_refusals(quote! {
+        fn last(item: &super::Item) -> i32 { let (.., last) = item.pair; last }
+    });
+    assert!(errors[0].contains(uncounted), "{errors:?}");
+    let errors = module_refusals(quote! {
+        fn first(item: &super::Item) -> i32 { let (first, ..) = item.pair; first }
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+}

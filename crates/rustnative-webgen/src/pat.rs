@@ -6,6 +6,7 @@
 //! Framework events are objects tagged by `type`.
 
 use proc_macro2::Span;
+use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit_mut::{self, VisitMut};
 
@@ -46,6 +47,24 @@ pub fn bind_only(module: &Module, pat: &mut syn::Pat) {
         }
     }
     Names(module).visit_pat_mut(pat);
+}
+
+/// Each pattern of `elems` with the position of the element it matches in a
+/// value of `arity` elements: after a `..`, from the end. `None` where that
+/// asks for an arity that is not known.
+fn places(
+    elems: &Punctuated<syn::Pat, syn::Token![,]>,
+    arity: Option<usize>,
+) -> Option<Vec<(usize, &syn::Pat)>> {
+    let rest = elems.iter().position(|it| matches!(it, syn::Pat::Rest(_)));
+    let rest = rest.unwrap_or(elems.len());
+    let named = elems.iter().enumerate().filter(|(index, _)| *index != rest);
+    let place = |(index, pat)| {
+        // From the end, as far as `pat` is from the end of the patterns.
+        let after = || arity?.checked_sub(elems.len() - index);
+        Some((if index < rest { index } else { after()? }, pat))
+    };
+    named.map(place).collect()
 }
 
 /// A cell (`{ $v }`) over `place`.
@@ -156,19 +175,15 @@ impl Cx<'_> {
                 Ok((test, bindings.unwrap_or_default()))
             }
             syn::Pat::Tuple(tuple) => {
-                let items: Vec<Ty> = match ty {
-                    Ty::Tuple(items) => items.clone(),
-                    _ => vec![Ty::Opaque("_".into()); tuple.elems.len()],
-                };
-                let mut tests = Vec::new();
-                let mut bindings = Vec::new();
-                for (index, (element, item_ty)) in tuple.elems.iter().zip(items).enumerate() {
-                    let (test, more) =
-                        self.pattern(element, &format!("{value}[{index}]"), &item_ty)?;
-                    tests.extend(test);
-                    bindings.extend(more);
-                }
-                Ok((and(tests), bindings))
+                let unknown = Ty::Opaque("_".into());
+                let items = if let Ty::Tuple(items) = ty { Some(items.clone()) } else { None };
+                let elems = places(&tuple.elems, items.as_ref().map(Vec::len));
+                let Some(elems) = elems else { return self.uncounted(span) };
+                let items = items.unwrap_or_default();
+                let of = |index: usize| items.get(index).unwrap_or(&unknown).clone();
+                let parts =
+                    elems.into_iter().map(|(at, pat)| (pat, format!("{value}[{at}]"), of(at)));
+                self.parts(None, parts.collect())
             }
             syn::Pat::TupleStruct(tuple) => self.tuple_struct(tuple, value, ty),
             syn::Pat::Path(path) => self.unit_path(&path.path, value, ty, span),
@@ -178,6 +193,31 @@ impl Cx<'_> {
             }
             _ => self.fail(span, "this pattern", "the subset does not translate it"),
         }
+    }
+
+    /// The patterns `parts` of a value, each with the place and the type of
+    /// what it matches, after the test of the whole.
+    fn parts(
+        &mut self,
+        test: Option<String>,
+        parts: Vec<(&syn::Pat, String, Ty)>,
+    ) -> R<(Option<String>, Bindings)> {
+        let mut tests: Vec<String> = test.into_iter().collect();
+        let mut bindings = Vec::new();
+        for (pat, place, ty) in parts {
+            let (test, more) = self.pattern(pat, &place, &ty)?;
+            tests.extend(test);
+            bindings.extend(more);
+        }
+        Ok((and(tests), bindings))
+    }
+
+    fn uncounted<T>(&mut self, span: Span) -> R<T> {
+        self.fail(
+            span,
+            "`..` before an element of this value",
+            "the subset cannot see how many elements it has; name its type, or write `_` for each",
+        )
     }
 
     /// `pat` matched against the cell `value` over an `inner` (an
@@ -310,15 +350,10 @@ impl Cx<'_> {
             String::new()
         };
         let owner = if owner == "Self" { self.self_ty.clone().unwrap_or_default() } else { owner };
-        let elems: Vec<&syn::Pat> = tuple.elems.iter().collect();
-        let single = |cx: &mut Self,
-                      inner_value: String,
-                      inner_ty: Ty,
-                      test: String|
-         -> R<(Option<String>, Bindings)> {
-            let Some(first) = elems.first() else { return Ok((Some(test), Vec::new())) };
-            let (inner, bindings) = cx.pattern(first, &inner_value, &inner_ty)?;
-            Ok((and(std::iter::once(test).chain(inner).collect()), bindings))
+        let single = |cx: &mut Self, inner: String, ty: Ty, test: String| {
+            let Some(elems) = places(&tuple.elems, Some(1)) else { return cx.uncounted(span) };
+            let parts = elems.into_iter().map(|(_, pat)| (pat, inner.clone(), ty.clone()));
+            cx.parts(Some(test), parts.collect())
         };
         match (owner.as_str(), name.as_str()) {
             ("", "Some") | ("Option", "Some") => {
@@ -381,32 +416,24 @@ impl Cx<'_> {
                     if fields.len() == 1 {
                         return single(self, format!("{value}.{name}"), fields[0].clone(), test);
                     }
-                    let mut tests = vec![test];
-                    let mut bindings = Vec::new();
-                    for (index, (element, field_ty)) in elems.iter().zip(fields).enumerate() {
-                        let (inner, more) =
-                            self.pattern(element, &format!("{value}.{name}[{index}]"), field_ty)?;
-                        tests.extend(inner);
-                        bindings.extend(more);
-                    }
-                    return Ok((and(tests), bindings));
+                    let elems = places(&tuple.elems, Some(fields.len()));
+                    let Some(elems) = elems else { return self.uncounted(span) };
+                    let fields = elems.into_iter().filter_map(|(at, pat)| {
+                        Some((pat, format!("{value}.{name}[{at}]"), fields.get(at)?.clone()))
+                    });
+                    return self.parts(Some(test), fields.collect());
                 }
                 if let Some(def) = self.module.structs.get(&name).cloned() {
                     if def.fields.len() == 1 {
                         let field = def.fields[0].1.clone();
                         return single(self, value.to_owned(), field, "true".into());
                     }
-                    let mut tests = Vec::new();
-                    let mut bindings = Vec::new();
-                    for (index, (element, (_, field_ty))) in
-                        elems.iter().zip(def.fields).enumerate()
-                    {
-                        let (inner, more) =
-                            self.pattern(element, &format!("{value}[{index}]"), &field_ty)?;
-                        tests.extend(inner);
-                        bindings.extend(more);
-                    }
-                    return Ok((and(tests), bindings));
+                    let elems = places(&tuple.elems, Some(def.fields.len()));
+                    let Some(elems) = elems else { return self.uncounted(span) };
+                    let fields = elems.into_iter().filter_map(|(at, pat)| {
+                        Some((pat, format!("{value}[{at}]"), def.fields.get(at)?.1.clone()))
+                    });
+                    return self.parts(None, fields.collect());
                 }
                 self.fail(
                     span,

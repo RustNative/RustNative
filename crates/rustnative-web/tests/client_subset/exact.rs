@@ -215,3 +215,78 @@ fn a_constant_in_a_pattern_is_compared_alike() {
     ];
     agree(named::Named::default(), &events, false);
 }
+
+/// `..` in patterns of elements by position (web review 6).
+#[rustnative_web::client]
+pub mod rest {
+    use rustnative_core::{Event, Node};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Rest {
+        pub log: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Four(i32, i32, i32, i32);
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct One(i32);
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum Step {
+        Moved(i32, i32, i32, i32),
+        Named(String),
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    impl Rest {
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            let triple = (1, 2, 3);
+            let (.., last) = triple;
+            let (first, ..) = triple;
+            let (start, .., end) = triple;
+            let (x, y, z, ..) = triple;
+            let (..) = triple;
+            self.log.push(format!("{last} {first} {start} {end} {x} {y} {z}"));
+            let four = Four(4, 5, 6, 7);
+            let Four(from, .., to, by) = four;
+            self.log.push(format!("{from} {to} {by}"));
+            for step in [Step::Moved(1, 2, 3, 4), Step::Named("n".to_owned())] {
+                match step {
+                    Step::Moved(from, .., by) => self.log.push(format!("{from} {by}")),
+                    Step::Named(.., name) => self.log.push(name),
+                }
+            }
+            if let One(.., 8) = One(8) {
+                self.log.push("eight".to_owned());
+            }
+            if let Some(.., n) = Some(9) {
+                self.log.push(format!("{n}"));
+            }
+            for (.., n) in [(1, 2, 3), (4, 5, 6)] {
+                self.log.push(format!("{n}"));
+            }
+            let lasts: Vec<i32> = [(1, 2, 3)].iter().map(|(.., n)| *n).collect();
+            self.log.push(format!("{}", lasts[0]));
+            let mut pairs = vec![(1, 2, 3)];
+            pairs.push((4, 5, 6));
+            if let Some((.., n)) = pairs.get_mut(0) {
+                *n += 10;
+            }
+            self.log.push(format!("{} {}", pairs[0].1, pairs[0].2));
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn the_elements_after_a_rest_pattern_count_from_the_end() {
+    agree(rest::Rest::default(), &[click("a")], false);
+}
