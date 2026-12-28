@@ -47,18 +47,6 @@ pub const GAPS: &[Gap] = &[
     },
     Gap {
         backend: "android",
-        suite: "a_disabled_or_hidden_node_takes_no_accessibility_action",
-        kind: Kind::Unwritten,
-        reason: "the device driver does not implement `Driver::offer` yet: an action performed on the view's own accessibility node, whatever its state",
-    },
-    Gap {
-        backend: "android",
-        suite: "a_disabled_or_hidden_node_takes_no_input",
-        kind: Kind::Unwritten,
-        reason: "the device driver does not implement `Driver::offer` yet: a click, a key and a character given to the view itself, whatever its state",
-    },
-    Gap {
-        backend: "android",
         suite: "an_arrow_key_follows_what_its_component_did",
         kind: Kind::Platform,
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",
@@ -74,12 +62,6 @@ pub const GAPS: &[Gap] = &[
         suite: "arrows_stay_among_the_rows_in_view",
         kind: Kind::Platform,
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",
-    },
-    Gap {
-        backend: "android",
-        suite: "padding_margin_gap_and_height_place_the_nodes",
-        kind: Kind::Unwritten,
-        reason: "the device driver does not implement `Driver::frame` yet: a view's left, top, width and height in the window (`Harness::frame` reads them)",
     },
     Gap {
         backend: "terminal",

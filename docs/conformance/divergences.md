@@ -39,12 +39,9 @@ methods").
 | Backend | Suite | Kind | Why, and what closes it |
 | --- | --- | --- | --- |
 | android | `a_composition_commits_into_the_field` | platform | an Android keyboard composes every word it types, and the field reports each step as its text (`TextWatcher`): holding the change back until the commit would keep live text from the component |
-| android | `a_disabled_or_hidden_node_takes_no_accessibility_action` | unwritten | the device driver does not implement `Driver::offer` yet: an action performed on the view's own accessibility node, whatever its state |
-| android | `a_disabled_or_hidden_node_takes_no_input` | unwritten | the device driver does not implement `Driver::offer` yet: a click, a key and a character given to the view itself, whatever its state |
 | android | `an_arrow_key_follows_what_its_component_did` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`) |
 | android | `arrows_choose_among_radio_buttons` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (its own `RadioGroup` does too), and chooses with Enter or a tap |
 | android | `arrows_stay_among_the_rows_in_view` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`) |
-| android | `padding_margin_gap_and_height_place_the_nodes` | unwritten | the device driver does not implement `Driver::frame` yet: a view's left, top, width and height in the window (`Harness::frame` reads them) |
 | terminal | `a_composition_commits_into_the_field` | platform | a terminal's input method composes outside the application and sends only committed text |
 | terminal | `a_disabled_or_hidden_node_takes_no_accessibility_action` | platform | a terminal exposes no accessibility tree to assistive technology |
 | terminal | `a_focus_move_commits_what_was_composed` | platform | a terminal's input method composes outside the application and sends only committed text |

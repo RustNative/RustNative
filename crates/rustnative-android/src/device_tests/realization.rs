@@ -8,12 +8,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use rustnative_conformance::host::{ConformanceHost, Driver, Unsupported};
+use rustnative_conformance::host::{ConformanceHost, Driver, Offer, Unsupported};
 use rustnative_core::{
     AccessibleAction, Alignment, Application, CalendarDate, ColumnStyle, Component,
     ComponentContext, Composition, Event, KeyCode, KeyModifiers, LayoutDirection, LayoutStyle,
-    Lifecycle, MotionPreference, Node, NodeId, Overflow, ServiceError, Services, Size, SizeMode,
-    StateChange, StateStore, Window, WindowId,
+    Lifecycle, MotionPreference, Node, NodeId, Overflow, Rect, ServiceError, Services, Size,
+    SizeMode, StateChange, StateStore, Window, WindowId,
 };
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
@@ -1299,6 +1299,11 @@ impl Driver for AndroidDriver<'_> {
     }
 
     fn top(&self, key: &str) -> Result<i32, Unsupported> {
+        self.frame(key).map(|frame| frame.y)
+    }
+
+    // In device pixels, from the window's root.
+    fn frame(&self, key: &str) -> Result<Rect, Unsupported> {
         // Where it was told to be, once laid out: the looper would do that
         // before it draws.
         self.harness.settle();
@@ -1308,14 +1313,15 @@ impl Driver for AndroidDriver<'_> {
         };
         let root = self.harness.root().expect("the window has a root");
         let mut view = self.harness.expect(key);
-        let mut top = 0;
+        let mut frame = Rect::new(0, 0, int(&view, "getWidth"), int(&view, "getHeight"));
         while !same(&view, &root) {
             let parent = call_obj(&view, "getParent", "()Landroid/view/ViewParent;", &[])
                 .unwrap_or_else(|| panic!("`{key}` is not inside the root"));
-            top += int(&view, "getTop") - int(&parent, "getScrollY");
+            frame.x += int(&view, "getLeft") - int(&parent, "getScrollX");
+            frame.y += int(&view, "getTop") - int(&parent, "getScrollY");
             view = parent;
         }
-        Ok(top)
+        Ok(frame)
     }
 
     fn realized_objects(&self) -> usize {
@@ -1328,40 +1334,14 @@ impl Driver for AndroidDriver<'_> {
     // view. Tab is then the focus navigation the view root performs for an
     // unconsumed Tab (`ViewRootImpl`'s `performFocusNavigation`).
     fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
-        let code = match key {
-            KeyCode::Tab => KEYCODE_TAB,
-            // KEYCODE_A is 29, and the alphabet follows it.
-            KeyCode::Character(character) if character.is_ascii_lowercase() => {
-                29 + i32::from(u8::try_from(character).unwrap_or(b'a') - b'a')
-            }
-            _ => return Err(Unsupported),
-        };
+        let code = key_code(key).ok_or(Unsupported)?;
         let meta = if modifiers.shift { META_SHIFT_ON } else { 0 }
             | if modifiers.ctrl { META_CTRL_ON } else { 0 }
             | if modifiers.alt { META_ALT_ON } else { 0 };
         let activity = super::harness::test_activity();
         let mut consumed = false;
         for action in [0, 1] {
-            let event = new_object(
-                "android/view/KeyEvent",
-                "(JJIIII)V",
-                &[
-                    Arg::Long(0),
-                    Arg::Long(0),
-                    Arg::Int(action),
-                    Arg::Int(code),
-                    Arg::Int(0),
-                    Arg::Int(meta),
-                ],
-            );
-            consumed |= crate::jni_host::call(
-                &activity,
-                "dispatchKeyEvent",
-                "(Landroid/view/KeyEvent;)Z",
-                &[Arg::Obj(&event)],
-            )
-            .is_ok_and(Ret::bool);
-            self.harness.pump();
+            consumed |= self.key_event(&activity, action, code, meta);
         }
         if code == KEYCODE_TAB && !consumed {
             let direction = if modifiers.shift { FOCUS_BACKWARD } else { FOCUS_FORWARD };
@@ -1553,20 +1533,39 @@ impl Driver for AndroidDriver<'_> {
         key: &str,
         action: AccessibleAction,
     ) -> Result<(), Unsupported> {
-        const ACTION_CLICK: i32 = 16;
         if !matches!(action, AccessibleAction::Invoke) {
             return Err(Unsupported);
         }
-        let view = self.harness.expect(key);
-        let taken = crate::jni_host::call(
-            &view,
-            "performAccessibilityAction",
-            "(ILandroid/os/Bundle;)Z",
-            &[Arg::Int(ACTION_CLICK), Arg::Null],
-        )
-        .is_ok_and(crate::jni_host::Ret::bool);
-        assert!(taken, "`{key}` took ACTION_CLICK");
-        self.harness.pump();
+        assert!(self.invoke(&self.harness.expect(key)), "`{key}` took ACTION_CLICK");
+        Ok(())
+    }
+
+    // To the view itself, which asks nobody whether a person could reach it:
+    // `performClick` and `performAccessibilityAction` run a disabled view's
+    // listeners, and a text field tells of any change of its text.
+    fn offer(&mut self, key: &str, input: Offer) -> Result<(), Unsupported> {
+        let Some(view) = self.harness.view(key) else { return Ok(()) };
+        match input {
+            Offer::Click => self.harness.click(key),
+            Offer::Text(character) => self.type_text(key, &character.to_string()),
+            Offer::Invoke => {
+                self.invoke(&view);
+            }
+            Offer::Key(character) => {
+                let held =
+                    crate::jni_host::call(&view, "requestFocus", "()Z", &[]).is_ok_and(Ret::bool);
+                self.harness.pump();
+                if held {
+                    return self.press(KeyCode::Character(character), KeyModifiers::default());
+                }
+                // Through the activity it would go to the view that has the
+                // focus.
+                let code = key_code(KeyCode::Character(character)).ok_or(Unsupported)?;
+                for action in [0, 1] {
+                    self.key_event(&view, action, code, 0);
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -1587,7 +1586,59 @@ const META_CTRL_ON: i32 = 0x1000;
 const FOCUS_BACKWARD: i32 = 1;
 const FOCUS_FORWARD: i32 = 2;
 
+/// The code of `key`, one of those the suites press.
+fn key_code(key: KeyCode) -> Option<i32> {
+    match key {
+        KeyCode::Tab => Some(KEYCODE_TAB),
+        // KEYCODE_A is 29, and the alphabet follows it.
+        KeyCode::Character(character) if character.is_ascii_lowercase() => {
+            Some(29 + i32::from(u8::try_from(character).unwrap_or(b'a') - b'a'))
+        }
+        _ => None,
+    }
+}
+
 impl AndroidDriver<'_> {
+    /// Hands `target`, an activity or a view, a key going down (0) or up
+    /// (1); whether it took it.
+    fn key_event(&self, target: &JavaRef, action: i32, code: i32, meta: i32) -> bool {
+        let event = new_object(
+            "android/view/KeyEvent",
+            "(JJIIII)V",
+            &[
+                Arg::Long(0),
+                Arg::Long(0),
+                Arg::Int(action),
+                Arg::Int(code),
+                Arg::Int(0),
+                Arg::Int(meta),
+            ],
+        );
+        let taken = crate::jni_host::call(
+            target,
+            "dispatchKeyEvent",
+            "(Landroid/view/KeyEvent;)Z",
+            &[Arg::Obj(&event)],
+        )
+        .is_ok_and(Ret::bool);
+        self.harness.pump();
+        taken
+    }
+
+    /// Performs a screen reader's click on `view`; whether it took it.
+    fn invoke(&self, view: &JavaRef) -> bool {
+        const ACTION_CLICK: i32 = 16;
+        let taken = crate::jni_host::call(
+            view,
+            "performAccessibilityAction",
+            "(ILandroid/os/Bundle;)Z",
+            &[Arg::Int(ACTION_CLICK), Arg::Null],
+        )
+        .is_ok_and(Ret::bool);
+        self.harness.pump();
+        taken
+    }
+
     /// An input method's `method` with `text`, through `connection` to `key`.
     fn say(&self, key: &str, connection: &JavaRef, method: &str, text: &str) {
         let done = crate::jni_host::call(
