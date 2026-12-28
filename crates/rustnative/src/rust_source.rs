@@ -30,7 +30,7 @@ impl Source {
     /// # Errors
     ///
     /// A `.rsx` file that does not compile: the line (1-based) and why.
-    pub fn read(text: &str, path: &Path, src_root: &Path) -> Result<Self, (usize, String)> {
+    pub(crate) fn read(text: &str, path: &Path, src_root: &Path) -> Result<Self, (usize, String)> {
         if path.extension().is_none_or(|extension| extension != "rsx") {
             return Ok(Self { code: text.to_owned(), map: None });
         }

@@ -95,6 +95,12 @@
 //!   development build names the event after 5 seconds. From inside the
 //!   callback itself both return at once, as before. Generate the bindings
 //!   again: [`runtime`]'s part of them changed.
+//!
+//! # Migration (2026-12, typed errors)
+//!
+//! - What [`runtime`] answers for a call that failed is a
+//!   [`runtime::CallError`] with a `code` and a `message`, no longer a pair.
+//!   [`runtime::fail`] makes one, as before, and generated code is the same.
 #![deny(missing_docs)]
 
 pub mod generate;

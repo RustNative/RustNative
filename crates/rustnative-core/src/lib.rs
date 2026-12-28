@@ -681,11 +681,15 @@
 //!   It is no `Error` itself, so `?` does not turn one into a
 //!   `Box<dyn Error>`: let such a function (a `main`) return an `AppError`.
 //! - **[`ServiceError::with_source`]** and **[`ServiceError::from_error`]**
-//!   keep the error that a service's failure came from. Two are equal when their messages are, as before.
+//!   keep the error that a service's failure came from. Two are equal
+//!   when their messages are, as before.
 //! - **[`app_id::check`]** answers an `AppIdError`,
 //!   **[`panic::guarded`]** a `Panicked` with the panic's `message`,
 //!   **[`Application::apply_style_file`]** the style crate's `StyleErrors`,
 //!   and **[`ComponentTree::edit_component`]** an [`EditError`].
+//! - **[`i18n::Catalogues`]** answers an `i18n::CatalogueErrors`: `errors()`
+//!   has each one's locale, line and message. A line that does not parse is
+//!   shown as `pl.ftl:3: …`, as the other problems were, not `pl.ftl line 3: …`.
 //!
 //! # Documentation coverage
 //!

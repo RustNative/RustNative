@@ -35,9 +35,10 @@ fn messages_whose_terms_add_up_past_the_catalogue_budget_are_refused() {
     for k in 0..4000 {
         writeln!(source, "m{k} = {{-t13}}").unwrap();
     }
-    let errors = Catalogues::parse("en", &[("en", &source)]).unwrap_err();
+    let refused = Catalogues::parse("en", &[("en", &source)]).unwrap_err();
+    let errors = refused.errors();
     assert_eq!(errors.len(), 1, "one error for the catalogue, not one per message: {errors:?}");
-    assert!(errors[0].contains("en.ftl") && errors[0].contains("in all"), "{errors:?}");
+    assert!(errors[0].locale == "en" && errors[0].message.contains("in all"), "{errors:?}");
 }
 
 #[test]

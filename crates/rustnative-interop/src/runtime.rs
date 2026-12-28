@@ -69,15 +69,34 @@ pub fn last_error() -> *const c_char {
     LAST_ERROR.try_with(|slot| slot.borrow().as_ptr()).unwrap_or(std::ptr::null())
 }
 
+/// Why a call through the library's interface failed: what its caller gets
+/// as the call's status and as `last_error`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CallError {
+    /// One of the [`status`] codes.
+    pub code: i32,
+    /// What went wrong.
+    pub message: String,
+}
+
+impl std::fmt::Display for CallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for CallError {}
+
 /// Runs a generated function's body, containing a panic and recording the
 /// message of any failure. Where the library also has `rustnative_core`'s
 /// crash capture on, the panic is reported as a contained one. A callback
 /// of a user interface that the body causes still goes by its application's
 /// panic policy.
-pub fn guard(body: impl FnOnce() -> Result<(), (i32, String)>) -> i32 {
+pub fn guard(body: impl FnOnce() -> Result<(), CallError>) -> i32 {
     match rustnative_i18n::panicking::guarded("a call into the library", None, body) {
         Ok(Ok(())) => status::OK,
-        Ok(Err((code, message))) => {
+        Ok(Err(CallError { code, message })) => {
             set_last_error(&message);
             code
         }
@@ -95,8 +114,8 @@ pub fn guard(body: impl FnOnce() -> Result<(), (i32, String)>) -> i32 {
 
 /// A failure to return from a body passed to [`guard`].
 #[must_use]
-pub fn fail(code: i32, message: impl Into<String>) -> (i32, String) {
-    (code, message.into())
+pub fn fail(code: i32, message: impl Into<String>) -> CallError {
+    CallError { code, message: message.into() }
 }
 
 /// Borrows a NUL-terminated UTF-8 argument.
@@ -109,7 +128,7 @@ pub fn fail(code: i32, message: impl Into<String>) -> (i32, String) {
 /// # Errors
 ///
 /// Null, or not UTF-8.
-pub unsafe fn borrow_str<'a>(pointer: *const c_char, name: &str) -> Result<&'a str, (i32, String)> {
+pub unsafe fn borrow_str<'a>(pointer: *const c_char, name: &str) -> Result<&'a str, CallError> {
     if pointer.is_null() {
         return Err(fail(status::INVALID_ARGUMENT, format!("`{name}` is null")));
     }
@@ -149,7 +168,7 @@ pub unsafe fn free_string(pointer: *mut c_char) {
 /// # Errors
 ///
 /// `out` is null.
-pub unsafe fn write<T>(out: *mut T, value: T) -> Result<(), (i32, String)> {
+pub unsafe fn write<T>(out: *mut T, value: T) -> Result<(), CallError> {
     if out.is_null() {
         return Err(fail(status::INVALID_ARGUMENT, "the result pointer is null"));
     }
@@ -362,23 +381,23 @@ trait Slots<T> {
     fn slot(&mut self, handle: u64) -> Option<&mut Slot<T>>;
 }
 
-fn poisoned() -> (i32, String) {
+fn poisoned() -> CallError {
     fail(status::POISONED, "an earlier call into the instance panicked: free it")
 }
 
-fn reentrant() -> (i32, String) {
+fn reentrant() -> CallError {
     fail(status::BUSY, "the instance is in a call on this thread already")
 }
 
-fn stale(handle: u64) -> (i32, String) {
+fn stale(handle: u64) -> CallError {
     fail(status::INVALID_HANDLE, format!("{handle} is not an instance"))
 }
 
-fn wrong_thread() -> (i32, String) {
+fn wrong_thread() -> CallError {
     fail(status::WRONG_THREAD, "called from a thread that does not own the instance")
 }
 
-fn timed_out() -> (i32, String) {
+fn timed_out() -> CallError {
     fail(
         status::TIMED_OUT,
         format!("another thread's call into the instance did not end within {WAIT_LIMIT:?}"),
@@ -387,7 +406,7 @@ fn timed_out() -> (i32, String) {
 
 /// Takes the instance out of `slot` for a call on this thread, or says why
 /// not; `Ok(None)` when another thread is in a call.
-fn begin<T>(slot: &mut Slot<T>) -> Result<Option<Box<T>>, (i32, String)> {
+fn begin<T>(slot: &mut Slot<T>) -> Result<Option<Box<T>>, CallError> {
     let here = std::thread::current().id();
     match std::mem::replace(&mut slot.state, State::InCall(here)) {
         State::Idle(value) => Ok(Some(value)),
@@ -439,7 +458,7 @@ impl<S: Slots<T>, T> Drop for Restore<'_, S, T> {
 }
 
 impl<S: Slots<T>, T> Restore<'_, S, T> {
-    fn call<R>(mut self, f: impl FnOnce(&mut T) -> R) -> Result<R, (i32, String)> {
+    fn call<R>(mut self, f: impl FnOnce(&mut T) -> R) -> Result<R, CallError> {
         self.value.as_deref_mut().map(f).ok_or_else(reentrant)
     }
 }
@@ -513,8 +532,8 @@ impl<T: Send> HandleTable<T> {
         &self,
         handle: u64,
         affinity: Affinity,
-        mut then: impl FnMut(&mut BTreeMap<u64, Queued<T>>) -> Result<Option<R>, (i32, String)>,
-    ) -> Result<R, (i32, String)> {
+        mut then: impl FnMut(&mut BTreeMap<u64, Queued<T>>) -> Result<Option<R>, CallError>,
+    ) -> Result<R, CallError> {
         let here = std::thread::current().id();
         let deadline = Instant::now() + self.wait_limit;
         let mut slots = self.slots.lock().unwrap_or_else(PoisonError::into_inner);
@@ -575,7 +594,7 @@ impl<T: Send> HandleTable<T> {
         handle: u64,
         affinity: Affinity,
         f: impl FnOnce(&mut T) -> R,
-    ) -> Result<R, (i32, String)> {
+    ) -> Result<R, CallError> {
         let value = self.when_free(handle, affinity, |slots| {
             slots
                 .get_mut(&handle)
@@ -592,7 +611,7 @@ impl<T: Send> HandleTable<T> {
     ///
     /// A stale handle, a call in progress on this thread, or a wait longer
     /// than [`WAIT_LIMIT`].
-    pub fn remove(&self, handle: u64) -> Result<(), (i32, String)> {
+    pub fn remove(&self, handle: u64) -> Result<(), CallError> {
         let Queued { slot, .. } = self.when_free(handle, Affinity::Any, |slots| {
             match slots.get(&handle).map(|entry| &entry.slot.state) {
                 Some(State::InCall(_)) => Ok(None),
@@ -736,7 +755,7 @@ impl<T> OwnerTable<T> {
         handle: u64,
         _affinity: Affinity,
         f: impl FnOnce(&mut T) -> R,
-    ) -> Result<R, (i32, String)> {
+    ) -> Result<R, CallError> {
         self.sweep();
         let value = {
             let mut owned = self.owned.lock().unwrap_or_else(PoisonError::into_inner);
@@ -763,7 +782,7 @@ impl<T> OwnerTable<T> {
     /// # Errors
     ///
     /// A stale handle, or a free from inside a call on the instance.
-    pub fn remove(&self, handle: u64) -> Result<(), (i32, String)> {
+    pub fn remove(&self, handle: u64) -> Result<(), CallError> {
         self.sweep();
         let removed = {
             let mut owned = self.owned.lock().unwrap_or_else(PoisonError::into_inner);
@@ -826,8 +845,8 @@ mod tests {
         let inner = table.with(handle, Affinity::Owner, |value| {
             *value += 1;
             (
-                table.with(handle, Affinity::Owner, |_| ()).unwrap_err().0,
-                table.remove(handle).unwrap_err().0,
+                table.with(handle, Affinity::Owner, |_| ()).unwrap_err().code,
+                table.remove(handle).unwrap_err().code,
             )
         });
         assert_eq!(inner, Ok((status::BUSY, status::BUSY)));
@@ -840,13 +859,13 @@ mod tests {
         // L5-F20: the instance the panic may have half-changed is kept from
         // every later call, and can still be freed.
         assert_eq!(
-            table.with(handle, Affinity::Owner, |value| *value).unwrap_err().0,
+            table.with(handle, Affinity::Owner, |value| *value).unwrap_err().code,
             status::POISONED
         );
         table.remove(handle).unwrap();
         assert!(!table.contains(handle));
         assert_eq!(
-            table.with(handle, Affinity::Owner, |_| ()).unwrap_err().0,
+            table.with(handle, Affinity::Owner, |_| ()).unwrap_err().code,
             status::INVALID_HANDLE
         );
     }
@@ -889,7 +908,7 @@ mod tests {
         let other = Arc::clone(&table);
         let codes = std::thread::spawn(move || {
             (
-                other.with(handle, Affinity::Owner, |_| ()).unwrap_err().0,
+                other.with(handle, Affinity::Owner, |_| ()).unwrap_err().code,
                 other.with(handle, Affinity::Any, |value| *value).unwrap(),
             )
         })
@@ -932,7 +951,7 @@ mod tests {
         release.0.send(()).unwrap();
         assert_eq!(caller.join().unwrap(), Ok(()));
         assert_eq!(free.join().unwrap(), Ok(()));
-        assert_eq!(table.remove(handle).unwrap_err().0, status::INVALID_HANDLE);
+        assert_eq!(table.remove(handle).unwrap_err().code, status::INVALID_HANDLE);
     }
 
     fn waiting(table: &HandleTable<u64>, handle: u64) -> usize {
@@ -996,8 +1015,8 @@ mod tests {
         let other = Arc::clone(&table);
         let codes = std::thread::spawn(move || {
             (
-                other.with(handle, Affinity::Any, |_| ()).unwrap_err().0,
-                other.remove(handle).unwrap_err().0,
+                other.with(handle, Affinity::Any, |_| ()).unwrap_err().code,
+                other.remove(handle).unwrap_err().code,
             )
         })
         .join()
@@ -1036,7 +1055,7 @@ mod tests {
             scope
                 .spawn(|| {
                     (
-                        table.with(handle, Affinity::Owner, |_| ()).unwrap_err().0,
+                        table.with(handle, Affinity::Owner, |_| ()).unwrap_err().code,
                         table.remove(handle),
                     )
                 })
@@ -1047,11 +1066,11 @@ mod tests {
         assert!(!dropped.load(Ordering::SeqCst), "not dropped on the finalizer's thread");
         assert!(!table.contains(handle));
         assert_eq!(
-            table.with(handle, Affinity::Owner, |_| ()).unwrap_err().0,
+            table.with(handle, Affinity::Owner, |_| ()).unwrap_err().code,
             status::INVALID_HANDLE
         );
         assert!(dropped.load(Ordering::SeqCst), "dropped at the owner's next call");
-        assert_eq!(table.remove(handle).unwrap_err().0, status::INVALID_HANDLE);
+        assert_eq!(table.remove(handle).unwrap_err().code, status::INVALID_HANDLE);
     }
 
     // L5-F20: a finalizer's free is not refused while the owner is in a

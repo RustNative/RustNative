@@ -390,7 +390,7 @@ impl Application {
                         self.set_catalogues(Arc::new(replaced));
                         Reply::of(&true)
                     }
-                    Err(errors) => Reply::Error(errors.join("; ")),
+                    Err(errors) => Reply::Error(errors.to_string()),
                 }
             }
             Request::Quit => {

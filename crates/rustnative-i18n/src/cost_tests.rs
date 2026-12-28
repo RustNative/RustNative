@@ -21,9 +21,10 @@ fn assert_linear(small: usize, large: usize) {
 
 /// The errors `file` has as the source locale's catalogue, and the steps
 /// finding them took.
-fn errors(file: &str) -> (Vec<String>, usize) {
+fn errors(file: &str) -> (Vec<crate::CatalogueError>, usize) {
     let mut errors = Vec::new();
-    let steps = steps(|| errors = Catalogues::parse("en", &[("en", file)]).unwrap_err());
+    let steps =
+        steps(|| errors = Catalogues::parse("en", &[("en", file)]).unwrap_err().errors().to_vec());
     (errors, steps)
 }
 

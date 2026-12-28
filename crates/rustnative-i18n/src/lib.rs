@@ -387,6 +387,66 @@ impl fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
+/// One thing that is wrong in a set of catalogues.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CatalogueError {
+    /// The locale whose file it is in.
+    pub locale: String,
+    /// The line, 1-based; `None` when it is no single line's.
+    pub line: Option<usize>,
+    /// What is wrong.
+    pub message: String,
+}
+
+impl fmt::Display for CatalogueError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let Self { locale, line, message } = self;
+        match line {
+            Some(line) => write!(f, "{locale}.ftl:{line}: {message}"),
+            None => write!(f, "{locale}.ftl: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for CatalogueError {}
+
+/// Everything that is wrong in a set of catalogues, as one error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogueErrors(Vec<CatalogueError>);
+
+impl CatalogueErrors {
+    /// Each of them.
+    #[must_use]
+    pub fn errors(&self) -> &[CatalogueError] {
+        &self.0
+    }
+
+    /// The problems of `locale`'s file.
+    fn of_file(locale: &str, found: Vec<ParseError>) -> Self {
+        let error = |ParseError { line, message }| CatalogueError {
+            locale: locale.to_owned(),
+            line: Some(line),
+            message,
+        };
+        Self(found.into_iter().map(error).collect())
+    }
+}
+
+impl fmt::Display for CatalogueErrors {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (index, error) in self.0.iter().enumerate() {
+            if index > 0 {
+                f.write_str("; ")?;
+            }
+            error.fmt(f)?;
+        }
+        Ok(())
+    }
+}
+
+impl std::error::Error for CatalogueErrors {}
+
 /// One locale's messages and terms.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Bundle {
@@ -1035,20 +1095,21 @@ impl Catalogues {
     ///
     /// # Errors
     ///
-    /// Each file's errors, prefixed with its locale, and what
-    /// [`Catalogues::from_bundles`] refuses.
-    pub fn parse(source_locale: &str, files: &[(&str, &str)]) -> Result<Self, Vec<String>> {
+    /// Each file's errors, or what [`Catalogues::from_bundles`] refuses.
+    pub fn parse(source_locale: &str, files: &[(&str, &str)]) -> Result<Self, CatalogueErrors> {
         let mut bundles = Vec::new();
         let mut errors = Vec::new();
         for (locale, text) in files {
             match parse(text) {
                 Ok(bundle) => bundles.push(((*locale).to_owned(), bundle)),
-                Err(found) => {
-                    errors.extend(found.iter().map(|error| format!("{locale}.ftl {error}")));
-                }
+                Err(found) => errors.extend(CatalogueErrors::of_file(locale, found).0),
             }
         }
-        if errors.is_empty() { Self::from_bundles(source_locale, bundles) } else { Err(errors) }
+        if errors.is_empty() {
+            Self::from_bundles(source_locale, bundles)
+        } else {
+            Err(CatalogueErrors(errors))
+        }
     }
 
     /// Catalogues of parsed bundles, `(locale, bundle)`; `source_locale` is
@@ -1062,18 +1123,22 @@ impl Catalogues {
     pub fn from_bundles(
         source_locale: &str,
         bundles: impl IntoIterator<Item = (String, Bundle)>,
-    ) -> Result<Self, Vec<String>> {
+    ) -> Result<Self, CatalogueErrors> {
         let mut errors = Vec::new();
         let mut keyed = BTreeMap::new();
         for (locale, bundle) in bundles {
             let tag = normalize_locale(&locale);
             if keyed.insert(tag.clone(), bundle).is_some() {
-                errors.push(format!("two catalogues are for the locale `{tag}`"));
+                errors.push(CatalogueError {
+                    message: format!("two catalogues are for the locale `{tag}`"),
+                    locale: tag,
+                    line: None,
+                });
             }
         }
         let catalogues = Self { source: normalize_locale(source_locale), bundles: keyed };
         catalogues.check(&mut errors);
-        if errors.is_empty() { Ok(catalogues) } else { Err(errors) }
+        if errors.is_empty() { Ok(catalogues) } else { Err(CatalogueErrors(errors)) }
     }
 
     /// These catalogues with `locale`'s file replaced by `source` — a
@@ -1082,10 +1147,8 @@ impl Catalogues {
     /// # Errors
     ///
     /// The file's errors, and what [`Catalogues::from_bundles`] refuses.
-    pub fn with_file(&self, locale: &str, source: &str) -> Result<Self, Vec<String>> {
-        let bundle = parse(source).map_err(|errors| {
-            errors.iter().map(|error| format!("{locale}.ftl {error}")).collect::<Vec<_>>()
-        })?;
+    pub fn with_file(&self, locale: &str, source: &str) -> Result<Self, CatalogueErrors> {
+        let bundle = parse(source).map_err(|found| CatalogueErrors::of_file(locale, found))?;
         let mut bundles = self.bundles.clone();
         bundles.insert(normalize_locale(locale), bundle);
         Self::from_bundles(&self.source, bundles)
@@ -1127,7 +1190,7 @@ impl Catalogues {
         &self,
         locale: &str,
         bundle: &Bundle,
-        errors: &mut Vec<String>,
+        errors: &mut Vec<CatalogueError>,
     ) -> BTreeMap<String, usize> {
         let mut terms =
             Terms { chain: self.chain(locale), states: BTreeMap::new(), errors: Vec::new() };
@@ -1139,7 +1202,11 @@ impl Catalogues {
                 terms.measure(name, &mut Vec::new());
             }
         }
-        errors.extend(terms.errors.into_iter().map(|problem| format!("{locale}.ftl: {problem}")));
+        errors.extend(terms.errors.into_iter().map(|message| CatalogueError {
+            locale: locale.to_owned(),
+            line: None,
+            message,
+        }));
         terms
             .states
             .into_iter()
@@ -1152,19 +1219,23 @@ impl Catalogues {
 
     /// Terms, plural completeness, the translations against the source,
     /// and message sizes.
-    fn check(&self, errors: &mut Vec<String>) {
+    fn check(&self, errors: &mut Vec<CatalogueError>) {
         let reference = self.bundles.get(&self.source);
         for (locale, bundle) in &self.bundles {
             let terms = self.term_lengths(locale, bundle, errors);
             let mut total = 0_usize;
             for (id, message) in &bundle.messages {
-                let at = format!("{locale}.ftl:{}: `{id}`", message.line);
+                let wrong = |problem: String| CatalogueError {
+                    locale: locale.clone(),
+                    line: Some(message.line),
+                    message: format!("`{id}` {problem}"),
+                };
                 let length = static_length(&message.pattern, &terms);
                 total = total.saturating_add(length);
                 if length > MAX_EXPANSION {
-                    errors.push(format!(
-                        "{at} is longer than {MAX_EXPANSION} bytes with its terms written out"
-                    ));
+                    errors.push(wrong(format!(
+                        "is longer than {MAX_EXPANSION} bytes with its terms written out"
+                    )));
                 }
                 walk(&message.pattern, &mut |element| {
                     let Element::Select { selector, variants, .. } = element else { return };
@@ -1172,9 +1243,9 @@ impl Catalogues {
                         return;
                     }
                     let Some(categories) = plural_categories(locale) else {
-                        errors.push(format!(
-                            "{at} selects on `${selector}` by plural category, but CLDR has no plural rules for `{locale}`"
-                        ));
+                        errors.push(wrong(format!(
+                            "selects on `${selector}` by plural category, but CLDR has no plural rules for `{locale}`"
+                        )));
                         return;
                     };
                     let lacking: Vec<String> = categories
@@ -1184,10 +1255,10 @@ impl Catalogues {
                         .map(|name| format!("[{name}]"))
                         .collect();
                     if !lacking.is_empty() {
-                        errors.push(format!(
-                            "{at} selects on `${selector}` without the {locale} plural categories {}",
+                        errors.push(wrong(format!(
+                            "selects on `${selector}` without the {locale} plural categories {}",
                             lacking.join(", ")
-                        ));
+                        )));
                     }
                 });
                 let Some(original) = reference
@@ -1199,30 +1270,34 @@ impl Catalogues {
                 let passed = original.variables();
                 for variable in message.variables().keys() {
                     if !passed.contains_key(variable) {
-                        errors.push(format!(
-                            "{at} reads `${variable}`, which {}.ftl's `{id}` is never given",
+                        errors.push(wrong(format!(
+                            "reads `${variable}`, which {}.ftl's `{id}` is never given",
                             self.source
-                        ));
+                        )));
                     }
                 }
                 for (selector, plural) in message.selectors() {
                     match passed.get(&selector) {
-                        Some(true) if !plural => errors.push(format!(
-                            "{at} selects on `${selector}` by text, but {}.ftl passes it as a number",
+                        Some(true) if !plural => errors.push(wrong(format!(
+                            "selects on `${selector}` by text, but {}.ftl passes it as a number",
                             self.source
-                        )),
-                        Some(false) if plural => errors.push(format!(
-                            "{at} selects on `${selector}` by plural category, but {}.ftl passes it as text",
+                        ))),
+                        Some(false) if plural => errors.push(wrong(format!(
+                            "selects on `${selector}` by plural category, but {}.ftl passes it as text",
                             self.source
-                        )),
+                        ))),
                         _ => {}
                     }
                 }
             }
             if total > MAX_TOTAL_EXPANSION {
-                errors.push(format!(
-                    "{locale}.ftl: its messages come to more than {MAX_TOTAL_EXPANSION} bytes in all with their terms written out"
-                ));
+                errors.push(CatalogueError {
+                    locale: locale.clone(),
+                    line: None,
+                    message: format!(
+                        "its messages come to more than {MAX_TOTAL_EXPANSION} bytes in all with their terms written out"
+                    ),
+                });
             }
         }
     }

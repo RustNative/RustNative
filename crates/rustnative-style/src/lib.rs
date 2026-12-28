@@ -110,7 +110,7 @@
 //! - [`family::parse_families`] returns a [`StyleError`] like the other
 //!   parsers, and [`design_tokens::import`] a [`design_tokens::ImportError`].
 //! - A style file's errors are one value, [`StyleErrors`]: `errors()` has
-//!   each, and it prints a line for each.
+//!   each, and it prints them with `; ` between them.
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 

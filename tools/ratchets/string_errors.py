@@ -8,7 +8,8 @@ is lost. This reads the library code of every crate under `crates/` that is
 published (`count.py` says what library code is) and prints each place where
 the error of a `Result`, or an `Error` or `Err` type of a trait's
 implementation, is text (`String`, `&str`, a `Box`, `Rc`, `Arc` or `Cow` of
-one), a boxed `dyn Error`, or `()`. The limit is 0, and no option raises it.
+one), a boxed `dyn Error`, `()`, or a `Vec`, a slice, an array, an `Option` or
+a tuple with one of these in it. The limit is 0, and no option raises it.
 
 A place counts when it is part of
 
@@ -17,7 +18,9 @@ A place counts when it is part of
 - a `pub` enum's variant, or anything in a `pub` trait;
 - an implementation of a trait, unless its first line names a trait or a
   type that the crate declares and nowhere makes `pub`: nobody outside can
-  call `TryFrom<Stored>` when `Stored` is private.
+  call `TryFrom<Stored>` when `Stored` is private. A name that comes from
+  another crate, by its path or by a `use` in that file, or that is a trait
+  of the standard library, is not the crate's.
 
 It is found wherever it stands there: what a function returns, what a
 callback it takes is given, what a future in a bound ends with. `Result` may
@@ -25,6 +28,12 @@ be written with any path, and the crate's own type aliases are expanded
 first. An alias of another crate (`io::Result<String>`) has the error that
 crate gives it. An error that the application chooses is a
 `rustnative_core::AppError`.
+
+It reads names, not types, so it does not see: a type or `Result` renamed by a
+`use … as` (`String as Text`, `Error as Failure`), a `Pin<Box<dyn Error>>`,
+`&'static String`, `OsString`, a `serde_json::Value`, an `impl Display`, a
+function that a macro writes, or an associated type of another name than
+`Error` and `Err`. A review has to.
 
 `--self-test` runs the check over `canaries/string-errors/` and fails unless
 it finds each line marked `// counted` there, and no other.
@@ -54,6 +63,15 @@ UNTYPED = re.compile(
           | \(\s*\)
           )$""",
     re.X | re.S,
+)
+# What holds several errors, or perhaps one, is as untyped as what it holds.
+HOLDER = re.compile(r"^(?:\w+\s*::\s*)*(?:Vec|VecDeque|Option|Box|Rc|Arc|Cow)\s*<")
+PATH = re.compile(r"(?:::\s*)?\b\w+(?:\s*::\s*\w+)*")
+# A private type of one of these names is not what `impl TryFrom<…>` names.
+STANDARD = frozenset(
+    "AsMut AsRef Borrow Clone Debug Default Deref DerefMut Display Drop Error Extend Fn FnMut FnOnce From "
+    "FromIterator FromStr Future Hash Index Into IntoFuture IntoIterator Iterator Ord PartialEq PartialOrd Read Seek "
+    "ToString TryFrom TryInto Write".split()
 )
 ATTRIBUTES = re.compile(r"(?:\s*#\s*!?\[(?:[^\[\]]|\[[^\[\]]*\])*\])*\s*")
 PUB = re.compile(ATTRIBUTES.pattern + r"pub\s+(?!\()")
@@ -131,11 +149,29 @@ def expanded(text, aliases, depth=0):
     return "".join(out) + text[i:]
 
 
+def is_untyped(error):
+    """Whether nobody can match on `error`."""
+    error = error.strip()
+    if UNTYPED.match(error):
+        return True
+    slice_of = re.match(r"^&\s*(?:'\w+\s*)?(?:mut\s+)?(?=\[)", error)
+    error = error[slice_of.end() :] if slice_of else error
+    holder = HOLDER.match(error)
+    if holder:
+        held = arguments(error, holder.end())[0]
+    elif error[:1] in ("[", "(") and error[-1:] in ("]", ")"):
+        held = arguments(error, 1)[0]
+        held = [held[0].split(";")[0]] if held and error[0] == "[" else held
+    else:
+        return False
+    return any(is_untyped(one) for one in held)
+
+
 def untyped(text):
     """The errors in `text` nobody can match on."""
     for result in RESULT.finditer(text):
         given, _ = arguments(text, result.end())
-        if len(given) == 2 and UNTYPED.match(given[1]):
+        if len(given) == 2 and is_untyped(given[1]):
             yield given[1]
 
 
@@ -170,7 +206,37 @@ def open_generics(text):
     return len(re.findall(r"(?<![-=])>", text)) < text.count("<")
 
 
-def is_public(head, blocks, private):
+def imported(text, modules):
+    """The names that the `use` lines of `text` bring in from other crates."""
+
+    def leaves(tree, root):
+        for one in arguments(tree + ">", 0)[0]:
+            path, brace, inner = one.partition("{")
+            segments = re.findall(r"\w+", path)
+            top = root or (segments[0] if segments else "")
+            if brace:
+                yield from leaves(inner.rsplit("}", 1)[0], top)
+            elif segments and top not in modules:
+                yield segments[-1]
+
+    return {name for tree in re.findall(r"\buse\s+([^;]+);", text) for name in leaves(tree, "")}
+
+
+def names_private(header, private, foreign, modules):
+    """Whether `header`, an implementation's first line, names a trait or a
+    type that only its crate knows."""
+    for path in PATH.finditer(header):
+        segments = re.findall(r"\w+", path.group())
+        if len(segments) == 1 and segments[0] in foreign | STANDARD:
+            continue
+        if len(segments) > 1 and (path.group().startswith(":") or segments[0] not in modules | private):
+            continue
+        if not private.isdisjoint(segments):
+            return True
+    return False
+
+
+def is_public(head, blocks, private, foreign, modules):
     if PUB.match(head):
         return True
     if not blocks:
@@ -181,7 +247,7 @@ def is_public(head, blocks, private):
     implemented = re.search(r"\bimpl\b.*\bfor\b(?!\s*<)", block, re.S)
     if not implemented or not re.search(r"\b(?:fn|type|const)\b", head):
         return False
-    return private.isdisjoint(re.findall(r"\w+", re.split(r"\bwhere\b", block)[0]))
+    return not names_private(re.split(r"\bwhere\b", block)[0], private, foreign, modules)
 
 
 def places(crate):
@@ -199,20 +265,23 @@ def places(crate):
         for item in re.finditer(r"(\bpub\s+)?(?:unsafe\s+)?\b(?:trait|struct|enum|union)\s+(\w+)", text):
             (public if item.group(1) else private).add(item.group(2))
     private -= public
+    modules = {"crate", "self", "super", "Self"}
+    modules |= {name for _, text in files for name in re.findall(r"\bmod\s+(\w+)", text)}
     named = re.compile(r"\b(?:" + "|".join(["Result", "type Err", *map(re.escape, declared)]) + r")")
     for path, text in files:
         if not named.search(text):
             continue
         aliases = declared | aliases_of(text)
+        foreign = imported(text, modules)
         for start, head, blocks in signatures(text):
-            if not is_public(head, blocks, private):
+            if not is_public(head, blocks, private, foreign, modules):
                 continue
             line = text.count("\n", 0, start + ATTRIBUTES.match(head).end()) + 1
             own = ALIAS.search(head)
             inside = expanded(own.group(3), aliases) if own else expanded(head, aliases)
             errors = list(untyped(inside))
             associated = ASSOCIATED.search(head)
-            if associated and UNTYPED.match(expanded(associated.group(1).strip(), aliases)):
+            if associated and is_untyped(expanded(associated.group(1).strip(), aliases)):
                 errors.append(associated.group(1).strip())
             for error in errors:
                 yield path, line, error, " ".join(head.split())

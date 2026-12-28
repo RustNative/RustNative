@@ -63,7 +63,10 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 
 pub use cldr::CldrLocale;
-pub use rustnative_i18n::{Arg, Bundle, Catalogues, PluralCategory, minor_digits, plural_category};
+pub use rustnative_i18n::{
+    Arg, Bundle, CatalogueError, CatalogueErrors, Catalogues, PluralCategory, minor_digits,
+    plural_category,
+};
 
 use crate::environment::Locale;
 

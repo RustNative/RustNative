@@ -3,7 +3,10 @@
 //! pub fn in_a_comment() -> Result<(), String>;
 
 mod aliases;
+mod foreign;
+mod held;
 mod hidden;
+mod stored;
 #[cfg(test)]
 mod tests;
 

@@ -137,7 +137,7 @@ fn check(source: &str, bundles: &BTreeMap<String, Bundle>) -> (Vec<String>, Vec<
     };
     errors.extend(name_clashes(source, reference));
     if let Err(found) = Catalogues::from_bundles(source, bundles.clone()) {
-        errors.extend(found);
+        errors.extend(found.errors().iter().map(ToString::to_string));
     }
     for (locale, bundle) in
         bundles.iter().filter(|(locale, _)| rustnative_i18n::normalize_locale(locale) != wanted)
@@ -194,7 +194,7 @@ pub fn catalogues() -> ::std::sync::Arc<::rustnative_core::i18n::Catalogues> {{
             match ::rustnative_core::i18n::Catalogues::parse({source:?}, &[{}]) {{
                 ::std::result::Result::Ok(catalogues) => catalogues,
                 ::std::result::Result::Err(errors) => ::std::panic::panic_any(::std::format!(
-                    \"rustnative_build::compile_messages checked these catalogues: {{errors:?}}\"
+                    \"rustnative_build::compile_messages checked these catalogues: {{errors}}\"
                 )),
             }},
         )
@@ -428,7 +428,7 @@ mod tests {
     #[derive(Default)]
     pub struct Catalogues;
     impl Catalogues {
-        pub fn parse(_: &str, _: &[(&str, &str)]) -> Result<Self, Vec<String>> { Ok(Self) }
+        pub fn parse(_: &str, _: &[(&str, &str)]) -> Result<Self, String> { Ok(Self) }
     }
     pub struct Arg;
     impl From<i64> for Arg { fn from(_: i64) -> Self { Self } }

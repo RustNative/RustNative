@@ -42,10 +42,9 @@ fn a_catalogue_for_a_language_without_plural_rules_is_refused() {
         ],
     )
     .unwrap_err();
-    assert!(
-        errors.iter().any(|error| error.contains("tlh") && error.contains("plural")),
-        "{errors:?}"
-    );
+    let [error] = errors.errors() else { panic!("{errors:?}") };
+    assert_eq!((error.locale.as_str(), error.line), ("tlh", Some(1)));
+    assert!(error.message.contains("no plural rules for `tlh`"), "{error}");
 }
 
 #[test]
@@ -122,11 +121,9 @@ fn a_translation_missing_a_plural_category_of_its_locale_is_refused() {
     let en = "inbox = { $n ->\n    [one] One\n   *[other] { $n }\n}\n";
     let pl = "inbox = { $n ->\n    [one] Jedna\n   *[other] { $n }\n}\n";
     let errors = Catalogues::parse("en", &[("en", en), ("pl", pl)]).unwrap_err();
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.contains("pl") && error.contains("few") && error.contains("many")),
-        "{errors:?}"
+    assert_eq!(
+        errors.to_string(),
+        "pl.ftl:1: `inbox` selects on `$n` without the pl plural categories [few], [many]"
     );
 }
 
@@ -137,12 +134,21 @@ fn a_translation_cannot_change_how_a_variable_selects() {
     let en = "a = Hello { $name }\nb = { $n ->\n    [one] One\n   *[other] Many\n}\n";
     let de = "a = { $name ->\n    [one] Eins\n   *[other] Hallo\n}\nb = { $n ->\n    [feminine] Eine\n   *[other] Viele\n}\n";
     let errors = Catalogues::parse("en", &[("en", en), ("de", de)]).unwrap_err();
-    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert_eq!(errors.errors().len(), 2, "{errors:?}");
     assert!(
-        errors.iter().any(|error| error.contains("`a`") && error.contains("$name")),
+        errors
+            .errors()
+            .iter()
+            .any(|error| error.message.contains("`a`") && error.message.contains("$name")),
         "{errors:?}"
     );
-    assert!(errors.iter().any(|error| error.contains("`b`") && error.contains("$n")), "{errors:?}");
+    assert!(
+        errors
+            .errors()
+            .iter()
+            .any(|error| error.message.contains("`b`") && error.message.contains("$n")),
+        "{errors:?}"
+    );
 }
 
 #[test]
@@ -150,7 +156,7 @@ fn a_translation_reading_what_the_source_never_passes_is_refused_at_run_time_too
     // L2-F14: the same check the build makes holds for a live edit.
     let catalogues = Catalogues::parse("en", &[("en", "hello = Hello, { $name }\n")]).unwrap();
     let errors = catalogues.with_file("pl", "hello = Cześć, { $nick }\n").unwrap_err();
-    assert!(errors.iter().any(|error| error.contains("$nick")), "{errors:?}");
+    assert!(errors.errors().iter().any(|error| error.message.contains("$nick")), "{errors:?}");
 }
 
 #[test]
@@ -250,7 +256,7 @@ fn terms_fall_back_across_locales_and_are_checked() {
     assert_eq!(catalogues.format("ar", "about", &[]), "حول RustNative");
     let errors =
         Catalogues::parse("en", &[("en", en), ("de", "about = Über { -brnad }\n")]).unwrap_err();
-    assert!(errors.iter().any(|error| error.contains("-brnad")), "{errors:?}");
+    assert!(errors.errors().iter().any(|error| error.message.contains("-brnad")), "{errors:?}");
 }
 
 #[test]
@@ -268,7 +274,25 @@ fn a_term_that_expands_without_bound_is_refused() {
     }
     source.push_str("big = { -t8 }\n");
     let errors = Catalogues::parse("en", &[("en", &source)]).expect_err("refused");
-    assert!(errors.iter().any(|error| error.contains("-t")), "{errors:?}");
+    assert!(errors.errors().iter().any(|error| error.message.contains("-t")), "{errors:?}");
     let cyclic = Catalogues::parse("en", &[("en", "-a = { -b }\n-b = { -a }\nm = { -a }\n")]);
     assert!(cyclic.is_err(), "a cycle of terms is refused");
+}
+
+/// ERR-1: every refusal says which file and line, as one error that `?` passes
+/// on, whether a line does not parse or the catalogues do not fit together.
+#[test]
+fn a_refused_catalogue_names_its_file_and_line() {
+    fn both() -> Result<Catalogues, Box<dyn std::error::Error>> {
+        Ok(Catalogues::parse("en", &[("en", "a = fine\n?\n"), ("pl", "b\n")])?)
+    }
+    let refused = both().unwrap_err();
+    let errors = refused.downcast_ref::<rustnative_i18n::CatalogueErrors>().unwrap().errors();
+    let at: Vec<_> = errors.iter().map(|error| (error.locale.as_str(), error.line)).collect();
+    assert_eq!(at, [("en", Some(2)), ("pl", Some(1))]);
+    let said = refused.to_string();
+    assert!(said.starts_with("en.ftl:2: ") && said.contains("; pl.ftl:1: "), "{said}");
+    let twice = [("pt-BR", "a = a\n"), ("pt_br", "a = a\n")];
+    let refused = Catalogues::parse("pt-BR", &twice).unwrap_err();
+    assert_eq!(refused.to_string(), "pt-BR.ftl: two catalogues are for the locale `pt-BR`");
 }

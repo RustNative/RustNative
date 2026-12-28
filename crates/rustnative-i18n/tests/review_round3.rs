@@ -20,9 +20,10 @@ fn a_depth_error_names_the_root_of_the_chain() {
         writeln!(source, "-t{k:02} = {{-t{:02}}}", k + 1).unwrap();
     }
     source.push_str("-t40 = end\nm = {-t00}\n");
-    let errors = Catalogues::parse("en", &[("en", &source)]).unwrap_err();
+    let refused = Catalogues::parse("en", &[("en", &source)]).unwrap_err();
+    let errors = refused.errors();
     assert_eq!(errors.len(), 1, "{errors:?}");
-    assert!(errors[0].contains("`-t00`"), "{errors:?}");
+    assert!(errors[0].message.contains("`-t00`"), "{errors:?}");
 }
 
 // D2: Fluent trims only spaces (U+0020) and line ends at a pattern's
