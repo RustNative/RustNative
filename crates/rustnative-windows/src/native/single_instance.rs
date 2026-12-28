@@ -69,9 +69,9 @@ use windows_sys::Win32::System::Threading::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, FindWindowExW, GWLP_USERDATA,
-    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, RegisterClassW, SMTO_ABORTIFHUNG,
-    SW_RESTORE, SendMessageTimeoutW, SetForegroundWindow, SetWindowLongPtrW, ShowWindow, WM_APP,
-    WM_CLOSE, WM_COPYDATA, WNDCLASSW, WSF_VISIBLE,
+    GetWindowLongPtrW, GetWindowThreadProcessId, HWND_MESSAGE, IsIconic, RegisterClassW,
+    SMTO_ABORTIFHUNG, SW_RESTORE, SW_SHOW, SendMessageTimeoutW, SetForegroundWindow,
+    SetWindowLongPtrW, ShowWindow, WM_APP, WM_CLOSE, WM_COPYDATA, WNDCLASSW, WSF_VISIBLE,
 };
 
 use super::util::{error_box, module_instance, post, wide};
@@ -486,9 +486,12 @@ fn listener_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) 
         // A second launch means "show me the application": bring it forward
         // whether or not there is a link. Windows allows it because the
         // sender, the process the person just started, is the foreground.
+        // Restoring is for a minimised window only: it takes a maximised one
+        // back to its small size.
         // SAFETY: `primary` is a live window on this thread.
         unsafe {
-            ignored_by_contract(ShowWindow(primary, SW_RESTORE));
+            let how = if IsIconic(primary) == 0 { SW_SHOW } else { SW_RESTORE };
+            ignored_by_contract(ShowWindow(primary, how));
             ignored_by_contract(SetForegroundWindow(primary));
         }
     }
@@ -600,6 +603,63 @@ mod tests {
         assert_eq!(send("not a link"), [] as [String; 0]);
         assert!(send("myapp://open\n--flag").is_empty(), "a control character");
         assert!(send(&format!("myapp://{}", "x".repeat(40_000))).is_empty(), "longer than any");
+    }
+
+    // `SW_RESTORE` whatever the window's state made a maximised one small.
+    #[test]
+    fn a_second_launch_leaves_a_maximised_window_maximised() {
+        use rustnative_core::{Application, Component, Event, Node, Size, Window};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            IsWindowVisible, IsZoomed, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE,
+        };
+
+        struct Plain;
+        impl Component for Plain {
+            type Props = ();
+            type Message = ();
+            fn new((): ()) -> Self {
+                Self
+            }
+            fn props(&self) -> &() {
+                &()
+            }
+            fn set_props(&mut self, (): ()) {}
+            fn view(&self) -> Node {
+                Node::label("title", "Plain")
+            }
+            fn update(&mut self, _: Event) {}
+        }
+
+        let mut application = Application::new(Plain, Window::new("Plain", Size::new(360, 240)));
+        // SAFETY: `application` is declared before the harness and outlives it.
+        let mut harness =
+            unsafe { crate::native::harness::NativeHarness::attach(&mut application) };
+        let window = harness.hwnd(WindowId::PRIMARY);
+        // Whether the window is seen, minimised and maximised after a second
+        // launch that found it as the last of `shown` left it.
+        let mut launched_over = |shown: &[i32]| {
+            for how in shown {
+                // SAFETY: a live window of this thread.
+                ignored_by_contract(unsafe { ShowWindow(window, *how) });
+                harness.pump();
+            }
+            let data = COPYDATASTRUCT { dwData: COPY_DATA_TAG, ..COPYDATASTRUCT::default() };
+            let taken = listener_proc_impl(
+                std::ptr::null_mut(),
+                WM_COPYDATA,
+                0,
+                (&raw const data) as LPARAM,
+            );
+            assert_eq!(taken, 1);
+            harness.pump();
+            // SAFETY: as above.
+            unsafe { (IsWindowVisible(window) != 0, IsIconic(window) != 0, IsZoomed(window) != 0) }
+        };
+        assert_eq!(launched_over(&[SW_MAXIMIZE]), (true, false, true), "maximised");
+        assert_eq!(launched_over(&[SW_MINIMIZE]), (true, false, true), "minimised from there");
+        assert_eq!(launched_over(&[SW_RESTORE]), (true, false, false), "neither");
+        assert_eq!(launched_over(&[SW_MINIMIZE]), (true, false, false), "minimised");
+        assert_eq!(launched_over(&[SW_HIDE]), (true, false, false), "hidden");
     }
 
     // L6-F56: the mutex held by something that never listens.
