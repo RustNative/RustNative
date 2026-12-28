@@ -1157,6 +1157,87 @@ pub(super) fn a_print_job_becomes_a_pdf(_: &Instrumentation) {
     );
 }
 
+/// The sheets of a PDF of `pages`: the lines with ink, the dots
+/// of ink, and those outside the text's place, of each.
+fn printed(name: &str, pages: Vec<Vec<String>>) -> Vec<[i32; 3]> {
+    let output = cache_dir().expect("a cache directory").join(name);
+    let path = output.to_string_lossy().into_owned();
+    let job = PrintJob { title: name.into(), pages, printer: None, output: Some(output) };
+    AndroidPrinting.print(&job).expect("printed");
+    let inked = java(Class::Probe, "inked", "(Ljava/lang/String;)[I", &[Arg::Str(&path)]).ints();
+    std::fs::remove_file(path).expect("removed");
+    inked.chunks_exact(3).map(|sheet| [sheet[0], sheet[1], sheet[2]]).collect()
+}
+
+pub(super) fn a_print_job_leaves_nothing_out(_: &Instrumentation) {
+    let whole = |sheets: &[[i32; 3]]| {
+        sheets.iter().fold([0; 3], |sum, sheet| [0, 1, 2].map(|at| sum[at] + sheet[at]))
+    };
+    let sheets = printed("many.pdf", vec![(1..=120).map(|line| format!("Line {line}")).collect()]);
+    let [lines, _, outside] = whole(&sheets);
+    assert_eq!((lines, outside), (120, 0), "120 lines are on the paper: {sheets:?}");
+    assert!(sheets.len() > 1 && sheets[0][0] > 40, "a sheet is filled before the next: {sheets:?}");
+
+    // As much ink as its words have one below the other, whatever breaks it.
+    let words: Vec<String> = (100..140).map(|word| format!("word{word}")).collect();
+    let [_, ink, _] = whole(&printed("words.pdf", vec![words.clone()]));
+    for (name, line) in [("spaces.pdf", words.join(" ")), ("one.pdf", words.concat())] {
+        let sheets = printed(name, vec![vec![line]]);
+        let [lines, inked, outside] = whole(&sheets);
+        assert!((3..=6).contains(&lines) && outside == 0, "{name} is broken: {sheets:?}");
+        assert!((inked - ink).abs() * 20 < ink, "{name} has all of it: {inked} of {ink}");
+    }
+
+    let sheets = printed("pages.pdf", vec![vec!["First".into()], vec![], vec!["Third".into()]]);
+    let lines: Vec<i32> = sheets.iter().map(|sheet| sheet[0]).collect();
+    assert_eq!(lines, [1, 0, 1], "each page begins a sheet, an empty one too");
+    assert_eq!(printed("none.pdf", Vec::new()), [[0; 3]], "a job without pages is an empty sheet");
+}
+
+/// The jobs that wait for the print UI, by the sheets each has.
+fn waiting() -> Vec<usize> {
+    let directory = cache_dir().expect("a cache directory").join("rustnative-print");
+    let mut sheets: Vec<usize> = std::fs::read_dir(directory)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|file| {
+            let path = file.path().to_string_lossy().into_owned();
+            java(Class::Probe, "inked", "(Ljava/lang/String;)[I", &[Arg::Str(&path)]).ints().len()
+                / 3
+        })
+        .collect();
+    sheets.sort_unstable();
+    sheets
+}
+
+pub(super) fn a_print_job_waits_in_a_file_of_its_own(instrumentation: &Instrumentation) {
+    let features = instrumentation.shell("pm list features");
+    if !features.contains("android.software.print") {
+        super::harness::skip("this device does not print");
+    }
+    let job = |sheets: usize| PrintJob {
+        title: format!("Suite {sheets}"),
+        pages: vec![vec!["Line".into()]; sheets],
+        printer: None,
+        output: None,
+    };
+    AndroidPrinting.print(&job(1)).expect("printed");
+    AndroidPrinting.print(&job(2)).expect("printed while the first one waits");
+    assert_eq!(waiting(), [1, 2], "each is what it was");
+    // Nobody prints here: once the person leaves the print UI, they go.
+    let until = std::time::Instant::now() + Duration::from_secs(20);
+    while !waiting().is_empty() {
+        assert!(std::time::Instant::now() < until, "left behind: {:?}", waiting());
+        let shown = instrumentation.shell("dumpsys activity activities");
+        if shown.lines().any(|line| line.contains("Resumed") && line.contains("printspooler")) {
+            instrumentation.shell("input keyevent KEYCODE_BACK");
+        }
+        std::thread::sleep(Duration::from_millis(300));
+    }
+    instrumentation.bring_to_front();
+}
+
 pub(super) fn state_persists_in_the_application_files(_: &Instrumentation) {
     let store = FileStateStore::for_application().expect("a store");
     assert!(store.directory().ends_with("rustnative/state"));

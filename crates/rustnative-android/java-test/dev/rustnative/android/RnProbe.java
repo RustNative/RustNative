@@ -66,6 +66,41 @@ final class RnProbe {
         }
     }
 
+    /** Each sheet of the PDF {@code path}: how many lines have ink, how many dots, how many outside the text. */
+    static int[] inked(String path) throws java.io.IOException {
+        try (android.os.ParcelFileDescriptor file = android.os.ParcelFileDescriptor.open(
+                 new File(path), android.os.ParcelFileDescriptor.MODE_READ_ONLY);
+             android.graphics.pdf.PdfRenderer pdf = new android.graphics.pdf.PdfRenderer(file)) {
+            int[] inked = new int[3 * pdf.getPageCount()];
+            for (int sheet = 0; sheet < pdf.getPageCount(); sheet++) {
+                try (android.graphics.pdf.PdfRenderer.Page page = pdf.openPage(sheet)) {
+                    int width = page.getWidth();
+                    int height = page.getHeight();
+                    android.graphics.Bitmap paper = android.graphics.Bitmap.createBitmap(
+                        2 * width, 2 * height, android.graphics.Bitmap.Config.ARGB_8888);
+                    paper.eraseColor(0xffffffff);
+                    page.render(paper, null, null, android.graphics.pdf.PdfRenderer.Page.RENDER_MODE_FOR_PRINT);
+                    java.util.Set<Integer> lines = new java.util.HashSet<>();
+                    for (int y = 0; y < paper.getHeight(); y++) {
+                        for (int x = 0; x < paper.getWidth(); x++) {
+                            if ((paper.getPixel(x, y) & 0xff) < 0x80) {
+                                // A line's ink is around its baseline, the
+                                // first at 56 and each 15 further down.
+                                lines.add((y / 2 - 45) / 15);
+                                inked[3 * sheet + 1]++;
+                                if (x / 2 < 50 || x / 2 > width - 50 || y / 2 > height - 50) {
+                                    inked[3 * sheet + 2]++;
+                                }
+                            }
+                        }
+                    }
+                    inked[3 * sheet] = lines.size();
+                }
+            }
+            return inked;
+        }
+    }
+
     /** Whether two taps, each a surface and an action, share a pending intent. */
     static boolean sharePending(String surface, String action, String other, String otherAction) {
         return RnSurfaceActivity.pending(RnServices.context(), surface, action)

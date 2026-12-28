@@ -301,6 +301,11 @@ const TESTS: &[(&str, Test)] = &[
     ("services::icu_formats_collates_and_cases", services::icu_formats_collates_and_cases),
     ("services::images_decode_and_downscale", services::images_decode_and_downscale),
     ("services::a_print_job_becomes_a_pdf", services::a_print_job_becomes_a_pdf),
+    ("services::a_print_job_leaves_nothing_out", services::a_print_job_leaves_nothing_out),
+    (
+        "services::a_print_job_waits_in_a_file_of_its_own",
+        services::a_print_job_waits_in_a_file_of_its_own,
+    ),
     (
         "services::state_persists_in_the_application_files",
         services::state_persists_in_the_application_files,

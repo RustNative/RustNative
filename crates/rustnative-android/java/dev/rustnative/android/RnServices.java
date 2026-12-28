@@ -974,20 +974,41 @@ final class RnServices {
 
     // ---- Printing: a PDF, to a file or through the system's print UI. ----
 
-    /** Lays the pages' lines out as a PDF in {@code path}; an error message, or null. */
+    /** A4 in points, as {@code PdfDocument} counts, and what stays white around the text. */
+    private static final int PAPER_WIDTH = 595;
+    private static final int PAPER_HEIGHT = 842;
+    private static final int PAPER_MARGIN = 56;
+    private static final int LINE_HEIGHT = 15;
+
+    /**
+     * Lays the pages' lines out as a PDF in {@code path}; an error message,
+     * or null. A line wider than the paper goes on in the next one, and
+     * lines past its end on another sheet.
+     */
     static String writePdf(String path, String[] lines, int[] pageStarts) {
         android.graphics.pdf.PdfDocument document = new android.graphics.pdf.PdfDocument();
         android.graphics.Paint paint = new android.graphics.Paint();
         paint.setTextSize(11);
+        int sheets = 0;
         try {
             for (int page = 0; page < pageStarts.length; page++) {
                 int end = page + 1 < pageStarts.length ? pageStarts[page + 1] : lines.length;
-                android.graphics.pdf.PdfDocument.Page sheet = document.startPage(
-                    new android.graphics.pdf.PdfDocument.PageInfo.Builder(595, 842, page + 1).create());
-                float y = 56;
+                android.graphics.pdf.PdfDocument.Page sheet = sheet(document, ++sheets);
+                int y = PAPER_MARGIN;
                 for (int line = pageStarts[page]; line < end; line++) {
-                    sheet.getCanvas().drawText(lines[line], 56, y, paint);
-                    y += 15;
+                    String text = lines[line];
+                    int from = 0;
+                    do {
+                        if (y > PAPER_HEIGHT - PAPER_MARGIN) {
+                            document.finishPage(sheet);
+                            sheet = sheet(document, ++sheets);
+                            y = PAPER_MARGIN;
+                        }
+                        int to = lineEnd(text, from, paint);
+                        sheet.getCanvas().drawText(text, from, to, PAPER_MARGIN, y, paint);
+                        y += LINE_HEIGHT;
+                        from = to;
+                    } while (from < text.length());
                 }
                 document.finishPage(sheet);
             }
@@ -1002,22 +1023,57 @@ final class RnServices {
         }
     }
 
-    /** Hands the PDF at {@code path} to the system's print UI; an error message, or null. */
-    static String printPdf(final String title, final String path) {
-        final Activity activity = top;
-        if (activity == null) {
-            return "no activity is in front to print from";
+    private static android.graphics.pdf.PdfDocument.Page sheet(
+        android.graphics.pdf.PdfDocument document, int number) {
+        return document.startPage(new android.graphics.pdf.PdfDocument.PageInfo.Builder(
+            PAPER_WIDTH, PAPER_HEIGHT, number).create());
+    }
+
+    /** Where the line of {@code text} that begins at {@code from} ends: after a space if it can. */
+    private static int lineEnd(String text, int from, android.graphics.Paint paint) {
+        int fits = from + paint.breakText(text, from, text.length(), true,
+            PAPER_WIDTH - 2 * PAPER_MARGIN, null);
+        if (fits >= text.length()) {
+            return text.length();
         }
-        RnBridge.main().post(new Runnable() {
-            @Override
-            public void run() {
-                android.print.PrintManager manager = activity.getSystemService(android.print.PrintManager.class);
-                if (manager != null) {
-                    manager.print(title, new PdfAdapter(title, path), null);
+        int space = text.lastIndexOf(' ', fits);
+        // One character at least, or it would never end.
+        return space > from ? space + 1 : Math.max(fits, text.offsetByCodePoints(from, 1));
+    }
+
+    /**
+     * Hands the PDF at {@code path} to the system's print UI, and removes it
+     * once that is done with it; an error message, or null.
+     */
+    static String printPdf(final String title, final String path) throws Exception {
+        java.util.concurrent.FutureTask<String> print = new java.util.concurrent.FutureTask<>(
+            new java.util.concurrent.Callable<String>() {
+                @Override
+                public String call() {
+                    if (top == null) {
+                        return "no activity is in front to print from";
+                    }
+                    android.print.PrintManager manager =
+                        top.getSystemService(android.print.PrintManager.class);
+                    if (manager == null) {
+                        return "this device does not print";
+                    }
+                    try {
+                        manager.print(title, new PdfAdapter(title, path), null);
+                        return null;
+                    } catch (RuntimeException e) {
+                        // The title is empty, or the activity is on its way out.
+                        return e.toString();
+                    }
                 }
-            }
-        });
-        return null;
+            });
+        // The print UI is opened on the main thread.
+        if (RnBridge.main().getLooper().isCurrentThread()) {
+            print.run();
+        } else {
+            RnBridge.main().post(print);
+        }
+        return print.get();
     }
 
     /** Streams a finished PDF to the print framework. */
@@ -1036,6 +1092,11 @@ final class RnServices {
                              Bundle extras) {
             callback.onLayoutFinished(new android.print.PrintDocumentInfo.Builder(title)
                 .setContentType(android.print.PrintDocumentInfo.CONTENT_TYPE_DOCUMENT).build(), true);
+        }
+
+        @Override
+        public void onFinish() {
+            new File(path).delete();
         }
 
         @Override

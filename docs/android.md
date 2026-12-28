@@ -218,7 +218,7 @@ See [`android/lifecycle.md`](android/lifecycle.md).
 | `AndroidLocale` | ICU (`android.icu`) |
 | `AndroidSecureStorage` | an AES-GCM key in the Android Keystore — `StrongBox` where the device has one, else the TEE — sealing values in the application's private files |
 | `AndroidPermissions` | runtime permissions in the five portable states ([`conformance/permissions.md`](conformance/permissions.md)) |
-| `AndroidPrinting` | a PDF (`PdfDocument`) written to a file, or handed to the print UI (`PrintManager`) |
+| `AndroidPrinting` | a PDF (`PdfDocument`, A4) written to a file, or handed to the print UI (`PrintManager`), each job in a file of its own until that is done with it; a line wider than the paper is broken, and lines past its end go to another sheet |
 | `AndroidSerial` | unavailable, saying why |
 | `AndroidConditions`, `BitmapDecoder` | `ConnectivityManager` and `BatteryManager`; `BitmapFactory`, subsampled then scaled |
 | `AndroidWork` | `JobScheduler`: constrained jobs that run even when the application does not (below) |
