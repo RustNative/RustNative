@@ -16,9 +16,15 @@ pub fn from_environment(variable: impl Fn(&str) -> Option<String>) -> Option<Loc
         .find_map(|value| Locale::from_posix(&value))
 }
 
-/// This process's interface locale, or the portable default.
+/// This process's interface locale, or the portable default. A test states
+/// its thread's instead: the variables are the whole process's.
 #[must_use]
 pub fn current() -> Locale {
+    #[cfg(test)]
+    if let Some(stated) = STATED.with_borrow(Clone::clone) {
+        return from_environment(|name| (name == "LC_ALL").then(|| stated.clone()))
+            .unwrap_or_default();
+    }
     from_environment(|name| std::env::var(name).ok()).unwrap_or_default()
 }
 
@@ -26,6 +32,13 @@ pub fn current() -> Locale {
 #[must_use]
 pub fn bcp47(posix: &str) -> Option<String> {
     Locale::from_posix(posix).map(|locale| locale.tag().to_owned())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The `LC_ALL` that [`current`] reads on this thread, when stated.
+    pub(crate) static STATED: std::cell::RefCell<Option<String>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]

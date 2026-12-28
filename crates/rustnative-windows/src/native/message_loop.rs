@@ -1013,6 +1013,11 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
                     logical(super::util::hiword_signed(lparam)),
                 );
                 let window = runtime.window_id;
+                // A snap is a new size and nothing else; a minimized window
+                // keeps the mode it comes back to.
+                if wparam != SIZE_MINIMIZED as usize {
+                    super::host_traits::sync_window_mode(runtime);
+                }
                 if !runtime.dispatch_or_quit(Event::WindowResized { window, size }) {
                     return;
                 }
@@ -1286,16 +1291,10 @@ fn shell_message(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) -> LR
             with_runtime_when_free("settings", hwnd, |runtime| {
                 super::animation::sync_motion_preference(runtime);
                 let traits = super::host_traits::read();
-                let mode = super::host_traits::window_mode(runtime.window);
-                let window = runtime.window_id;
                 runtime.with_application(|application| {
                     super::host_traits::apply(application, &traits);
-                    let _ = application.set_window_environment(
-                        window,
-                        &rustnative_core::keys::WINDOW_MODE,
-                        mode,
-                    );
                 });
+                super::host_traits::sync_window_mode(runtime);
                 let rendered = runtime.render();
                 super::win32::best_effort(
                     rendered.is_ok(),

@@ -6,9 +6,11 @@ use std::sync::{Arc, Mutex};
 
 use gtk::glib;
 use gtk::prelude::*;
+use rustnative_conformance::host_keys::{Feed, HostKeys};
 use rustnative_core::{
-    Application, CalendarDate, ColorScheme, ColumnStyle, Component, Control, Event, ImageData,
-    LayoutDirection, LayoutStyle, Node, NodeId, Overflow, Size, SizeMode, Window, WindowId, keys,
+    Application, CalendarDate, ColorScheme, ColumnStyle, Component, Contrast, Control, Event,
+    ImageData, LayoutDirection, LayoutStyle, Locale, MotionPreference, Node, NodeId, Overflow,
+    Platform as _, Scalar, Size, SizeClasses, SizeMode, Window, WindowId, keys,
 };
 
 use super::atspi_reader::{Answer, Request};
@@ -578,6 +580,134 @@ fn the_desktops_scheme_and_text_scale_reach_the_environment_and_follow_changes()
         drop(portal);
         settings.set_gtk_application_prefer_dark_theme(false);
     });
+}
+
+/// Who feeds each key in a window of this backend's.
+const FEEDS: [(&str, Feed); 14] = [
+    (keys::LOCALE.name(), Feed::Host),
+    (keys::LAYOUT_DIRECTION.name(), Feed::Host),
+    (keys::TEXT_SCALE.name(), Feed::Host),
+    (keys::SIZE_CLASS.name(), Feed::Host),
+    (keys::COLOR_SCHEME.name(), Feed::Host),
+    (keys::REDUCED_MOTION.name(), Feed::Host),
+    (keys::CONTRAST.name(), Feed::Host),
+    (keys::POSTURE.name(), Feed::Nothing("a desktop window has no hinge")),
+    (keys::SAFE_AREA.name(), Feed::Nothing("a desktop window has no insets")),
+    (
+        keys::WINDOW_MODE.name(),
+        Feed::Nothing("not read: GDK says that a window is tiled, not its share of the display"),
+    ),
+    (keys::WINDOW_WIDTH.name(), Feed::Host),
+    (keys::POINTER.name(), Feed::Nothing("not read: a tablet used by touch alone says fine")),
+    // Once, before the first window: what changes later is not told (OWED.md).
+    (keys::CAPABILITIES.name(), Feed::Host),
+    (keys::KEY_NAMES.name(), Feed::Nothing("the machine the code runs on, which is its default")),
+];
+
+// Task 3.6 step 2: through the platform's own entry, so that what `run` does
+// before the first window is part of it.
+#[test]
+fn every_trait_the_desktop_feeds_arrives_in_a_real_window() {
+    on_gtk(|| {
+        /// Puts back what the traits change in this process's GTK.
+        struct Restore(gtk::Settings, bool, bool, Option<glib::GString>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                crate::desktop::locale::STATED.set(None);
+                self.0.set_gtk_application_prefer_dark_theme(self.1);
+                self.0.set_gtk_enable_animations(self.2);
+                self.0.set_gtk_theme_name(self.3.as_deref());
+            }
+        }
+        const APPEARANCE: &str = "org.freedesktop.appearance";
+        const GNOME: &str = "org.gnome.desktop.interface";
+        let stated = |scheme: u32, contrast: u32, motion: u32, scale: f64| {
+            vec![
+                (APPEARANCE.to_owned(), "color-scheme".to_owned(), scheme.to_variant()),
+                (APPEARANCE.to_owned(), "contrast".to_owned(), contrast.to_variant()),
+                (APPEARANCE.to_owned(), "reduced-motion".to_owned(), motion.to_variant()),
+                (GNOME.to_owned(), "text-scaling-factor".to_owned(), scale.to_variant()),
+            ]
+        };
+        super::app::init().expect("GTK starts");
+        let settings = gtk::Settings::default().expect("GTK settings");
+        let _restore = Restore(
+            settings.clone(),
+            settings.is_gtk_application_prefer_dark_theme(),
+            settings.is_gtk_enable_animations(),
+            settings.gtk_theme_name(),
+        );
+        let values = Arc::new(Mutex::new(stated(1, 1, 1, 1.5)));
+        let portal = settings_portal(Arc::clone(&values));
+        crate::desktop::locale::STATED.set(Some("ar_EG.UTF-8".to_owned()));
+
+        let mut seen = HostKeys::new("linux", &FEEDS);
+        let platform = crate::LinuxPlatform::new();
+        // Wide and flat: neither class is the default one.
+        let mut application =
+            Application::new(seen.root(), Window::new("Host keys", Size::new(900, 400)));
+        platform
+            .with_external(&mut application, |guest| {
+                // In the first window from the start.
+                seen.arrived(&keys::COLOR_SCHEME, &ColorScheme::Dark);
+                seen.arrived(&keys::TEXT_SCALE, &Scalar::new(1.5));
+                seen.arrived(&keys::CONTRAST, &Contrast::High);
+                seen.arrived(&keys::REDUCED_MOTION, &MotionPreference::Reduced);
+                seen.arrived(&keys::LOCALE, &Locale::new("ar-EG"));
+                seen.arrived(&keys::LAYOUT_DIRECTION, &LayoutDirection::Rtl);
+                seen.arrived(&keys::CAPABILITIES, &platform.capabilities());
+
+                // The size GTK gave the window's content.
+                let (width, height) = shown_size();
+                let limit = std::time::Duration::from_secs(20);
+                super::testing::pump_until("the window's size", limit, || {
+                    seen.last(keys::WINDOW_WIDTH.name()) == Some(width.to_string())
+                });
+                seen.arrived(&keys::WINDOW_WIDTH, &width);
+                seen.arrived(&keys::SIZE_CLASS, &SizeClasses::of(width, height));
+
+                // Changed while it is open; the portal names one key, and
+                // all are read again.
+                *values.lock().unwrap_or_else(std::sync::PoisonError::into_inner) =
+                    stated(2, 0, 0, 1.25);
+                portal.emit(
+                    "/org/freedesktop/portal/desktop",
+                    "org.freedesktop.portal.Settings",
+                    "SettingChanged",
+                    (APPEARANCE, "color-scheme", glib::Variant::from_variant(&2_u32.to_variant()))
+                        .to_variant(),
+                );
+                super::testing::pump_until("the changed traits", limit, || {
+                    seen.last(keys::COLOR_SCHEME.name())
+                        == Some(format!("{:?}", ColorScheme::Light))
+                });
+                seen.arrived(&keys::COLOR_SCHEME, &ColorScheme::Light);
+                seen.arrived(&keys::TEXT_SCALE, &Scalar::new(1.25));
+                seen.arrived(&keys::CONTRAST, &Contrast::Standard);
+                seen.arrived(&keys::REDUCED_MOTION, &MotionPreference::Full);
+                assert!(guest.take_error().is_none());
+            })
+            .expect("the window opens");
+        seen.finish();
+    });
+}
+
+/// The size of the content of the one window shown, once GTK allocated it.
+fn shown_size() -> (u32, u32) {
+    let content = || {
+        gtk::Window::list_toplevels()
+            .into_iter()
+            .filter_map(|widget| widget.downcast::<gtk::Window>().ok())
+            .filter(gtk::prelude::WidgetExt::is_mapped)
+            .find(|window| window.title().as_deref() == Some("Host keys"))
+            .and_then(|window| window.child())
+            .map(|child| (child.width(), child.height()))
+            .filter(|(width, height)| *width > 0 && *height > 0)
+    };
+    let limit = std::time::Duration::from_secs(20);
+    super::testing::pump_until("the window to be allocated", limit, || content().is_some());
+    let (width, height) = content().expect("it was allocated");
+    (u32::try_from(width).unwrap_or(0), u32::try_from(height).unwrap_or(0))
 }
 
 /// A styled box and a translucent label.

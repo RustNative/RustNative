@@ -10,6 +10,7 @@
 //! | `LOCALE`, `LAYOUT_DIRECTION` | `LC_ALL`/`LC_MESSAGES`/`LANG`, and the language's direction |
 //! | host colours | portal `accent-color` |
 //! | `SAFE_AREA`, `POSTURE` | none: a desktop window has neither, so the defaults stand |
+//! | `WINDOW_MODE` | not read: GDK says that a window is tiled, not its share of the display |
 //!
 //! Read at startup and again whenever the portal reports a change or a GTK
 //! setting changes. Setting an unchanged value invalidates nothing, so

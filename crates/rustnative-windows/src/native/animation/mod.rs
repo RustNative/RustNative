@@ -30,12 +30,9 @@ pub(crate) mod driver;
 use std::time::{Duration, Instant};
 
 use rustnative_core::{
-    AnimatedProperty, AnimationOwner, AnimationRequest, Event, FrameClock, MotionPreference,
-    NodeId, Timeline,
+    AnimatedProperty, AnimationOwner, AnimationRequest, Event, FrameClock, NodeId, Timeline,
 };
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW, WM_APP,
-};
+use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 
 use super::runtime::Runtime;
 
@@ -94,31 +91,16 @@ impl AnimationState {
     /// Overrides the reduced-motion preference, for tests that must not
     /// depend on how the machine running them is configured.
     #[cfg(test)]
-    pub(crate) fn set_motion_preference(&mut self, motion: MotionPreference) {
+    pub(crate) fn set_motion_preference(&mut self, motion: rustnative_core::MotionPreference) {
         self.timeline.set_motion_preference(motion);
     }
 }
 
-/// Reads the system's "animate controls and elements inside windows"
-/// setting, which is what Windows exposes as the reduced-motion preference.
-pub(crate) fn system_motion_preference() -> MotionPreference {
-    let mut enabled: i32 = 1;
-    // SAFETY: `SPI_GETCLIENTAREAANIMATION` writes one `BOOL` through the
-    // pointer; `enabled` is a valid, exclusively borrowed `i32` and the
-    // `fWinIni` argument of 0 means "do not broadcast a change".
-    let read = unsafe {
-        SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, (&raw mut enabled).cast(), 0)
-    } != 0;
-    // A failure to read the setting is not a reason to take motion away.
-    if read && enabled == 0 { MotionPreference::Reduced } else { MotionPreference::Full }
-}
-
-/// Applies the system preference to the application and this window's
-/// timeline. Called at window creation and on `WM_SETTINGCHANGE`.
+/// Has this window's timeline follow the host's preference; the application
+/// hears of it from `host_traits::apply`. Called at window creation and on
+/// `WM_SETTINGCHANGE`.
 pub(crate) fn sync_motion_preference(runtime: &mut Runtime) {
-    let preference = system_motion_preference();
-    runtime.animation.timeline.set_motion_preference(preference);
-    runtime.with_application(|application| application.set_motion_preference(preference));
+    runtime.animation.timeline.set_motion_preference(super::host_traits::motion());
 }
 
 /// Starts the transitions the last render/relayout found, forgets
