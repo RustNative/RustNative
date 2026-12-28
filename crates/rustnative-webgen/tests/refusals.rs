@@ -647,3 +647,66 @@ fn a_states_shape_follows_its_fields_only() {
     let more = quote! { #derives pub struct Item { pub name: String, pub done: bool } };
     assert_ne!(shape(more, one), first);
 }
+
+#[test]
+fn a_constant_the_module_does_not_declare_is_no_pattern() {
+    let capital = "a name with a capital is a constant or a variant";
+    refused(
+        quote!(match self.count {
+            LIMIT => {}
+            _ => {}
+        }),
+        capital,
+    );
+    refused(quote!(if let Some(super::LIMIT) = Some(self.count) {}), "`super::LIMIT`");
+    refused(quote!(let (Enter, _) = (1, 2);), capital);
+    refused(quote!(let _ = matches!(self.count, State::LIMIT | 1);), "`State::LIMIT`");
+    refused(
+        quote!(match self.count {
+            outside::Kind::Empty => {}
+            _ => {}
+        }),
+        "`outside::Kind::Empty`",
+    );
+    refused(
+        quote!(match self.count {
+            i64::MAX => {}
+            _ => {}
+        }),
+        "beyond",
+    );
+    // Of a type from outside, whose `==` the browser does not know.
+    let errors = module_refusals(quote! {
+        const HOME: Spot = Spot { x: 1 };
+        fn home(spot: &Spot) -> bool { matches!(*spot, HOME) }
+    });
+    assert!(errors[0].contains("a pattern that compares with a constant of `Spot`"), "{errors:?}");
+}
+
+/// A name in lower case may be a constant too, which a `use` brought in:
+/// rustc refuses `limit @ _` where it is one.
+#[test]
+fn a_name_a_pattern_binds_can_be_no_constant() {
+    let mut module: syn::ItemMod = syn::parse_quote! {
+        mod sample {
+            use super::limit;
+            pub struct State { pub count: i32 }
+            impl State {
+                pub fn update(&mut self, event: Event, fx: &mut Effects<()>) {
+                    match self.count { limit => {} }
+                    if let Event::Click { target } = event {}
+                    let Some(a) = Some(1) else { return };
+                    let _ = matches!(self.count, b if b > 1);
+                    let State { count } = self;
+                }
+                pub fn view(&self) -> Node { Node::label("x", "x") }
+            }
+        }
+    };
+    rustnative_webgen::translate(&mut module).unwrap();
+    let rust = quote!(#module).to_string();
+    for written in ["limit @ _ =>", "{ target : target @ _ }", "Some (a @ _)", ", b @ _ if"] {
+        assert!(rust.contains(written), "no `{written}` in {rust}");
+    }
+    assert!(rust.contains("let State { count } = self"), "{rust}");
+}

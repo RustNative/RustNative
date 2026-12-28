@@ -75,7 +75,8 @@ and the other types in `rustnative_core`'s view vocabulary).
 
 **Statements and expressions.** `let` (with patterns and `else`), `if`,
 `if let` and let chains, `match` with guards and every pattern shape the
-types above allow, `while`, `while let`, `loop` with `break` values,
+types above allow — a constant the module declares and a number's `MAX` or
+`MIN` among them —, `while`, `while let`, `loop` with `break` values,
 `for` over ranges and iterators, labelled `break` and `continue`, `return`,
 closures, method calls, struct literals and update syntax, indexing,
 compound assignment, and `as` casts between numbers.
@@ -227,6 +228,7 @@ forward.
 | slicing, and slice patterns | byte offsets into a UTF-16 string would disagree; index one element at a time |
 | literals and constants beyond ±(2⁵³ − 1) | a JavaScript number cannot hold them exactly |
 | `{:?}` of floats | Rust's `Debug` float form differs from `Display` in ways not worth mirroring |
+| a pattern that names a constant or a variant of a type the module does not declare (`super::LIMIT`, `Self::LIMIT`, a bare `Enter`) | the translator does not see its value; declare the constant in the module, and name a variant with its enum (`KeyCode::Enter`) |
 | items inside functions | move them to the module |
 | generic types and functions | client data has one JSON shape, and each function one JavaScript body |
 | `async fn`, `async` blocks | asynchronous work is an effect; its answer is a message |
@@ -342,6 +344,10 @@ refused, or mean what Rust means where it did not before:
   then map the pairs). A `&mut` passed to a closure or function value whose
   parameter types the translator does not know (an untyped closure that
   forwards to a `&mut` function) is refused; type its parameter.
+- **Refused now, since the web review.** A pattern that names a variant of
+  an enum from outside the module (`Status::Open` of a server's type): its
+  serialized name was guessed. Declare the enum in the module, or give the
+  page a `bool` or a number.
 - **Accepted now.** A short-circuiting consumer after a closure adapter
   (`.map(f).find(g)`, `.filter(f).take(n)`), which was refused while
   iterators were eager; `&mut` parameters, `&mut self` methods that assign

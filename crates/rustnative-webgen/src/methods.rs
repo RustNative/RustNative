@@ -222,7 +222,9 @@ pub(crate) fn unit_variant(owner: &str, name: &str) -> Option<(String, Ty)> {
         "PointerButton" => (quoted(), Ty::PointerButton),
         "PermissionState" => (quoted(), Ty::Permission),
         "Composition" if matches!(name, "Started" | "Cancelled") => (quoted(), Ty::Composition),
-        "ClipboardAction" if matches!(name, "Copy" | "Cut") => (quoted(), Ty::Clipboard),
+        "ClipboardAction" if matches!(name, "Copy" | "Cut" | "PasteFailed") => {
+            (quoted(), Ty::Clipboard)
+        }
         "SocketEvent" if matches!(name, "Opened" | "Closed") => (quoted(), Ty::SocketEvent),
         _ => return None,
     })
@@ -3138,7 +3140,7 @@ impl Cx<'_> {
                     },
                     mac.mac.tokens.clone(),
                 );
-                let (mut scrutinee, pat, mut guard) = match parsed {
+                let (mut scrutinee, mut pat, mut guard) = match parsed {
                     Ok(parsed) => parsed,
                     Err(error) => {
                         self.error(error);
@@ -3155,6 +3157,7 @@ impl Cx<'_> {
                 let mut pre = vec![head];
                 self.push_scope();
                 let (test, bindings) = self.pattern(&pat, &target, &ty)?;
+                crate::pat::bind_only(self.module, &mut pat);
                 let result = self.temp();
                 pre.push(format!("let {result} = false;"));
                 let test = test.unwrap_or_else(|| "true".into());

@@ -5,11 +5,13 @@
 //! a string, and a variant with data is an object with one key — its name.
 //! Framework events are objects tagged by `type`.
 
+use proc_macro2::Span;
 use syn::spanned::Spanned;
+use syn::visit_mut::{self, VisitMut};
 
-use crate::emit::string;
+use crate::emit::{ident, string};
 use crate::expr::R;
-use crate::items::{Cx, Shape};
+use crate::items::{Cx, Module, Shape};
 use crate::ty::{IntK, Ty, last_segment};
 
 type Bindings = Vec<(String, String, Ty)>;
@@ -17,6 +19,33 @@ type Bindings = Vec<(String, String, Ty)>;
 fn and(tests: Vec<String>) -> Option<String> {
     let tests: Vec<String> = tests.into_iter().filter(|test| test != "true").collect();
     if tests.is_empty() { None } else { Some(tests.join(" && ")) }
+}
+
+/// Has rustc refuse each name `pat` binds that is a constant after all: one
+/// that a `use` brought in, which the translator cannot see. `limit` would
+/// then be compared in Rust and bound in the browser; `limit @ _` is a
+/// binding in both, or an error.
+pub fn bind_only(module: &Module, pat: &mut syn::Pat) {
+    struct Names<'a>(&'a Module);
+    impl VisitMut for Names<'_> {
+        fn visit_field_pat_mut(&mut self, field: &mut syn::FieldPat) {
+            visit_mut::visit_field_pat_mut(self, field);
+            // `{ x }` is `{ x: x }`, and only that takes the `@ _`.
+            if let syn::Pat::Ident(syn::PatIdent { subpat: Some(_), .. }) = &*field.pat {
+                field.colon_token.get_or_insert_with(<syn::Token![:]>::default);
+            }
+        }
+
+        fn visit_pat_ident_mut(&mut self, name: &mut syn::PatIdent) {
+            let text = name.ident.to_string();
+            let known = text.starts_with(char::is_uppercase) || self.0.consts.contains_key(&text);
+            if name.subpat.is_none() && !known {
+                name.subpat = Some((<syn::Token![@]>::default(), Box::new(syn::parse_quote!(_))));
+            }
+            visit_mut::visit_pat_ident_mut(self, name);
+        }
+    }
+    Names(module).visit_pat_mut(pat);
 }
 
 /// A cell (`{ $v }`) over `place`.
@@ -49,22 +78,9 @@ impl Cx<'_> {
             }
             syn::Pat::Ident(binding) => {
                 let name = binding.ident.to_string();
-                if name == "None" && binding.subpat.is_none() {
-                    return Ok((Some(format!("{value} === null")), Vec::new()));
-                }
-                // A unit variant brought in by `use`.
                 if binding.subpat.is_none() {
-                    if let Ty::Adt(adt) = ty {
-                        if let Some(def) = self.module.enums.get(adt) {
-                            if def.variants.iter().any(|(variant, shape)| {
-                                *variant == name && matches!(shape, Shape::Unit)
-                            }) {
-                                return Ok((
-                                    Some(format!("{value} === {}", string(&name))),
-                                    Vec::new(),
-                                ));
-                            }
-                        }
+                    if let Some(test) = self.named(&name, value, ty, span)? {
+                        return Ok((test, Vec::new()));
                     }
                 }
                 // `ref mut x` is a cell over the matched place (L7-F12).
@@ -203,37 +219,81 @@ impl Cx<'_> {
         }
     }
 
+    /// What the single name `name` tests where Rust compares with it
+    /// instead of binding it: a unit variant brought in by `use`, a unit
+    /// struct, a constant. `None`: it is a binding.
+    fn named(&mut self, name: &str, value: &str, ty: &Ty, span: Span) -> R<Option<Option<String>>> {
+        if let Ty::Adt(adt) = ty {
+            if let Some(def) = self.module.enums.get(adt) {
+                let mut units = def.variants.iter().filter(|(_, it)| matches!(it, Shape::Unit));
+                if units.any(|(variant, _)| variant == name) {
+                    return Ok(Some(Some(format!("{value} === {}", string(name)))));
+                }
+            }
+        }
+        if name == "None" {
+            return Ok(Some(Some(format!("{value} === null"))));
+        }
+        if let Some(constant) = self.module.consts.get(name).cloned() {
+            return self.same(value, ty, &ident(name), &constant, span).map(|it| Some(Some(it)));
+        }
+        if self.module.structs.get(name).is_some_and(|def| def.fields.is_empty()) {
+            return Ok(Some(None));
+        }
+        if name.starts_with(char::is_uppercase) {
+            return self.fail(
+                span,
+                &format!("the pattern `{name}`"),
+                "a name with a capital is a constant or a variant, and the client module declares no \
+                 constant of that name; name a variant with its enum (`Kind::Name`), and declare a \
+                 constant in the module",
+            );
+        }
+        Ok(None)
+    }
+
+    /// The test that `value` equals `js`, a constant or a variant without
+    /// data of the type `constant`.
+    fn same(&mut self, value: &str, ty: &Ty, js: &str, constant: &Ty, span: Span) -> R<String> {
+        let ty = self.unify(constant, ty);
+        // A variant: its name, or `null`.
+        if ty.is_primitive() || js.starts_with('"') || js == "null" {
+            return Ok(format!("{value} === {js}"));
+        }
+        if let Some(outside) = self.module.outsider(&ty) {
+            return self.fail(
+                span,
+                &format!("a pattern that compares with a constant of `{outside}`"),
+                "the browser cannot know what is equal for a type it has not seen; write the pattern out",
+            );
+        }
+        Ok(format!("rn.eq({value}, {js})"))
+    }
+
     fn unit_path(
         &mut self,
         path: &syn::Path,
         value: &str,
         ty: &Ty,
-        span: proc_macro2::Span,
+        span: Span,
     ) -> R<(Option<String>, Bindings)> {
         let name = last_segment(path);
-        if name == "None" {
+        let owner = path.segments.iter().nth_back(1).map(|owner| owner.ident.to_string());
+        let Some(owner) = owner else {
+            return self.fail(span, "this path pattern", "name the variant with its enum");
+        };
+        if name == "None" && owner == "Option" {
             return Ok((Some(format!("{value} === null")), Vec::new()));
         }
-        if path.segments.len() >= 2 {
-            let owner = path.segments[path.segments.len() - 2].ident.to_string();
-            let owner =
-                if owner == "Self" { self.self_ty.clone().unwrap_or_default() } else { owner };
-            if let Some(def) = self.module.enums.get(&owner) {
-                if !def.variants.iter().any(|(variant, _)| *variant == name) {
-                    return self.fail(span, &format!("`{owner}::{name}`"), "no such variant");
-                }
-            } else if *ty == Ty::Action {
-                // By its kind's name, as the page sends it.
-                let Some((js, _)) = crate::methods::unit_variant(&owner, &name) else {
-                    return self.fail(span, &format!("`{owner}::{name}`"), "a page never sends it");
-                };
-                return Ok((Some(format!("{value} === {js}")), Vec::new()));
-            }
-            // Module and framework unit variants alike are their names.
-            return Ok((Some(format!("{value} === {}", string(&name))), Vec::new()));
+        if owner == "AccessibleAction" && matches!(name.as_str(), "SetValue" | "SetRangeValue") {
+            return self.fail(span, &format!("`{owner}::{name}`"), "a page never sends it");
         }
-        let _ = ty;
-        self.fail(span, "this path pattern", "name the variant with its enum")
+        // The value the same path has in an expression: a variant's name, a
+        // number's limit.
+        let mut path = syn::ExprPath { attrs: Vec::new(), qself: None, path: path.clone() };
+        let named = self.path_value(&mut path, Some(ty))?;
+        let test = self.same(value, ty, &named.js, &named.ty, span)?;
+        Ok((Some(test), Vec::new()))
     }
 
     fn tuple_struct(

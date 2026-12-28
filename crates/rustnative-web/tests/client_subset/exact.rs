@@ -1,7 +1,9 @@
 //! What the translator must write exactly or refuse: each module holds a
 //! form whose JavaScript once ran and meant something else than its Rust.
 
-use super::{agree, click};
+use rustnative_core::{ClipboardAction, Event};
+
+use super::{agree, click, text};
 
 /// Alternatives inside another pattern (web review 4).
 #[rustnative_web::client]
@@ -90,4 +92,126 @@ fn alternatives_inside_a_pattern_agree() {
         Event::KeyDown { target: None, key: KeyCode::Tab, modifiers },
     ];
     agree(alternatives::Alternatives::default(), &events, false);
+}
+
+/// Constants in patterns (web review 5).
+#[rustnative_web::client]
+pub mod named {
+    use rustnative_core::{
+        AccessibleAction, CheckedState, ClipboardAction, ControlState, Event, KeyCode, LiveRegion,
+        Node,
+    };
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    const LIMIT: i32 = 3;
+    const LAST: i32 = 9;
+    const HOME: &str = "home";
+    const ORIGIN: (i32, i32) = (0, 0);
+    const FIRST: Stage = Stage::Asked { by: 1 };
+    const HALF: f64 = 0.5;
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Stage {
+        Asked { by: i32 },
+        Done,
+    }
+    #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+    pub struct Named {
+        pub log: Vec<String>,
+        pub typed: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    fn number(n: i32) -> &'static str {
+        match n {
+            LIMIT => "limit",
+            4..=LAST => "up to the last",
+            i32::MAX => "greatest",
+            i32::MIN..=-1 => "less than none",
+            _ => "other",
+        }
+    }
+
+    fn stage(stage: Stage) -> &'static str {
+        match stage {
+            FIRST => "first",
+            Stage::Done => "done",
+            Stage::Asked { .. } => "asked",
+        }
+    }
+
+    fn state(state: ControlState) -> &'static str {
+        match state {
+            ControlState::Hovered => "hovered",
+            ControlState::Disabled => "disabled",
+            _ => "normal",
+        }
+    }
+
+    impl Named {
+        pub fn update(&mut self, event: Event, _fx: &mut Effects<Msg>) {
+            if let Event::Clipboard { action: ClipboardAction::PasteFailed, .. } = &event {
+                self.log.push("not pasted".to_owned());
+            }
+            if let Event::TextChanged { value, .. } = event {
+                self.typed = value;
+            }
+            for one in [ClipboardAction::Copy, ClipboardAction::Cut, ClipboardAction::PasteFailed] {
+                self.log.push(format!("{}", matches!(one, ClipboardAction::PasteFailed)));
+            }
+            for n in [LIMIT, LAST, 4, i32::MAX, i32::MIN, 0] {
+                self.log.push(number(n).to_owned());
+                self.log.push(format!("{}", matches!(Some(n), Some(LIMIT | LAST))));
+            }
+            for one in [FIRST, Stage::Asked { by: 2 }, Stage::Done] {
+                self.log.push(stage(one).to_owned());
+            }
+            for one in [ControlState::Hovered, ControlState::Disabled, ControlState::Normal] {
+                self.log.push(state(one).to_owned());
+            }
+            for one in [CheckedState::Checked, CheckedState::Mixed] {
+                self.log.push(format!("{}", matches!(one, CheckedState::Checked)));
+            }
+            for one in [LiveRegion::Off, LiveRegion::Polite] {
+                self.log.push(format!("{}", matches!(one, LiveRegion::Off)));
+            }
+            for one in [AccessibleAction::Invoke, AccessibleAction::Focus] {
+                self.log.push(format!("{}", matches!(one, AccessibleAction::Invoke)));
+            }
+            for one in [KeyCode::Enter, KeyCode::Tab, KeyCode::Character('x')] {
+                self.log.push(format!("{}", matches!(one, KeyCode::Enter)));
+            }
+            let page: &str = &self.typed;
+            let at = match page {
+                HOME => "at home",
+                _ => "away",
+            };
+            self.log.push(at.to_owned());
+            for place in [(0, 0), (0, 1)] {
+                self.log.push(format!("{}", matches!(place, ORIGIN)));
+            }
+            for part in [0.5, 0.25, f64::INFINITY] {
+                self.log.push(format!("{}", matches!(part, HALF | f64::INFINITY)));
+            }
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn a_constant_in_a_pattern_is_compared_alike() {
+    let clipboard = |action| Event::Clipboard { target: None, action };
+    let events = [
+        text("page", "home"),
+        text("page", "HOME"),
+        clipboard(ClipboardAction::PasteFailed),
+        clipboard(ClipboardAction::Copy),
+    ];
+    agree(named::Named::default(), &events, false);
 }

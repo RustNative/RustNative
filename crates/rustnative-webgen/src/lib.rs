@@ -154,6 +154,9 @@ pub fn client(attribute: TokenStream, item: TokenStream) -> TokenStream {
     let Translation { js, lines, css, tokens, server_fns, state, message, has_message, has_init } =
         translation;
     drop_rsx_imports(&mut module);
+    module.attrs.push(syn::parse_quote!(
+        #[allow(clippy::redundant_pattern, reason = "`x @ _` holds `x` to a binding")]
+    ));
     let name = module.ident.to_string();
     let lines = lines.iter().map(|span| match span {
         Some(span) => quote_spanned!(*span=> ::core::line!()),

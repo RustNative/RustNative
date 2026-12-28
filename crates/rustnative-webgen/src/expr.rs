@@ -229,6 +229,7 @@ impl Cx<'_> {
             let (scrutinee, _, through_mut) = self.scrutinee(value, span);
             let through_mut = through_mut && (genuine || !ref_mut);
             let (condition, bindings) = self.pattern(&pat, &scrutinee, &ty)?;
+            crate::pat::bind_only(self.module, &mut local.pat);
             self.w.open(
                 &format!("if (!({})) {{", condition.unwrap_or_else(|| "true".into())),
                 Some(span),
@@ -1329,6 +1330,7 @@ impl Cx<'_> {
                 let (scrutinee, ty, through_mut) =
                     self.scrutinee_of(&mut pattern.expr, &pattern.pat, span)?;
                 let (test, bindings) = self.pattern(&pattern.pat, &scrutinee, &ty)?;
+                crate::pat::bind_only(self.module, &mut pattern.pat);
                 self.w.open(
                     &format!("if ({}) {{", test.unwrap_or_else(|| "true".into())),
                     Some(span),
@@ -1375,6 +1377,7 @@ impl Cx<'_> {
                     continue;
                 }
             };
+            crate::pat::bind_only(self.module, &mut arm.pat);
             self.w.open(
                 &format!("if ({}) {{", test.unwrap_or_else(|| "true".into())),
                 Some(arm_span),
