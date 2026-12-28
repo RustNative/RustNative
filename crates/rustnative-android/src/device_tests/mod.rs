@@ -90,6 +90,10 @@ const TESTS: &[(&str, Test)] = &[
         read_only::a_read_only_control_opens_nothing_and_is_not_dragged,
     ),
     (
+        "read_only::a_select_with_nothing_selected_waits_for_the_person",
+        read_only::a_select_with_nothing_selected_waits_for_the_person,
+    ),
+    (
         "read_only::a_read_only_row_s_view_is_handed_on_to_be_typed_in",
         read_only::a_read_only_row_s_view_is_handed_on_to_be_typed_in,
     ),

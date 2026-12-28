@@ -99,11 +99,19 @@ final class RnReadOnly {
         }
 
         // What Android's own list, dialog and autofill choose with; a render
-        // does with the other one. The list may have been open before.
+        // does with the other one. The list may have been open before. A
+        // listener would hear of every item it comes to stand at, also of
+        // the first one while nothing is selected.
         @Override
         public void setSelection(int position) {
-            if (!is(RnViews.tagOf(this))) {
-                super.setSelection(position);
+            RnViews.Tag tag = RnViews.tagOf(this);
+            if (is(tag)) {
+                return;
+            }
+            super.setSelection(position);
+            if (tag != null && position != tag.selected) {
+                RnViews.select(tag, this, position);
+                RnViews.report(tag, Rn.EV_SELECTION, position, 0, null);
             }
         }
     }

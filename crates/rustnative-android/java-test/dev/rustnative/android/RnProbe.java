@@ -535,7 +535,7 @@ final class RnProbe {
      * and a dialog's button are each posted. The suites keep the main
      * thread, so its loop runs here, until a message of our own leaves it.
      */
-    private static void turn(long millis) {
+    static void turn(long millis) {
         new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
             throw new Turned();
         }, millis);
@@ -622,11 +622,31 @@ final class RnProbe {
                 day.updateDate(day.getYear(), day.getMonth(), now > 1 ? now - 1 : 2);
                 root.findViewById(android.R.id.button1).performClick();
             } else if (list != null) {
-                int at = ((android.widget.Spinner) view).getSelectedItemPosition() == 0 ? 1 : 0;
-                list.performItemClick(list.getChildAt(at), at, list.getItemIdAtPosition(at));
+                pick(list, ((android.widget.Spinner) view).getSelectedItemPosition() == 0 ? 1 : 0);
             }
         }
         turn(100);
+    }
+
+    /** Taps the item {@code at} of the list that is open above {@code activity}. */
+    static void pick(RnActivity activity, int at) {
+        for (View root : open(activity)) {
+            android.widget.ListView list = inside(root, android.widget.ListView.class);
+            if (list != null) {
+                pick(list, at);
+            }
+        }
+        turn(100);
+    }
+
+    private static void pick(android.widget.ListView list, int at) {
+        list.performItemClick(list.getChildAt(at), at, list.getItemIdAtPosition(at));
+    }
+
+    /** What the select {@code view} draws while its list is closed. */
+    static String drawn(View view) {
+        View item = ((android.widget.Spinner) view).getSelectedView();
+        return item == null ? "" : ((TextView) item).getText().toString();
     }
 
     /** The row of item {@code at} of {@code list}, which is scrolled there if it is not in sight. */

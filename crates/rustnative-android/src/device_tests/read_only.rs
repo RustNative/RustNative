@@ -491,10 +491,9 @@ pub(super) fn a_read_only_control_opens_nothing_and_is_not_dragged(_: &Instrumen
             on_control(&harness, "choose", key);
         }
         on_control(&harness, "dragThumb", "toggle");
-        let heard = harness.text("heard").unwrap();
-        assert!(
-            heard.ends_with("select Some(0); none Some(1); date 2026-03-14; toggle true"),
-            "{heard}"
+        assert_eq!(
+            harness.text("heard").as_deref(),
+            Some("select Some(0); none Some(1); date 2026-03-14; toggle true")
         );
     });
 }
@@ -569,5 +568,102 @@ pub(super) fn a_read_only_row_s_view_is_handed_on_to_be_typed_in(_: &Instrumenta
             assert_eq!(harness.text(&key).as_deref(), Some("typed"), "`{key}`");
             assert_eq!(entered(&harness, &key)[3], "true", "`{key}` asks for a keyboard");
         }
+    });
+}
+
+/// A select with `items` items, and what was heard of it.
+struct Choice {
+    items: usize,
+    selected: Option<usize>,
+    heard: Vec<String>,
+}
+
+const ITEMS: [&str; 3] = ["Red", "Green", "Blue"];
+
+impl Component for Choice {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { items: 3, selected: None, heard: Vec::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "root",
+            [
+                Node::select("select", ITEMS[..self.items].iter().copied(), self.selected),
+                Node::button("clear", "Clear"),
+                Node::button("shorten", "Shorten"),
+                Node::label("heard", self.heard.join("; ")),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::SelectionChanged { index, .. } => {
+                self.heard.push(format!("{index:?}"));
+                self.selected = index;
+            }
+            Event::Click { target, .. } => {
+                self.selected = None;
+                if target == NodeId::from_key("shorten") {
+                    self.items = 1;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+// Android's spinner stands at its first item when nothing is selected. It
+// showed that item, reported it as the person's choice by itself, and the
+// person could not choose it.
+pub(super) fn a_select_with_nothing_selected_waits_for_the_person(_: &Instrumentation) {
+    on_main(|| {
+        let harness = Harness::launch(Application::new(
+            Choice::new(()),
+            Window::new("C", Size::new(360, 640)),
+        ));
+        harness.settle();
+        let mut wrong = Vec::new();
+        let mut see = |what: &str, drawn: &str, heard: &str| {
+            // Android tells of a selection in a turn of the looper's own.
+            java(Class::Probe, "turn", "(J)V", &[Arg::Long(100)]);
+            harness.settle();
+            let view = [Arg::Obj(&harness.expect("select"))];
+            let now = java(Class::Probe, "drawn", "(Landroid/view/View;)Ljava/lang/String;", &view)
+                .string()
+                .unwrap_or_default();
+            let told = harness.text("heard").unwrap_or_default();
+            if (now.as_str(), told.as_str()) != (drawn, heard) {
+                wrong.push(format!("{what}: {now:?} is drawn, {told:?} heard"));
+            }
+        };
+        let pick = |at: i32| {
+            harness.click("select");
+            let activity = super::harness::test_activity();
+            let signature = "(Ldev/rustnative/android/RnActivity;I)V";
+            java(Class::Probe, "pick", signature, &[Arg::Obj(&activity), Arg::Int(at)]);
+            harness.settle();
+        };
+        let click = |key: &str| {
+            harness.click(key);
+            harness.settle();
+        };
+        see("at first", "", "");
+        pick(0);
+        see("the first item is chosen", "Red", "Some(0)");
+        pick(0);
+        see("it is chosen again", "Red", "Some(0)");
+        click("clear");
+        see("nothing is selected again", "", "Some(0)");
+        pick(2);
+        see("the last item is chosen", "Blue", "Some(0); Some(2)");
+        click("shorten");
+        see("the chosen item is gone", "", "Some(0); Some(2)");
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     });
 }

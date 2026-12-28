@@ -175,21 +175,6 @@ final class RnViews {
                 spinner.setAdapter(shown(activity));
                 ((ArrayAdapter<?>) spinner.getAdapter())
                     .setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-                spinner.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-                    @Override
-                    public void onItemSelected(AdapterView<?> parent, View v, int position, long id) {
-                        // The spinner reports its first selection after
-                        // layout, long after Rust set it: only a change from
-                        // what Rust set is the person's.
-                        if (position != tag.selected && !RnReadOnly.is(tag)) {
-                            tag.selected = position;
-                            report(tag, Rn.EV_SELECTION, position, 0, null);
-                        }
-                    }
-
-                    @Override
-                    public void onNothingSelected(AdapterView<?> parent) {}
-                });
                 view = spinner;
                 break;
             case Rn.LIST_BOX:
@@ -727,15 +712,26 @@ final class RnViews {
             adapter.addAll(options);
             adapter.notifyDataSetChanged();
         }
-        if (tag != null) {
-            tag.selected = selected;
-        }
+        select(tag, view, selected);
         if (view instanceof Spinner) {
             if (selected >= 0 && ((Spinner) view).getSelectedItemPosition() != selected) {
                 ((Spinner) view).setSelection(selected, false);
             }
         } else if (view instanceof ListView) {
             choose((ListView) view, selected);
+        }
+    }
+
+    /** Notes that {@code selected} is the chosen item of {@code view} (-1: none). */
+    static void select(Tag tag, View view, int selected) {
+        if (tag == null) {
+            return;
+        }
+        boolean blank = tag.selected < 0 != selected < 0;
+        tag.selected = selected;
+        if (blank && view instanceof Spinner) {
+            // It keeps the view of the item it stands at.
+            ((ArrayAdapter<?>) ((Spinner) view).getAdapter()).notifyDataSetChanged();
         }
     }
 
@@ -886,7 +882,13 @@ final class RnViews {
         return new ArrayAdapter<String>(context, android.R.layout.simple_spinner_item) {
             @Override
             public View getView(int position, View old, ViewGroup parent) {
-                return fromTheStart((TextView) super.getView(position, old, parent));
+                TextView view = fromTheStart((TextView) super.getView(position, old, parent));
+                Tag tag = tagOf(parent);
+                if (tag != null && tag.selected < 0) {
+                    // A spinner always stands at an item.
+                    view.setText("");
+                }
+                return view;
             }
         };
     }
