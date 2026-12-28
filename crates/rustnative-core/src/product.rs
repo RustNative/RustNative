@@ -338,7 +338,7 @@ impl CommerceService for FakeStore {
 mod tests {
     use super::*;
     use crate::contracts::{HttpRequest, HttpResponse, HttpService};
-    use crate::scheduler::block_on_for_test;
+    use crate::scheduler::{block_on_for_test, returns_within};
 
     const NEW_EDITOR: Flag<bool> = Flag::new("new-editor", false);
 
@@ -402,13 +402,16 @@ mod tests {
             }
         }
         const THEME: Flag<Theme> = Flag::new("theme", Theme(false));
-        FLAGS.with(|flags| {
-            let values = serde_json::json!({ "theme": "dark", "new-editor": true });
-            flags.apply_remote(&values);
-            assert_eq!(flags.get(&THEME), Theme(true), "from the remote configuration");
-            flags.set_override("theme", values["theme"].clone());
-            assert_eq!(flags.get(&THEME), Theme(true), "from an override");
-            assert!(flags.get(&Flag::new("seen", false)));
-        });
+        let read = || {
+            FLAGS.with(|flags| {
+                let values = serde_json::json!({ "theme": "dark", "new-editor": true });
+                flags.apply_remote(&values);
+                assert_eq!(flags.get(&THEME), Theme(true), "from the remote configuration");
+                flags.set_override("theme", values["theme"].clone());
+                assert_eq!(flags.get(&THEME), Theme(true), "from an override");
+                assert!(flags.get(&Flag::new("seen", false)));
+            });
+        };
+        assert!(returns_within(20, read), "failed above, or waits for a lock of the flags");
     }
 }

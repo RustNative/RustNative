@@ -1020,6 +1020,18 @@ pub(crate) fn block_on_for_test<F: Future>(future: F) -> F::Output {
     runtime.expect("a runtime for a test").block_on(future)
 }
 
+/// Runs `f` on its own thread and reports whether it returned within
+/// `seconds`: a test of "does not hang" fails instead of hanging.
+#[cfg(test)]
+pub(crate) fn returns_within(seconds: u64, f: impl FnOnce() + Send + 'static) -> bool {
+    let (done, finished) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        f();
+        done.send(()).unwrap_or_default();
+    });
+    finished.recv_timeout(std::time::Duration::from_secs(seconds)).is_ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1412,17 +1424,6 @@ mod tests {
         // cancelled task ever delivers", not "every surviving task always
         // delivers within this sleep window".
         assert!(delivered_from_cancelled.load(Ordering::SeqCst) <= 250);
-    }
-
-    /// Runs `f` on its own thread and reports whether it returned within
-    /// `seconds`: a test of "does not hang" fails instead of hanging.
-    fn returns_within(seconds: u64, f: impl FnOnce() + Send + 'static) -> bool {
-        let (done, finished) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            f();
-            done.send(()).unwrap_or_default();
-        });
-        finished.recv_timeout(StdDuration::from_secs(seconds)).is_ok()
     }
 
     // L3-F25: the backend waker used to run while the waker slot's guard (a
