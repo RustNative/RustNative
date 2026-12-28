@@ -345,9 +345,9 @@ pub fn run(here: &Path, command: DeployCommand) -> Result<()> {
                         return Err(usage("docker build failed"));
                     }
                 } else {
-                    println!(
-                        "deploy: Docker is not installed; the Dockerfile is written, the image is not built"
-                    );
+                    return Err(usage(
+                        "Docker does not run here: the Dockerfile is written, the image is not built",
+                    ));
                 }
             }
             Ok(())

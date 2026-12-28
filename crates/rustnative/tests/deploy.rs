@@ -150,6 +150,23 @@ fn an_exported_description_names_only_variables_a_release_build_reads() {
     std::fs::remove_dir_all(project).unwrap();
 }
 
+// It said so and ended with success, so a script went on with no image.
+#[test]
+fn an_image_that_cannot_be_built_is_an_error() {
+    let project = project("no-docker");
+    std::fs::write(project.join("rustnative.toml"), APP).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_rustnative"))
+        .current_dir(&project)
+        .args(["deploy", "export", "container", "--build"])
+        .env("PATH", &project)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && said.contains("the image is not built"), "{said}");
+    assert!(project.join("deploy/Dockerfile").is_file(), "the description is written all the same");
+    std::fs::remove_dir_all(project).unwrap();
+}
+
 #[test]
 fn a_manifest_is_signed_only_with_the_trusted_key() {
     let project = project("update");

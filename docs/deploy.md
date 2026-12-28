@@ -142,8 +142,8 @@ rustnative deploy export systemd      # the system read-only to the service, its
   container. Give it that address in the environment variable it reads its
   own from; on `127.0.0.1` the published port reaches nothing.
 - **Building the image.** This needs Docker. `rustnative deploy export
-  container --build` runs `docker build` when Docker is installed, and
-  says so when it is not.
+  container --build` runs `docker build`; without Docker it writes the
+  Dockerfile and ends with an error, as there is no image.
 
 ## Single artifact
 
