@@ -689,7 +689,8 @@
 //!   and **[`ComponentTree::edit_component`]** an [`EditError`].
 //! - **[`i18n::Catalogues`]** answers an `i18n::CatalogueErrors`: `errors()`
 //!   has each one's locale, line and message. A line that does not parse is
-//!   shown as `pl.ftl:3: …`, as the other problems were, not `pl.ftl line 3: …`.
+//!   shown as `pl.ftl:3: …`, as the other problems were, not `pl.ftl line 3: …`,
+//!   and two catalogues for one locale as `pl.ftl: two catalogues …`.
 //!
 //! # Documentation coverage
 //!

@@ -32,8 +32,9 @@ crate gives it. An error that the application chooses is a
 It reads names, not types, so it does not see: a type or `Result` renamed by a
 `use … as` (`String as Text`, `Error as Failure`), a `Pin<Box<dyn Error>>`,
 `&'static String`, `OsString`, a `serde_json::Value`, an `impl Display`, a
-function that a macro writes, or an associated type of another name than
-`Error` and `Err`. A review has to.
+function that a macro writes, an associated type of another name than `Error`
+and `Err`, or a name that a glob (`use serde_json::*`) brings in where the crate
+has a private type of that name. A review has to.
 
 `--self-test` runs the check over `canaries/string-errors/` and fails unless
 it finds each line marked `// counted` there, and no other.
