@@ -233,7 +233,9 @@ returns a `VerifiedManifest`; `stage(&taken, download)` reads the download
 (any `std::io::Read`) up to its signed size, verifies the package, and
 unpacks it beside the running version. Only the updater that checked a
 manifest stages it. Version records written before the strict parser are
-migrated once (`docs/deploy/update-rules.md`). `activate`
+migrated once (`docs/deploy/update-rules.md`). Staging also removes the
+versions older than the running one, except the one before it, so the disk
+does not fill with every update there was. `activate`
 switches versions atomically. `Launcher` starts the current version and
 rolls back one that fails twice before `interactive`. When the current
 version cannot be started at all (its program is missing, damaged or

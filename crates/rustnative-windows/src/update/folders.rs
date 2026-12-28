@@ -1,8 +1,8 @@
 //! The folders beside an installation's versions: one being filled with a
-//! new version, and an old one moved aside for it.
+//! new version, an old one moved aside for it, and one to be removed.
 //!
-//! Each has a name of its own, `.<version>~<process>-<count>.new` or `.old`,
-//! so what an interrupted update left is in no other's way, whether or not it
+//! Each has a name of its own, `.<version>~<process>-<count>.new`, `.old` or
+//! `.gone`, so what an interrupted update left is in no other's way, whether or not it
 //! can be removed. Who fills or moves one has its `.held` file open for as
 //! long, shared with no one; Windows deletes that file when it is closed, also
 //! by the end of the process. That is what tells [`clear`] a folder in use
@@ -23,6 +23,8 @@ use crate::ffi::{has_directory_attribute, open_until_closed};
 const NEW: &str = "new";
 /// A version moved aside for another of its name.
 const OLD: &str = "old";
+/// A version nobody needs any more, moved aside to be removed.
+const GONE: &str = "gone";
 
 /// A folder no other process has, for as long as this is kept.
 #[derive(Debug)]
@@ -110,11 +112,34 @@ pub(super) fn clear(versions: &Path) {
     }
 }
 
+/// Removes the versions in `versions` that are older than `than`, except
+/// `kept`. Each is moved aside whole first, which Windows refuses while a
+/// program runs from it or has a file of it open: such a one stays whole.
+/// Best effort, as [`clear`].
+pub(super) fn remove_older(versions: &Path, than: &Version, kept: &[Version]) {
+    let entries = match std::fs::read_dir(versions) {
+        Ok(entries) => entries,
+        Err(error) => return said(versions, Err(error)),
+    };
+    for entry in entries.filter_map(Result::ok) {
+        let name = entry.file_name();
+        let Some(Ok(version)) = name.to_str().map(str::parse::<Version>) else { continue };
+        if version.precedence(than).is_lt() && !kept.contains(&version) {
+            let path = entry.path();
+            let moved = Folder::named(versions, &version, GONE).and_then(|gone| {
+                retry_sharing(|| std::fs::rename(&path, &gone.path))?;
+                remove(&gone.path)
+            });
+            said(&path, moved);
+        }
+    }
+}
+
 /// The version and the kind a name of [`Folder::named`]'s says.
 fn parts(name: &str) -> Option<(Version, &str)> {
     let (version, rest) = name.strip_prefix('.')?.split_once('~')?;
     let (_, kind) = rest.split_once('.')?;
-    [NEW, OLD].contains(&kind).then_some(())?;
+    [NEW, OLD, GONE].contains(&kind).then_some(())?;
     Some((version.parse().ok()?, kind))
 }
 
@@ -277,5 +302,34 @@ mod tests {
         clear(&versions.0);
         assert_eq!(versions.names(), [""; 0]);
         assert_eq!(std::fs::read_to_string(file).unwrap(), "kept");
+    }
+
+    // Branch review U3: each update left one more whole program on the disk.
+    #[test]
+    fn older_versions_go_whole_or_not_at_all() {
+        let versions = Versions::new("older");
+        for name in ["0.8.0", "0.9.0", "1.0.0", "1.1.0-rc.1", "1.1.0", "1.2.0"] {
+            versions.write(&format!("{name}/a.txt"), name);
+            versions.write(&format!("{name}/b.txt"), name);
+        }
+        versions.write("current", "1.1.0");
+        versions.write("notes/a.txt", "no version");
+        let in_use = File::open(versions.0.join("0.8.0/b.txt")).unwrap();
+        let older = || remove_older(&versions.0, &version("1.1.0"), &[version("1.0.0")]);
+        older();
+        let left = ["1.0.0", "1.1.0", "1.2.0", "current", "notes"];
+        assert_eq!(versions.names(), [&["0.8.0"], &left[..]].concat());
+        assert!(versions.0.join("0.8.0/a.txt").exists(), "one in use stays whole");
+        drop(in_use);
+        older();
+        assert_eq!(versions.names(), left);
+    }
+
+    #[test]
+    fn a_removal_that_was_interrupted_is_finished_and_brings_nothing_back() {
+        let versions = Versions::new("gone");
+        versions.write(".1.0.0~1-0.gone/a.txt", "half");
+        clear(&versions.0);
+        assert_eq!(versions.names(), [""; 0]);
     }
 }

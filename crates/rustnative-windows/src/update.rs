@@ -17,7 +17,8 @@
 //!   always one path component) and verified before anything switches;
 //!   every file is flushed before the rename that publishes it; activating
 //!   it is an atomic rename of the `current` pointer, and the previous
-//!   version is kept. A folder an interrupted update left is in no later
+//!   version is kept. Staging removes the versions older than the running
+//!   one, except the one before it. A folder an interrupted update left is in no later
 //!   one's way: each unpacks into one of its own, and clears the others' if
 //!   it can.
 //! - **Automatic rollback.** The [`Launcher`] starts the current version.
@@ -139,9 +140,31 @@ impl Updater {
         folders::clear(&versions);
         let target = staged?;
         if matches!(manifest.payload, PayloadKind::Model { .. }) {
+            let before = read_version_record(&versions.join("current"), &versions)?;
             self.installation.make_model_current(manifest)?;
+            // The application may be using the one before.
+            folders::remove_older(&versions, &manifest.version, before.as_slice());
+        } else {
+            self.remove_older_versions();
         }
         Ok(target)
+    }
+
+    /// Removes the versions older than the running one that no pointer names:
+    /// what `previous` names is what it can be rolled back to.
+    fn remove_older_versions(&self) {
+        let root = self.installation.root();
+        let kept: Result<Vec<_>, _> =
+            ["current", "previous"].iter().map(|pointer| read_version(root, pointer)).collect();
+        match kept {
+            Ok(kept) => {
+                let kept: Vec<Version> = kept.into_iter().flatten().collect();
+                folders::remove_older(&versions(root), self.installation.current(), &kept);
+            }
+            Err(error) => rustnative_core::log::error(&format!(
+                "older versions stay, for it cannot be read which is needed: {error}"
+            )),
+        }
     }
 
     /// Unpacks `package`, which is `manifest`'s, as its version in
@@ -1119,5 +1142,44 @@ mod tests {
             let ran = Launch::Ran { version: version("2.0.0"), healthy: true };
             assert_eq!(installed.launch(), Ok(ran), "{what}: and it runs");
         }
+    }
+
+    #[test]
+    fn staging_keeps_the_running_version_and_the_one_before_it() {
+        let installed = Installed::new("update-older");
+        let folders = |of: &str| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(installed.0.join(of))
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+                .collect();
+            names.sort();
+            names
+        };
+        for version in ["0.8.0", "0.9.0", "1.0.0", "2.0.0"] {
+            installed.unpack(version, "whoami.exe");
+        }
+        let package = zip(&[("a.txt", b"hello")]);
+        let updater = Updater::new(&installed.0, APP, &keys(), "2.0.0").unwrap();
+        let stage = |version: &str| {
+            let taken = verified(&updater, &manifest(version, &package, 100));
+            updater.stage(&taken, &package[..]).unwrap();
+        };
+        // A pointer that cannot be read says nothing about what is needed.
+        std::fs::remove_file(installed.0.join("previous")).unwrap();
+        std::fs::create_dir(installed.0.join("previous")).unwrap();
+        stage("3.0.0");
+        assert_eq!(folders("versions"), ["0.8.0", "0.9.0", "1.0.0", "2.0.0", "3.0.0"]);
+        std::fs::remove_dir(installed.0.join("previous")).unwrap();
+        std::fs::write(installed.0.join("previous"), "0.9.0").unwrap();
+        stage("3.1.0");
+        assert_eq!(folders("versions"), ["0.9.0", "2.0.0", "3.0.0", "3.1.0"]);
+
+        // Of a model, the new one and the one it replaces.
+        for version in ["1.0.0", "2.0.0", "3.0.0"] {
+            let mut offered = manifest(version, &package, 100);
+            offered.payload = PayloadKind::Model { name: "ranker".into(), compatible: "2".into() };
+            updater.stage(&verified(&updater, &offered), &package[..]).unwrap();
+        }
+        assert_eq!(folders("models/ranker"), [".lock", "2.0.0", "3.0.0", "current"]);
     }
 }
