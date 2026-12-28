@@ -526,15 +526,40 @@ fn native_uia_every_native_kind_offers_what_it_promises() {
     }
 }
 
+/// Whether this thread's desktop is the one a person sees and types on.
+///
+/// Only there does a client's `SetFocus` move the keyboard. Elsewhere each
+/// call answers after two seconds that it did, and it did not.
+fn persons_desktop() -> bool {
+    use windows_sys::Win32::System::StationsAndDesktops::{
+        GetThreadDesktop, GetUserObjectInformationW, UOI_IO,
+    };
+    let mut receives_input: windows_sys::core::BOOL = 0;
+    // SAFETY: this thread's own desktop, whose handle is not to be closed,
+    // and a writable `BOOL` with its size, as `UOI_IO` asks for.
+    let known = unsafe {
+        GetUserObjectInformationW(
+            GetThreadDesktop(windows_sys::Win32::System::Threading::GetCurrentThreadId()),
+            UOI_IO,
+            (&raw mut receives_input).cast(),
+            u32::try_from(size_of::<windows_sys::core::BOOL>()).expect("four bytes"),
+            std::ptr::null_mut(),
+        )
+    } != 0;
+    assert!(known, "Windows knows a thread's desktop");
+    receives_input != 0
+}
+
 /// Asks `hwnd`'s element, and everything in it, for all a client can ask a
-/// control to do. What comes of it is seen in the component.
+/// control to do, the keyboard included if `keyboard` ([`persons_desktop`]).
+/// What comes of it is seen in the component.
 ///
 /// But the default action of the control alone, not of an item, a link or a
 /// button in it: for those the system's proxy moves the real mouse there and
 /// clicks, which reaches whatever window is in front, perhaps another
 /// application's. Such a click needs no test here, as Windows gives a disabled
 /// window none.
-fn ask_everything(automation: &IUIAutomation, hwnd: usize) {
+fn ask_everything(automation: &IUIAutomation, hwnd: usize, keyboard: bool) {
     let own = element(automation, hwnd);
     // SAFETY: (whole block) navigation and pattern calls on live elements.
     unsafe {
@@ -575,7 +600,9 @@ fn ask_everything(automation: &IUIAutomation, hwnd: usize) {
                 drop(it.Select(take_selection));
                 it.SetValue(&HSTRING::from("4"))
             });
-            drop(asked.SetFocus());
+            if keyboard {
+                drop(asked.SetFocus());
+            }
         }
         if opened {
             drop(open.expect("it opened").Collapse());
@@ -610,11 +637,18 @@ fn told_windows(harness: &NativeHarness, key: &str) -> Vec<usize> {
 /// that it did not, and the component that it did.
 ///
 /// Catches: a system proxy (a list box's, a tab bar's, a radio button's)
-/// that acts behind the dialog, and the keyboard put there.
+/// that acts behind the dialog. The keyboard a client puts there is caught
+/// only on the desktop a person sees ([`persons_desktop`]); on any other,
+/// `native_a_dialog_gets_the_keyboard_back_from_the_window_behind_it` is
+/// what holds the dialog to it.
 #[test]
 #[ignore = "a UI Automation client's call sends real input to the desktop it is on: run it on a desktop of its own; CI runs it with --ignored"]
 fn native_uia_no_client_reaches_a_component_behind_a_dialog() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_KEYDOWN, WM_KEYUP};
+    let keyboard = persons_desktop();
+    if !keyboard {
+        eprintln!("not the desktop a person sees: no client is asked to move the keyboard");
+    }
     let log = Log::default();
     let mut application = Application::new(
         Kinds::new(Props { log: log.clone() }),
@@ -635,7 +669,7 @@ fn native_uia_no_client_reaches_a_component_behind_a_dialog() {
         let windows = told_windows(&harness, key);
         with_client(&mut harness, move |automation| {
             for hwnd in &windows {
-                ask_everything(automation, *hwnd);
+                ask_everything(automation, *hwnd, keyboard);
             }
         });
         // What a person types then, and wherever the client left the keyboard.
@@ -666,7 +700,7 @@ fn native_uia_no_client_reaches_a_component_behind_a_dialog() {
         let windows = told_windows(&harness, key);
         with_client(&mut harness, move |automation| {
             for hwnd in &windows {
-                ask_everything(automation, *hwnd);
+                ask_everything(automation, *hwnd, keyboard);
             }
         });
         harness.pump();
@@ -758,8 +792,8 @@ fn native_what_another_thread_does_behind_a_dialog_is_undone_and_untold() {
 /// U51k third review 1, for the keyboard: a window behind a dialog still gets
 /// it when a program activates the window.
 ///
-/// Not left to the client above: only on the desktop a person sees does UI
-/// Automation bring it there.
+/// Not left to the client above, which brings it there only on the desktop a
+/// person sees.
 #[test]
 fn native_a_dialog_gets_the_keyboard_back_from_the_window_behind_it() {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
