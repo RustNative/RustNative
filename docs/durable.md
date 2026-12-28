@@ -61,8 +61,12 @@ engine.signal("order-42", "approve", &true).await?;
     same on every attempt and never a step's: pass it on, so that a refund
     whose runner died before the record is not made twice.
 - **Timers and signals.**
-  - `sleep` records its wake time, so after a restart the workflow waits
-    only for the time that is left.
+  - `sleep` counts from when the execution first comes to it, however long
+    the steps before it took, and records its wake time, so after a restart
+    the workflow waits only for the time that is left. `now` is the time at
+    that moment too, and the same on every replay.
+  - What an execution has recorded stays: a new version of the application
+    changes neither a wake time nor a `now` that is in its journal.
   - `signal` waits for `LocalEngine::signal`. An approval is a signal that
     carries `true` or `false`.
   - A waiting workflow does no work until it is due: a sleeping one until

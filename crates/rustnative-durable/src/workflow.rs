@@ -179,7 +179,7 @@ pub struct WorkflowContext {
     lease: String,
     position: u64,
     compensations: Vec<(String, Compensation)>,
-    now: u64,
+    clock: WallClock,
     /// Why this run is over, whatever the workflow makes of it.
     over: Option<WorkflowError>,
     /// Whether an earlier run failed and began to undo the steps: this one
@@ -609,14 +609,17 @@ impl WorkflowContext {
         self.compensations.push((name.to_owned(), Box::new(move |key| Box::pin(undo(key)))));
     }
 
-    /// The time in milliseconds, recorded so it is the same on every replay.
+    /// The time in milliseconds when the execution first comes here,
+    /// recorded so it is the same on every replay.
     ///
     /// # Errors
     ///
     /// The journal disagrees.
     pub async fn now(&mut self) -> Result<u64, WorkflowError> {
-        let now = self.now;
-        self.step("now", |_| async move { Ok(now) }).await
+        // Read here, not when the run began: the steps before this one may
+        // have taken long.
+        let clock = self.clock.clone();
+        self.step("now", |_| async move { Ok(clock.now()) }).await
     }
 
     /// A random number, recorded so it is the same on every replay.
@@ -630,8 +633,9 @@ impl WorkflowContext {
         self.step("random", |_| async move { Ok(value) }).await
     }
 
-    /// Waits `duration`, durably. The wake time is recorded, so after a
-    /// restart the workflow waits only for the time that is left.
+    /// Waits `duration` from when the execution first comes here, durably.
+    /// The wake time is recorded, so after a restart the workflow waits only
+    /// for the time that is left.
     ///
     /// # Errors
     ///
@@ -643,11 +647,10 @@ impl WorkflowContext {
     }
 
     async fn run_sleep(&mut self, duration: Duration) -> Result<(), WorkflowError> {
-        let now = self.now;
-        let length = ms(duration);
+        let (clock, length) = (self.clock.clone(), ms(duration));
         let wake: u64 =
-            self.step("sleep", |_| async move { Ok(now.saturating_add(length)) }).await?;
-        if self.now < wake {
+            self.step("sleep", |_| async move { Ok(clock.now().saturating_add(length)) }).await?;
+        if self.clock.now() < wake {
             let (id, lease) = (self.id.clone(), self.lease.clone());
             let waits = "UPDATE _workflows SET wake_at = ?3 WHERE id = ?1 AND lease = ?2";
             self.over = Some(unfinished(self.position, "sleep"));
@@ -1149,7 +1152,7 @@ impl LocalEngine {
             lease: lease.clone(),
             position: 0,
             compensations: Vec::new(),
-            now: self.now(),
+            clock: self.clock.clone(),
             over: None,
             undoing,
         };

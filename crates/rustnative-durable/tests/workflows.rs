@@ -1438,6 +1438,53 @@ async fn a_wait_is_not_the_workflows_to_handle() {
     }
 }
 
+/// Mails, which takes ninety seconds, and calls a minute after that; the
+/// times before the mail, after it and at the call.
+struct Reminds(Arc<AtomicU64>);
+
+#[async_trait::async_trait]
+impl Workflow for Reminds {
+    const KIND: &'static str = "reminds";
+    type Input = ();
+    type Output = [u64; 3];
+
+    async fn run(&self, context: &mut WorkflowContext, (): ()) -> Result<[u64; 3], WorkflowError> {
+        let began = context.now().await?;
+        let clock = Arc::clone(&self.0);
+        let mail = |_| async move {
+            clock.fetch_add(90_000, Ordering::SeqCst);
+            Ok(())
+        };
+        context.step("mail", mail).await?;
+        let mailed = context.now().await?;
+        context.sleep(Duration::from_secs(60)).await?;
+        Ok([began, mailed, context.now().await?])
+    }
+}
+
+// Durable review D1: both counted from the beginning of the run, so a wait
+// after a slow step was over before it began.
+#[tokio::test]
+async fn a_wait_counts_from_the_moment_the_execution_comes_to_it() {
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let db = Db::memory("workflow-wait-after-a-slow-step", 2).unwrap();
+    let engine = LocalEngine::new(db)
+        .unwrap()
+        .with_clock(Arc::clone(&clock))
+        .register(Reminds(Arc::clone(&clock)));
+    engine.start::<Reminds>("r", &()).await.unwrap();
+    // The second run replays the times and the wake time of the first.
+    for passes in [59_999, 1] {
+        engine.run_until_idle().await;
+        let status = engine.status("r").unwrap();
+        assert_eq!(status, Some(Status::Running), "the minute is not over");
+        clock.fetch_add(passes, Ordering::SeqCst);
+    }
+    engine.run_until_idle().await;
+    let times = "[1000000,1090000,1150000]".to_owned();
+    assert_eq!(engine.status("r").unwrap(), Some(Status::Completed(times)));
+}
+
 /// What JSON cannot hold: a key that is no text.
 type Pairs = std::collections::HashMap<(u8, u8), u8>;
 
