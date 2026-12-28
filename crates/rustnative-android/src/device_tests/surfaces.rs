@@ -8,12 +8,15 @@ use std::time::{Duration, Instant};
 use rustnative_core::surfaces::{
     JumpTask, OngoingActivity, SurfaceCommand, TileState, TrayMenuItem, WidgetContent,
 };
-use rustnative_core::{Application, Component, Event, Node, Size, Window};
+use rustnative_core::{
+    Application, Component, Event, Node, Permission, PermissionService, PermissionState, Size,
+    Window,
+};
 use rustnative_data::Constraints;
 
 use super::harness::{Instrumentation, java};
 use crate::jni_host::{Arg, Class};
-use crate::services::{AndroidWork, job_id};
+use crate::services::{AndroidPermissions, AndroidWork, job_id};
 use crate::surfaces::{apply_one, ongoing_id};
 
 fn wait(what: &str, done: impl Fn() -> bool) {
@@ -372,6 +375,38 @@ pub(super) fn an_ongoing_activity_shows_until_it_ends(instrumentation: &Instrume
     wait("the ongoing notification", showing);
     apply_one(SurfaceCommand::EndOngoing { id: "upload".into() });
     wait("the ongoing notification to go", move || !showing());
+}
+
+/// The first of the suite: a later one allows notifications, and Android
+/// ends a process it takes a permission from.
+pub(super) fn an_ongoing_activity_nobody_sees_is_not_called_shown(
+    instrumentation: &Instrumentation,
+) {
+    // Before notifications were a permission, forbidding them ends nobody.
+    let sdk = instrumentation.shell("getprop ro.build.version.sdk");
+    let old = sdk.trim().parse::<u32>().expect("the API level") < 33;
+    let allow = |mode: &str| {
+        instrumentation.shell(&format!("cmd appops set {} POST_NOTIFICATION {mode}", package()));
+    };
+    if old {
+        allow("ignore");
+    } else if AndroidPermissions.state(Permission::Notifications) == Ok(PermissionState::Granted) {
+        super::harness::skip("notifications are allowed already, and it ends us to forbid them");
+    }
+    let id = ongoing_id("unseen");
+    let said = java(
+        Class::Services,
+        "ongoing",
+        "(ILjava/lang/String;Ljava/lang/String;I[Ljava/lang/String;)Ljava/lang/String;",
+        &[Arg::Int(id), Arg::Str("Uploading"), Arg::Str("2 of 5"), Arg::Int(40), Arg::Strs(&[])],
+    )
+    .string();
+    let shows = java(Class::Services, "notificationShowing", "(I)Z", &[Arg::Int(id)]).bool();
+    if old {
+        allow("allow");
+    }
+    assert!(!shows, "it shows");
+    assert!(said.is_some(), "nobody sees it, and nobody is told");
 }
 
 pub(super) fn the_jump_list_becomes_launcher_shortcuts(_: &Instrumentation) {

@@ -35,6 +35,11 @@ type Test = fn(&Instrumentation);
 
 /// Every device test, by name.
 const TESTS: &[(&str, Test)] = &[
+    // First, while nothing has allowed notifications yet.
+    (
+        "surfaces::an_ongoing_activity_nobody_sees_is_not_called_shown",
+        surfaces::an_ongoing_activity_nobody_sees_is_not_called_shown,
+    ),
     ("input::back_hides_the_keyboard_and_only_a_tap_brings_it_again", input::back_hides_the_keyboard_and_only_a_tap_brings_it_again),
     ("input::a_tap_before_the_window_has_the_focus_shows_the_keyboard_then", input::a_tap_before_the_window_has_the_focus_shows_the_keyboard_then),
     ("input::a_keyboard_goes_when_nothing_is_left_to_type_in", input::a_keyboard_goes_when_nothing_is_left_to_type_in),

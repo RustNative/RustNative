@@ -280,6 +280,9 @@ for serial in $serials; do
         echo "android-device-test: the install failed (on some devices, confirm the install on the device)" >&2
         exit 1
     fi
+    # A test needs notifications not allowed yet, as at a first start, and an
+    # earlier run allowed them. Before API 33 there is nothing to take back.
+    adb -s "$serial" shell pm revoke "${runner%%/*}" android.permission.POST_NOTIFICATIONS > /dev/null 2>&1
     if ! save_device "$serial"; then
         echo "android-device-test: $serial does not say what its settings are: nothing was changed" >&2
         exit 1

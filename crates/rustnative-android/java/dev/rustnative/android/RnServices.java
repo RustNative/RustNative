@@ -215,6 +215,20 @@ final class RnServices {
     static final String DEFAULT_CHANNEL = "rustnative.default";
 
     /**
+     * Why no notification of ours would be shown, or null. Android says
+     * nothing itself: it takes what is posted and drops it.
+     */
+    private static String unseen(NotificationManager manager) {
+        if (Build.VERSION.SDK_INT >= 33
+            && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+            return "POST_NOTIFICATIONS is not granted: ask for Permission::Notifications first";
+        }
+        return manager.areNotificationsEnabled() ? null
+            : "notifications are turned off for this application";
+    }
+
+    /**
      * Posts a notification on {@code channel} (created on first use), with
      * {@code actions} as (id, label) pairs whose taps return to the
      * application as surface actions. An error message, or null.
@@ -224,13 +238,9 @@ final class RnServices {
         if (manager == null) {
             return "no notification manager";
         }
-        if (Build.VERSION.SDK_INT >= 33
-            && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED) {
-            return "POST_NOTIFICATIONS is not granted: ask for Permission::Notifications first";
-        }
-        if (!manager.areNotificationsEnabled()) {
-            return "notifications are turned off for this application";
+        String unseen = unseen(manager);
+        if (unseen != null) {
+            return unseen;
         }
         String name = channel == null ? DEFAULT_CHANNEL : channel;
         if (manager.getNotificationChannel(name) == null) {
@@ -275,6 +285,10 @@ final class RnServices {
         if (manager == null) {
             return "no notification manager";
         }
+        String unseen = unseen(manager);
+        if (unseen != null) {
+            return unseen;
+        }
         if (manager.getNotificationChannel(DEFAULT_CHANNEL) == null) {
             manager.createNotificationChannel(new NotificationChannel(DEFAULT_CHANNEL,
                 "Notifications", NotificationManager.IMPORTANCE_DEFAULT));
@@ -291,12 +305,8 @@ final class RnServices {
             builder.addAction(new android.app.Notification.Action.Builder(null, actions[i + 1],
                 RnSurfaceActivity.pending(context, "ongoing", actions[i])).build());
         }
-        try {
-            manager.notify(id, builder.build());
-            return null;
-        } catch (SecurityException e) {
-            return "POST_NOTIFICATIONS is not granted";
-        }
+        manager.notify(id, builder.build());
+        return null;
     }
 
     static boolean channelExists(String name) {
