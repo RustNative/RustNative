@@ -755,6 +755,40 @@ fn native_what_another_thread_does_behind_a_dialog_is_undone_and_untold() {
     }
 }
 
+/// U51k third review 1, for the keyboard: a window behind a dialog still gets
+/// it when a program activates the window.
+///
+/// Not left to the client above: only on the desktop a person sees does UI
+/// Automation bring it there.
+#[test]
+fn native_a_dialog_gets_the_keyboard_back_from_the_window_behind_it() {
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::SetActiveWindow;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{WM_CHAR, WM_KEYDOWN, WM_KEYUP};
+    let log = Log::default();
+    let mut application = Application::new(
+        Kinds::new(Props { log: log.clone() }),
+        Window::new("kinds", Size::new(480, 1000)),
+    );
+    let modal = application.open_window(
+        Dialog,
+        Window::new("modal", Size::new(200, 100)),
+        Some(WindowId::PRIMARY),
+    );
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let (owner, dialog) = (harness.hwnd(WindowId::PRIMARY), harness.hwnd(modal));
+    let has_keyboard = || super::context::root_window(super::util::focused_window());
+    log.borrow_mut().clear();
+    for (message, key) in [(WM_KEYDOWN, b'A'), (WM_CHAR, b'a'), (WM_KEYUP, b'A')] {
+        // SAFETY: a live window of this thread.
+        unsafe { SetActiveWindow(owner) };
+        assert_eq!(has_keyboard(), owner, "the keyboard is not behind the dialog");
+        harness.post(owner, message, usize::from(key), 0);
+        assert_eq!(has_keyboard(), dialog, "after message {message:#x}");
+    }
+    assert!(log.borrow().is_empty(), "{:?}", log.borrow());
+}
+
 /// A date being typed is told as the keyboard leaves, which is when a dialog
 /// has already disabled the window: it is the person's, and is not lost to
 /// the refusal of what a client does there.
