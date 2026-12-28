@@ -380,7 +380,13 @@ async fn exchange(
         .ok_or_else(|| ServiceError::new("libsoup made a message without headers"))?;
     headers.replace("User-Agent", agent);
     for (name, value) in request.headers() {
-        headers.append(name, value);
+        // The request's own takes the place of the client's: a server that
+        // reads one agent reads the first.
+        if name.eq_ignore_ascii_case("User-Agent") {
+            headers.replace(name, value);
+        } else {
+            headers.append(name, value);
+        }
     }
     if !request.body_bytes().is_empty()
         || matches!(request.method().as_str(), "POST" | "PUT" | "PATCH")
@@ -687,6 +693,33 @@ mod tests {
                 assert_eq!(made, Ok(Vec::new()), "{status}, says so: {says}");
             }
         }
+    }
+
+    #[test]
+    fn a_requests_own_user_agent_goes_out_alone() {
+        let heads = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = Arc::clone(&heads);
+        let (port, server) = serve_heard(2, move |_, head| {
+            heard.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(head.to_owned());
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_vec()
+        });
+        let request =
+            || HttpRequest::new(rustnative_core::Method::Get, format!("http://127.0.0.1:{port}/"));
+        let own = request().header("user-agent", "Notes/2").expect("a header");
+        for request in [request(), own] {
+            let outcome = run(SoupHttp::new().execute(request));
+            assert_eq!(outcome.map(|response| response.status()).ok(), Some(200));
+        }
+        finish(port, 0, server);
+        let heads = heads.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let agents = |head: &str| -> Vec<String> {
+            head.lines()
+                .filter(|line| line.to_ascii_lowercase().starts_with("user-agent:"))
+                .map(|line| line.split_once(':').map_or("", |(_, value)| value).trim().to_owned())
+                .collect()
+        };
+        assert_eq!(agents(&heads[0]), ["RustNative"], "the client's");
+        assert_eq!(agents(&heads[1]), ["Notes/2"], "the request's own, once");
     }
 
     // L3-F35: as core says, and as the Windows backend does.
