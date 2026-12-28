@@ -120,7 +120,8 @@ pub enum SupervisionPolicy {
     Isolate,
     /// Contain the failure and start again after a delay that doubles from
     /// `initial` up to `max`, at most `attempts` times; then behave as
-    /// [`Self::Isolate`].
+    /// [`Self::Isolate`]. Work that ran for longer than
+    /// [`Self::steady_after`] before it failed has all its attempts again.
     RestartWithBackoff {
         /// The first delay.
         initial: Duration,
@@ -161,6 +162,32 @@ impl SupervisionPolicy {
                 Some(initial.saturating_mul(factor).min(max))
             }
             _ => None,
+        }
+    }
+
+    /// How long restarted work has to run for its earlier failures to be
+    /// forgotten: longer than the longest delay, and than a minute, so that
+    /// work which only takes a while to fail is given up all the same.
+    /// [`Duration::MAX`] for a policy that does not restart.
+    ///
+    /// ```
+    /// use std::time::Duration;
+    ///
+    /// use rustnative_core::SupervisionPolicy;
+    ///
+    /// let policy = |max| SupervisionPolicy::RestartWithBackoff {
+    ///     initial: Duration::from_millis(10),
+    ///     max,
+    ///     attempts: 3,
+    /// };
+    /// assert_eq!(policy(Duration::from_secs(5)).steady_after(), Duration::from_secs(60));
+    /// assert_eq!(policy(Duration::from_secs(300)).steady_after(), Duration::from_secs(300));
+    /// ```
+    #[must_use]
+    pub fn steady_after(self) -> Duration {
+        match self {
+            Self::RestartWithBackoff { max, .. } => max.max(Duration::from_secs(60)),
+            Self::Isolate | Self::Escalate => Duration::MAX,
         }
     }
 }
@@ -244,7 +271,8 @@ impl TaskScope {
     /// Spawns work made by `make`, supervised by `policy`: when it panics it
     /// is restarted or isolated as the policy says, and the component
     /// receives `deliver(Ok(output))` or, once it gives up,
-    /// `deliver(Err(TaskFailure))`.
+    /// `deliver(Err(TaskFailure))`. A failure it is restarted after reaches no
+    /// one else, so that is written to the framework's error log ([`crate::log`]).
     /// Under [`SupervisionPolicy::Escalate`] a panic is not contained.
     pub fn spawn_supervised<T, M, F, Make>(
         &self,
@@ -262,9 +290,11 @@ impl TaskScope {
         let make = Kept::new("a task's maker", make);
         let deliver = Kept::new("a task's delivery", deliver);
         let work = async move {
-            let mut attempt = 0_u32;
+            // The failures close together, which the policy counts, and all runs.
+            let (mut attempt, mut runs) = (0_u32, 0_u32);
             loop {
-                attempt += 1;
+                runs = runs.saturating_add(1);
+                let began = scheduler.now();
                 // An escalated panic goes on to the component, like an
                 // unsupervised task's.
                 let attempt_run = CatchUnwind::new(make(), policy != SupervisionPolicy::Escalate);
@@ -278,10 +308,21 @@ impl TaskScope {
                             resume(payload);
                         }
                         let message = spend(payload);
+                        if scheduler.now().saturating_sub(began) > policy.steady_after() {
+                            attempt = 0;
+                        }
+                        attempt = attempt.saturating_add(1);
                         match policy.restart_delay(attempt) {
-                            Some(delay) => scheduler.sleep(delay).await,
+                            Some(delay) => {
+                                // It may be restarted for ever.
+                                crate::log::error(&format!(
+                                    "rustnative-core: a supervised task failed in run {runs}: \
+                                     {message}; it starts again in {delay:?}"
+                                ));
+                                scheduler.sleep(delay).await;
+                            }
                             None => {
-                                return Err(TaskFailure { message, attempts: attempt });
+                                return Err(TaskFailure { message, attempts: runs });
                             }
                         }
                     }

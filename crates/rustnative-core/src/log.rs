@@ -19,10 +19,10 @@
 //! entered is then in the log: key a node by an identifier instead. A URL
 //! in a line loses its credentials, query and fragment, and the person's home
 //! directory is `~`. What an application says itself is otherwise written as
-//! it is: the message of a panic that a boundary contained, and of one in a
-//! cleanup, in an `unmounted` or in a cancelled task, the error of a page that
-//! did not load or of a store that did not save. Keep what a person typed out
-//! of those.
+//! it is: the message of a panic that a boundary contained, of one that a
+//! supervised task is restarted after, and of one in a cleanup, in an
+//! `unmounted` or in a cancelled task, the error of a page that did not load or
+//! of a store that did not save. Keep what a person typed out of those.
 //!
 //! What is written is one line, whatever it quotes: a line break in it is
 //! written as `\n`, and every other control character as Rust writes it in a

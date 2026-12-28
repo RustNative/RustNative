@@ -1080,6 +1080,49 @@ mod tests {
         assert_eq!(scope.task_count(), 0, "and never registered");
     }
 
+    // Durable review D2: a task that failed twice in a year was given up as
+    // one that failed twice in a second.
+    #[test]
+    fn a_supervised_tasks_failures_are_forgotten_after_a_healthy_run() {
+        // How long the second of three runs lasts, and how often it runs.
+        for (seconds, runs) in [(59, 2), (61, 3)] {
+            let executor = ManualExecutor::new();
+            let scheduler = Scheduler::with_executor(Arc::new(executor.clone()));
+            let pool = Rc::new(LocalPool::new(scheduler.host_waker()));
+            let scope =
+                TaskScope::new(scheduler.clone(), pool as Rc<dyn LocalExecutor>, ComponentId::ROOT);
+            let policy = SupervisionPolicy::RestartWithBackoff {
+                initial: StdDuration::from_millis(10),
+                max: StdDuration::from_millis(10),
+                attempts: 1,
+            };
+            let (began, ended) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            let count = Arc::clone(&ended);
+            let _task = scope.spawn_supervised(
+                policy,
+                move || {
+                    let second = began.fetch_add(1, Ordering::SeqCst) == 1;
+                    let lasts = StdDuration::from_secs(if second { seconds } else { 0 });
+                    let lasting = scheduler.sleep(lasts);
+                    async move {
+                        lasting.await;
+                        panic!("a supervised failure");
+                    }
+                },
+                move |outcome: Supervised<()>| {
+                    let attempts = outcome.map_or_else(|failure| failure.attempts, |()| 0);
+                    count.store(attempts as usize, Ordering::SeqCst);
+                },
+            );
+            executor.run_until_stalled();
+            for _ in 0..70 {
+                executor.advance(StdDuration::from_secs(1));
+                executor.run_until_stalled();
+            }
+            assert_eq!(ended.load(Ordering::SeqCst), runs, "a run of {seconds} s");
+        }
+    }
+
     /// Awaits offloaded work on an ended host executor: refused (shut down
     /// before the work is given) or dropped unrun by the shutdown. Returns
     /// how often the awaiting task settled, and what it delivered.

@@ -368,9 +368,15 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
 
 `supervise(policy, make)` runs a long-lived worker, such as a job
 processor, an event runner, or a device loop. If the worker fails or
-panics, it is restarted after the delay its `SupervisionPolicy` sets. The
-function returns the worker's history, with the error of each failure
-(`WorkerEvent::Failed`).
+panics, that is logged, and it is restarted after the delay its
+`SupervisionPolicy` sets.
+
+- `attempts` is for failures close together. A worker that ran for longer
+  than the longest delay, and than a minute, before it failed has all its
+  attempts again, and its delays begin from the shortest.
+- When the attempts are used up, or the worker finishes, the function
+  returns the worker's history: its last 64 events, with the error of each
+  failure (`WorkerEvent::Failed`).
 
 ## Operations across the boundary
 

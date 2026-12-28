@@ -8,8 +8,8 @@
 )]
 
 use std::cell::Cell;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustnative_core::LocalExecutor;
@@ -427,9 +427,12 @@ impl futures_core::Stream for ReceiverStream {
     }
 }
 
+static LOGGED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
 #[test]
 fn supervised_work_restarts_and_streams_deliver_every_item() {
     quiet();
+    rustnative_core::log::set_error_log(|line| LOGGED.lock().unwrap().push(line.to_owned()));
     let executor = ManualExecutor::new();
     let mut tree = tree(Worker::new(()), &executor);
     executor.run_until_stalled();
@@ -440,4 +443,13 @@ fn supervised_work_restarts_and_streams_deliver_every_item() {
     let text = labels(&tree).join("");
     assert!(text.contains("[1, 2, 3]") && text.contains("Some(Ok(3))"), "{text}");
     assert_eq!(RUNS.load(Ordering::SeqCst), 3, "two failures, restarted twice");
+    // Durable review D2: nobody else hears of a failure that is restarted.
+    let logged = LOGGED.lock().unwrap();
+    let said = logged.iter().filter(|line| line.contains("flaky run")).collect::<Vec<_>>();
+    let line = |run: u32| {
+        format!(
+            "rustnative-core: a supervised task failed in run {run}: flaky run {run}; it starts again in 10ms"
+        )
+    };
+    assert_eq!(said, [&line(1), &line(2)]);
 }
