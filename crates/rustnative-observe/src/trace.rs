@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use rustnative_core::inspect::new_token;
 use rustnative_core::panic::is_cancelling;
@@ -360,6 +360,7 @@ impl Tracer {
             recording: Some(Recording {
                 consent,
                 unwinding: std::thread::panicking(),
+                begun: Instant::now(),
                 record: Mutex::new(record),
             }),
             context: Some(context),
@@ -405,6 +406,8 @@ struct Recording {
     /// Begun while a panic unwound, so in a destructor: ending during the
     /// same one is no sign that this span's code panicked.
     unwinding: bool,
+    /// When it began, by a clock that nobody sets.
+    begun: Instant,
     record: Mutex<SpanRecord>,
 }
 
@@ -483,9 +486,13 @@ impl ActiveSpan {
 
 impl Drop for ActiveSpan {
     fn drop(&mut self) {
-        let Some(Recording { consent, unwinding, record }) = self.recording.take() else { return };
+        let Some(Recording { consent, unwinding, begun, record }) = self.recording.take() else {
+            return;
+        };
         let mut record = record.into_inner().unwrap_or_else(PoisonError::into_inner);
-        record.end_ns = now_ns();
+        // Its length, not the time of day: that may have been set meanwhile.
+        let length = u64::try_from(begun.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        record.end_ns = record.start_ns.saturating_add(length);
         // A failure the code named itself says more.
         let unsaid = record.error.as_deref().is_none_or(|error| error == UNANSWERED);
         // Offloaded work that was dropped unwinds too, and cancels.
@@ -708,5 +715,31 @@ impl Telemetry {
         let telemetry = Self::default();
         telemetry.set_consent(state.and_then(Value::as_bool).unwrap_or(false));
         telemetry
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Branch review O1: a clock set back during a span made it end before it
+    // began, and one set forward made it hours long.
+    #[test]
+    fn a_span_is_as_long_as_it_took_whatever_the_clock_is_set_to() {
+        const HOUR: u64 = 3_600_000_000_000;
+        let exporter = crate::memory::MemoryExporter::default();
+        let telemetry = Telemetry::granted();
+        let tracer = Tracer::new("clock", &telemetry, vec![Box::new(exporter.clone())]);
+        for set in [u64::saturating_add, u64::saturating_sub] {
+            let span = tracer.span("work", None);
+            // The clock was an hour from now when it began, and has been set.
+            span.update(|record| record.start_ns = set(record.start_ns, HOUR));
+        }
+        let spans = exporter.spans();
+        assert_eq!(spans.len(), 2);
+        for span in spans {
+            let length = span.end_ns.checked_sub(span.start_ns);
+            assert!(length.is_some_and(|length| length < HOUR / 60), "{length:?}");
+        }
     }
 }
