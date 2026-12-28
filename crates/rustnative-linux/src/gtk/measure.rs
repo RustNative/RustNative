@@ -32,17 +32,21 @@ impl<'a> GtkMeasurer<'a> {
     }
 }
 
-/// One unparented widget of each measured kind, kept for the life of a
-/// window and reconfigured per measurement, and what each measurement
-/// answered: GTK's measurement is the expensive part of a relayout, and the
-/// same text in the same font at the same width measures the same until
-/// the styles change ([`Prototypes::forget`]).
-#[derive(Debug)]
+/// What a widget to measure with is made for: a kind, and its font's class.
+type Dress = (NodeKind, Option<Rc<str>>);
+
+/// One unparented widget for each measured kind of text in each font, given
+/// the text of each measurement, and what each measurement answered: GTK's
+/// measurement is the expensive part of a relayout, and the same text in the
+/// same font at the same width measures the same until the styles change
+/// ([`Prototypes::forget`]).
+#[derive(Debug, Default)]
 pub(crate) struct Prototypes {
-    label: gtk::Label,
-    button: gtk::Button,
-    entry: gtk::Entry,
-    tabs: gtk::Label,
+    /// By kind and font class. A widget keeps its font: GTK looks at an
+    /// unparented one's classes when it first measures it, and answers from
+    /// memory after, so one label for two fonts gave the second text the size
+    /// of the first (L4-F8).
+    dressed: RefCell<HashMap<Dress, gtk::Widget>>,
     measured: RefCell<HashMap<MeasureKey, Size>>,
     /// The font classes measured with, held so their rules stay written
     /// from one measurement to the next (`rendering::styling`).
@@ -135,12 +139,22 @@ impl MeasureKey {
 // ponytail: whole-cache reset at the cap; an LRU if a workload thrashes it.
 const MEASURED_CAP: usize = 8192;
 
+/// The most fonts whose widgets are kept to measure with. More than this are
+/// those of a size that is dragged or animated, one after the other.
+const FONTS_CAP: usize = 64;
+
 impl Prototypes {
     /// Forgets every measurement: the fonts, theme, or text scale changed.
     pub(crate) fn forget(&self) {
         self.measured.borrow_mut().clear();
-        self.fonts.borrow_mut().clear();
+        self.undress();
         self.revision.set(self.revision.get() + 1);
+    }
+
+    /// Lets go of the fonts, and of the widgets that wear them.
+    fn undress(&self) {
+        self.dressed.borrow_mut().clear();
+        self.fonts.borrow_mut().clear();
     }
 
     /// How many times what was measured stopped holding.
@@ -157,30 +171,19 @@ impl Prototypes {
         let mut measured = self.measured.borrow_mut();
         if measured.len() >= MEASURED_CAP {
             measured.clear();
-            self.fonts.borrow_mut().clear();
+            self.undress();
         }
         measured.insert(key, size);
         size
     }
 }
 
-impl Default for Prototypes {
-    fn default() -> Self {
-        let label = gtk::Label::new(None);
-        label.set_wrap(true);
-        label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-        label.set_xalign(0.0);
-        let tabs = gtk::Label::new(None);
-        Self {
-            label,
-            button: gtk::Button::with_label(""),
-            entry: gtk::Entry::new(),
-            tabs,
-            measured: RefCell::default(),
-            fonts: RefCell::default(),
-            revision: std::cell::Cell::new(0),
-        }
-    }
+fn wrapping_label() -> gtk::Label {
+    let label = gtk::Label::new(None);
+    label.set_wrap(true);
+    label.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    label.set_xalign(0.0);
+    label
 }
 
 /// `(minimum, natural)` along `orientation`, for a width of `for_size`.
@@ -197,44 +200,51 @@ fn to_size(width: i32, height: i32) -> Size {
     Size::new(u32::try_from(width.max(0)).unwrap_or(0), u32::try_from(height.max(0)).unwrap_or(0))
 }
 
+/// The natural size of `widget`.
+fn size_of(widget: &impl IsA<gtk::Widget>) -> Size {
+    size_within(widget, None)
+}
+
+/// [`size_of`], not wider than `max_width` where `widget` can be narrower.
+fn size_within(widget: &impl IsA<gtk::Widget>, max_width: Option<i32>) -> Size {
+    let (least, natural) = measure(widget, gtk::Orientation::Horizontal, -1);
+    let width = max_width.map_or(natural, |limit| natural.min(limit.max(least)));
+    let (_, height) = measure(widget, gtk::Orientation::Vertical, width);
+    to_size(width, height)
+}
+
 impl GtkMeasurer<'_> {
-    /// Puts the style classes a node with `typography` would carry on
-    /// `widget`, so it measures in that node's font.
-    fn dress(&self, widget: &impl IsA<gtk::Widget>, typography: Option<&Typography>) {
-        let class =
-            typography.and_then(|typography| self.styles.borrow_mut().font_class(typography));
-        if let Some(class) = &class {
-            self.styles.borrow_mut().flush();
-            self.prototypes.fonts.borrow_mut().insert(Rc::clone(class));
+    /// The style class a node with `typography` would carry, its rule written.
+    fn font_class(&self, typography: Option<&Typography>) -> Option<Rc<str>> {
+        let class = self.styles.borrow_mut().font_class(typography?)?;
+        self.styles.borrow_mut().flush();
+        let full = {
+            let fonts = self.prototypes.fonts.borrow();
+            fonts.len() >= FONTS_CAP && !fonts.contains(&class)
+        };
+        if full {
+            self.prototypes.undress();
         }
-        super::rendering::styling::apply_class(widget.as_ref(), class.as_deref());
+        self.prototypes.fonts.borrow_mut().insert(Rc::clone(&class));
+        Some(class)
     }
 
-    fn label(&self, text: &str, max_width: Option<i32>, typography: Option<&Typography>) -> Size {
-        let label = &self.prototypes.label;
-        self.dress(label, typography);
-        label.set_text(text);
-        let (_, natural_width) = measure(label, gtk::Orientation::Horizontal, -1);
-        let width = max_width.map_or(natural_width, |limit| natural_width.min(limit.max(1)));
-        let (_, height) = measure(label, gtk::Orientation::Vertical, width);
-        to_size(width, height)
-    }
-
-    fn widget(&self, widget: &impl IsA<gtk::Widget>, typography: Option<&Typography>) -> Size {
-        self.widget_within(widget, None, typography)
-    }
-
-    fn widget_within(
+    /// The widget `new` makes for `kind`, in the style classes a node with
+    /// `typography` would carry, so it measures in that node's font.
+    fn dressed<W: IsA<gtk::Widget>>(
         &self,
-        widget: &impl IsA<gtk::Widget>,
-        max_width: Option<i32>,
+        kind: NodeKind,
         typography: Option<&Typography>,
-    ) -> Size {
-        self.dress(widget, typography);
-        let (least, natural) = measure(widget, gtk::Orientation::Horizontal, -1);
-        let width = max_width.map_or(natural, |limit| natural.min(limit.max(least)));
-        let (_, height) = measure(widget, gtk::Orientation::Vertical, width);
-        to_size(width, height)
+        new: impl FnOnce() -> W,
+    ) -> Option<W> {
+        let class = self.font_class(typography);
+        let mut dressed = self.prototypes.dressed.borrow_mut();
+        let widget = dressed.entry((kind, class.clone())).or_insert_with(|| {
+            let widget = new().upcast();
+            super::rendering::styling::apply_class(&widget, class.as_deref());
+            widget
+        });
+        widget.clone().downcast().ok()
     }
 }
 
@@ -289,8 +299,9 @@ impl IntrinsicMeasurer for GtkMeasurer<'_> {
         self.prototypes.remembered(key, || {
             // Measured on a real widget of the kind that realizes it.
             let widget = controls::prototype(control);
-            let within = control.wrapping_text().and(max_width);
-            self.widget_within(&widget, within, typography)
+            let class = self.font_class(typography);
+            super::rendering::styling::apply_class(&widget, class.as_deref());
+            size_within(&widget, control.wrapping_text().and(max_width))
         })
     }
 }
@@ -303,21 +314,36 @@ impl GtkMeasurer<'_> {
         max_width: Option<i32>,
         typography: Option<&Typography>,
     ) -> Size {
-        match kind {
-            NodeKind::Label => self.label(text, max_width, typography),
+        let measured = match kind {
+            NodeKind::Label => self.dressed(kind, typography, wrapping_label).map(|label| {
+                label.set_text(text);
+                let (_, natural_width) = measure(&label, gtk::Orientation::Horizontal, -1);
+                let width =
+                    max_width.map_or(natural_width, |limit| natural_width.min(limit.max(1)));
+                let (_, height) = measure(&label, gtk::Orientation::Vertical, width);
+                to_size(width, height)
+            }),
             NodeKind::Button => {
-                self.prototypes.button.set_label(text);
-                self.widget(&self.prototypes.button, typography)
+                let button = || gtk::Button::with_label("");
+                self.dressed(kind, typography, button).map(|button| {
+                    button.set_label(text);
+                    size_of(&button)
+                })
             }
-            NodeKind::TextInput => self.widget(&self.prototypes.entry, typography),
+            NodeKind::TextInput => {
+                self.dressed(kind, typography, gtk::Entry::new).map(|entry| size_of(&entry))
+            }
             NodeKind::TabBar => {
-                // The tab labels side by side, as the snapshot's text says.
-                self.prototypes.tabs.set_text(text);
-                let size = self.widget(&self.prototypes.tabs, typography);
-                Size::new(size.width, size.height.saturating_add(16))
+                self.dressed(kind, typography, || gtk::Label::new(None)).map(|tabs| {
+                    // The tab labels side by side, as the snapshot's text says.
+                    tabs.set_text(text);
+                    let size = size_of(&tabs);
+                    Size::new(size.width, size.height.saturating_add(16))
+                })
             }
-            _ => Size::new(0, 0),
-        }
+            _ => None,
+        };
+        measured.unwrap_or(Size::new(0, 0))
     }
 }
 
@@ -366,15 +392,59 @@ mod tests {
             // and a masked field is as large as one in clear.
             let entry = gtk::Entry::new();
             entry.set_text(&"long text ".repeat(40));
-            assert_eq!(measurer.widget(&entry, None), empty.0);
+            assert_eq!(size_of(&entry), empty.0);
             let secret = masked_field();
-            assert_eq!(measurer.widget(&secret, None), empty.0);
+            assert_eq!(size_of(&secret), empty.0);
             for control in [
                 Control::Spinner { value: 99_999, min: 0, max: 99_999 },
                 Control::Slider { value: 99_999, min: 0, max: 99_999 },
             ] {
                 let size = measurer.measure_control(&control, None, None);
-                assert_eq!(measurer.widget(&controls::prototype(&control), None), size);
+                assert_eq!(size_of(&controls::prototype(&control)), size);
+            }
+        });
+    }
+
+    // L4-F8: the second of two equal texts was as large as the first, in
+    // whatever font, and so was a text whose font had grown.
+    #[test]
+    fn the_same_text_in_another_font_is_measured_in_that_font() {
+        crate::gtk::testing::on_gtk(|| {
+            let prototypes = Prototypes::default();
+            let styles = RefCell::new(StyleSheet::install());
+            let measurer = GtkMeasurer::new(&prototypes, &styles);
+            let of = |kind, size| {
+                let font = Typography { family: "sans-serif".to_owned(), size, weight: 400 };
+                measurer.measure_styled(kind, Some("Save"), None, Some(&font))
+            };
+            for kind in [NodeKind::Label, NodeKind::Button, NodeKind::TextInput, NodeKind::TabBar] {
+                let (small, large) = (of(kind, 12), of(kind, 48));
+                assert!(large.height > small.height, "{kind:?}: {small:?}, then {large:?}");
+                prototypes.forget();
+                assert_eq!((of(kind, 48), of(kind, 12)), (large, small), "{kind:?}, the other way");
+                // (At twice it, a field is still as low as the theme lets it be.)
+                styles.borrow_mut().set_text_scale(4.0);
+                prototypes.forget();
+                assert_eq!(of(kind, 12), large, "{kind:?}: at four times the text scale");
+                styles.borrow_mut().set_text_scale(1.0);
+                prototypes.forget();
+            }
+        });
+    }
+
+    #[test]
+    fn a_font_that_keeps_changing_leaves_few_widgets_behind() {
+        crate::gtk::testing::on_gtk(|| {
+            let prototypes = Prototypes::default();
+            let styles = RefCell::new(StyleSheet::install());
+            let measurer = GtkMeasurer::new(&prototypes, &styles);
+            let mut last = 0;
+            for size in (8..).take(2 * FONTS_CAP) {
+                let font = Typography { family: "sans-serif".to_owned(), size, weight: 400 };
+                let of = measurer.measure_styled(NodeKind::Label, Some("Save"), None, Some(&font));
+                assert!(of.height >= last, "{size}: {of:?} after {last}");
+                last = of.height;
+                assert!(prototypes.dressed.borrow().len() <= FONTS_CAP, "at {size}");
             }
         });
     }
@@ -398,7 +468,7 @@ mod tests {
             }
             assert_eq!(prototypes.measured.borrow().len(), 1);
             // The key says the size does not depend on the text: GTK agrees.
-            let long = measurer.widget(&controls::prototype(&field(400)), None);
+            let long = size_of(&controls::prototype(&field(400)));
             assert_eq!(long, empty);
             let of = |control| measurer.measure_control(&control, None, None);
             let check = |label: &str| Control::Checkbox { label: label.into(), checked: false };
