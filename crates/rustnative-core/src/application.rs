@@ -660,6 +660,11 @@ impl Application {
     /// The first flush's error, else the second's; the event is delivered
     /// either way.
     ///
+    /// # Panics
+    ///
+    /// When a component does, once every window was told and both flushes are
+    /// done: the first panic goes on.
+    ///
     /// [`Lifecycle::Suspending`]: crate::Lifecycle::Suspending
     /// [`Lifecycle::Terminating`]: crate::Lifecycle::Terminating
     pub fn lifecycle(
@@ -671,14 +676,22 @@ impl Application {
             lifecycle,
             Lifecycle::Suspending | Lifecycle::Terminating | Lifecycle::LowMemory
         );
-        let before = if flushes { self.flush_state() } else { Ok(()) };
+        let mut turns = crate::panic::Turns::new(None);
+        if flushes {
+            turns.take(|| self.flush_state());
+        }
         let mut ids = self.window_ids();
         ids.sort_by_key(|id| *id != self.primary_window);
         for id in ids {
-            self.dispatch_to_window(id, Event::Lifecycle(lifecycle));
+            turns.take(|| {
+                self.dispatch_to_window(id, Event::Lifecycle(lifecycle));
+                Ok(())
+            });
         }
-        let after = if flushes { self.flush_state() } else { Ok(()) };
-        before.and(after)
+        if flushes {
+            turns.take(|| self.flush_state());
+        }
+        turns.end("a change of lifecycle")
     }
 
     /// Tells window `id` it was backgrounded, foregrounded, discarded, or
@@ -693,6 +706,10 @@ impl Application {
     ///
     /// The first flush's error, else the second's; the event is delivered
     /// either way.
+    ///
+    /// # Panics
+    ///
+    /// When a component does, once both flushes are done: its panic goes on.
     pub fn window_lifecycle(
         &mut self,
         id: WindowId,
@@ -702,9 +719,14 @@ impl Application {
             Some(entry) if phase.flushes() => entry.components.flush_state(),
             _ => Ok(()),
         };
-        let before = flush(self);
-        self.dispatch_to_window(id, Event::WindowLifecycle(phase));
-        before.and(flush(self))
+        let mut turns = crate::panic::Turns::new(None);
+        turns.take(|| flush(self));
+        turns.take(|| {
+            self.dispatch_to_window(id, Event::WindowLifecycle(phase));
+            Ok(())
+        });
+        turns.take(|| flush(self));
+        turns.end("a window's change of lifecycle")
     }
 
     /// Asks the application to open `url`, delivering [`Event::DeepLink`]
@@ -1261,10 +1283,14 @@ impl Application {
         value: T,
     ) {
         let _ = self.environment.set(key, value.clone(), 0);
+        let mut failures = Vec::new();
         for entry in self.windows.values_mut() {
-            entry.components.set_environment(key, value.clone());
+            let set = || entry.components.set_environment(key, value.clone());
+            failures.extend(crate::panic::catch(false, set).err());
         }
-        self.apply_queued_window_commands();
+        let apply = || self.apply_queued_window_commands();
+        failures.extend(crate::panic::catch(false, apply).err());
+        crate::panic::conclude("a change of the environment", failures);
     }
 
     /// Sets `key` in one window's root environment only — for a trait that
@@ -1285,8 +1311,11 @@ impl Application {
     /// Sets the locale, and the layout direction its script is written in.
     pub fn set_locale(&mut self, locale: crate::environment::Locale) {
         let direction = locale.direction();
-        self.set_environment(&crate::environment::keys::LOCALE, locale);
-        self.set_environment(&crate::environment::keys::LAYOUT_DIRECTION, direction);
+        let set = || self.set_environment(&crate::environment::keys::LOCALE, locale);
+        let failed = crate::panic::catch(false, set).err();
+        let set = || self.set_environment(&crate::environment::keys::LAYOUT_DIRECTION, direction);
+        let failures = failed.into_iter().chain(crate::panic::catch(false, set).err());
+        crate::panic::conclude("a change of the locale", failures);
     }
 
     /// The value of `key` in window `id`'s root environment.
@@ -1319,14 +1348,17 @@ impl Application {
             _ => theme,
         };
         self.theme = theme;
+        let mut failures = Vec::new();
         for entry in self.windows.values_mut() {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "a render error is kept in that window's tree as `last_render_error` and surfaced by the host"
-            )]
-            let _ = entry.components.set_theme(self.theme.clone());
+            let theme = self.theme.clone();
+            // A render error is kept in that window's tree as
+            // `last_render_error` and surfaced by the host.
+            let set = || drop(entry.components.set_theme(theme));
+            failures.extend(crate::panic::catch(false, set).err());
         }
-        self.apply_queued_window_commands();
+        let apply = || self.apply_queued_window_commands();
+        failures.extend(crate::panic::catch(false, apply).err());
+        crate::panic::conclude("a change of the theme", failures);
     }
 
     /// Records the host's colors, and re-themes every window whose theme

@@ -219,7 +219,9 @@ jobs:
       RUSTUP_TOOLCHAIN: nightly-2026-12-01
       RUSTFLAGS: -Zsanitizer=address
       RUSTDOCFLAGS: -Zsanitizer=address
-      ASAN_OPTIONS: detect_leaks=1
+      # Off: it moves locals to the heap, and the core measures the stack a
+      # render has used by their addresses (`component/tree.rs`).
+      ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
@@ -257,7 +259,9 @@ jobs:
       RUSTUP_TOOLCHAIN: nightly-2026-12-01
       RUSTFLAGS: -Zsanitizer=address
       RUSTDOCFLAGS: -Zsanitizer=address
-      ASAN_OPTIONS: detect_leaks=1
+      # Off: it moves locals to the heap, and the core measures the stack a
+      # render has used by their addresses (`component/tree.rs`).
+      ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=0
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master

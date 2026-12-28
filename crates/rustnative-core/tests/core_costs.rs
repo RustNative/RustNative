@@ -317,7 +317,9 @@ fn the_documented_costs_hold() {
          the rest is for the backend's frames above the render, for what the last component\n\
          does, and for a panic's unwinding. In a debug build it lets 103 small components\n\
          nest, or 56 boundaries with one in each. Adding, updating, styling, and removing\n\
-         such a chain takes no more.\n\n\
+         such a chain takes no more. In WebAssembly only what the module keeps in its own\n\
+         memory counts towards the bytes, not the calls the engine keeps; there the number\n\
+         of components is the limit that holds.\n\n\
          ## Worst-case time\n\n\
          Measured while other builds loaded the machine, so these times are upper\n\
          bounds: load accounts for most of the 1.6 times the earlier quiet figures that\n\

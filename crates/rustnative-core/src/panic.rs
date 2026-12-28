@@ -255,6 +255,57 @@ pub(crate) fn conclude(what: &str, failures: impl IntoIterator<Item = Payload>) 
     }
 }
 
+/// Work of several parts, each of which gets its turn whatever became of
+/// those before it.
+///
+/// Not part of the promised interface: it is public for the framework's own
+/// crates, so that a backend that saves, tells its windows and saves again
+/// does it as [`crate::Application`] does.
+#[doc(hidden)]
+#[derive(Debug)]
+#[must_use = "a panic of a part goes on only in `end`"]
+pub struct Turns<E> {
+    failures: Vec<Payload>,
+    first_error: Option<E>,
+}
+
+impl<E: fmt::Display> Turns<E> {
+    /// With what went wrong before the first turn.
+    pub fn new(first_error: Option<E>) -> Self {
+        Self { failures: Vec::new(), first_error }
+    }
+
+    /// Gives `part` its turn.
+    pub fn take(&mut self, part: impl FnOnce() -> Result<(), E>) {
+        match catch(false, part) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                self.first_error.get_or_insert(error);
+            }
+            Err(payload) => self.failures.push(payload),
+        }
+    }
+
+    /// Ends the parts of `what`.
+    ///
+    /// # Errors
+    ///
+    /// The first error of a part.
+    ///
+    /// # Panics
+    ///
+    /// Where a part panicked, its first panic goes on, unless this thread
+    /// unwinds already; the other panics and the first error are written to
+    /// the error log, as nobody is left to return them to.
+    pub fn end(self, what: &str) -> Result<(), E> {
+        if let (Some(error), false) = (&self.first_error, self.failures.is_empty()) {
+            crate::log::error(&format!("rustnative-core: {what} failed too: {error}"));
+        }
+        conclude(what, self.failures);
+        self.first_error.map_or(Ok(()), Err)
+    }
+}
+
 /// The text of a panic payload.
 #[must_use]
 pub fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {

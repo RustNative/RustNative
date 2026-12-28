@@ -62,7 +62,9 @@ main thread of a Windows program and of an iPhone's, and a WebAssembly module's)
 the rest is for the backend's frames above the render, for what the last component
 does, and for a panic's unwinding. In a debug build it lets 103 small components
 nest, or 56 boundaries with one in each. Adding, updating, styling, and removing
-such a chain takes no more.
+such a chain takes no more. In WebAssembly only what the module keeps in its own
+memory counts towards the bytes, not the calls the engine keeps; there the number
+of components is the limit that holds.
 
 ## Worst-case time
 

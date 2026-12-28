@@ -340,6 +340,7 @@ fn a_chain_is_cut(chain: (Option<usize>, Way)) -> usize {
 /// Where there is more stack than on the smallest main thread, as much of it
 /// is used: what is cut on one system is cut on every other.
 #[test]
+#[cfg_attr(miri, ignore = "its addresses do not say how much of a stack is used")]
 fn a_component_that_nests_itself_takes_as_much_stack_wherever_it_is() {
     let roomy = std::thread::Builder::new().stack_size(16 * ONE_MIB);
     let run = || {

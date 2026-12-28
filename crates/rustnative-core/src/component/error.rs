@@ -115,7 +115,9 @@ pub enum RenderError {
     /// smallest main thread allows: at most as many as levels of nodes, and
     /// fewer where each takes much of it, as in a debug build. The child
     /// that would have been one too many is not made; an empty container
-    /// stands in its place.
+    /// stands in its place. Near that limit, a chain that was made when only
+    /// its end rendered can be cut when all of it renders, which takes more
+    /// of the stack: the child cut off goes, and its state with it.
     TooDeep {
         /// The component whose output was cut, or whose child was refused.
         component: String,
