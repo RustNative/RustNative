@@ -9,8 +9,8 @@
 )]
 
 use rustnative_core::{
-    CalendarDate, ColumnStyle, Component, Control, Event, KeyCode, KeyModifiers, LayoutStyle, Node,
-    NodeId, Overflow, Size, SizeMode, Window, WindowId,
+    CalendarDate, ColumnStyle, Component, ComponentContext, Control, Event, KeyCode, KeyModifiers,
+    LayoutStyle, Node, NodeId, Overflow, Size, SizeMode, Window, WindowId,
 };
 use rustnative_headless::{HeadlessApp, Query, QueryError};
 
@@ -180,4 +180,64 @@ fn a_button_that_goes_as_it_takes_the_focus_is_not_clicked() {
         assert!(reason.contains(why), "{reason}");
         assert!(app.find(&Query::text("0 clicks")).is_ok());
     }
+}
+
+/// A field that the letter `.` ends: it is disabled, removed, or covered by a
+/// dialog.
+struct Ends {
+    how: &'static str,
+    value: String,
+}
+
+impl Component for Ends {
+    type Props = &'static str;
+    type Message = ();
+    fn new(how: &'static str) -> Self {
+        Self { how, value: String::new() }
+    }
+    fn props(&self) -> &&'static str {
+        &self.how
+    }
+    fn set_props(&mut self, how: &'static str) {
+        self.how = how;
+    }
+    fn view(&self) -> Node {
+        let ended = self.value.ends_with('.');
+        let field = Node::text_input("text", &self.value).disabled(ended && self.how == "disabled");
+        let field = (!(ended && self.how == "removed")).then_some(field);
+        let holds = Node::label("holds", format!("holds {}", self.value));
+        Node::column("root", std::iter::once(holds).chain(field))
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::TextChanged { value, .. } = event {
+            self.value = value;
+        }
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if self.value.ends_with('.') && self.how == "dialog" {
+            self.how = "";
+            let dialog = Window::new("Send it?", Size::new(200, 100));
+            context.windows().open(Shy::new(false), dialog, Some(WindowId::PRIMARY));
+        }
+        self.view()
+    }
+}
+
+/// It typed on into a field that had gone, been disabled, or been covered,
+/// and the application heard letters no person could have typed.
+#[test]
+fn typing_stops_where_the_field_stops_taking_text() {
+    for how in ["disabled", "removed", "dialog"] {
+        let window = Window::new("Ends", Size::new(300, 200));
+        let mut app = HeadlessApp::launch(window, move || Ends::new(how));
+        let reason = refusal(app.type_text(&Query::key("text"), "ab.cd"));
+        assert!(reason.contains(how), "{how}: {reason}");
+        assert!(reason.ends_with("3 of 5 characters were typed"), "{how}: {reason}");
+        assert!(app.find(&Query::text("holds ab.")).is_ok(), "{how}: {}", app.golden());
+        assert!(app.set_text(&Query::key("text"), "x").is_err(), "{how}");
+        assert!(app.find(&Query::text("holds ab.")).is_ok(), "{how}: nothing was written");
+    }
+    let mut app = HeadlessApp::launch(Window::new("Ends", Size::new(300, 200)), || Ends::new(""));
+    app.type_text(&Query::key("text"), "ab.cd").unwrap();
+    assert!(app.find(&Query::text("holds ab.cd")).is_ok());
 }

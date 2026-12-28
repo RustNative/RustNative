@@ -706,30 +706,25 @@ impl HeadlessApp {
     ///
     /// # Errors
     ///
-    /// The query failed, or the node is not an enabled text field.
+    /// The query failed, or the node is not an enabled text field; also when
+    /// it stops being one on the way, as the application answers a character:
+    /// the rest of the text goes nowhere then, as on a host.
     pub fn type_text(&mut self, query: &Query, text: &str) -> Result<(), QueryError> {
-        let node = self.reach(query)?;
-        if !is_text_field(&node) || !node.is_interactable() {
-            return Err(not_interactable(&node, "it is not an enabled text field"));
-        }
-        let window = self.window;
-        self.move_focus(Some(node.id), false);
-        self.still_there(window, &node)?;
-        for character in text.chars() {
-            let tree = self.realized();
-            let mut value = tree
-                .native_value(node.id)
-                .map(str::to_owned)
-                .or_else(|| {
-                    let node = tree.get(node.id)?;
-                    node.text
-                        .clone()
-                        .or_else(|| node.control.as_ref().and_then(rustnative_core::Control::text))
-                })
-                .unwrap_or_default();
+        let (window, node) = self.enter_field(query)?;
+        for (typed, character) in text.chars().enumerate() {
+            self.takes_text(window, &node).map_err(|error| match error {
+                QueryError::NotInteractable { node, reason } => QueryError::NotInteractable {
+                    node,
+                    reason: format!(
+                        "{reason}; {typed} of {} characters were typed",
+                        text.chars().count()
+                    ),
+                },
+                other => other,
+            })?;
+            let mut value = self.field_text(node.id);
             value.push(character);
-            self.set_native_value(node.id, value.clone());
-            self.dispatch(Event::TextChanged { target: node.id, value });
+            self.edit(node.id, value);
         }
         Ok(())
     }
@@ -741,16 +736,55 @@ impl HeadlessApp {
     ///
     /// See [`Self::type_text`].
     pub fn set_text(&mut self, query: &Query, text: &str) -> Result<(), QueryError> {
+        let (window, node) = self.enter_field(query)?;
+        self.takes_text(window, &node)?;
+        self.edit(node.id, text.to_owned());
+        Ok(())
+    }
+
+    /// The enabled text field matching `query`, focused, and its window.
+    fn enter_field(
+        &mut self,
+        query: &Query,
+    ) -> Result<(WindowId, crate::tree::RealizedNode), QueryError> {
         let node = self.reach(query)?;
         if !is_text_field(&node) || !node.is_interactable() {
             return Err(not_interactable(&node, "it is not an enabled text field"));
         }
         let window = self.window;
         self.move_focus(Some(node.id), false);
-        self.still_there(window, &node)?;
-        self.set_native_value(node.id, text.to_owned());
-        self.dispatch(Event::TextChanged { target: node.id, value: text.to_owned() });
+        Ok((window, node))
+    }
+
+    /// Whether what a person types goes into the field `node` of `window`.
+    fn takes_text(
+        &self,
+        window: WindowId,
+        node: &crate::tree::RealizedNode,
+    ) -> Result<(), QueryError> {
+        self.still_there(window, node)?;
+        let tree = self.realized();
+        if tree.focused() != Some(node.id) || !tree.get(node.id).is_some_and(is_text_field) {
+            return Err(not_interactable(node, "the keyboard is not in it any more"));
+        }
         Ok(())
+    }
+
+    /// What the text field `id` holds.
+    fn field_text(&self, id: NodeId) -> String {
+        let tree = self.realized();
+        let shown = || {
+            let node = tree.get(id)?;
+            let control = || node.control.as_ref().and_then(rustnative_core::Control::text);
+            node.text.clone().or_else(control)
+        };
+        tree.native_value(id).map(str::to_owned).or_else(shown).unwrap_or_default()
+    }
+
+    /// The person changes what the text field `id` holds to `value`.
+    fn edit(&mut self, id: NodeId, value: String) {
+        self.set_native_value(id, value.clone());
+        self.dispatch(Event::TextChanged { target: id, value });
     }
 
     fn set_native_value(&mut self, id: NodeId, value: String) {
