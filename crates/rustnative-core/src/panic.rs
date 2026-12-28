@@ -226,6 +226,19 @@ pub(crate) fn spend(payload: Payload) -> String {
     message
 }
 
+/// What `look`, the application's code that describes `what` to whoever
+/// inspects it, answers; `None` if it panics, which is written to the error
+/// log.
+pub(crate) fn seen<R>(what: &str, look: impl FnOnce() -> R) -> Option<R> {
+    let looked = catch(true, look);
+    looked
+        .map_err(|payload| {
+            let message = spend(payload);
+            crate::log::error(&format!("rustnative-core: inspecting {what} failed: {message}"));
+        })
+        .ok()
+}
+
 /// Ends what was done with `what`, which went on after each of `failures`:
 /// the first panic goes on, and the others are written to the error log. So
 /// is the first where this thread unwinds already, as in a destructor that

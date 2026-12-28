@@ -525,7 +525,9 @@ impl ComponentTree {
     )]
     fn render_settled(&mut self, force: bool) -> Result<(), RenderError> {
         self.render_log.clear();
-        let mut force = force || self.root_view.is_none();
+        // A forced pass that a panic ended is still owed: it stays set.
+        let owed = std::mem::take(&mut self.force_pass);
+        let mut force = force || owed || self.root_view.is_none();
         // A provided value can change while its provider renders, after a
         // reader has already been reused in the same pass; a second pass
         // settles it, and a chain of such values takes one more for each.
@@ -2385,16 +2387,26 @@ impl ComponentTree {
         // skipped component keeps the effects it already has.
         let mut components = self.pending_effects.keys().copied().collect::<Vec<_>>();
         components.sort();
+        // Each whatever the others do: a component runs the effects of its
+        // last render now or, not rendering again, never.
+        let mut failures = Failures::new();
         for id in components {
-            self.commit_component_effects(id);
+            let committed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.commit_component_effects(id);
+            }));
+            failures.extend(committed.err());
         }
+        crate::panic::conclude("a render's effects", failures);
     }
 
     fn commit_component_effects(&mut self, id: ComponentId) {
         let declarations = self.pending_effects.remove(&id).unwrap_or_default();
         // Effects and their cleanups are the component's own code: a panic
-        // in one is contained like a panic in `update` (L3-F3).
-        let _ = self.call(id, move |tree, entry| {
+        // in one is contained like a panic in `update` (L3-F3), once the
+        // others have run.
+        let contains = self.containing_boundary(id).is_some();
+        let called = self.call(id, move |tree, entry| {
+            let mut failures = Failures::new();
             let mut obsolete = entry
                 .effects
                 .keys()
@@ -2403,8 +2415,8 @@ impl ComponentTree {
                 .collect::<Vec<_>>();
             obsolete.sort();
             for key in obsolete {
-                if let Some(mut effect) = entry.effects.remove(&key) {
-                    Self::dispose_effect(&mut effect);
+                if let Some(effect) = entry.effects.remove(&key) {
+                    Self::dispose_effect(effect, &mut failures, contains);
                 }
             }
 
@@ -2419,8 +2431,8 @@ impl ComponentTree {
                 if !should_restart {
                     continue;
                 }
-                if let Some(mut previous) = entry.effects.remove(&key) {
-                    Self::dispose_effect(&mut previous);
+                if let Some(previous) = entry.effects.remove(&key) {
+                    Self::dispose_effect(previous, &mut failures, contains);
                 }
                 let scope = TaskScope::with_suspension(
                     tree.scheduler.clone(),
@@ -2428,23 +2440,43 @@ impl ComponentTree {
                     id,
                     Arc::clone(entry.task_scope.suspension()),
                 );
-                let cleanup =
-                    declaration.run.into_inner()(EffectContext { task_scope: scope.clone() });
-                entry.effects.insert(
-                    key,
-                    EffectEntry {
-                        dependencies: declaration.dependencies,
-                        task_scope: scope,
-                        cleanup: Some(cleanup),
-                    },
-                );
+                let context = EffectContext { task_scope: scope.clone() };
+                let run = || declaration.run.into_inner()(context);
+                match crate::panic::catch(contains, run) {
+                    Ok(cleanup) => {
+                        let dependencies = declaration.dependencies;
+                        let cleanup = Some(cleanup);
+                        entry
+                            .effects
+                            .insert(key, EffectEntry { dependencies, task_scope: scope, cleanup });
+                    }
+                    // Not in place, so it runs again when its component has
+                    // rendered again.
+                    Err(payload) => {
+                        scope.cancel_all();
+                        failures.push(payload);
+                    }
+                }
             }
+            failures
         });
+        let Called::Done(mut failures) = called else { return };
+        if failures.is_empty() {
+            return;
+        }
+        let first = failures.remove(0);
+        let path = self.path_of(id);
+        for payload in failures {
+            let message = spend(payload);
+            self.log_once(format!("rustnative-core: another effect of {path} failed: {message}"));
+        }
+        self.fail(id, first);
     }
 
-    fn dispose_effect(effect: &mut EffectEntry) {
+    /// Ends `effect`; the panic of its cleanup is left in `failures`.
+    fn dispose_effect(mut effect: EffectEntry, failures: &mut Failures, contains: bool) {
         if let Some(cleanup) = effect.cleanup.take() {
-            cleanup();
+            failures.extend(crate::panic::catch(contains, cleanup).err());
         }
         effect.task_scope.cancel_all();
     }
@@ -2455,11 +2487,8 @@ impl ComponentTree {
     fn dispose_effects(entry: &mut ComponentEntry, failures: &mut Failures, contains: bool) {
         let mut effects = entry.effects.drain().collect::<Vec<_>>();
         effects.sort_unstable_by(|(one, _), (other, _)| one.cmp(other));
-        for (_, mut effect) in effects {
-            if let Some(cleanup) = effect.cleanup.take() {
-                failures.extend(crate::panic::catch(contains, cleanup).err());
-            }
-            effect.task_scope.cancel_all();
+        for (_, effect) in effects {
+            Self::dispose_effect(effect, failures, contains);
         }
     }
 

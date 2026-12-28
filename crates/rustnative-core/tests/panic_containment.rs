@@ -15,6 +15,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Once};
 use std::time::{Duration, Instant};
 
+use rustnative_core::environment::EnvKey;
 use rustnative_core::{
     Component, ComponentContext, ComponentTree, Event, ManualExecutor, Node, NodeId, Scheduler,
     Services, Store, SupervisionPolicy, Theme,
@@ -1520,4 +1521,218 @@ fn an_output_whose_component_panics_as_a_child_leaves_is_shown_by_the_next_rende
     SHOWN.with(|store| store.update(|_| {}));
     let _ = tree.pump_tasks();
     assert_eq!(labels(&tree), ["root 1"]);
+}
+
+#[test]
+fn a_forced_render_that_panicked_is_owed_to_the_components_it_did_not_reach() {
+    quiet();
+    SHOWN.with(|store| store.set(0));
+    let mut tree = ComponentTree::new(TwinsScreen::new(false));
+    TWIN_FAILS.set(Some("a"));
+    assert!(catch_unwind(AssertUnwindSafe(|| tree.render())).is_err());
+    SHOWN.with(|store| store.update(|_| {}));
+    let _ = tree.pump_tasks();
+    let rendered = tree.last_render_log().iter().filter(|record| record.path.ends_with("poke"));
+    assert_eq!(rendered.count(), 1);
+    let _ = seen();
+}
+
+/// Counts its clicks, and panics once it has counted the first.
+#[derive(Default)]
+struct HalfDone(u32);
+
+impl Component for HalfDone {
+    type Props = ();
+    type Message = ();
+    unit_component!(HalfDone);
+    fn view(&self) -> Node {
+        let count = Node::label("count", self.0.to_string());
+        Node::column("half", [Node::button("half-done", "Count"), count])
+    }
+    fn update(&mut self, _: Event) {
+        self.0 += 1;
+        assert!(self.0 > 1, "an update failed half way on purpose");
+    }
+}
+
+#[test]
+fn what_an_update_changed_before_it_panicked_is_shown_by_the_next_render() {
+    quiet();
+    let mut tree = ComponentTree::new(HalfDone::default());
+    assert!(catch_unwind(AssertUnwindSafe(|| click(&mut tree, "half-done"))).is_err());
+    assert_eq!(labels(&tree), ["0"]);
+    SHOWN.with(|store| store.update(|_| {}));
+    let _ = tree.pump_tasks();
+    assert_eq!(labels(&tree), ["1"]);
+    let _ = seen();
+}
+
+// ---------------------------------------------------------------------
+// L3-F3: the rest of a component's own code
+// ---------------------------------------------------------------------
+
+thread_local! {
+    /// What the effects of [`Busy`] did, in order.
+    static EFFECTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Three effects, the first of which panics when [`SHOWN`] is 1; and so does
+/// the cleanup of the second.
+struct Busy(&'static str);
+
+impl Component for Busy {
+    type Props = &'static str;
+    type Message = ();
+    fn new(name: &'static str) -> Self {
+        Self(name)
+    }
+    fn props(&self) -> &&'static str {
+        &self.0
+    }
+    fn set_props(&mut self, _: &'static str) {}
+    fn view(&self) -> Node {
+        Node::column("busy", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let (name, shown) = (self.0, context.select(&SHOWN.with(Store::clone), |shown| *shown));
+        let did = |what: String| EFFECTS.with(|effects| effects.borrow_mut().push(what));
+        for effect in 1..=3 {
+            context.effect(effect.to_string(), shown, move |_| {
+                assert!((effect, shown) != (1, 1), "an effect failed on purpose");
+                did(format!("{name}{effect} runs"));
+                Box::new(move || {
+                    did(format!("{name}{effect} ends"));
+                    assert!((effect, shown) != (2, 0), "a cleanup failed on purpose");
+                })
+            });
+        }
+        Node::label("busy", format!("{name} {shown}"))
+    }
+}
+
+/// Two of them, in boundaries or not.
+struct BusyPair(bool);
+
+impl Component for BusyPair {
+    type Props = bool;
+    type Message = ();
+    fn new(guarded: bool) -> Self {
+        Self(guarded)
+    }
+    fn props(&self) -> &bool {
+        &self.0
+    }
+    fn set_props(&mut self, _: bool) {}
+    fn view(&self) -> Node {
+        Node::column("pair", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let pair = ["a", "b"].map(|name| {
+            if self.0 {
+                context.boundary::<Busy>(name, name, SupervisionPolicy::Isolate, |_| {
+                    Node::label("fallback", "fallback")
+                })
+            } else {
+                context.child_with_props(name, name, Busy::new)
+            }
+        });
+        Node::column("pair", pair)
+    }
+}
+
+fn effects() -> Vec<String> {
+    EFFECTS.with(|effects| std::mem::take(&mut *effects.borrow_mut()))
+}
+
+#[test]
+fn an_effect_that_panics_keeps_no_other_from_running() {
+    quiet();
+    SHOWN.with(|store| store.set(0));
+    let mut tree = ComponentTree::new(BusyPair::new(false));
+    assert_eq!(effects().len(), 6);
+    let went = show(&mut tree, 1);
+    assert_eq!(went.as_deref(), Some("an effect failed on purpose"));
+    let of = |name| {
+        ["1 ends", "2 ends", "2 runs", "3 ends", "3 runs"].map(|what| format!("{name}{what}"))
+    };
+    assert_eq!(effects(), [of("a"), of("b")].concat());
+
+    // The one that failed is no less declared: it runs with the next render.
+    assert_eq!(show(&mut tree, 2), None);
+    assert_eq!(effects().iter().filter(|did| did.ends_with("1 runs")).count(), 2);
+
+    SHOWN.with(|store| store.set(0));
+    let mut tree = ComponentTree::new(BusyPair::new(true));
+    let _ = effects();
+    assert_eq!(show(&mut tree, 1), None);
+    assert_eq!(labels(&tree), ["fallback", "fallback"]);
+    assert_eq!(tree.take_failures().len(), 2);
+    let did = effects();
+    let count = |what: &str| did.iter().filter(|did| did.ends_with(what)).count();
+    assert_eq!(count("runs"), count("ends") - 6, "{did:?}");
+}
+
+/// Panics when an inspector looks at it.
+#[derive(Default)]
+struct Shy;
+
+impl Component for Shy {
+    type Props = ();
+    type Message = ();
+    unit_component!(Shy);
+    fn view(&self) -> Node {
+        Node::column("shy", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn inspect(&self) -> Option<serde_json::Value> {
+        panic!("a look at a component failed on purpose")
+    }
+    fn edit(&self, _: &str, _: &serde_json::Value) -> Option<()> {
+        panic!("an edit failed on purpose")
+    }
+}
+
+/// Panics when it is serialized or formatted.
+#[derive(Clone, PartialEq)]
+struct Unreadable;
+
+impl serde::Serialize for Unreadable {
+    fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+        panic!("a serialization failed on purpose")
+    }
+}
+
+impl std::fmt::Debug for Unreadable {
+    fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        panic!("a description failed on purpose")
+    }
+}
+
+const UNREADABLE: EnvKey<Unreadable> = EnvKey::new("test.unreadable", || Unreadable);
+
+#[test]
+fn looking_at_an_application_never_fails_it() {
+    quiet();
+    let _ = seen();
+    let mut tree = ComponentTree::new(Shy);
+    let path = tree.root_path().to_owned();
+    assert_eq!(tree.inspect_components()[0].state, None);
+    assert!(tree.inspected_states().is_empty());
+    let refused = tree.edit_component(&path, "field", &serde_json::Value::Null).unwrap_err();
+    assert!(refused.ends_with("an edit failed on purpose"), "{refused}");
+
+    let store = Store::inspectable("unreadable", Unreadable);
+    let stores = rustnative_core::state::inspect_stores();
+    assert_eq!(
+        stores.iter().find(|one| one.name == "unreadable").unwrap().value,
+        serde_json::Value::Null
+    );
+    drop(store);
+
+    tree.set_environment(&UNREADABLE, Unreadable);
+    let described = tree.root_environment().describe();
+    assert!(described.contains(&("test.unreadable", String::new())), "{described:?}");
+    assert!(seen().iter().all(|(_, contained)| *contained));
 }

@@ -182,6 +182,11 @@ impl ComponentTree {
         match outcome {
             Ok(value) => Called::Done(value),
             Err(payload) => {
+                if !contains {
+                    // It may have changed something before it panicked, and
+                    // nothing else would have it shown (L3-F2).
+                    self.mark_dirty(id, RenderCause::Failure);
+                }
                 self.fail(id, payload);
                 Called::Contained
             }

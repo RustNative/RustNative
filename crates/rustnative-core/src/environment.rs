@@ -179,13 +179,17 @@ impl Environment {
         self.values.keys().copied()
     }
 
-    /// Each value, formatted for diagnostics (the inspector's view).
+    /// Each value, formatted for diagnostics (the inspector's view); empty
+    /// for one whose `Debug` panics.
     #[must_use]
     pub fn describe(&self) -> Vec<(&'static str, String)> {
         let mut out: Vec<_> = self
             .values
             .iter()
-            .map(|(name, stored)| (*name, (stored.debug)(&*stored.value)))
+            .map(|(name, stored)| {
+                let text = crate::panic::seen(name, || (stored.debug)(&*stored.value));
+                (*name, text.unwrap_or_default())
+            })
             .collect();
         out.sort_by_key(|(name, _)| *name);
         out

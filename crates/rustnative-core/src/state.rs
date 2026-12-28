@@ -142,7 +142,10 @@ impl<T> Inspectable for Inner<T> {
             name: self.name.clone(),
             version: self.version.get(),
             value: self.snapshot.map_or(serde_json::Value::Null, |snapshot| {
-                self.value.try_borrow().map_or(serde_json::Value::Null, |value| snapshot(&value))
+                let value = self.value.try_borrow().ok();
+                value
+                    .and_then(|value| crate::panic::seen("a store", || snapshot(&value)))
+                    .unwrap_or_default()
             }),
         }
     }

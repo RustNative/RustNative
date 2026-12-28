@@ -9,6 +9,13 @@ use crate::identity::{ComponentId, NodeId};
 use crate::inspect::{ComponentInfo, PassInfo, RenderInfo};
 use crate::wire::ComponentNames;
 
+/// What `entry`'s component shows of its state. Looking at an application
+/// must not fail it: a component that panics here shows nothing, and the
+/// panic is said in the error log.
+fn state_of(entry: &super::ComponentEntry) -> Option<serde_json::Value> {
+    crate::panic::seen(entry.component.type_name(), || entry.component.inspect()).flatten()
+}
+
 impl ComponentTree {
     /// Every component, ordered by key path.
     #[must_use]
@@ -21,7 +28,7 @@ impl ComponentTree {
                 path: self.paths.get(id).cloned().unwrap_or_default(),
                 type_name: entry.component.type_name().to_owned(),
                 parent: self.parents.get(id).map(|parent| parent.get()),
-                state: entry.component.inspect(),
+                state: state_of(entry),
                 tasks: entry.task_scope.task_count(),
             })
             .collect();
@@ -34,9 +41,7 @@ impl ComponentTree {
     pub fn inspected_states(&self) -> BTreeMap<String, serde_json::Value> {
         self.components
             .iter()
-            .filter_map(|(id, entry)| {
-                Some((self.paths.get(id)?.clone(), entry.component.inspect()?))
-            })
+            .filter_map(|(id, entry)| Some((self.paths.get(id)?.clone(), state_of(entry)?)))
             .collect()
     }
 
@@ -74,10 +79,12 @@ impl ComponentTree {
         value: &serde_json::Value,
     ) -> Result<(), String> {
         let id = self.component_at(path).ok_or_else(|| format!("no component at `{path}`"))?;
-        let message = self
-            .components
-            .get(&id)
-            .and_then(|entry| entry.component.edit(field, value))
+        let edit = || self.components.get(&id)?.component.edit(field, value);
+        let message = crate::panic::catch(true, edit)
+            .map_err(|payload| {
+                let message = crate::panic::spend(payload);
+                format!("`{path}` failed to edit `{field}`: {message}")
+            })?
             .ok_or_else(|| format!("`{path}` does not make `{field}` editable to {value}"))?;
         self.message_sink.borrow_mut().push_back(QueuedMessage {
             target: id,
