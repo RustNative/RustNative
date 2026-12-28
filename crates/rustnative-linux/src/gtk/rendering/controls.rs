@@ -359,6 +359,7 @@ fn create_control(
                 }
             ));
             signals.push((check.clone().upcast(), handler));
+            hold(&check);
             check.upcast()
         }
         Control::Toggle { .. } => {
@@ -384,6 +385,7 @@ fn create_control(
                 }
             ));
             signals.push((switch.clone().upcast(), handler));
+            hold(&switch);
             row.upcast()
         }
         Control::Slider { .. } => {
@@ -401,6 +403,13 @@ fn create_control(
                 }
             ));
             signals.push((scale.clone().upcast(), handler));
+            // Not one of `signals`: it tells nobody anything.
+            scale.connect_change_value(crate::gtk::callbacks::callback!(
+                "connect_change_value",
+                None,
+                || glib::Propagation::Proceed,
+                move |scale, _, _| stopped_if(scale.has_css_class(READ_ONLY))
+            ));
             scale.upcast()
         }
         Control::Spinner { .. } => number::field(window, id, signals).upcast(),
@@ -694,6 +703,28 @@ pub(crate) fn prototype(control: &Control) -> gtk::Widget {
 
 /// Applies `node`'s content (text, value, state) to `object`, quietly.
 pub(crate) fn update(object: &HostObject, node: &TreeNode) {
+    // Not a foreign widget, whose text is the application's.
+    if matches!(node.kind, NodeKind::TextInput | NodeKind::Control) {
+        let editable = !node.accessibility.is_read_only();
+        if let Some(field) = object.widget.dynamic_cast_ref::<gtk::Editable>() {
+            if field.is_editable() != editable {
+                field.set_editable(editable);
+            }
+        } else if let Some(view) = text_view(&object.widget) {
+            if view.is_editable() != editable {
+                view.set_editable(editable);
+            }
+        } else {
+            // A switch is in a row with its label.
+            let switch = object.widget.first_child().and_downcast::<gtk::Switch>();
+            let control = switch.map_or_else(|| object.widget.clone(), Cast::upcast);
+            if editable {
+                control.remove_css_class(READ_ONLY);
+            } else {
+                control.add_css_class(READ_ONLY);
+            }
+        }
+    }
     object.quietly(|| match node.kind {
         NodeKind::Label => {
             if let Some(label) = object.widget.downcast_ref::<gtk::Label>() {
@@ -808,6 +839,11 @@ fn update_control(widget: &gtk::Widget, control: &Control) {
         Control::Spinner { value, min, max } => {
             if let Some(spin) = widget.downcast_ref::<gtk::SpinButton>() {
                 set_range(&spin.adjustment(), *value, *min, *max);
+                let shown = rounded(spin.value()).to_string();
+                // Written there past GTK's refusal; the value never changed.
+                if !spin.is_editable() && spin.text() != shown {
+                    spin.set_text(&shown);
+                }
             }
         }
         Control::Progress { percent } => {
@@ -910,11 +946,7 @@ fn update_control(widget: &gtk::Widget, control: &Control) {
             }
         }
         Control::MultilineText { value } => {
-            let view = widget
-                .downcast_ref::<gtk::ScrolledWindow>()
-                .and_then(gtk::ScrolledWindow::child)
-                .and_downcast::<gtk::TextView>();
-            if let Some(view) = view {
+            if let Some(view) = text_view(widget) {
                 let buffer = view.buffer();
                 let current = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false);
                 if current != *value {
@@ -929,6 +961,55 @@ fn update_control(widget: &gtk::Widget, control: &Control) {
         }
         _ => {}
     }
+}
+
+/// The style class of a control that is read only and has no such state in
+/// GTK, which is also how its handlers know.
+pub(crate) const READ_ONLY: &str = "rn-read-only";
+
+const fn stopped_if(stopped: bool) -> glib::Propagation {
+    if stopped { glib::Propagation::Stop } else { glib::Propagation::Proceed }
+}
+
+/// Keeps a person from switching `widget` while it is read only: GTK would
+/// show the other state, and a screen reader say it, before the component's
+/// is shown again (`Renderer::show_again`).
+fn hold(widget: &impl IsA<gtk::Widget>) {
+    let keys = gtk::EventControllerKey::new();
+    keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    keys.connect_key_pressed(crate::gtk::callbacks::callback!(
+        "read-only key",
+        None,
+        || glib::Propagation::Proceed,
+        move |keys, key, _, _| {
+            use gtk::gdk::Key;
+            let switches = [Key::space, Key::KP_Space, Key::Return, Key::ISO_Enter, Key::KP_Enter];
+            let held = keys.widget().is_some_and(|widget| widget.has_css_class(READ_ONLY));
+            stopped_if(held && switches.contains(&key))
+        }
+    ));
+    widget.add_controller(keys);
+    let press = gtk::GestureClick::new();
+    press.set_propagation_phase(gtk::PropagationPhase::Capture);
+    press.connect_pressed(crate::gtk::callbacks::callback!(
+        "read-only press",
+        None,
+        || (),
+        move |press, _, _, _| {
+            let held = press.widget().filter(|widget| widget.has_css_class(READ_ONLY));
+            if let Some(widget) = held {
+                press.set_state(gtk::EventSequenceState::Claimed);
+                widget.grab_focus();
+            }
+        }
+    ));
+    widget.add_controller(press);
+}
+
+/// The text of several lines in `widget`, if it is a field of them.
+fn text_view(widget: &gtk::Widget) -> Option<gtk::TextView> {
+    let scrolled = widget.downcast_ref::<gtk::ScrolledWindow>()?;
+    scrolled.child().and_downcast()
 }
 
 /// Shows a control's text on as many lines as its width takes, broken where

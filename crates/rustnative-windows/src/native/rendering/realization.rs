@@ -795,6 +795,9 @@ impl Renderer {
             return Ok(());
         };
         let registry = &self.registry;
+        if registry.get(node.id).is_some_and(controls::holds_typing) {
+            super::native_controls::set_read_only(hwnd, node.accessibility.is_read_only());
+        }
         let has_text = created && node.kind != NodeKind::TextInput;
         controls::mask(hwnd, node, || {
             // The `EN_CHANGE` this write sends is muted where it is written

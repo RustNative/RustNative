@@ -44,6 +44,8 @@ mod menu_integration;
 mod number_integration;
 #[cfg(test)]
 mod radio_integration;
+#[cfg(test)]
+mod read_only_integration;
 pub(crate) mod registry;
 pub(crate) mod rendering;
 #[cfg(test)]

@@ -362,7 +362,7 @@ impl WindowRegistry {
     /// Runs one work item.
     pub(crate) fn handle(&mut self, work: Work) -> Result<Flow, Error> {
         match work {
-            Work::Event(window, event) => self.dispatch(window, event)?,
+            Work::Event(window, event) => self.reported(window, event)?,
             Work::Number(window, node, typed) => self.number_typed(window, node, typed)?,
             Work::Pump(window) => self.pump(window)?,
             Work::Resume(window) => {
@@ -484,6 +484,22 @@ impl WindowRegistry {
         self.after_change(window)
     }
 
+    /// Delivers what a widget reports. By then GTK has changed the widget,
+    /// and one that is read only shows again what the component says.
+    fn reported(&mut self, window: WindowId, event: Event) -> Result<(), Error> {
+        let target = event.target().filter(|node| self.is_read_only(window, *node));
+        self.dispatch(window, event)?;
+        if let (Some(node), Some(runtime)) = (target, self.windows.get(&window)) {
+            runtime.renderer.show_again(node);
+        }
+        Ok(())
+    }
+
+    fn is_read_only(&self, window: WindowId, node: NodeId) -> bool {
+        let node = self.windows.get(&window).and_then(|own| own.renderer.snapshot.get(node));
+        node.is_some_and(|node| node.accessibility.is_read_only())
+    }
+
     /// Tells the component a number that is being typed, or is done with, and
     /// has the field show what the component decided once it is.
     fn number_typed(&mut self, window: WindowId, node: NodeId, typed: Typed) -> Result<(), Error> {
@@ -491,7 +507,9 @@ impl WindowRegistry {
         match typed {
             Typed::Typing(value) => {
                 number::while_typing((window, node), || self.dispatch(window, changed(value)))?;
+                return Ok(());
             }
+            Typed::Refused => {}
             Typed::Done(value, told) => {
                 // GTK tells once more what `show_again` writes while it still
                 // tells of the change before, though its signals are blocked
@@ -501,10 +519,10 @@ impl WindowRegistry {
                 if own != Some(value) && !told {
                     self.dispatch(window, changed(value))?;
                 }
-                if let Some(runtime) = self.windows.get(&window) {
-                    runtime.renderer.show_again(node);
-                }
             }
+        }
+        if let Some(runtime) = self.windows.get(&window) {
+            runtime.renderer.show_again(node);
         }
         Ok(())
     }

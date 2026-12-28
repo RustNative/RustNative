@@ -13,7 +13,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BN_CLICKED, CBN_SELCHANGE, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, DefWindowProcW,
+    BN_CLICKED, CBN_CLOSEUP, CBN_SELCHANGE, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, EN_CHANGE, GetMessageW, KillTimer, LBN_SELCHANGE, MSG,
     PM_NOREMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, SIZE_MINIMIZED,
     SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, TranslateMessage, WA_INACTIVE, WM_ACTIVATE,
@@ -279,7 +279,7 @@ fn pre_dispatch(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
         _ => {}
     }
 
-    match message.message {
+    let flow = match message.message {
         WM_MOUSEWHEEL | WM_MOUSEHWHEEL => wheel(runtime, message),
         WM_KEYDOWN | WM_SYSKEYDOWN => key_down(runtime, message),
         WM_KEYUP | WM_SYSKEYUP => {
@@ -291,7 +291,11 @@ fn pre_dispatch(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
             MessageFlow::Dispatch
         }
         _ => MessageFlow::Dispatch,
+    };
+    if flow == MessageFlow::Dispatch && input::read_only::refuses(runtime, message) {
+        return MessageFlow::Consumed;
     }
+    flow
 }
 
 /// Asks Win32 to send one `WM_MOUSELEAVE` when the pointer next leaves
@@ -1387,7 +1391,7 @@ impl Told {
     const fn by_command(code: u32) -> Option<Self> {
         match code {
             // A list box's; a combo box's (`CBN_SELCHANGE`) is the same.
-            BN_CLICKED | LBN_SELCHANGE => Some(Self::Chosen),
+            BN_CLICKED | LBN_SELCHANGE | CBN_CLOSEUP => Some(Self::Chosen),
             EN_CHANGE => Some(Self::Written),
             _ => None,
         }
@@ -1421,7 +1425,11 @@ fn control_tells(
     let written = if told == Told::Written { input::told_keyboard() } else { None };
     with_runtime_when_free(entry, hwnd, move |runtime| {
         let Some(id) = runtime.renderer.registry.id_for_hwnd(control) else { return };
-        if usable || written == Some((hwnd, id)) {
+        // Windows keeps a person from writing there, and no client.
+        let node = runtime.renderer.snapshot.get(id);
+        let read_only =
+            told == Told::Written && node.is_some_and(|node| node.accessibility.is_read_only());
+        if !read_only && (usable || written == Some((hwnd, id))) {
             tell(runtime, id);
         } else {
             show_again(runtime, id);
@@ -1549,6 +1557,8 @@ fn native_control_command(
         return false;
     };
     let tag = *tag;
+    let node = runtime.renderer.snapshot.get(id);
+    let read_only = node.is_some_and(|node| node.accessibility.is_read_only());
     let event = match (tag, notification_code) {
         ("check", BN_CLICKED) => {
             // A manual check box does not change itself: the new state is
@@ -1560,6 +1570,15 @@ fn native_control_command(
         ("link", BN_CLICKED) => {
             runtime.dispatch_or_quit(Event::Click { target: id });
             return true;
+        }
+        // One that is read only is looked through while it is open, and shows
+        // what the component says as it closes.
+        ("combobox", CBN_SELCHANGE) if read_only && input::read_only::is_open(control) => None,
+        ("combobox", CBN_CLOSEUP) => {
+            if read_only {
+                show_again(runtime, id);
+            }
+            None
         }
         ("combobox", CBN_SELCHANGE) => Some(Event::SelectionChanged {
             target: id,

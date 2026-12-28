@@ -630,7 +630,9 @@ impl WindowRegistry {
             if let Some(toplevel) = next.root().and_downcast::<gtk::Window>() {
                 GtkWindowExt::set_focus_visible(&toplevel, true);
             }
-            next.set_active(true);
+            if !next.has_css_class(super::rendering::controls::READ_ONLY) {
+                next.set_active(true);
+            }
         }
         Ok(true)
     }

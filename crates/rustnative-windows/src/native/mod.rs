@@ -61,6 +61,8 @@ mod ownership;
 #[cfg(test)]
 mod preview_integration;
 #[cfg(test)]
+mod read_only_integration;
+#[cfg(test)]
 mod reentry_integration;
 mod registry;
 pub(crate) mod rendering;

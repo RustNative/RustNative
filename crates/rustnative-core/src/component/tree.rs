@@ -1856,6 +1856,13 @@ impl ComponentTree {
                 self.say_refused(global, &event);
                 return false;
             }
+            let refuses = |node: &Node| {
+                let info = node.accessibility();
+                info.is_read_only() && changes_value(&event, info.role())
+            };
+            if self.node(global).is_some_and(refuses) {
+                return false;
+            }
         }
         // A node bound to a command invokes it when activated.
         if let Event::Click { target } = &event {
@@ -3156,6 +3163,32 @@ const fn acts_on_target(event: &Event) -> bool {
             | Event::VisibleRangeChanged { .. }
             | Event::SurfaceResized { .. }
     )
+}
+
+/// Whether `event` tells that a person changed the value of its target, a
+/// `role`, or asks to, which a node that is read only refuses.
+const fn changes_value(event: &Event, role: crate::semantics::AccessibilityRole) -> bool {
+    use crate::semantics::{AccessibilityRole as Role, AccessibleAction as Action};
+    match event {
+        // Of anything else, a row or a tab, it is no change of its own value.
+        Event::AccessibilityAction { element: None, action: Action::Select, .. } => {
+            matches!(role, Role::RadioButton)
+        }
+        Event::TextChanged { .. }
+        | Event::Toggled { .. }
+        | Event::ValueChanged { .. }
+        | Event::SelectionChanged { .. }
+        | Event::DateChanged { .. } => true,
+        Event::AccessibilityAction { element: None, action, .. } => matches!(
+            action,
+            Action::SetValue(_)
+                | Action::SetRangeValue(_)
+                | Action::Increment
+                | Action::Decrement
+                | Action::Toggle
+        ),
+        _ => false,
+    }
 }
 
 /// A command a node is bound to, and the component that node is of.

@@ -845,8 +845,16 @@ impl Renderer {
     /// Has the widget of `id` show what its node says, after a person changed
     /// it and the component may have decided otherwise.
     pub(crate) fn show_again(&self, id: NodeId) {
-        if let (Some(object), Some(node)) = (self.registry.get(id), self.snapshot.get(id)) {
-            controls::update(object, node);
+        let Some(node) = self.snapshot.get(id) else { return };
+        let show = |node: &TreeNode| {
+            if let Some(object) = self.registry.get(node.id) {
+                controls::update(object, node);
+            }
+        };
+        show(node);
+        // Choosing a radio button took the choice from another.
+        if let Some(parent) = node.parent.filter(|_| is_radio(node)) {
+            self.snapshot.children_of(parent).filter(|other| is_radio(other)).for_each(show);
         }
     }
 

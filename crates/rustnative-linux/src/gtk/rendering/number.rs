@@ -25,6 +25,8 @@ pub(crate) enum Typed {
     /// They are done, or stepped to it: this one, and whether it is the one
     /// last told as [`Self::Typing`].
     Done(i64, bool),
+    /// Something wrote into it though it is read only.
+    Refused,
 }
 
 thread_local! {
@@ -65,6 +67,11 @@ pub(super) fn field(
     let told = Rc::new(Cell::new(None));
     let last = Rc::clone(&told);
     let typing = spin.connect_changed(callback!("connect_changed", None, || (), move |spin| {
+        if !spin.is_editable() {
+            // No person's: something wrote past GTK's own refusal.
+            post(Work::Number(window, id, Typed::Refused));
+            return;
+        }
         let adjustment = spin.adjustment();
         let number = spin.text().trim().parse::<i64>().ok().filter(|number| {
             (rounded(adjustment.lower())..=rounded(adjustment.upper())).contains(number)

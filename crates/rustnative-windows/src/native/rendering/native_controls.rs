@@ -21,7 +21,7 @@ use rustnative_core::{CalendarDate, Control, DrawList, RectF};
 use windows_sys::Win32::Foundation::{HWND, SYSTEMTIME};
 use windows_sys::Win32::System::SystemServices::{SS_ETCHEDHORZ, SS_NOPREFIX, SS_NOTIFY};
 use windows_sys::Win32::UI::Controls::{
-    DTM_GETSYSTEMTIME, DTM_SETSYSTEMTIME, EM_GETMODIFY, GDT_VALID, ICC_BAR_CLASSES,
+    DTM_GETSYSTEMTIME, DTM_SETSYSTEMTIME, EM_GETMODIFY, EM_SETREADONLY, GDT_VALID, ICC_BAR_CLASSES,
     ICC_DATE_CLASSES, ICC_LINK_CLASS, ICC_PROGRESS_CLASS, ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX,
     InitCommonControlsEx, PBM_SETMARQUEE, PBM_SETPOS, PBS_MARQUEE, PBS_SMOOTH, TBM_SETPOS,
     TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TBS_NOTICKS, UDM_SETBUDDY, UDM_SETRANGE32,
@@ -31,10 +31,10 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BM_SETDONTCLICK, BS_CHECKBOX, BS_MULTILINE, BS_RADIOBUTTON,
     CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBS_DROPDOWNLIST, CreateWindowExW,
-    ES_AUTOVSCROLL, ES_LEFT, ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, GWL_STYLE, GetWindowLongPtrW,
-    LB_ADDSTRING, LB_GETCURSEL, LB_GETITEMHEIGHT, LB_RESETCONTENT, LB_SETCURSEL, LB_SETTOPINDEX,
-    LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, SendMessageW, SetWindowLongPtrW, SetWindowTextW, WS_BORDER,
-    WS_CHILD, WS_VISIBLE, WS_VSCROLL,
+    ES_AUTOVSCROLL, ES_LEFT, ES_MULTILINE, ES_NUMBER, ES_READONLY, ES_WANTRETURN, GWL_STYLE,
+    GetWindowLongPtrW, LB_ADDSTRING, LB_GETCURSEL, LB_GETITEMHEIGHT, LB_RESETCONTENT, LB_SETCURSEL,
+    LB_SETTOPINDEX, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, SendMessageW, SetWindowLongPtrW,
+    SetWindowTextW, WS_BORDER, WS_CHILD, WS_VISIBLE, WS_VSCROLL,
 };
 
 use super::super::util::{client_rect, module_instance, wide, window_text};
@@ -282,15 +282,19 @@ pub(crate) fn while_typing<R>(hwnd: HWND, tell: impl FnOnce() -> R) -> R {
     tell()
 }
 
+fn window_style(hwnd: HWND) -> isize {
+    // SAFETY: a live window of this thread and a documented index.
+    unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) }
+}
+
 /// Lets a person type letters and signs into the number field `hwnd`, or
 /// digits alone: only where no number has a sign.
 fn digits_alone(hwnd: HWND, alone: bool) {
-    // SAFETY: a live window of this thread and a documented index.
-    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+    let style = window_style(hwnd);
     let digits = ES_NUMBER as isize;
     let next = if alone { style | digits } else { style & !digits };
     if next != style {
-        // SAFETY: as above; the previous style is returned.
+        // SAFETY: as in `window_style`; the previous one is returned.
         informational(unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, next) });
     }
 }
@@ -331,16 +335,35 @@ pub(crate) fn blank(hwnd: HWND, companion: Option<HWND>, tag: &str) {
 
 /// Makes a spinner's arrows work, and be there, when its field does and is:
 /// the node's state is set on the field alone (review B8). They also stop
-/// at a value they cannot count from (`sync`).
+/// at a value they cannot count from (`sync`), and in a field that is read
+/// only.
 pub(crate) fn follow(hwnd: HWND, companion: HWND, control: Option<&Control>) {
     let counts = match control {
         Some(Control::Spinner { value, .. }) => i32::try_from(*value).is_ok(),
         _ => true,
-    };
+    } && !read_only(hwnd);
     // SAFETY: a live window of this thread.
     let enabled = unsafe { IsWindowEnabled(hwnd) } != 0;
     super::realization::set_enabled(companion, counts && enabled);
     super::realization::set_visible(companion, super::realization::is_shown(hwnd));
+}
+
+/// Whether `hwnd`, an `EDIT`, lets a person read, select and copy its text
+/// and not change it.
+pub(crate) fn read_only(hwnd: HWND) -> bool {
+    window_style(hwnd) & ES_READONLY as isize != 0
+}
+
+/// Makes `hwnd`, an `EDIT`, [`read_only`], or not.
+pub(crate) fn set_read_only(hwnd: HWND, now: bool) {
+    if read_only(hwnd) != now {
+        let set = send(hwnd, EM_SETREADONLY, usize::from(now), 0) != 0;
+        best_effort(set, "EM_SETREADONLY", "a person can type into a field that is read only");
+        if now {
+            // Half a number that stands there goes: nobody can end it.
+            forget(hwnd);
+        }
+    }
 }
 
 pub(crate) fn send(hwnd: HWND, message: u32, wparam: usize, lparam: isize) -> isize {

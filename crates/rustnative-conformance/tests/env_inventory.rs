@@ -259,7 +259,7 @@ fn names(text: &str, known: &BTreeSet<&str>) -> BTreeSet<String> {
 
 /// Literals with the shape of a variable's name that are something else:
 /// the file, and what the name is or starts with.
-const OTHER_NAMES: [(&str, &str); 16] = [
+const OTHER_NAMES: [(&str, &str); 17] = [
     // The error codes of a foreign interface.
     ("rustnative-interop/src/generate.rs", "INVALID_ARGUMENT"),
     ("rustnative-interop/src/generate.rs", "INVALID_HANDLE"),
@@ -276,6 +276,7 @@ const OTHER_NAMES: [(&str, &str); 16] = [
     ("rustnative-windows/src/native/message_loop.rs", "WM_"),
     ("rustnative-windows/src/native/rendering/controls.rs", "CONTAINER_"),
     ("rustnative-windows/src/native/rendering/native_controls.rs", "DTM_"),
+    ("rustnative-windows/src/native/rendering/native_controls.rs", "EM_"),
     ("rustnative-windows/src/native/rendering/tabs.rs", "TCM_INSERTITEMW"),
     // Set for the program the updater starts, not read.
     ("rustnative-windows/src/update.rs", "RUSTNATIVE_UPDATE_ROOT"),
