@@ -58,6 +58,13 @@ when its data arrives:
 <script nonce="…">rnFill("{id}")</script>
 ```
 
+A boundary that came inside another's content follows in the same way. If the
+page has no such boundary any more when its turn comes (a component around it
+failed, or shows something else), the nearest element around it that the page
+still has is sent again, whole, under that element's `id`. What a person typed
+in that element by then is lost. A browser that runs no scripts goes on showing
+the fallbacks.
+
 `rnFill` is defined once, in the shell. The page data and runtime come
 last, so islands inside a filled boundary attach with the rest.
 

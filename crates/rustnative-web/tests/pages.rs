@@ -13,14 +13,16 @@
     reason = "tests, with client logic written as an application would"
 )]
 
+use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::{Poll, Waker};
 use std::time::Duration;
 
 use rustnative_core::i18n::{Catalogues, InvariantLocale, Message};
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, CalendarDate, Component, ComponentContext, Event,
-    KeyCode, KeyModifiers, KeyNames, Locale, Node, Services, Shortcut, keys,
+    KeyCode, KeyModifiers, KeyNames, Locale, Node, Services, Shortcut, SupervisionPolicy, keys,
 };
 use rustnative_web::form::form;
 use rustnative_web::live::{Live, LiveProps};
@@ -375,6 +377,298 @@ fn a_boundary_that_becomes_an_ordinary_node_is_filled() {
     assert!(chunks[0].contains("Loading…") && !chunks[0].contains("Arrived"), "{chunks:#?}");
     let fill = &chunks[1];
     assert!(fill.contains("<template id=\"rn-f-late\">") && fill.contains("Arrived"), "{fill}");
+}
+
+thread_local! {
+    /// How many chunks the reader of this thread's page has, and who waits
+    /// for more.
+    static CAME: Cell<usize> = const { Cell::new(0) };
+    static AWAITED: RefCell<Vec<Waker>> = const { RefCell::new(Vec::new()) };
+}
+
+fn came(chunks: usize) {
+    CAME.set(chunks);
+    AWAITED.take().into_iter().for_each(Waker::wake);
+}
+
+/// Waits until the reader has `chunks` chunks.
+async fn arrival(chunks: usize) {
+    std::future::poll_fn(|context| {
+        if CAME.get() >= chunks {
+            return Poll::Ready(());
+        }
+        AWAITED.with_borrow_mut(|awaited| awaited.push(context.waker().clone()));
+        Poll::Pending
+    })
+    .await;
+}
+
+/// A page in steps, each once its reader has so many chunks: `$at` counts
+/// the steps.
+macro_rules! in_steps {
+    ($name:ident, $steps:expr, |$at:ident, $context:ident| $view:expr) => {
+        struct $name {
+            at: u32,
+        }
+        impl Component for $name {
+            type Props = ();
+            type Message = u32;
+            fn new((): ()) -> Self {
+                Self { at: 0 }
+            }
+            fn props(&self) -> &() {
+                &()
+            }
+            fn set_props(&mut self, (): ()) {}
+            fn view(&self) -> Node {
+                Node::column("page", [])
+            }
+            fn update(&mut self, _: Event) {}
+            fn message(&mut self, at: u32) {
+                self.at = at;
+            }
+            fn render(&mut self, $context: &mut ComponentContext<'_, u32>) -> Node {
+                if self.at == 0 && $context.task_scope().task_count() == 0 {
+                    for (at, chunks) in (1..).zip($steps) {
+                        $context.spawn(async move {
+                            arrival(chunks).await;
+                            at
+                        });
+                    }
+                }
+                let $at = self.at;
+                $view
+            }
+        }
+    };
+}
+
+/// A boundary `key` that has `text` once `there`, and says that it waits.
+fn wait_for(context: &ComponentContext<'_, u32>, key: &str, there: bool, text: &str) -> Node {
+    let loaded = there.then(|| Node::label(format!("{key}-text"), text));
+    pending(context, key, loaded, || Node::label(format!("{key}-wait"), format!("({key})")))
+}
+
+in_steps!(Nested, [1, 2, 3], |at, context| {
+    let outer = (at > 0).then(|| {
+        let middle = (at > 1).then(|| {
+            let [left, right] =
+                ["left", "right"].map(|key| wait_for(context, key, at > 2, &key.to_uppercase()));
+            Node::column("pair", [left, right])
+        });
+        pending(context, "middle", middle, || Node::label("middle-wait", "(middle)"))
+    });
+    Node::column("page", [pending(context, "outer", outer, || Node::label("o", "(outer)"))])
+});
+
+in_steps!(InnerFirst, [1, 1], |at, context| {
+    let inner = wait_for(context, "inner", at > 0, "INNER");
+    let outer = (at > 1).then_some(inner);
+    Node::column("page", [pending(context, "outer", outer, || Node::label("o", "(outer)"))])
+});
+
+in_steps!(Leaves, [1, 2, 3], |at, context| {
+    let outer = (at > 0).then(|| {
+        let mut shown = vec![wait_for(context, "stays", at > 2, "STAYS")];
+        if at < 2 {
+            shown.push(wait_for(context, "goes", false, ""));
+        }
+        Node::column("both", shown)
+    });
+    Node::column("page", [pending(context, "outer", outer, || Node::label("o", "(outer)"))])
+});
+
+in_steps!(Missing, [1], |at, context| {
+    if at > 0 {
+        Node::label("missing", "MISSING")
+    } else {
+        Node::column("page", [wait_for(context, "found", false, "")])
+    }
+});
+
+in_steps!(Load, [2], |at, context| {
+    assert!(at == 0, "a load that fails on purpose");
+    let [first, second] = ["first", "second"].map(|key| wait_for(context, key, false, ""));
+    Node::column("load", [first, second])
+});
+
+in_steps!(Fails, [1, 2, 3], |at, context| {
+    let outer = (at > 0).then(|| {
+        let load = context.boundary::<Load>("load", (), SupervisionPolicy::Isolate, |_| {
+            Node::label("failed", "FAILED")
+        });
+        let beside = wait_for(context, "beside", at > 1, "BESIDE");
+        Node::column("both", [load, beside, wait_for(context, "stays", at > 2, "STAYS")])
+    });
+    Node::column("page", [pending(context, "outer", outer, || Node::label("o", "(outer)"))])
+});
+
+in_steps!(AtOnce, [2], |at, context| {
+    let asked = request(context).is_some();
+    let asked = wait_for(context, "asked", asked, "ASKED");
+    Node::column("page", [asked, wait_for(context, "late", at > 0, "LATE")])
+});
+
+/// What is sent of the page of `C`, streamed whole and behind a cached shell,
+/// to a reader that leaves once `enough` says so of what has come.
+fn sent_until<C>(enough: fn(&[String]) -> bool) -> [Vec<String>; 2]
+where
+    C: Component<Props = ()> + 'static,
+{
+    let page = || Page::new::<C>(head(), ());
+    came(0);
+    let shell = page::prerender_shell(&page().partial(), &cx("/"));
+    [(page().strategy(Strategy::Streamed), None), (page().partial(), Some(&shell))].map(
+        |(page, shell)| {
+            let mut chunks = Vec::new();
+            came(0);
+            render_streamed(page, &cx("/"), shell, &mut |chunk| {
+                assert!(!chunk.is_empty(), "after {chunks:#?}");
+                chunks.push(chunk);
+                came(chunks.len());
+                !enough(&chunks)
+            });
+            chunks
+        },
+    )
+}
+
+/// All that is sent of the page of `C`, streamed whole and behind a cached
+/// shell. Each ends once.
+fn sent<C: Component<Props = ()> + 'static>() -> [Vec<String>; 2] {
+    let sent = sent_until::<C>(|_| false);
+    for chunks in &sent {
+        let (last, before) = chunks.split_last().unwrap();
+        assert!(last.ends_with("</body></html>"), "{chunks:#?}");
+        assert!(before.iter().all(|chunk| !chunk.contains("</body>")), "{chunks:#?}");
+    }
+    sent
+}
+
+/// Which of `chunks` fill the element `id`.
+fn filled(chunks: &[String], id: &str) -> Vec<usize> {
+    let template = format!("<template id=\"rn-f-{id}\">");
+    (0..chunks.len()).filter(|at| chunks[*at].contains(&template)).collect()
+}
+
+/// Asserts that a browser shows `with` of `chunks` in the end, and `without`
+/// where it runs no script.
+fn assert_shown(test: &str, chunks: &[String], with: &str, without: &str) {
+    let needs = ["Emulation.setScriptExecutionDisabled"];
+    let Some(browser) = rustnative_web_testing::browser_with_or_skip(test, &needs) else { return };
+    let server = rustnative_web_testing::StaticServer::start().unwrap();
+    server.set("/", rustnative_web_testing::Response::ok("text/html", chunks.concat()));
+    for (scripts, expected) in [(true, with), (false, without)] {
+        let page = browser.page().unwrap();
+        page.set_script_enabled(scripts).unwrap();
+        page.goto(&server.url("/")).unwrap();
+        let shown = "document.body.innerText.split(/\\s+/).filter(Boolean).join(' ')";
+        assert_eq!(page.eval(shown).unwrap(), expected, "scripts: {scripts}");
+        let busy = page.eval("document.querySelectorAll('[aria-busy]').length > 0").unwrap();
+        assert_eq!(busy, !scripts, "scripts: {scripts}");
+    }
+}
+
+// Found in the review of web-notes-per-render, as the tests below: only the
+// boundaries of the first bytes were ever filled. One that came with the
+// content of another was busy for good.
+#[test]
+fn a_boundary_in_the_content_of_another_is_filled_too() {
+    let test = "a_boundary_in_the_content_of_another_is_filled_too";
+    for chunks in sent::<Nested>() {
+        let at = ["outer", "middle", "left", "right"].map(|id| filled(&chunks, id));
+        assert_eq!(at, [[1], [2], [3], [3]], "{chunks:#?}");
+        assert!(chunks[1].contains("(middle)") && chunks[2].contains("(left)"), "{chunks:#?}");
+        assert_shown(test, &chunks, "LEFT RIGHT", "(outer)");
+    }
+}
+
+#[test]
+fn a_boundary_that_is_there_before_the_one_around_it_comes_with_it() {
+    let test = "a_boundary_that_is_there_before_the_one_around_it_comes_with_it";
+    for chunks in sent::<InnerFirst>() {
+        assert_eq!([filled(&chunks, "outer").len(), filled(&chunks, "inner").len()], [1, 0]);
+        assert!(!chunks.concat().contains("(inner)"), "{chunks:#?}");
+        assert_shown(test, &chunks, "INNER", "(outer)");
+    }
+}
+
+// Nothing was sent for it, and its fallback stayed.
+#[test]
+fn a_boundary_that_the_page_has_no_more_leaves_it() {
+    let test = "a_boundary_that_the_page_has_no_more_leaves_it";
+    for chunks in sent::<Leaves>() {
+        assert_shown(test, &chunks, "STAYS", "(outer)");
+    }
+    for chunks in sent::<Missing>() {
+        assert_shown(test, &chunks, "MISSING", "(found)");
+    }
+}
+
+#[test]
+fn a_boundary_whose_component_fails_shows_what_stands_in_for_it() {
+    let test = "a_boundary_whose_component_fails_shows_what_stands_in_for_it";
+    for chunks in sent::<Fails>() {
+        // Once for both boundaries of it, with what was there beside them.
+        let at = ["outer", "both", "beside", "stays"].map(|id| filled(&chunks, id));
+        assert_eq!(at, [vec![1], vec![2], vec![], vec![3]], "{chunks:#?}");
+        assert_eq!(chunks[2].matches("<template").count(), 1, "{}", chunks[2]);
+        assert_shown(test, &chunks, "FAILED BESIDE STAYS", "(outer)");
+    }
+}
+
+// What the request alone settles waited for the next boundary to change.
+#[test]
+fn what_a_cached_shell_leaves_open_is_sent_as_soon_as_it_is_there() {
+    let [_, chunks] = sent::<AtOnce>();
+    assert_eq!([filled(&chunks, "asked"), filled(&chunks, "late")], [[1], [2]], "{chunks:#?}");
+}
+
+#[test]
+fn a_reader_that_leaves_between_two_boundaries_stops_the_render() {
+    for chunks in sent_until::<Nested>(|chunks| chunks.len() == 2) {
+        assert_eq!(chunks.len(), 2, "{chunks:#?}");
+        assert_eq!(filled(&chunks, "outer"), [1]);
+    }
+}
+
+/// A page that has another boundary each time one is there.
+struct Endless(u64);
+impl Component for Endless {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self(0)
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("page", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn message(&mut self, (): ()) {
+        self.0 += 1;
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        context.spawn(std::future::ready(()));
+        let next = pending(context, &format!("next-{}", self.0), None, || Node::label("w", "…"));
+        Node::column("page", [next])
+    }
+}
+
+#[test]
+fn a_page_whose_boundaries_never_end_ends_with_its_budget() {
+    let budget = Duration::from_millis(100);
+    let page = Page::new::<Endless>(head(), ()).strategy(Strategy::Streamed).budget(budget);
+    let (mut end, mut came) = (String::new(), 0);
+    render_streamed(page, &cx("/"), None, &mut |chunk| {
+        end = chunk;
+        came += 1;
+        came < 100_000
+    });
+    assert!(end.ends_with("</body></html>"), "it goes on after {came} chunks");
 }
 
 #[test]

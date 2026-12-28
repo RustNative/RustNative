@@ -43,7 +43,7 @@
 //! ```
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -844,6 +844,8 @@ pub struct Shell {
     parts: Vec<String>,
     /// The element ids of the boundaries left for each request to fill.
     pub holes: Vec<String>,
+    /// The same boundaries, with where each is.
+    open: Vec<Waiting>,
     /// The classes the shell's stylesheet already has.
     classes: BTreeSet<String>,
     /// The islands in it, with the state its markup shows.
@@ -894,6 +896,78 @@ fn find<'a>(element: &'a Element, id: &str) -> Option<&'a Element> {
     })
 }
 
+/// A boundary whose fallback the browser shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Waiting {
+    /// Its element's id.
+    id: String,
+    /// The ids of the elements around it, the outermost first.
+    around: Vec<String>,
+}
+
+/// Adds to `open` the boundaries of `unresolved` that are in `element`, which
+/// is sent inside the elements `around`.
+fn note_waiting(
+    element: &Element,
+    unresolved: &[String],
+    around: &mut Vec<String>,
+    open: &mut Vec<Waiting>,
+) {
+    let id = element.get("id").map(str::to_owned);
+    if let Some(id) = &id {
+        if unresolved.contains(id) {
+            open.push(Waiting { id: id.clone(), around: around.clone() });
+        }
+        around.push(id.clone());
+    }
+    for child in &element.children {
+        if let Child::Element(child) = child {
+            note_waiting(child, unresolved, around, open);
+        }
+    }
+    if id.is_some() {
+        around.pop();
+    }
+}
+
+/// An element to send in place of the one the browser has as `at`.
+struct Fill<'a> {
+    at: String,
+    /// The ids of the elements around `at`, the outermost first.
+    around: Vec<String>,
+    with: &'a Element,
+}
+
+/// What to send for those of `open` that `unresolved` has no more, where the
+/// page is `root` now: the boundary with its content. Where the page has no
+/// such element any more (a component around it failed, or shows something
+/// else), the nearest one around it that is still there, and if none is, the
+/// page.
+fn fills<'a>(open: &[Waiting], unresolved: &[String], root: &'a Element) -> Vec<Fill<'a>> {
+    let mut fills: Vec<Fill<'a>> = Vec::new();
+    for Waiting { id, around } in open.iter().filter(|it| !unresolved.contains(&it.id)) {
+        let mut around = around.clone();
+        let mut at = id.clone();
+        let with = loop {
+            if let Some(element) = find(root, &at) {
+                break element;
+            }
+            match around.pop() {
+                Some(outer) => at = outer,
+                None => break root,
+            }
+        };
+        fills.push(Fill { at, around, with });
+    }
+    // Each once, and none that another one brings.
+    let places: HashSet<String> = fills.iter().map(|fill| fill.at.clone()).collect();
+    let mut seen = HashSet::new();
+    fills.retain(|fill| {
+        !fill.around.iter().any(|outer| places.contains(outer)) && seen.insert(fill.at.clone())
+    });
+    fills
+}
+
 /// Renders `page`'s shell with no request, for a partially prerendered
 /// route's cache.
 #[must_use]
@@ -910,8 +984,10 @@ pub fn prerender_shell(page: &Page, cx: &PageContext) -> Shell {
     let css = session.sheet.css(&session.theme);
     let mut body = String::new();
     render_into(&mut body, &realized.element);
-    let holes = session.open_boundaries();
-    let scrolls = may_scroll(&realized.element, &sent, !holes.is_empty());
+    let mut open = Vec::new();
+    note_waiting(&realized.element, &session.open_boundaries(), &mut Vec::new(), &mut open);
+    let holes: Vec<String> = open.iter().map(|it| it.id.clone()).collect();
+    let scrolls = may_scroll(&realized.element, &sent, !open.is_empty());
     // Cut at a marker the page itself does not contain.
     let without = document_start(&document, &cx, &css, &[], scrolls);
     #[expect(clippy::maybe_infinite_iter, reason = "a page has room for only so many of them")]
@@ -922,7 +998,7 @@ pub fn prerender_shell(page: &Page, cx: &PageContext) -> Shell {
     let html = document_start(&document, &cx, &css, &[], scrolls) + &body;
     let parts = html.split(cx.nonce()).map(str::to_owned).collect();
     let classes = session.sheet.classes().map(str::to_owned).collect();
-    Shell { parts, holes, classes, sent, images: realized.images }
+    Shell { parts, holes, open, classes, sent, images: realized.images }
 }
 
 /// Renders `page` streamed: `emit` receives the shell at once, then each
@@ -950,7 +1026,7 @@ pub fn render_streamed(
     session.first_island = islands.islands.keys().next_back().map_or(0, |last| last + 1);
 
     // The shell: sent before anything is awaited.
-    let (mut first, mut sent, mut open): (String, BTreeSet<String>, Vec<String>);
+    let (mut first, mut sent, mut open): (String, BTreeSet<String>, Vec<Waiting>);
     if let Some(shell) = shell {
         first = shell.html(&nonce);
         // Its browser asks for its images next, and the shell may be
@@ -959,12 +1035,13 @@ pub fn render_streamed(
             images.mark_used(&shell.images);
         }
         sent = shell.classes.clone();
-        open = shell.holes.clone();
+        open = shell.open.clone();
     } else {
         let realized = session.realize(cx);
         islands.note(&realized.element, &realized);
         let css = session.sheet.css(&session.theme);
-        open = session.open_boundaries();
+        open = Vec::new();
+        note_waiting(&realized.element, &session.open_boundaries(), &mut Vec::new(), &mut open);
         let scrolls = may_scroll(&realized.element, &islands, !open.is_empty());
         first = document_start(&session.document(head), cx, &css, &[], scrolls);
         render_into(&mut first, &realized.element);
@@ -988,14 +1065,14 @@ pub fn render_streamed(
         return gone(status);
     }
 
-    // Each boundary, as it resolves.
-    while !open.is_empty() {
-        let step = session.settle_step(budget);
+    // Each boundary, once the page shows no fallback there any more; with a
+    // cached shell some are so already.
+    let mut last = false;
+    loop {
         let unresolved = session.open_boundaries();
-        let ready: Vec<String> =
-            open.iter().filter(|id| !unresolved.contains(id)).cloned().collect();
-        if !ready.is_empty() {
+        if open.iter().any(|it| !unresolved.contains(&it.id)) {
             let realized = session.realize(cx);
+            let fills = fills(&open, &unresolved, &realized.element);
             let mut chunk = String::new();
             let new_rules: Vec<(String, String)> = session
                 .sheet
@@ -1011,30 +1088,31 @@ pub fn render_streamed(
                 }
                 style(&mut chunk, &nonce, &css);
             }
-            for id in &ready {
-                if let Some(boundary) = find(&realized.element, id) {
-                    islands.note(boundary, &realized);
-                    chunk.push_str("<template id=\"rn-f-");
-                    escape_into(&mut chunk, id);
-                    chunk.push_str("\">");
-                    render_into(&mut chunk, boundary);
-                    chunk.push_str("</template><script nonce=\"");
-                    escape_into(&mut chunk, &nonce);
-                    chunk.push_str("\">rnFill(");
-                    chunk.push_str(&json_for_script(&Value::String(id.clone())));
-                    chunk.push_str(")</script>");
-                }
+            for Fill { at, mut around, with } in fills {
+                islands.note(with, &realized);
+                chunk.push_str("<template id=\"rn-f-");
+                escape_into(&mut chunk, &at);
+                chunk.push_str("\">");
+                render_into(&mut chunk, with);
+                chunk.push_str("</template><script nonce=\"");
+                escape_into(&mut chunk, &nonce);
+                chunk.push_str("\">rnFill(");
+                chunk.push_str(&json_for_script(&Value::String(at.clone())));
+                chunk.push_str(")</script>");
+                // What it brought may wait for something itself.
+                open.retain(|it| it.id != at && !it.around.contains(&at));
+                note_waiting(with, &unresolved, &mut around, &mut open);
             }
             if !emit(chunk) {
                 return gone(status);
             }
-            open.retain(|id| !ready.contains(id));
         }
-        // Idle with boundaries still open (nothing left that could fill
-        // them), or out of budget: what is open stays its fallback.
-        if step != Some(false) {
+        if last || open.is_empty() {
             break;
         }
+        // Idle with boundaries still open (nothing left that could fill
+        // them), or out of budget: what is open then stays its fallback.
+        last = session.settle_step(budget) != Some(false);
     }
 
     let mut end = String::new();
@@ -1069,13 +1147,14 @@ impl Session {
             if idle {
                 return Some(true);
             }
-            if self.open_boundaries() != before {
-                return Some(false);
-            }
-            // Checked before another pump, as in `Self::settle`.
+            // Checked before another pump, as in `Self::settle`, and before a
+            // change is told: a page may open a boundary with each it fills.
             let now = self.clock.now();
             if now >= deadline {
                 return None;
+            }
+            if self.open_boundaries() != before {
+                return Some(false);
             }
             if self.tree.has_ready_tasks() {
                 continue;
