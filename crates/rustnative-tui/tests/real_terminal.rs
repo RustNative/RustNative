@@ -110,6 +110,13 @@ impl Component for Probe {
                 give_back(&text);
                 self.text.push_str(&text);
             }
+            #[cfg(unix)]
+            Event::TextInput { text, .. } if text == "W" => {
+                rustnative_tui::guard::restore();
+                println!("AWAY");
+                unread(Duration::from_millis(500));
+                self.text.push_str(&text);
+            }
             Event::TextInput { text, .. } if text == "D" => self.fault = Fault::Duplicate,
             Event::TextInput { text, .. } => self.text.push_str(&text),
             Event::Click { target } if target == NodeId::from_key("boom") => {
@@ -749,6 +756,23 @@ fn a_contained_panic_leaves_the_terminal_raw() {
     assert!(terminal.wait_for("RESULT ok", WAIT), "{}", terminal.screen.text());
     assert_restored(&terminal);
     assert_same_mode(&terminal);
+}
+
+// The review of L6-F1's repair: what was typed while the terminal was given back
+// was thrown away as it was taken again, the start of a paste too.
+#[cfg(unix)]
+#[test]
+fn what_was_typed_while_the_terminal_was_given_back_is_read() {
+    let mut terminal = start(60, 16);
+    terminal.pump(Duration::from_millis(300));
+    terminal.send(b"W");
+    assert!(terminal.wait_for("AWAY", WAIT), "{}", terminal.screen.text());
+    terminal.send(b"xy");
+    assert!(terminal.wait_for("text [Wxy]", WAIT), "{}", terminal.screen.text());
+    terminal.send(&[0x03]);
+    assert!(terminal.wait_exit(WAIT).is_some());
+    assert_same_mode(&terminal);
+    assert_cooked(&terminal);
 }
 
 // L6-F1, P1: the panic hook gave the terminal back for a panic the

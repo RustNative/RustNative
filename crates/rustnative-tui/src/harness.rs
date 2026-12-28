@@ -78,9 +78,27 @@ struct State {
     focus: Option<bool>,
     /// Whether the terminal is given back.
     given_back: bool,
+    /// How often it was written to or waited on since.
+    misused: usize,
     /// How many stops [`Terminal::suspend`] made.
     stops: usize,
     name: String,
+}
+
+impl State {
+    /// Takes output in.
+    fn feed(&mut self, bytes: &[u8]) {
+        self.written.extend_from_slice(bytes);
+        // Trimmed in halves, so a write moves O(1) bytes amortized.
+        if self.written.len() > 2 * WRITTEN_LIMIT {
+            let excess = self.written.len() - WRITTEN_LIMIT;
+            self.written.drain(..excess);
+            self.dropped += excess;
+        }
+        self.emulator.feed(bytes);
+        let replies = self.emulator.take_replies();
+        self.input.extend(replies);
+    }
 }
 
 /// The most output [`SyntheticTerminal::take_written`] keeps between two
@@ -110,6 +128,7 @@ impl SyntheticTerminal {
                 dropped: 0,
                 focus: None,
                 given_back: false,
+                misused: 0,
                 stops: 0,
                 name: "synthetic".to_owned(),
             })),
@@ -144,6 +163,21 @@ impl SyntheticTerminal {
     #[must_use]
     pub fn is_given_back(&self) -> bool {
         self.state.lock().given_back
+    }
+
+    /// How many times the session wrote to the terminal, or waited on it,
+    /// while it was given back: what then stands on the shell's screen, or
+    /// waits for Enter.
+    #[must_use]
+    pub fn uses_while_given_back(&self) -> usize {
+        self.state.lock().misused
+    }
+
+    /// Takes what the terminal has sent and the session has not read, as
+    /// another program in front of it would.
+    #[must_use]
+    pub fn take_input(&self) -> Vec<u8> {
+        self.state.lock().input.drain(..).collect()
     }
 
     /// How many times the session stopped the process.
@@ -192,21 +226,14 @@ impl Terminal for SyntheticTerminal {
 
     fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
         let mut state = self.state.lock();
-        state.written.extend_from_slice(bytes);
-        // Trimmed in halves, so a write moves O(1) bytes amortized.
-        if state.written.len() > 2 * WRITTEN_LIMIT {
-            let excess = state.written.len() - WRITTEN_LIMIT;
-            state.written.drain(..excess);
-            state.dropped += excess;
-        }
-        state.emulator.feed(bytes);
-        let replies = state.emulator.take_replies();
-        state.input.extend(replies);
+        state.misused += usize::from(state.given_back);
+        state.feed(bytes);
         Ok(())
     }
 
     fn wait(&mut self, _timeout: Option<Duration>) -> io::Result<Readiness> {
         let mut state = self.state.lock();
+        state.misused += usize::from(state.given_back);
         Ok(Readiness {
             input: state.input.drain(..).collect(),
             focus: state.focus.take(),
@@ -226,12 +253,12 @@ impl Terminal for SyntheticTerminal {
     }
 
     fn restore(&mut self) {
-        if std::mem::replace(&mut self.state.lock().given_back, true) {
+        let mut state = self.state.lock();
+        if std::mem::replace(&mut state.given_back, true) {
             return;
         }
         for sequence in self.pushes.take_restore() {
-            // Memory: a write cannot fail.
-            drop(self.write(sequence.as_bytes()));
+            state.feed(sequence.as_bytes());
         }
     }
 

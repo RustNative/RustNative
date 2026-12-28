@@ -643,7 +643,9 @@ impl Terminal for ProcessTerminal {
     }
 
     /// Raw mode and non-blocking input, with restoration armed first, so a
-    /// failure from here on is restored.
+    /// failure from here on is restored. What was typed since the terminal
+    /// was given back is kept: cut out of a paste, its start would leave the
+    /// rest to be read as keys.
     fn retake(&mut self) -> io::Result<()> {
         let fd = self.tty.as_raw_fd();
         HOLD.arm();
@@ -654,7 +656,7 @@ impl Terminal for ProcessTerminal {
         }
         loop {
             // SAFETY: `fd` is open; `raw` is a complete termios.
-            match check(unsafe { libc::tcsetattr(fd, libc::TCSAFLUSH, &raw const self.raw) }) {
+            match check(unsafe { libc::tcsetattr(fd, libc::TCSADRAIN, &raw const self.raw) }) {
                 Ok(_) => return Ok(()),
                 // Continued into the background and stopped by `SIGTTOU`
                 // until the shell brought the process back.

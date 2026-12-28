@@ -460,6 +460,9 @@ impl<T: Terminal> Session<T> {
         if bytes.is_empty() {
             return;
         }
+        if !self.held() {
+            return;
+        }
         self.stats.bytes_written += bytes.len() as u64;
         if let Err(error) = self.terminal.write(bytes) {
             self.fail(SessionError::Io(error));
@@ -490,13 +493,18 @@ impl<T: Terminal> Session<T> {
     /// asked for: what gives the terminal back pops exactly what this
     /// recorded.
     fn push(&mut self, entry: Pushed) {
+        // Before it is recorded: what is recorded is popped.
+        if !self.held() {
+            return;
+        }
         if let Some(sequence) = self.terminal.pushes().record(entry) {
             self.write(sequence.as_bytes());
         }
     }
 
     /// Sets the modes a session runs in, on a terminal just taken or taken
-    /// again.
+    /// again; and asks it what it is while that is not known, for whoever
+    /// had it meanwhile may have read the answers.
     fn enter(&mut self) {
         self.entered = true;
         self.push(Pushed::Title);
@@ -520,6 +528,10 @@ impl<T: Terminal> Session<T> {
         // Giving the terminal back gave its title back too.
         self.titles.clear();
         self.encoder.invalidate();
+        if self.probe_until.is_some() {
+            self.probe_until = Some(self.now() + probe::deadline());
+            self.write(probe::questions().as_bytes());
+        }
     }
 
     /// Takes the terminal: the modes, the probe, the first size, the
@@ -531,11 +543,8 @@ impl<T: Terminal> Session<T> {
     fn begin(&mut self) {
         // It says itself where it listens, or why it does not.
         drop(self.app.enable_inspection_from_env());
+        self.probe_until = self.config.probe.then(|| self.now() + probe::deadline());
         self.enter();
-        if self.config.probe {
-            self.write(probe::questions().as_bytes());
-            self.probe_until = Some(self.now() + probe::deadline());
-        }
         self.app.set_motion_preference(self.motion);
         if let Some(locale) = self.locale.clone() {
             self.app.set_locale(locale);
@@ -653,6 +662,9 @@ impl<T: Terminal> Session<T> {
     /// One turn of the loop: wait (at most `limit`), handle what happened,
     /// run tasks, and write a frame if one is due.
     pub fn step(&mut self, limit: Option<Duration>) {
+        if !self.held() {
+            return;
+        }
         let timeout = match (self.next_timeout(), limit) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
@@ -708,7 +720,6 @@ impl<T: Terminal> Session<T> {
         }
         self.channel.expire_reads(Instant::now());
         self.pump();
-        self.reclaim();
         let outbox = self.channel.take_outbox();
         self.write(&outbox);
         if self.quit {
@@ -792,20 +803,26 @@ impl<T: Terminal> Session<T> {
     /// Takes the terminal again if it was given back while the run goes on:
     /// by the panic hook, which cannot know that the application catches a
     /// panic itself (`catch_unwind`, a foreign-function guard), or by the
-    /// application ([`crate::guard::restore`]). Asked wherever the session is
-    /// about to write or to wait, so no caller has to say what it caught;
-    /// everything is drawn again, over what was written meanwhile.
-    fn reclaim(&mut self) {
-        if self.quit || !self.entered || self.terminal.is_held() {
-            return;
+    /// application ([`crate::guard::restore`]). Every write, every push and
+    /// every wait asks this first, so no caller has to say what it caught;
+    /// everything is drawn again, over what was written meanwhile. Returns
+    /// whether the session holds the terminal: not once the run has ended,
+    /// or if it could not be taken.
+    fn held(&mut self) -> bool {
+        if self.terminal.is_held() {
+            return true;
+        }
+        if self.quit || !self.entered {
+            return false;
         }
         if let Err(error) = self.terminal.retake() {
             self.fail(SessionError::Io(error));
-            return;
+            return false;
         }
         self.enter();
         self.full_redraw = true;
         self.dirty = true;
+        true
     }
 
     /// Reports `transition` to the application, which saves its state
@@ -1179,7 +1196,6 @@ impl<T: Terminal> Session<T> {
         }
         // It can ask for the end too.
         self.answer_quit();
-        self.reclaim();
     }
 
     /// The steps of a frame, each inside the panic boundary of the window
@@ -1195,8 +1211,6 @@ impl<T: Terminal> Session<T> {
     }
 
     fn draw(&mut self) {
-        // What was rendered for this frame may have panicked and caught it.
-        self.reclaim();
         let now = self.now();
         let (columns, rows) = self.terminal.size();
         if self.shown.columns() != columns || self.shown.rows() != rows {
@@ -1289,11 +1303,13 @@ impl<T: Terminal> Session<T> {
             self.encoder.raw(seq::END_SYNC);
         }
         let bytes = self.encoder.take();
-        self.write(&bytes);
         self.cursor = cursor;
         self.shown = next;
+        // Before the write: a terminal that was given back while this frame
+        // was made is taken again there, and the next frame is whole.
         self.full_redraw = false;
         self.dirty = false;
+        self.write(&bytes);
         self.last_frame = Some(now);
         self.stats.frames += 1;
         rustnative_core::perf::frame();
@@ -2347,6 +2363,7 @@ mod tests {
     use crate::encode::seq;
     use crate::fault::{self, Step};
     use crate::harness::SyntheticTerminal;
+    use crate::probe::ClipboardSupport;
     use crate::services::Channel;
     use crate::term::{Pushes, Readiness, Signal, Terminal, Waker};
 
@@ -2554,15 +2571,20 @@ mod tests {
     struct GivesBack {
         terminal: SyntheticTerminal,
         at: Option<Moment>,
+        typed: usize,
     }
 
     /// Where an application's own code runs in the loop's turn.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     enum Moment {
+        /// In answer to the first size, as the run begins.
+        Start,
         /// In answer to an event, before a frame.
         Update,
         /// In the render a frame begins with.
         Render,
+        /// In that of a later frame, which draws only what changed.
+        Later,
         /// In the render that a frame's own layout asks for, after it.
         LaidOut,
         /// There too, and the render then panics: that frame is not drawn.
@@ -2570,6 +2592,10 @@ mod tests {
     }
 
     impl GivesBack {
+        fn at(terminal: &SyntheticTerminal, at: Option<Moment>) -> Self {
+            Self { terminal: terminal.clone(), at, typed: 0 }
+        }
+
         fn reached(&mut self, moment: Moment) {
             if self.at == Some(moment) {
                 self.at = None;
@@ -2582,17 +2608,21 @@ mod tests {
         type Props = ();
         type Message = ();
         fn new((): ()) -> Self {
-            Self { terminal: SyntheticTerminal::new(1, 1, Answers::silent()), at: None }
+            Self::at(&SyntheticTerminal::new(1, 1, Answers::silent()), None)
         }
         fn props(&self) -> &() {
             &()
         }
         fn set_props(&mut self, (): ()) {}
         fn view(&self) -> Node {
-            Node::label("kept", "it goes on")
+            let typed = Node::label("typed", format!("typed {}", self.typed));
+            Node::column("root", [Node::label("kept", "it goes on"), typed])
         }
         fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
             self.reached(Moment::Render);
+            if self.typed > 0 {
+                self.reached(Moment::Later);
+            }
             if context.container_classes("kept").is_some() {
                 self.reached(Moment::LaidOut);
                 if self.at == Some(Moment::Failing) {
@@ -2603,8 +2633,13 @@ mod tests {
             self.view()
         }
         fn update(&mut self, event: Event) {
-            if matches!(event, Event::TextInput { .. }) {
-                self.reached(Moment::Update);
+            match event {
+                Event::WindowResized { .. } => self.reached(Moment::Start),
+                Event::TextInput { .. } => {
+                    self.typed += 1;
+                    self.reached(Moment::Update);
+                }
+                _ => {}
             }
         }
     }
@@ -2617,12 +2652,20 @@ mod tests {
         fuse: Rc<RefCell<Option<&'static str>>>,
         lasting: bool,
         panics: Rc<Cell<usize>>,
+        /// Whether it cannot be taken again.
+        refuses: bool,
     }
 
     impl Breaking {
         fn new(inner: &SyntheticTerminal, fuse: &'static str) -> Self {
             let fuse = Rc::new(RefCell::new(Some(fuse)));
-            Self { inner: inner.clone(), fuse, lasting: false, panics: Rc::default() }
+            Self {
+                inner: inner.clone(),
+                fuse,
+                lasting: false,
+                panics: Rc::default(),
+                refuses: false,
+            }
         }
     }
 
@@ -2660,7 +2703,9 @@ mod tests {
             self.inner.is_held()
         }
         fn retake(&mut self) -> io::Result<()> {
-            self.inner.retake()
+            // Armed first, as the process's own is.
+            self.inner.retake()?;
+            if self.refuses { Err(io::Error::other("the terminal is gone")) } else { Ok(()) }
         }
     }
 
@@ -2717,25 +2762,30 @@ mod tests {
         assert_eq!(session.next_timeout(), None);
     }
 
-    // L6-F1, P1: wherever the application's code runs, the turn that gave
-    // the terminal back ends with it taken again, and no frame was drawn on
-    // the screen it was given back to.
+    // L6-F1, P1: wherever the application's code gives the terminal back, the
+    // session takes it again before it writes to it or waits on it.
     #[test]
-    fn a_turn_never_ends_on_a_terminal_that_was_given_back() {
-        for moment in [Moment::Update, Moment::Render, Moment::LaidOut, Moment::Failing] {
+    fn a_terminal_that_was_given_back_is_neither_written_to_nor_waited_on() {
+        for moment in [
+            Moment::Start,
+            Moment::Update,
+            Moment::Render,
+            Moment::Later,
+            Moment::LaidOut,
+            Moment::Failing,
+        ] {
             let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
             let store = Store::new(Write::Take);
-            let root = GivesBack { terminal: terminal.clone(), at: Some(moment) };
+            let root = GivesBack::at(&terminal, Some(moment));
             let mut session = session(terminal.clone(), root, &store, false);
             session.application_mut().set_panic_policy(PanicPolicy::ReportAndContinue);
             session.start();
             for _ in 0..2 {
                 turn(&mut session);
-                assert!(!terminal.is_given_back(), "{moment:?}");
                 terminal.send(b"x");
             }
             turn(&mut session);
-            assert!(!terminal.is_given_back(), "{moment:?}");
+            assert_eq!(terminal.uses_while_given_back(), 0, "{moment:?}");
             terminal.with_emulator(|emulator| {
                 assert!(emulator.on_alternate_screen(), "{moment:?}");
                 assert!(emulator.screen().text().contains("it goes on"), "{moment:?}");
@@ -2744,6 +2794,87 @@ mod tests {
             session.finish().expect("the final save");
             assert!(terminal.is_given_back(), "{moment:?}: given back at the end");
         }
+    }
+
+    // The review of the repair above: one read can hold several events, and
+    // the answer after the key that gave the terminal back pushed the kitty
+    // flags onto the shell's stack.
+    #[test]
+    fn an_event_after_the_one_that_gave_the_terminal_back_finds_it_taken() {
+        let terminal = kitty();
+        let store = Store::new(Write::Take);
+        let root = GivesBack::at(&terminal, Some(Moment::Update));
+        let mut session = session(terminal.clone(), root, &store, false);
+        session.start();
+        turn(&mut session);
+        terminal.send(b"x\x1b[?0u");
+        turn(&mut session);
+        assert_eq!(terminal.uses_while_given_back(), 0);
+        assert!(!terminal.is_given_back());
+        assert_ne!(flags(&terminal), 2, "pushed");
+        session.finish().expect("the final save");
+        assert_eq!(flags(&terminal), 2, "popped: the entry before is on top");
+    }
+
+    // What is pushed is recorded, and what is recorded is popped: on a
+    // terminal that could not be taken again, the shell's own entry was.
+    #[test]
+    fn a_terminal_that_cannot_be_taken_again_keeps_the_entry_before() {
+        let terminal = kitty();
+        let store = Store::new(Write::Take);
+        let root = GivesBack::at(&terminal, Some(Moment::Update));
+        let refusing = Breaking { refuses: true, ..Breaking::new(&terminal, "never written") };
+        let mut session = session(refusing, root, &store, false);
+        session.start();
+        turn(&mut session);
+        terminal.send(b"x\x1b[?0u");
+        turn(&mut session);
+        assert!(matches!(session.take_failure(), Some(SessionError::Io(_))));
+        session.finish().expect("the final save");
+        assert_eq!(terminal.uses_while_given_back(), 0);
+        assert_eq!(flags(&terminal), 2, "nothing was pushed, so nothing is popped");
+        let main = terminal.with_emulator(|emulator| emulator.main_screen().text());
+        assert_eq!(main.trim(), "", "nor drawn beside the shell");
+    }
+
+    // What a service had queued is written after the event.
+    #[test]
+    fn a_copy_queued_as_the_terminal_was_given_back_goes_to_it_taken() {
+        let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Take);
+        let root = GivesBack::at(&terminal, Some(Moment::Update));
+        let mut session = session(terminal.clone(), root, &store, false);
+        session.start();
+        turn(&mut session);
+        let mut profile = session.profile().clone();
+        profile.clipboard = ClipboardSupport::Write;
+        session.channel().set_profile(profile);
+        assert!(session.channel().copy("copied"));
+        terminal.send(b"x");
+        turn(&mut session);
+        assert_eq!(terminal.uses_while_given_back(), 0);
+        assert_eq!(
+            terminal.with_emulator(|emulator| emulator.clipboard().map(str::to_owned)).as_deref(),
+            Some("copied")
+        );
+    }
+
+    // The same review: given back as the run began, whoever had the terminal
+    // read its answers, and the whole run went on as on one that has none.
+    #[test]
+    fn a_terminal_given_back_before_it_answered_is_asked_again() {
+        let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+        let store = Store::new(Write::Take);
+        let root = GivesBack::at(&terminal, Some(Moment::Start));
+        let mut session = session(terminal.clone(), root, &store, true);
+        session.start();
+        assert!(terminal.is_given_back() && session.is_probing());
+        drop(terminal.take_input());
+        turn(&mut session);
+        turn(&mut session);
+        assert_eq!(terminal.uses_while_given_back(), 0);
+        assert!(!session.is_probing(), "answered");
+        assert_eq!(session.profile().dark_background(), Some(true));
     }
 
     // `LANG=C.UTF-8`, a container's, was the locale `C`.

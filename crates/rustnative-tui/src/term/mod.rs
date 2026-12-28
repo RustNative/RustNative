@@ -192,8 +192,11 @@ impl Drop for Claim {
 
 impl Hold {
     /// Arms restoration: the state is saved, and the terminal is about to
-    /// change.
+    /// change. Not beside a give-back another thread is in the middle of:
+    /// that one would then put the old mode over the new one, and the
+    /// terminal look taken.
     fn arm(&self) {
+        self.settle();
         self.armed.store(true, Ordering::Release);
     }
 
@@ -227,7 +230,8 @@ impl Hold {
     }
 
     /// Waits for a give-back another thread is in the middle of, which
-    /// still uses the terminal's handles: called before they are closed.
+    /// still uses the terminal's handles: called before they are closed,
+    /// and before the terminal is taken again.
     fn settle(&self) {
         while self.restoring.load(Ordering::SeqCst) > 0 {
             std::thread::yield_now();
@@ -314,4 +318,45 @@ pub trait Terminal {
 /// manager), or it refuses raw mode or virtual-terminal processing.
 pub fn open() -> io::Result<ProcessTerminal> {
     ProcessTerminal::open()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+
+    use super::*;
+
+    // The review of L6-F1's repair: taken again beside a thread that was still
+    // giving it back, the terminal got the old mode last, and looked taken.
+    #[test]
+    fn a_terminal_is_taken_again_after_it_was_given_back_whole() {
+        let hold = Hold {
+            claimed: AtomicBool::new(false),
+            armed: AtomicBool::new(true),
+            restoring: AtomicU32::new(0),
+            pushes: Pushes::new(),
+        };
+        let (begun, was_begun) = mpsc::channel();
+        let (release, released) = mpsc::channel();
+        let (taken, was_taken) = mpsc::channel();
+        std::thread::scope(|scope| {
+            let hold = &hold;
+            scope.spawn(move || {
+                hold.give_back(|_| {
+                    begun.send(()).unwrap();
+                    released.recv().unwrap();
+                });
+            });
+            was_begun.recv().unwrap();
+            scope.spawn(move || {
+                hold.arm();
+                taken.send(()).unwrap();
+            });
+            let early = was_taken.recv_timeout(Duration::from_millis(200));
+            release.send(()).unwrap();
+            assert!(early.is_err(), "taken in the middle of a give-back");
+            was_taken.recv().unwrap();
+        });
+        assert!(hold.armed.load(Ordering::Acquire));
+    }
 }
