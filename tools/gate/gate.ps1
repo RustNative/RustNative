@@ -8,7 +8,7 @@
 # As for `gate.sh`, a test that needs a browser or Node.js fails without,
 # unless $env:GATE_WITHOUT names what there is none of ("browser", "node" or
 # both), and the summary then names what a test run did not prove.
-# Exits with cargo's exit code.
+# Exits with cargo's exit code, or with 127 where cargo did not start.
 # No param() block: a declared parameter makes PowerShell bind `--` itself
 # and drop it, and cargo needs it to reach the test binary.
 $name, $cargoArgs = $args[0], @($args | Select-Object -Skip 1)
@@ -31,6 +31,9 @@ Set-Location (Split-Path -Parent (Split-Path -Parent $PSScriptRoot))
 $out = if ($env:GATE_OUT) { $env:GATE_OUT } else { "target\gate" }
 New-Item -ItemType Directory -Force $out | Out-Null
 $log = Join-Path $out "$name.log"
+# A command that is not found sets no exit code: an empty one is 0 to `exit`, and
+# a session can still have that of an older program.
+$global:LASTEXITCODE = 127
 # Windows PowerShell wraps each stderr line of a native command in an
 # error record ("cargo.exe : error: ...") and `*>` writes UTF-16; each
 # record's own line (its TargetObject) and UTF-8 keep the log readable and

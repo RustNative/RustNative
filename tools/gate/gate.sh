@@ -66,6 +66,17 @@ FAKE
     done
     gate nothing "" > /dev/null
     [ $? = 2 ] || { echo "GATE_WITHOUT=nothing is taken"; return 1; }
+    # The one in PowerShell, on a machine without cargo.
+    local shell tried=
+    for shell in pwsh powershell; do
+        shell="$(command -v "$shell")" || continue
+        said="$(PATH="$folder/none" GATE_OUT="$folder/out" "$shell" -NoProfile -ExecutionPolicy Bypass \
+            -File tools/gate/gate.ps1 no-cargo test 2>&1)" &&
+            { echo "gate.ps1 is green without cargo: $said"; return 1; }
+        [[ "$said" == *"exit=127 "* ]] || { echo "gate.ps1 failed for another reason: $said"; return 1; }
+        tried=1
+    done
+    [ -n "$tried" ] || echo "gate.ps1 not tried: no PowerShell here"
     echo "gate self-test: ok"
 }
 if [ "$mode" = --self-test ]; then
