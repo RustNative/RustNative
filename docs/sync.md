@@ -520,6 +520,12 @@ Application::new(RemoteView::new(client), window)
 `Channel` (publish and subscribe) and `Presence` (join, heartbeat, leave,
 and members) are service contracts. `LocalHub` implements both in
 process. A member whose heartbeats stop is dropped after the timeout.
+Whenever a topic's members change, by a join, a leave, or a member that went
+silent, `LocalHub` publishes all of them on the channel `presence:<topic>`.
+It notices the silent ones by a task on the tokio runtime `join` was called
+on; joined outside a runtime, they go when somebody asks for the members.
+A heartbeat does not bring back a member that was dropped, a laptop that
+slept for example: it has to join again.
 
 ## Device desired state
 
