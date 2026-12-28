@@ -52,7 +52,12 @@ pub struct Failure {
 pub(crate) struct BoundaryState {
     pub(crate) policy: SupervisionPolicy,
     pub(crate) failure: Option<Failure>,
+    /// All of them, which tells one restart from the next.
     pub(crate) failures: u32,
+    /// Those close together, which the policy counts.
+    pub(crate) close: u32,
+    /// When the subtree that is shown was built, on the scheduler's clock.
+    pub(crate) built: Option<Duration>,
     pub(crate) retry: Option<Duration>,
 }
 

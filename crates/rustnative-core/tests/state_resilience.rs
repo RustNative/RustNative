@@ -321,6 +321,41 @@ fn an_event_handler_failure_is_contained_and_retried_by_hand() {
     assert_eq!(labels(&tree), ["News", "0"], "fresh state after the retry");
 }
 
+// Durable review D2, one step beside: a subtree that failed twice in a year
+// was given up as one that failed twice in a second.
+#[test]
+fn a_subtrees_failures_are_forgotten_after_it_stood_for_long() {
+    quiet();
+    CRASH_ON_RENDER.with(|crash| crash.set(false));
+    // How long the second of three subtrees stands, and whether it is rebuilt.
+    for (seconds, rebuilt) in [(59, false), (61, true)] {
+        let executor = ManualExecutor::new();
+        let policy = SupervisionPolicy::RestartWithBackoff {
+            initial: Duration::from_millis(10),
+            max: Duration::from_millis(10),
+            attempts: 1,
+        };
+        let mut tree = tree(Screen::new(ScreenProps(policy)), &executor);
+        let mut explodes = |stands: u64| {
+            executor.advance(Duration::from_secs(stands));
+            tree.pump_tasks();
+            let explode = find(&tree, "explode");
+            assert!(tree.dispatch(Event::Click { target: explode }));
+            executor.run_until_stalled();
+            executor.advance(Duration::from_millis(10));
+            tree.pump_tasks();
+            labels(&tree)[1] == "0"
+        };
+        assert!(explodes(0), "its one restart");
+        assert_eq!(explodes(seconds), rebuilt, "it stood for {seconds} s");
+        if rebuilt {
+            assert!(!explodes(0), "two failures close together");
+        }
+        let attempts = tree.take_failures().into_iter().map(|failure| failure.attempt);
+        assert!(attempts.eq(1..=if rebuilt { 3 } else { 2 }), "each is reported by its number");
+    }
+}
+
 #[test]
 fn a_failure_with_no_boundary_reaches_the_application() {
     struct Bare;

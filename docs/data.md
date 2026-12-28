@@ -80,7 +80,7 @@ A panic with no boundary above it still reaches the application's
 The same policies supervise tasks (`TaskScope::spawn_supervised`). A
 failure never cancels its siblings. A task that ran for longer than the
 longest delay, and than a minute, before it failed has all its attempts
-again; a boundary counts every failure of its subtree.
+again, and so has a boundary whose subtree stood for that long.
 
 ## Streams and off-thread preparation
 

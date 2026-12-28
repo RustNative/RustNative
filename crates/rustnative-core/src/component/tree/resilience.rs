@@ -4,6 +4,7 @@
 use std::any::TypeId;
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::Duration;
 
 use super::{ComponentEntry, ComponentTree, Failures, RenderCause};
 use crate::component::boundary::{BoundaryState, Failure};
@@ -26,6 +27,12 @@ pub(super) enum Called<R> {
 
 impl ComponentTree {
     pub(crate) fn register_boundary(&mut self, id: ComponentId, state: Rc<RefCell<BoundaryState>>) {
+        {
+            let mut state = state.borrow_mut();
+            if state.failure.is_none() && state.built.is_none() {
+                state.built = Some(self.scheduler.now());
+            }
+        }
         self.boundaries.insert(id, state);
     }
 
@@ -88,7 +95,16 @@ impl ComponentTree {
         };
         let mut state = state.borrow_mut();
         state.failures = state.failures.saturating_add(1);
-        state.retry = state.policy.restart_delay(state.failures);
+        // As for a supervised task: a subtree that stood for long enough has
+        // all its restarts again.
+        let built = state.built.take();
+        let stood =
+            built.map_or(Duration::ZERO, |built| self.scheduler.now().saturating_sub(built));
+        if stood > state.policy.steady_after() {
+            state.close = 0;
+        }
+        state.close = state.close.saturating_add(1);
+        state.retry = state.policy.restart_delay(state.close);
         let failure = Failure { component, message, attempt: state.failures };
         if state.policy != SupervisionPolicy::Escalate {
             let went = self.removed.keys().copied();
