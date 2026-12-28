@@ -33,15 +33,11 @@ pub struct Element {
 }
 
 impl Element {
-    /// The element's name as written (`Column`, `ui::Card`).
+    /// The element's name as written (`Column`, `ui::Card`, `::ui::Card`).
     #[must_use]
     pub fn name_string(&self) -> String {
-        self.name
-            .segments
-            .iter()
-            .map(|segment| segment.ident.to_string())
-            .collect::<Vec<_>>()
-            .join("::")
+        let leading = if self.name.leading_colon.is_some() { "::" } else { "" };
+        format!("{leading}{}", crate::parse::path_string(&self.name))
     }
 
     /// The attribute named `name`, if written.

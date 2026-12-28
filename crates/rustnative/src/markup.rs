@@ -30,6 +30,8 @@ const FORMAT_MARKER: &str = "__rustnative_markup__!";
 pub struct MacroSite {
     /// Byte offset of the macro path's first character.
     pub start: usize,
+    /// Byte offset just past its `!`.
+    pub bang_end: usize,
     /// Byte offset just past the closing delimiter.
     pub end: usize,
     /// Byte offset just past the opening delimiter.
@@ -153,6 +155,7 @@ fn find_sites(tokens: TokenStream, name: &str, sites: &mut Vec<MacroSite>) {
             sites.push(MacroSite {
                 start: start_span.byte_range().start,
                 end: group.span_close().byte_range().end,
+                bang_end: tokens[index - 1].span().byte_range().end,
                 body_start: group.span_open().byte_range().end,
                 is_pattern: match within {
                     Within::Nothing => false,
@@ -370,6 +373,11 @@ fn compile_rsx(path: &Path, source: &str, wrapper: Option<&str>) -> Result<Strin
 pub fn format_file(path: &Path) -> Result<String> {
     let raw = std::fs::read_to_string(path)
         .map_err(|cause| Error::Io { what: format!("read {}", path.display()), cause })?;
+    format_text(path, &raw)
+}
+
+/// [`format_file`] over the text `raw` of the file at `path`.
+fn format_text(path: &Path, raw: &str) -> Result<String> {
     let source = raw.replace("\r\n", "\n");
     let formatted = if is_rsx(path) {
         format_rsx(path, &source)?
@@ -427,17 +435,41 @@ fn format_macro_calls(source: &str, name: &str, unwrap: bool) -> Result<String> 
             site.markup().map_err(|error| Error::Usage(format!("line {}: {error}", site.line)))?;
         // Copied with the text up to the next one.
         let Ok(markup) = markup else { continue };
-        let line_start = source[..site.start].rfind('\n').map_or(0, |index| index + 1);
-        let indent = source[line_start..site.start].chars().take_while(|c| *c == ' ').count();
         out.push_str(&source[cursor..site.start]);
+        // The line as written so far: an earlier call may end on it.
+        let line = out[out.rfind('\n').map_or(0, |index| index + 1)..].to_owned();
+        let indent = line.chars().take_while(|c| *c == ' ').count();
         let body = site.body_start..site.end.saturating_sub(1);
         if unwrap {
-            let column = source[line_start..site.start].chars().count();
+            let column = line.chars().count();
             let markup = Markup { context: None, root: markup.root };
-            out.push_str(&format_markup_within(&markup, source, body, column.max(indent)));
+            let text = format_markup_within(&markup, source, body, column.max(indent));
+            out.push_str(&text);
+            // A `//` comment at its end would swallow what follows the markup.
+            let ends_in_line_comment = comments(&text).is_some_and(|all| {
+                all.last().is_some_and(|last| {
+                    last.text.starts_with("//") && last.end >= text.trim_end().len()
+                })
+            });
+            if ends_in_line_comment && !source[site.end..].starts_with('\n') {
+                let _ = write!(out, "\n{}", " ".repeat(indent));
+            }
         } else {
-            let prefix = &source[site.start
-                ..source[site.start..].find('!').map_or(site.start, |bang| site.start + bang + 1)];
+            let pad = " ".repeat(indent);
+            // Between the `!` and the delimiter only comments may stand.
+            let mut prefix = source[site.start..site.bang_end].to_owned();
+            let mut on_line_comment = false;
+            for comment in comments(&source[site.bang_end..site.body_start - 1]).unwrap_or_default()
+            {
+                if on_line_comment {
+                    prefix.push('\n');
+                    prefix.push_str(&pad);
+                } else {
+                    prefix.push(' ');
+                }
+                prefix.push_str(comment.text);
+                on_line_comment = comment.text.starts_with("//");
+            }
             let text = format_markup_within(&markup, source, body, indent + 4);
             // The delimiter the developer chose stays: `rsx!(…)` can head
             // a method chain where `rsx! {…}` cannot (L10-F18).
@@ -446,12 +478,13 @@ fn format_macro_calls(source: &str, name: &str, unwrap: bool) -> Result<String> 
                 Some(b']') => ("[", "]"),
                 _ => (" {", "}"),
             };
-            let _ = write!(
-                out,
-                "{prefix}{open}\n{}{text}\n{}{close}",
-                " ".repeat(indent + 4),
-                " ".repeat(indent)
-            );
+            // A `//` comment would swallow the delimiter.
+            let open = if on_line_comment {
+                format!("\n{pad}{}", open.trim_start())
+            } else {
+                open.to_owned()
+            };
+            let _ = write!(out, "{prefix}{open}\n{pad}    {text}\n{pad}{close}");
         }
         cursor = site.end;
     }
@@ -526,6 +559,9 @@ fn rustfmt(source: &str) -> Result<String> {
     }
     Ok(String::from_utf8_lossy(&output.stdout).replace("\r\n", "\n"))
 }
+
+#[cfg(test)]
+mod laws;
 
 #[cfg(test)]
 mod tests {
@@ -826,7 +862,7 @@ mod tests {
 }
 ";
 
-    fn comment_texts(source: &str) -> Vec<String> {
+    pub(super) fn comment_texts(source: &str) -> Vec<String> {
         let mut texts: Vec<String> = rustnative_markup::format::comments(source)
             .expect("tokenizes")
             .into_iter()
@@ -906,6 +942,23 @@ mod tests {
         assert_eq!(formatted, source);
     }
 
+    // Found by the formatter laws: the comment came to stand after the markup
+    // and took the rest of the line into it, so the file was refused.
+    #[test]
+    fn a_comment_at_the_end_of_markup_in_an_rsx_file_takes_nothing_after_it() {
+        for between in ["\n        // nothing yet\n    </Column>", "</ // nothing yet\n    Column>"]
+        {
+            let source =
+                format!("fn v() {{\n    let x = <Column key=\"root\">{between};\n    g(x);\n}}\n");
+            let rsx = scratch("ends.rsx", &source);
+            let once = format_file(&rsx).expect("formats");
+            assert_eq!(comment_texts(&once), comment_texts(&source), "{once}");
+            assert_eq!(meaning(&rsx, &once), meaning(&rsx, &source), "{once}");
+            std::fs::write(&rsx, &once).expect("write");
+            assert_eq!(format_file(&rsx).expect("formats again"), once);
+        }
+    }
+
     // L10-F1
     #[test]
     fn fmt_keeps_crlf_line_endings() {
@@ -983,7 +1036,7 @@ mod tests {
 
     /// What `text` means: its tokens, with every markup site replaced by
     /// what it lowers to (or the error it lowers to).
-    fn meaning(path: &Path, text: &str) -> String {
+    pub(super) fn meaning(path: &Path, text: &str) -> String {
         let text = text.replace("\r\n", "\n");
         let code =
             if is_rsx(path) { compile_rsx(path, &text, None).expect("compiles") } else { text };

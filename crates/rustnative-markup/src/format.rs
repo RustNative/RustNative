@@ -102,6 +102,9 @@ struct Formatter<'a> {
     out: String,
     /// The last line written opens a list, where no blank line is kept.
     at_open: bool,
+    /// Where `out` ended after its last `//` comment: while it still does,
+    /// nothing more fits on that line.
+    line_comment_end: Option<usize>,
 }
 
 impl<'a> Formatter<'a> {
@@ -121,7 +124,15 @@ impl<'a> Formatter<'a> {
             }
         }
         let taken = vec![false; comments.len()];
-        Self { source, tokens, comments, taken, out: String::new(), at_open: true }
+        Self {
+            source,
+            tokens,
+            comments,
+            taken,
+            out: String::new(),
+            at_open: true,
+            line_comment_end: None,
+        }
     }
 
     /// The source text of `span`; the comments inside it travel with it.
@@ -173,15 +184,24 @@ impl<'a> Formatter<'a> {
     }
 
     /// Writes every comment before `limit` at `indent`, each on its own
-    /// line unless it trailed code in the source.
+    /// line unless it trailed code in the source. Two that trailed different
+    /// lines can meet on one here (the code between them is written first):
+    /// after a `//` comment the next one starts a line, or it would be part
+    /// of that comment.
     fn flush(&mut self, limit: usize, indent: usize) {
         for comment in self.take(limit) {
-            if comment.trailing && !self.out.is_empty() && !self.out.ends_with('\n') {
+            let fits = !self.out.is_empty()
+                && !self.out.ends_with('\n')
+                && self.line_comment_end != Some(self.out.len());
+            if comment.trailing && fits {
                 self.out.push(' ');
             } else {
                 self.line(comment.start, indent);
             }
             self.out.push_str(comment.text);
+            if comment.text.starts_with("//") {
+                self.line_comment_end = Some(self.out.len());
+            }
         }
     }
 
@@ -222,66 +242,67 @@ impl<'a> Formatter<'a> {
         self.first_token(from, '{').and_then(|start| self.token_after(start)).map(|t| t.close)
     }
 
-    /// What is inside the braces around the expression at `span`, trimmed:
-    /// a comment beside the expression stays inside its braces.
-    fn braced(&mut self, span: Span) -> String {
+    /// What is inside the braces directly around the expression at `span`,
+    /// trimmed: a comment beside the expression stays inside its braces.
+    /// `None` when it stands in none of its own (`..base`).
+    fn braced(&mut self, span: Span) -> Option<String> {
         let range = span.byte_range();
-        let brace = self.tokens.iter().rev().find(|token| {
-            token.ch == Some('{') && token.start < range.start && token.close >= range.end
-        });
-        let Some(&brace) = brace else { return self.copy(span) };
+        let brace = self.token_before(range.start).filter(|token| token.ch == Some('{'))?;
         // From the `{` to the expression's end: comments before the
         // expression stay inside the braces; those after it are left to
         // `flush`, which writes them after the `}` (a line comment there
         // would otherwise swallow the brace).
         let inner = brace.end..range.end;
+        let text = self.source.get(inner.clone())?.trim_start().to_owned();
         for (comment, taken) in self.comments.iter().zip(&mut self.taken) {
             if comment.start >= inner.start && comment.end <= inner.end {
                 *taken = true;
             }
         }
-        self.source.get(inner).map_or_else(|| self.copy(span), |text| text.trim_start().to_owned())
+        Some(text)
     }
 
-    /// Where a child's own text begins.
-    fn start(&self, child: &Child) -> Option<usize> {
+    /// Where a child's own text begins; `end` is where what follows it does.
+    fn start(&self, child: &Child, end: usize) -> usize {
         match child {
-            Child::Element(element) => Some(start_of(element.open_span)),
+            Child::Element(element) => start_of(element.open_span),
             // A braced child, `if`, `match`, and `for` begin at the token
             // before what the tree records: the `{` or the keyword.
-            Child::Expr(expr) | Child::Match { expr, .. } => {
-                Some(self.token_before(start_of(expr.span())))
-            }
+            Child::Expr(expr) | Child::Match { expr, .. } => self.keyword(expr.span()),
+            Child::If(branch) => self.keyword(branch.cond.span()),
+            Child::For { pat, .. } => self.keyword(pat.span()),
+            // The tree records nothing of a fragment's own, which may be
+            // empty: its `</>` is the last thing before `end`, and its `<>`
+            // the last before its first child.
             Child::Fragment(children) => {
-                let inner = children.iter().find_map(|child| self.start(child))?;
-                // The fragment's own `<>`: the last `<` before its first
-                // child that a `>` follows directly.
-                self.tokens
-                    .windows(2)
-                    .rev()
-                    .find(|pair| {
-                        pair[0].start < inner
-                            && pair[0].ch == Some('<')
-                            && pair[1].ch == Some('>')
-                            && pair[1].start == pair[0].end
-                    })
-                    .map_or(Some(inner), |pair| Some(pair[0].start))
+                let close = self.last_token(end, '<').unwrap_or(end);
+                let first = children.iter().rev().fold(close, |at, child| self.start(child, at));
+                self.last_token(first, '<').unwrap_or(first)
             }
-            Child::If(branch) => Some(self.token_before(start_of(branch.cond.span()))),
-            Child::For { pat, .. } => Some(self.token_before(start_of(pat.span()))),
         }
     }
 
-    /// The start of the last token before `at` (or `at` when none is).
-    fn token_before(&self, at: usize) -> usize {
-        self.tokens.iter().rev().find(|token| token.start < at).map_or(at, |token| token.start)
+    /// The start of the token before the one at `span`.
+    fn keyword(&self, span: Span) -> usize {
+        let at = start_of(span);
+        self.token_before(at).map_or(at, |token| token.start)
+    }
+
+    /// The last token before `at`.
+    fn token_before(&self, at: usize) -> Option<Token> {
+        let index = self.tokens.partition_point(|token| token.start < at);
+        self.tokens.get(index.checked_sub(1)?).copied()
     }
 
     fn attr_text(&mut self, name: &str, value: &AttrValue) -> String {
         match value {
             AttrValue::Flag => name.to_owned(),
             AttrValue::Lit(lit) => format!("{name}={}", self.copy(lit.span())),
-            AttrValue::Expr(expr) => format!("{name}={{{}}}", self.braced(expr.span())),
+            AttrValue::Expr(expr) => {
+                let span = expr.span();
+                let text = self.braced(span).unwrap_or_else(|| self.copy(span));
+                format!("{name}={{{text}}}")
+            }
         }
     }
 
@@ -290,8 +311,9 @@ impl<'a> Formatter<'a> {
     // the text work to helpers that return before the next level starts,
     // so `MAX_DEPTH` levels fit a 2 MiB stack unoptimized (L2-F6).
     fn element(&mut self, element: &Element, indent: usize) {
-        self.open_tag(element, indent);
-        if element.children.is_empty() {
+        let closes_itself = self.closes_itself(element);
+        self.open_tag(element, closes_itself, indent);
+        if closes_itself {
             return;
         }
         self.at_open = true;
@@ -301,6 +323,22 @@ impl<'a> Formatter<'a> {
         self.close_tag(element, end, indent);
     }
 
+    /// Whether `element` is written `<… />`: nothing is between its tags. A
+    /// comment alone keeps them, or it would leave the element it is in.
+    #[inline(never)]
+    fn closes_itself(&self, element: &Element) -> bool {
+        let close = start_of(element.close_span);
+        let inside = || {
+            let end = self.last_token(close, '<')?;
+            Some(self.last_token(end, '>')?..end)
+        };
+        element.children.is_empty()
+            && (element.self_closing
+                || inside().is_none_or(|inside| {
+                    !self.comments.iter().any(|comment| inside.contains(&comment.start))
+                }))
+    }
+
     #[inline(never)]
     fn close_tag(&mut self, element: &Element, end: usize, indent: usize) {
         self.close(end, indent, &format!("</{}>", element.name_string()));
@@ -308,7 +346,7 @@ impl<'a> Formatter<'a> {
 
     /// The opening tag, attributes and all.
     #[inline(never)]
-    fn open_tag(&mut self, element: &Element, indent: usize) {
+    fn open_tag(&mut self, element: &Element, closes_itself: bool, indent: usize) {
         let name = element.name_string();
         let mut last_end =
             element.name.segments.last().map_or(start_of(element.open_span), |segment| {
@@ -325,17 +363,23 @@ impl<'a> Formatter<'a> {
             attrs.push((start_of(attr.name.span()), text));
         }
         for spread in &element.spreads {
-            let text = format!("..{{{}}}", self.copy(spread.span()));
-            last_end = last_end.max(spread.span().byte_range().end);
-            attrs.push((start_of(spread.span()), text));
+            let span = spread.span();
+            let text = self.braced(span).unwrap_or_else(|| self.copy(span));
+            last_end = last_end.max(span.byte_range().end);
+            // It begins at the first of its two dots.
+            let dots = self.last_token(start_of(span), '.').unwrap_or(start_of(span));
+            let start = self.token_before(dots).map_or(dots, |dot| dot.start);
+            attrs.push((start, format!("..{{{text}}}")));
         }
+        // As they were written, so that each keeps the comments beside it.
+        attrs.sort_by_key(|(start, _)| *start);
         // Where the opening tag ends: at its `/>`, or at its `>`.
         let tag_end = if element.self_closing {
             start_of(element.close_span)
         } else {
             self.first_token(last_end, '>').unwrap_or(last_end)
         };
-        let closing = if element.children.is_empty() { " />" } else { ">" };
+        let closing = if closes_itself { " />" } else { ">" };
         let texts: Vec<&str> = attrs.iter().map(|(_, text)| text.as_str()).collect();
         let one_line = if texts.is_empty() {
             format!("<{name}{closing}")
@@ -354,17 +398,19 @@ impl<'a> Formatter<'a> {
                 self.line(*start, indent + 4);
                 self.out.push_str(text);
             }
-            self.close(tag_end, indent, if element.children.is_empty() { "/>" } else { ">" });
+            self.close(tag_end, indent, if closes_itself { "/>" } else { ">" });
         }
     }
 
     /// Writes `children` at `indent`; `end` is where the list ends in the
     /// source (at its closing tag or brace).
     fn children(&mut self, children: &[Child], indent: usize, end: usize) {
-        for (index, child) in children.iter().enumerate() {
-            let next =
-                children[index + 1..].iter().find_map(|child| self.start(child)).unwrap_or(end);
-            let start = self.start(child).unwrap_or(next);
+        let mut starts = vec![end; children.len() + 1];
+        for (index, child) in children.iter().enumerate().rev() {
+            starts[index] = self.start(child, starts[index + 1]);
+        }
+        for (child, place) in children.iter().zip(starts.windows(2)) {
+            let (start, next) = (place[0], place[1]);
             self.flush(start, indent);
             self.line(start, indent);
             self.child(child, indent, next);
@@ -409,7 +455,7 @@ impl<'a> Formatter<'a> {
 
     #[inline(never)]
     fn expr_child(&mut self, expr: &syn::Expr) {
-        let text = self.braced(expr.span());
+        let text = self.braced(expr.span()).unwrap_or_else(|| self.copy(expr.span()));
         self.out.push('{');
         self.out.push_str(&text);
         self.out.push('}');
@@ -428,14 +474,20 @@ impl<'a> Formatter<'a> {
                 last = Some(comment);
             }
         }
-        let written = self.source.get(from..to).map(str::trim);
-        let (Some(last), Some(written)) = (last, written) else {
+        // Up to the comment where that is the last thing: its own spaces at
+        // the end are a part of it, and the line is over.
+        let ends = last.filter(|last| self.token_after(last.end).is_none_or(|at| at.start >= to));
+        let written = ends.map_or_else(
+            || self.source.get(from..to).map(str::trim),
+            |last| self.source.get(from..last.end).map(str::trim_start),
+        );
+        let (Some(_), Some(written)) = (last, written) else {
             self.out.push_str(plain);
             self.out.push(' ');
             return;
         };
         self.out.push_str(written);
-        if last.text.starts_with("//") && written.ends_with(last.text) {
+        if ends.is_some_and(|last| last.text.starts_with("//")) {
             // What follows would be part of the line comment.
             self.out.push('\n');
             self.out.push_str(&" ".repeat(indent));
@@ -472,16 +524,12 @@ impl<'a> Formatter<'a> {
         self.out.push_str(if before.starts_with("//") { &line } else { " " });
     }
 
-    /// Where the token that starts at `start` ends.
-    fn token_end(&self, start: usize) -> usize {
-        self.tokens.iter().find(|token| token.start == start).map_or(start, |token| token.end)
-    }
-
     /// Where the head that ends in `expr` begins and its block's `{` is:
     /// the bounds of [`Self::head`] for the keyword before `first`.
     fn head_bounds(&self, first: Span, expr: Span) -> (usize, usize) {
         let end = expr.byte_range().end;
-        let from = self.token_end(self.token_before(start_of(first)));
+        let start = start_of(first);
+        let from = self.token_before(start).map_or(start, |keyword| keyword.end);
         (from, self.first_token(end, '{').unwrap_or(end))
     }
 
@@ -513,21 +561,19 @@ impl<'a> Formatter<'a> {
             head_end = guard.span().byte_range().end;
         }
         let arrow = self.first_token(head_end, '>');
-        let to = arrow.map_or(head_end, |arrow| self.token_before(arrow));
+        let to = arrow.map_or(head_end, |arrow| {
+            self.token_before(arrow).map_or(arrow, |equals| equals.start)
+        });
         self.head(start, to, &plain, indent + 4);
         self.out.push_str("=> ");
-        // A braced body ends at its `}`; a bare one at the `,` before the
-        // next arm, or at that arm: a comment after the `,` is not its own.
-        arrow
-            .and_then(|arrow| self.token_after(arrow + 1))
-            .filter(|token| token.ch == Some('{') && token.start < arm_next)
-            .map_or_else(
-                || {
-                    let last = self.token_before(arm_next);
-                    if self.first_token(last, ',') == Some(last) { last } else { arm_next }
-                },
-                |token| token.close,
-            )
+        // A braced body ends at its `}`; a bare one at its last token, so that
+        // what is written above the next arm stays there.
+        match arrow.and_then(|arrow| self.token_after(arrow + 1)) {
+            Some(brace) if brace.ch == Some('{') => brace.close,
+            _ => self
+                .token_before(arm_next)
+                .map_or(arm_next, |last| if last.ch == Some(',') { last.start } else { last.end }),
+        }
     }
 
     /// `for pattern in expression `; returns where the body's `}` is.
@@ -556,7 +602,7 @@ impl<'a> Formatter<'a> {
         match branch.otherwise.as_deref() {
             None => {}
             Some(ElseBranch::If(next_if)) => {
-                let to = self.token_before(start_of(next_if.cond.span()));
+                let to = self.keyword(next_if.cond.span());
                 self.else_head(then_close + 1, to, indent);
                 self.if_child(next_if, indent, next);
             }

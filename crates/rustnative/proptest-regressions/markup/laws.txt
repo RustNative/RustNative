@@ -1,0 +1,9 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc e711d69c9f7a5985115da884fca87b72a633984d6ca26f7d69d3c002bc06635a # shrinks to source = "fn v() {\r\n\trsx! {in cx,<Row key=8><><><Größe key=8 on_press={|x|//\r\n// é🦀A 0  é\r\n// 日 🦀é é 0A \r\nx+1}..\r\n\r\nbase\r\n    /></\t></ \r\n \r\n\r\n\t>\r\n</Row>};\r\n}\r\n"
+cc 9baabb90f493224888a46bda29b15851db985e5f33568ed5f493c9243a57fd5e # shrinks to source = "fn v() {\nrsx!{in cx,<Column key=8><Column key=8>if a{if a{}else{<::ui::Card key=8/>}}</Column></Column>};\n}\n"
+cc 946cf6d2760a3f637e143f02c32a71b9ed7489c818ca2834612c26905071dced # shrinks to source = "fn v() {\r\n    let é = rsx!{in cx,<Row key=8>if a{}else if a{<Row key=8 width=8 gap={  move|x\r\n\r\n:\u{c}u32\r\n    ,\u{200e}y|{\r\nx;\r\n    y\r\n\r\n}}padding= true\u{200e}disabled hidden>match(S{a\t:\r\n\r\n// `{Q日🦀🦀\r\n1\u{c}}) \t/**/{1..=// trailing spaces  \r\n2=>{-\r\na }(a/* ! { <A> // \" */,&b)=>{},x\r\n    @1=>{\u{c}\"two\r\n   lines\"}}\u{200e}</Row>\t}</  Row>};\r\n}\r\n"
