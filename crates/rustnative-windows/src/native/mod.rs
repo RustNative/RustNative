@@ -102,6 +102,8 @@ mod virtual_list;
 #[cfg(test)]
 mod virtual_list_integration;
 pub(crate) mod win32;
+#[cfg(test)]
+mod window_events_integration;
 pub(crate) mod window_handles;
 
 pub(super) use app::{prepare, run_application};

@@ -1008,26 +1008,29 @@ fn window_proc_impl(delivered: &Delivered) -> LRESULT {
         }
         WM_SIZE => {
             with_runtime_when_free("WM_SIZE", hwnd, move |runtime| {
-                if wparam == SIZE_MINIMIZED as usize {
-                    input::window_minimized(runtime);
-                }
-                // Device pixels from Win32; the application hears logical ones.
-                let dpi = super::dpi::dpi_of(hwnd);
-                let logical = |value: u16| {
-                    u32::try_from(super::dpi::to_logical(i32::from(value), dpi)).unwrap_or(0)
-                };
-                let size = rustnative_core::Size::new(
-                    logical(super::util::loword_signed(lparam)),
-                    logical(super::util::hiword_signed(lparam)),
-                );
                 let window = runtime.window_id;
-                // A snap is a new size and nothing else; a minimized window
-                // keeps the mode it comes back to.
-                if wparam != SIZE_MINIMIZED as usize {
+                let minimized = wparam == SIZE_MINIMIZED as usize;
+                if minimized {
+                    // Its size is 0 by 0, which is no size to lay out for or
+                    // to tell: it comes back with the one it had, and with
+                    // its mode.
+                    input::window_minimized(runtime);
+                } else {
+                    // A snap is a new size and nothing else. Before the
+                    // resize is told, which renders the window.
                     super::host_traits::sync_window_mode(runtime);
-                }
-                if !runtime.dispatch_or_quit(Event::WindowResized { window, size }) {
-                    return;
+                    // Device pixels from Win32; the application hears logical ones.
+                    let dpi = super::dpi::dpi_of(hwnd);
+                    let logical = |value: u16| {
+                        u32::try_from(super::dpi::to_logical(i32::from(value), dpi)).unwrap_or(0)
+                    };
+                    let size = rustnative_core::Size::new(
+                        logical(super::util::loword_signed(lparam)),
+                        logical(super::util::hiword_signed(lparam)),
+                    );
+                    if !runtime.dispatch_or_quit(Event::WindowResized { window, size }) {
+                        return;
+                    }
                 }
                 // `wParam` for `WM_SIZE` documents its resize-type flag
                 // (`SIZE_MINIMIZED` = 1, `SIZE_MAXIMIZED` = 2, ...) as a
@@ -1041,7 +1044,9 @@ fn window_proc_impl(delivered: &Delivered) -> LRESULT {
                     2 => rustnative_core::WindowPresentation::Maximized,
                     _ => rustnative_core::WindowPresentation::Normal,
                 };
-                if runtime.dispatch_or_quit(Event::WindowStateChanged { window, state }) {
+                if runtime.dispatch_or_quit(Event::WindowStateChanged { window, state })
+                    && !minimized
+                {
                     runtime.relayout();
                 }
             });
@@ -1049,6 +1054,10 @@ fn window_proc_impl(delivered: &Delivered) -> LRESULT {
         }
         WM_MOVE => {
             with_runtime_when_free("WM_MOVE", hwnd, move |runtime| {
+                // Off the screen while it is minimized, which is no place.
+                if super::util::is_minimized(hwnd) {
+                    return;
+                }
                 // `WM_MOVE`'s `lParam` packs the window's signed x/y
                 // position (negative on a multi-monitor setup with a
                 // monitor to the left of/above the primary one) as two

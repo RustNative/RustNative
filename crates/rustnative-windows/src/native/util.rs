@@ -14,7 +14,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild,
-    IsWindow, KillTimer, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW,
+    IsIconic, IsWindow, KillTimer, MB_ICONERROR, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW,
     PostQuitMessage,
 };
 
@@ -79,6 +79,13 @@ pub(crate) fn window_text(hwnd: HWND) -> String {
 pub(crate) fn is_window(hwnd: HWND) -> bool {
     // SAFETY: any handle value may be asked about.
     unsafe { IsWindow(hwnd) != 0 }
+}
+
+/// Whether `hwnd` is reduced to its button on the taskbar. Windows says then
+/// that it has no size, and is far off the screen.
+pub(crate) fn is_minimized(hwnd: HWND) -> bool {
+    // SAFETY: any handle value may be asked about.
+    unsafe { IsIconic(hwnd) != 0 }
 }
 
 /// The window of this thread that has the keyboard; null when none has.

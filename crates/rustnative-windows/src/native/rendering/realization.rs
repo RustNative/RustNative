@@ -50,7 +50,7 @@ use super::super::measure::WindowsIntrinsicMeasurer;
 use super::super::registry::{NativeObject, NativeObjectRegistry};
 use super::super::user_data::BackgroundColorSlot;
 use super::super::util::{
-    client_rect, enable_window, focus_window, focused_window, invalidate, within,
+    client_rect, enable_window, focus_window, focused_window, invalidate, is_minimized, within,
 };
 use super::super::win32::{best_effort, informational};
 use super::accessibility::AccessibilityBridge;
@@ -119,6 +119,9 @@ pub(crate) struct Renderer {
     /// The DPI the current layout was applied at (`crate::native::dpi`):
     /// layout is logical, native geometry is this many dots per 96.
     scale_dpi: u32,
+    /// The width and height of the client area last laid out in, in device
+    /// pixels: a minimized window has none, and comes back with what it had.
+    client: (i32, i32),
     /// Set when the system settings styles follow changed.
     restyle_all: bool,
     /// Surface size changes not yet reported (see
@@ -178,6 +181,7 @@ impl Renderer {
             surface_sizes: HashMap::new(),
             dpi: None,
             scale_dpi: crate::native::dpi::BASELINE_DPI,
+            client: (0, 0),
             restyle_all: false,
             surface_changes: Vec::new(),
             accessibility: AccessibilityBridge::default(),
@@ -315,13 +319,15 @@ impl Renderer {
     /// Destroys every native object and forgets the realized tree, so the
     /// next render builds the window's content from nothing rather than
     /// diffing against a half-applied one (L6-F23, the L6-F2 shape). Keeps
-    /// what belongs to the window rather than to its content: its DPI.
+    /// what belongs to the window rather than to its content: its DPI and its
+    /// size.
     pub(crate) fn start_over(&mut self) {
         // Windows the application lent are handed back first: dropping the
         // registry destroys containers, and with them anything still
         // parented inside.
         self.registry.release_what_outlives_the_window();
-        let fresh = Self { dpi: self.dpi, scale_dpi: self.scale_dpi, ..Self::new() };
+        let (dpi, scale_dpi, client) = (self.dpi, self.scale_dpi, self.client);
+        let fresh = Self { dpi, scale_dpi, client, ..Self::new() };
         // Dropping the old renderer's registry destroys its windows.
         *self = fresh;
     }
@@ -345,21 +351,24 @@ impl Renderer {
         let read_client_rect = client_rect(window);
         // Best effort: a zeroed `RECT` lays the tree out at zero size,
         // which is the correct result for a window with no client area
-        // (minimized, or mid-destruction) and self-corrects on the next
-        // `WM_SIZE`.
+        // (mid-destruction) and self-corrects on the next `WM_SIZE`.
         best_effort(
             read_client_rect.is_some(),
             "GetClientRect(window)",
             "layout falls back to a zero-size client",
         );
-        let client = read_client_rect.unwrap_or_default();
+        if !is_minimized(window) {
+            let client = read_client_rect.unwrap_or_default();
+            self.client = (client.right - client.left, client.bottom - client.top);
+        }
+        let (width, height) = self.client;
 
         // Win32 reports device pixels; layout runs in logical ones.
         let dpi = crate::native::dpi::dpi_of(window);
         self.set_scale_dpi(dpi);
         let size = Size::new(
-            dimension_to_u32(crate::native::dpi::to_logical(client.right - client.left, dpi)),
-            dimension_to_u32(crate::native::dpi::to_logical(client.bottom - client.top, dpi)),
+            dimension_to_u32(crate::native::dpi::to_logical(width, dpi)),
+            dimension_to_u32(crate::native::dpi::to_logical(height, dpi)),
         );
         let measurer =
             WindowsIntrinsicMeasurer { window, text_scale: self.styles.text_scale(), dpi };
