@@ -96,8 +96,13 @@ fn incompatible(wanted: &[String], backends: &[String], framework: &str) -> Opti
             missing.join(", ")
         ));
     }
-    (!version_matches(framework, FRAMEWORK_VERSION))
-        .then(|| format!("it works with framework {framework}; this is {FRAMEWORK_VERSION}"))
+    match version_matches(framework, FRAMEWORK_VERSION) {
+        Ok(true) => None,
+        Ok(false) => {
+            Some(format!("it works with framework {framework}; this is {FRAMEWORK_VERSION}"))
+        }
+        Err(error) => Some(format!("its framework range cannot be read: {error}")),
+    }
 }
 
 /// `manifest` (a `Cargo.toml`) with the dependency `name = value` first in
@@ -342,5 +347,16 @@ mod tests {
         let why = incompatible(&names(&["linux", "android"]), &package, ">=0.1").unwrap();
         assert!(why.contains("no code for the android backend"), "{why}");
         assert_eq!(project_backends(None), [std::env::consts::OS]);
+    }
+
+    // L5-F5: `>=x` was read as `>=0`, and the package was added.
+    #[test]
+    fn a_framework_range_that_cannot_be_read_is_said_before_anything_is_added() {
+        let why = |range| incompatible(&[], &[], range);
+        assert_eq!(why(">=0.1, <0.2"), None);
+        for range in [">=x", "^x", ""] {
+            let why = why(range).unwrap_or_default();
+            assert!(why.contains(&format!("{range:?}")), "{range:?}: {why}");
+        }
     }
 }

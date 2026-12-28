@@ -108,6 +108,9 @@ release notes say so.
 ## Capability packages
 
 A capability package declares the framework versions it works with
-(`framework = ">=0.1, <0.2"`). Installing a package outside its range
-fails with the reason (`PackageError::Framework`), and so does `rustnative
-add`. A package never breaks at run time because of a framework upgrade.
+(`framework = ">=0.1, <0.2"`, which means what it means in a
+`Cargo.toml`). Installing a package outside its range fails with the
+reason (`PackageError::Framework`), and so does `rustnative add`; a
+range that cannot be read (`>=x`, `0.1.x`, an empty part) is refused as
+well (`PackageError::Unreadable`), never taken for some other one. A
+package never breaks at run time because of a framework upgrade.

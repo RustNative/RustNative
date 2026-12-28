@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use proc_macro2::{TokenStream, TokenTree};
+use rustnative_core::package::version_matches;
 use syn::visit::Visit;
 
 use crate::error::{Error, Result};
@@ -422,18 +423,34 @@ fn logical_insets(text: &str, path: &Path, src_root: &Path) -> Rewrite {
     Rewrite { text: edited, edits, manual }
 }
 
+/// The codemods newer than the version `from`.
+fn newer_than(from: &str) -> Result<Vec<&'static Codemod>> {
+    let refused = |_| {
+        Error::Usage(format!("cannot upgrade from {from:?}: it is one to three numbers, as 0.1.0"))
+    };
+    // As a version first: `>{from}` is also a range when `from` is `=0.1` or
+    // `0.1, <0.2`.
+    version_matches(">=0", from).map_err(refused)?;
+    // From 0.1 is from 0.1.0: `>0.1` begins at 0.2.0, and would pass over what
+    // changed in 0.1.1.
+    let missing = 2_usize.saturating_sub(from.matches('.').count());
+    let newer = format!(">{from}{}", ".0".repeat(missing));
+    let mut due = Vec::new();
+    for codemod in CODEMODS {
+        if version_matches(&newer, codemod.release).map_err(refused)? {
+            due.push(codemod);
+        }
+    }
+    Ok(due)
+}
+
 /// Runs every codemod newer than `from` over the project's `.rs` files.
 ///
 /// # Errors
 ///
-/// A file cannot be read or written.
+/// `from` is not a version, or a file cannot be read or written.
 pub fn run(root: &Path, from: &str, dry_run: bool) -> Result<()> {
-    let due: Vec<&Codemod> = CODEMODS
-        .iter()
-        .filter(|codemod| {
-            rustnative_core::package::version_matches(&format!(">{from}"), codemod.release)
-        })
-        .collect();
+    let due = newer_than(from)?;
     if due.is_empty() {
         println!("upgrade: nothing to do from {from}");
         return Ok(());
@@ -564,5 +581,21 @@ mod tests {
         let broken =
             logical_insets("fn f() { <Label EdgeInsets", Path::new("src/v.rsx"), Path::new("src"));
         assert_eq!((broken.edits, broken.manual.len()), (0, 1));
+    }
+
+    // L5-F5: a version that is none was read as 0, and every codemod ran.
+    #[test]
+    fn an_upgrade_from_what_is_no_version_is_refused() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/codemod-corpus");
+        for from in ["banana", "", "0.x", "0.1.0-rc.1", "0.1, <0.2", "=0.1"] {
+            let refused = run(&root, from, true);
+            assert!(matches!(refused, Err(Error::Usage(_))), "{from:?}: {refused:?}");
+        }
+        assert!(run(&root, "0.1.0", true).is_ok());
+        // 0 is 0.0.0, and not the whole series 0.x.
+        for (from, due) in [("0", 1), ("0.0", 1), ("0.0.9", 1), ("0.1", 0), ("0.1.0", 0)] {
+            let found = newer_than(from).unwrap();
+            assert_eq!(found.iter().filter(|it| it.release == "0.1.0").count(), due, "{from}");
+        }
     }
 }

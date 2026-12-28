@@ -452,8 +452,8 @@ runtime check and a fallback or a capability answer.
   levels, Linux distributions) **[Partial]**. E5 elsewhere.
 
 **CMP-8 — Capability packages declare their framework range.** A package
-outside its range fails to install with `PackageError::Framework`, never at
-run time.
+outside its range fails to install with `PackageError::Framework`, and one
+whose range cannot be read with `PackageError::Unreadable`, never at run time.
 - *Enforcement:* E1/E3 **[Enforced]**.
 
 ---
