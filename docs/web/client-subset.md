@@ -57,6 +57,9 @@ serialized with serde's defaults.
 | `message` | no | `fn message(&mut self, message: M, fx: &mut Effects<M>)`, for effect replies |
 | `init` | no | `fn init(&mut self, fx: &mut Effects<M>)`, once when the component mounts |
 
+The state type is the one with both a `view` and an `update`; a module with
+two such types is refused.
+
 Other structs, enums, free functions and inherent methods in the module are
 translated too, so helpers can be factored out as usual. A name means what
 its path says: `super::Item` is not the module's own `Item`, and two server

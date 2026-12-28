@@ -1241,65 +1241,79 @@ fn shape(items: &[syn::Item], state: &str) -> String {
     rustnative_style::web::class_name("", &text)
 }
 
+/// The state type, the one whose inherent methods are `view` and `update`,
+/// and the message type `M` of its `update`'s `&mut Effects<M>` (web
+/// review 14).
+fn state_type(items: &[syn::Item], span: Span) -> Result<(String, syn::Type), syn::Error> {
+    // Each type's inherent methods, in the order they are written.
+    let mut types: Vec<(String, Vec<&syn::Signature>)> = Vec::new();
+    for item in items {
+        let syn::Item::Impl(item) = item else { continue };
+        let (None, syn::Type::Path(ty)) = (&item.trait_, &*item.self_ty) else { continue };
+        let name = crate::ty::last_segment(&ty.path);
+        let methods = item.items.iter().filter_map(|item| match item {
+            syn::ImplItem::Fn(function) => Some(&function.sig),
+            _ => None,
+        });
+        match types.iter_mut().find(|(known, _)| *known == name) {
+            Some((_, known)) => known.extend(methods),
+            None => types.push((name, methods.collect())),
+        }
+    }
+    let method = |methods: &[&syn::Signature], name: &str| -> Option<usize> {
+        methods.iter().position(|sig| sig.ident == name)
+    };
+    types.retain(|(_, methods)| method(methods, "view").is_some());
+    let Some((first, _)) = types.first() else {
+        return Err(syn::Error::new(
+            span,
+            "a client module needs a state type with `fn view(&self) -> Node` and \
+             `fn update(&mut self, event: Event, fx: &mut Effects<M>)` in an inherent impl",
+        ));
+    };
+    let first = first.clone();
+    types.retain(|(_, methods)| method(methods, "update").is_some());
+    let [(state, methods)] = types.as_slice() else {
+        let names: Vec<String> = types.iter().map(|(name, _)| format!("`{name}`")).collect();
+        let text = if names.is_empty() {
+            format!("`{first}` needs `fn update(&mut self, event: Event, fx: &mut Effects<M>)`")
+        } else {
+            format!(
+                "{} each have a `view` and an `update`, and a client module has one state type: \
+                 give the methods of the others another name",
+                names.join(" and ")
+            )
+        };
+        return Err(syn::Error::new(span, text));
+    };
+    let update = method(methods, "update").map(|index| methods[index]);
+    let message = update.and_then(|update| {
+        let syn::FnArg::Typed(fx) = update.inputs.iter().nth(2)? else { return None };
+        let syn::Type::Reference(fx) = &*fx.ty else { return None };
+        let syn::Type::Path(effects) = &*fx.elem else { return None };
+        let syn::PathArguments::AngleBracketed(args) = &effects.path.segments.last()?.arguments
+        else {
+            return None;
+        };
+        match args.args.first()? {
+            syn::GenericArgument::Type(message) => Some(message.clone()),
+            _ => None,
+        }
+    });
+    let message = message.ok_or_else(|| {
+        let text = format!("`{state}::update` takes `fx: &mut Effects<M>` as its third parameter");
+        syn::Error::new(span, text)
+    })?;
+    Ok((state.clone(), message))
+}
+
 pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<syn::Error>> {
     let mut errors = Vec::new();
     let mut info = collect(module, &mut errors);
     check_declared(module, &info, &mut errors);
     let span = module.ident.span();
-    // The state type: the one whose inherent impl has `view`.
-    let state = info.methods.keys().find(|(_, method)| method == "view").map(|(ty, _)| ty.clone());
-    let Some(state) = state else {
-        return Err(vec![syn::Error::new(
-            span,
-            "a client module needs a state type with `fn view(&self) -> Node` and \
-             `fn update(&mut self, event: Event, fx: &mut Effects<M>)` in an inherent impl",
-        )]);
-    };
-    if !info.methods.contains_key(&(state.clone(), "update".to_owned())) {
-        return Err(vec![syn::Error::new(
-            span,
-            format!("`{state}` needs `fn update(&mut self, event: Event, fx: &mut Effects<M>)`"),
-        )]);
-    }
-    // The message type is `update`'s `Effects<M>`.
-    let mut message_type: Option<syn::Type> = None;
-    if let Some((_, items)) = &module.content {
-        for item in items {
-            if let syn::Item::Impl(item) = item {
-                for impl_item in &item.items {
-                    if let syn::ImplItem::Fn(function) = impl_item {
-                        if function.sig.ident == "update" {
-                            if let Some(syn::FnArg::Typed(typed)) =
-                                function.sig.inputs.iter().nth(2)
-                            {
-                                if let syn::Type::Reference(reference) = &*typed.ty {
-                                    if let syn::Type::Path(path) = &*reference.elem {
-                                        if let Some(segment) = path.path.segments.last() {
-                                            if let syn::PathArguments::AngleBracketed(args) =
-                                                &segment.arguments
-                                            {
-                                                if let Some(syn::GenericArgument::Type(ty)) =
-                                                    args.args.first()
-                                                {
-                                                    message_type = Some(ty.clone());
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    let Some(message_type) = message_type else {
-        return Err(vec![syn::Error::new(
-            span,
-            format!("`{state}::update` takes `fx: &mut Effects<M>` as its third parameter"),
-        )]);
-    };
+    let items = module.content.as_ref().map(|(_, items)| items.as_slice()).unwrap_or_default();
+    let (state, message_type) = state_type(items, span).map_err(|error| vec![error])?;
     info.message = info.read(&message_type);
     let has_message = info.methods.contains_key(&(state.clone(), "message".to_owned()));
     let has_init = info.methods.contains_key(&(state.clone(), "init".to_owned()));

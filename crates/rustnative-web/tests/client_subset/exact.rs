@@ -620,3 +620,79 @@ fn a_float_literal_is_of_the_type_that_rust_gives_it() {
     let start = floats::Floats { log: Vec::new(), scale: 0.1, wide: 1.7, count: 3 };
     agree(start, &[click("a"), click("b"), click("count"), click("float")], false);
 }
+
+/// Types beside the state type that have its methods' names (web review 14).
+#[rustnative_web::client]
+pub mod parts {
+    use rustnative_core::{Event, Node, NodeId};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Row {
+        pub name: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Title {
+        pub text: String,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Parts {
+        pub title: Title,
+        pub rows: Vec<Row>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {
+        Named(String),
+    }
+
+    impl Row {
+        fn view(&self) -> Node {
+            Node::label(self.name.clone(), self.name.clone())
+        }
+    }
+
+    impl Parts {
+        pub fn update(&mut self, event: Event, fx: &mut Effects<Msg>) {
+            if let Event::Click { target } = event {
+                if target == NodeId::from_key("add") {
+                    self.title.text.push('.');
+                    fx.after(1, Msg::Named("row".to_owned()));
+                }
+            }
+        }
+
+        pub fn message(&mut self, message: Msg, _fx: &mut Effects<Msg>) {
+            let Msg::Named(name) = message;
+            self.title.update(name, &mut self.rows);
+        }
+    }
+
+    impl Parts {
+        pub fn view(&self) -> Node {
+            let mut nodes = vec![Node::label("title", self.title.text.clone())];
+            for row in &self.rows {
+                nodes.push(row.view());
+            }
+            Node::column("root", nodes)
+        }
+    }
+
+    // The last `update` of the module, whose third parameter is a reference
+    // to a type of one parameter as `&mut Effects<Msg>` is.
+    impl Title {
+        fn update(&mut self, name: String, rows: &mut Vec<Row>) {
+            rows.push(Row { name });
+            self.text = format!("rows {}", rows.len());
+        }
+    }
+}
+
+#[test]
+fn a_part_with_a_view_or_an_update_is_not_the_state() {
+    let title = parts::Title { text: "none".into() };
+    agree(parts::Parts { title, rows: Vec::new() }, &[click("add"), click("b")], false);
+}

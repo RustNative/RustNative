@@ -875,3 +875,38 @@ fn a_float_constant_of_a_type_the_subset_cannot_see_is_refused() {
         .contains("`consts::PI`")
     );
 }
+
+/// Web review 14: the state type was any one that has a `view`, another at
+/// each build, and the message type that of the last `update`.
+#[test]
+fn the_state_type_is_the_one_with_a_view_and_an_update() {
+    let part = quote! {
+        pub struct Row;
+        impl Row { fn view(&self) -> Node { Node::label("x", "x") } }
+        pub struct Title;
+        impl Title { fn update(&mut self, text: &str, other: &Kept<Row>) {} }
+    };
+    let state = |items: proc_macro2::TokenStream| {
+        let module = quote! {
+            mod sample {
+                pub struct State;
+                impl State { pub fn view(&self) -> Node { Node::label("x", "x") } }
+                impl State { pub fn update(&mut self, event: Event, fx: &mut Effects<Msg>) {} }
+                #items
+            }
+        };
+        let translated = rustnative_webgen::translate(&mut syn::parse2(module).unwrap());
+        match translated {
+            Ok(it) => format!("{} {}", it.state, quote::ToTokens::to_token_stream(&it.message)),
+            Err(errors) => errors[0].to_string(),
+        }
+    };
+    for _ in 0..16 {
+        assert_eq!(state(part.clone()), "State Msg");
+    }
+    let two = state(quote! {
+        #part
+        impl Row { fn update(&mut self, event: Event, fx: &mut Effects<()>) {} }
+    });
+    assert!(two.contains("`State` and `Row` each have a `view` and an `update`"), "{two}");
+}
