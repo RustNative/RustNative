@@ -69,6 +69,9 @@ mod webdriver;
 
 use link::Link;
 
+/// What a browser answers for a script whose page went while it ran.
+const NAVIGATED: &str = "Inspected target navigated or closed";
+
 /// Why a browser step failed.
 #[derive(Debug)]
 pub enum Error {
@@ -944,7 +947,9 @@ impl Page {
         Ok(result.pointer("/result/value").cloned().unwrap_or(Value::Null))
     }
 
-    /// Waits until `expression` is truthy.
+    /// Waits until `expression` is truthy. The page may load another one
+    /// meanwhile: what was being evaluated in the page that went is asked
+    /// again in the one that came.
     ///
     /// # Errors
     ///
@@ -952,7 +957,10 @@ impl Page {
     pub fn wait_until(&self, expression: &str, timeout: Duration) -> Result<()> {
         let deadline = Instant::now() + timeout;
         loop {
-            let value = self.eval(expression)?;
+            let value = match self.eval(expression) {
+                Err(Error::Protocol(error)) if error.contains(NAVIGATED) => Value::Null,
+                answer => answer?,
+            };
             let truthy = match &value {
                 Value::Null => false,
                 Value::Bool(value) => *value,

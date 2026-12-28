@@ -85,6 +85,22 @@ fn a_reload_is_told_as_a_load() {
     assert_eq!(page.eval("globalThis.before === undefined").unwrap(), true);
 }
 
+// A page that loaded another one while it was asked failed the test that waited
+// for the other one, now and then.
+#[test]
+fn a_wait_goes_on_in_the_page_that_comes() {
+    let name = "a_wait_goes_on_in_the_page_that_comes";
+    let Some(browser) = browser_or_skip(name) else { return };
+    let server = StaticServer::start().unwrap();
+    server.set("/", Response::ok("text/html", "<!doctype html><title>t</title>"));
+    let page = browser.page().unwrap();
+    page.goto(&server.url("/")).unwrap();
+    // Asked first, the page loads itself again and never answers.
+    let came = "sessionStorage.asked ? 'came' : \
+         (sessionStorage.asked = 1, location.reload(), new Promise(() => {}))";
+    page.wait_until(came, Duration::from_secs(10)).unwrap();
+}
+
 #[test]
 fn the_browser_reports_what_it_is() {
     let Some(browser) = browser_or_skip("the_browser_reports_what_it_is") else { return };
