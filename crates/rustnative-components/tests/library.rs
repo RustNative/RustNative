@@ -431,6 +431,8 @@ fn a_chart_is_a_table_of_its_points_and_reads_them_by_keyboard() {
     let key =
         |key| Event::KeyDown { target: Some(plot.id), key, modifiers: KeyModifiers::default() };
     app.dispatch(key(KeyCode::ArrowRight));
+    assert_eq!(text(&app, "point"), "2025, Jan: 10");
+    app.dispatch(key(KeyCode::ArrowRight));
     app.dispatch(key(KeyCode::ArrowDown));
     assert_eq!(text(&app, "point"), "2026, Feb: 25");
     #[expect(
@@ -975,4 +977,95 @@ fn a_tree_goes_to_the_item_its_application_selects() {
     file.set(Some("gone".into()));
     app.settle();
     assert_eq!(file.get(), None, "there is no such item");
+}
+
+/// A chart of two years, alone in a window.
+fn chart_alone(kind: ChartKind, services: Services) -> HeadlessApp {
+    let years = [Series::new("2025", [1000.5, 20.0]), Series::new("2026", [12.0, 25.0])];
+    let props = ChartProps {
+        kind,
+        title: "Revenue".into(),
+        categories: vec!["Jan".into(), "Feb".into()],
+        series: years.to_vec(),
+        width: 300,
+        height: 200,
+    };
+    HeadlessApp::launch_with(
+        Window::new("Chart", Size::new(400, 500)),
+        services,
+        with_roles(rustnative_core::Theme::default()),
+        move || Chart::new(props.clone()),
+    )
+}
+
+#[test]
+fn a_chart_shows_which_color_is_whose() {
+    for (kind, names) in [(ChartKind::Line, ["2025", "2026"]), (ChartKind::Pie, ["Jan", "Feb"])] {
+        let app = chart_alone(kind, Services::default());
+        assert_eq!([text(&app, "legend-0"), text(&app, "legend-1")], names, "{kind:?}");
+        let mark = app.find(&Query::key("legend-color-1")).unwrap();
+        let color = mark.style.properties().background_override();
+        assert_eq!(color, Some(rustnative_components::chart::PALETTE[1]), "{kind:?}");
+        assert!(mark.window_rect.width > 0 && mark.window_rect.height > 0, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_chart_is_dark_in_a_dark_scheme() {
+    use rustnative_core::{Color, HostPalette};
+    let mut app = chart_alone(ChartKind::Line, Services::default());
+    // The drawing alone: behind it, a canvas has a container's background.
+    let plot = |app: &HeadlessApp| {
+        let id = app.find(&Query::key("plot")).unwrap().id;
+        format!("{:?}", app.realized().snapshot().get(id).unwrap().draw_list)
+    };
+    let (white, dark) = (Color::rgb(0xff, 0xff, 0xff), Color::rgb(0x20, 0x20, 0x20));
+    assert!(plot(&app).contains(&format!("{white:?}")));
+    app.application_mut().set_host_palette(HostPalette {
+        surface: dark,
+        on_surface: Color::rgb(0xf0, 0xf0, 0xf0),
+        border: Color::rgb(0x6e, 0x6e, 0x6e),
+        muted: Color::rgb(0xc5, 0xc5, 0xc5),
+        ..HostPalette::default()
+    });
+    app.settle();
+    let drawn = plot(&app);
+    assert!(drawn.contains(&format!("{dark:?}")), "{drawn}");
+    assert!(!drawn.contains(&format!("{white:?}")), "{drawn}");
+    let blue = rustnative_components::chart::PALETTE_DARK[0];
+    assert!(drawn.contains(&format!("{blue:?}")));
+}
+
+#[test]
+fn a_chart_writes_its_numbers_as_the_host_does() {
+    use rustnative_core::i18n::{Date, DateStyle, InvariantLocale, LocaleService, Time};
+    /// A comma before the decimals, as in German.
+    struct Comma;
+    impl LocaleService for Comma {
+        fn format_number(&self, _: &Locale, value: f64, decimals: u8) -> String {
+            format!("{value:.*}", usize::from(decimals)).replace('.', ",")
+        }
+        fn format_currency(&self, locale: &Locale, value: f64, currency: &str) -> String {
+            InvariantLocale.format_currency(locale, value, currency)
+        }
+        fn format_date(&self, locale: &Locale, date: Date, style: DateStyle) -> String {
+            InvariantLocale.format_date(locale, date, style)
+        }
+        fn format_time(&self, locale: &Locale, time: Time) -> String {
+            InvariantLocale.format_time(locale, time)
+        }
+        fn compare(&self, locale: &Locale, a: &str, b: &str) -> std::cmp::Ordering {
+            InvariantLocale.compare(locale, a, b)
+        }
+        fn to_upper(&self, locale: &Locale, text: &str) -> String {
+            InvariantLocale.to_upper(locale, text)
+        }
+        fn to_lower(&self, locale: &Locale, text: &str) -> String {
+            InvariantLocale.to_lower(locale, text)
+        }
+    }
+    let services = Services::default().with_locale_service(std::sync::Arc::new(Comma));
+    let mut app = chart_alone(ChartKind::Bar, services);
+    press_in(&mut app, "plot", KeyCode::Home);
+    assert_eq!(text(&app, "point"), "2025, Jan: 1000,50");
 }

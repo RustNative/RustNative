@@ -10,7 +10,15 @@
 //! point to point (Left/Right along a series, Up/Down between series), and
 //! the focused point is shown beside the chart and announced.
 //!
-//! Axis ticks are "nice numbers": 1, 2, or 5 times a power of ten.
+//! With several series, or a pie, a legend under the plot says which color is
+//! whose. The ground, the lines and the text follow the theme's roles, so a
+//! chart is dark in a dark scheme.
+//!
+//! Axis ticks are "nice numbers": 1, 2, or 5 times a power of ten. Numbers are
+//! written by the host's [`LocaleService`].
+//!
+//! The categories run from left to right in every layout, and Left and Right
+//! follow the plot.
 //!
 //! The categories set the points: every series has one per category. A
 //! value that is not a finite number (NaN, ±∞) is a missing point, as is a
@@ -20,9 +28,15 @@
 //! category belong to no category and are ignored everywhere: the scale,
 //! the drawing, the cells, and the summary.
 
+use std::sync::Arc;
+
+use rustnative_core::environment::keys;
+use rustnative_core::i18n::{InvariantLocale, LocaleService};
+use rustnative_core::style::decl::StyleValue;
 use rustnative_core::{
-    AccessibilityInfo, AccessibilityRole, Color, Component, DrawList, Event, KeyCode, LayoutStyle,
-    LiveRegion, Node, Paint, Path, Rect, RectF, SizeMode, Vec2, VirtualElement,
+    AccessibilityInfo, AccessibilityRole, Color, ColumnStyle, Component, DrawList, Event,
+    GridStyle, KeyCode, LayoutStyle, LiveRegion, Locale, Node, Paint, Path, Rect, RectF, SizeMode,
+    Theme, Track, Vec2, VirtualElement, VisualStyle, classes,
 };
 
 use crate::idioms::{STRINGS, Strings, fill};
@@ -47,7 +61,8 @@ pub enum ChartKind {
 /// One series of values, one per category.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Series {
-    /// Its name, in the legend and in each point's announcement.
+    /// Its name, in each point's announcement, and in the legend where there
+    /// are several series.
     pub name: String,
     /// Its values, one per category.
     pub values: Vec<f64>,
@@ -77,16 +92,78 @@ pub struct ChartProps {
     pub height: u32,
 }
 
-/// The palette series take their colors from, in order: distinct in hue
-/// and lightness, so series stay apart for people who do not see color.
+/// The palette series take their colors from on a light ground, in order; a
+/// seventh series has the first one's again. They are distinct in hue and in
+/// lightness (L* at least 4 apart, neighbours at least 10), so series stay
+/// apart for people who do not see color, and stand out 3:1 from the ground.
 pub const PALETTE: [Color; 6] = [
-    Color::rgb(0x1f, 0x6f, 0xd1),
-    Color::rgb(0xe0, 0x7a, 0x10),
-    Color::rgb(0x2e, 0x9e, 0x5b),
-    Color::rgb(0xc2, 0x3b, 0x5a),
-    Color::rgb(0x6d, 0x4c, 0xc2),
-    Color::rgb(0x55, 0x55, 0x55),
+    Color::rgb(0x17, 0x79, 0xe1),
+    Color::rgb(0x9a, 0x4b, 0x07),
+    Color::rgb(0x36, 0xa8, 0x52),
+    Color::rgb(0xab, 0x06, 0x38),
+    Color::rgb(0x7c, 0x57, 0xc9),
+    Color::rgb(0x0d, 0x96, 0x96),
 ];
+
+/// [`PALETTE`] on a dark ground: the same hues in the same order.
+pub const PALETTE_DARK: [Color; 6] = [
+    Color::rgb(0x49, 0x9b, 0xfe),
+    Color::rgb(0xc6, 0x61, 0x03),
+    Color::rgb(0x5e, 0xcc, 0x74),
+    Color::rgb(0xce, 0x33, 0x51),
+    Color::rgb(0x99, 0x77, 0xeb),
+    Color::rgb(0x34, 0xb9, 0xb9),
+];
+
+/// How light `color` is, 0 to 1 (WCAG's relative luminance).
+fn luminance(color: Color) -> f64 {
+    let linear = |channel: u8| {
+        let value = f64::from(channel) / 255.0;
+        if value <= 0.040_45 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+    };
+    0.2126 * linear(color.red) + 0.7152 * linear(color.green) + 0.0722 * linear(color.blue)
+}
+
+/// The colors a chart is drawn in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Inks {
+    ground: Color,
+    text: Color,
+    axis: Color,
+    grid: Color,
+    focus: Color,
+    series: [Color; 6],
+}
+
+impl Inks {
+    /// From the role tokens of `theme`, which follow the host.
+    fn of(theme: &Theme) -> Self {
+        let tokens = theme.tokens();
+        let role = |name: &str, default: Color| match tokens
+            .get(name)
+            .and_then(|value| tokens.resolve(value))
+        {
+            Some(StyleValue::Color(color)) => color,
+            _ => default,
+        };
+        let ground = role("color-surface", Color::rgb(0xff, 0xff, 0xff));
+        let muted = role("color-muted", Color::rgb(0x61, 0x61, 0x61));
+        // Where white stands out more than black does.
+        let dark = luminance(ground) < 0.179;
+        Self {
+            ground,
+            text: muted,
+            axis: muted,
+            grid: role("color-border", Color::rgb(0xd1, 0xd1, 0xd1)),
+            focus: role("color-on-surface", Color::rgb(0x1b, 0x1b, 0x1b)),
+            series: if dark { PALETTE_DARK } else { PALETTE },
+        }
+    }
+
+    fn series(&self, index: usize) -> Color {
+        self.series[index % self.series.len()]
+    }
+}
 
 /// Tick values covering `low..=high` in about `count` steps of 1, 2, or 5
 /// times a power of ten. A range too wide for a finite step (near the
@@ -126,17 +203,71 @@ pub fn nice_ticks(low: f64, high: f64, count: usize) -> Vec<f64> {
     ticks
 }
 
-/// A value as spoken and labelled: whole numbers without decimals, others
-/// to two places, and magnitudes from 10^15 in scientific notation, so
-/// `f64::MAX` reads as `1.80e308`, not 309 digits.
-fn number(value: f64) -> String {
-    if value.abs() >= 1e15 {
-        format!("{value:.2e}")
-    } else if (value - value.round()).abs() < 1e-9 {
-        format!("{value:.0}")
-    } else {
-        format!("{value:.2}")
+/// Writes numbers as the host does in the chart's locale.
+#[derive(Clone)]
+struct Numbers {
+    locale: Locale,
+    service: Arc<dyn LocaleService>,
+}
+
+impl std::fmt::Debug for Numbers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Numbers").field("locale", &self.locale).finish_non_exhaustive()
     }
+}
+
+impl Default for Numbers {
+    fn default() -> Self {
+        Self { locale: Locale::default(), service: Arc::new(InvariantLocale) }
+    }
+}
+
+impl Numbers {
+    /// A value as spoken and labelled: whole numbers without decimals, others
+    /// to two places, or as many more as show three digits that count (0.004
+    /// is not "0.00"). Magnitudes from 10^15, and below 10^-6, are in
+    /// scientific notation, so `f64::MAX` reads as `1.80e308`, not 309 digits.
+    fn value(&self, value: f64) -> String {
+        let size = value.abs();
+        if size == 0.0 || (1.0..1e15).contains(&size) && (size - size.round()).abs() < 1e-9 {
+            return self.places(value, 0);
+        }
+        if !(1e-6..1e15).contains(&size) {
+            return format!("{value:.2e}");
+        }
+        let most = places_for(size).saturating_add(2).max(2);
+        let written = format!("{size:.*}", usize::from(most));
+        let zeros = written.len() - written.trim_end_matches('0').len();
+        self.places(value, most.saturating_sub(u8::try_from(zeros).unwrap_or(0)).max(2))
+    }
+
+    /// The labels of an axis, all to as many places as its step needs.
+    fn ticks(&self, ticks: &[f64]) -> Vec<String> {
+        let step = ticks.windows(2).map(|pair| pair[1] - pair[0]).fold(f64::INFINITY, f64::min);
+        let most = ticks.iter().fold(0.0, |most: f64, tick| most.max(tick.abs()));
+        let plain = step.is_finite() && step >= 1e-6 && most < 1e15;
+        let write = |tick: &f64| {
+            if plain { self.places(*tick, places_for(step)) } else { self.value(*tick) }
+        };
+        ticks.iter().map(write).collect()
+    }
+
+    fn count(&self, count: usize) -> String {
+        self.places(f64::from(u32::try_from(count).unwrap_or(u32::MAX)), 0)
+    }
+
+    fn places(&self, value: f64, places: u8) -> String {
+        // Adding 0 makes a zero of a negative one.
+        self.service.format_number(&self.locale, value + 0.0, places)
+    }
+}
+
+/// After how many places the first digit of `size` stands: 0 from 1 on, 3 for
+/// 0.004, and 12 at most.
+fn places_for(size: f64) -> u8 {
+    // A step of 0.001 can come out just under it.
+    let reaches = |places: &u8| size * 10_f64.powi(i32::from(*places)) >= 1.0 - 1e-9;
+    (0..12).find(reaches).unwrap_or(12)
 }
 
 /// A rectangle in plain `f32`s, for the chart's own geometry.
@@ -172,6 +303,8 @@ pub struct Chart {
     props: ChartProps,
     focused: Option<(usize, usize)>,
     strings: Strings,
+    numbers: Numbers,
+    inks: Inks,
 }
 
 #[allow(
@@ -207,7 +340,8 @@ impl Chart {
         value.is_finite().then_some(value)
     }
 
-    /// The value axis: always finite, `low < high`, and including zero.
+    /// The value axis: always finite, `low < high`, and including zero. As
+    /// long as the values ask for: rates of a few hundredths fill the plot.
     fn range(&self) -> (f64, f64) {
         let values = self
             .props
@@ -217,7 +351,7 @@ impl Chart {
             .filter(|value| value.is_finite());
         let (low, high) =
             values.fold((0.0_f64, 0.0_f64), |(low, high), value| (low.min(value), high.max(value)));
-        let high = high.max(low + 1.0);
+        let high = if high > low { high } else { low + 1.0 };
         let ticks = nice_ticks(low, high, 5);
         match (ticks.first(), ticks.last()) {
             (Some(first), Some(last)) if first < last => (*first, *last),
@@ -255,25 +389,25 @@ impl Chart {
     fn draw(&self) -> DrawList {
         let (width, height) = self.size();
         let plot = self.plot();
-        let axis = Paint::color(Color::rgb(0x88, 0x88, 0x88)).stroke_width(1.0);
-        let text = Color::rgb(0x44, 0x44, 0x44);
-        let mut list = DrawList::new().fill_rect(
-            RectF::new(0.0, 0.0, width, height),
-            Paint::color(Color::rgb(255, 255, 255)),
-        );
+        let inks = &self.inks;
+        let axis = Paint::color(inks.axis).stroke_width(1.0);
+        let text = inks.text;
+        let mut list = DrawList::new()
+            .fill_rect(RectF::new(0.0, 0.0, width, height), Paint::color(inks.ground));
         if self.props.kind == ChartKind::Pie {
             return self.draw_pie(list);
         }
         let (low, high) = self.range();
-        for tick in nice_ticks(low, high, 5) {
-            let y = plot.y + plot.height - fraction(tick, low, high) * plot.height;
+        let ticks = nice_ticks(low, high, 5);
+        for (tick, written) in ticks.iter().zip(self.numbers.ticks(&ticks)) {
+            let y = plot.y + plot.height - fraction(*tick, low, high) * plot.height;
             list = list
                 .stroke_line(
                     Vec2::new(plot.x, y),
                     Vec2::new(plot.x + plot.width, y),
-                    Paint::color(Color::rgb(0xe4, 0xe4, 0xe4)).stroke_width(1.0),
+                    Paint::color(inks.grid).stroke_width(1.0),
                 )
-                .text(Vec2::new(4.0, y - 6.0), number(tick), 10.0, text);
+                .text(Vec2::new(4.0, y - 6.0), written, 10.0, text);
         }
         list = list
             .stroke_line(Vec2::new(plot.x, plot.y), Vec2::new(plot.x, plot.y + plot.height), axis)
@@ -292,7 +426,7 @@ impl Chart {
             );
         }
         for series in 0..self.props.series.len() {
-            let color = PALETTE[series % PALETTE.len()];
+            let color = inks.series(series);
             let points = (0..self.props.categories.len())
                 .map(|index| self.point((low, high), series, index))
                 .collect::<Vec<_>>();
@@ -369,7 +503,7 @@ impl Chart {
                 let at = angle + sweep * step as f64 / steps as f64;
                 path = path.line_to(cx + radius * at.cos() as f32, cy + radius * at.sin() as f32);
             }
-            list = list.fill_path(path.close(), Paint::color(PALETTE[index % PALETTE.len()]));
+            list = list.fill_path(path.close(), Paint::color(self.inks.series(index)));
             angle += sweep;
         }
         self.draw_focus(list)
@@ -381,7 +515,7 @@ impl Chart {
                 let Some(rect) = self.point(self.range(), series, index) else { return list };
                 let ring =
                     RectF::new(rect.x - 3.0, rect.y - 3.0, rect.width + 6.0, rect.height + 6.0);
-                list.stroke_rect(ring, Paint::color(Color::rgb(0, 0, 0)).stroke_width(2.0))
+                list.stroke_rect(ring, Paint::color(self.inks.focus).stroke_width(2.0))
             }
             _ => list,
         }
@@ -393,7 +527,7 @@ impl Chart {
         match self.value(series, index) {
             Some(value) => fill(
                 &self.strings.chart_point,
-                &[("series", name), ("category", category), ("value", &number(value))],
+                &[("series", name), ("category", category), ("value", &self.numbers.value(value))],
             ),
             None => fill(&self.strings.chart_no_value, &[("series", name), ("category", category)]),
         }
@@ -413,12 +547,16 @@ impl Chart {
         };
         let mut part = fill(
             &strings.chart_range,
-            &[("series", &series.name), ("low", &number(low)), ("high", &number(high))],
+            &[
+                ("series", &series.name),
+                ("low", &self.numbers.value(low)),
+                ("high", &self.numbers.value(high)),
+            ],
         );
         // Non-finite values, and the categories past a shorter series' end.
         let missing = self.props.categories.len() - finite.count();
         if missing > 0 {
-            part += &fill(&strings.chart_missing, &[("count", &missing.to_string())]);
+            part += &fill(&strings.chart_missing, &[("count", &self.numbers.count(missing))]);
         }
         part
     }
@@ -440,11 +578,40 @@ impl Chart {
             &strings.chart_summary,
             &[
                 ("kind", kind),
-                ("series", &self.read_series().len().to_string()),
-                ("categories", &self.props.categories.len().to_string()),
+                ("series", &self.numbers.count(self.read_series().len())),
+                ("categories", &self.numbers.count(self.props.categories.len())),
                 ("parts", &parts.join("; ")),
             ],
         )
+    }
+
+    /// Which color is whose, up to three to a line: the series, or a pie's
+    /// categories. One alone needs no telling apart.
+    fn legend(&self) -> Option<Node> {
+        let names: Vec<&str> = if self.props.kind == ChartKind::Pie {
+            let wedges = self.props.series.first().map_or(0, |series| self.values(series).len());
+            self.props.categories.iter().take(wedges).map(String::as_str).collect()
+        } else {
+            self.props.series.iter().map(|series| series.name.as_str()).collect()
+        };
+        if names.len() < 2 {
+            return None;
+        }
+        let square = LayoutStyle::new().width(SizeMode::Fixed(12)).height(SizeMode::Fixed(12));
+        let entries = names.iter().enumerate().map(|(index, name)| {
+            let color = VisualStyle::new().background(self.inks.series(index)).border_radius(2);
+            let key = format!("legend-color-{index}");
+            let mark = Node::column_with_layout(key, [], square, ColumnStyle::new());
+            let mark = mark.with_style(color);
+            let name =
+                Node::label(format!("legend-{index}"), *name).with_class(classes!("text-muted"));
+            Node::row(format!("legend-entry-{index}"), [mark, name])
+                .with_class(classes!("items-center gap-2 p-0"))
+        });
+        let tracks = vec![Track::Fraction(1); names.len().min(3)];
+        let (width, _) = self.size();
+        let layout = LayoutStyle::new().width(SizeMode::Fixed(width as u32));
+        Some(Node::grid("legend", GridStyle::new(tracks).gap(8), layout, entries))
     }
 
     fn accessibility(&self) -> AccessibilityInfo {
@@ -493,14 +660,22 @@ impl Component for Chart {
     type Message = ();
 
     fn new(props: ChartProps) -> Self {
-        Self { props, focused: None, strings: Strings::default() }
+        Self {
+            props,
+            focused: None,
+            strings: Strings::default(),
+            numbers: Numbers::default(),
+            inks: Inks::of(&crate::role_theme()),
+        }
     }
     fn props(&self) -> &ChartProps {
         &self.props
     }
     fn set_props(&mut self, props: ChartProps) {
         self.props = props;
-        self.focused = None;
+        // New values do not take the reader off the point; that it is gone does.
+        let (series, categories) = (self.read_series().len(), self.props.categories.len());
+        self.focused = self.focused.filter(|(at, index)| *at < series && *index < categories);
     }
 
     fn view(&self) -> Node {
@@ -513,20 +688,23 @@ impl Component for Chart {
             || self.strings.chart_hint.clone(),
             |(series, index)| self.announcement(series, index),
         );
-        Node::column(
-            "chart",
-            [
-                Node::label("title", self.props.title.clone()),
-                Node::canvas("plot", self.draw(), layout).with_accessibility(self.accessibility()),
-                Node::label("point", focused).with_accessibility(
-                    AccessibilityInfo::new(AccessibilityRole::Status).live(LiveRegion::Polite),
-                ),
-            ],
-        )
+        let title = Node::label("title", self.props.title.clone());
+        let plot =
+            Node::canvas("plot", self.draw(), layout).with_accessibility(self.accessibility());
+        let point = Node::label("point", focused).with_accessibility(
+            AccessibilityInfo::new(AccessibilityRole::Status).live(LiveRegion::Polite),
+        );
+        let parts = [Some(title), Some(plot), self.legend(), Some(point)];
+        Node::column("chart", parts.into_iter().flatten())
     }
 
     fn render(&mut self, context: &mut rustnative_core::ComponentContext<'_, ()>) -> Node {
         self.strings = context.env(&STRINGS);
+        self.numbers = Numbers {
+            locale: context.env(&keys::LOCALE),
+            service: context.services().locale_service(),
+        };
+        self.inks = Inks::of(context.theme());
         self.view()
     }
 
@@ -538,7 +716,19 @@ impl Component for Chart {
         if series_count == 0 || length == 0 {
             return;
         }
-        let (series, index) = self.focused.unwrap_or((0, 0));
+        let Some((series, index)) = self.focused else {
+            // The first key arrives at a point, and does not go on from one.
+            self.focused = match key {
+                KeyCode::ArrowRight
+                | KeyCode::ArrowLeft
+                | KeyCode::ArrowDown
+                | KeyCode::ArrowUp
+                | KeyCode::Home => Some((0, 0)),
+                KeyCode::End => Some((0, length - 1)),
+                _ => None,
+            };
+            return;
+        };
         self.focused = Some(match key {
             KeyCode::ArrowRight => (series, (index + 1).min(length.saturating_sub(1))),
             KeyCode::ArrowLeft => (series, index.saturating_sub(1)),
@@ -641,7 +831,7 @@ mod tests {
             vec![Series::new("A", [1.0, 2.0, 3.0]), Series::new("B", [1.0, 2.0])],
         );
         assert_eq!(chart.accessibility().elements().len(), 6, "a cell per category per series");
-        for key in [KeyCode::ArrowDown, KeyCode::End] {
+        for key in [KeyCode::Home, KeyCode::ArrowDown, KeyCode::End] {
             chart.update(Event::KeyDown {
                 target: None,
                 key,
@@ -722,5 +912,103 @@ mod tests {
         let cells = chart.accessibility();
         assert_eq!(cells.elements().len(), 3, "the first series' wedges only");
         assert_eq!(chart.summary(), "Pie chart of 1 series over 3 categories: A from 1 to 3.");
+    }
+
+    // The first Right went to the second point: the first was heard only by
+    // going back.
+    #[test]
+    fn the_first_key_arrives_at_the_first_point() {
+        for (key, at) in [
+            (KeyCode::ArrowRight, (0, 0)),
+            (KeyCode::ArrowDown, (0, 0)),
+            (KeyCode::Home, (0, 0)),
+            (KeyCode::End, (0, 2)),
+        ] {
+            let mut chart = chart(
+                ChartKind::Line,
+                vec![Series::new("A", [1.0, 2.0, 3.0]), Series::new("B", [4.0, 5.0, 6.0])],
+            );
+            press(&mut chart, KeyCode::Tab);
+            assert_eq!(chart.focused, None);
+            press(&mut chart, key);
+            assert_eq!(chart.focused, Some(at), "{key:?}");
+        }
+    }
+
+    // Live data threw the reader out at each update, and a series with a
+    // missing value, never equal to itself, at each render of the parent.
+    #[test]
+    fn new_values_keep_the_point_that_is_read() {
+        let mut chart = chart(
+            ChartKind::Line,
+            vec![Series::new("A", [1.0, 2.0, f64::NAN]), Series::new("B", [4.0, 5.0, 6.0])],
+        );
+        press(&mut chart, KeyCode::Home);
+        press(&mut chart, KeyCode::ArrowDown);
+        let mut props = chart.props().clone();
+        props.series[1].values[0] = 7.0;
+        chart.set_props(props.clone());
+        assert_eq!(chart.focused, Some((1, 0)));
+        assert_eq!(chart.announcement(1, 0), "B, Jan: 7");
+        props.series.pop();
+        chart.set_props(props);
+        assert_eq!(chart.focused, None, "that series is gone");
+    }
+
+    #[test]
+    fn small_values_fill_the_plot_and_are_read_out() {
+        // The axis was at least 1 long, and every number had two places.
+        let rates = Series::new("Rate", [0.02, 0.004, -0.001]);
+        let chart = chart(ChartKind::Line, vec![rates]);
+        let (low, high) = chart.range();
+        assert!((-0.01..=-0.001).contains(&low) && (0.02..=0.03).contains(&high), "{low}..{high}");
+        let values = [0, 1, 2].map(|index| chart.announcement(0, index));
+        assert_eq!(values, ["Rate, Jan: 0.02", "Rate, Feb: 0.004", "Rate, Mar: -0.001"]);
+
+        let numbers = Numbers::default();
+        for (value, written) in [
+            (0.0, "0"),
+            (-0.0, "0"),
+            (0.5, "0.50"),
+            (0.012_345, "0.0123"),
+            (12.345, "12.35"),
+            (1_234_567.0, "1,234,567"),
+            (0.000_000_4, "4.00e-7"),
+        ] {
+            assert_eq!(numbers.value(value), written, "{value}");
+        }
+        assert_eq!(numbers.ticks(&[0.0, 0.005, 0.01]), ["0.000", "0.005", "0.010"]);
+        assert_eq!(numbers.ticks(&[-1.0, 0.0, 1.0]), ["-1", "0", "1"]);
+        assert_eq!(chart_axis_when_all_is_zero(), (0.0, 1.0));
+    }
+
+    fn chart_axis_when_all_is_zero() -> (f64, f64) {
+        chart(ChartKind::Line, vec![Series::new("A", [0.0, 0.0, 0.0])]).range()
+    }
+
+    /// Lightness as it is seen, 0 to 100 (CIE L*).
+    fn lightness(color: Color) -> f64 {
+        116.0 * luminance(color).cbrt() - 16.0
+    }
+
+    // Blue and red, orange and green were equally light.
+    #[test]
+    fn series_stay_apart_in_lightness_and_from_the_ground() {
+        let contrast = |a: Color, b: Color| {
+            let (a, b) = (luminance(a), luminance(b));
+            (a.max(b) + 0.05) / (a.min(b) + 0.05)
+        };
+        for (palette, ground) in
+            [(PALETTE, Color::rgb(255, 255, 255)), (PALETTE_DARK, Color::rgb(0x20, 0x20, 0x20))]
+        {
+            for (index, color) in palette.into_iter().enumerate() {
+                assert!(contrast(color, ground) >= 3.0, "{color:?} on {ground:?}");
+                for (other, against) in palette.into_iter().enumerate().take(index) {
+                    let apart = (lightness(color) - lightness(against)).abs();
+                    let least = if other + 1 == index { 9.0 } else { 4.0 };
+                    assert!(apart >= least, "{color:?} and {against:?} are {apart:.1} apart");
+                }
+            }
+        }
     }
 }

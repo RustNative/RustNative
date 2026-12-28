@@ -271,6 +271,12 @@ reach it, it is announced as having no value, and the summary counts it
 as missing. Values past the last category belong to no category, so the
 chart ignores them: they are not drawn, scaled, read out, or summarized.
 
+With several series, or a pie, a legend under the plot says which color is
+whose. The colors differ in lightness as well as in hue, up to six; a seventh
+series has the first one's again. The ground, the lines, and the text are the
+theme's `surface`, `border`, and `muted` roles, so a chart is dark in a dark
+scheme. The host's `LocaleService` writes the numbers.
+
 ## Component text
 
 The text a component shows of its own accord, such as "Dismiss", "Clear",
@@ -369,6 +375,8 @@ renders every script (`TextProfile::full()`).
   time, so an application that reads them keeps its own. A row is shown selected
   only once it is; the first one used to be from the start. `TreeNav::toggle` on
   an item without children does nothing; a click is `TreeNav::click`.
+- A `Chart` with several series, and a pie, is higher by its legend. The first
+  arrow key arrives at the first point, where it went past it.
 - `ListSelection::key`, `TreeNav::key`, `GridNav::key`, and `DateEntry::key`
   take `rtl: bool` last, as `TabsBehaviour::key` does.
 
