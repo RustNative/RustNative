@@ -436,6 +436,8 @@ removes or changes in other tables, and what a trigger writes.
   - Its rendering exists only in the server (`server_component`).
   - Its output is a `rustnative_core::wire::WireNode`. The client turns it
     back into a `Node` and merges it with the ordinary reconciler.
+  - It nests at most `WireNode::MAX_DEPTH` (60) levels, which is what a client
+    can read. Deeper output is a `500` that says so in the log.
   - Server-only code is out of the client's reach: the shared crate does
     not depend on the server crate, so reaching for it is a compile error.
 

@@ -1734,6 +1734,19 @@ pub struct LiveServer<A: LiveApp> {
 /// How many sessions a [`LiveServer`] holds at once unless told otherwise.
 pub const DEFAULT_MAX_SESSIONS: usize = 1024;
 
+/// `view` for a native client, which reads [`WireNode::MAX_DEPTH`] levels: a
+/// deeper one is cut there, and a session says so once, in `cut`.
+fn readable(view: &Node, cut: &mut bool) -> WireNode {
+    let (depth, limit) = (view.depth(), WireNode::MAX_DEPTH);
+    if depth > limit && !std::mem::replace(cut, true) {
+        rustnative_core::log::error(&format!(
+            "rustnative-sync: a Live screen nests {depth} levels deep, and a native client reads \
+             {limit}: what is deeper is left out. Nest fewer containers."
+        ));
+    }
+    WireNode::from_node(view)
+}
+
 fn root_snapshot(tree: &ComponentTree) -> Option<Value> {
     tree.inspect_components()
         .into_iter()
@@ -1849,6 +1862,8 @@ fn run_session<A: LiveApp>(
     let mut carets_sent = carets.clone();
     // The sealed state the client has from this connection.
     let mut sealed_sent: Option<String> = None;
+    // Whether the log has it that a view was too deep for a native client.
+    let mut cut = false;
     // An event of this connection was not taken, so none after it is: the
     // client sends them all again when it has reconnected.
     let mut stopped = false;
@@ -2024,7 +2039,7 @@ fn run_session<A: LiveApp>(
                     ServerFrame::Dom { element, rules, acknowledged, snapshot, sealed, refused }
                 }
                 None => ServerFrame::Tree {
-                    tree: Box::new(WireNode::from_node(&view)),
+                    tree: Box::new(readable(&view, &mut cut)),
                     acknowledged,
                     snapshot,
                     sealed,
@@ -3796,7 +3811,8 @@ mod tests {
     use super::{
         Arc, Changed, ClientInner, ClientModules, ClientState, Command, HostFacts, Inbox, LiveApp,
         LiveClient, Mutex, Notify, PoisonError, RenderMode, Scheduler, ServerFrame, Subtree,
-        SubtreeProps, Value, WireEvent, WireNode, apply_host, async_mpsc, mpsc, run_session, watch,
+        SubtreeProps, Value, WireEvent, WireNode, apply_host, async_mpsc, mpsc, readable,
+        run_session, watch,
     };
 
     struct Plain;
@@ -3821,6 +3837,32 @@ mod tests {
         type Root = Self;
         fn root(&self, _: Option<Value>) -> Self {
             Self
+        }
+    }
+
+    // The client answered a deeper one with "not a frame", and showed nothing.
+    #[test]
+    fn a_view_deeper_than_a_native_client_reads_is_cut_where_it_can_be_read() {
+        let nested = |depth: usize| {
+            (1..depth).fold(Node::label("leaf", "Deep"), |inner, level| {
+                Node::column(format!("level-{level}"), [inner])
+            })
+        };
+        let limit = WireNode::MAX_DEPTH;
+        for (depth, shown) in [(limit, limit), (limit + 1, limit), (Node::MAX_DEPTH, limit)] {
+            let mut cut = false;
+            let frame = ServerFrame::Tree {
+                tree: Box::new(readable(&nested(depth), &mut cut)),
+                acknowledged: 1,
+                snapshot: None,
+                sealed: None,
+                refused: Vec::new(),
+            };
+            let text = serde_json::to_string(&frame).unwrap();
+            let Ok(ServerFrame::Tree { tree, .. }) = serde_json::from_str(&text) else {
+                panic!("{depth} levels: a frame that can be read")
+            };
+            assert_eq!((tree.into_node().depth(), cut), (shown, depth > limit), "{depth}");
         }
     }
 

@@ -66,6 +66,21 @@ such a chain takes no more. In WebAssembly only what the module keeps in its own
 memory counts towards the bytes, not the calls the engine keeps; there the number
 of components is the limit that holds.
 
+A tree that arrives over the wire is limited to `WireNode::MAX_DEPTH`, 60
+levels, because serde_json refuses the 128th nested value and a level takes
+two. What the passes over such a tree take in a debug build, measured on an
+Apple silicon Mac to 16 KiB:
+
+| Pass | 60 levels | A level |
+|---|---|---|
+| Read (serde_json) | 919 KiB | 15.2 KiB |
+| `WireNode::from_node` | 183 KiB | 3.2 KiB |
+| `WireNode::into_node` | 231 KiB | 3.2 KiB |
+| Write | 167 KiB | 2.8 KiB |
+
+Reading comes near a stack of 1 MiB in a debug build, with little left for the
+caller. The 2 MiB that Rust gives a thread it starts are enough.
+
 ## Worst-case time
 
 Measured while other builds loaded the machine, so these times are upper

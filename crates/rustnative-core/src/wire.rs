@@ -13,6 +13,13 @@
 //! client's own theme styles what the server sends, as it styles
 //! everything else.
 //!
+//! A tree on the wire is at most [`WireNode::MAX_DEPTH`] levels deep, fewer
+//! than one on a screen may be ([`Node::MAX_DEPTH`]): its reader stops at 128
+//! nested JSON values, and a level takes two. [`WireNode::from_node`] cuts a
+//! deeper one there, so that nothing is sent that cannot be read. A server
+//! component whose output is deeper answers an error instead, and a Live
+//! session shows what is left and says so in the log.
+//!
 //! A wire is untrusted in both directions (`L3.9.5`), so nothing read off
 //! one gains more than plain nodes would:
 //!
@@ -623,14 +630,30 @@ fn command(name: &str) -> Option<CommandId> {
 }
 
 impl WireNode {
-    /// `node` as data.
+    /// The most levels a tree on the wire nests. What reads it
+    /// (`serde_json`) refuses the 128th value inside another; each level is
+    /// an object in an array, and this leaves seven for the frame around the
+    /// tree and for what a node holds.
+    pub const MAX_DEPTH: usize = 60;
+
+    /// `node` as data, without what is deeper than [`Self::MAX_DEPTH`]: a
+    /// container at that depth has no children. Who has to know whether
+    /// something was left out asks [`Node::depth`] first.
     #[must_use]
     pub fn from_node(node: &Node) -> Self {
+        Self::within(node, Self::MAX_DEPTH)
+    }
+
+    /// `node` with at most `levels` levels, itself the first.
+    fn within(node: &Node, levels: usize) -> Self {
         let mut wire = Self::without_children(node);
         if let WireKind::Column { children, .. } | WireKind::Row { children, .. } =
             &mut wire.content
         {
-            children.extend(node.child_nodes().iter().map(Self::from_node));
+            if levels > 1 {
+                let below = |child| Self::within(child, levels - 1);
+                children.extend(node.child_nodes().iter().map(below));
+            }
         }
         wire
     }
@@ -698,7 +721,24 @@ impl WireNode {
     /// ending in `*` (`"rustnative.web:https://docs.example.com/*"`). Every
     /// other kind becomes an empty native surface.
     #[must_use]
-    pub fn into_node_allowing(self, foreign: &[&str]) -> Node {
+    pub fn into_node_allowing(mut self, foreign: &[&str]) -> Node {
+        // The children first, and with little on the stack: in a debug build
+        // `into_node_with` alone takes more of it than a level may.
+        let mut nodes = Vec::new();
+        if let WireKind::Column { children, .. } | WireKind::Row { children, .. } =
+            &mut self.content
+        {
+            nodes.reserve_exact(children.len());
+            for child in std::mem::take(children) {
+                nodes.push(child.into_node_allowing(foreign));
+            }
+        }
+        self.into_node_with(nodes, foreign)
+    }
+
+    /// The node without its children, which are `children` by now.
+    #[inline(never)]
+    fn into_node_with(self, children: Vec<Node>, foreign: &[&str]) -> Node {
         // Built under a placeholder key, then given the key's own identity
         // ([`wire_id`]): the constructors would intern, and pin, the key.
         let key = "";
@@ -725,23 +765,15 @@ impl WireNode {
                     Node::native_surface(key, layout)
                 }
             }
-            WireKind::Column { style, grid, children } => {
-                let children = children.into_iter().map(|child| child.into_node_allowing(foreign));
-                match (grid, self.virtualization) {
-                    (Some(grid), _) => Node::grid(key, grid, layout, children),
-                    (None, Some(list)) => {
-                        Node::virtual_list_with_layout(key, list, layout, children)
-                    }
-                    (None, None) => Node::column_with_layout(key, children, layout, style),
-                }
-            }
-            WireKind::Row { style, children } => {
-                let children = children.into_iter().map(|child| child.into_node_allowing(foreign));
-                match self.virtualization {
-                    Some(list) => Node::virtual_list_with_layout(key, list, layout, children),
-                    None => Node::row_with_layout(key, children, layout, style),
-                }
-            }
+            WireKind::Column { style, grid, .. } => match (grid, self.virtualization) {
+                (Some(grid), _) => Node::grid(key, grid, layout, children),
+                (None, Some(list)) => Node::virtual_list_with_layout(key, list, layout, children),
+                (None, None) => Node::column_with_layout(key, children, layout, style),
+            },
+            WireKind::Row { style, .. } => match self.virtualization {
+                Some(list) => Node::virtual_list_with_layout(key, list, layout, children),
+                None => Node::row_with_layout(key, children, layout, style),
+            },
         };
         // The constructor already describes what the node is (a control's
         // state included); only a description that differs replaces it.
@@ -820,6 +852,61 @@ mod tests {
 
     fn through_json(node: &Node) -> WireNode {
         serde_json::from_str(&serde_json::to_string(&WireNode::from_node(node)).unwrap()).unwrap()
+    }
+
+    /// `leaf` as the deepest of `depth` levels.
+    fn nested(depth: usize, leaf: Node) -> Node {
+        (1..depth).fold(leaf, |inner, level| match level % 2 {
+            0 => Node::row(format!("row-{level}"), [inner]),
+            _ => Node::column(format!("column-{level}"), [inner]),
+        })
+    }
+
+    /// `work` on a thread with `mib` MiB of stack: 2 is what any thread that
+    /// reads a wire has, 1 the main thread on Windows, where a tree becomes
+    /// nodes.
+    fn on_a_stack_of<T: Send>(mib: usize, work: impl FnOnce() -> T + Send) -> T {
+        std::thread::scope(|scope| {
+            let thread = std::thread::Builder::new().stack_size(mib * 1024 * 1024);
+            thread.spawn_scoped(scope, work).unwrap().join().unwrap()
+        })
+    }
+
+    // The reader refused what a server had rendered without a word.
+    #[test]
+    fn the_deepest_tree_that_is_sent_is_read_whatever_it_holds() {
+        let leaves: [fn() -> Node; 5] = [
+            || Node::label("leaf", "Deep"),
+            || Node::text_input("leaf", "typed"),
+            || Node::tab_bar("leaf", ["One", "Two"], 1, LayoutStyle::default()),
+            || {
+                let track = [crate::geometry::Track::Fraction(1), crate::geometry::Track::Fixed(8)];
+                Node::grid("leaf", GridStyle::new(track), LayoutStyle::default(), [])
+            },
+            || {
+                let nothing = crate::graphics::DrawList::default();
+                Node::canvas("leaf", nothing, LayoutStyle::default())
+                    .with_input(InputInterest::new().pointer().wheel().gamepad())
+            },
+        ];
+        for leaf in leaves {
+            let read = on_a_stack_of(2, || through_json(&nested(WireNode::MAX_DEPTH, leaf())));
+            on_a_stack_of(1, || {
+                let deepest = nested(WireNode::MAX_DEPTH, leaf());
+                assert_eq!(deepest.depth(), WireNode::MAX_DEPTH);
+                assert_eq!(read.into_node(), deepest, "nothing is left out");
+            });
+        }
+    }
+
+    #[test]
+    fn a_tree_deeper_than_its_reader_takes_is_cut_before_it_is_sent() {
+        for depth in [WireNode::MAX_DEPTH + 1, Node::MAX_DEPTH, 10_000] {
+            let label = || Node::label("leaf", "Deep");
+            let read = on_a_stack_of(2, || through_json(&nested(depth, label())));
+            let shown = on_a_stack_of(1, || read.into_node().depth());
+            assert_eq!(shown, WireNode::MAX_DEPTH, "{depth} levels, cut and read");
+        }
     }
 
     // L3-RP3

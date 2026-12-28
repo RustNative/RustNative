@@ -655,6 +655,10 @@
 //!   `Application::enable_inspection` and `RUSTNATIVE_INSPECT` refuse an
 //!   address that another machine could reach. Forward the port instead
 //!   (`ssh -L`, `adb forward`).
+//! - **A tree on the wire** nests at most [`wire::WireNode::MAX_DEPTH`] (60)
+//!   levels, the most its reader takes. `WireNode::from_node` leaves out what
+//!   is deeper, a server component answers `500` for it, and a Live session
+//!   says so in its log. A client used to refuse the whole answer.
 //!
 //! # Documentation coverage
 //!

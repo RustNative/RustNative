@@ -281,7 +281,12 @@ fn app() -> ServerApp {
         )
         .component::<Greeting>(
             server_component::<Greeting, _, _>(|name: String| async move {
-                Ok(Node::column("greeting", [Node::label("hello", format!("Hello, {name}"))]))
+                // A name that is a number is greeted from that many levels down.
+                let hello = Node::label("hello", format!("Hello, {name}"));
+                let above = name.parse().unwrap_or(2_usize) - 1;
+                Ok((1..above).fold(Node::column("greeting", [hello]), |inner, level| {
+                    Node::column(format!("level-{level}"), [inner])
+                }))
             })
             .csrf_exempt()
             .public(),
@@ -323,6 +328,20 @@ async fn one_definition_serves_and_calls() {
     assert!(
         String::from_utf8_lossy(sitemap.body_bytes()).contains("<loc>https://example.com/</loc>")
     );
+}
+
+// The server sent what its own client could not read, and the client said that
+// the answer was no JSON.
+#[tokio::test]
+async fn a_server_component_deeper_than_a_client_reads_is_an_error_of_the_server() {
+    let http = InProcess(app().into_service());
+    let fetch = async |levels: usize| {
+        fetch_component::<Greeting>(&http, "https://example.com", &levels.to_string(), &[]).await
+    };
+    let limit = rustnative_core::wire::WireNode::MAX_DEPTH;
+    assert_eq!(fetch(limit).await.map(|tree| tree.depth()), Ok(limit));
+    let refused = fetch(limit + 1).await;
+    assert!(matches!(refused, Err(ServerFnError::Server { status: 500, .. })), "{refused:?}");
 }
 
 #[tokio::test]

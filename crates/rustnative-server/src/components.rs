@@ -13,7 +13,8 @@ use rustnative_core::wire::WireNode;
 use crate::handler::{Guarded, MethodRouter, post};
 use crate::response::{Json, ServerError};
 
-/// A route rendering `C` with `render`.
+/// A route rendering `C` with `render`. Output deeper than a client can read
+/// ([`WireNode::MAX_DEPTH`]) is a `500` that says so in the log.
 pub fn server_component<C, H, Fut>(render: H) -> MethodRouter
 where
     C: ServerComponentDef,
@@ -22,8 +23,19 @@ where
 {
     post(move |Json(props): Json<C::Props>| {
         let render = render.clone();
-        async move { render(props).await.map(|node| Json(WireNode::from_node(&node))) }
+        async move { render(props).await.and_then(|node| sent(C::NAME, &node)) }
     })
+}
+
+fn sent(name: &str, node: &Node) -> Result<Json<WireNode>, ServerError> {
+    let (depth, limit) = (node.depth(), WireNode::MAX_DEPTH);
+    if depth > limit {
+        return Err(ServerError::internal(format!(
+            "the server component `{name}` nests {depth} levels deep, and a client reads \
+             {limit}: nest fewer containers"
+        )));
+    }
+    Ok(Json(WireNode::from_node(node)))
 }
 
 impl crate::ServerApp {
