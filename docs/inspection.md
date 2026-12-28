@@ -86,7 +86,7 @@ rustnative inspect --pid 4242 components
 RUSTNATIVE_INSPECT_TOKEN=… rustnative inspect --addr 127.0.0.1:50111 hello
 rustnative inspect explain save              # why `save` is where it is
 rustnative inspect style heading             # where each style property came from
-rustnative inspect set my_app::Root/counter count 5
+rustnative inspect set main/counter count 5   # `main` is the window's state key
 rustnative inspect trace --since 40
 rustnative inspect caps
 rustnative inspect overlay layout            # layout | events | frame-cost | off

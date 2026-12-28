@@ -45,7 +45,7 @@ impl ComponentTree {
             .collect()
     }
 
-    /// The root component's key path: its type's name.
+    /// The root component's key path: the window's state key (`main`, say).
     #[must_use]
     pub fn root_path(&self) -> &str {
         self.paths.get(&ComponentId::ROOT).map_or("", String::as_str)
@@ -53,8 +53,8 @@ impl ComponentTree {
 
     /// Each inspectable component's state, by key path relative to the
     /// root (`""` for the root, `/child` below it) — how recordings name
-    /// components, so a recording made in one binary replays in another
-    /// whose root type has a different path.
+    /// components, so a recording of one window replays in another whose
+    /// state key is different.
     #[must_use]
     pub fn relative_states(&self) -> BTreeMap<String, serde_json::Value> {
         let root = self.root_path();
