@@ -554,16 +554,19 @@ impl<T: Serialize + DeserializeOwned + Clone> Persisted<T> {
     /// until a read succeeds (see [`crate::persistence`]).
     #[must_use]
     pub fn get(&self) -> T {
-        let mut cache = self.cache.borrow_mut();
-        let Some(bytes) = cache.read(&self.key) else { return self.default.clone() };
+        // `T`'s own code runs with the cache free: it may use another value
+        // of this window.
+        let bytes = self.cache.borrow_mut().read(&self.key);
+        let Some(bytes) = bytes else { return self.default.clone() };
         match serde_json::from_slice(&bytes) {
             Ok(value) => {
-                cache.decoded(&self.key);
+                self.cache.borrow_mut().decoded(&self.key);
                 value
             }
             Err(error) => {
                 let why = crate::log::json_error(&error);
-                cache.set_aside(&self.key, &format!("no longer deserializes ({why})"));
+                let why = format!("no longer deserializes ({why})");
+                self.cache.borrow_mut().set_aside(&self.key, &why);
                 self.default.clone()
             }
         }
@@ -576,8 +579,9 @@ impl<T: Serialize + DeserializeOwned + Clone> Persisted<T> {
     /// is not stored; the previous value stays, and the next flush reports
     /// it.
     pub fn set(&self, value: &T) {
+        let bytes = serde_json::to_vec(value);
         let mut cache = self.cache.borrow_mut();
-        match serde_json::to_vec(value) {
+        match bytes {
             Ok(bytes) => cache.write(&self.key, Some(bytes)),
             Err(error) => cache.report(
                 &self.key,
@@ -612,6 +616,55 @@ mod tests {
     fn taken(cache: &RefCell<StateCache>) -> Option<StateWrites> {
         cache.borrow_mut().next_save(Duration::ZERO);
         StateWrites::new(cache.borrow_mut().take_writes(Duration::MAX))
+    }
+
+    thread_local! {
+        /// Another value of the window [`Counted`] is in.
+        static OTHER: RefCell<Option<Persisted<u32>>> = const { RefCell::new(None) };
+    }
+
+    /// Counts in [`OTHER`] each time it is written, read, or copied.
+    struct Counted(u32);
+
+    fn count() {
+        let other = OTHER.with(|other| other.borrow().clone());
+        if let Some(other) = other {
+            other.set(&(other.get() + 1));
+        }
+    }
+
+    impl Clone for Counted {
+        fn clone(&self) -> Self {
+            count();
+            Self(self.0)
+        }
+    }
+
+    impl Serialize for Counted {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            count();
+            serializer.serialize_u32(self.0)
+        }
+    }
+
+    impl<'de> serde::Deserialize<'de> for Counted {
+        fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            count();
+            u32::deserialize(deserializer).map(Self)
+        }
+    }
+
+    #[test]
+    fn a_value_may_use_another_as_it_is_written_and_read() {
+        let cache = cache(&MemoryStateStore::new());
+        let other = Persisted::new("a/other".to_owned(), 0_u32, Rc::clone(&cache));
+        OTHER.with(|cell| cell.replace(Some(other.clone())));
+        let value = Persisted::new("a/counted".to_owned(), Counted(7), cache);
+        assert_eq!(value.get().0, 7, "the default, copied");
+        value.set(&Counted(8));
+        assert_eq!(value.get().0, 8);
+        assert_eq!(other.get(), 3);
+        OTHER.with(RefCell::take);
     }
 
     #[test]

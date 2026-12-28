@@ -121,7 +121,8 @@ pub(crate) fn epoch() -> u64 {
     EPOCH.with(Cell::get)
 }
 
-type PendingUpdate<T> = Box<dyn FnOnce(&mut T)>;
+/// A change of a store's value, and the value it took out, if it did.
+type PendingUpdate<T> = Box<dyn FnOnce(&mut T) -> Option<T>>;
 
 struct Inner<T> {
     name: String,
@@ -165,11 +166,13 @@ pub struct StoreSnapshot {
 /// Every live store made with [`Store::inspectable`] on this thread.
 #[must_use]
 pub fn inspect_stores() -> Vec<StoreSnapshot> {
-    REGISTRY.with(|registry| {
+    let stores = REGISTRY.with(|registry| {
         let mut registry = registry.borrow_mut();
         registry.prune();
-        registry.stores.iter().filter_map(Weak::upgrade).map(|store| store.describe()).collect()
-    })
+        registry.stores.iter().filter_map(Weak::upgrade).collect::<Vec<_>>()
+    });
+    // Serialized with the list free again: that may make a store.
+    stores.iter().map(|store| store.describe()).collect()
 }
 
 /// A shared, observable value; see the [module documentation](self).
@@ -266,9 +269,10 @@ impl<T: 'static> Store<T> {
         self.read(T::clone)
     }
 
-    /// Replaces the value.
+    /// Replaces the value. The one replaced is dropped after that: its drop
+    /// may use the store.
     pub fn set(&self, value: T) {
-        self.update(move |current| *current = value);
+        self.apply(Box::new(move |current| Some(std::mem::replace(current, value))));
     }
 
     /// Changes the value. Components that selected a slice of it re-render
@@ -281,20 +285,30 @@ impl<T: 'static> Store<T> {
     /// behind it are dropped, readers are told the value changed (it may
     /// have, part way), and the store takes updates again (L3-F40).
     pub fn update(&self, change: impl FnOnce(&mut T) + 'static) {
+        self.apply(Box::new(move |current| {
+            change(current);
+            None
+        }));
+    }
+
+    fn apply(&self, change: PendingUpdate<T>) {
         if self.inner.applying.get() {
-            let change = Kept::new("a store's pending update", Box::new(change) as _);
+            let change = Kept::new("a store's pending update", change);
             self.inner.pending.borrow_mut().push(change);
             return;
         }
         let _applying = Applying::begin(&self.inner);
-        change(&mut self.inner.value.borrow_mut());
+        // Dropped once the value is no longer borrowed.
+        let replaced = change(&mut self.inner.value.borrow_mut());
+        drop(replaced);
         loop {
             let next = {
                 let mut pending = self.inner.pending.borrow_mut();
                 if pending.is_empty() { None } else { Some(pending.remove(0)) }
             };
             let Some(next) = next else { break };
-            next.into_inner()(&mut self.inner.value.borrow_mut());
+            let replaced = next.into_inner()(&mut self.inner.value.borrow_mut());
+            drop(replaced);
         }
     }
 }
@@ -311,14 +325,18 @@ impl<'a, T> Applying<'a, T> {
 
 impl<T> Drop for Applying<'_, T> {
     fn drop(&mut self) {
-        if std::thread::panicking() {
-            // Out of the cell first: a drop may reach the store.
-            let pending = std::mem::take(&mut *self.0.pending.borrow_mut());
-            drop(pending);
-        }
+        let given_up = if std::thread::panicking() {
+            std::mem::take(&mut *self.0.pending.borrow_mut())
+        } else {
+            Vec::new()
+        };
         self.0.applying.set(false);
         self.0.version.set(self.0.version.get().wrapping_add(1));
         EPOCH.with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
+        // Last, when the store takes updates again: a value in one of them
+        // may set it as it is dropped, and queued now that would be applied
+        // behind a later update.
+        drop(given_up);
     }
 }
 
@@ -362,7 +380,7 @@ impl Selection {
 /// ```
 pub struct Derived<I, O> {
     compute: Box<dyn Fn(&I) -> O>,
-    cache: RefCell<Option<(I, O)>>,
+    cache: RefCell<Option<Rc<(I, O)>>>,
     computations: Cell<u64>,
 }
 
@@ -382,14 +400,16 @@ impl<I: PartialEq + Clone, O: Clone> Derived<I, O> {
 
     /// The value for `input`: the cached one when `input` equals the last.
     pub fn get(&self, input: &I) -> O {
-        if let Some((seen, output)) = &*self.cache.borrow() {
-            if seen == input {
-                return output.clone();
-            }
+        // Compared and copied with the cell free: both are the application's
+        // code, which may use this one.
+        let last = self.cache.borrow().clone();
+        if let Some(last) = last.filter(|last| last.0 == *input) {
+            return last.1.clone();
         }
         let output = (self.compute)(input);
         self.computations.set(self.computations.get() + 1);
-        *self.cache.borrow_mut() = Some((input.clone(), output.clone()));
+        let replaced = self.cache.replace(Some(Rc::new((input.clone(), output.clone()))));
+        drop(replaced);
         output
     }
 
@@ -407,6 +427,145 @@ pub(crate) type ScopedValues = std::collections::HashMap<std::any::TypeId, Kept<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Reads `store` as it is dropped, serialized, or compared.
+    #[derive(Clone)]
+    struct Curious(u32, Option<Store<Self>>);
+
+    impl Curious {
+        fn look(&self) {
+            if let Some(store) = &self.1 {
+                store.read(|current| SAW.with(|saw| saw.borrow_mut().push((self.0, current.0))));
+            }
+        }
+    }
+
+    impl Drop for Curious {
+        fn drop(&mut self) {
+            self.look();
+        }
+    }
+
+    impl serde::Serialize for Curious {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            let _made = Store::inspectable("made as another is looked at", 0_u32);
+            serializer.serialize_u32(self.0)
+        }
+    }
+
+    thread_local! {
+        static SAW: RefCell<Vec<(u32, u32)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    #[test]
+    fn a_value_replaced_may_use_the_store_as_it_is_dropped() {
+        let store = Store::new("curious", Curious(0, None));
+        store.set(Curious(1, Some(store.clone())));
+        store.set(Curious(2, None));
+        assert_eq!(SAW.with(RefCell::take), [(1, 2)]);
+        // As one that was queued behind a running update.
+        store.set(Curious(3, Some(store.clone())));
+        let inner = store.clone();
+        store.update(move |_| inner.set(Curious(4, None)));
+        assert_eq!(SAW.with(RefCell::take), [(3, 4)]);
+    }
+
+    #[test]
+    fn a_store_may_be_made_as_another_is_serialized() {
+        let store = Store::inspectable("serialized", Curious(5, None));
+        let seen = inspect_stores();
+        assert_eq!(seen.iter().find(|one| one.name == "serialized").unwrap().value, 5);
+        drop(store);
+    }
+
+    #[test]
+    fn a_derived_input_replaced_may_use_it_as_it_is_dropped() {
+        #[derive(Clone)]
+        struct Input(u32, std::rc::Weak<Derived<Self, u32>>);
+        impl PartialEq for Input {
+            fn eq(&self, other: &Self) -> bool {
+                self.0 == other.0
+            }
+        }
+        impl Drop for Input {
+            fn drop(&mut self) {
+                if let Some(derived) = self.1.upgrade() {
+                    let _ = derived.get(&Self(9, std::rc::Weak::new()));
+                }
+            }
+        }
+        let derived = Rc::new(Derived::new(|input: &Input| input.0));
+        let input = Input(1, Rc::downgrade(&derived));
+        assert_eq!(derived.get(&input), 1);
+        assert_eq!(derived.get(&Input(2, std::rc::Weak::new())), 2);
+        drop(input);
+    }
+
+    /// Whose code uses which derived value.
+    type Whose = (&'static str, Rc<Derived<Back, Back>>);
+
+    thread_local! {
+        /// Who comes next, once.
+        static BACK: RefCell<Option<Whose>> = const { RefCell::new(None) };
+    }
+
+    struct Back(u32);
+
+    impl Back {
+        fn come(from: &str) {
+            let derived = BACK.with(|back| back.borrow_mut().take_if(|(whose, _)| *whose == from));
+            if let Some((_, derived)) = derived {
+                assert_eq!(derived.get(&Self(9)).0, 9);
+            }
+        }
+    }
+
+    impl PartialEq for Back {
+        fn eq(&self, other: &Self) -> bool {
+            Self::come("eq");
+            self.0 == other.0
+        }
+    }
+
+    impl Clone for Back {
+        fn clone(&self) -> Self {
+            Self::come("clone");
+            Self(self.0)
+        }
+    }
+
+    #[test]
+    fn a_derived_value_may_be_used_as_its_input_is_compared_and_its_output_copied() {
+        let derived = Rc::new(Derived::new(|input: &Back| Back(input.0)));
+        for whose in ["eq", "clone"] {
+            assert_eq!(derived.get(&Back(1)).0, 1);
+            BACK.with(|back| back.replace(Some((whose, Rc::clone(&derived)))));
+            assert_eq!(derived.get(&Back(1)).0, 1, "{whose}");
+            assert!(BACK.with(RefCell::take).is_none(), "{whose} came back");
+        }
+    }
+
+    #[test]
+    fn an_update_given_up_that_sets_the_store_does_not_do_so_after_a_later_one() {
+        struct Sets(Store<u32>);
+        impl Drop for Sets {
+            fn drop(&mut self) {
+                self.0.set(5);
+            }
+        }
+        let store = Store::new("given up", 0);
+        let (inner, sets) = (store.clone(), Sets(store.clone()));
+        let update = std::panic::AssertUnwindSafe(|| {
+            store.update(move |_| {
+                inner.update(move |_| drop(sets));
+                panic!("on purpose");
+            });
+        });
+        assert!(std::panic::catch_unwind(update).is_err());
+        assert_eq!(store.get(), 5);
+        store.set(9);
+        assert_eq!(store.get(), 9);
+    }
 
     #[test]
     fn nested_updates_are_applied_in_order_after_the_running_one() {
