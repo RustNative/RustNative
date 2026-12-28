@@ -433,6 +433,40 @@ fn native_what_is_written_as_a_dialog_opens_is_undone_and_untold() {
     }
 }
 
+/// On another thread, does `behind` once a dialog has disabled `owner`, and
+/// closes the dialog; whether it came and went.
+fn closes_dialog(
+    owner: usize,
+    behind: impl FnOnce() + Send + 'static,
+) -> std::thread::JoinHandle<bool> {
+    std::thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(20);
+        let owner = owner as HWND;
+        let mut behind = Some(behind);
+        while Instant::now() < until {
+            if super::uia::reachable(owner).enabled {
+                if behind.is_none() {
+                    return true;
+                }
+            } else {
+                if let Some(behind) = behind.take() {
+                    behind();
+                }
+                // SAFETY: windows that are live, or refused.
+                unsafe {
+                    // Until it closes: at first it may not be there.
+                    let over = GetWindow(owner, GW_ENABLEDPOPUP);
+                    if !over.is_null() && over != owner {
+                        PostMessageW(over, WM_CLOSE, 0, 0);
+                    }
+                }
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        false
+    })
+}
+
 /// Catches: a kind of dialog the window behind does not hear of. A client
 /// writes there while it is open, and closes it.
 // U51k fifth review 1.
@@ -446,32 +480,12 @@ fn native_no_kind_of_dialog_opens_without_the_window_behind_it_hearing() {
                 let input = write(harness, "input", b'a') as usize;
                 let shown = super::util::window_text(input as HWND);
                 log.borrow_mut().clear();
-                let client = std::thread::spawn(move || {
-                    let until = Instant::now() + Duration::from_secs(20);
-                    let (owner, input) = (owner as HWND, input as HWND);
+                let client = closes_dialog(owner, move || {
                     let text: Vec<u16> = "by a client\0".encode_utf16().collect();
-                    let mut wrote = false;
-                    while Instant::now() < until {
-                        let behind = !super::uia::reachable(owner).enabled;
-                        if wrote && !behind {
-                            return true;
-                        }
-                        // SAFETY: (whole block) windows that are live, or
-                        // refused; a text that outlives the call it is for.
-                        unsafe {
-                            if behind && !wrote {
-                                SendMessageW(input, WM_SETTEXT, 0, text.as_ptr() as isize);
-                                wrote = true;
-                            }
-                            // Until it closes: at first it may not be there.
-                            let over = GetWindow(owner, GW_ENABLEDPOPUP);
-                            if behind && !over.is_null() && over != owner {
-                                PostMessageW(over, WM_CLOSE, 0, 0);
-                            }
-                        }
-                        std::thread::sleep(Duration::from_millis(5));
+                    // SAFETY: a live window, and a text that outlives the call.
+                    unsafe {
+                        SendMessageW(input as HWND, WM_SETTEXT, 0, text.as_ptr() as isize);
                     }
-                    false
                 });
                 // SAFETY: a live window of this thread, and plain values.
                 unsafe { PostMessageW(input as HWND, WM_KEYDOWN, usize::from(key), 0) };
@@ -588,19 +602,33 @@ fn native_what_is_posted_behind_a_dialog_is_undone_and_untold() {
 }
 
 /// Catches: what a person wrote last refused with a client's writing, where
-/// the control tells of it only as the dialog takes the keyboard.
+/// the control tells of it only as the dialog takes the keyboard. One of our
+/// own takes it first and disables the window behind it then; the system's
+/// disable that window first.
 #[test]
 fn native_a_date_being_typed_when_its_component_opens_a_dialog_is_told() {
-    for how in OPENS {
-        with_writes(|harness, log| {
-            // Half of a day or a month, whichever this person's dates begin with.
-            let date = write(harness, "date", b'1');
-            log.borrow_mut().clear();
-            open_dialog(harness, date, how);
-            let told = |event: &&Event| matches!(event, Event::DateChanged { .. });
-            let log = log.borrow();
-            assert_eq!(log.iter().filter(told).count(), 1, "{how:?}: {log:?}");
-        });
+    for dialog in [Dialog::Own, Dialog::Box, Dialog::Elsewhere] {
+        for how in OPENS {
+            with_writes_and(dialog, |harness, log| {
+                // Half of a day or a month, whichever this person's dates begin with.
+                let date = write(harness, "date", b'1');
+                log.borrow_mut().clear();
+                if matches!(dialog, Dialog::Own) {
+                    open_dialog(harness, date, how);
+                } else {
+                    let owner = harness.hwnd(WindowId::PRIMARY) as usize;
+                    let closes = closes_dialog(owner, || ());
+                    // SAFETY: a live window of this thread, and plain values.
+                    unsafe { PostMessageW(date, WM_KEYDOWN, usize::from(how.0), 0) };
+                    NativeHarness::pump_until(how.1, || closes.is_finished());
+                    assert!(closes.join().expect("the closer"), "{dialog:?}, {how:?}");
+                    harness.pump();
+                }
+                let told = |event: &&Event| matches!(event, Event::DateChanged { .. });
+                let log = log.borrow();
+                assert_eq!(log.iter().filter(told).count(), 1, "{dialog:?}, {how:?}: {log:?}");
+            });
+        }
     }
 }
 
