@@ -105,6 +105,9 @@
 //! - The offline queue is stored as `{"version":2,"mutations":[…]}`, with the
 //!   mutation being sent in it. A bare list is still read; an earlier
 //!   version of the application sets the new form aside unread.
+//! - **[`Constraints::max_delay`]** replaces `deadline`, and counts from when
+//!   the job is scheduled, as Android's scheduler always did. A
+//!   [`BackgroundWork`] job that was given `now + delay` is given `delay`.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

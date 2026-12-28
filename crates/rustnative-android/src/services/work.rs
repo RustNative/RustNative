@@ -1,5 +1,5 @@
 //! Constrained background work through `JobScheduler` (`M-FP-2`): a job
-//! waits for the network, external power, or a deadline, and runs even
+//! waits for the network, external power, or its longest delay, and runs even
 //! when the application is not — in a process `JobScheduler` starts with
 //! no activity.
 //!
@@ -64,16 +64,16 @@ impl AndroidWork {
         handlers.get_or_insert_with(HashMap::new).insert(name.to_owned(), handler);
     }
 
-    /// Schedules job `name` to run once `constraints` hold (or at their
-    /// deadline). Scheduling it again replaces the pending one.
+    /// Schedules job `name` to run once `constraints` hold (or their
+    /// longest delay is over). Scheduling it again replaces the pending one.
     ///
     /// # Errors
     ///
     /// `JobScheduler` refused it.
     pub fn schedule(name: &str, constraints: Constraints) -> Result<(), ServiceError> {
-        let deadline = constraints
-            .deadline
-            .map_or(-1, |deadline| i64::try_from(deadline.as_millis()).unwrap_or(i64::MAX));
+        let max_delay = constraints
+            .max_delay
+            .map_or(-1, |delay| i64::try_from(delay.as_millis()).unwrap_or(i64::MAX));
         checked(java(
             Class::Jobs,
             "schedule",
@@ -83,7 +83,7 @@ impl AndroidWork {
                 Arg::Str(name),
                 Arg::Bool(constraints.network),
                 Arg::Bool(constraints.charging),
-                Arg::Long(deadline),
+                Arg::Long(max_delay),
             ],
         )?)
     }

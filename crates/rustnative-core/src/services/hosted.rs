@@ -72,9 +72,9 @@ pub struct WorkConstraints {
     pub network: bool,
     /// The device is on external power.
     pub charging: bool,
-    /// Run by this time (on the scheduler's clock) even if the other
+    /// Run at the latest this long after it was scheduled, even if the other
     /// constraints never hold.
-    pub deadline: Option<Duration>,
+    pub max_delay: Option<Duration>,
 }
 
 /// Background work the *host* schedules, so it runs even when the
@@ -86,8 +86,8 @@ pub struct WorkConstraints {
 /// for the job alone. In-process work that runs only while the application
 /// does is `rustnative_data::BackgroundWork`.
 pub trait WorkScheduler: Send + Sync {
-    /// Schedules job `name` to run once `constraints` hold (or at their
-    /// deadline); scheduling it again replaces the pending one.
+    /// Schedules job `name` to run once `constraints` hold (or their longest
+    /// delay is over); scheduling it again replaces the pending one.
     ///
     /// # Errors
     ///

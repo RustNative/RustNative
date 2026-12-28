@@ -1,6 +1,6 @@
 //! Constrained background work (`PLAN.md` Milestone 47): jobs that wait
-//! for the network, for external power, or until a deadline — the
-//! contract both mobile hosts impose on background work, stated portably.
+//! for the network, for external power, or until they have waited long
+//! enough — the contract both mobile hosts impose on background work, stated portably.
 //!
 //! On a desktop there is no scheduler outside the process for an ordinary
 //! application: work runs while the application runs, when its constraints
@@ -76,6 +76,8 @@ type Job = Box<dyn FnOnce() -> LocalFuture<()>>;
 struct Waiting {
     name: String,
     constraints: Constraints,
+    /// When it runs whatever its constraints say, on the background's clock.
+    due: Option<Duration>,
     job: Job,
 }
 
@@ -131,7 +133,8 @@ impl BackgroundWork {
         work
     }
 
-    /// Queues `job` to run once `constraints` hold.
+    /// Queues `job` to run once `constraints` hold, or their
+    /// [`max_delay`](Constraints::max_delay) from now is over.
     pub fn schedule<F, Fut>(&self, name: impl Into<String>, constraints: Constraints, job: F)
     where
         F: FnOnce() -> Fut + 'static,
@@ -140,6 +143,7 @@ impl BackgroundWork {
         self.waiting.borrow_mut().push(Waiting {
             name: name.into(),
             constraints,
+            due: constraints.max_delay.map(|delay| self.background.now().saturating_add(delay)),
             job: Box::new(move || Box::pin(job())),
         });
         self.check();
@@ -153,7 +157,7 @@ impl BackgroundWork {
         let ready = {
             let mut waiting = self.waiting.borrow_mut();
             let (ready, rest): (Vec<_>, Vec<_>) = waiting.drain(..).partition(|job| {
-                let due = job.constraints.deadline.is_some_and(|deadline| now >= deadline);
+                let due = job.due.is_some_and(|due| now >= due);
                 due || ((!job.constraints.network || network)
                     && (!job.constraints.charging || charging))
             });

@@ -18,7 +18,7 @@ public class RnJobService extends JobService {
     static final String NAME = "dev.rustnative.job";
 
     /** Schedules job {@code name}; an error message, or null. */
-    static String schedule(int id, String name, boolean network, boolean charging, long deadlineMillis) {
+    static String schedule(int id, String name, boolean network, boolean charging, long maxDelayMillis) {
         Context context = RnServices.context();
         PersistableBundle extras = new PersistableBundle();
         extras.putString(NAME, name);
@@ -26,8 +26,8 @@ public class RnJobService extends JobService {
             .setExtras(extras)
             .setRequiredNetworkType(network ? JobInfo.NETWORK_TYPE_ANY : JobInfo.NETWORK_TYPE_NONE)
             .setRequiresCharging(charging);
-        if (deadlineMillis >= 0) {
-            job.setOverrideDeadline(deadlineMillis);
+        if (maxDelayMillis >= 0) {
+            job.setOverrideDeadline(maxDelayMillis);
         }
         JobScheduler scheduler = context.getSystemService(JobScheduler.class);
         if (scheduler == null) {

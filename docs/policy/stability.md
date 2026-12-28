@@ -96,6 +96,7 @@ reports every affected position.
 | 0.1.0 | `rsx!` evaluates attribute values once, in written order (U32); a markup nesting budget (`MAX_DEPTH`); `Markup` no longer implements `syn::parse::Parse`; stale `.rsx` output is removed; ids of keys only renders made may be forgotten once unmounted (notes in `docs/components.md`) | None possible: each is a change in behaviour, not spelling. `Parse for Markup` callers switch to `parse_markup`. |
 | 0.1.0 | `rsx!` leaves the Rust inside markup to rustc (its syntax errors are rustc's); a spread with generic arguments goes in braces; a long condition, guard, or pattern costs nesting budget (U32 fix round 2; `docs/components.md`) | None needed for valid code but the rare `..path::<T>` spread, which becomes `..{path::<T>}`. |
 | 0.1.0 | A broken `rustnative.toml` is a compile error (U32, U34; `docs/styling.md`) | None possible: the fix is to the manifest. |
+| 0.1.0 | `WorkConstraints::deadline` (`Constraints` in `rustnative-data`) became `max_delay`: a time from when the job is scheduled, on every host. `BackgroundWork` read it as a time on its clock (`rustnative-data`'s notes) | None possible: what was `now + delay` becomes `delay`, and only the application knows which it wrote. The new name makes each use a compile error. |
 | 0.1.0 | `SyntheticTerminal::take_written` keeps at most 1 MiB between takes (U32; `docs/tui.md`) | None possible; `take_written_counted` says what a take left out. |
 
 ## MSRV

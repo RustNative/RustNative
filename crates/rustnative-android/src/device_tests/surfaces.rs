@@ -250,7 +250,7 @@ pub(super) fn a_constrained_job_runs_through_job_scheduler(instrumentation: &Ins
         RAN.store(true, Ordering::SeqCst);
         false
     });
-    AndroidWork::schedule("suite", Constraints { network: true, charging: false, deadline: None })
+    AndroidWork::schedule("suite", Constraints { network: true, charging: false, max_delay: None })
         .expect("scheduled");
     assert!(AndroidWork::is_pending("suite"), "the job waits for its constraints");
     // Forced, as `adb shell cmd jobscheduler run -f` does: the scheduler

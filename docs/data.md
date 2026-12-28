@@ -528,7 +528,7 @@ its pins. Write an internationalized name in its ASCII form (`xn--…`).
     transitions never taken; assert that it is empty in a test. A debug build
     also writes them to standard error when the machine is made.
 - `BackgroundWork` runs a job once its `Constraints` hold: the network,
-  external power, or a deadline, whichever comes first.
+  external power, or `max_delay` after it was scheduled, whichever comes first.
   - On Windows, `WindowsConditions` answers with `GetSystemPowerStatus`
     and `WinINet`.
   - A desktop application has no scheduler outside its process, so jobs

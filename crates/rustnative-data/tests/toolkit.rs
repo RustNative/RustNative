@@ -999,8 +999,10 @@ fn the_log_is_bounded_and_records_no_query_or_password() {
 // ---------------------------------------------------------------------
 
 #[test]
-fn a_job_waits_for_its_constraints_or_its_deadline() {
+fn a_job_waits_for_its_constraints_or_its_longest_delay() {
     let (executor, mut tree, background) = host();
+    // The application has run for an hour: the delay counts from now.
+    executor.advance(Duration::from_secs(3600));
     let conditions = Arc::new(FixedConditions::new(false, false));
     let work = BackgroundWork::new(&background, conditions.clone(), Duration::from_secs(1));
     let done = Rc::new(Cell::new(0));
@@ -1016,7 +1018,7 @@ fn a_job_waits_for_its_constraints_or_its_deadline() {
         "backup",
         Constraints {
             charging: true,
-            deadline: Some(Duration::from_secs(30)),
+            max_delay: Some(Duration::from_secs(30)),
             ..Constraints::default()
         },
         move || async move { b.set(b.get() + 10) },
@@ -1029,11 +1031,14 @@ fn a_job_waits_for_its_constraints_or_its_deadline() {
     settle(&executor, &mut tree);
     assert_eq!(work.started(), ["sync"]);
 
-    for _ in 0..30 {
+    for _ in 0..28 {
         executor.advance(Duration::from_secs(1));
         settle(&executor, &mut tree);
     }
-    assert_eq!(work.started(), ["sync", "backup"], "the deadline ran it without power");
+    assert_eq!(work.started(), ["sync"], "29 seconds after it was scheduled");
+    executor.advance(Duration::from_secs(1));
+    settle(&executor, &mut tree);
+    assert_eq!(work.started(), ["sync", "backup"], "30 seconds, and still no power");
     assert_eq!(done.get(), 11);
 }
 
