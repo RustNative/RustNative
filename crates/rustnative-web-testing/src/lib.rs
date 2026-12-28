@@ -239,6 +239,9 @@ struct Told {
     /// Whether it is taken offline, which is waited for. The browser has
     /// workers of its own, and nothing depends on what those answer, or when.
     offline: bool,
+    /// Whether it stopped before it answered: its answer then comes when it
+    /// starts again, which may be never.
+    stopped: bool,
     /// What it was told last.
     method: &'static str,
     then: VecDeque<Order>,
@@ -392,6 +395,7 @@ impl Connection {
                             session: session.to_owned(),
                             whom,
                             offline,
+                            stopped: false,
                             method: "",
                             then: to_attached(offline),
                         })?;
@@ -405,6 +409,12 @@ impl Connection {
                             message["params"]["frame"]["url"].as_str(),
                         ) {
                             self.pages.insert(session.to_owned(), url.to_owned());
+                        }
+                    }
+                    if message["method"] == "Inspector.targetCrashed" {
+                        // What a service worker's session is told of its stop.
+                        for told in self.told.values_mut() {
+                            told.stopped |= message["sessionId"] == told.session.as_str();
                         }
                     }
                     if message["method"] == "Target.detachedFromTarget" {
@@ -503,21 +513,17 @@ impl Connection {
     /// One that runs now is not held, so its answers are waited for: the page's
     /// next request could reach it before the commands do.
     fn attach_to_workers(&mut self) -> Result<()> {
-        let method = "Target.setAutoAttach";
-        let off = json!({ "autoAttach": false, "waitForDebuggerOnStart": false, "flatten": true });
-        self.call(None, method, &off)?;
-        if !self.offline.is_empty() {
-            let on = json!({
-                "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
-                "filter": [{ "type": "service_worker" }],
-            });
-            self.call(None, method, &on)?;
-        }
+        self.attach()?;
         let deadline = Instant::now() + self.call_timeout;
         while let Some(told) = self.told.values().find(|told| told.offline) {
             let what = format!("an answer to {} from {}", told.method, told.whom);
             if Instant::now() >= deadline {
                 return Err(self.late(&what));
+            }
+            if told.stopped {
+                // Attached to anew, it is held at its next start and told then.
+                self.attach()?;
+                continue;
             }
             // Only what is there: nothing more may come after the last answer,
             // and a read until the deadline would wait for it.
@@ -529,6 +535,22 @@ impl Connection {
                     return Err(error);
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Lets go of the service workers and, while an origin is offline, has the
+    /// browser attach to those that run and to each that starts.
+    fn attach(&mut self) -> Result<()> {
+        let method = "Target.setAutoAttach";
+        let off = json!({ "autoAttach": false, "waitForDebuggerOnStart": false, "flatten": true });
+        self.call(None, method, &off)?;
+        if !self.offline.is_empty() {
+            let on = json!({
+                "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+                "filter": [{ "type": "service_worker" }],
+            });
+            self.call(None, method, &on)?;
         }
         Ok(())
     }
@@ -1693,7 +1715,7 @@ mod tests {
     use std::io::{Read as _, Write as _};
     use std::path::Path;
     use std::sync::Arc;
-    use std::sync::atomic::AtomicBool;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::time::{Duration, Instant};
 
     use serde_json::{Value, json};
@@ -1802,6 +1824,34 @@ mod tests {
         assert!(begun.elapsed() < super::CALL_TIMEOUT / 2, "it waited on");
         let left: Vec<_> = connection.told.values().map(|told| told.whom.as_str()).collect();
         assert_eq!(left, ["the service worker chrome-extension://own/sw.js"]);
+    }
+
+    // Edge answers a worker's session nothing more once the worker has stopped,
+    // until it starts again: one the test had just stopped held the wait for
+    // 30 seconds, about once in 30 runs on a busy machine.
+    #[test]
+    fn a_service_worker_that_stops_before_it_answers_is_attached_to_anew() {
+        static ATTACHED: AtomicU64 = AtomicU64::new(0);
+        let mut connection = pretended(false, |command| {
+            let on = command["params"]["autoAttach"] == true;
+            if on && ATTACHED.fetch_add(1, Ordering::Relaxed) > 0 {
+                // It is attached to when it starts.
+                return vec![json!({ "id": command["id"], "result": {} })];
+            }
+            if command["params"]["autoAttach"] == false {
+                let gone = json!({ "sessionId": "worker" });
+                let detached = json!({ "method": "Target.detachedFromTarget", "params": gone });
+                return vec![detached, json!({ "id": command["id"], "result": {} })];
+            }
+            if command["method"] == "Network.emulateNetworkConditions" {
+                return vec![json!({ "method": "Inspector.targetCrashed", "sessionId": "worker" })];
+            }
+            with_a_worker(command)
+        });
+        connection.call_timeout = Duration::from_secs(2);
+        connection.offline.insert("page".to_owned(), "http://host/".to_owned());
+        connection.attach_to_workers().unwrap();
+        assert_eq!(ATTACHED.load(Ordering::Relaxed), 2);
     }
 
     #[test]
