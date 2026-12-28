@@ -174,7 +174,7 @@ answer assistive technology with the characters.
 | `LinuxLocale` | glibc's locales (`strfmon`, `strftime`, `strcoll`, `towupper`) |
 | `LinuxSecureStorage` | the Secret Service (GNOME Keyring, KWallet, KeePassXC); `Unavailable` within five seconds without one. It keeps no application from another's secrets (`isolated_per_app` is `false`), and a locked keyring is only opened from a task, never on the GTK thread. An operation holds its caller for at most five seconds beside the person's own time, so call it from a task |
 | `LinuxPermissions` | ungated outside a sandbox; the Camera and Location portals inside Flatpak or Snap |
-| `LinuxPrinting` | GTK's print operation over CUPS, or a PDF file |
+| `LinuxPrinting` | GTK's print operation over CUPS, or a PDF file. A page of the job starts a sheet; what does not fit on the paper goes on, a line in the next row and a page on the next sheet |
 | `LinuxSerial` | termios on `/dev/tty*` |
 | `LinuxConditions`, `PixbufDecoder` | GIO's network monitor and UPower; gdk-pixbuf's image loaders |
 | `LinuxPush`, `LinuxStore` | unavailable, and say why: Linux desktops have no system push service or in-app billing |
