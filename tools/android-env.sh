@@ -14,7 +14,7 @@ android_api="${RUSTNATIVE_ANDROID_API:-26}"
 
 : "${ANDROID_HOME:=${ANDROID_SDK_ROOT:-}}"
 if [ -z "$ANDROID_HOME" ]; then
-    for candidate in "$LOCALAPPDATA/Android/Sdk" "$HOME/Android/Sdk" "$HOME/Library/Android/sdk"; do
+    for candidate in "${LOCALAPPDATA:-}/Android/Sdk" "$HOME/Android/Sdk" "$HOME/Library/Android/sdk"; do
         if [ -d "$candidate" ]; then ANDROID_HOME="$candidate"; break; fi
     done
 fi
