@@ -75,6 +75,9 @@ impl Component for Form {
                         .automation_id("email-field"),
                 ),
                 Node::label("notes label", "Notes"),
+                // The system names a field after the text before it, which is
+                // the label of every other field here.
+                Node::label("notes hint", "On one page"),
                 Node::control("notes", Control::MultilineText { value: "two words".into() })
                     .with_accessibility(
                         field("notes label").description("Optional").automation_id("notes-field"),
