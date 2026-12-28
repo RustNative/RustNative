@@ -356,7 +356,11 @@ fn an_application_whose_storage_is_refused_works_online_without_a_worker() {
         assert_eq!(delivered.load(Ordering::SeqCst), visit, "delivered at once");
     }
     let console = page.console();
-    let told: Vec<_> = console.iter().filter(|line| line.starts_with("error")).collect();
+    let told: Vec<_> = console
+        .iter()
+        // Edge asks for an icon that no page here names.
+        .filter(|line| line.starts_with("error") && !line.ends_with("/favicon.ico)"))
+        .collect();
     assert!(told.is_empty(), "nobody is told of an error: {told:?}");
 }
 
