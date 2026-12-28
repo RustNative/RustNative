@@ -465,7 +465,7 @@ fn container_descriptions_ask_only_for_what_is_declared() {
         binary: "notes".into(),
         version: "1.4.2".into(),
         port: 8080,
-        environment: vec!["RUSTNATIVE_RESOURCE_DATA".into()],
+        environment: vec!["NOTES_DATA_KEY".into()],
         resources: vec!["data".into()],
     };
     let dockerfile = container::dockerfile(&service);
@@ -475,7 +475,7 @@ fn container_descriptions_ask_only_for_what_is_declared() {
     assert!(
         kubernetes.contains("readOnlyRootFilesystem: true") && kubernetes.contains("path: /readyz")
     );
-    assert!(kubernetes.contains("key: RUSTNATIVE_RESOURCE_DATA"));
+    assert!(kubernetes.contains("key: NOTES_DATA_KEY"));
     // The state has somewhere to live, it belongs to one instance, and the
     // image is the revision it names.
     assert!(

@@ -68,8 +68,6 @@ fn export_writes_every_description() {
         dockerfile.contains("COPY target/release/notes /app/notes")
             && dockerfile.contains("EXPOSE 9000")
     );
-    let compose = std::fs::read_to_string(project.join("deploy/compose.yaml")).unwrap();
-    assert!(compose.contains("RUSTNATIVE_RESOURCE_DATA"), "{compose}");
     assert!(
         project.join("deploy/kubernetes.yaml").is_file()
             && project.join("deploy/notes.service").is_file()
@@ -96,6 +94,60 @@ fn export_writes_every_description() {
         reason = "best-effort cleanup: the path may already be gone"
     )]
     let _ = std::fs::remove_dir_all(project);
+}
+
+/// The environment variables a release build reads, by `docs/env-vars.md`,
+/// which `env_inventory.rs` keeps in step with the source.
+fn read_in_release() -> Vec<String> {
+    let page = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/env-vars.md");
+    let page = std::fs::read_to_string(page).unwrap();
+    page.lines()
+        .filter_map(|line| {
+            let mut cells = line.split('|').skip(1).map(str::trim);
+            let name = cells.next()?.trim_matches('`').to_owned();
+            cells.nth(1)?.starts_with("honoured").then_some(name)
+        })
+        .collect()
+}
+
+// Review of the command line, 4: it asked the operator for
+// `RUSTNATIVE_RESOURCE_<NAME>`, which a release build ignores, and the
+// Kubernetes pod did not start without it.
+#[test]
+fn an_exported_description_names_only_variables_a_release_build_reads() {
+    let honoured = read_in_release();
+    let project = project("deploy-variables");
+    let declared = "[resources.data]\nkind = \"directory\"\n[resources.my-data]\nkind = \"file\"\n";
+    for (resources, says) in [(declared, 1), ("", 0)] {
+        std::fs::write(project.join("rustnative.toml"), format!("{APP}\n{resources}")).unwrap();
+        stdout(&run(&project, &["deploy", "export", "all", "--force"]));
+        let mut named = 0;
+        for file in [
+            "Dockerfile",
+            "compose.yaml",
+            "kubernetes.yaml",
+            "notes.service",
+            "template.yaml",
+            "spin.toml",
+        ] {
+            let text = std::fs::read_to_string(project.join("deploy").join(file)).unwrap();
+            let variables = text
+                .split(|c: char| !c.is_ascii_uppercase() && !c.is_ascii_digit() && c != '_')
+                .filter(|word| {
+                    word.contains('_') && word.starts_with(|c: char| c.is_ascii_uppercase())
+                });
+            for variable in variables {
+                assert!(honoured.iter().any(|name| name == variable), "{file} names {variable}");
+                named += 1;
+            }
+            let note =
+                "a release build takes its\n# resources from the application's own configuration";
+            assert_eq!(text.matches(note).count(), says, "{file}:\n{text}");
+            assert!(text.starts_with('#'), "{file}:\n{text}");
+        }
+        assert!(named >= 4, "RUSTNATIVE_DATA_DIR is found in four of them: {named}");
+    }
+    std::fs::remove_dir_all(project).unwrap();
 }
 
 #[test]

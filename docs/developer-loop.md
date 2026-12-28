@@ -108,7 +108,8 @@ seed = "fixtures/catalogue.json"
 ```
 
 The application receives it as `RUSTNATIVE_RESOURCE_<NAME>`, which
-`rustnative_core::dev::resource("uploads")` reads.
+`rustnative_core::dev::resource("uploads")` reads. A release build ignores it
+(`docs/deploy.md`, "Resources").
 
 ### Errors
 

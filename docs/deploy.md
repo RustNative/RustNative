@@ -81,10 +81,15 @@ rustnative deploy export systemd      # the system read-only to the service, its
   written: `--force` replaces it. The image is built from the project's
   directory (`docker build -f deploy/Dockerfile .`), where
   `target/release/` holds the binary; the Compose file says so.
-- **Least privilege.** Each description asks only for what the
-  application declared: the port, the environment variables in
-  `rustnative.toml` `[resources]`, a read-only root file system, and a
+- **Least privilege.** Each description asks only for what the server
+  needs: the port, one writable place, a read-only root file system, and a
   non-root user.
+- **Resources.** `[resources]` in `rustnative.toml` is for `rustnative dev`:
+  a release build ignores `RUSTNATIVE_RESOURCE_<NAME>`, so no description
+  names one. A release build takes its resources from the application's own
+  configuration, such as the variables it reads with
+  `rustnative_server::config::Config::env`. The operator sets those where
+  the session key is set (below).
 - **The session key.** Nothing exported holds a secret. An application that
   reads its key with `rustnative_server::config::key` does not start in a
   release build until the operator sets it: in Compose an override file, in

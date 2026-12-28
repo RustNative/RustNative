@@ -188,11 +188,12 @@ For a provider:
 - `rustnative deploy export sam` writes `deploy/template.yaml`: an AWS SAM
   template that runs the function on `provided.al2023` behind an HTTP API.
   Its `live` alias shifts traffic as a canary (`Canary10Percent5Minutes`),
-  which is the provider's own preview, promotion, and rollback. Secrets are
-  `NoEcho` parameters.
+  which is the provider's own preview, promotion, and rollback. It names no
+  variable: add those the application reads under `Environment`, and make the
+  secrets `NoEcho` parameters.
 - `rustnative deploy export spin` writes `deploy/spin.toml`: a Spin manifest
-  that runs the module under the WAGI executor on every route, with outbound
-  hosts and secrets as variables.
+  that runs the module under the WAGI executor on every route. It allows no
+  outbound host and names no variable: add what the application needs.
 - The static export's `_headers` is what static hosts such as Netlify and
   Cloudflare Pages read.
 
