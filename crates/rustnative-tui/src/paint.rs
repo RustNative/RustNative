@@ -430,8 +430,28 @@ pub fn slider_value_at(node: &RealizedNode, min: i64, max: i64, column: i32) -> 
     if length <= 1 || max <= min {
         return min;
     }
-    let column = i64::from(column.clamp(0, length - 1));
-    min + ((max - min) * column + i64::from(length - 1) / 2) / i64::from(length - 1)
+    let (column, last) = (i128::from(column.clamp(0, length - 1)), i128::from(length - 1));
+    moved(min, max, min, (span(min, max) * column + last / 2) / last)
+}
+
+/// How far a slider's or a spinner's numbers go. That of the widest `i64`
+/// range is no `i64`.
+fn span(min: i64, max: i64) -> i128 {
+    i128::from(max) - i128::from(min)
+}
+
+/// `value` with `by` added, or the nearer end of `min` to `max`.
+#[must_use]
+pub(crate) fn moved(min: i64, max: i64, value: i64, by: i128) -> i64 {
+    let next = i128::from(value).saturating_add(by).clamp(i128::from(min), i128::from(max));
+    // Between two `i64`s, so it is one.
+    i64::try_from(next).unwrap_or(value)
+}
+
+/// What Page Up and Page Down add to a slider or a spinner, and take away.
+#[must_use]
+pub(crate) fn page(min: i64, max: i64) -> i128 {
+    (span(min, max) / 10).max(1)
 }
 
 /// An open select's list: its frame (with a border) and how many items it
@@ -770,9 +790,9 @@ fn paint_control(
     match control {
         Control::Slider { value, min, max } => {
             let (_, length) = slider_track(node, *min, *max);
-            let span = (max - min).max(1);
-            let knob = i32::try_from((value.clamp(min, max) - min) * i64::from(length - 1) / span)
-                .unwrap_or(0);
+            let before = span(*min, *(value.clamp(min, max)));
+            let knob = before * i128::from(length - 1) / span(*min, *max).max(1);
+            let knob = i32::try_from(knob).unwrap_or(0);
             for column in 0..length {
                 let glyph = match column.cmp(&knob) {
                     std::cmp::Ordering::Equal => "●",

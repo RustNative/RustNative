@@ -15,7 +15,9 @@ mod common;
 
 use std::path::Path;
 
-use rustnative_core::{CalendarDate, Event, KeyCode, KeyModifiers, NodeId};
+use rustnative_core::{
+    CalendarDate, Component, Control, Event, KeyCode, KeyModifiers, Node, NodeId,
+};
 use rustnative_headless::check_golden;
 use rustnative_tui::TuiHarness;
 
@@ -303,6 +305,84 @@ fn a_spinner_steps_within_its_range() {
     let spin = terminal.node("spin").unwrap();
     terminal.click(u16::try_from(spin.cells.x).unwrap(), u16::try_from(spin.cells.y).unwrap());
     assert!(terminal.text().contains("< 8 >"), "the left half steps down: {}", terminal.text());
+}
+
+/// A slider or a spinner over every `i64`, at either end.
+struct Widest {
+    is_slider: bool,
+    value: i64,
+}
+
+impl Component for Widest {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { is_slider: true, value: 0 }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let make = if self.is_slider { Node::slider } else { Node::spinner };
+        common::dense("root", [make("number", self.value, i64::MIN, i64::MAX)])
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::ValueChanged { value, .. } = event {
+            self.value = value;
+        }
+    }
+}
+
+// Found in the review of tui-hosts: the range's length and a step past its
+// end were counted in `i64`, which panicked in a debug build and wrapped
+// around to the other end in a release one.
+#[test]
+fn a_number_whose_range_is_every_i64_moves_and_stops_at_its_ends() {
+    for is_slider in [true, false] {
+        for start in [i64::MIN, 0, i64::MAX] {
+            let mut terminal = TuiHarness::launch(common::window("widest"), 60, 5, move || {
+                Widest { is_slider, value: start }
+            });
+            let number = |terminal: &TuiHarness| match terminal.node("number").unwrap().control {
+                Some(Control::Slider { value, .. } | Control::Spinner { value, .. }) => value,
+                other => panic!("{other:?}"),
+            };
+            focus(&mut terminal, "number");
+            for key in [KeyCode::PageUp, KeyCode::ArrowRight, KeyCode::PageDown, KeyCode::ArrowLeft]
+            {
+                let before = number(&terminal);
+                press(&mut terminal, key);
+                let now = number(&terminal);
+                let up = matches!(key, KeyCode::PageUp | KeyCode::ArrowRight);
+                let end = if up { i64::MAX } else { i64::MIN };
+                assert!(
+                    if up { now > before } else { now < before } || (before == end && now == end),
+                    "{key:?} from {before} to {now} (slider: {is_slider})"
+                );
+            }
+            // A tenth of the range, which no `i64` holds the whole of.
+            press(&mut terminal, KeyCode::Home);
+            press(&mut terminal, KeyCode::PageUp);
+            assert_eq!(number(&terminal), i64::MIN + 1_844_674_407_370_955_161);
+            // The mouse: the spinner's two halves, the slider's two ends.
+            let cells = terminal.node("number").unwrap().visible_cells;
+            let (x, y) = (u16::try_from(cells.x).unwrap(), u16::try_from(cells.y).unwrap());
+            // The track is what the number and a gap leave of the width.
+            let last = usize::try_from(cells.width).unwrap() - 22;
+            let end = x + if is_slider { u16::try_from(last).unwrap() } else { 22 };
+            press(&mut terminal, KeyCode::Home);
+            terminal.click(x, y);
+            assert_eq!(number(&terminal), i64::MIN, "slider: {is_slider}");
+            press(&mut terminal, KeyCode::End);
+            terminal.click(end, y);
+            assert_eq!(number(&terminal), i64::MAX, "slider: {is_slider}");
+            if is_slider {
+                let row = terminal.screen().row_text(y);
+                assert_eq!(row.chars().position(|c| c == '●'), Some(last), "{row}");
+            }
+        }
+    }
 }
 
 #[test]

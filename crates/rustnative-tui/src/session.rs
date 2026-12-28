@@ -1632,18 +1632,17 @@ impl<T: Terminal> Session<T> {
                 _,
                 Some(Control::Slider { value, min, max } | Control::Spinner { value, min, max }),
             ) => {
-                let span = (max - min).max(1);
-                let page = (span / 10).max(1);
+                let page = paint::page(*min, *max);
+                let moved = |by| paint::moved(*min, *max, *value, by);
                 let next = match key.code {
                     KeyCode::Home => Some(*min),
                     KeyCode::End => Some(*max),
-                    KeyCode::PageUp => Some(value + page),
-                    KeyCode::PageDown => Some(value - page),
-                    code => step(code).map(|delta| value + delta),
+                    KeyCode::PageUp => Some(moved(page)),
+                    KeyCode::PageDown => Some(moved(-page)),
+                    code => step(code).map(moved),
                 };
                 match next {
                     Some(next) => {
-                        let next = next.clamp(*min, *max);
                         if next != *value {
                             self.dispatch(window, Event::ValueChanged { target, value: next });
                         }
@@ -2270,8 +2269,7 @@ impl<T: Terminal> Session<T> {
                 let drawn = i32::try_from(paint::spinner_digits(*min, *max)).unwrap_or(1) + 4;
                 let half = node.cells.x + drawn / 2;
                 let pressed_left = self.last_press_column(window).is_some_and(|x| x < half);
-                let next = if pressed_left { value - 1 } else { value + 1 };
-                let next = next.clamp(*min, *max);
+                let next = paint::moved(*min, *max, *value, if pressed_left { -1 } else { 1 });
                 if next != *value {
                     self.dispatch(window, Event::ValueChanged { target, value: next });
                 }
