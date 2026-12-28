@@ -42,30 +42,35 @@ pub(crate) fn menu_label(label: &str) -> Vec<u16> {
     wide_string(&label.replace('&', "&&"))
 }
 
-/// The UTF-16 text in `memory`, up to its first NUL or the block's end,
-/// whichever comes first: whoever made the block may not have terminated it
-/// (`L6-F17`, `L6-F24`). `None` when it cannot be locked.
+/// What `read` makes of the bytes in `memory`, all there are and no more.
+/// `None` when it cannot be locked.
 ///
 /// # Safety
 ///
 /// `memory` must be a global memory handle that stays allocated during the
 /// call.
-pub(crate) unsafe fn global_text(memory: HGLOBAL) -> Option<String> {
+pub(crate) unsafe fn global_bytes<R>(memory: HGLOBAL, read: impl FnOnce(&[u8]) -> R) -> Option<R> {
     // SAFETY: a live handle, by this function's contract. The block is
-    // locked while `units` borrows it, and `GlobalSize` says how many bytes
-    // it holds; a `u16` is valid for any bits, and global memory is aligned
-    // for any type. Unlocking pairs the one lock.
+    // locked while it is lent, and `GlobalSize` says how many bytes it
+    // holds. Unlocking pairs the one lock.
     unsafe {
-        let start = GlobalLock(memory).cast::<u16>();
+        let start = GlobalLock(memory).cast::<u8>();
         if start.is_null() {
             return None;
         }
-        let units = std::slice::from_raw_parts(start, GlobalSize(memory) / size_of::<u16>());
-        let text = units.split(|unit| *unit == 0).next().unwrap_or_default();
-        let text = String::from_utf16_lossy(text);
+        let answer = read(std::slice::from_raw_parts(start, GlobalSize(memory)));
         GlobalUnlock(memory);
-        Some(text)
+        Some(answer)
     }
+}
+
+/// The UTF-16 text in `block`, up to its first NUL or the block's end,
+/// whichever comes first: whoever made the block may not have terminated it
+/// (`L6-F17`, `L6-F24`).
+pub(crate) fn text_in(block: &[u8]) -> String {
+    let units = block.chunks_exact(2).map(|unit| u16::from_ne_bytes([unit[0], unit[1]]));
+    let text: Vec<u16> = units.take_while(|unit| *unit != 0).collect();
+    String::from_utf16_lossy(&text)
 }
 
 /// The file at `path`, made if it is not there, open for this caller alone:
@@ -221,7 +226,7 @@ impl Clipboard {
             if memory.is_null() {
                 return Err(std::io::Error::last_os_error());
             }
-            global_text(memory).map(Some).ok_or_else(std::io::Error::last_os_error)
+            global_bytes(memory, text_in).map(Some).ok_or_else(std::io::Error::last_os_error)
         }
     }
 
@@ -349,7 +354,7 @@ mod tests {
             // SAFETY: a live block this test owns.
             let size = unsafe { GlobalSize(memory.handle()) } / size_of::<u16>();
             // SAFETY: as above.
-            (unsafe { global_text(memory.handle()) }.unwrap(), size)
+            (unsafe { global_bytes(memory.handle(), text_in) }.unwrap(), size)
         };
         let unterminated = vec![u16::from(b'x'); 4096];
         let (text, size) = read(&unterminated);

@@ -18,6 +18,8 @@
 //! `InputRequests::set_drop_effect`; the answer is applied when that
 //! dispatch finishes and read back here before returning to OLE.
 
+use std::ffi::OsString;
+use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
 
 use rustnative_core::{DragData, DropEffect, Event, NodeId, Point};
@@ -28,7 +30,7 @@ use windows::Win32::System::Ole::{
     RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
 };
 use windows::Win32::UI::Shell::{DragQueryFileW, HDROP};
-use windows_sys::Win32::Foundation::{HWND, POINT};
+use windows_sys::Win32::Foundation::{HGLOBAL, HWND, POINT};
 
 use super::super::dpi::node_point;
 use super::super::runtime::Runtime;
@@ -126,43 +128,83 @@ fn format(format: u16) -> FORMATETC {
     }
 }
 
-fn read_files(data: &IDataObject) -> Option<Vec<PathBuf>> {
-    let request = format(CF_HDROP);
+/// What `read` makes of the global memory `data` offers as `wanted`, if it
+/// does.
+fn with_memory<R>(
+    data: &IDataObject,
+    wanted: u16,
+    read: impl FnOnce(HGLOBAL) -> Option<R>,
+) -> Option<R> {
+    let request = format(wanted);
     // SAFETY: `request` is a fully initialized `FORMATETC` that outlives
     // the call; a failure (format not offered) is an `Err`.
     let mut medium = unsafe { data.GetData(&raw const request) }.ok()?;
     // SAFETY: a `TYMED_HGLOBAL` medium's union holds an `HGLOBAL`.
-    let global = unsafe { medium.u.hGlobal };
-    let hdrop = HDROP(global.0);
-    // SAFETY: `hdrop` is the `CF_HDROP` global OLE just returned; index
-    // `u32::MAX` with no buffer is the documented "how many files" query.
-    let count = unsafe { DragQueryFileW(hdrop, u32::MAX, None) };
-    let mut files = Vec::new();
-    for index in 0..count {
-        // SAFETY: as above, asking for one file's length in characters.
-        let length = unsafe { DragQueryFileW(hdrop, index, None) };
-        let mut buffer = vec![0u16; usize::try_from(length).unwrap_or(0) + 1];
-        // SAFETY: `buffer` has room for `length` characters plus the NUL.
-        let copied = unsafe { DragQueryFileW(hdrop, index, Some(&mut buffer)) };
-        buffer.truncate(usize::try_from(copied).unwrap_or(0));
-        files.push(PathBuf::from(String::from_utf16_lossy(&buffer)));
-    }
+    let answer = read(unsafe { medium.u.hGlobal }.0);
     // SAFETY: releases the medium `GetData` handed over, exactly once.
     unsafe { ReleaseStgMedium(&raw mut medium) };
-    Some(files)
+    answer
+}
+
+fn read_files(data: &IDataObject) -> Option<Vec<PathBuf>> {
+    // SAFETY: the `CF_HDROP` memory lent for this call.
+    with_memory(data, CF_HDROP, |memory| unsafe { files_in(memory) })
 }
 
 fn read_text(data: &IDataObject) -> Option<String> {
-    let request = format(CF_UNICODETEXT);
-    // SAFETY: as in `read_files`.
-    let mut medium = unsafe { data.GetData(&raw const request) }.ok()?;
-    // SAFETY: as in `read_files`.
-    let global = unsafe { medium.u.hGlobal };
-    // SAFETY: the `CF_UNICODETEXT` global just returned, released below.
-    let text = unsafe { crate::ffi::global_text(global.0) };
-    // SAFETY: as in `read_files`.
-    unsafe { ReleaseStgMedium(&raw mut medium) };
-    text
+    // SAFETY: the `CF_UNICODETEXT` memory lent for this call.
+    with_memory(data, CF_UNICODETEXT, |memory| unsafe {
+        crate::ffi::global_bytes(memory, crate::ffi::text_in)
+    })
+}
+
+/// The files a `CF_HDROP` block names; `None` for one that is not whole.
+///
+/// # Safety
+///
+/// `memory` must be a global memory handle that stays allocated during the
+/// call.
+unsafe fn files_in(memory: HGLOBAL) -> Option<Vec<PathBuf>> {
+    // Windows reads the list until it ends, also past the block's end, and
+    // the block is another program's (`L6-F24`).
+    // SAFETY: this function's own contract.
+    if !unsafe { crate::ffi::global_bytes(memory, holds_a_whole_list) }? {
+        return None;
+    }
+    // SAFETY: a live block with a whole list, as just seen; each answer is
+    // written to the buffer passed, at most as long as that is.
+    let query =
+        |index, buffer: Option<&mut [u16]>| unsafe { DragQueryFileW(HDROP(memory), index, buffer) };
+    let file = |index| {
+        // A length asked for without a buffer leaves out the NUL.
+        let mut buffer = vec![0; usize::try_from(query(index, None)).unwrap_or(0) + 1];
+        let copied = query(index, Some(&mut buffer));
+        buffer.truncate(usize::try_from(copied).unwrap_or(0));
+        PathBuf::from(OsString::from_wide(&buffer))
+    };
+    // This index asks how many there are.
+    Some((0..query(u32::MAX, None)).map(file).collect())
+}
+
+/// Whether `block` is a `DROPFILES` whose list ends within it: where the list
+/// starts, a position, a flag, whether it is of UTF-16 units, and then names,
+/// a NUL after each, up to an empty one.
+fn holds_a_whole_list(block: &[u8]) -> bool {
+    let number = |at: usize| {
+        let bytes = block.get(at..at + 4)?;
+        bytes.try_into().ok().map(u32::from_ne_bytes)
+    };
+    let (Some(start), Some(wide)) = (number(0), number(16)) else { return false };
+    let Some(list) = usize::try_from(start).ok().and_then(|start| block.get(start..)) else {
+        return false;
+    };
+    let mut name_is_empty = true;
+    let mut ends = |nul: bool| std::mem::replace(&mut name_is_empty, nul) && nul;
+    if wide == 0 {
+        list.iter().any(|byte| ends(*byte == 0))
+    } else {
+        list.chunks_exact(2).any(|unit| ends(unit == [0, 0]))
+    }
 }
 
 fn screen_point(pt: POINTL) -> POINT {
@@ -377,7 +419,10 @@ pub(crate) use com::DropTarget;
 
 #[cfg(test)]
 mod tests {
+    use std::os::windows::ffi::OsStrExt;
+
     use super::*;
+    use crate::ffi::GlobalMemory;
 
     #[test]
     fn negotiation_only_grants_what_the_source_allows() {
@@ -385,5 +430,50 @@ mod tests {
         assert_eq!(negotiate(DropEffect::Move, copy_or_move), DROPEFFECT_MOVE);
         assert_eq!(negotiate(DropEffect::Link, copy_or_move), DROPEFFECT_NONE);
         assert_eq!(negotiate(DropEffect::None, copy_or_move), DROPEFFECT_NONE);
+    }
+
+    /// A `DROPFILES` whose list starts at byte `start`, followed by `list`.
+    fn block(start: u32, wide: bool, list: &[u16]) -> Vec<u16> {
+        let start = [(start & 0xffff) as u16, (start >> 16) as u16];
+        let header = [start[0], start[1], 0, 0, 0, 0, 0, 0, u16::from(wide), 0];
+        [&header[..], list].concat()
+    }
+
+    /// What the program makes of `units` in a block of global memory.
+    fn files(units: &[u16]) -> Option<Vec<PathBuf>> {
+        let memory = GlobalMemory::holding(units).unwrap();
+        // SAFETY: a live block this test owns.
+        unsafe { files_in(memory.handle()) }
+    }
+
+    // L6-F24: the list is whatever the program the drag comes from made, and
+    // `DragQueryFileW` reads one without an end on past its block: measured
+    // on Windows 11 (26100), it named files longer than the block, and read
+    // from a page that was not there.
+    #[test]
+    fn a_list_of_dropped_files_ends_with_its_block() {
+        let wide = |names: &str| names.encode_utf16().collect::<Vec<u16>>();
+        let two = Some(vec![PathBuf::from("C:\\a.txt"), PathBuf::from("C:\\b c.txt")]);
+        assert_eq!(files(&block(20, true, &wide("C:\\a.txt\0C:\\b c.txt\0\0"))), two);
+        assert_eq!(files(&block(20, true, &[0, 0])), Some(Vec::new()), "a list of none");
+        // Windows takes any units for a name, half a surrogate pair too, and
+        // one changed on the way names no file.
+        let odd = files(&block(20, true, &[0x43, 0x3a, 0x5c, 0xd800, 0x61, 0, 0])).unwrap();
+        let units = odd.iter().map(|file| file.as_os_str().encode_wide().collect::<Vec<u16>>());
+        assert_eq!(units.collect::<Vec<_>>(), [[0x43, 0x3a, 0x5c, 0xd800, 0x61]]);
+
+        // The same in bytes, two to a unit.
+        let bytes = b"C:\\a.txt\0C:\\b c.txt\0\0\0";
+        let pairs: Vec<u16> =
+            bytes.chunks_exact(2).map(|pair| u16::from_ne_bytes([pair[0], pair[1]])).collect();
+        assert_eq!(files(&block(20, false, &pairs)), two, "a list of bytes");
+
+        // 8 KB, the header's 20 bytes included, as large as asked for.
+        let mut endless = block(20, true, &vec![u16::from(b'x'); 4086]);
+        assert_eq!(files(&endless), None, "a name without an end");
+        *endless.last_mut().unwrap() = 0;
+        assert_eq!(files(&endless), None, "a list without an end");
+        assert_eq!(files(&block(0x7fff_0000, true, &[0, 0])), None, "a list far outside");
+        assert_eq!(files(&[20, 0, 0, 0]), None, "less than a header");
     }
 }
