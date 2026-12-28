@@ -1233,7 +1233,8 @@ fn a_copy_of_a_value_from_outside_the_module_is_its_own() {
     agree(start, &[click("a"), click("b"), click("c")], false);
 }
 
-// L7-F12: whether a framework type is `Copy` is asked of the type.
+// L7-F12: whether a framework type is `Copy` is asked of the type. And web
+// review 3: each has the path the translator gives it.
 #[test]
 fn every_framework_type_is_copied_as_rust_copies_it() {
     struct Of<T>(std::marker::PhantomData<T>);
@@ -1257,7 +1258,7 @@ fn every_framework_type_is_copied_as_rust_copies_it() {
     macro_rules! types {
         ($($ty:path,)*) => {
             [$((
-                stringify!($ty).rsplit("::").next().unwrap().trim().to_owned(),
+                stringify!($ty).replace(' ', ""),
                 (&Of::<$ty>(std::marker::PhantomData)).is_copy(),
             )),*]
         };
@@ -1319,7 +1320,8 @@ fn every_framework_type_is_copied_as_rust_copies_it() {
     ]
     .into_iter()
     .collect();
-    let translator: std::collections::BTreeMap<String, bool> =
-        rustnative_webgen::framework_types().map(|(name, copy)| (name.to_owned(), copy)).collect();
+    let translator: std::collections::BTreeMap<String, bool> = rustnative_webgen::framework_types()
+        .map(|(name, copy)| (rustnative_webgen::framework_path(name), copy))
+        .collect();
     assert_eq!(translator, rust);
 }

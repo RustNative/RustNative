@@ -20,7 +20,7 @@ use crate::emit::{ident, string};
 use crate::ir::{Seq, V};
 use crate::items::{Cx, Shape};
 use crate::refuse;
-use crate::ty::{IntK, Ty, last_segment};
+use crate::ty::{IntK, Ty, is_own, last_segment};
 
 pub type R<T> = Result<T, ()>;
 
@@ -1717,10 +1717,12 @@ impl Cx<'_> {
         let name = segments.last().cloned().unwrap_or_default();
         let owner =
             if segments.len() >= 2 { segments[segments.len() - 2].clone() } else { String::new() };
+        let owner = if owner == "Self" { self.self_ty.clone().unwrap_or_default() } else { owner };
         // A module struct, or `Self`.
         let struct_name =
             if name == "Self" { self.self_ty.clone().unwrap_or_default() } else { name.clone() };
-        if let Some(def) = self.module.structs.get(&struct_name).cloned() {
+        let own = is_own(&literal.path, 0);
+        if let Some(def) = self.module.structs.get(&struct_name).filter(|_| own).cloned() {
             let mut seq = Seq::new();
             let mut fields = Vec::new();
             for field in &mut literal.fields {
@@ -1773,7 +1775,8 @@ impl Cx<'_> {
             return Ok(seq.finish(js, Ty::Adt(struct_name)));
         }
         // A module enum's struct variant.
-        if let Some(def) = self.module.enums.get(&owner).cloned() {
+        let own = is_own(&literal.path, 1);
+        if let Some(def) = self.module.enums.get(&owner).filter(|_| own).cloned() {
             let Some((_, Shape::Struct(shape))) =
                 def.variants.iter().find(|(variant, _)| *variant == name)
             else {

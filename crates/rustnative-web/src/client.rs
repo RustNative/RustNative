@@ -1641,6 +1641,24 @@ pub mod rt {
         )*};
     }
 
+    /// Holds where `Self` is the framework's type `T`, which the translator
+    /// took it for by its name.
+    #[doc(hidden)]
+    #[diagnostic::on_unimplemented(
+        message = "`{Self}` has the name of the framework's `{T}` and is another type",
+        note = "the client subset knows a framework type by its name: use this one under another \
+                name, as in `use map::Point as Place;`, or declare it in the client module"
+    )]
+    pub trait FrameworkType<T> {}
+    impl<T> FrameworkType<T> for T {}
+
+    /// ```compile_fail,E0277
+    /// struct Point;
+    /// const _: () = rustnative_web::client::rt::framework_type::<Point, rustnative_core::Point>();
+    /// ```
+    #[doc(hidden)]
+    pub const fn framework_type<A: FrameworkType<T>, T>() {}
+
     narrow!(i8, i16, i32, u8, u16, u32);
     wide!(i64, u64, isize, usize);
 

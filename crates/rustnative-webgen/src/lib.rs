@@ -41,6 +41,7 @@
 mod compare;
 mod emit;
 mod expr;
+mod framework;
 mod ir;
 mod items;
 mod methods;
@@ -60,6 +61,9 @@ pub use items::Module;
 pub fn framework_types() -> impl Iterator<Item = (&'static str, bool)> {
     ty::FRAMEWORK.iter().map(|(name, _, copy)| (*name, *copy))
 }
+/// The path of the framework's type called `name`, for the same test.
+#[doc(hidden)]
+pub use framework::path as framework_path;
 /// How the translator finds the style file, for the test that holds it to
 /// the other two readers (L7-F17).
 #[doc(hidden)]
@@ -164,7 +168,7 @@ pub fn client(attribute: TokenStream, item: TokenStream) -> TokenStream {
     });
     let css = css.iter().map(|(class, rule)| quote!((#class, #rule)));
     let fn_names = server_fns.iter().map(|path| {
-        let name = ty::last_segment(path);
+        let name = ty::written(path);
         quote!((#name, <#path as ::rustnative_core::server_fn::ServerFn>::PATH))
     });
     let message_impl = has_message.then(|| {
@@ -190,8 +194,10 @@ pub fn client(attribute: TokenStream, item: TokenStream) -> TokenStream {
             const _: &[u8] = ::core::include_bytes!(#path);
         )
     });
+    let assertions = framework::assertions(&module);
     let generated = quote! {
         #(#style_inputs)*
+        #(#assertions)*
         #[doc(hidden)]
         pub static #module_const: ::rustnative_web::ClientModule = ::rustnative_web::ClientModule {
             name: #name,

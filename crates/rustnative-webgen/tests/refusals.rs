@@ -723,3 +723,97 @@ fn a_rest_pattern_before_an_element_needs_to_know_how_many_there_are() {
     });
     assert!(errors.is_empty(), "{errors:?}");
 }
+
+/// Web review 3: an item is found by its path, not by its last name alone.
+#[test]
+fn a_path_to_another_module_is_not_an_item_of_this_one() {
+    let kind = quote!(
+        #[derive(Clone, PartialEq)]
+        pub enum Kind {
+            Empty,
+            Full { by: i32 },
+            Of(i32),
+        }
+    );
+    let other = |function: proc_macro2::TokenStream, what: &str| {
+        let errors = module_refusals(quote!(#kind #function));
+        assert!(errors.iter().any(|error| error.contains(what)), "`{what}` in {errors:?}");
+    };
+    other(
+        quote!(
+            fn f() {
+                let _ = super::Kind::Empty;
+            }
+        ),
+        "`super::Kind::Empty`",
+    );
+    other(
+        quote!(
+            fn f() {
+                let _ = super::Kind::Of(1);
+            }
+        ),
+        "`Kind::Of`",
+    );
+    other(
+        quote!(
+            fn f() {
+                let _ = super::Kind::Full { by: 1 };
+            }
+        ),
+        "`Kind::Full { .. }`",
+    );
+    other(
+        quote!(
+            fn f(k: &Kind) -> bool {
+                matches!(k, super::Kind::Empty)
+            }
+        ),
+        "`super::Kind::Empty`",
+    );
+    other(
+        quote!(
+            fn f(k: &Kind) -> bool {
+                matches!(k, super::Kind::Of(1))
+            }
+        ),
+        "`Of(..)`",
+    );
+    other(
+        quote!(
+            fn f(k: &Kind) -> bool {
+                matches!(k, super::Kind::Full { .. })
+            }
+        ),
+        "`Full { .. }`",
+    );
+    let errors = module_refusals(quote! {
+        #kind
+        fn f(k: &self::Kind) -> bool { matches!(k, self::Kind::Empty | self::Kind::Of(1)) }
+    });
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+/// Web review 3: a type with the name of a framework type is read as that
+/// type, so the module holds the name to it.
+#[test]
+fn a_name_the_framework_has_is_held_to_the_frameworks_type() {
+    let module = quote! {
+        mod sample {
+            use super::Point;
+            pub struct Cursor;
+            pub struct State { pub at: Point, pub cursor: Cursor, pub to: crate::map::Color }
+            impl State {
+                pub fn update(&mut self, event: Event, fx: &mut Effects<()>) {}
+                pub fn view(&self) -> Node { rustnative_core::Node::label("x", "x") }
+            }
+        }
+    };
+    let rust = rustnative_webgen::client(quote!(), module).to_string().replace(' ', "");
+    let held = |path: &str, name: &str| {
+        rust.contains(&format!("framework_type::<{path},::rustnative_core::{name}>()"))
+    };
+    assert!(held("Point", "Point") && held("crate::map::Color", "Color"), "{rust}");
+    assert!(held("Event", "Event") && held("Node", "Node"), "{rust}");
+    assert_eq!(rust.matches("framework_type").count(), 4, "{rust}");
+}

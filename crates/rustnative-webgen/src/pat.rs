@@ -13,7 +13,7 @@ use syn::visit_mut::{self, VisitMut};
 use crate::emit::{ident, string};
 use crate::expr::R;
 use crate::items::{Cx, Module, Shape};
-use crate::ty::{IntK, Ty, last_segment};
+use crate::ty::{IntK, Ty, is_own, last_segment};
 
 type Bindings = Vec<(String, String, Ty)>;
 
@@ -355,6 +355,25 @@ impl Cx<'_> {
             let parts = elems.into_iter().map(|(_, pat)| (pat, inner.clone(), ty.clone()));
             cx.parts(Some(test), parts.collect())
         };
+        // The module's own before the framework's of the same name.
+        let own = is_own(&tuple.path, 1);
+        if let Some(def) = self.module.enums.get(&owner).filter(|_| own).cloned() {
+            let Some((_, Shape::Tuple(fields))) =
+                def.variants.iter().find(|(variant, _)| *variant == name)
+            else {
+                return self.fail(span, &format!("`{owner}::{name}(..)`"), "no such tuple variant");
+            };
+            let test = format!("rn.tag({value}) === {}", string(&name));
+            if fields.len() == 1 {
+                return single(self, format!("{value}.{name}"), fields[0].clone(), test);
+            }
+            let elems = places(&tuple.elems, Some(fields.len()));
+            let Some(elems) = elems else { return self.uncounted(span) };
+            let fields = elems.into_iter().filter_map(|(at, pat)| {
+                Some((pat, format!("{value}.{name}[{at}]"), fields.get(at)?.clone()))
+            });
+            return self.parts(Some(test), fields.collect());
+        }
         match (owner.as_str(), name.as_str()) {
             ("", "Some") | ("Option", "Some") => {
                 let inner = match ty {
@@ -402,28 +421,8 @@ impl Cx<'_> {
                 format!("rn.tag({value}) === \"Fixed\""),
             ),
             _ => {
-                if let Some(def) = self.module.enums.get(&owner).cloned() {
-                    let Some((_, Shape::Tuple(fields))) =
-                        def.variants.iter().find(|(variant, _)| *variant == name)
-                    else {
-                        return self.fail(
-                            span,
-                            &format!("`{owner}::{name}(..)`"),
-                            "no such tuple variant",
-                        );
-                    };
-                    let test = format!("rn.tag({value}) === {}", string(&name));
-                    if fields.len() == 1 {
-                        return single(self, format!("{value}.{name}"), fields[0].clone(), test);
-                    }
-                    let elems = places(&tuple.elems, Some(fields.len()));
-                    let Some(elems) = elems else { return self.uncounted(span) };
-                    let fields = elems.into_iter().filter_map(|(at, pat)| {
-                        Some((pat, format!("{value}.{name}[{at}]"), fields.get(at)?.clone()))
-                    });
-                    return self.parts(Some(test), fields.collect());
-                }
-                if let Some(def) = self.module.structs.get(&name).cloned() {
+                let own = is_own(&tuple.path, 0);
+                if let Some(def) = self.module.structs.get(&name).filter(|_| own).cloned() {
                     if def.fields.len() == 1 {
                         let field = def.fields[0].1.clone();
                         return single(self, value.to_owned(), field, "true".into());
@@ -458,8 +457,28 @@ impl Cx<'_> {
             String::new()
         };
         let owner = if owner == "Self" { self.self_ty.clone().unwrap_or_default() } else { owner };
-        let (test, base, fields): (Option<String>, String, Vec<(String, Ty)>) = if owner == "Event"
-        {
+        let module = self.module;
+        let own_enum = module.enums.get(&owner).filter(|_| is_own(&pattern.path, 1));
+        let own_name = if name == "Self" { self.self_ty.as_deref() } else { Some(name.as_str()) };
+        let own_struct =
+            own_name.filter(|_| is_own(&pattern.path, 0)).and_then(|name| module.structs.get(name));
+        let tagged = |fields: Vec<(String, Ty)>| {
+            let test = format!("rn.tag({value}) === {}", string(&name));
+            (Some(test), format!("{value}.{name}"), fields)
+        };
+        let (test, base, fields) = if let Some(def) = own_enum {
+            let variant = def.variants.iter().find(|(variant, _)| *variant == name);
+            let Some((_, Shape::Struct(fields))) = variant else {
+                return self.fail(
+                    span,
+                    &format!("`{owner}::{name} {{ .. }}`"),
+                    "no such struct variant",
+                );
+            };
+            tagged(fields.clone())
+        } else if let Some(def) = own_struct {
+            (None, value.to_owned(), def.fields.clone())
+        } else if owner == "Event" {
             let Some(fields) = crate::methods::event_fields(&name) else {
                 return self.fail(
                     span,
@@ -469,38 +488,10 @@ impl Cx<'_> {
             };
             (Some(format!("{value}.type === {}", string(&name))), value.to_owned(), fields)
         } else if let Some(fields) = crate::methods::framework_variant_fields(&owner, &name) {
-            (
-                Some(format!("rn.tag({value}) === {}", string(&name))),
-                format!("{value}.{name}"),
-                fields,
-            )
-        } else if let Some(def) = self.module.enums.get(&owner).cloned() {
-            let Some((_, Shape::Struct(fields))) =
-                def.variants.iter().find(|(variant, _)| *variant == name)
-            else {
-                return self.fail(
-                    span,
-                    &format!("`{owner}::{name} {{ .. }}`"),
-                    "no such struct variant",
-                );
-            };
-            (
-                Some(format!("rn.tag({value}) === {}", string(&name))),
-                format!("{value}.{name}"),
-                fields.clone(),
-            )
-        } else if let Some(def) = self
-            .module
-            .structs
-            .get(if name == "Self" {
-                self.self_ty.as_deref().unwrap_or_default()
-            } else {
-                name.as_str()
-            })
-            .cloned()
+            tagged(fields)
+        } else if let Some(fields) = crate::methods::framework_struct_fields(&name)
+            .filter(|_| !owner.starts_with(char::is_uppercase))
         {
-            (None, value.to_owned(), def.fields)
-        } else if let Some(fields) = crate::methods::framework_struct_fields(&name) {
             (None, value.to_owned(), fields)
         } else {
             let _ = ty;

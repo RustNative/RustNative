@@ -346,6 +346,20 @@ pub fn last_segment(path: &syn::Path) -> String {
     path.segments.last().map(|segment| segment.ident.to_string()).unwrap_or_default()
 }
 
+/// A path as it was written, `users::Remove`, without its arguments' spaces.
+pub fn written(path: &syn::Path) -> String {
+    quote::quote!(#path).to_string().replace(' ', "")
+}
+
+/// Whether the segment of `path` before its last `after` ones names an item
+/// of the client module, if it has one of that name: `Item` and
+/// `self::Item` do, `super::Item` and `users::Item` name another (web
+/// review 3).
+pub fn is_own(path: &syn::Path, after: usize) -> bool {
+    let before = path.segments.len().saturating_sub(after + 1);
+    path.leading_colon.is_none() && path.segments.iter().take(before).all(|it| it.ident == "self")
+}
+
 fn generic_args(segment: &syn::PathSegment) -> Vec<&syn::Type> {
     match &segment.arguments {
         syn::PathArguments::AngleBracketed(arguments) => arguments
@@ -419,7 +433,8 @@ pub fn read(ty: &syn::Type, local: &dyn Fn(&str) -> bool) -> Ty {
             // A module type shadows a framework type of the same name, as
             // it does in Rust (L7-F12: `Point`, `Color`, `Event` were read
             // as the framework's).
-            if path.path.segments.len() == 1 && local(&name) {
+            let own = is_own(&path.path, 0);
+            if own && local(&name) {
                 return Ty::Adt(name);
             }
             match name.as_str() {
@@ -434,7 +449,10 @@ pub fn read(ty: &syn::Type, local: &dyn Fn(&str) -> bool) -> Ty {
                 "Box" | "Rc" | "Arc" | "Cow" => arg(0),
                 "Effects" => Ty::Effects(Box::new(arg(0))),
                 "Self" => Ty::Opaque("Self".into()),
-                other if local(other) => Ty::Adt(other.to_owned()),
+                // Another item of the same name.
+                other if local(other) && !crate::framework::is_root(&path.path) => {
+                    Ty::Opaque(written(&path.path))
+                }
                 other => FRAMEWORK
                     .iter()
                     .find(|(name, ..)| *name == other)

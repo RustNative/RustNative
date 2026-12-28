@@ -12,7 +12,7 @@ use crate::emit::{ident, string};
 use crate::expr::{R, paren, seq};
 use crate::ir::Seq;
 use crate::items::{Cx, Shape, V};
-use crate::ty::{IntK, Ty, last_segment};
+use crate::ty::{IntK, Ty, is_own, last_segment};
 
 const USIZE: Ty = Ty::Int(IntK::Usize);
 
@@ -618,7 +618,8 @@ impl Cx<'_> {
         let owner = segments[segments.len() - 2].clone();
         let owner = if owner == "Self" { self.self_ty.clone().unwrap_or_default() } else { owner };
         let name = segments.last().cloned().unwrap_or_default();
-        if let Some(def) = self.module.enums.get(&owner).cloned() {
+        let own = is_own(&path.path, 1);
+        if let Some(def) = self.module.enums.get(&owner).filter(|_| own).cloned() {
             let Some((_, shape)) = def.variants.iter().find(|(variant, _)| *variant == name) else {
                 return self.fail(span, &format!("`{owner}::{name}`"), "no such variant");
             };
@@ -637,7 +638,8 @@ impl Cx<'_> {
                 }
             });
         }
-        if let Some(sig) = self.module.methods.get(&(owner.clone(), name.clone())) {
+        let method = self.module.methods.get(&(owner.clone(), name.clone()));
+        if let Some(sig) = method.filter(|_| own) {
             let receiver = match sig.receiver {
                 Some(crate::items::Receiver::Mut) => {
                     Some(Ty::Mut(Box::new(Ty::Adt(owner.clone()))))
@@ -686,8 +688,9 @@ impl Cx<'_> {
     pub fn call(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let syn::Expr::Call(call) = expr else { return Err(()) };
         let span = call.span();
-        let (segments, qself_ty) = match &*call.func {
+        let (own, segments, qself_ty) = match &*call.func {
             syn::Expr::Path(path) => (
+                is_own(&path.path, 1),
                 path.path
                     .segments
                     .iter()
@@ -778,7 +781,7 @@ impl Cx<'_> {
         let owner = segments[segments.len() - 2].clone();
         let owner = if owner == "Self" { self.self_ty.clone().unwrap_or_default() } else { owner };
         // A module enum's tuple variant.
-        if let Some(def) = self.module.enums.get(&owner).cloned() {
+        if let Some(def) = self.module.enums.get(&owner).filter(|_| own).cloned() {
             if let Some((_, Shape::Tuple(fields))) =
                 def.variants.iter().find(|(variant, _)| *variant == name)
             {
@@ -792,7 +795,8 @@ impl Cx<'_> {
             }
         }
         // A module type's associated function or method.
-        if let Some(sig) = self.module.methods.get(&(owner.clone(), name.clone())).cloned() {
+        let method = self.module.methods.get(&(owner.clone(), name.clone()));
+        if let Some(sig) = method.filter(|_| own).cloned() {
             let mut expected = Vec::new();
             match sig.receiver {
                 Some(crate::items::Receiver::Mut) => {
@@ -805,7 +809,7 @@ impl Cx<'_> {
             let (pre, args, _) = arguments(self, &mut call.args, &expected)?;
             return Ok(pre.finish(format!("{owner}${name}({})", args.join(", ")), sig.ret));
         }
-        if name == "default" && (self.module.is_local(&owner) || owner == "Default") {
+        if name == "default" && (own && self.module.is_local(&owner) || owner == "Default") {
             let ty = if owner == "Default" {
                 expect.cloned().unwrap_or(Ty::Unit)
             } else {
@@ -1658,7 +1662,7 @@ impl Cx<'_> {
                 };
                 let syn::Type::Path(path) = function else { return Err(()) };
                 self.server_fns.push(path.path.clone());
-                let name = last_segment(&path.path);
+                let name = crate::ty::written(&path.path);
                 let mut all = Seq::new();
                 all.add(self, fx);
                 arguments_into(
@@ -3513,6 +3517,14 @@ pub fn framework_struct(
     expect: Option<&Ty>,
 ) -> R<V> {
     let span = literal.span();
+    let variant = owner.starts_with(char::is_uppercase);
+    if variant && !matches!(owner, "Control" | "AccessibilityRole") {
+        return cx.fail(
+            span,
+            &format!("`{owner}::{name} {{ .. }}`"),
+            "the client module declares no such variant",
+        );
+    }
     let (fields, ty, wrap): (Vec<(String, Ty)>, Ty, Option<String>) = match (owner, name) {
         (_, "EdgeInsets" | "Typography" | "KeyModifiers") => {
             let ty = match name {

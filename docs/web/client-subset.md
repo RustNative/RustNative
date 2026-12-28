@@ -58,7 +58,11 @@ serialized with serde's defaults.
 | `init` | no | `fn init(&mut self, fx: &mut Effects<M>)`, once when the component mounts |
 
 Other structs, enums, free functions and inherent methods in the module are
-translated too, so helpers can be factored out as usual. `#[serde(rename)]`
+translated too, so helpers can be factored out as usual. A name means what
+its path says: `super::Item` is not the module's own `Item`, and two server
+functions of one name are told apart by their paths. The translator knows a
+framework type by its name, and the module compiles only if each such name
+(`Point`, `Color`) is the framework's type or one the module declares. `#[serde(rename)]`
 and the other renaming attributes are refused: the generated code reads Rust
 field names.
 

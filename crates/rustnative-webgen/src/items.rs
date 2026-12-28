@@ -1338,8 +1338,8 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
     tokens.dedup();
     let mut unique_fns: Vec<syn::Path> = Vec::new();
     for path in server_fns {
-        let name = crate::ty::last_segment(&path);
-        if !unique_fns.iter().any(|existing| crate::ty::last_segment(existing) == name) {
+        let name = crate::ty::written(&path);
+        if !unique_fns.iter().any(|existing| crate::ty::written(existing) == name) {
             unique_fns.push(path);
         }
     }

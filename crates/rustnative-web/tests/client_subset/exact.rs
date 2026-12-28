@@ -290,3 +290,102 @@ pub mod rest {
 fn the_elements_after_a_rest_pattern_count_from_the_end() {
     agree(rest::Rest::default(), &[click("a")], false);
 }
+
+/// Two server functions of one name.
+pub mod notes {
+    pub struct Remove;
+    impl rustnative_core::server_fn::ServerFn for Remove {
+        const PATH: &'static str = "notes/remove";
+        type Input = i64;
+        type Output = i64;
+    }
+}
+
+pub mod users {
+    pub struct Remove;
+    impl rustnative_core::server_fn::ServerFn for Remove {
+        const PATH: &'static str = "users/remove";
+        type Input = i64;
+        type Output = i64;
+    }
+
+    /// The name of a type the module below has too.
+    #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+    pub struct Click {
+        pub at: i32,
+    }
+}
+
+/// Paths whose last names are something else's too (web review 3).
+#[rustnative_web::client]
+pub mod namesakes {
+    use super::{notes, users};
+    use rustnative_core::server_fn::ServerFnError;
+    use rustnative_core::{Node, NodeId};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    /// Named like a type and a variant of the framework.
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum Event {
+        Click { count: u8 },
+        TextChanged(u8, u8),
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Click {
+        pub count: i32,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Namesakes {
+        pub log: Vec<String>,
+        pub last: Event,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {
+        Removed(Result<i64, ServerFnError>),
+    }
+
+    impl Event {
+        fn next(&self) -> Self {
+            match self {
+                Self::Click { count } => Self::TextChanged(*count, 1),
+                self::Event::TextChanged(a, b) => Self::Click { count: a + b },
+            }
+        }
+    }
+
+    impl Namesakes {
+        pub fn update(&mut self, event: rustnative_core::Event, fx: &mut Effects<Msg>) {
+            if let rustnative_core::Event::Click { target } = event {
+                self.log.push(format!("{}", target == NodeId::from_key("a")));
+                fx.call::<notes::Remove>(1, Msg::Removed);
+                fx.call::<users::Remove>(1, Msg::Removed);
+                fx.call::<notes::Remove>(2, Msg::Removed);
+            }
+            self.last = self.last.next();
+            let own = Click { count: 1 };
+            let other: users::Click = users::Click { at: 2 };
+            let at: i32 = other.at;
+            self.log.push(format!("{} {at}", own.count));
+        }
+
+        pub fn message(&mut self, message: Msg, _fx: &mut Effects<Msg>) {
+            let Msg::Removed(answer) = message;
+            self.log.push(format!("{}", answer.is_ok()));
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn a_path_means_what_it_names_and_not_what_shares_its_last_name() {
+    let last = namesakes::Event::Click { count: 1 };
+    let start = namesakes::Namesakes { log: Vec::new(), last };
+    agree(start, &[click("a"), click("b"), click("a")], false);
+}
