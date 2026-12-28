@@ -28,6 +28,8 @@ use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::spanned::Spanned;
 
+use crate::emit::unraw;
+
 fn pascal(name: &str) -> String {
     name.split('_')
         .filter(|part| !part.is_empty())
@@ -111,8 +113,8 @@ pub fn server(attribute: TokenStream, item: TokenStream) -> TokenStream {
     let input: syn::Type =
         params.first().map_or_else(|| syn::parse_quote!(()), |param| (*param.ty).clone());
     let name = function.sig.ident.clone();
-    let definition = format_ident!("{}", pascal(&name.to_string()), span = name.span());
-    let path = path_override.unwrap_or_else(|| name.to_string());
+    let definition = format_ident!("{}", pascal(&unraw(&name)), span = name.span());
+    let path = path_override.unwrap_or_else(|| unraw(&name));
     let vis = &function.vis;
     let doc = format!(
         "The server function `{name}` (`/_fn/{path}`): call it with `fx.call::<{definition}>(..)` from client logic."

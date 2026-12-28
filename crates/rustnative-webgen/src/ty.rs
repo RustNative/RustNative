@@ -9,6 +9,8 @@
 
 use std::fmt;
 
+use crate::emit::unraw;
+
 /// An integer's kind; `Var` is a literal whose kind later use decides.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IntK {
@@ -357,12 +359,13 @@ impl Ty {
 
 /// The last segment of a path, as a string.
 pub fn last_segment(path: &syn::Path) -> String {
-    path.segments.last().map(|segment| segment.ident.to_string()).unwrap_or_default()
+    path.segments.last().map(|segment| unraw(&segment.ident)).unwrap_or_default()
 }
 
-/// A path as it was written, `users::Remove`, without its arguments' spaces.
+/// A path as it was written, `users::Remove`, without its arguments' spaces
+/// and the `r#` of a name.
 pub fn written(path: &syn::Path) -> String {
-    quote::quote!(#path).to_string().replace(' ', "")
+    quote::quote!(#path).to_string().replace(' ', "").replace("r#", "")
 }
 
 /// Whether the segment of `path` before its last `after` ones names an item
@@ -420,24 +423,22 @@ pub fn read(ty: &syn::Type, local: &dyn Fn(&str) -> bool) -> Ty {
                     let syn::PathArguments::Parenthesized(args) = &segment.arguments else {
                         return None;
                     };
-                    matches!(segment.ident.to_string().as_str(), "Fn" | "FnMut" | "FnOnce").then(
-                        || {
-                            Ty::Fn(
-                                args.inputs.iter().map(|ty| read(ty, local)).collect(),
-                                Box::new(match &args.output {
-                                    syn::ReturnType::Default => Ty::Unit,
-                                    syn::ReturnType::Type(_, ty) => read(ty, local),
-                                }),
-                            )
-                        },
-                    )
+                    matches!(unraw(&segment.ident).as_str(), "Fn" | "FnMut" | "FnOnce").then(|| {
+                        Ty::Fn(
+                            args.inputs.iter().map(|ty| read(ty, local)).collect(),
+                            Box::new(match &args.output {
+                                syn::ReturnType::Default => Ty::Unit,
+                                syn::ReturnType::Type(_, ty) => read(ty, local),
+                            }),
+                        )
+                    })
                 }
                 _ => None,
             })
             .unwrap_or_else(|| Ty::Opaque(quote::quote!(#ty).to_string())),
         syn::Type::Path(path) if path.qself.is_none() => {
             let Some(segment) = path.path.segments.last() else { return Ty::Opaque("?".into()) };
-            let name = segment.ident.to_string();
+            let name = unraw(&segment.ident);
             let args = generic_args(segment);
             let arg =
                 |index: usize| args.get(index).map_or(Ty::Opaque("_".into()), |ty| read(ty, local));

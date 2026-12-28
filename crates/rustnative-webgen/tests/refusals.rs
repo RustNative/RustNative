@@ -910,3 +910,111 @@ fn the_state_type_is_the_one_with_a_view_and_an_update() {
     });
     assert!(two.contains("`State` and `Row` each have a `view` and an `update`"), "{two}");
 }
+
+/// Web review 17: `serde` on a variant's field was not looked at, and a
+/// `#[cfg]` nowhere, so the browser had what the program had not.
+#[test]
+fn an_attribute_that_changes_the_program_is_refused_wherever_it_stands() {
+    for (items, refusal) in [
+        (
+            quote!(
+                pub enum Kind {
+                    Full {
+                        #[serde(rename = "kind")]
+                        ty: i32,
+                    },
+                }
+            ),
+            "`#[serde(rename)]`",
+        ),
+        (
+            quote!(
+                pub enum Kind {
+                    Full(#[serde(with = "other")] i32),
+                }
+            ),
+            "`#[serde(with)]`",
+        ),
+        (
+            quote!(
+                pub enum Kind {
+                    #[serde(rename = "x")]
+                    Full,
+                }
+            ),
+            "`#[serde(rename)]`",
+        ),
+        (
+            quote!(
+                pub struct Kind {
+                    #[serde(skip)]
+                    ty: i32,
+                }
+            ),
+            "`#[serde(skip)]`",
+        ),
+        (
+            quote!(
+                #[cfg_attr(feature = "short", serde(rename_all = "lowercase"))]
+                pub struct Kind;
+            ),
+            "`#[cfg_attr(.., serde)]`",
+        ),
+        (
+            quote!(
+                #[cfg_attr(test, derive(Default))]
+                pub struct Kind;
+            ),
+            "`#[cfg_attr(.., derive)]`",
+        ),
+        (
+            quote!(
+                #[cfg(unix)]
+                const LIMIT: i32 = 1;
+            ),
+            "`#[cfg(..)]`",
+        ),
+        (
+            quote!(
+                pub enum Kind {
+                    #[cfg(test)]
+                    Full,
+                }
+            ),
+            "`#[cfg(..)]`",
+        ),
+        (
+            quote!(
+                fn f() {
+                    #[cfg(debug_assertions)]
+                    g();
+                }
+            ),
+            "`#[cfg(..)]`",
+        ),
+        (
+            quote!(
+                fn f(x: i32) -> i32 {
+                    match x {
+                        #[cfg(unix)]
+                        1 => 2,
+                        _ => 3,
+                    }
+                }
+            ),
+            "`#[cfg(..)]`",
+        ),
+        (quote!(impl Serialize for Kind { fn serialize(&self) {} }), "`impl Serialize`"),
+    ] {
+        let errors = module_refusals(items).concat();
+        assert!(errors.contains(refusal), "{refusal}: {errors}");
+    }
+    let same = module_refusals(quote! {
+        #[cfg(test)]
+        use std::fmt;
+        #[cfg_attr(docsrs, doc = "Kept.")]
+        #[serde(deny_unknown_fields)]
+        pub struct Kind { #[serde(default)] ty: i32 }
+    });
+    assert!(same.is_empty(), "{same:?}");
+}

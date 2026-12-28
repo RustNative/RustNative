@@ -161,7 +161,7 @@ pub fn client(attribute: TokenStream, item: TokenStream) -> TokenStream {
     module.attrs.push(syn::parse_quote!(
         #[allow(clippy::redundant_pattern, reason = "`x @ _` holds `x` to a binding")]
     ));
-    let name = module.ident.to_string();
+    let name = emit::unraw(&module.ident);
     let lines = lines.iter().map(|span| match span {
         Some(span) => quote_spanned!(*span=> ::core::line!()),
         None => quote!(0),

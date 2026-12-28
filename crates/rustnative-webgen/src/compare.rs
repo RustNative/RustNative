@@ -5,6 +5,7 @@
 use proc_macro2::{Delimiter, Spacing, Span, TokenStream, TokenTree};
 use quote::ToTokens;
 
+use crate::emit::unraw;
 use crate::expr::R;
 use crate::items::{Cx, orderable};
 use crate::ty::Ty;
@@ -40,10 +41,10 @@ impl Side {
         }
         let name = match expr {
             syn::Expr::Field(syn::ExprField { member: syn::Member::Named(name), .. }) => {
-                name.to_string()
+                unraw(name)
             }
             syn::Expr::Path(path) => {
-                path.path.get_ident().map_or_else(|| "value".to_owned(), ToString::to_string)
+                path.path.get_ident().map_or_else(|| "value".to_owned(), unraw)
             }
             _ => "value".to_owned(),
         };
@@ -76,7 +77,7 @@ impl Written {
     /// `left.eq(right)`, `list.contains(value)`, `list.dedup()`; nothing for
     /// a method that compares nothing.
     pub fn method(call: &syn::ExprMethodCall) -> Self {
-        let method = call.method.to_string();
+        let method = unraw(&call.method);
         if !matches!(method.as_str(), "eq" | "ne" | "contains" | "dedup") {
             return Self::default();
         }

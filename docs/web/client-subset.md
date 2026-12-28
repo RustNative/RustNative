@@ -66,8 +66,10 @@ its path says: `super::Item` is not the module's own `Item`, and two server
 functions of one name are told apart by their paths. The translator knows a
 framework type by its name, and the module compiles only if each such name
 (`Point`, `Color`) is the framework's type or one the module declares. `#[serde(rename)]`
-and the other renaming attributes are refused: the generated code reads Rust
-field names.
+and the other renaming attributes are refused, on a type, a field or a
+variant: the generated code reads Rust field names. `#[cfg]` inside the module
+is refused too, as the module is translated before Rust decides whether it
+holds.
 
 ## What is in the subset
 

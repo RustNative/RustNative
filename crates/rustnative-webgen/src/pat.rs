@@ -10,7 +10,7 @@ use syn::punctuated::Punctuated;
 use syn::spanned::Spanned;
 use syn::visit_mut::{self, VisitMut};
 
-use crate::emit::{ident, string};
+use crate::emit::{ident, string, unraw};
 use crate::expr::R;
 use crate::items::{Cx, Module, Shape};
 use crate::ty::{IntK, Ty, is_own, last_segment};
@@ -38,7 +38,7 @@ pub fn bind_only(module: &Module, pat: &mut syn::Pat) {
         }
 
         fn visit_pat_ident_mut(&mut self, name: &mut syn::PatIdent) {
-            let text = name.ident.to_string();
+            let text = unraw(&name.ident);
             let known = text.starts_with(char::is_uppercase) || self.0.consts.contains_key(&text);
             if name.subpat.is_none() && !known {
                 name.subpat = Some((<syn::Token![@]>::default(), Box::new(syn::parse_quote!(_))));
@@ -96,7 +96,7 @@ impl Cx<'_> {
                 self.pattern(&typed.pat, value, &ty)
             }
             syn::Pat::Ident(binding) => {
-                let name = binding.ident.to_string();
+                let name = unraw(&binding.ident);
                 if binding.subpat.is_none() {
                     if let Some(test) = self.named(&name, value, ty, span)? {
                         return Ok((test, Vec::new()));
@@ -318,7 +318,7 @@ impl Cx<'_> {
         span: Span,
     ) -> R<(Option<String>, Bindings)> {
         let name = last_segment(path);
-        let owner = path.segments.iter().nth_back(1).map(|owner| owner.ident.to_string());
+        let owner = path.segments.iter().nth_back(1).map(|owner| unraw(&owner.ident));
         let Some(owner) = owner else {
             return self.fail(span, "this path pattern", "name the variant with its enum");
         };
@@ -345,7 +345,7 @@ impl Cx<'_> {
         let span = tuple.span();
         let name = last_segment(&tuple.path);
         let owner = if tuple.path.segments.len() >= 2 {
-            tuple.path.segments[tuple.path.segments.len() - 2].ident.to_string()
+            unraw(&tuple.path.segments[tuple.path.segments.len() - 2].ident)
         } else {
             String::new()
         };
@@ -452,7 +452,7 @@ impl Cx<'_> {
         let span = pattern.span();
         let name = last_segment(&pattern.path);
         let owner = if pattern.path.segments.len() >= 2 {
-            pattern.path.segments[pattern.path.segments.len() - 2].ident.to_string()
+            unraw(&pattern.path.segments[pattern.path.segments.len() - 2].ident)
         } else {
             String::new()
         };
@@ -507,7 +507,7 @@ impl Cx<'_> {
             let syn::Member::Named(member) = &field.member else {
                 return self.fail(field.span(), "a numbered field", "name the field");
             };
-            let member = member.to_string();
+            let member = unraw(member);
             let Some((_, field_ty)) = fields.iter().find(|(name, _)| *name == member) else {
                 return self.fail(field.span(), &format!("`{member}`"), "no such field");
             };

@@ -8,7 +8,7 @@ use quote::quote;
 use syn::spanned::Spanned;
 
 use crate::compare::Written;
-use crate::emit::{ident, string};
+use crate::emit::{ident, string, unraw};
 use crate::expr::{R, paren, seq};
 use crate::ir::Seq;
 use crate::items::{Cx, Shape, V};
@@ -307,7 +307,7 @@ fn writes_anything(expr: &syn::Expr) -> bool {
                 }
                 syn::Expr::MethodCall(call)
                     if matches!(
-                        call.method.to_string().as_str(),
+                        unraw(&call.method).as_str(),
                         "push"
                             | "push_str"
                             | "insert"
@@ -324,7 +324,7 @@ fn writes_anything(expr: &syn::Expr) -> bool {
                 syn::Expr::Macro(mac)
                     if mac.mac.path.segments.last().is_some_and(|segment| {
                         matches!(
-                            segment.ident.to_string().as_str(),
+                            unraw(&segment.ident).as_str(),
                             "print" | "println" | "eprint" | "eprintln"
                         )
                     }) =>
@@ -555,7 +555,7 @@ impl Cx<'_> {
             return self.fail(span, "a qualified path", "call through the type");
         }
         let segments: Vec<String> =
-            path.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+            path.path.segments.iter().map(|segment| unraw(&segment.ident)).collect();
         if segments.len() == 1 {
             let name = &segments[0];
             if let Some(binding) = self.lookup(name) {
@@ -697,11 +697,7 @@ impl Cx<'_> {
         let (own, segments, qself_ty) = match &*call.func {
             syn::Expr::Path(path) => (
                 is_own(&path.path, 1),
-                path.path
-                    .segments
-                    .iter()
-                    .map(|segment| segment.ident.to_string())
-                    .collect::<Vec<_>>(),
+                path.path.segments.iter().map(|segment| unraw(&segment.ident)).collect::<Vec<_>>(),
                 path.qself.as_ref().map(|qself| self.module.read(&qself.ty)),
             ),
             _ => {
@@ -1432,7 +1428,7 @@ impl Cx<'_> {
     pub fn method_call(&mut self, expr: &mut syn::Expr, expect: Option<&Ty>) -> R<V> {
         let syn::Expr::MethodCall(call) = expr else { return Err(()) };
         let span = call.method.span();
-        let method = call.method.to_string();
+        let method = unraw(&call.method);
         let written = Written::method(call);
         // Methods that change a string in place need its place.
         if matches!(
@@ -3619,7 +3615,7 @@ pub fn framework_struct(
                 let syn::Member::Named(member) = &field.member else {
                     return cx.fail(field.span(), "a numbered field", "name the field");
                 };
-                members.push(member.to_string());
+                members.push(unraw(member));
                 let value = cx.expr(&mut field.expr, None)?;
                 pre.add(cx, value);
             }
@@ -3648,7 +3644,7 @@ pub fn framework_struct(
         let syn::Member::Named(member) = &field.member else {
             return cx.fail(field.span(), "a numbered field", "name the field");
         };
-        let member = member.to_string();
+        let member = unraw(member);
         let Some((_, field_ty)) = fields.iter().find(|(name, _)| *name == member) else {
             return cx.fail(
                 field.span(),

@@ -128,9 +128,15 @@ const RESERVED: &[&str] = &[
     "JSON",
 ];
 
-/// A Rust identifier as a JavaScript one.
+/// The name `ident` is, without the `r#` that lets Rust read it as one:
+/// `r#type` is `type` for serde, for `Debug` and in the browser (web review
+/// 17).
+pub fn unraw(ident: &syn::Ident) -> String {
+    syn::ext::IdentExt::unraw(ident).to_string()
+}
+
+/// A Rust name as a JavaScript one.
 pub fn ident(name: &str) -> String {
-    let name = name.trim_start_matches("r#");
     // `$` is never in a Rust identifier, so the renamed one cannot be
     // another binding's name (L7-F10: `rn_` could be).
     if RESERVED.contains(&name) { format!("{name}$") } else { name.to_owned() }

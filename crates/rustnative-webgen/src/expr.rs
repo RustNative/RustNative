@@ -16,7 +16,7 @@ use quote::ToTokens;
 use syn::spanned::Spanned;
 
 use crate::compare::Written;
-use crate::emit::{ident, string};
+use crate::emit::{string, unraw};
 use crate::ir::{Seq, V};
 use crate::items::{Cx, FLOAT_SUFFIX, Shape, writable};
 use crate::refuse;
@@ -175,7 +175,7 @@ impl Cx<'_> {
             // `let x;` assigned later.
             if let syn::Pat::Ident(ident) = &pat {
                 let ty = declared.unwrap_or(Ty::Opaque("_".into()));
-                let js = self.bind(&ident.ident.to_string(), ty);
+                let js = self.bind(&unraw(&ident.ident), ty);
                 self.w.line(&format!("let {js};"), Some(span));
                 return Ok(());
             }
@@ -204,7 +204,7 @@ impl Cx<'_> {
             let place = borrow.mutref.clone().unwrap_or_default();
             let ty = borrow.ty.clone();
             self.flush(borrow);
-            self.alias_mut(&pat_ident.ident.to_string(), place, ty);
+            self.alias_mut(&unraw(&pat_ident.ident), place, ty);
             return Ok(());
         }
         let ref_mut = binds_ref_mut(&pat);
@@ -245,7 +245,7 @@ impl Cx<'_> {
         }
         if let syn::Pat::Ident(pat_ident) = &pat {
             if pat_ident.subpat.is_none() && !ref_mut {
-                let name = pat_ident.ident.to_string();
+                let name = unraw(&pat_ident.ident);
                 if let Some(place) = value.mutref.clone() {
                     // `let r = other_ref;`, `let x =` an unwrapped `v.get_mut(0)`
                     self.flush(value);
@@ -383,7 +383,7 @@ impl Cx<'_> {
             };
         }
         let name = match root {
-            syn::Expr::Path(path) => path.path.get_ident().map(ToString::to_string),
+            syn::Expr::Path(path) => path.path.get_ident().map(unraw),
             _ => None,
         };
         let constant = name.is_some_and(|name| {
@@ -483,7 +483,7 @@ impl Cx<'_> {
                 self.mut_place(&mut unary.expr)
             }
             syn::Expr::Path(path) if path.path.segments.len() == 1 && path.qself.is_none() => {
-                let name = path.path.segments[0].ident.to_string();
+                let name = unraw(&path.path.segments[0].ident);
                 match self.lookup(&name) {
                     Some(binding) => Ok(V::borrow(binding.js.clone(), binding.ty.clone())),
                     None if self.module.consts.contains_key(&name) => {
@@ -647,7 +647,7 @@ impl Cx<'_> {
                 // Rust evaluates the assigned value, then the place.
                 if let syn::Expr::Path(path) = bare(&assign.left) {
                     if let Some(ident) = path.path.get_ident() {
-                        if self.lookup(&ident.to_string()).is_some_and(|binding| binding.mut_ref) {
+                        if self.lookup(&unraw(ident)).is_some_and(|binding| binding.mut_ref) {
                             return self.fail(span, "reassigning a `&mut` variable", "assign through it with `*`, or bind a new one");
                         }
                     }
@@ -925,7 +925,7 @@ impl Cx<'_> {
                 self.mut_place(&mut unary.expr)
             }
             syn::Expr::Path(path) if path.path.segments.len() == 1 => {
-                let name = path.path.segments[0].ident.to_string();
+                let name = unraw(&path.path.segments[0].ident);
                 match self.lookup(&name) {
                     Some(binding) => Ok(V::new(binding.js.clone(), binding.ty.clone())),
                     None => self.fail(
@@ -972,7 +972,7 @@ impl Cx<'_> {
         let at = |field_js: String, field_ty: Ty| base.clone().map(|_| field_js).typed(field_ty);
         match (member, &ty) {
             (syn::Member::Named(name), Ty::Adt(adt)) => {
-                let name = name.to_string();
+                let name = unraw(name);
                 let Some(def) = self.module.structs.get(adt) else {
                     return self.fail(span, &format!("`.{name}`"), "only a struct has fields");
                 };
@@ -985,7 +985,7 @@ impl Cx<'_> {
                     );
                 };
                 let field_ty = field_ty.clone();
-                Ok(at(format!("{js}.{}", ident_field(&name)), field_ty))
+                Ok(at(format!("{js}.{name}"), field_ty))
             }
             (syn::Member::Unnamed(index), Ty::Adt(adt)) => {
                 let def = self.module.structs.get(adt).cloned();
@@ -1010,7 +1010,7 @@ impl Cx<'_> {
                 Ok(at(format!("{js}[{index}]"), item.clone()))
             }
             (syn::Member::Named(name), framework) => {
-                let name = name.to_string();
+                let name = unraw(name);
                 let field_ty = crate::methods::framework_field(framework, &name);
                 match field_ty {
                     Some(field_ty) => Ok(at(format!("{js}.{name}"), field_ty)),
@@ -1580,7 +1580,7 @@ impl Cx<'_> {
                             "<"
                         };
                         self.push_scope();
-                        let variable = self.bind(&pat.ident.to_string(), ty);
+                        let variable = self.bind(&unraw(&pat.ident), ty);
                         self.w.open(&format!("{label}for (let {variable} = {start}, {bound} = {end}; {variable} {comparison} {bound}; {variable}++) {{"), Some(span));
                         self.block_into(&mut looped.body, None, None);
                         self.w.close("}");
@@ -1735,14 +1735,14 @@ impl Cx<'_> {
                 // An `iter_mut` item: a cell, read and written through.
                 syn::Pat::Ident(ident) if matches!(ty, Ty::Mut(_)) => {
                     let Ty::Mut(inner) = ty else { return Err(()) };
-                    names.push(self.bind_cell(&ident.ident.to_string(), *inner));
+                    names.push(self.bind_cell(&unraw(&ident.ident), *inner));
                 }
                 // A `mut` one of a `Copy` type is bound below, to a copy
                 // of its own: the caller may hand over a place (L7-F12).
                 syn::Pat::Ident(ident)
                     if ident.mutability.is_none() || !self.module.copies(&ty) =>
                 {
-                    names.push(self.bind(&ident.ident.to_string(), ty));
+                    names.push(self.bind(&unraw(&ident.ident), ty));
                 }
                 syn::Pat::Wild(_) => names.push(self.temp()),
                 syn::Pat::Reference(reference)
@@ -1750,7 +1750,7 @@ impl Cx<'_> {
                         && matches!(&*reference.pat, syn::Pat::Ident(ident) if ident.mutability.is_none()) =>
                 {
                     let syn::Pat::Ident(ident) = &*reference.pat else { return Err(()) };
-                    names.push(self.bind(&ident.ident.to_string(), ty));
+                    names.push(self.bind(&unraw(&ident.ident), ty));
                 }
                 other => {
                     let argument = self.temp();
@@ -1787,7 +1787,7 @@ impl Cx<'_> {
         let syn::Expr::Struct(literal) = expr else { return Err(()) };
         let span = literal.span();
         let segments: Vec<String> =
-            literal.path.segments.iter().map(|segment| segment.ident.to_string()).collect();
+            literal.path.segments.iter().map(|segment| unraw(&segment.ident)).collect();
         let name = segments.last().cloned().unwrap_or_default();
         let owner =
             if segments.len() >= 2 { segments[segments.len() - 2].clone() } else { String::new() };
@@ -1807,7 +1807,7 @@ impl Cx<'_> {
                         "write a tuple struct with its constructor",
                     );
                 };
-                let member = member.to_string();
+                let member = unraw(member);
                 let Some((_, ty)) = def.fields.iter().find(|(name, _)| *name == member) else {
                     return self.fail(
                         field.span(),
@@ -1864,7 +1864,7 @@ impl Cx<'_> {
             let mut fields = Vec::new();
             for field in &mut literal.fields {
                 let syn::Member::Named(member) = &field.member else { return Err(()) };
-                let member = member.to_string();
+                let member = unraw(member);
                 let ty = shape.iter().find(|(name, _)| *name == member).map(|(_, ty)| ty.clone());
                 let value = self.expr(&mut field.expr, ty.as_ref())?;
                 // A `Copy` value put in a variant is a copy (L7-F12).
@@ -1981,7 +1981,7 @@ fn matched_through_mut(cx: &Cx<'_>, expr: &syn::Expr) -> bool {
         syn::Expr::Path(path) => path
             .path
             .get_ident()
-            .and_then(|ident| cx.lookup(&ident.to_string()))
+            .and_then(|ident| cx.lookup(&unraw(ident)))
             .is_some_and(|binding| binding.mut_ref),
         _ => false,
     }
@@ -2043,17 +2043,12 @@ pub fn contains_let(expr: &syn::Expr) -> bool {
 }
 
 pub fn label_js(lifetime: &syn::Lifetime) -> String {
-    format!("L_{}", lifetime.ident)
+    format!("L_{}", unraw(&lifetime.ident))
 }
 
 pub fn paren(js: &str) -> String {
     let simple = js.chars().all(|c| c.is_alphanumeric() || c == '_' || c == '$' || c == '.');
     if simple { js.to_owned() } else { format!("({js})") }
-}
-
-fn ident_field(name: &str) -> String {
-    let _ = ident(name);
-    name.to_owned()
 }
 
 /// `Default::default()` or `T::default()`.

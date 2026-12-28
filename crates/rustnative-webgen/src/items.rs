@@ -5,9 +5,10 @@ use std::collections::{HashMap, HashSet};
 
 use proc_macro2::Span;
 use syn::spanned::Spanned;
+use syn::visit::Visit;
 
 use crate::compare::unnamed;
-use crate::emit::{Writer, ident, string};
+use crate::emit::{Writer, ident, string, unraw};
 use crate::ty::{FloatK, IntK, Ty, read};
 use crate::{Translation, refuse};
 
@@ -271,6 +272,8 @@ const STD_TRAITS: &[&str] = &[
     "Deref",
     "DerefMut",
     "Drop",
+    "Serialize",
+    "Deserialize",
     "Iterator",
     "IntoIterator",
     "Extend",
@@ -733,11 +736,57 @@ fn derives(attrs: &[syn::Attribute]) -> Vec<String> {
     out
 }
 
+/// Refuses the attributes that would make the browser's program another than
+/// Rust's, wherever in the translated items they stand (web review 17): the
+/// field of an enum's variant was not looked at, and a `#[cfg]` nowhere.
+struct Attributes<'a>(&'a mut Vec<syn::Error>);
+
+impl<'ast> Visit<'ast> for Attributes<'_> {
+    fn visit_item(&mut self, item: &'ast syn::Item) {
+        use syn::Item::{Const, Enum, Fn, Impl, Struct};
+        if matches!(item, Const(_) | Enum(_) | Fn(_) | Impl(_) | Struct(_)) {
+            syn::visit::visit_item(self, item);
+        }
+    }
+
+    fn visit_attribute(&mut self, attr: &'ast syn::Attribute) {
+        let why = "the client module is translated before Rust decides whether that holds, and would \
+                   have it in every build; choose outside the module";
+        if attr.path().is_ident("serde") {
+            check_serde(attr, self.0);
+        } else if attr.path().is_ident("cfg") {
+            self.0.push(refuse(attr.span(), "`#[cfg(..)]`", why));
+        } else if attr.path().is_ident("cfg_attr") {
+            // Lints and documentation may differ.
+            let mut names = Vec::new();
+            if let syn::Meta::List(list) = &attr.meta {
+                names_in(list.tokens.clone(), &mut names);
+            }
+            let changes = |name: &String| {
+                matches!(name.as_str(), "serde" | "derive" | "default" | "cfg" | "cfg_attr")
+            };
+            if let Some(name) = names.iter().find(|name| changes(name)) {
+                self.0.push(refuse(attr.span(), &format!("`#[cfg_attr(.., {name})]`"), why));
+            }
+        }
+    }
+}
+
+/// The names in `tokens`, in their order.
+fn names_in(tokens: proc_macro2::TokenStream, out: &mut Vec<String>) {
+    for token in tokens {
+        match token {
+            proc_macro2::TokenTree::Ident(name) => out.push(unraw(&name)),
+            proc_macro2::TokenTree::Group(group) => names_in(group.stream(), out),
+            _ => {}
+        }
+    }
+}
+
 /// A `#[serde(...)]` attribute that changes the JSON shape is refused: the
 /// generated code reads fields by their Rust names.
-fn check_serde(attrs: &[syn::Attribute], errors: &mut Vec<syn::Error>) {
-    for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
-        #[expect(clippy::let_underscore_must_use, reason = "a derive list it cannot read contributes no names; rustc reports the malformed attribute itself")]
+fn check_serde(attr: &syn::Attribute, errors: &mut Vec<syn::Error>) {
+    #[expect(clippy::let_underscore_must_use, reason = "a derive list it cannot read contributes no names; rustc reports the malformed attribute itself")]
         let _ = attr.parse_nested_meta(|meta| {
             let name = crate::ty::last_segment(&meta.path);
             if !matches!(name.as_str(), "default" | "deny_unknown_fields") {
@@ -756,13 +805,12 @@ fn check_serde(attrs: &[syn::Attribute], errors: &mut Vec<syn::Error>) {
             }
             Ok(())
         });
-    }
 }
 
 /// A field or variant name becomes an object key; `__proto__` as a key
 /// sets the object's prototype instead (L7-F10).
 fn check_key(name: &str, span: Span, errors: &mut Vec<syn::Error>) {
-    if name.trim_start_matches("r#") == "__proto__" {
+    if name == "__proto__" {
         errors.push(refuse(
             span,
             "a field or variant named `__proto__`",
@@ -833,20 +881,23 @@ fn check_declared(module: &syn::ItemMod, info: &Module, errors: &mut Vec<syn::Er
 }
 
 fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
-    let mut out = Module { name: module.ident.to_string(), ..Module::default() };
+    let mut out = Module { name: unraw(&module.ident), ..Module::default() };
     let Some((_, items)) = &module.content else { return out };
+    for item in items {
+        Attributes(errors).visit_item(item);
+    }
     // Names first, so field types can refer to types declared later.
     for item in items {
         match item {
             syn::Item::Struct(item) => {
                 out.structs.insert(
-                    item.ident.to_string(),
+                    unraw(&item.ident),
                     StructDef { fields: Vec::new(), tuple: false, copy: false, default: false },
                 );
             }
             syn::Item::Enum(item) => {
                 out.enums.insert(
-                    item.ident.to_string(),
+                    unraw(&item.ident),
                     EnumDef { variants: Vec::new(), copy: false, default: None },
                 );
             }
@@ -865,7 +916,6 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
                         "client data has one JSON shape",
                     ));
                 }
-                check_serde(&item.attrs, errors);
                 let derived = derives(&item.attrs);
                 let tuple = matches!(item.fields, syn::Fields::Unnamed(_));
                 let fields = item
@@ -873,17 +923,13 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
                     .iter()
                     .enumerate()
                     .map(|(index, field)| {
-                        check_serde(&field.attrs, errors);
-                        let name = field
-                            .ident
-                            .as_ref()
-                            .map_or_else(|| index.to_string(), ToString::to_string);
+                        let name = field.ident.as_ref().map_or_else(|| index.to_string(), unraw);
                         check_key(&name, field.span(), errors);
                         (name, read(&field.ty, &local))
                     })
                     .collect();
                 out.structs.insert(
-                    item.ident.to_string(),
+                    unraw(&item.ident),
                     StructDef {
                         fields,
                         tuple,
@@ -900,24 +946,22 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
                         "client data has one JSON shape",
                     ));
                 }
-                check_serde(&item.attrs, errors);
                 let derived = derives(&item.attrs);
                 let mut default = None;
                 let variants = item
                     .variants
                     .iter()
                     .map(|variant| {
-                        check_serde(&variant.attrs, errors);
-                        check_key(&variant.ident.to_string(), variant.ident.span(), errors);
+                        check_key(&unraw(&variant.ident), variant.ident.span(), errors);
                         if let syn::Fields::Named(fields) = &variant.fields {
                             for field in &fields.named {
                                 if let Some(ident) = &field.ident {
-                                    check_key(&ident.to_string(), ident.span(), errors);
+                                    check_key(&unraw(ident), ident.span(), errors);
                                 }
                             }
                         }
                         if has_attr_path(&variant.attrs, "default") {
-                            default = Some(variant.ident.to_string());
+                            default = Some(unraw(&variant.ident));
                         }
                         let shape = match &variant.fields {
                             syn::Fields::Unit => Shape::Unit,
@@ -934,22 +978,18 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
                                     .iter()
                                     .map(|field| {
                                         (
-                                            field
-                                                .ident
-                                                .as_ref()
-                                                .map(ToString::to_string)
-                                                .unwrap_or_default(),
+                                            field.ident.as_ref().map(unraw).unwrap_or_default(),
                                             read(&field.ty, &local),
                                         )
                                     })
                                     .collect(),
                             ),
                         };
-                        (variant.ident.to_string(), shape)
+                        (unraw(&variant.ident), shape)
                     })
                     .collect();
                 out.enums.insert(
-                    item.ident.to_string(),
+                    unraw(&item.ident),
                     EnumDef { variants, copy: derived.iter().any(|d| d == "Copy"), default },
                 );
             }
@@ -959,12 +999,12 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
     for item in items {
         match item {
             syn::Item::Fn(item) => {
-                out.fns.insert(item.sig.ident.to_string(), signature(&item.sig, &local));
+                out.fns.insert(unraw(&item.sig.ident), signature(&item.sig, &local));
             }
             syn::Item::Const(item) => {
-                out.consts.insert(item.ident.to_string(), read(&item.ty, &local));
+                out.consts.insert(unraw(&item.ident), read(&item.ty, &local));
                 if !matches!(*item.ty, syn::Type::Reference(_)) {
-                    out.const_values.insert(item.ident.to_string());
+                    out.const_values.insert(unraw(&item.ident));
                 }
             }
             syn::Item::Impl(item) => {
@@ -983,7 +1023,7 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
                 for impl_item in &item.items {
                     if let syn::ImplItem::Fn(function) = impl_item {
                         out.methods.insert(
-                            (type_name.clone(), function.sig.ident.to_string()),
+                            (type_name.clone(), unraw(&function.sig.ident)),
                             signature(&function.sig, &local),
                         );
                     }
@@ -1151,11 +1191,11 @@ fn function(
                 let ty = module.read(&typed.ty);
                 match (&*typed.pat, ty) {
                     (syn::Pat::Ident(pat), Ty::Mut(inner)) => {
-                        params.push(cx.bind_cell(&pat.ident.to_string(), *inner));
+                        params.push(cx.bind_cell(&unraw(&pat.ident), *inner));
                     }
                     (syn::Pat::Ident(pat), ty) => {
                         let copied = pat.mutability.is_some() && module.copies(&ty);
-                        let param = cx.bind(&pat.ident.to_string(), ty);
+                        let param = cx.bind(&unraw(&pat.ident), ty);
                         if copied {
                             own.push(param.clone());
                         }
@@ -1207,7 +1247,7 @@ fn shape(items: &[syn::Item], state: &str) -> String {
         fields
             .iter()
             .map(|field| {
-                let name = field.ident.as_ref().map(ToString::to_string).unwrap_or_default();
+                let name = field.ident.as_ref().map(unraw).unwrap_or_default();
                 format!("{name}:{};", field.ty.to_token_stream())
             })
             .collect::<Vec<_>>()
@@ -1216,11 +1256,11 @@ fn shape(items: &[syn::Item], state: &str) -> String {
     let types: HashMap<String, String> = items
         .iter()
         .filter_map(|item| match item {
-            syn::Item::Struct(item) => Some((item.ident.to_string(), fields(&item.fields))),
+            syn::Item::Struct(item) => Some((unraw(&item.ident), fields(&item.fields))),
             syn::Item::Enum(item) => {
                 let variants = item.variants.iter();
                 let variants = variants.map(|it| format!("{}({})", it.ident, fields(&it.fields)));
-                Some((item.ident.to_string(), variants.collect()))
+                Some((unraw(&item.ident), variants.collect()))
             }
             _ => None,
         })
@@ -1248,19 +1288,10 @@ fn shape(items: &[syn::Item], state: &str) -> String {
 fn constants_in_order(items: &[syn::Item]) -> Vec<usize> {
     use quote::ToTokens;
 
-    fn names(tokens: proc_macro2::TokenStream, out: &mut Vec<String>) {
-        for token in tokens {
-            match token {
-                proc_macro2::TokenTree::Ident(name) => out.push(name.to_string()),
-                proc_macro2::TokenTree::Group(group) => names(group.stream(), out),
-                _ => {}
-            }
-        }
-    }
     // By name: a constant with its place, a function or a method without.
     let mut known: HashMap<String, Vec<(Option<usize>, proc_macro2::TokenStream)>> = HashMap::new();
     let mut know = |name: &syn::Ident, place, tokens| {
-        known.entry(name.to_string()).or_default().push((place, tokens));
+        known.entry(unraw(name)).or_default().push((place, tokens));
     };
     for (index, item) in items.iter().enumerate() {
         match item {
@@ -1286,7 +1317,7 @@ fn constants_in_order(items: &[syn::Item]) -> Vec<usize> {
         // Each once: taken out as it is come to.
         for (place, tokens) in known.remove(name).unwrap_or_default() {
             let mut needs = Vec::new();
-            names(tokens, &mut needs);
+            names_in(tokens, &mut needs);
             for name in needs {
                 visit(&name, known, order);
             }
@@ -1296,7 +1327,7 @@ fn constants_in_order(items: &[syn::Item]) -> Vec<usize> {
     let mut order = Vec::new();
     for item in items {
         if let syn::Item::Const(item) = item {
-            visit(&item.ident.to_string(), &mut known, &mut order);
+            visit(&unraw(&item.ident), &mut known, &mut order);
         }
     }
     order
@@ -1453,7 +1484,7 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
                 ));
             }
             Ok(value) if !value.has_statements() => {
-                let line = format!("const {} = {};", ident(&item.ident.to_string()), value.js);
+                let line = format!("const {} = {};", ident(&unraw(&item.ident)), value.js);
                 cx.w.line(&line, Some(item.ident.span()));
             }
             Ok(_) => {
@@ -1468,7 +1499,7 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
     for item in items.iter_mut() {
         match item {
             syn::Item::Fn(item) => {
-                let name = ident(&item.sig.ident.to_string());
+                let name = ident(&unraw(&item.sig.ident));
                 function(
                     &info,
                     item,
@@ -1508,7 +1539,7 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
                         sig: method.sig.clone(),
                         block: Box::new(method.block.clone()),
                     };
-                    let name = format!("{type_name}${}", method.sig.ident);
+                    let name = format!("{type_name}${}", unraw(&method.sig.ident));
                     function(
                         &info,
                         &mut function_item,
@@ -1596,7 +1627,12 @@ pub fn translate_module(module: &mut syn::ItemMod) -> Result<Translation, Vec<sy
         css,
         tokens,
         server_fns: unique_fns,
-        state: syn::Ident::new(&state, span),
+        // `r#` where the name needs it.
+        state: if syn::parse_str::<syn::Ident>(&state).is_ok() {
+            syn::Ident::new(&state, span)
+        } else {
+            syn::Ident::new_raw(&state, span)
+        },
         message: message_type,
         has_message,
         has_init,

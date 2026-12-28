@@ -761,3 +761,79 @@ fn constants_are_made_in_the_order_they_need_each_other() {
     let limits = ordered::Limits { low: 0, high: 0 };
     agree(ordered::Ordered { log: Vec::new(), limits }, &[click("a")], false);
 }
+
+/// Names that Rust reads only with `r#` (web review 17).
+#[rustnative_web::client]
+pub mod raw {
+    use rustnative_core::{Event, Node};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    const r#LOOP: i32 = 3;
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct r#Link {
+        pub r#type: String,
+        pub r#ref: Option<i32>,
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub enum Kind {
+        r#Plain,
+        Typed { r#type: i32, r#in: r#Link },
+    }
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Raw {
+        pub r#type: String,
+        pub r#match: i32,
+        pub link: Link,
+        pub kind: Kind,
+        pub log: Vec<String>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    fn r#yield(r#final: i32) -> i32 {
+        let r#try = r#final + LOOP;
+        r#try * 2
+    }
+
+    impl Raw {
+        fn r#move(&self, r#type: &str) -> String {
+            format!("{type} {}", self.r#type)
+        }
+
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            self.r#match = r#yield(self.r#match);
+            self.r#type.push('!');
+            let r#type = self.r#move("moved");
+            self.link = r#Link { r#type, r#ref: Some(self.r#match) };
+            let kind = match &self.kind {
+                Kind::Plain => Kind::Typed { r#type: r#LOOP, r#in: self.link.clone() },
+                Kind::Typed { r#type, r#in: Link { r#ref, .. } } => {
+                    self.log.push(format!("{type} {}", r#ref.unwrap_or(*r#type)));
+                    Kind::r#Plain
+                }
+            };
+            self.kind = kind;
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn a_raw_name_is_the_name_without_its_mark() {
+    let start = raw::Raw {
+        r#type: "note".into(),
+        r#match: 1,
+        link: raw::Link { r#type: "none".into(), r#ref: None },
+        kind: raw::Kind::Plain,
+        log: Vec::new(),
+    };
+    agree(start, &[click("a"), click("b"), click("c")], false);
+}
