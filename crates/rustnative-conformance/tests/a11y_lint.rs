@@ -523,6 +523,7 @@ fn every_button_and_field_can_be_announced_in_every_state() {
         label: "Email".into(),
         value: Store::new("email", value.to_owned()),
         error: error.map(str::to_owned),
+        masked: false,
     };
     states::<TextField>(
         "TextField",
@@ -530,6 +531,7 @@ fn every_button_and_field_can_be_announced_in_every_state() {
             ("empty", field("", None)),
             ("filled", field("ada@example.com", None)),
             ("error", field("ada", Some("Not an address"))),
+            ("masked", TextFieldProps { masked: true, ..field("hunter2", None) }),
         ],
     );
     let search = |query: &str| SearchFieldProps {

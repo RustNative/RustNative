@@ -55,8 +55,8 @@ pub struct Account {
 pub struct Credentials {
     /// The account's name.
     pub name: String,
-    /// Its password.
-    pub password: String,
+    /// Its password, which no log line or error prints.
+    pub password: Secret<String>,
 }
 
 /// Creates the accounts table if it is missing. `AUTOINCREMENT` keeps a deleted account's id from
@@ -86,10 +86,10 @@ async fn sign_up(
     if name.is_empty() {
         return Err(ServerError::bad_request("An account needs a name"));
     }
-    if credentials.password.chars().count() < 8 {
+    if credentials.password.expose().chars().count() < 8 {
         return Err(ServerError::bad_request("A password needs at least 8 characters"));
     }
-    let hash = password::hash(&credentials.password).map_err(ServerError::internal)?;
+    let hash = password::hash(credentials.password.expose()).map_err(ServerError::internal)?;
     let stored = name.clone();
     let id = db
         .write(move |connection| {
@@ -137,10 +137,10 @@ async fn sign_in(
             clippy::let_underscore_must_use,
             reason = "checked only to spend the same time as for a known name; the answer means nothing"
         )]
-        let _ = password::verify(&credentials.password, UNKNOWN_NAME_HASH);
+        let _ = password::verify(credentials.password.expose(), UNKNOWN_NAME_HASH);
         return Err(ServerError::unauthorized());
     };
-    if !password::verify(&credentials.password, &hash) {
+    if !password::verify(credentials.password.expose(), &hash) {
         return Err(ServerError::unauthorized());
     }
     let account = Account { id, name, admin };

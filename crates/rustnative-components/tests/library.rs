@@ -17,7 +17,7 @@ use rustnative_components::{
     ChartProps, CommandPalette, CommandPaletteProps, DataTable, DataTableProps, Dialog,
     DialogProps, IDIOMS, Idioms, ListView, ListViewProps, RadioGroup, RadioGroupProps, SearchField,
     SearchFieldProps, Section, SectionLayout, SectionedView, SectionedViewProps, Series, TextField,
-    Toast, ToastProps, Tone, TreeView, TreeViewProps, sorted_order, with_roles,
+    TextFieldProps, Toast, ToastProps, Tone, TreeView, TreeViewProps, sorted_order, with_roles,
 };
 use rustnative_core::{
     AccessibilityRole, AccessibilityTree, Command, CommandId, Component, ComponentContext, Event,
@@ -742,4 +742,24 @@ fn a_click_on_an_item_interns_no_key() {
     tree.update(Event::Click { target: node });
     assert_eq!(NodeId::interned_keys(), before);
     assert_eq!(list.props().selected.get(), Some(499), "the click was found");
+}
+
+/// L6-F28: a password had no field of the library to go in.
+#[test]
+fn a_text_field_for_a_secret_is_masked_with_an_error_and_without() {
+    for error in [None, Some("Too short".to_owned())] {
+        for masked in [true, false] {
+            let props = TextFieldProps {
+                label: "Password".into(),
+                value: Store::new("password", "hunter2".into()),
+                error: error.clone(),
+                masked,
+            };
+            let window = Window::new("Field", Size::new(400, 200));
+            let app = HeadlessApp::launch(window, move || TextField::new(props.clone()));
+            let input = app.find(&Query::key("input")).unwrap();
+            let shown = if masked { "•••••••" } else { "hunter2" };
+            assert_eq!(input.text.as_deref(), Some(shown), "{error:?}");
+        }
+    }
 }

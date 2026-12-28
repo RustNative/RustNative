@@ -12,8 +12,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use notes_shared::Credentials;
 #[cfg(any(windows, target_os = "linux"))]
-use notes_shared::{CreateNote, Credentials, ListNotes, NewNote, SignIn};
+use notes_shared::{CreateNote, ListNotes, NewNote, SignIn};
 #[cfg(any(windows, target_os = "linux"))]
 use rustnative_core::server_fn::call;
 use rustnative_core::{Component, Services, Size, Theme, Window};
@@ -115,4 +116,14 @@ fn the_host_http_stack_calls_the_server_over_a_socket() {
     let notes = result.unwrap();
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].title, "From the host");
+}
+
+#[test]
+fn what_holds_the_password_does_not_print_it() {
+    let (name, password) = ("ada".to_owned(), "hunter2".to_owned());
+    let credentials = Credentials { name: name.clone(), password: password.clone() };
+    let connection = Connection { base: "https://notes.example.com".into(), name, password };
+    for printed in [format!("{credentials:?}"), format!("{connection:?}")] {
+        assert!(printed.contains("ada") && !printed.contains("hunter2"), "{printed}");
+    }
 }

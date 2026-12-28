@@ -134,8 +134,7 @@ keyboard is not told yet, and may suggest or learn what is typed.
 A host that masks shows a mark for each character, and tells assistive
 technology that the field is a password field and never what it holds.
 
-- Hosts that mask: Windows, the web, the terminal, headless.
-- Hosts that show and speak the text in clear for now: GTK, Android.
+Every host masks: Windows, GTK, Android, the web, the terminal, headless.
 
 On the web the value is only the input's property, never its `value`
 attribute or part of the server's markup. The page's own scripts can still
@@ -160,6 +159,16 @@ Node::text_input("password", self.password.clone()).masked(true)
 ```rust
 rsx! { <TextInput key="password" value={self.password.clone()} masked /> }
 ```
+
+`TextField` has it as a property:
+
+```rust
+rsx! { in context, <TextField key="password" label="Password" value={password} masked /> }
+```
+
+A type of your own that holds a password prints it if it derives `Debug`.
+Write its `Debug` by hand without the password, or hold it on the server as a
+`rustnative_server::config::Secret`.
 
 ## Lists
 

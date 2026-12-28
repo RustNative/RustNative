@@ -477,3 +477,11 @@ async fn refusal(browser: &mut Browser, name: &str) -> Duration {
     assert_eq!(status, 401);
     started.elapsed()
 }
+
+#[test]
+fn credentials_print_no_password() {
+    let sent = serde_json::json!({ "name": "ada", "password": "hunter2" });
+    let credentials: auth::Credentials = serde_json::from_value(sent).unwrap();
+    let printed = format!("{credentials:?}");
+    assert!(printed.contains("ada") && !printed.contains("hunter2"), "{printed}");
+}

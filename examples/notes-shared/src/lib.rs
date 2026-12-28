@@ -44,12 +44,19 @@ impl ApiSchema for Note {
 }
 
 /// Signing in: a name and a password.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Credentials {
     /// Who.
     pub name: String,
     /// Their password.
     pub password: String,
+}
+
+/// Without the password: a failed assertion or a log line is no place for it.
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials").field("name", &self.name).finish_non_exhaustive()
+    }
 }
 
 impl ApiSchema for Credentials {

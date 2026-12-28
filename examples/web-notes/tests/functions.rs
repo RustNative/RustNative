@@ -82,3 +82,26 @@ async fn a_failing_database_is_an_error_not_an_unknown_name() {
         assert_eq!((response.status().as_u16(), to), (status, location), "after {sql:?}");
     }
 }
+
+/// L6-F28: the sign-in page showed the password as it was typed.
+#[tokio::test]
+async fn the_sign_in_page_asks_for_the_password_in_a_password_input() {
+    let data = Data::Remote { base: "http://127.0.0.1:9".into(), key: String::new() };
+    let service = app(data, [4; 32]).into_service();
+    let request = http::Request::get("/").body("".into()).unwrap();
+    let response = service.handle(request, None).await;
+    let page = String::from_utf8(response.body().to_vec()).unwrap();
+    let input = page
+        .split("<input ")
+        .filter_map(|rest| rest.split('>').next())
+        .find(|input| input.contains("name=\"password\""))
+        .unwrap();
+    assert!(input.contains("type=\"password\""), "{input}");
+}
+
+#[test]
+fn credentials_print_no_password() {
+    let credentials = web_notes::Credentials { name: "ada".into(), password: "hunter2".into() };
+    let printed = format!("{credentials:?}");
+    assert!(printed.contains("ada") && !printed.contains("hunter2"), "{printed}");
+}

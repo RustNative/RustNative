@@ -163,12 +163,19 @@ pub struct User {
 }
 
 /// A name and a password.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Credentials {
     /// The name.
     pub name: String,
     /// The password.
     pub password: String,
+}
+
+/// Without the password: a failed assertion or a log line is no place for it.
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials").field("name", &self.name).finish_non_exhaustive()
+    }
 }
 
 /// Where the notes live.
@@ -374,7 +381,7 @@ impl Component for SignInPage {
                                 .name("Name")
                                 .focusable(true),
                         ),
-                        Node::text_input("password", "").with_accessibility(
+                        Node::text_input("password", "").masked(true).with_accessibility(
                             AccessibilityInfo::new(AccessibilityRole::TextInput)
                                 .name("Password")
                                 .focusable(true),

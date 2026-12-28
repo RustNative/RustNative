@@ -159,11 +159,15 @@ pub struct TextFieldProps {
     pub value: Store<String>,
     /// The error to show, if any — a form's field error.
     pub error: Option<String>,
+    /// Whether the text is a secret, such as a password: see
+    /// [`Node::masked`].
+    pub masked: bool,
 }
 
 impl Default for TextFieldProps {
     fn default() -> Self {
-        Self { label: String::new(), value: store("text", String::new()), error: None }
+        let value = store("text", String::new());
+        Self { label: String::new(), value, error: None, masked: false }
     }
 }
 
@@ -195,12 +199,14 @@ impl Component for TextField {
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let value = context.select(&self.props.value, String::clone);
-        let mut input = Node::text_input("input", value).with_accessibility(
-            AccessibilityInfo::new(AccessibilityRole::TextInput)
-                .focusable(true)
-                .labelled_by("label")
-                .required(false),
-        );
+        let mut input = Node::text_input("input", value)
+            .with_accessibility(
+                AccessibilityInfo::new(AccessibilityRole::TextInput)
+                    .focusable(true)
+                    .labelled_by("label")
+                    .required(false),
+            )
+            .masked(self.props.masked);
         let mut children = vec![Node::label("label", self.props.label.clone())];
         if let Some(error) = &self.props.error {
             input = input.with_accessibility(
