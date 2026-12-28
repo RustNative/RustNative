@@ -170,7 +170,7 @@ impl Platform for TuiPlatform {
         });
         if let Err(payload) = ran {
             session.fail(SessionError::ComponentPanicked(rustnative_core::panic::panic_message(
-                payload.as_ref(),
+                &*payload,
             )));
         }
         let flushed = session.finish();

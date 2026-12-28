@@ -313,12 +313,31 @@ fn a_table_filled_row_by_row_is_saved_twice_not_once_a_row() {
     assert_eq!(*store.saves.lock(), 4, "nothing is owed after that");
 }
 
+/// What a panic is raised with, whose own drop panics too.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        panic!("the payload's own drop");
+    }
+}
+
 /// A store that refuses writes, or panics on them, while told to.
 #[derive(Default)]
 struct BrokenStore {
     inner: MemoryStateStore,
     refuses: Mutex<bool>,
     panics: Mutex<bool>,
+    bombs: Mutex<bool>,
+}
+
+impl BrokenStore {
+    fn writes(&self) {
+        assert!(!*self.panics.lock(), "the store panics");
+        if *self.bombs.lock() {
+            std::panic::panic_any(Bomb);
+        }
+    }
 }
 
 impl StateStore for BrokenStore {
@@ -326,7 +345,7 @@ impl StateStore for BrokenStore {
         self.inner.load(key)
     }
     fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
-        assert!(!*self.panics.lock(), "the store panics");
+        self.writes();
         if *self.refuses.lock() {
             return Err(ServiceError::new("the disk is full"));
         }
@@ -343,7 +362,7 @@ impl StateStore for BrokenStore {
         let mut refused = Ok(());
         self.inner.update(key, &mut |stored| match change(stored) {
             StateChange::Save(value) => {
-                assert!(!*self.panics.lock(), "the store panics");
+                self.writes();
                 if *self.refuses.lock() {
                     refused = Err(ServiceError::new("the disk is full"));
                     return StateChange::Keep;
@@ -386,6 +405,53 @@ fn a_table_whose_save_panicked_is_saved_when_the_turn_ends() {
     assert!(std::panic::catch_unwind(row).is_err());
     *store.panics.lock() = false;
     table.upsert(message(2));
+    table.upsert(message(3));
+    settle(&executor, &mut tree);
+    assert_eq!(open().len(), 3);
+}
+
+#[test]
+fn a_table_whose_save_panics_twice_does_not_end_the_process() {
+    // The first save's panic unwinds through the end of the turn, whose own
+    // save panics too: letting that one out there ended the process, which
+    // is why this runs in one of its own.
+    const ALONE: &str = "RUSTNATIVE_TEST_ALONE";
+    if std::env::var_os(ALONE).is_none() {
+        let name = "a_table_whose_save_panics_twice_does_not_end_the_process";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && said.contains("1 passed"), "{}\n{said}", output.status);
+        return;
+    }
+    let (_executor, _tree, background) = host();
+    let store = Arc::new(BrokenStore::default());
+    let table =
+        LocalTable::<Message>::persisted("inbox", store.clone(), "inbox", &background).unwrap();
+    *store.bombs.lock() = true;
+    let upsert = std::panic::AssertUnwindSafe(|| table.upsert(message(1)));
+    let Err(payload) = std::panic::catch_unwind(upsert) else { panic!("the first goes on") };
+    assert!(payload.is::<Bomb>());
+    // Its own drop would panic here.
+    std::mem::forget(payload);
+}
+
+#[test]
+fn a_table_whose_save_panics_twice_at_the_end_of_a_turn_ends_it() {
+    let (executor, mut tree, background) = host();
+    let store = Arc::new(BrokenStore::default());
+    let open =
+        || LocalTable::<Message>::persisted("inbox", store.clone(), "inbox", &background).unwrap();
+    let table = open();
+    table.upsert(message(1));
+    table.upsert(message(2));
+    *store.bombs.lock() = true;
+    // The end of the turn saves the second, in a destructor.
+    settle(&executor, &mut tree);
+    *store.bombs.lock() = false;
     table.upsert(message(3));
     settle(&executor, &mut tree);
     assert_eq!(open().len(), 3);

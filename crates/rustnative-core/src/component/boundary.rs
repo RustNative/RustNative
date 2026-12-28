@@ -27,7 +27,6 @@
 //! [`ComponentTree::take_failures`]: crate::ComponentTree::take_failures
 
 use std::cell::RefCell;
-use std::panic::resume_unwind;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -35,7 +34,7 @@ use super::{Component, ComponentContext};
 use crate::event::Event;
 use crate::identity::NodeId;
 use crate::node::Node;
-use crate::panic::{panic_message, spend};
+use crate::panic::panic_message;
 use crate::scheduler::SupervisionPolicy;
 
 /// A contained failure of a subtree.
@@ -142,9 +141,8 @@ impl<C: Component> Component for Boundary<C> {
                     crate::i18n::truncate(depth);
                     let policy = context.tree.contain(context.parent, panic_message(&*payload));
                     if policy == SupervisionPolicy::Escalate {
-                        resume_unwind(payload);
+                        payload.resume();
                     }
-                    drop(spend(payload));
                 }
             }
         }

@@ -5,8 +5,21 @@
 //! that core's panic hook reads, without interop taking core with it.
 //! `rustnative_core::panic` documents what each of these means.
 
+use std::any::Any;
 use std::cell::Cell;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::fmt;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::sync::OnceLock;
+
+/// Who is told of a payload's own panic ([`report_with`]).
+static REPORT: OnceLock<fn(&str)> = OnceLock::new();
+
+/// Has `report` told the message of each panic that the drop of a [`Caught`]
+/// ends, which only the panic hook knows of otherwise. Once: a later call
+/// changes nothing.
+pub fn report_with(report: fn(&str)) {
+    REPORT.get_or_init(|| report);
+}
 
 thread_local! {
     /// How many containing catches this thread is inside.
@@ -21,13 +34,87 @@ thread_local! {
     static CANCELLING: Cell<bool> = const { Cell::new(false) };
 }
 
+/// A panic that was caught: what it was raised with, which it derefs to.
+///
+/// That is a value of whoever panicked (`std::panic::panic_any`), and its
+/// drop can panic too. Dropped as the bare box that `std::panic::catch_unwind`
+/// returns, it would throw that second panic at whoever caught the first,
+/// and end the process where the thread unwinds already or the caller is not
+/// Rust. So a `Caught` drops it in a catch of its own, whether the panic was
+/// looked at or not; the second panic is reported like any other, by the panic
+/// hook and to [`report_with`], and goes no further.
+///
+/// A `Caught` is itself `Any`: a function that takes the payload, such as
+/// `rustnative_core::panic::panic_message`, is given `&*caught`. With
+/// `&caught` it compiles too, and finds no message.
+pub struct Caught(
+    /// `None` once it was given away.
+    Option<Box<dyn Any + Send>>,
+);
+
+impl Caught {
+    /// Lets the panic go on ([`std::panic::resume_unwind`]).
+    pub fn resume(self) -> ! {
+        resume_unwind(self.into_payload())
+    }
+
+    /// The payload itself. From here on its drop is the caller's: it can
+    /// panic, and nothing catches that any more.
+    #[must_use]
+    pub fn into_payload(mut self) -> Box<dyn Any + Send> {
+        self.0.take().unwrap_or_else(|| Box::new(()))
+    }
+}
+
+impl From<Box<dyn Any + Send>> for Caught {
+    fn from(payload: Box<dyn Any + Send>) -> Self {
+        Self(Some(payload))
+    }
+}
+
+impl std::ops::Deref for Caught {
+    type Target = dyn Any + Send;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().unwrap_or(&())
+    }
+}
+
+impl Caught {
+    fn text(&self) -> &str {
+        let text = self.downcast_ref::<&str>().copied();
+        let text = text.or_else(|| self.downcast_ref::<String>().map(String::as_str));
+        text.unwrap_or("a payload that is no text")
+    }
+}
+
+impl fmt::Debug for Caught {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Caught").field(&self.text()).finish()
+    }
+}
+
+impl Drop for Caught {
+    fn drop(&mut self) {
+        let Some(payload) = self.0.take() else { return };
+        if let Err(another) = catch(true, false, || drop(payload)) {
+            if let Some(report) = REPORT.get() {
+                std::mem::forget(catch(true, false, || report(another.text())));
+            }
+            // A payload whose drop panics with a payload: dropping that one
+            // too could go on for good.
+            std::mem::forget(another);
+        }
+    }
+}
+
 /// Runs `f`, catching a panic it raises, with this catch's own report mode:
 /// a catch nested in another owns the report of a panic it catches.
 ///
 /// # Errors
 ///
-/// The panic's payload, when `f` panicked.
-pub fn catch<R>(contains: bool, deferred: bool, f: impl FnOnce() -> R) -> std::thread::Result<R> {
+/// The panic, when `f` panicked.
+pub fn catch<R>(contains: bool, deferred: bool, f: impl FnOnce() -> R) -> Result<R, Caught> {
     let outer = DEFERRING.with(|deferring| deferring.replace(deferred));
     if contains {
         CONTAINING.with(|depth| depth.set(depth.get() + 1));
@@ -40,7 +127,7 @@ pub fn catch<R>(contains: bool, deferred: bool, f: impl FnOnce() -> R) -> std::t
         CONTAINING.with(|depth| depth.set(depth.get() - 1));
     }
     DEFERRING.with(|deferring| deferring.set(outer));
-    outcome
+    outcome.map_err(Caught::from)
 }
 
 /// Runs the body of a callback from outside Rust, named `entry`. Whether it
@@ -52,12 +139,12 @@ pub fn catch<R>(contains: bool, deferred: bool, f: impl FnOnce() -> R) -> std::t
 ///
 /// # Errors
 ///
-/// The panic's payload, when `f` panicked.
+/// The panic, when `f` panicked.
 pub fn guarded<R>(
     entry: &'static str,
     policy: Option<bool>,
     f: impl FnOnce() -> R,
-) -> std::thread::Result<R> {
+) -> Result<R, Caught> {
     let outer = ENTRY.with(Cell::get);
     let decided = policy.or_else(|| outer.and_then(|(_, decided)| decided));
     ENTRY.with(|current| current.set(Some((entry, decided))));
@@ -97,4 +184,81 @@ pub fn set_cancelling(cancelling: bool) {
 #[must_use]
 pub fn is_cancelling() -> bool {
     std::thread::panicking() && CANCELLING.with(Cell::get)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::panic::panic_any;
+
+    use super::*;
+
+    thread_local! {
+        static DROPPED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A payload whose drop panics, with one that does the same as often as
+    /// it says.
+    struct Bomb(usize);
+
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            DROPPED.with(|dropped| dropped.set(dropped.get() + 1));
+            assert!(self.0 > 0, "the payload's own drop");
+            panic_any(Self(self.0 - 1));
+        }
+    }
+
+    fn bomb(more: usize) -> Caught {
+        let caught: Result<(), Caught> = catch(true, false, || panic_any(Bomb(more)));
+        caught.expect_err("it panicked")
+    }
+
+    #[test]
+    fn a_caught_panic_can_be_dropped_whatever_its_payload_does() {
+        drop(bomb(0));
+        assert_eq!(DROPPED.take(), 1);
+        drop(bomb(1));
+        assert_eq!(DROPPED.take(), 1, "the payload of the second panic is let go of");
+        assert!(!is_contained());
+    }
+
+    #[test]
+    fn a_caught_panic_can_be_dropped_while_another_unwinds() {
+        struct Catches;
+        impl Drop for Catches {
+            fn drop(&mut self) {
+                drop(bomb(0));
+            }
+        }
+        let outer = catch(true, false, || {
+            let _catches = Catches;
+            panic!("the first one");
+        });
+        assert_eq!(
+            outer.err().and_then(|caught| caught.downcast_ref().copied()),
+            Some("the first one")
+        );
+        assert_eq!(DROPPED.take(), 1);
+    }
+
+    #[test]
+    fn a_caught_panic_goes_on_as_it_was() {
+        let caught: Result<(), Caught> = catch(false, false, || panic_any(7_u8));
+        let caught = caught.expect_err("it panicked");
+        assert!(caught.is::<u8>());
+        let again: Result<(), Caught> = catch(false, false, || caught.resume());
+        let again = again.expect_err("it goes on");
+        assert_eq!(again.into_payload().downcast_ref(), Some(&7_u8));
+    }
+
+    #[test]
+    fn a_caught_panic_shows_its_text() {
+        let text = |caught: Result<(), Caught>| format!("{:?}", caught.unwrap_err());
+        assert_eq!(text(catch(true, false, || panic!("plain"))), "Caught(\"plain\")");
+        assert_eq!(text(catch(true, false, || panic!("{} text", 1))), "Caught(\"1 text\")");
+        assert_eq!(
+            text(catch(true, false, || panic_any(7_u8))),
+            "Caught(\"a payload that is no text\")"
+        );
+    }
 }

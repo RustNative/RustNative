@@ -41,6 +41,19 @@ async fn panics() -> &'static str {
     "never"
 }
 
+/// What a panic is raised with, whose own drop panics too.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        panic!("the payload's own drop");
+    }
+}
+
+async fn bombs() -> &'static str {
+    std::panic::panic_any(Bomb)
+}
+
 async fn stuck() -> &'static str {
     tokio::time::sleep(Duration::from_secs(30)).await;
     "never"
@@ -50,6 +63,7 @@ fn app(seen: &Seen, security: Security) -> AppService {
     let refuse: Before =
         Arc::new(|request: &mut RequestContext| match request.header("x-before") {
             Some("refuses") => Err(ServerError::new(StatusCode::IM_A_TEAPOT, "no")),
+            Some("bombs") => std::panic::panic_any(Bomb),
             broken => {
                 assert_ne!(broken, Some("panics"), "a middleware bug");
                 Ok(())
@@ -70,6 +84,7 @@ fn app(seen: &Seen, security: Security) -> AppService {
         .route("/write", post(|| async { "written" }).csrf_exempt().public())
         .route("/guarded", post(|| async { "written" }).public())
         .route("/panics", get(panics).public())
+        .route("/bombs", get(bombs).public())
         .route("/stuck", get(stuck).public())
         .into_service()
 }
@@ -107,6 +122,7 @@ async fn after_middleware_runs_once_on_every_answer() {
         ("POST", "/app/_fn/x", &[("x-rn-fn-version", "0")], Refused, 409),
         ("GET", "/app/page", &[("x-before", "refuses")], Refused, 418),
         ("GET", "/app/page", &[("x-before", "panics")], Refused, 500),
+        ("GET", "/app/page", &[("x-before", "bombs")], Refused, 500),
         ("GET", "/app/mine", &[], Refused, 401),
         ("POST", "/app/guarded", &[], Refused, 403),
         ("POST", "/app/write", &[("x-rn-owner", "another")], Refused, 403),
@@ -114,6 +130,7 @@ async fn after_middleware_runs_once_on_every_answer() {
         ("POST", "/app/write", &[("idempotency-key", "k")], Answered, 200),
         ("POST", "/app/write", &[("idempotency-key", "k")], Replayed, 200),
         ("GET", "/app/panics", &[], Interrupted, 500),
+        ("GET", "/app/bombs", &[], Interrupted, 500),
         ("HEAD", asset.as_str(), &[], Answered, 200),
         ("HEAD", "/app/nothing", &[], Refused, 404),
         ("HEAD", "/app/panics", &[], Interrupted, 500),

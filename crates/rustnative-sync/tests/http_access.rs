@@ -12,10 +12,11 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError};
+use rustnative_server::app::Outcome;
 use rustnative_server::auth::Principal;
-use rustnative_server::{AppService, RequestContext, ServerApp};
+use rustnative_server::{AppService, RequestContext, Response, ServerApp};
 use rustnative_sync::http::HttpSync;
-use rustnative_sync::replica::{Access, SyncTransport as _};
+use rustnative_sync::replica::{Access, Operation, SyncTransport as _};
 use rustnative_sync::{
     Change, ConflictPolicy, Hlc, Pull, PullReply, Push, PushReply, Record, SyncServer, Wait, Waited,
 };
@@ -127,6 +128,45 @@ async fn each_request_reads_and_writes_as_its_principal() {
 
     let (status, _) = post(&service, "/_sync/pull", None, pull()).await;
     assert_eq!(status, 401, "no principal, no sync");
+}
+
+/// What a panic is raised with, whose own drop panics too.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        panic!("the payload's own drop");
+    }
+}
+
+// The request is answered, as after any other panic of the application's.
+#[tokio::test]
+async fn an_access_rule_whose_panic_panics_is_an_answer() {
+    let rule = |_: &str, _: &str, _: Operation| -> bool { std::panic::panic_any(Bomb) };
+    let sync = SyncServer::new().collection::<Note>(
+        ConflictPolicy::LastWriterWins,
+        1,
+        Access::Rule(Arc::new(rule)),
+    );
+    let outcomes = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&outcomes);
+    let app = ServerApp::new()
+        .before(Arc::new(|request: &mut RequestContext| {
+            request.insert(Principal("alice".to_owned()));
+            Ok(())
+        }))
+        .after(Arc::new(move |request: &RequestContext, _: &mut Response| {
+            seen.lock().unwrap().push(request.outcome());
+        }));
+    let service = rustnative_sync::http::server::mount(
+        app,
+        &Arc::new(Mutex::new(sync)),
+        |router| router.csrf_exempt().signed_in::<String>(),
+        |user: &String| user.clone(),
+    )
+    .into_service();
+    assert_eq!(post(&service, "/_sync/push", None, push()).await.0, 500);
+    assert_eq!(*outcomes.lock().unwrap(), [Some(Outcome::Answered)]);
 }
 
 // L9-F27, the rest: a wait is one collection's and one principal's, and its

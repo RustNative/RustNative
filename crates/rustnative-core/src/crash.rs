@@ -237,6 +237,7 @@ pub fn install_in(directory: PathBuf, version: &str) -> std::io::Result<()> {
     if SETTINGS.set(Capture::new(directory, version)).is_err() {
         return Ok(());
     }
+    crate::panic::settle_with(settle_deferred);
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let contained = crate::panic::is_contained();

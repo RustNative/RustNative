@@ -910,6 +910,36 @@ fn results_still_waiting_as_the_tree_goes_are_dropped_without_a_panic() {
     });
 }
 
+/// A log of the application's own has it, not only the panic hook, and so
+/// have the crash reports.
+#[test]
+fn a_tasks_panic_nobody_came_for_is_said_as_the_tree_goes() {
+    #[derive(Default)]
+    struct Fails;
+    impl Component for Fails {
+        unit_component!(Fails, ());
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let _task = context.spawn(async { panic!("lost on purpose") });
+            self.view()
+        }
+    }
+    alone("a_tasks_panic_nobody_came_for_is_said_as_the_tree_goes", || {
+        let name = format!("rustnative-lost-task-{}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        rustnative_core::crash::install_in(folder.clone(), "1.0.0").unwrap();
+        let (tree, executor) = tree_of(Fails);
+        executor.run_until_stalled();
+        assert_eq!(logged("lost on purpose"), 0);
+        assert_eq!(escaped(|| drop((tree, executor))), None);
+        assert_eq!(logged("lost on purpose"), 1);
+        let reports = rustnative_core::crash::reports(&folder);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(reports.len(), 1, "{reports:#?}");
+        assert!(reports[0].contained, "{reports:#?}");
+        assert!(reports[0].message.contains("lost on purpose"), "{reports:#?}");
+    });
+}
+
 /// On a thread of the executor's a panic is lost, not told.
 #[test]
 fn an_offloaded_result_nobody_waits_for_says_that_its_drop_panicked() {

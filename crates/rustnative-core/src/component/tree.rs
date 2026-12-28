@@ -20,7 +20,7 @@ use crate::environment::{EnvKey, EnvValue, Environment, Preference, PreferenceKe
 use crate::event::Event;
 use crate::identity::{ComponentId, NodeId};
 use crate::node::Node;
-use crate::panic::{Kept, Payload, spend};
+use crate::panic::{Caught, Kept, spend};
 use crate::scheduler::{CompletedTask, Scheduler, TaskScope};
 use crate::services::Services;
 use crate::style::Theme;
@@ -784,7 +784,7 @@ impl ComponentTree {
     }
 
     #[inline(never)]
-    fn contain_spliced(&mut self, id: ComponentId, payload: Payload) {
+    fn contain_spliced(&mut self, id: ComponentId, payload: Caught) {
         self.contain(id, spend(payload));
         self.mark_dirty(id, RenderCause::Failure);
     }
@@ -2059,7 +2059,7 @@ impl ComponentTree {
                         // whether it contains a panic before calling.
                         self.scheduler.requeue(completed);
                         crate::crash::settle_deferred(&text, crate::panic::is_contained());
-                        std::panic::resume_unwind(payload);
+                        payload.resume();
                     }
                     crate::crash::settle_deferred(&text, true);
                     self.fail(target, payload);
@@ -2635,7 +2635,7 @@ impl ComponentTree {
             let committed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.commit_component_effects(id);
             }));
-            failures.extend(committed.err());
+            failures.extend(committed.err().map(Caught::from));
         }
         crate::panic::conclude("a render's effects", failures);
     }
@@ -2823,13 +2823,13 @@ impl ComponentTree {
             }
         }
         if let Some(payload) = first {
-            std::panic::resume_unwind(payload);
+            payload.resume();
         }
     }
 
     /// The panic that goes on out of the teardown of `path`, the first one;
     /// the others are only said.
-    fn first_of_teardown(&mut self, path: &str, mut failures: Failures) -> Option<Payload> {
+    fn first_of_teardown(&mut self, path: &str, mut failures: Failures) -> Option<Caught> {
         let first = (!failures.is_empty()).then(|| failures.remove(0));
         self.log_teardown(path, failures);
         first
@@ -2990,7 +2990,7 @@ impl Drop for ComponentTree {
 }
 
 /// The panics a teardown caught, in order: it finishes whatever fails.
-type Failures = Vec<Payload>;
+type Failures = Vec<Caught>;
 
 /// A component taken out of the tree ([`ComponentTree::removed`]).
 struct Removed {

@@ -68,7 +68,7 @@ pub(crate) enum Work {
     Call(Box<dyn FnOnce(&mut WindowRegistry)>),
     /// Go on with a panic a window's component raised while its views were
     /// changing (`registry::tell`).
-    Panicked(WindowId, Box<dyn std::any::Any + Send>),
+    Panicked(WindowId, rustnative_core::panic::Caught),
 }
 
 impl std::fmt::Debug for Work {

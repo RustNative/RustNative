@@ -666,12 +666,24 @@ fn many_flushes_in_a_short_outage_lose_nothing() {
     assert_eq!(*flush(&otlp, &executor).lock().unwrap(), Some(accepted(10)));
 }
 
+/// What a panic is raised with, whose own drop panics too.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        panic!("the payload's own drop");
+    }
+}
+
 // U48 review M11: it is tried again, and the sender lives on.
 #[test]
 fn a_service_that_panics_loses_nothing() {
     let executor = ManualExecutor::new();
     let collector = Collector::with(&executor, |_, number| {
         assert!(number > 1, "the service's own mistake");
+        if number == 2 {
+            std::panic::panic_any(Bomb);
+        }
         status(200)
     });
     let (otlp, tracer) = otlp(collector.clone(), &Telemetry::granted(), &executor, 10);

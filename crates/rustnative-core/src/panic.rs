@@ -36,10 +36,10 @@
 //! failures are `Result`s — see [`crate::component::RenderError`] for where
 //! this crate draws that line.
 
-use std::fmt;
-use std::panic::resume_unwind;
-
 use rustnative_i18n::panicking;
+pub use rustnative_i18n::panicking::Caught;
+use std::fmt;
+use std::sync::OnceLock;
 
 use crate::identity::WindowId;
 
@@ -59,9 +59,20 @@ use crate::identity::WindowId;
 ///
 /// # Errors
 ///
-/// The panic's payload, when `f` panicked.
-pub fn catch<R>(contains: bool, f: impl FnOnce() -> R) -> std::thread::Result<R> {
-    panicking::catch(contains, false, f)
+/// The panic, when `f` panicked. It can be dropped without a look at it
+/// ([`Caught`]).
+pub fn catch<R>(contains: bool, f: impl FnOnce() -> R) -> Result<R, Caught> {
+    panicking::catch(contains, false, f).map_err(told)
+}
+
+/// `caught`, of which the error log is told should its payload panic too.
+fn told(caught: Caught) -> Caught {
+    panicking::report_with(|message| {
+        crate::log::error(&format!(
+            "rustnative-core: what a panic was raised with failed as it was dropped: {message}"
+        ));
+    });
+    caught
 }
 
 /// [`catch`] around each poll of `work`: for whoever runs a future and
@@ -71,9 +82,9 @@ pub fn catch<R>(contains: bool, f: impl FnOnce() -> R) -> std::thread::Result<R>
 ///
 /// # Errors
 ///
-/// The panic's payload, when `work` panicked; [`is_cancellation`] tells
+/// The panic, when `work` panicked; [`is_cancellation`] tells
 /// dropped offloaded work from a panic.
-pub async fn catch_async<F: Future>(work: F) -> std::thread::Result<F::Output> {
+pub async fn catch_async<F: Future>(work: F) -> Result<F::Output, Caught> {
     let mut work = Kept::new("a future", Box::pin(work));
     let outcome =
         std::future::poll_fn(|context| match catch(false, || work.as_mut().poll(context)) {
@@ -103,14 +114,33 @@ pub fn is_contained() -> bool {
 /// not. The panic is contained while it unwinds ([`is_contained`]), but
 /// crash capture only prepares its report, and the receiver writes it
 /// once, contained or not ([`crate::crash`]).
-pub(crate) fn catch_deferred<R>(f: impl FnOnce() -> R) -> std::thread::Result<R> {
-    panicking::catch(true, true, f)
+pub(crate) fn catch_deferred<R>(f: impl FnOnce() -> R) -> Result<R, Caught> {
+    panicking::catch(true, true, f).map_err(told)
 }
 
 /// Whether a panic raised on this thread now is reported where it is
 /// delivered ([`catch_deferred`]).
 pub(crate) fn is_deferred() -> bool {
     panicking::is_deferred()
+}
+
+/// What writes the report of a deferred panic ([`settle_with`]).
+static SETTLE: OnceLock<fn(&str, bool)> = OnceLock::new();
+
+/// Has `settle` write the reports of panics under [`catch_deferred`], as
+/// [`crate::crash`] does once it captures them. Once: a later call changes
+/// nothing.
+pub(crate) fn settle_with(settle: fn(&str, bool)) {
+    SETTLE.get_or_init(|| settle);
+}
+
+/// Has the report of the deferred panic that says `payload` written, as one
+/// that was `contained` or not. For a receiver that [`crate::crash`] itself
+/// builds on, such as the scheduler. Nothing while no crash is captured.
+pub(crate) fn settle_deferred(payload: &str, contained: bool) {
+    if let Some(settle) = SETTLE.get() {
+        settle(payload, contained);
+    }
 }
 
 /// Runs the body of a host callback — a window procedure, a COM or JNI
@@ -134,11 +164,8 @@ pub(crate) fn is_deferred() -> bool {
 /// around it (a task's poll that sent the message) does not make a panic
 /// it will not contain look contained.
 pub fn guarded<R>(entry: &'static str, contains: bool, f: impl FnOnce() -> R) -> Result<R, String> {
-    panicking::guarded(entry, Some(contains), f).map_err(spend)
+    panicking::guarded(entry, Some(contains), f).map_err(|caught| spend(told(caught)))
 }
-
-/// The payload of a caught panic.
-pub(crate) type Payload = Box<dyn std::any::Any + Send>;
 
 /// A value of the application's that the runtime holds — a component, a
 /// message, a future, a closure — whose drop is the application's code, and
@@ -178,7 +205,7 @@ impl<T> Kept<T> {
 
     /// Drops the value now, and returns the panic of its drop. `contains` is
     /// [`catch`]'s. The value cannot be used after this.
-    pub(crate) fn release(&mut self, contains: bool) -> Option<Payload> {
+    pub(crate) fn release(&mut self, contains: bool) -> Option<Caught> {
         let value = self.take()?;
         catch(contains, || drop(value)).err()
     }
@@ -214,16 +241,10 @@ impl<T> Drop for Kept<T> {
     }
 }
 
-/// The message of a caught panic nobody passes on, whose payload is dropped:
-/// it is the application's value too (`std::panic::panic_any`).
-pub(crate) fn spend(payload: Payload) -> String {
-    let message = panic_message(&*payload);
-    if let Err(another) = catch(true, || drop(payload)) {
-        // A payload whose drop panics with a payload: dropping that one too
-        // could go on for good.
-        std::mem::forget(another);
-    }
-    message
+/// The message of a caught panic nobody passes on.
+#[expect(clippy::needless_pass_by_value, reason = "the panic ends here")]
+pub(crate) fn spend(payload: Caught) -> String {
+    panic_message(&*payload)
 }
 
 /// What `look`, the application's code that describes `what` to whoever
@@ -243,7 +264,7 @@ pub(crate) fn seen<R>(what: &str, look: impl FnOnce() -> R) -> Option<R> {
 /// the first panic goes on, and the others are written to the error log. So
 /// is the first where this thread unwinds already, as in a destructor that
 /// another panic runs: a second one let out there would end the process.
-pub(crate) fn conclude(what: &str, failures: impl IntoIterator<Item = Payload>) {
+pub(crate) fn conclude(what: &str, failures: impl IntoIterator<Item = Caught>) {
     let mut failures = failures.into_iter();
     let first = if std::thread::panicking() { None } else { failures.next() };
     for payload in failures {
@@ -251,7 +272,7 @@ pub(crate) fn conclude(what: &str, failures: impl IntoIterator<Item = Payload>) 
         crate::log::error(&format!("rustnative-core: {what} failed further: {message}"));
     }
     if let Some(payload) = first {
-        resume_unwind(payload);
+        payload.resume();
     }
 }
 
@@ -265,7 +286,7 @@ pub(crate) fn conclude(what: &str, failures: impl IntoIterator<Item = Payload>) 
 #[derive(Debug)]
 #[must_use = "a panic of a part goes on only in `end`"]
 pub struct Turns<E> {
-    failures: Vec<Payload>,
+    failures: Vec<Caught>,
     first_error: Option<E>,
 }
 
@@ -340,9 +361,9 @@ impl WorkDropped {
 
 /// Unwinds with a `payload` that was caught, saying whether it is a
 /// cancellation ([`is_cancelling`]).
-pub(crate) fn resume(payload: Payload) -> ! {
+pub(crate) fn resume(payload: Caught) -> ! {
     panicking::set_cancelling(payload.is::<WorkDropped>());
-    resume_unwind(payload)
+    payload.resume()
 }
 
 /// Whether this thread unwinds because offloaded work was dropped before it
@@ -551,7 +572,10 @@ mod tests {
             assert!(caught.is_err());
             seen.get()
         };
-        assert_eq!(read(|| resume(Box::new(WorkDropped))), Some(true));
+        assert_eq!(
+            read(|| resume(Caught::from(Box::new(WorkDropped) as Box<dyn std::any::Any + Send>))),
+            Some(true)
+        );
         assert_eq!(read(|| panic!("a mistake")), Some(false), "a panic after a cancellation");
         assert!(!is_cancelling());
     }

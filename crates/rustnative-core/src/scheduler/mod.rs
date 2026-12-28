@@ -107,7 +107,7 @@ use std::time::Duration;
 
 use crate::identity::ComponentId;
 use crate::lock::{Lock, call_out};
-use crate::panic::Kept;
+use crate::panic::{Caught, Kept};
 use supervise::{CatchUnwind, CreditToken};
 
 /// Stable identity for one spawned task.
@@ -386,7 +386,7 @@ pub(crate) struct CompletedTask {
     pub(crate) target: ComponentId,
     /// The message, or the panic that ended the task instead (L3-F21): a
     /// task's panic is its component's, raised on the component's thread.
-    pub(crate) message: Kept<std::thread::Result<Box<dyn Any + Send>>>,
+    pub(crate) message: Kept<Result<Box<dyn Any + Send>, Caught>>,
     cancelled: Arc<AtomicBool>,
     /// Whether the work may outlive `target` ([`Background`]): its panic
     /// matters to whoever waits for it even when the component is gone.
@@ -429,7 +429,7 @@ impl SchedulerInner {
     fn complete(
         &self,
         target: ComponentId,
-        message: std::thread::Result<Box<dyn Any + Send>>,
+        message: Result<Box<dyn Any + Send>, Caught>,
         cancelled: &Arc<AtomicBool>,
         credit: Option<CreditToken>,
     ) {
@@ -448,7 +448,7 @@ impl SchedulerInner {
     fn fail_background(
         &self,
         owner: ComponentId,
-        payload: Box<dyn Any + Send>,
+        payload: Caught,
         cancelled: &Arc<AtomicBool>,
         contained: suspend::Contained,
     ) {
@@ -637,6 +637,26 @@ struct SchedulerInner {
     completed: Lock<VecDeque<CompletedTask>>,
     host: Lock<HostSlot>,
     executor: Arc<dyn Executor>,
+}
+
+impl Drop for SchedulerInner {
+    /// Nobody comes for these results any more. A panic among them hurt
+    /// nothing still running: it is said, and its report written as a
+    /// contained one's, as for a cancelled task.
+    fn drop(&mut self) {
+        let waiting = std::mem::take(&mut *self.completed.lock());
+        for completed in waiting {
+            if let Err(payload) = &*completed.message
+                && !supervise::dropped_work(&completed.message)
+            {
+                let text = panic_message(&**payload);
+                crate::panic::settle_deferred(&text, true);
+                crate::log::error(&format!(
+                    "rustnative-core: a task had failed as its window ended: {text}"
+                ));
+            }
+        }
+    }
 }
 
 /// One pump of a tree's tasks, from [`Scheduler::pumping`] until dropped:

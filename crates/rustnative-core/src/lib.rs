@@ -543,6 +543,17 @@
 //!   and the child was cut. A grid with such a child may be larger now; a
 //!   [`Track::Fixed`] track is not.
 //!
+//! # Migration note (2026-12, `payload-drop`)
+//!
+//! [`panic::catch`] and [`panic::catch_async`] return a [`panic::Caught`] for
+//! a panic, not the bare payload (`Box<dyn Any + Send>`, the error of
+//! `std::thread::Result`): it can be dropped even where the payload's own
+//! drop panics. It derefs to the payload, so [`panic::panic_message`] and
+//! `downcast_ref` take `&*caught` as before. For
+//! `std::panic::resume_unwind(payload)` write `caught.resume()`. Where the box
+//! itself is needed there is `caught.into_payload()`, and then a panic of its
+//! drop is yours to catch.
+//!
 //! # Migration note (2026-12, `U46`)
 //!
 //! [`StateStore::update`] is a new required method: see [`persistence`].

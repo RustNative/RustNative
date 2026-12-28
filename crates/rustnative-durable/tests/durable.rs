@@ -278,13 +278,22 @@ async fn an_actor_backed_session_serializes_and_persists() {
 
 // --- Supervision and operations ---------------------------------------------
 
+/// What a panic is raised with, whose own drop panics too.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        panic!("the payload's own drop");
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_failing_worker_is_restarted_by_its_policy() {
     let tries = Arc::new(AtomicU32::new(0));
     let policy = SupervisionPolicy::RestartWithBackoff {
         initial: Duration::from_millis(5),
         max: Duration::from_millis(20),
-        attempts: 3,
+        attempts: 4,
     };
     let counter = Arc::clone(&tries);
     let history = supervise(policy, move || {
@@ -293,6 +302,7 @@ async fn a_failing_worker_is_restarted_by_its_policy() {
             match tries.fetch_add(1, Ordering::SeqCst) {
                 0 => Err("the disk was busy".to_owned()),
                 1 => panic!("a bug"),
+                2 => std::panic::panic_any(Bomb),
                 _ => Ok(()),
             }
         }
@@ -306,6 +316,8 @@ async fn a_failing_worker_is_restarted_by_its_policy() {
             WorkerEvent::Started(2),
             WorkerEvent::Failed("a bug".into()),
             WorkerEvent::Started(3),
+            WorkerEvent::Failed("a panic".into()),
+            WorkerEvent::Started(4),
             WorkerEvent::Finished,
         ]
     );

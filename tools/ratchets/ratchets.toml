@@ -14,6 +14,7 @@ unwrap = '\.unwrap\(\)'
 expect = '\.expect\('
 panic = '\b(panic|unreachable|todo|unimplemented)!'
 let_ignore = 'let _ ='
+raw_catch = '\bcatch_unwind\('
 
 [crates."rustnative"]
 unsafe = 2
@@ -24,6 +25,7 @@ unwrap = 2
 expect = 1
 panic = 2
 let_ignore = 76
+raw_catch = 0
 
 [crates."rustnative-android"]
 unsafe = 30
@@ -34,6 +36,7 @@ unwrap = 0
 expect = 2
 panic = 1
 let_ignore = 24
+raw_catch = 2
 
 [crates."rustnative-build"]
 unsafe = 1
@@ -44,6 +47,7 @@ unwrap = 0
 expect = 0
 panic = 11
 let_ignore = 42
+raw_catch = 0
 
 [crates."rustnative-components"]
 unsafe = 0
@@ -54,6 +58,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [crates."rustnative-conformance"]
 unsafe = 0
@@ -64,6 +69,7 @@ unwrap = 0
 expect = 0
 panic = 5
 let_ignore = 0
+raw_catch = 0
 
 [crates."rustnative-core"]
 unsafe = 1
@@ -74,6 +80,7 @@ unwrap = 13
 expect = 22
 panic = 15
 let_ignore = 42  # U36: the same write
+raw_catch = 7
 
 [crates."rustnative-data"]
 unsafe = 0
@@ -84,6 +91,7 @@ unwrap = 6
 expect = 1
 panic = 0
 let_ignore = 6
+raw_catch = 0
 
 [crates."rustnative-drawlist"]
 unsafe = 0
@@ -94,6 +102,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 1
+raw_catch = 0
 
 [crates."rustnative-durable"]
 unsafe = 0
@@ -104,6 +113,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 5
+raw_catch = 0
 
 [crates."rustnative-headless"]
 unsafe = 0
@@ -114,6 +124,7 @@ unwrap = 2
 expect = 4
 panic = 7
 let_ignore = 15
+raw_catch = 0
 
 [crates."rustnative-host"]
 unsafe = 0
@@ -124,6 +135,7 @@ unwrap = 0
 expect = 2  # `platform` and `terminal` cannot fail: `AppIdentity::new` made the check that `with_app_id` makes again
 panic = 0
 let_ignore = 1
+raw_catch = 0
 
 [crates."rustnative-i18n"]
 unsafe = 0
@@ -134,6 +146,7 @@ unwrap = 1
 expect = 0
 panic = 0
 let_ignore = 2
+raw_catch = 1
 
 [crates."rustnative-interop"]
 unsafe = 17
@@ -144,6 +157,7 @@ unwrap = 0
 expect = 0
 panic = 3
 let_ignore = 67
+raw_catch = 0
 
 [crates."rustnative-linux"]
 unsafe = 40
@@ -154,6 +168,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 45
+raw_catch = 0
 
 [crates."rustnative-macros"]
 unsafe = 0
@@ -164,6 +179,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [crates."rustnative-markup"]
 unsafe = 0
@@ -174,6 +190,7 @@ unwrap = 0
 expect = 0
 panic = 3
 let_ignore = 0
+raw_catch = 0
 
 [crates."rustnative-observe"]
 unsafe = 0
@@ -184,6 +201,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 4
+raw_catch = 0
 
 [crates."rustnative-server"]
 unsafe = 12
@@ -194,6 +212,7 @@ unwrap = 11
 expect = 4
 panic = 1
 let_ignore = 22
+raw_catch = 0
 
 [crates."rustnative-server-macros"]
 unsafe = 0
@@ -204,6 +223,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [crates."rustnative-style"]
 unsafe = 0
@@ -214,6 +234,7 @@ unwrap = 1
 expect = 0
 panic = 0
 let_ignore = 5
+raw_catch = 0
 
 [crates."rustnative-sync"]
 unsafe = 0
@@ -224,6 +245,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 25
+raw_catch = 0
 
 [crates."rustnative-tui"]
 unsafe = 58
@@ -234,6 +256,7 @@ unwrap = 0
 expect = 0
 panic = 2
 let_ignore = 24
+raw_catch = 0
 
 [crates."rustnative-types"]
 unsafe = 0
@@ -244,6 +267,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [crates."rustnative-update"]
 unsafe = 0
@@ -254,6 +278,7 @@ unwrap = 0
 expect = 3
 panic = 0
 let_ignore = 1
+raw_catch = 0
 
 [crates."rustnative-web"]
 unsafe = 15  # U36: `rn_log`, the import that writes to the browser's console
@@ -264,6 +289,7 @@ unwrap = 5
 expect = 0
 panic = 3
 let_ignore = 62
+raw_catch = 0
 
 [crates."rustnative-web-macros"]
 unsafe = 0
@@ -274,6 +300,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [crates."rustnative-web-testing"]
 unsafe = 0
@@ -284,6 +311,7 @@ unwrap = 0
 expect = 0
 panic = 1
 let_ignore = 7
+raw_catch = 0
 
 [crates."rustnative-webgen"]
 unsafe = 1
@@ -294,6 +322,7 @@ unwrap = 0
 expect = 0
 panic = 1
 let_ignore = 16
+raw_catch = 0
 
 [crates."rustnative-windows"]
 unsafe = 507  # U36: `OutputDebugStringW` in crash.rs; `ImmGetContext`, `ImmNotifyIME`, `ImmReleaseContext` in ime.rs; U36b: `SetTimer`, for a live region's next word; U20c: `GetWindow`, for the order of a window's children
@@ -304,6 +333,7 @@ unwrap = 0
 expect = 2
 panic = 0
 let_ignore = 13
+raw_catch = 0
 
 [examples."adoption-android"]
 unsafe = 0
@@ -314,6 +344,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."adoption-foreign"]
 unsafe = 13
@@ -324,6 +355,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."adoption-gtk"]
 unsafe = 0
@@ -334,6 +366,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."adoption-library"]
 unsafe = 0
@@ -344,6 +377,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."adoption-subtree"]
 unsafe = 18
@@ -354,6 +388,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."android-device-tests"]
 unsafe = 0
@@ -364,6 +399,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."bench-app"]
 unsafe = 14
@@ -374,6 +410,7 @@ unwrap = 0
 expect = 3
 panic = 0
 let_ignore = 8
+raw_catch = 0
 
 [examples."collab-notes"]
 unsafe = 0
@@ -384,6 +421,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."data-demo"]
 unsafe = 0
@@ -394,6 +432,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."device-desired"]
 unsafe = 0
@@ -404,6 +443,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 1
+raw_catch = 0
 
 [examples."edge-actors"]
 unsafe = 0
@@ -414,6 +454,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 1
+raw_catch = 0
 
 [examples."filter-demo"]
 unsafe = 0
@@ -424,6 +465,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."gallery"]
 unsafe = 0
@@ -434,6 +476,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."gdi-font-diagnostic"]
 unsafe = 6
@@ -444,6 +487,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 1
+raw_catch = 0
 
 [examples."hello-label"]
 unsafe = 0
@@ -454,6 +498,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."i18n-demo"]
 unsafe = 0
@@ -464,6 +509,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."kits"]
 unsafe = 0
@@ -474,6 +520,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."live-counter"]
 unsafe = 0
@@ -484,6 +531,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."notes-shared"]
 unsafe = 0
@@ -494,6 +542,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."package-battery"]
 unsafe = 1
@@ -504,6 +553,7 @@ unwrap = 2
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."product-services"]
 unsafe = 0
@@ -514,6 +564,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."reference-app"]
 unsafe = 0
@@ -524,6 +575,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."server-client"]
 unsafe = 0
@@ -534,6 +586,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."server-demo"]
 unsafe = 0
@@ -544,6 +597,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 2
+raw_catch = 0
 
 [examples."soak-app"]
 unsafe = 7
@@ -554,6 +608,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 1
+raw_catch = 0
 
 [examples."span"]
 unsafe = 0
@@ -564,6 +619,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."tui-bench"]
 unsafe = 1
@@ -574,6 +630,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 1
+raw_catch = 0
 
 [examples."tui-demo"]
 unsafe = 0
@@ -584,6 +641,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0
 
 [examples."web-bench"]
 unsafe = 0
@@ -594,6 +652,7 @@ unwrap = 0
 expect = 16
 panic = 0
 let_ignore = 3
+raw_catch = 0
 
 [examples."web-notes"]
 unsafe = 0
@@ -604,6 +663,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 1
+raw_catch = 0
 
 [examples."web-subtree"]
 unsafe = 0
@@ -614,6 +674,7 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 1
+raw_catch = 0
 
 [examples."workflow-crash"]
 unsafe = 0
@@ -624,3 +685,4 @@ unwrap = 0
 expect = 0
 panic = 0
 let_ignore = 0
+raw_catch = 0

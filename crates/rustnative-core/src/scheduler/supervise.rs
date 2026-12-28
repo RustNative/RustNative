@@ -52,7 +52,7 @@ use std::time::Duration;
 
 use super::{ExecutorHandle, LocalExecutor, Scheduler, TaskHandle, TaskId, TaskScope};
 use crate::lock::{Lock, call_out};
-use crate::panic::{Kept, WorkDropped, resume, spend};
+use crate::panic::{Caught, Kept, WorkDropped, resume, spend};
 
 /// How many items of one [`TaskScope::collect`] may wait undelivered before
 /// the stream is no longer pulled (L3-F24).
@@ -205,13 +205,13 @@ impl<F> CatchUnwind<F> {
         Self { future: Kept::new("a task", Box::pin(future)), contained }
     }
 
-    fn catch<R>(contained: bool, f: impl FnOnce() -> R) -> std::thread::Result<R> {
+    fn catch<R>(contained: bool, f: impl FnOnce() -> R) -> Result<R, Caught> {
         if contained { crate::panic::catch(true, f) } else { crate::panic::catch_deferred(f) }
     }
 }
 
 impl<F: Future> Future for CatchUnwind<F> {
-    type Output = std::thread::Result<F::Output>;
+    type Output = Result<F::Output, Caught>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let contained = self.contained;
@@ -475,10 +475,10 @@ impl std::fmt::Debug for Background {
 }
 
 /// Where offloaded work leaves its outcome, and who to wake for it.
-type Slot<T> = Arc<Lock<(Option<Kept<std::thread::Result<T>>>, Option<Waker>)>>;
+type Slot<T> = Arc<Lock<(Option<Kept<Result<T, Caught>>>, Option<Waker>)>>;
 
 /// Fills `slot` with `value` and wakes whoever awaits it, with no lock held.
-fn fill<T>(slot: &Slot<T>, value: std::thread::Result<T>) {
+fn fill<T>(slot: &Slot<T>, value: Result<T, Caught>) {
     let value = Kept::new("offloaded work's result", value);
     let waiting = {
         let mut slot = slot.lock();
@@ -493,7 +493,7 @@ fn fill<T>(slot: &Slot<T>, value: std::thread::Result<T>) {
 
 /// Whether a task ended by unwinding with [`WorkDropped`]: cancelled, with
 /// nothing to deliver.
-pub(crate) fn dropped_work<T>(outcome: &std::thread::Result<T>) -> bool {
+pub(crate) fn dropped_work<T>(outcome: &Result<T, Caught>) -> bool {
     matches!(outcome, Err(payload) if payload.is::<WorkDropped>())
 }
 
@@ -505,7 +505,8 @@ struct Unfilled<T>(Option<Slot<T>>);
 impl<T> Drop for Unfilled<T> {
     fn drop(&mut self) {
         if let Some(slot) = self.0.take() {
-            fill(&slot, Err(Box::new(WorkDropped)));
+            let dropped: Box<dyn std::any::Any + Send> = Box::new(WorkDropped);
+            fill(&slot, Err(dropped.into()));
         }
     }
 }

@@ -1062,8 +1062,8 @@ pub struct MqttClient {
     /// 1 024 messages; when full, the client stops reading).
     pub incoming: mpsc::Receiver<BusMessage>,
     ids: Arc<PacketIds>,
-    reader: tokio::task::JoinHandle<std::thread::Result<()>>,
-    pinger: tokio::task::JoinHandle<std::thread::Result<()>>,
+    reader: tokio::task::JoinHandle<Result<(), rustnative_core::panic::Caught>>,
+    pinger: tokio::task::JoinHandle<Result<(), rustnative_core::panic::Caught>>,
 }
 
 impl MqttClient {

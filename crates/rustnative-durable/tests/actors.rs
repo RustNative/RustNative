@@ -18,7 +18,16 @@ use rustnative_server::db::Db;
 
 static ALARMS: AtomicU32 = AtomicU32::new(0);
 
-/// Counts; `0` panics; its alarm panics the first time and re-arms itself
+/// What a panic is raised with, whose own drop panics too.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        panic!("the payload's own drop");
+    }
+}
+
+/// Counts; `0` panics, and `13` with a [`Bomb`]; its alarm panics the first time and re-arms itself
 /// for an hour.
 struct Counter(u32);
 
@@ -33,6 +42,9 @@ impl Actor for Counter {
 
     async fn handle(&mut self, add: u32, context: &ActorContext) -> u32 {
         assert!(add != 0, "a bug in the handler");
+        if add == 13 {
+            std::panic::panic_any(Bomb);
+        }
         if add == 1000 {
             tokio::time::sleep(Duration::from_millis(300)).await;
         }
@@ -381,6 +393,8 @@ async fn a_panicking_handler_answers_with_an_error_and_restarts() {
     assert_eq!(system.ask("a", 2).await.unwrap(), 2);
     assert!(system.ask("a", 0).await.unwrap_err().contains("panicked"));
     assert_eq!(system.ask("a", 3).await.unwrap(), 5);
+    assert!(system.ask("a", 13).await.unwrap_err().contains("panicked"));
+    assert_eq!(system.ask("a", 3).await.unwrap(), 8);
 }
 
 // L9-F35: a message that arrives as an idle actor exits is still handled.

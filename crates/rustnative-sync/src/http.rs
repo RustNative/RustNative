@@ -95,6 +95,7 @@ pub mod server {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::time::Duration;
 
+    use rustnative_core::panic::{catch, panic_message};
     use rustnative_server::auth::Principal;
     use rustnative_server::handler::{Guarded, MethodRouter};
     use rustnative_server::{Json, RequestScope, ServerApp, ServerError, post};
@@ -113,13 +114,20 @@ pub mod server {
     ) -> Result<T, ServerError> {
         let sync = Arc::clone(sync);
         let done = tokio::task::spawn_blocking(move || {
-            let mut server = sync.lock().unwrap_or_else(PoisonError::into_inner);
-            if scope.is_cancelled() {
-                return Err(SyncError::Unreachable("the request ended".to_owned()));
-            }
-            work(&mut server)
+            // Not left to Tokio, whose error holds the panic and drops it
+            // wherever that is dropped.
+            catch(false, || {
+                let mut server = sync.lock().unwrap_or_else(PoisonError::into_inner);
+                if scope.is_cancelled() {
+                    return Err(SyncError::Unreachable("the request ended".to_owned()));
+                }
+                work(&mut server)
+            })
         });
-        let done = done.await.map_err(|error| ServerError::internal(error.to_string()))?;
+        let done = done
+            .await
+            .map_err(|error| ServerError::internal(error.to_string()))?
+            .map_err(|payload| ServerError::internal(panic_message(&*payload)))?;
         // Nothing was stored, so it can be sent again.
         done.map_err(|error| {
             ServerError::new(http::StatusCode::SERVICE_UNAVAILABLE, error.to_string())

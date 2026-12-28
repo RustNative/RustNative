@@ -1818,6 +1818,34 @@ fn a_merge_that_panics_rejects_its_mutation() {
     assert_eq!((status(&run.1).rejected, effects.load(Ordering::SeqCst)), (1, 1));
 }
 
+/// What a panic is raised with, whose own drop panics too.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        panic!("the payload's own drop");
+    }
+}
+
+#[test]
+fn a_merge_and_a_handler_whose_panics_panic_reject_their_mutations() {
+    // The second handler panics before it returns its future, the third in it.
+    let (backend, effects) = Backend::start();
+    let store = Arc::new(MemoryStateStore::new());
+    let policy = ConflictPolicy::Merge(|_, _| std::panic::panic_any(Bomb));
+    let mut run = run_with(&store, &backend, policy);
+    run.1.register_mutation("at once", |_| -> std::future::Ready<Result<(), MutationError>> {
+        std::panic::panic_any(Bomb)
+    });
+    run.1.register_mutation("later", |_| async { std::panic::panic_any(Bomb) });
+    run.1.mutate(Mutation::new("rename", "mine")).unwrap();
+    run.1.mutate(Mutation::new("at once", "mine")).unwrap();
+    run.1.mutate(Mutation::new("later", "mine")).unwrap();
+    run.1.mutate(Mutation::new("add", "eggs")).unwrap();
+    run.0.settle();
+    assert_eq!((status(&run.1).rejected, effects.load(Ordering::SeqCst)), (3, 1));
+}
+
 #[test]
 fn a_merge_that_refuses_rejects_its_mutation() {
     // U46 re-review 3 S3: without the server's version, all it could return
@@ -2460,6 +2488,15 @@ fn local(during: impl FnOnce() + 'static) -> Harness {
 fn a_query_that_panicked_can_be_fetched_again() {
     // L2 (the review's probe): the key counted as being fetched for good.
     let mut app = local(|| panic!("the fetch panics"));
+    assert_eq!(app.states(), ["None"]);
+    client().invalidate("local");
+    app.settle();
+    assert_eq!((client().fetch_count(), app.states()), (2, vec!["Some(1)".to_owned()]));
+}
+
+#[test]
+fn a_query_whose_panic_panics_can_be_fetched_again() {
+    let mut app = local(|| std::panic::panic_any(Bomb));
     assert_eq!(app.states(), ["None"]);
     client().invalidate("local");
     app.settle();

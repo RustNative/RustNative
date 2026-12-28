@@ -288,6 +288,7 @@ EXPECTED = {
     "expect": 3,
     "panic": 2,
     "let_ignore": 2,
+    "raw_catch": 1,
 }
 
 

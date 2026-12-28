@@ -79,6 +79,26 @@ impl Job for Panics {
     }
 }
 
+/// What a panic is raised with, whose own drop panics too.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        panic!("the payload's own drop");
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Bombs;
+
+#[async_trait::async_trait]
+impl Job for Bombs {
+    const KIND: &'static str = "bombs";
+    async fn run(&self, _: &JobContext) -> Result<(), String> {
+        std::panic::panic_any(Bomb)
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct Good;
 
@@ -91,12 +111,14 @@ impl Job for Good {
     }
 }
 
-// L9-F18: a panicking job is a failed attempt; the worker carries on.
+// L9-F18: a panicking job is a failed attempt; the worker carries on. So it
+// does when what the job panicked with panics as it is dropped.
 #[tokio::test]
 async fn a_panicking_job_does_not_stop_the_worker() {
     let db = Db::memory("jobs-panic", 2).unwrap();
-    let jobs = Jobs::new(db).unwrap().register::<Panics>().register::<Good>();
+    let jobs = Jobs::new(db).unwrap().register::<Panics>().register::<Bombs>().register::<Good>();
     jobs.enqueue(&Panics, None).unwrap();
+    jobs.enqueue(&Bombs, None).unwrap();
     jobs.enqueue(&Good, None).unwrap();
     #[expect(
         clippy::let_underscore_must_use,
@@ -104,9 +126,12 @@ async fn a_panicking_job_does_not_stop_the_worker() {
     )]
     let _ = jobs.work_until_idle().await;
     assert_eq!(GOOD_RUNS.load(Ordering::SeqCst), 1);
-    let panicked = jobs.inspect().unwrap().into_iter().find(|job| job.kind == "panics").unwrap();
-    assert_eq!((panicked.status.as_str(), panicked.attempts), ("queued", 1), "retried later");
-    assert!(panicked.last_error.unwrap().contains("panicked"));
+    for kind in ["panics", "bombs"] {
+        let panicked = jobs.inspect().unwrap().into_iter().find(|job| job.kind == kind).unwrap();
+        let left = (panicked.status.as_str(), panicked.attempts);
+        assert_eq!(left, ("queued", 1), "{kind}: retried later");
+        assert!(panicked.last_error.unwrap().contains("panicked"), "{kind}");
+    }
 }
 
 #[derive(Debug, Serialize, Deserialize)]

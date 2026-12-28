@@ -3,14 +3,13 @@
 
 use std::any::TypeId;
 use std::cell::RefCell;
-use std::panic::resume_unwind;
 use std::rc::Rc;
 
 use super::{ComponentEntry, ComponentTree, Failures, RenderCause};
 use crate::component::boundary::{BoundaryState, Failure};
 use crate::component::context::AnimationRequest;
 use crate::identity::ComponentId;
-use crate::panic::{Kept, Payload, spend};
+use crate::panic::{Caught, Kept, spend};
 use crate::scheduler::SupervisionPolicy;
 use crate::scheduler::suspend::Removal;
 use crate::state::{Selection, Store};
@@ -131,9 +130,9 @@ impl ComponentTree {
     /// Contains a panic raised by component `id` outside rendering, at the
     /// nearest boundary above it that contains failures; with none, the
     /// panic continues to the application's panic policy.
-    pub(crate) fn fail(&mut self, id: ComponentId, payload: Payload) {
+    pub(crate) fn fail(&mut self, id: ComponentId, payload: Caught) {
         let Some(boundary) = self.containing_boundary(id) else {
-            resume_unwind(payload);
+            payload.resume();
         };
         self.contain(boundary, spend(payload));
         self.mark_dirty(boundary, RenderCause::Failure);

@@ -114,7 +114,7 @@ pub(crate) fn tell(application: &RefCell<Application>, window: WindowId, event: 
         application.borrow_mut().dispatch_to_window(window, event)
     }))
     .unwrap_or_else(|payload| {
-        post(Work::Panicked(window, payload));
+        post(Work::Panicked(window, payload.into()));
         false
     })
 }
@@ -358,7 +358,7 @@ impl WindowRegistry {
             Work::CloseRequested(window) => self.close_requested(window)?,
             Work::FocusMoved(window) => self.sync_focus(window)?,
             Work::Call(call) => call(self),
-            Work::Panicked(_, payload) => std::panic::resume_unwind(payload),
+            Work::Panicked(_, payload) => payload.resume(),
         }
         Ok(self.flow())
     }

@@ -35,6 +35,7 @@ fn helper() -> u8 {
 
 fn after_fn() {
     let _ = std::fs::remove_file("y"); // counted: let_ignore
+    drop(std::panic::catch_unwind(|| ())); // counted: raw_catch
 }
 
 // An indented module under a compound test cfg, inside library code.

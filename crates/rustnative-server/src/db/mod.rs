@@ -30,7 +30,7 @@ use std::time::Duration;
 pub use rusqlite;
 use rusqlite::types::{ToSqlOutput, Value};
 use rusqlite::{Connection, OpenFlags, ToSql};
-use rustnative_core::panic::{catch, is_cancellation, panic_message};
+use rustnative_core::panic::{catch, panic_message};
 use tokio::sync::oneshot;
 
 use crate::scope::RequestScope;
@@ -538,14 +538,10 @@ impl Db {
             .map_err(|error| DbError::Task(error.to_string()))?;
         tokio::task::spawn_blocking(move || {
             let _turn = turn;
-            match catch(false, || work(&mut *db.get()?)) {
-                Ok(result) => result,
-                Err(payload) if is_cancellation(&*payload) => {
-                    Err(DbError::Task(panic_message(&*payload)))
-                }
-                // The task's own failure, as it was raised.
-                Err(payload) => std::panic::resume_unwind(payload),
-            }
+            // Not left to Tokio, whose error holds the panic and drops it
+            // wherever that is dropped.
+            catch(false, || work(&mut *db.get()?))
+                .unwrap_or_else(|payload| Err(DbError::Task(panic_message(&*payload))))
         })
         .await
         .map_err(|error| DbError::Task(error.to_string()))?
@@ -1079,6 +1075,26 @@ mod tests {
         let written = db.write(|db| Ok(db.execute_batch("CREATE TABLE t (n INTEGER)")?)).await;
         assert!(written.is_ok(), "{written:?}");
         assert!(db.writer().is_ok());
+    }
+
+    #[tokio::test]
+    async fn work_whose_panic_panics_as_it_is_dropped_says_what_it_was() {
+        /// What a panic is raised with, whose own drop panics too.
+        struct Bomb;
+        impl Drop for Bomb {
+            fn drop(&mut self) {
+                panic!("the payload's own drop");
+            }
+        }
+        fn work(_: &mut Connection) -> Result<(), DbError> {
+            std::panic::panic_any(Bomb)
+        }
+        let db = Db::memory("queue-payload", 2).unwrap();
+        for done in [db.run(work).await, db.write(work).await] {
+            let said = done.unwrap_err().to_string();
+            assert!(said.contains("a panic with a non-string payload"), "{said}");
+        }
+        db.write(|_| Ok(())).await.unwrap();
     }
 
     // U51 D3: it has no owner but the pool.

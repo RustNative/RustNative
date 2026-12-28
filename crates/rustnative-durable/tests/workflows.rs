@@ -235,6 +235,15 @@ async fn a_failed_compensation_is_retried() {
 /// Panics on every run.
 struct Crashes(Arc<AtomicU32>);
 
+/// What a panic is raised with, whose own drop panics too.
+struct Bomb;
+
+impl Drop for Bomb {
+    fn drop(&mut self) {
+        panic!("the payload's own drop");
+    }
+}
+
 #[async_trait::async_trait]
 impl Workflow for Crashes {
     const KIND: &'static str = "crashes";
@@ -242,7 +251,9 @@ impl Workflow for Crashes {
     type Output = ();
 
     async fn run(&self, _: &mut WorkflowContext, (): ()) -> Result<(), WorkflowError> {
-        self.0.fetch_add(1, Ordering::SeqCst);
+        if self.0.fetch_add(1, Ordering::SeqCst) == 1 {
+            std::panic::panic_any(Bomb);
+        }
         panic!("a bug");
     }
 }

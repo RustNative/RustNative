@@ -713,6 +713,37 @@ mod tests {
         );
     }
 
+    // The panic of the payload's drop left through the exported function,
+    // which ends the host's process: so this runs in one of its own.
+    #[test]
+    fn a_payload_whose_drop_panics_does_not_end_the_host() {
+        struct Bomb;
+        impl Drop for Bomb {
+            fn drop(&mut self) {
+                panic!("the payload's own drop");
+            }
+        }
+        extern "C" fn exported() -> i32 {
+            guard(|| std::panic::panic_any(Bomb))
+        }
+        const ALONE: &str = "RUSTNATIVE_TEST_ALONE";
+        if std::env::var_os(ALONE).is_some() {
+            assert_eq!(exported(), status::PANICKED);
+            // SAFETY: `last_error` is this thread's string, which nothing has changed since.
+            let message = unsafe { CStr::from_ptr(last_error()) }.to_str().unwrap();
+            assert!(message.contains("the implementation panicked"), "{message}");
+            return;
+        }
+        let name = "runtime::tests::a_payload_whose_drop_panics_does_not_end_the_host";
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(ALONE, "1")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success() && said.contains("1 passed"), "{}\n{said}", output.status);
+    }
+
     #[test]
     fn owner_affinity_is_checked() {
         let table = Arc::new(HandleTable::new());
