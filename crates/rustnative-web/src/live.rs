@@ -30,10 +30,14 @@ use crate::css::StyleSheet;
 use crate::dom::{Marks, Realizer};
 use crate::image::{ImageFiles, ImageStore};
 
+/// The query parameter that names a live part at its page's own address.
+pub const PART: &str = "_rn_live";
+
 /// A live subtree: the component, its initial props, where its sessions
 /// are served, and the client module that takes over in `Auto` mode.
 pub struct LiveProps<C: Component> {
-    /// The WebSocket path of its sessions (`/_rn/live/notes`).
+    /// The WebSocket path of its sessions (`/_rn/live/notes`), or `?_rn_live=`
+    /// and a name for one at the address of the page itself ([`Self::here`]).
     pub url: String,
     /// The component's props: the page's first paint. A new session starts
     /// from `LiveApp::root(None)`, not from these. In `Auto` mode the browser
@@ -60,14 +64,32 @@ impl<C: Component> PartialEq for LiveProps<C> {
 }
 
 impl<C: Component> LiveProps<C> {
+    /// Server-interactive, with its sessions at the page's own address, by
+    /// `name` (`rustnative_sync::live::LiveRoute::live` on the page's route):
+    /// it is served to whoever gets the page, and the page's middleware and
+    /// guard say who that is. This is the way for a part of a page that is not
+    /// everybody's.
+    pub fn here(name: &str, props: C::Props) -> Self {
+        Self::server(format!("?{PART}={name}"), props)
+    }
+
     /// Server-interactive: held on the server for as long as the page is
-    /// open.
+    /// open. Who is served at `url` is said where it is mounted.
     pub fn server(url: impl Into<String>, props: C::Props) -> Self {
         Self { url: url.into(), props, then: None }
     }
 }
 
 impl<S: ClientLogic> LiveProps<Client<S>> {
+    /// `Auto`, with its sessions at the page's own address, as
+    /// [`LiveProps::here`].
+    ///
+    /// Once the client module runs, the state is the browser's: it stays on the
+    /// screen when the person may not get the page any more.
+    pub fn auto_here(name: &str, state: S) -> Self {
+        Self::auto(format!("?{PART}={name}"), state)
+    }
+
     /// `Auto`: held on the server until the browser has the client module,
     /// then run in the browser from the session's last state.
     pub fn auto(url: impl Into<String>, state: S) -> Self {
@@ -126,11 +148,22 @@ where
                 .props
                 .then
                 .map_or(Ok(Value::Null), |_| serde_json::to_value(&self.props.props));
+            // At the page's own address: a session is of the page with its
+            // query, as the components in it read it.
+            let url = &self.props.url;
+            let part = url.strip_prefix('?');
+            // Asked for only here: it marks the component dynamic.
+            let here = part.and_then(|part| Some((part, crate::request::request(context)?)));
+            let url = match here {
+                Some((part, page)) if page.query.is_empty() => format!("{}?{part}", page.path),
+                Some((part, page)) => format!("{}?{}&{part}", page.path, page.query),
+                None => url.clone(),
+            };
             if let (Some(owner), Ok(state)) = (node.id().owner(), state) {
                 render.register(Island {
                     owner,
                     placed_by: Some(context.id()),
-                    kind: IslandKind::Live { url: self.props.url.clone(), then: self.props.then },
+                    kind: IslandKind::Live { url, then: self.props.then },
                     state,
                     persist: false,
                 });

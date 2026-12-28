@@ -194,7 +194,7 @@ impl Talk {
         let (outbound, frames) = async_mpsc::channel(BATCHES);
         self.connections += 1;
         self.frames = Some(frames);
-        self.tell(Command::Attach(self.connections, outbound, None));
+        self.tell(Command::Attach(self.connections, outbound, None, None));
     }
 
     /// Lets the session do what it was told, and its tasks begin their waits.
@@ -294,7 +294,7 @@ fn what_is_done_while_a_session_is_at_something_wakes_it_after() {
     });
     let (outbound, _frames) = async_mpsc::channel(BATCHES);
     let browser = Browser { encoding, options: Value::Null, images: None };
-    talk.tell(Command::Attach(1, outbound, Some(Box::new(browser))));
+    talk.tell(Command::Attach(1, outbound, Some(Box::new(browser)), None));
     assert_eq!(encoded.recv_timeout(LONG).as_deref(), Ok("0 0 [] 0"));
     talk.executor.advance(SECOND);
     drop(go);
@@ -365,4 +365,21 @@ proptest! {
         }
         talk.expect(&format!("{clicks} {ticks} [] {later}"));
     }
+}
+
+// The answer from the handshake was taken, however long the session's thread
+// was busy meanwhile.
+#[test]
+fn nothing_is_shown_to_somebody_on_an_answer_that_is_old_by_then() {
+    let mut talk = Talk::new();
+    let (outbound, mut frames) = async_mpsc::channel(BATCHES);
+    let visit = Visit {
+        who: "ada".to_owned(),
+        check: Box::new(|| None),
+        at: Instant::now().checked_sub(2 * EVENT_CHECK).unwrap(),
+        every: LONGEST_CHECK,
+    };
+    talk.tell(Command::Attach(1, outbound, None, Some(visit)));
+    talk.settle();
+    assert!(frames.blocking_recv().is_none(), "somebody saw it who may not");
 }

@@ -50,6 +50,7 @@
 //! The transport is a WebSocket carrying JSON frames.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::future::Future;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak, mpsc};
@@ -611,6 +612,14 @@ pub enum ServerFrame {
         /// The version it speaks ([`LIVE_PROTOCOL`]).
         protocol: u32,
     },
+    /// The person may not be shown this, or not any more, and the server
+    /// closes the connection (2026-12): the client shows nothing of it from
+    /// here on, and does not ask again by itself.
+    Denied {
+        /// What a request for the page is answered now: `401` for nobody
+        /// signed in, `403` for somebody else.
+        status: u16,
+    },
     /// The tree, with the last event it reflects and the state snapshot.
     Tree {
         /// The tree.
@@ -695,7 +704,9 @@ pub enum ServerFrame {
     },
     /// This instance is going away: reconnect to `to` after a pause.
     Drain {
-        /// Where to reconnect (empty: the same address).
+        /// Where to reconnect (empty: the same address). A client whose
+        /// address names a part of a page (`_rn_live` in its query) keeps the
+        /// page's path and query, and goes to the server of this one.
         to: String,
         /// How long to wait first.
         after_ms: u64,
@@ -723,6 +734,7 @@ impl std::fmt::Debug for ServerFrame {
             Self::Outdated { protocol } => {
                 f.debug_struct("Outdated").field("protocol", protocol).finish()
             }
+            Self::Denied { status } => f.debug_struct("Denied").field("status", status).finish(),
             Self::Tree { tree, acknowledged, snapshot, sealed, refused } => f
                 .debug_struct("Tree")
                 .field("tree", tree)
@@ -767,6 +779,11 @@ impl std::fmt::Debug for ServerFrame {
 /// A server-interactive application: how to build the root component,
 /// from a state snapshot when one is given (see
 /// [`rustnative_core::Component::inspect`], which produces it).
+///
+/// Its components ask their services who is there, by the type a page's
+/// handler takes: `context.services().extension::<Principal<User>>()`, and by
+/// `extension::<RequestInfo>()` for which page (its path, query and
+/// parameters). Both stay as they are for as long as the session lives.
 pub trait LiveApp: Send + Sync + 'static {
     /// The root component.
     type Root: Component;
@@ -790,13 +807,30 @@ pub trait LiveApp: Send + Sync + 'static {
 #[cfg(feature = "server")]
 impl<A: LiveApp> LiveServer<A> {
     /// Serves this server's sessions on `app`'s own listener at `path` (a
-    /// WebSocket upgrade), for pages whose live subtrees connect back to the
-    /// origin that served them. A connection from a page of another origin
-    /// is refused: a WebSocket carries the person's cookies, and only the
-    /// application's own pages may use them.
+    /// WebSocket upgrade), to whom `guard` lets in, as it would to a page
+    /// there. For a live part of a page, [`LiveRoute::live`] on the page's own
+    /// route is the better way: there is one rule then, and not two.
     ///
-    /// Nothing else is checked: a live component is public today, whatever the
-    /// page that shows it asks of a person (`docs/sync.md`, "Who is served").
+    /// ```no_run
+    /// # use rustnative_core::Component;
+    /// # use rustnative_server::ServerApp;
+    /// # use rustnative_sync::live::{LiveApp, LiveServer};
+    /// # fn app<A: LiveApp>(clock: std::sync::Arc<LiveServer<A>>, notes: std::sync::Arc<LiveServer<A>>) {
+    /// let app = ServerApp::new();
+    /// // Anyone, and no component asks who.
+    /// let app = clock.mount::<()>(app, "/live/clock", |route| route.public());
+    /// // Whoever is signed in, a `String` here.
+    /// let app = notes.mount::<String>(app, "/live/notes", |route| route.signed_in::<String>());
+    /// # }
+    /// ```
+    ///
+    /// `P` is how the application models people (`auth::Principal<P>`), and
+    /// `()` where a component asks for nobody. Who is let in, for how long and
+    /// what of a session is whose: `docs/sync.md`, "Who is served".
+    ///
+    /// A connection from a page of another origin is refused: a WebSocket
+    /// carries the person's cookies, and only the application's own pages may
+    /// use them.
     ///
     /// An image a session shows, drawn on a canvas or a node of its own, is
     /// served by `app` as a page's images are, from the same store
@@ -810,66 +844,325 @@ impl<A: LiveApp> LiveServer<A> {
     /// The secret comes from `ServerApp::owner_key`, or is made when the
     /// service starts. Instances that serve one page's requests between them
     /// need that key, the same on each, to name an image alike.
+    ///
+    /// Migration (2026-12): `P` and `guard` are new. Whoever opened the socket
+    /// was served, also where the page asked for a person: say what the page
+    /// says, or `|route| route.public()`.
     #[must_use]
-    pub fn mount(
+    pub fn mount<P: Clone + Serialize + Send + Sync + 'static>(
         self: &Arc<Self>,
         app: rustnative_server::ServerApp,
         path: &str,
+        guard: impl FnOnce(
+            rustnative_server::MethodRouter,
+        ) -> rustnative_server::MethodRouter<rustnative_server::Guarded>,
     ) -> rustnative_server::ServerApp {
-        use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+        app.route(path, guard(rustnative_server::MethodRouter::default()).live::<P>("", self))
+    }
 
-        let server = Arc::clone(self);
-        app.upgrade(
-            path,
-            Arc::new(move |mut request: http::Request<hyper::body::Incoming>, client| {
-                let images = request.extensions_mut().remove::<LiveImages>();
-                let refuse = |status: u16| {
-                    let mut response =
-                        http::Response::new(rustnative_server::Body::from(bytes::Bytes::new()));
-                    *response.status_mut() =
-                        http::StatusCode::from_u16(status).unwrap_or(http::StatusCode::BAD_REQUEST);
-                    response
-                };
-                let header = |name: &str| {
-                    request
-                        .headers()
-                        .get(name)
-                        .and_then(|value| value.to_str().ok())
-                        .map(str::to_owned)
-                };
-                if !same_origin(request.headers()) {
-                    return refuse(403);
-                }
-                let Some(key) = header("sec-websocket-key") else { return refuse(400) };
-                if !header("upgrade")
-                    .is_some_and(|upgrade| upgrade.eq_ignore_ascii_case("websocket"))
-                {
-                    return refuse(400);
-                }
-                let accept = derive_accept_key(key.as_bytes());
-                let upgrading = hyper::upgrade::on(&mut request);
-                let server = Arc::clone(&server);
-                let slot = server.admit(client);
-                tokio::spawn(catch_async(async move {
-                    if let Ok(upgraded) = upgrading.await {
-                        let io = hyper_util::rt::TokioIo::new(upgraded);
-                        // The application's listener has the deadline of
-                        // its writes already.
-                        server.converse(websocket(io).await, client, images, slot).await;
-                    }
-                }));
-                let mut response = refuse(101);
-                let headers = response.headers_mut();
-                headers.insert(http::header::CONNECTION, http::HeaderValue::from_static("upgrade"));
-                headers.insert(http::header::UPGRADE, http::HeaderValue::from_static("websocket"));
-                if let Ok(value) = http::HeaderValue::from_str(&accept) {
-                    headers.insert(http::header::SEC_WEBSOCKET_ACCEPT, value);
-                }
-                response
+    /// Asks `admission` who is there now, and adds that to `services`.
+    fn admitted<P: Clone + Serialize + Send + Sync + 'static>(
+        admission: &rustnative_server::upgrade::Admission,
+        services: Services,
+    ) -> Result<Allowed, rustnative_server::ServerError> {
+        use rustnative_server::ServerError;
+        use rustnative_server::auth::Principal;
+
+        let context = admission.check()?;
+        let person = context.value::<Principal<P>>().cloned();
+        if person.is_none() && !admission.is_public() {
+            return Err(ServerError::internal(
+                "a live part's guard lets in somebody who is no `P` of its `live::<P>` or `mount::<P>`",
+            ));
+        }
+        let named = person.as_ref().map(|Principal(person)| serde_json::to_value(person));
+        let named = named
+            .transpose()
+            .map_err(|error| ServerError::internal(format!("a person of a live part: {error}")))?;
+        let mut services = admission.describe(&context, services);
+        if let Some(person) = person {
+            services = services.with_extension(Arc::new(person));
+        }
+        // The person as middleware left them, in any order, and as they were
+        // signed in, to the letter: a list in another order may mean another.
+        let named = named.map(|named| {
+            let signed = rustnative_server::upgrade::signed_in_as(&context);
+            [Some(in_order(&named)), signed]
+        });
+        // JSON has no line breaks of its own ([`bound`]).
+        let who = serde_json::json!([admission.page(), named]).to_string();
+        let session = rustnative_server::upgrade::session_family(&context);
+        Ok(Allowed { who, services, session })
+    }
+
+    /// The visitor who comes by `admission`, if they are let in.
+    fn guest<P: Clone + Serialize + Send + Sync + 'static>(
+        &self,
+        admission: rustnative_server::upgrade::Admission,
+    ) -> Result<Guest, rustnative_server::ServerError> {
+        // First: a session that ends while it is being asked has ended.
+        let mut ends = admission.ends();
+        let at = Instant::now();
+        let Allowed { who, services, session } =
+            Self::admitted::<P>(&admission, self.own_services())?;
+        let first = session.clone();
+        let mut next: Option<Ended> = Some(Box::pin(async move { ends.of(&first).await }));
+        let (asked, runtime) = (admission.clone(), tokio::runtime::Handle::current());
+        let check: Check = Box::new(move || {
+            // As the middleware has it for any other request.
+            let _entered = runtime.enter();
+            Self::admitted::<P>(&asked, Services::default()).ok().map(|allowed| allowed.who)
+        });
+        Ok(Guest {
+            visit: Visit { who, check, at, every: self.check_every() },
+            services,
+            ended: Box::new(move || {
+                next.take().unwrap_or_else(|| {
+                    let (mut ends, session) = (admission.ends(), session.clone());
+                    Box::pin(async move { ends.of(&session).await })
+                })
             }),
-        )
+        })
     }
 }
+
+/// A live part of a page, served to whoever gets the page.
+#[cfg(feature = "server")]
+pub trait LiveRoute: Sized {
+    /// Serves `server`'s sessions to the live part `name` of the pages of this
+    /// route (`rustnative_web::live::LiveProps::here`), at the page's own
+    /// address: the application's middleware and the route's own guard say who
+    /// is let in, so the live part needs no rule of its own and cannot have
+    /// another.
+    ///
+    /// ```no_run
+    /// # use rustnative_server::auth::Policy;
+    /// # use rustnative_server::{RequestContext, ServerApp, get};
+    /// # use rustnative_sync::live::{LiveApp, LiveRoute, LiveServer};
+    /// # async fn page() -> &'static str { "" }
+    /// # struct Payroll;
+    /// # impl Policy<String> for Payroll {
+    /// #     const NAME: &'static str = "payroll";
+    /// #     fn allows(_: &String, _: &RequestContext) -> bool { true }
+    /// # }
+    /// # fn app<A: LiveApp>(salaries: std::sync::Arc<LiveServer<A>>) {
+    /// let app = ServerApp::new().route(
+    ///     "/salaries/:team",
+    ///     get(page).authorized::<String, Payroll>().live::<String>("table", &salaries),
+    /// );
+    /// # }
+    /// ```
+    ///
+    /// `P` is as for [`LiveServer::mount`], which also says how images are
+    /// served.
+    #[must_use]
+    fn live<P: Clone + Serialize + Send + Sync + 'static>(
+        self,
+        name: &str,
+        server: &Arc<LiveServer<impl LiveApp>>,
+    ) -> Self;
+}
+
+#[cfg(feature = "server")]
+impl LiveRoute for rustnative_server::MethodRouter<rustnative_server::Guarded> {
+    fn live<P: Clone + Serialize + Send + Sync + 'static>(
+        self,
+        name: &str,
+        server: &Arc<LiveServer<impl LiveApp>>,
+    ) -> Self {
+        self.upgrade(name, answering::<P, _>(Arc::clone(server)))
+    }
+}
+
+/// What answers a WebSocket handshake for a session of `server`.
+#[cfg(feature = "server")]
+fn answering<P: Clone + Serialize + Send + Sync + 'static, A: LiveApp>(
+    server: Arc<LiveServer<A>>,
+) -> rustnative_server::upgrade::GuardedUpgrade {
+    use rustnative_server::ServerError;
+    use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
+
+    Arc::new(move |mut request, admission| {
+        let headers = request.headers();
+        if !same_origin(headers) {
+            return Err(ServerError::forbidden());
+        }
+        let is_websocket = headers
+            .get("upgrade")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|upgrade| upgrade.eq_ignore_ascii_case("websocket"));
+        let key = headers.get("sec-websocket-key").filter(|_| is_websocket);
+        let Some(key) = key else { return Err(ServerError::bad_request("No WebSocket")) };
+        let accept = derive_accept_key(key.as_bytes());
+        // A page's script is not told why a handshake was refused, only that
+        // it was. So a browser, and only it (the one client with an `Origin`),
+        // gets a connection that says so and ends.
+        let told = headers.contains_key("origin");
+        let client = admission.client();
+        let guest = match server.guest::<P>(admission) {
+            Ok(guest) => Ok(guest),
+            Err(error) if told && rustnative_server::upgrade::is_denial(&error) => {
+                Err(error.status().as_u16())
+            }
+            Err(error) => return Err(error),
+        };
+        let images = request.extensions_mut().remove::<LiveImages>();
+        let upgrading = hyper::upgrade::on(&mut request);
+        let server = Arc::clone(&server);
+        let slot = server.admit(client);
+        tokio::spawn(catch_async(async move {
+            if let Ok(upgraded) = upgrading.await {
+                // The application's listener has the deadline of its writes
+                // already.
+                let socket = websocket(hyper_util::rt::TokioIo::new(upgraded)).await;
+                match guest {
+                    Ok(guest) => {
+                        server.converse(socket, client, images, slot, Some(guest)).await;
+                    }
+                    Err(status) => turn_away(socket, slot, status).await,
+                }
+            }
+        }));
+        let mut response = http::Response::new(rustnative_server::Body::from(bytes::Bytes::new()));
+        *response.status_mut() = http::StatusCode::SWITCHING_PROTOCOLS;
+        let headers = response.headers_mut();
+        headers.insert(http::header::CONNECTION, http::HeaderValue::from_static("upgrade"));
+        headers.insert(http::header::UPGRADE, http::HeaderValue::from_static("websocket"));
+        if let Ok(value) = http::HeaderValue::from_str(&accept) {
+            headers.insert(http::header::SEC_WEBSOCKET_ACCEPT, value);
+        }
+        Ok(response)
+    })
+}
+
+/// Tells the browser at `socket` that it is not let in, and nothing else:
+/// what it says is not looked at.
+#[cfg(feature = "server")]
+async fn turn_away<S>(mut socket: WebSocketStream<S>, slot: Option<ConnectionSlot>, status: u16)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    if slot.is_some() {
+        let denied = serde_json::to_string(&ServerFrame::Denied { status }).unwrap_or_default();
+        if socket.send(Message::Text(denied)).await.is_err() {
+            return;
+        }
+    }
+    // A connection that ends with something of the client's unread takes the
+    // last words of this side with it.
+    if socket.send(Message::Close(None)).await.is_ok() {
+        let gone = async { while socket.next().await.is_some() {} };
+        drop(tokio::time::timeout(HELLO_TIMEOUT, gone).await);
+    }
+}
+
+/// Who is there, as the page's own check has just said.
+#[cfg(feature = "server")]
+struct Allowed {
+    /// The page and the person.
+    who: String,
+    /// What the session's components are told of both.
+    services: Services,
+    /// The family of the person's session, empty without one.
+    session: String,
+}
+
+/// `value` as JSON that is the same whatever order its lists and maps are in: a
+/// person is read anew for each check, and a `HashSet` of rights has another
+/// order each time.
+#[cfg(feature = "server")]
+fn in_order(value: &Value) -> String {
+    let joined = |mut parts: Vec<String>| {
+        parts.sort_unstable();
+        parts.join(",")
+    };
+    match value {
+        Value::Array(items) => format!("[{}]", joined(items.iter().map(in_order).collect())),
+        Value::Object(fields) => {
+            let field = |(name, value): (&String, &Value)| {
+                format!("{}:{}", Value::from(name.as_str()), in_order(value))
+            };
+            format!("{{{}}}", joined(fields.iter().map(field).collect()))
+        }
+        _ => value.to_string(),
+    }
+}
+
+/// Asks the page's check now: who is there ([`Visit::who`]), if they are let in
+/// and that can be known.
+type Check = Box<dyn Fn() -> Option<String> + Send>;
+
+/// Resolves when the person's session ends on this instance.
+type Ended = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
+
+/// A connection's visitor, let in by an application's check.
+struct Guest {
+    visit: Visit,
+    services: Services,
+    /// The next end of their session.
+    ended: Box<dyn FnMut() -> Ended + Send>,
+}
+
+/// What a session asks of its connection for as long as it is attached:
+/// whether its person would still get the page.
+struct Visit {
+    /// The page and the person the session is of.
+    who: String,
+    check: Check,
+    /// When it was asked last.
+    at: Instant,
+    every: Duration,
+}
+
+impl Visit {
+    /// Whether they may be here, asked again where the last answer is older
+    /// than `age`.
+    ///
+    /// Where they may not, the connection ends and nothing says why: it is
+    /// asked of what the connection came with, and the client may have
+    /// something newer by now (a session renewed, or somebody else's). It comes
+    /// back with that, and is let in or told ([`ServerFrame::Denied`]) then.
+    fn may_stay(&mut self, age: Duration) -> bool {
+        if self.at.elapsed() < age {
+            return true;
+        }
+        self.at = Instant::now();
+        (self.check)().as_deref() == Some(&*self.who)
+    }
+
+    /// How old the answer may be on which `command` is done.
+    fn age_for(&self, command: &Command) -> Duration {
+        match command {
+            Command::Event(..) => self.every.min(EVENT_CHECK),
+            Command::Check => Duration::ZERO,
+            _ => self.every,
+        }
+    }
+}
+
+/// The longest wait between two questions, as good as none.
+const LONGEST_CHECK: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// How old the answer may be on which an event of a person's is handled.
+const EVENT_CHECK: Duration = Duration::from_secs(1);
+
+/// How often it is asked whether who is there may still be, unless told
+/// otherwise ([`LiveServer::set_check_every`]).
+pub const DEFAULT_CHECK_EVERY: Duration = Duration::from_secs(10);
+
+/// What a session is resumed by: the secret its client was sent, for the page
+/// and the person it is of. Neither the address nor the name has a line break,
+/// so no other pair of them reads the same.
+fn bound(secret: &str, who: &str) -> Secret<String> {
+    Secret::new(if who.is_empty() { secret.to_owned() } else { format!("{secret}\n{who}") })
+}
+
+/// The secret in [`bound`]: all of it that goes to the client, which is told
+/// nothing of who the server takes it for.
+fn unbound(bound: &Secret<String>) -> Secret<String> {
+    Secret::new(bound.expose().split('\n').next().unwrap_or_default().to_owned())
+}
+
 /// The largest message a live client may send (a hello carrying its state
 /// snapshot, an event), in bytes: 1 MiB. A larger one closes the
 /// connection.
@@ -1051,9 +1344,11 @@ enum Command {
     Host(HostFacts, Weight),
     /// A connection attaches, numbered so a later detach can tell whether
     /// it is still the one attached.
-    Attach(u64, Outbound, Option<Box<Browser>>),
+    Attach(u64, Outbound, Option<Box<Browser>>, Option<Visit>),
     /// The numbered connection went away (`None`: whichever is attached).
     Detach(Option<u64>),
+    /// Asks whether who is there may still be.
+    Check,
     Snapshot(oneshot::Sender<Option<Value>>),
     Drain(String, u64),
     /// A task or a timer has something for the tree.
@@ -1147,7 +1442,8 @@ struct SessionHandle {
     commands: Commands,
     /// By tokio's clock, which [`LiveServer::reap_in_time`] sleeps by.
     detached_at: Option<tokio::time::Instant>,
-    /// The secret its creator was sent; a resume must present it.
+    /// The secret its creator was sent, and who that was ([`bound`]); a
+    /// resume must present the one, and be the other.
     secret: Secret<String>,
     /// The client address that created it, for the per-client ceiling.
     client: Option<IpAddr>,
@@ -1171,12 +1467,20 @@ struct SessionHandle {
 }
 
 /// A connection that is to attach to a session: its number, what cuts it off,
-/// where the frames for it go, and how its browser gets the tree.
+/// where the frames for it go, how its browser gets the tree, and who it is.
 struct Arrival {
     attachment: u64,
     cut: Arc<Notify>,
     outbound: Outbound,
     browser: Option<Box<Browser>>,
+    visit: Option<Visit>,
+}
+
+impl Arrival {
+    /// The page and the person ([`Visit::who`]), empty where nobody was asked.
+    fn who(&self) -> &str {
+        self.visit.as_ref().map_or("", |visit| &visit.who)
+    }
 }
 
 /// The session a connection attached to.
@@ -1199,14 +1503,17 @@ impl SessionHandle {
     /// client does not read would keep its slot for as long as its write may
     /// take, and a client could take them all with one session (`L9-F4`).
     fn attach(&mut self, id: &str, arrival: Arrival) -> Joined {
-        let Arrival { attachment, cut, outbound, browser } = arrival;
+        let Arrival { attachment, cut, outbound, browser, visit } = arrival;
         std::mem::replace(&mut self.cut, cut).notify_one();
         self.attachment = attachment;
         self.detached_at = None;
         Joined {
             id: id.to_owned(),
-            secret: self.secret.clone(),
-            alive: self.commands.send(Command::Attach(attachment, outbound, browser)).is_ok(),
+            secret: unbound(&self.secret),
+            alive: self
+                .commands
+                .send(Command::Attach(attachment, outbound, browser, visit))
+                .is_ok(),
             commands: Arc::clone(&self.commands),
             frames: Arc::clone(&self.frames),
             room: Arc::clone(&self.room),
@@ -1226,7 +1533,7 @@ impl SessionHandle {
 type FrameWindow = Arc<Mutex<(Instant, u32)>>;
 
 /// Attaches a connection to session `id`, if it is among `sessions`, for the
-/// client that has its `secret`. Not for one with a seal that is newer than
+/// client that has its `secret` ([`bound`]). Not for one with a seal that is newer than
 /// what is held (`offered`, its version): that client went on from here on
 /// another instance, and what is held lacks what it did there. And `Ok(None)`
 /// where a later connection has the session: this one, held up since its hello,
@@ -1821,6 +2128,8 @@ pub struct LiveServer<A: LiveApp> {
     /// The most sessions one client address holds
     /// ([`Self::set_max_sessions_per_client`]).
     max_sessions_per_client: std::sync::atomic::AtomicUsize,
+    /// How often it is asked who may be here ([`Self::set_check_every`]).
+    check_every: Mutex<Duration>,
 }
 
 /// How many sessions a [`LiveServer`] holds at once unless told otherwise.
@@ -1908,6 +2217,15 @@ fn accepted(
     event.into_event(keys).filter(|event| tree.could_send(event)).ok_or(done)
 }
 
+/// The tree of a session that shows `root`.
+fn session_tree(root: impl Component, services: Services, scheduler: &Scheduler) -> ComponentTree {
+    let mut tree =
+        ComponentTree::with_scheduler(root, services, Theme::default(), scheduler.clone());
+    // Its client's keys are not known, and this machine's are not its own.
+    tree.set_environment(&rustnative_core::keys::KEY_NAMES, rustnative_core::KeyNames::Other);
+    tree
+}
+
 /// One session's thread: owns the tree, applies events, runs its tasks on
 /// `scheduler`, and sends the tree whenever it changed. It sleeps while there
 /// is nothing to do, and never renders what nothing changed: each open session
@@ -1921,14 +2239,7 @@ fn run_session<A: LiveApp>(
     inbox: Inbox,
 ) {
     inbox.wakes_for(scheduler);
-    let mut tree = ComponentTree::with_scheduler(
-        app.root(snapshot),
-        services,
-        Theme::default(),
-        scheduler.clone(),
-    );
-    // Its client's keys are not known, and this machine's are not its own.
-    tree.set_environment(&rustnative_core::keys::KEY_NAMES, rustnative_core::KeyNames::Other);
+    let mut tree = session_tree(app.root(snapshot), services, scheduler);
     // The keys of the session's current tree (at first, the one about to be
     // sent): what an event from the client may name. Rebuilt whenever the
     // view changes, attached or not, so an event a reconnecting client
@@ -1964,8 +2275,16 @@ fn run_session<A: LiveApp>(
     // The connection has not taken what was sent last, and there may be more
     // to send since.
     let mut behind = false;
+    // Who the connection is of, where an application says who may be here.
+    let mut visit: Option<Visit> = None;
     while let Some(command) = inbox.next() {
         let woken = matches!(command, Command::Wake);
+        // Asked here, and not where the connection is read: however long an
+        // event waited for this thread, the answer is new when it is handled,
+        // and so it is when something is shown.
+        if visit.as_mut().is_some_and(|visit| !visit.may_stay(visit.age_for(&command))) {
+            (visit, outbound, stopped) = (None, None, true);
+        }
         match command {
             Command::Room if !behind => continue,
             Command::Room => {}
@@ -2027,11 +2346,15 @@ fn run_session<A: LiveApp>(
                     acknowledged = sequence;
                 }
             }
+            // Nor what a person did who may not be here any more.
+            Command::Host(..) if stopped => {}
             Command::Host(facts, _weight) => apply_host(&mut tree, &keys, facts),
-            Command::Attach(attachment, sender, arrived) => {
+            Command::Check => continue,
+            Command::Attach(attachment, sender, arrived, visitor) => {
                 attached = attachment;
                 outbound = Some(sender);
                 browser = arrived;
+                visit = visitor;
                 last = None;
                 shortcuts_sent = None;
                 watch_sent = None;
@@ -2039,12 +2362,20 @@ fn run_session<A: LiveApp>(
                 sealed_sent = None;
                 stopped = false;
                 refused.again();
+                // Nor shown anything on an old answer, however long this
+                // waited for the thread.
+                if visit.as_mut().is_some_and(|visit| !visit.may_stay(EVENT_CHECK)) {
+                    (visit, outbound, stopped) = (None, None, true);
+                }
             }
             // Only the connection still attached detaches: one replaced by a
             // resume leaves its successor attached.
             Command::Detach(attachment) => {
                 if attachment.is_none_or(|attachment| attachment == attached) {
                     outbound = None;
+                    // Nobody is asked who it was, and so nothing more of it is
+                    // taken.
+                    stopped |= visit.take().is_some();
                     // The frame it comes back to stores them anew, so images
                     // nobody watches take no other session's place (L7-F17).
                     if let Some(browser) = &mut browser {
@@ -2053,25 +2384,19 @@ fn run_session<A: LiveApp>(
                 }
             }
             Command::Snapshot(reply) => {
-                #[expect(
-                    clippy::let_underscore_must_use,
-                    reason = "the receiver may have hung up, and then no one is waiting for the answer"
-                )]
-                let _ = reply.send(root_snapshot(&tree));
+                // The receiver may have hung up: no one waits for it then.
+                drop(reply.send(root_snapshot(&tree)));
             }
             Command::Drain(to, after_ms) => {
                 if let Some(sender) = &outbound {
-                    #[expect(
-                        clippy::let_underscore_must_use,
-                        reason = "the session may already have detached; a drain then has no one to tell"
-                    )]
-                    let _ = sender.try_send(vec![ServerFrame::Drain {
+                    // It may have gone already: a drain has no one to tell then.
+                    drop(sender.try_send(vec![ServerFrame::Drain {
                         to,
                         after_ms,
                         sealed: Sealing::seal(sealing.as_mut(), root_snapshot(&tree), acknowledged),
                         acknowledged,
                         refused: refused.tell(),
-                    }]);
+                    }]));
                 }
                 return;
             }
@@ -2198,7 +2523,42 @@ impl<A: LiveApp> LiveServer<A> {
             max_sessions_per_client: std::sync::atomic::AtomicUsize::new(
                 DEFAULT_MAX_SESSIONS_PER_CLIENT,
             ),
+            check_every: Mutex::new(DEFAULT_CHECK_EVERY),
         })
+    }
+
+    /// Sets how often each connection by way of an application
+    /// ([`Self::mount`], [`LiveRoute::live`]) is asked again whether its person
+    /// would still get the page (default [`DEFAULT_CHECK_EVERY`]); it holds
+    /// for the connections made from then on.
+    ///
+    /// Signing out ends their connections on this instance at once. For as
+    /// long as this somebody may go on seeing changes whose session has
+    /// expired, was revoked, was replaced by signing somebody else in, or was
+    /// ended on another instance. What they do is
+    /// never handled on an answer older than a second. Each time costs the
+    /// application's middleware and the route's guard one request.
+    pub fn set_check_every(&self, every: Duration) {
+        *self.check_every.lock().unwrap_or_else(PoisonError::into_inner) = every;
+    }
+
+    #[cfg(feature = "server")]
+    fn check_every(&self) -> Duration {
+        *self.check_every.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Says, in a development run, that nobody is asked who they are on a
+    /// listener of this server's own.
+    fn is_public() {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        if rustnative_core::dev::is_dev() {
+            SAID.call_once(|| {
+                rustnative_core::log::error(
+                    "rustnative-sync: this live server asks nobody who they are: whoever reaches \
+                     its address is served. LiveServer::mount on a ServerApp takes a rule",
+                );
+            });
+        }
     }
 
     /// Seals the state a client carries for a resume after the grace period
@@ -2312,8 +2672,9 @@ impl<A: LiveApp> LiveServer<A> {
         opened: Option<Opened>,
         client: Option<IpAddr>,
         arrival: Arrival,
+        services: Services,
     ) -> Option<Joined> {
-        let fresh = (token()?, Secret::new(token()?));
+        let fresh = (token()?, bound(&token()?, arrival.who()));
         let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
         // Asked before the session has a place, and nothing is used up: no
         // one waits for the database with a session half made.
@@ -2417,7 +2778,6 @@ impl<A: LiveApp> LiveServer<A> {
         let joined = handle.attach(&id, arrival);
         let app = Arc::clone(&self.app);
         // Numbers and dates as the page around the session has them.
-        let services = self.services.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let services =
             services.or_locale_service(Arc::new(rustnative_core::i18n::CldrLocale::new()));
         let mut sealing = seal.map(|seal| Sealing {
@@ -2624,6 +2984,11 @@ impl<A: LiveApp> LiveServer<A> {
         *self.services.lock().unwrap_or_else(PoisonError::into_inner) = services;
     }
 
+    /// What was given to [`Self::set_services`].
+    fn own_services(&self) -> Services {
+        self.services.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
     /// How browsers get the tree ([`ServerFrame::Dom`]): the web
     /// backend's element encoding (`rustnative_web::live::encode`).
     pub fn set_browser_encoding(&self, encoding: BrowserEncoding) {
@@ -2634,9 +2999,13 @@ impl<A: LiveApp> LiveServer<A> {
     /// listener itself fails). A handshake from a page of another origin is
     /// refused (`403`), as on an application's listener; an accept error a
     /// peer or a passing shortage of file descriptors caused is waited out.
+    ///
+    /// Nobody is asked who they are: whoever reaches the listener is served
+    /// (`docs/sync.md`, "Who is served"). [`Self::mount`] takes a rule.
     pub async fn serve(self: Arc<Self>, listener: tokio::net::TcpListener) {
         use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
+        Self::is_public();
         while let Ok((stream, peer)) = crate::listen::accept(&listener).await {
             let Some(slot) = self.admit(Some(peer.ip())) else { continue };
             let server = Arc::clone(&self);
@@ -2661,7 +3030,7 @@ impl<A: LiveApp> LiveServer<A> {
                     Some(websocket_config()),
                 );
                 if let Ok(Ok(socket)) = tokio::time::timeout(HELLO_TIMEOUT, handshake).await {
-                    server.converse(socket, Some(peer.ip()), None, Some(slot)).await;
+                    server.converse(socket, Some(peer.ip()), None, Some(slot), None).await;
                 }
             }));
         }
@@ -2674,14 +3043,16 @@ impl<A: LiveApp> LiveServer<A> {
     /// client that does not read, or says nothing, is cut off as on this
     /// server's own listener. The client's address is unknown, so the
     /// per-client session ceiling does not count it: prefer
-    /// [`Self::accept_from`].
+    /// [`Self::accept_from`]. Who they are is for the application to ask
+    /// before it calls this, as nobody is asked here.
     pub async fn accept<S>(&self, io: S)
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
+        Self::is_public();
         let slot = self.admit(None);
         let io = WriteDeadline::new(io, WRITE_WINDOW, MIN_SEND_RATE);
-        self.converse(websocket(io).await, None, None, slot).await;
+        self.converse(websocket(io).await, None, None, slot, None).await;
     }
 
     /// [`Self::accept`], for a connection from `client`, whose sessions
@@ -2691,22 +3062,24 @@ impl<A: LiveApp> LiveServer<A> {
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
+        Self::is_public();
         let slot = self.admit(Some(client));
         let io = WriteDeadline::new(io, WRITE_WINDOW, MIN_SEND_RATE);
-        self.converse(websocket(io).await, Some(client), None, slot).await;
+        self.converse(websocket(io).await, Some(client), None, slot, None).await;
     }
 
     /// Runs one connection until it closes, or until another takes its
     /// session; or, without a place for it (`slot`), only closes it. The writes
     /// of `socket` have a deadline: nothing else ends one whose client does not
     /// read. `images` is where a browser gets its images from, on a connection
-    /// to an application.
+    /// to an application, and `guest` who the application says is there.
     async fn converse<S>(
         &self,
         mut socket: WebSocketStream<S>,
         client: Option<IpAddr>,
         images: Option<LiveImages>,
         slot: Option<ConnectionSlot>,
+        guest: Option<Guest>,
     ) where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
@@ -2720,7 +3093,7 @@ impl<A: LiveApp> LiveServer<A> {
         };
         let cut = Arc::<Notify>::default();
         tokio::select! {
-            () = self.serve_session(socket, client, images, &cut) => {}
+            () = self.serve_session(socket, client, images, guest, &cut) => {}
             // Its session is the other's, which has nothing to be told.
             () = cut.notified() => {}
         }
@@ -2731,6 +3104,7 @@ impl<A: LiveApp> LiveServer<A> {
         socket: WebSocketStream<S>,
         client: Option<IpAddr>,
         images: Option<LiveImages>,
+        guest: Option<Guest>,
         cut: &Arc<Notify>,
     ) where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
@@ -2761,13 +3135,20 @@ impl<A: LiveApp> LiveServer<A> {
         let send =
             |frame: &ServerFrame| Message::Text(serde_json::to_string(frame).unwrap_or_default());
         let Some((session, secret, sealed, dom)) = hello else {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
-            )]
-            let _ = sink.send(send(&ServerFrame::Outdated { protocol: LIVE_PROTOCOL })).await;
+            // It may be gone already: there is no one to tell then.
+            drop(sink.send(send(&ServerFrame::Outdated { protocol: LIVE_PROTOCOL })).await);
             return;
         };
+        // The answer to the handshake may be old by now, and nothing of a
+        // session is looked for on an old one.
+        let (mut visit, services, mut ended) = match guest {
+            Some(Guest { visit, services, ended }) => (Some(visit), services, Some(ended)),
+            None => (None, self.own_services(), None),
+        };
+        if visit.as_mut().is_some_and(|visit| !visit.may_stay(EVENT_CHECK)) {
+            return;
+        }
+        let every = visit.as_ref().map(|visit| visit.every);
         self.reap();
         // The client's own sealed state goes back as it came: only the instance
         // it moves to opens it.
@@ -2782,11 +3163,8 @@ impl<A: LiveApp> LiveServer<A> {
             })
         };
         if self.draining.load(Ordering::SeqCst) {
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
-            )]
-            let _ = sink.send(elsewhere(sealed)).await;
+            // It may be gone already: there is no one to tell then.
+            drop(sink.send(elsewhere(sealed)).await);
             return;
         }
         let attachment = self.next.fetch_add(1, Ordering::SeqCst);
@@ -2795,7 +3173,8 @@ impl<A: LiveApp> LiveServer<A> {
             Some(Box::new(Browser { encoding, options, images }))
         });
         let (outbound, mut frames) = async_mpsc::channel(BATCHES);
-        let arrival = Arrival { attachment, cut: Arc::clone(cut), outbound, browser };
+        let arrival = Arrival { attachment, cut: Arc::clone(cut), outbound, browser, visit };
+        let secret = secret.map(|secret| bound(secret.expose(), arrival.who()));
         // Only state this deployment sealed for this very session and secret
         // becomes a session's state; anything else starts fresh.
         let seal = self.seal.lock().unwrap_or_else(PoisonError::into_inner).clone();
@@ -2815,7 +3194,7 @@ impl<A: LiveApp> LiveServer<A> {
         };
         let joined = match held {
             Ok(joined) => joined,
-            Err(arrival) => self.start_session(opened, client, arrival).await,
+            Err(arrival) => self.start_session(opened, client, arrival, services).await,
         };
         let Some(Joined { id, secret, commands, frames: rate, room, alive }) = joined else {
             // The drain began after this hello was read. Or at a ceiling, while
@@ -2824,11 +3203,8 @@ impl<A: LiveApp> LiveServer<A> {
             // retries later.
             let draining = self.draining.load(Ordering::SeqCst);
             let last = if draining { elsewhere(sealed) } else { Message::Close(None) };
-            #[expect(
-                clippy::let_underscore_must_use,
-                reason = "best effort: the peer may already have disconnected, and there is no one left to tell"
-            )]
-            let _ = sink.send(last).await;
+            // It may be gone already: there is no one to tell then.
+            drop(sink.send(last).await);
             return;
         };
         let attached =
@@ -2856,6 +3232,13 @@ impl<A: LiveApp> LiveServer<A> {
         // The bytes sent, and those before the last ping that was answered: a
         // ping says how many were sent before it, and its answer repeats it.
         let (mut written, mut read) = (0_u64, 0_u64);
+        // When it is asked again who may be here: in time, and when the
+        // person's session ends.
+        let every = every.map(|every| every.clamp(Duration::from_millis(1), LONGEST_CHECK));
+        let due = tokio::time::Instant::now() + every.unwrap_or(LONGEST_CHECK);
+        let mut again = tokio::time::interval_at(due, every.unwrap_or(LONGEST_CHECK));
+        again.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut end = ended.as_mut().map(|ended| ended());
         'connection: loop {
             tokio::select! {
                 // What has arrived first: a client is not silent whose word
@@ -2923,6 +3306,16 @@ impl<A: LiveApp> LiveServer<A> {
                         break;
                     }
                 }
+                () = async { if let Some(end) = &mut end { end.await } }, if end.is_some() => {
+                    // The next one is listened for before this one is asked of.
+                    end = ended.as_mut().map(|ended| ended());
+                    #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
+                    let _ = commands.send(Command::Check);
+                }
+                _ = again.tick(), if every.is_some() => {
+                    #[expect(clippy::let_underscore_must_use, reason = "the session thread may already have stopped, and then the command has nothing to act on")]
+                    let _ = commands.send(Command::Check);
+                }
                 () = &mut quiet => {
                     // The network may be gone without a word of it.
                     let ping = Message::Ping(written.to_be_bytes().to_vec());
@@ -2951,7 +3344,13 @@ impl<A: LiveApp> LiveServer<A> {
 
     /// Drains the instance for a deploy: every session is sent its state
     /// and told to reconnect to `to` after `after`, and stops; new
-    /// connections are sent there too.
+    /// connections are sent there too. Of `to` a live part of a page
+    /// ([`LiveRoute::live`]) takes the server alone, and stays at its page's
+    /// address there. An empty `to` is the address a client has, as where a
+    /// load balancer knows which instances are left.
+    ///
+    /// Write it with `ws://` or `wss://`: a page also takes `https://`, but a
+    /// [`LiveClient`] does not.
     ///
     /// With `seal_snapshots_once` each session whose client did something then
     /// writes one record, in the queue of the database's writers. Of
@@ -3045,6 +3444,8 @@ struct ClientState {
     told: u64,
     /// The nodes the session reads the size of, by wire key.
     watched: Vec<String>,
+    /// What the server answered who may not see the session.
+    denied: Option<u16>,
 }
 
 /// The most events a client keeps for a server that has not answered them
@@ -3095,6 +3496,17 @@ impl ClientState {
         let (since, told) = self.outdated.unwrap_or((now, false));
         let told = told || protocol > LIVE_PROTOCOL || now - since >= OUTDATED_AFTER;
         self.outdated = Some((since, told));
+    }
+
+    /// The person may not see the session, or not any more: nothing of it
+    /// stays, nor of what they did in it.
+    fn deny(&mut self, status: u16) {
+        *self = Self {
+            denied: Some(status),
+            refused: self.refused,
+            undelivered: self.undelivered,
+            ..Self::default()
+        };
     }
 
     /// Changes the host facts; whether that changed anything.
@@ -3163,7 +3575,7 @@ impl ClientState {
     /// Takes `event` to send: the one place an event is kept, so nothing
     /// grows with what is done while the server is away.
     fn send(&mut self, event: WireEvent) {
-        if self.join(&event) {
+        if self.denied.is_some() || self.join(&event) {
             return;
         }
         // One right after another for the same control replaces it.
@@ -3295,23 +3707,65 @@ impl ClientState {
 
 impl LiveClient {
     /// Connects to `url` (`ws://host:port`) and keeps the connection up,
-    /// on the current tokio runtime.
+    /// on the current tokio runtime, as somebody who is not signed in.
     #[must_use]
     pub fn connect(url: &str) -> Self {
+        Self::connect_as(url, Vec::new)
+    }
+
+    /// As [`connect`](Self::connect), with the headers `who` gives, which say
+    /// who the person is (a `Cookie`, an `Authorization`): it is asked at each
+    /// connection, so a session renewed meanwhile is told. A server that drains
+    /// names another instance of itself, which gets them too.
+    ///
+    /// Whom the server does not let in, or not any more, is not connected
+    /// again: [`denied`](Self::denied) says so, and nothing of the session
+    /// stays here. Make another client once they have signed in.
+    #[must_use]
+    pub fn connect_as(
+        url: &str,
+        who: impl Fn() -> Vec<(String, String)> + Send + Sync + 'static,
+    ) -> Self {
         let inner = Arc::new(ClientInner {
             state: Mutex::new(ClientState::default()),
             changed: watch::channel(0).0,
             unsent: Notify::new(),
         });
-        tokio::spawn(catch_async(Self::maintain(Arc::clone(&inner), url.to_owned())));
+        tokio::spawn(catch_async(Self::maintain(Arc::clone(&inner), url.to_owned(), who)));
         Self { inner }
     }
 
-    async fn maintain(inner: Arc<ClientInner>, mut url: String) {
+    async fn maintain(
+        inner: Arc<ClientInner>,
+        mut url: String,
+        who: impl Fn() -> Vec<(String, String)> + Send + Sync + 'static,
+    ) {
+        use tokio_tungstenite::tungstenite::Error;
+
+        let deny = |status| {
+            inner.state.lock().unwrap_or_else(PoisonError::into_inner).deny(status);
+            inner.changed.send_modify(|version| *version += 1);
+        };
         loop {
-            let Ok((socket, _)) = tokio_tungstenite::connect_async(url.as_str()).await else {
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                continue;
+            let connecting = match handshake(&url, who()) {
+                Ok(request) => tokio_tungstenite::connect_async(request).await,
+                Err(error) => Err(error),
+            };
+            let socket = match connecting {
+                Ok((socket, _)) => socket,
+                // As the server has it: the person may not be here. Too often,
+                // or not now, is asked again.
+                Err(Error::Http(answer))
+                    if answer.status().is_client_error()
+                        && !matches!(answer.status().as_u16(), 408 | 429) =>
+                {
+                    deny(answer.status().as_u16());
+                    return;
+                }
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
             };
             let (mut sink, mut stream) = socket.split();
             let hello = {
@@ -3362,6 +3816,10 @@ impl LiveClient {
                                 inner.changed.send_modify(|version| *version += 1);
                                 welcomed = true;
                                 inner.unsent.notify_one();
+                            }
+                            Ok(ServerFrame::Denied { status }) => {
+                                deny(status);
+                                return;
                             }
                             // What was done is kept, for a server that does.
                             Ok(ServerFrame::Outdated { protocol }) => {
@@ -3440,7 +3898,7 @@ impl LiveClient {
             inner.state.lock().unwrap_or_else(PoisonError::into_inner).connected = false;
             inner.changed.send_modify(|version| *version += 1);
             if let Some(to) = redirect {
-                url = to;
+                url = moved(&url, to);
             } else if outdated {
                 tokio::time::sleep(OUTDATED_RETRY).await;
             } else {
@@ -3548,6 +4006,16 @@ impl LiveClient {
         state.outdated.is_some_and(|(_, told)| told)
     }
 
+    /// What the server answered whom it does not let in, or not any more:
+    /// `401` where they should sign in, `403` where that is no use. The view
+    /// and the snapshot are gone then, what is done here goes nowhere, and the
+    /// client does not ask again. The wait of [`now`](Self::now) ends when this
+    /// changes.
+    #[must_use]
+    pub fn denied(&self) -> Option<u16> {
+        self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).denied
+    }
+
     /// The latest tree, with local echoes applied.
     #[must_use]
     pub fn view(&self) -> Option<Node> {
@@ -3597,6 +4065,56 @@ impl LiveClient {
         };
         (seen, changed)
     }
+}
+
+/// Where a client of `here` goes that a drain sends to `to`: the same part of
+/// the same page on that server, where `here` is one's address
+/// ([`LiveServer::drain`]).
+fn moved(here: &str, to: String) -> String {
+    use tokio_tungstenite::tungstenite::http::Uri;
+
+    let (Ok(before), Ok(after)) = (here.parse::<Uri>(), to.parse::<Uri>()) else { return to };
+    let part = |pair: &str| pair.split_once('=').is_some_and(|(name, _)| name == PART);
+    if !before.query().is_some_and(|query| query.split('&').any(part)) {
+        return to;
+    }
+    let page = before.path_and_query().map_or("/", |page| page.as_str());
+    match (after.scheme_str(), after.authority()) {
+        (Some(scheme), Some(server)) => format!("{scheme}://{server}{page}"),
+        _ => here.to_owned(),
+    }
+}
+
+/// `rustnative_web::live::PART`, which this has not without a server.
+const PART: &str = "_rn_live";
+
+/// The request that opens a connection to `url`, with `headers`.
+#[expect(clippy::result_large_err, reason = "the error of the library that takes the request")]
+fn handshake(
+    url: &str,
+    headers: Vec<(String, String)>,
+) -> Result<
+    tokio_tungstenite::tungstenite::handshake::client::Request,
+    tokio_tungstenite::tungstenite::Error,
+> {
+    use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
+    use tokio_tungstenite::tungstenite::http::{HeaderName, HeaderValue};
+
+    let mut request = url.into_client_request()?;
+    for (name, value) in headers {
+        match (HeaderName::try_from(&name), HeaderValue::try_from(value)) {
+            (Ok(name), Ok(mut value)) => {
+                value.set_sensitive(true);
+                request.headers_mut().append(name, value);
+            }
+            // Never the value: it says who somebody is.
+            _ => rustnative_core::log::error(&format!(
+                "rustnative-sync: a live connection goes without its header `{}`, which is no header",
+                name.escape_debug()
+            )),
+        }
+    }
+    Ok(request)
 }
 
 /// What a [`LiveClient`] has at one moment ([`LiveClient::now`]), all of the
@@ -3968,6 +4486,7 @@ mod tests {
         }
         let outdated = ServerFrame::Outdated { protocol: 41 };
         assert_eq!(format!("{outdated:?}"), "Outdated { protocol: 41 }");
+        assert_eq!(format!("{:?}", ServerFrame::Denied { status: 403 }), "Denied { status: 403 }");
     }
 
     struct Plain;
@@ -4038,7 +4557,7 @@ mod tests {
     }
 
     fn arrival(attachment: u64, outbound: super::Outbound) -> super::Arrival {
-        super::Arrival { attachment, cut: Arc::default(), outbound, browser: None }
+        super::Arrival { attachment, cut: Arc::default(), outbound, browser: None, visit: None }
     }
 
     /// What a session shows, once it has done all it was told before.
@@ -4058,7 +4577,7 @@ mod tests {
         let session = std::thread::spawn(move || {
             run_session(&Tally(0), Services::default(), None, &mut None, &Scheduler::new(), inbox);
         });
-        commands.send(Command::Attach(1, outbound, None)).unwrap();
+        commands.send(Command::Attach(1, outbound, None, None)).unwrap();
         settled(&commands);
         for sequence in 1..=50 {
             commands.send(Command::Event(Ok(click()), sequence, None)).unwrap();
@@ -4108,7 +4627,7 @@ mod tests {
         let session = std::thread::spawn(move || {
             run_session(&Tally(0), Services::default(), None, &mut None, &Scheduler::new(), inbox);
         });
-        commands.send(Command::Attach(1, outbound, None)).unwrap();
+        commands.send(Command::Attach(1, outbound, None, None)).unwrap();
         settled(&commands);
         let gone = super::WireEvent::Click { target: "gone".into() };
         for (sequence, event) in [(1, click()), (2, gone)] {
@@ -4204,7 +4723,7 @@ mod tests {
                 inbox,
             );
         });
-        commands.send(Command::Attach(1, outbound, Some(Box::new(browser)))).unwrap();
+        commands.send(Command::Attach(1, outbound, Some(Box::new(browser)), None)).unwrap();
         settled(&commands);
         // It comes, goes, and another comes.
         for sequence in 1..=3 {
@@ -4231,7 +4750,7 @@ mod tests {
         let server = super::LiveServer::new(Plain, std::time::Duration::from_secs(30));
         let (outbound, mut frames) = async_mpsc::channel(super::BATCHES);
         let arrival = arrival(1, outbound);
-        server.start_session(None, None, arrival).await.unwrap();
+        server.start_session(None, None, arrival, Services::default()).await.unwrap();
         server.drain("ws://new", std::time::Duration::ZERO);
         let mut told = None;
         while let Some(batch) = frames.recv().await {
@@ -4422,21 +4941,32 @@ mod tests {
             };
             let (first, _first) = arrival(1);
             let (second, mut frames) = arrival(2);
-            let first = server.start_session(opened("secret", 7), None, first).await.unwrap();
-            let second = server.start_session(opened("secret", 7), None, second).await.unwrap();
+            let first = server
+                .start_session(opened("secret", 7), None, first, Services::default())
+                .await
+                .unwrap();
+            let second = server
+                .start_session(opened("secret", 7), None, second, Services::default())
+                .await
+                .unwrap();
             assert_eq!((&*first.id, &*second.id), ("one", "one"), "the second starts afresh");
             assert_eq!(server.sessions(), 1);
             assert!(matches!(frames.recv().await.as_deref(), Some([ServerFrame::Tree { .. }, ..])));
             // Not one with another secret.
             let (other, _other) = arrival(3);
-            let other = server.start_session(opened("another", 7), None, other).await.unwrap();
+            let other = server
+                .start_session(opened("another", 7), None, other, Services::default())
+                .await
+                .unwrap();
             assert_eq!(server.sessions.lock().unwrap()["one"].secret.expose(), "secret");
             assert_ne!(other.secret.expose(), "secret");
             // As a moment later, nobody has to be asked.
             if let Some(db) = db {
                 db.writer().unwrap().execute_batch("DROP TABLE _live_seals").unwrap();
                 let (third, _third) = arrival(4);
-                let third = server.start_session(opened("secret", 7), None, third).await;
+                let third = server
+                    .start_session(opened("secret", 7), None, third, Services::default())
+                    .await;
                 assert_eq!(third.expect("it is sent away").id, "one");
             }
         }
@@ -4456,7 +4986,7 @@ mod tests {
             let (outbound, of_this_one) = async_mpsc::channel(super::BATCHES);
             frames.push(of_this_one);
             let arrival = arrival(attachment, outbound);
-            let joined = server.start_session(opened, None, arrival).await;
+            let joined = server.start_session(opened, None, arrival, Services::default()).await;
             assert_eq!(joined.is_some(), joins, "connection {attachment}");
             let named = server.sessions.lock().unwrap()["one"].attachment;
             assert_eq!(named, attachment.max(2), "after connection {attachment}");
@@ -4481,7 +5011,7 @@ mod tests {
         let (outbound, _frames) = async_mpsc::channel(super::BATCHES);
         let arrival = arrival(1, outbound);
         let opened = seal(None).open(&sealed, "one", "secret");
-        server.start_session(opened, None, arrival).await.unwrap();
+        server.start_session(opened, None, arrival, Services::default()).await.unwrap();
         assert_eq!(logged("3 more clients were sent away before that"), 1);
         assert_eq!(logged("3 more sessions started without their state before that"), 1);
     }
@@ -4530,12 +5060,12 @@ mod tests {
         let (commands, inbox) = Inbox::new();
         let (before, _before) = async_mpsc::channel(super::BATCHES);
         let (after, mut frames) = async_mpsc::channel(super::BATCHES);
-        commands.send(Command::Attach(1, before, None)).unwrap();
+        commands.send(Command::Attach(1, before, None, None)).unwrap();
         commands.send(Command::Detach(None)).unwrap();
         for sequence in [1, 5] {
             commands.send(Command::Event(Ok(click()), sequence, None)).unwrap();
         }
-        commands.send(Command::Attach(2, after, None)).unwrap();
+        commands.send(Command::Attach(2, after, None, None)).unwrap();
         commands.send(Command::Stop).unwrap();
         run_session(
             &Tally(0),

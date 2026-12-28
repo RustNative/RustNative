@@ -161,7 +161,8 @@ Application::new(RemoteView::new(client), window)
   key (`⟦id⟧`). Give it the `Services` the pages have
   (`ServerApp::page_services`), so that a session writes what the page around
   it was served with. Numbers, money, and dates are the locale's as on a page
-  ([`i18n.md`](i18n.md#formatting)).
+  ([`i18n.md`](i18n.md#formatting)). Who is there and the page's request are
+  added to them ("Who is served").
 - **Events.** Events travel back numbered, and each tree says the last
   event it reflects. An event not yet reflected is sent again after a
   reconnect, and the server applies each number once. Nothing is lost or
@@ -221,10 +222,60 @@ Application::new(RemoteView::new(client), window)
 
   This holds a client to what the interface offers, and no more. Whether this
   person may delete is still to be checked where the deleting is done.
-- **Who is served.** Today a live component is public: whoever can reach its
-  socket is served it, also when the page that shows it is `.signed_in` or
-  `.authorized`, it is not told who is there, and signing out ends no live
-  session. Show nothing private in one until the mount takes the page's check.
+- **Who is served.** A live part of a page is served to whoever gets the page:
+  mount it on the page's route, and the application's middleware and the
+  route's guard are its rule too. There is no way to mount one without saying
+  who may have it.
+
+  ```rust
+  // The page, and its live part `table` at the page's own address.
+  app.route("/salaries/:team",
+      get(page).authorized::<User, Payroll>().live::<User>("table", &salaries))
+  // In the page: Live::<Salaries> with LiveProps::here("table", props)
+  ```
+
+  A component asks who is there by the type a handler takes:
+  `context.services().extension::<Principal<User>>()`, and
+  `extension::<RequestInfo>()` for the page's path, parameters and query.
+
+  - *Not let in.* Nothing is mounted, no state is opened, and nothing of the
+    page is sent. A browser is told by one frame, `denied` with `401` or `403`,
+    since a page's script cannot read why a connection was refused; every other
+    client gets the status as the answer to its handshake. The browser takes the
+    live part out of the page, leaves the rest as it is, and tells the page:
+    `rn:live-denied` (`docs/web/wire-format.md`). It does not reload, and does
+    not ask again. `LiveClient::denied` is the same for a native client. Any
+    other refusal, a `404` from an instance that has not the route yet, is asked
+    again, less and less often.
+  - *Not any more.* Signing out ends the person's connections on that instance
+    at once. All else is found by asking again: by default every 10 s, so
+    **somebody whose session is revoked, runs out, or is ended on another
+    instance may see changes for up to 10 s more**.
+    `LiveServer::set_check_every` sets another time; each check costs one run of
+    the middleware and the guard for each connection. What such a person *does*
+    is never handled on an answer older than one second. When the check itself
+    fails (the store of ended sessions is down), the connection ends too, and
+    the client comes back until it can be answered. The content already on the
+    screen stays there for as long as the server cannot be reached.
+  - *Whose session.* A session is of one person, as `User` is written to JSON,
+    and one page with its query. Somebody else, or the same person with other
+    rights in `User`, gets a fresh one, whatever id, secret and sealed state
+    they bring. The same person signed in anew goes on. So `User` holds only
+    what says who somebody is and what they may do: with a field that changes by
+    itself, a time of the last visit, every connection gets a fresh session. A
+    `HashSet` in it is the same set in any order for as long as the person stays
+    signed in; signing in anew may write it in another, and then starts afresh,
+    which a `BTreeSet` does not. Two people whose `User` says the same are one.
+  - *What it does not see.* A right that is not in `User` and that the guard's
+    `Policy` does not look up is not checked: a `Policy` that reads the database
+    is asked each time, and a role written into the session when signing in is
+    as old as that. A live page also does not lengthen a session: once it runs
+    out, the part leaves the page, however busy it is. In `Auto` mode what the
+    client module took over is the browser's, and stays.
+  - *Parts for everybody*, or with a rule of their own:
+    `server.mount::<()>(app, "/live/clock", |route| route.public())`.
+    `LiveServer::serve` and `accept` have no application and ask nobody:
+    whoever reaches the listener is served, and a development run says so.
 - **Reconnection.** The client reconnects with its session id and secret.
   Within the grace period the tree is still there, and nothing is lost. A
   client that was on another instance meanwhile brings that one's newer
@@ -294,7 +345,10 @@ Application::new(RemoteView::new(client), window)
   which still has the event, tries again.
 - **Deployment draining.** `LiveServer::drain(new_url, pause)` sends each
   client its sealed state and the new address. The clients move to the new
-  instance (which must share the key) without losing state. With
+  instance (which must share the key) without losing state. A live part of a
+  page (`LiveProps::here`) takes only the server from `new_url`, and stays at its
+  page's address there. An empty `new_url` is the address each client has: the
+  one to use behind a load balancer that knows which instances are left. With
   `seal_snapshots_once` and thousands of sessions some last seals may stay
   unrecorded (logged), so an older one opens once, and the application's own
   `Db::writer` calls may meet their limit meanwhile. Nothing waits for these
@@ -405,6 +459,12 @@ Application::new(RemoteView::new(client), window)
     hear of the change, by a task that sends it a message
     (`context.sleep`, a channel) or by a `Store`. Work left for later
     (`Priority::Deferrable`) is delivered in a session too.
+  - **Migration (whole-branch review, finding 3).** `LiveServer::mount` takes
+    who is let in: `mount::<User>(app, path, |route| route.signed_in::<User>())`,
+    or `mount::<()>(app, path, |route| route.public())` for what it did before.
+    Prefer `LiveRoute::live` on the page's route, with `LiveProps::here`.
+    `ServerFrame` has a new kind, `Denied`. A session sealed before this by a
+    mounted server starts fresh once.
   - **Migration (layer-solidity, live-guard).** `LiveClient::changed` is gone,
     and `LiveClient::now` in its place gives what there is and the wait for
     what comes after it in one step. `changed` counted from the first poll of

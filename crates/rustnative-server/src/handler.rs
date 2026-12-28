@@ -92,6 +92,8 @@ pub struct MethodRouter<G = Unguarded> {
     pub(crate) csrf_exempt: bool,
     pub(crate) access: &'static str,
     pub(crate) cache: Option<(&'static [&'static str], std::time::Duration)>,
+    #[cfg(feature = "serve")]
+    pub(crate) upgrades: Vec<(String, crate::upgrade::GuardedUpgrade)>,
     guard: PhantomData<G>,
 }
 
@@ -103,6 +105,8 @@ impl<G> Clone for MethodRouter<G> {
             csrf_exempt: self.csrf_exempt,
             access: self.access,
             cache: self.cache,
+            #[cfg(feature = "serve")]
+            upgrades: self.upgrades.clone(),
             guard: PhantomData,
         }
     }
@@ -138,6 +142,8 @@ impl Default for MethodRouter<Unguarded> {
             csrf_exempt: false,
             access: "",
             cache: None,
+            #[cfg(feature = "serve")]
+            upgrades: Vec::new(),
             guard: PhantomData,
         }
     }
@@ -165,6 +171,8 @@ impl MethodRouter<Unguarded> {
             csrf_exempt: self.csrf_exempt,
             access,
             cache: self.cache,
+            #[cfg(feature = "serve")]
+            upgrades: self.upgrades,
             guard: PhantomData,
         }
     }

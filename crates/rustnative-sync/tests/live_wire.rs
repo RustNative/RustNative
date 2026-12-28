@@ -80,6 +80,7 @@ kinds!(composition_kind, WireComposition,
 kinds!(server_kind, ServerFrame,
     ServerFrame::Welcome { .. } => "welcome",
     ServerFrame::Outdated { .. } => "outdated",
+    ServerFrame::Denied { .. } => "denied",
     ServerFrame::Tree { .. } => "tree",
     ServerFrame::Dom { .. } => "dom",
     ServerFrame::Acknowledged { .. } => "acknowledged",
@@ -307,6 +308,7 @@ fn server_frames() -> Vec<ServerFrame> {
     vec![
         ServerFrame::Welcome { protocol: 1, session: "a1".into(), secret: "b2".into() },
         ServerFrame::Outdated { protocol: 1 },
+        ServerFrame::Denied { status: 401 },
         ServerFrame::Tree {
             tree: tree(),
             acknowledged: 7,

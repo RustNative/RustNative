@@ -3879,7 +3879,7 @@ export class LiveIsland extends Host {
   connect() {
     if (this.ended) return;
     const url = local(this.spec.url);
-    url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+    url.protocol = url.protocol.replace("http", "ws");
     const socket = new WebSocket(url);
     this.socket = socket;
     this.welcomed = false;
@@ -3891,10 +3891,12 @@ export class LiveIsland extends Host {
       if (this.socket !== socket || this.ended) return;
       this.socket = null;
       tell("rn:live-disconnected", { island: this.index });
-      const delay = minOf(5000, 100 * 2 ** minOf(this.retries++, 6));
-      this.later(() => this.connect(), delay);
+      this.retry();
     };
   }
+
+  /// Connects again, later each time since a server last had this.
+  retry() { this.later(() => this.connect(), minOf(5000, 100 * 2 ** minOf(this.retries++, 6))); }
 
   /// The server has done what the client did up to `sequence`: there is room
   /// for what waited. Of those in `refused` nothing came, and nothing on the
@@ -3996,6 +3998,18 @@ export class LiveIsland extends Host {
           tell("rn:live-outdated", { island: this.index });
         }
         break;
+      // The person may not see this, or not any more, and signing in is the
+      // application's to offer. Nothing of it stays, not even on its root
+      // element; what else is on the page does, with the text typed there.
+      case "denied": {
+        this.end();
+        const nothing = document.createElement("div");
+        nothing.setAttribute("data-rn-denied", frame.status);
+        this.root.replaceWith(nothing);
+        this.shown = this.tree = this.snapshot = this.sealed = null;
+        tell("rn:live-denied", { island: this.index, status: frame.status });
+        break;
+      }
       case "watch":
         this.watched = frame.keys || [];
         this.observe();
@@ -4035,12 +4049,17 @@ export class LiveIsland extends Host {
       case "drain":
         // The session and secret stay: the sealed state opens only with them.
         if (frame.sealed) this.sealed = frame.sealed;
-        this.welcomed = false;
         this.acknowledge(frame.acknowledged, frame.refused);
-        if (frame.to) this.spec.url = frame.to;
+        if (frame.to) {
+          // A part of a page stays at its page's address there.
+          const { searchParams, pathname, search } = local(this.spec.url);
+          this.spec.url = searchParams.has("_rn_live") ? local(frame.to).origin + pathname + search : frame.to;
+        }
         this.socket?.close();
         this.socket = null;
-        this.later(() => this.connect(), frame.after_ms || 0);
+        // One that never had this only sends it on, perhaps in a circle.
+        if (this.welcomed) this.later(() => this.connect(), frame.after_ms || 0); else this.retry();
+        this.welcomed = false;
         break;
     }
   }

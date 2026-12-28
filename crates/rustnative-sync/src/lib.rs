@@ -49,6 +49,11 @@
 //!   `Acknowledged` have `refused`, the numbers of events that no component was
 //!   given; `LiveClient::undelivered` counts them, and
 //!   `LiveClient::is_outdated` says that the servers are of another build.
+//! - `live::LiveServer::mount` takes how the application models people and who
+//!   is let in (`mount::<User>(app, path, |route| route.signed_in::<User>())`,
+//!   or `mount::<()>(app, path, |route| route.public())` for everybody), and
+//!   `live::LiveRoute::live` serves a live part by its page's own rule.
+//!   `ServerFrame::Denied` is a new variant.
 
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]

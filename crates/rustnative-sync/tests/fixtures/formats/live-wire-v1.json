@@ -1525,6 +1525,10 @@
       "protocol": 1
     },
     {
+      "frame": "denied",
+      "status": 401
+    },
+    {
       "acknowledged": 7,
       "frame": "tree",
       "refused": [

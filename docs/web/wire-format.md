@@ -108,7 +108,8 @@ by their keys below the form (`dom-mapping.md`). The body is
 
 A `live` island speaks `rustnative-sync`'s frames over a WebSocket at its
 `url` (on the application's own port and origin; a connection from another
-origin is refused).
+origin is refused). A part of its page's route has the page's own address with
+`_rn_live` and its name added to the query.
 
 | Frame | From | Fields |
 |---|---|---|
@@ -116,10 +117,11 @@ origin is refused).
 | `event` | browser | `event` (`click`, `text_changed`, `toggled`, `value_changed`, `selection_changed`, `tab_selected`, `date_changed`, `visible_range_changed`, `key_down` for a declared shortcut, and `Backspace` in a node that draws its own text, `accessibility_action`, `composition` (`"Started"`, `{"Updated": {text, cursor}}`, `{"Committed": {text}}` or `"Cancelled"`: text entered in a node that draws its own), with `target` the element id without the scope), `sequence` |
 | `welcome` | server | `protocol` (the server's), `session`, `secret` (a resume must present it) |
 | `outdated` | server | `protocol`: the server does not speak the browser's version, and closes the connection |
+| `denied` | server | `status`: the person may not see this part, `401` for nobody signed in and `403` for somebody else. The only frame of its connection, sent whatever the `hello` says |
 | `dom` | server | `element` (the subtree's element), `rules` (the `(class, rule)` pairs it needs), `acknowledged` (the last event applied), `snapshot` (what `LiveApp::handoff` gives `Auto` mode's client module, `null` by default; never read back), `sealed` |
 | `acknowledged` | server | `acknowledged`, `snapshot`, `sealed`: events were applied and the subtree looks as it did. Here and in `dom`, `sealed` is absent while it is the one this connection was sent last, and `refused` has the numbers of events that were taken and given to no component |
 | `caret` | server | `target`, `area` (`[left, top, width, height]` in the node): where a node that draws its own text draws the text being typed. Sent when it changes, and again on every connection |
-| `drain` | server | `to`, `after_ms`, `sealed`, `acknowledged`, `refused` (as in `acknowledged`): this instance is going away |
+| `drain` | server | `to`, `after_ms`, `sealed`, `acknowledged`, `refused` (as in `acknowledged`): this instance is going away. A part of a page (`_rn_live` in its address) takes only the server from `to`; an empty `to` is the same address |
 
 A `host` frame is sent in its place among the events: every move of the focus
 is one, and those of a time without a connection (the last 64) come after the
@@ -185,6 +187,25 @@ with it after all, because the service worker's own update sets the same one,
 and a reload that is offered then does no harm but was not needed. The runtime never reloads the page for
 this, since a reload starts a Live session afresh, as pressing F5 does: neither
 the session's secret nor its sealed state is ever kept in the browser's storage.
+
+### Who is refused
+
+A connection is answered as a `GET` of the page would be. One without an
+`Origin` header (no browser) that is not let in gets the status, `401` or `403`,
+and no connection. A browser would hear only that it failed, so it is given a
+connection with one frame, `denied`. In both cases no component is mounted and
+no sealed state opened. Any other refusal (`5xx` when it cannot be told who is
+there, `429` past the rate limit, `404` where the route is not there yet) every
+client gets as the status, and asks again later.
+
+On `denied` the runtime puts `<div data-rn-denied="401">` in the place of the
+subtree, touches nothing else, dispatches `rn:live-denied` on the document with
+`{island, status}`, and does not connect again. It never reloads the page, since
+that loses what was typed: an application listens, and offers to sign in.
+
+An open connection whose person may no longer be there is closed without a
+frame. The browser comes back with the cookies it has now, which may be newer,
+and is let in or refused then.
 
 ### What is refused
 

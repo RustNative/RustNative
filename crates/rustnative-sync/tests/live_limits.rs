@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use rustnative_core::{Component, Event, Node};
-use rustnative_server::ServerApp;
+use rustnative_server::{MethodRouter, ServerApp};
 use rustnative_sync::live::{LiveApp, LiveServer, MAX_CLIENT_FRAME};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
@@ -316,7 +316,8 @@ async fn is_cut_off_after(kind: &str, mounted: bool) -> bool {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://{}/live", listener.local_addr().unwrap());
     let serving = if mounted {
-        let service = server.mount(ServerApp::new(), "/live").into_service();
+        let service =
+            server.mount::<()>(ServerApp::new(), "/live", MethodRouter::public).into_service();
         tokio::spawn(async move {
             service.serve(listener, std::future::pending()).await.unwrap();
         })

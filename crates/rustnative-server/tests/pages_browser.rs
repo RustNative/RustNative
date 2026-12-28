@@ -25,7 +25,7 @@ use std::time::Duration;
 use rustnative_core::wire::ComponentNames;
 use rustnative_core::{Component, ComponentContext, Event, Node};
 use rustnative_server::functions::server_fn;
-use rustnative_server::{Form, Redirect, ServerApp, ServerError, get, post};
+use rustnative_server::{Form, MethodRouter, Redirect, ServerApp, ServerError, get, post};
 use rustnative_sync::live::{LiveApp, LiveServer};
 use rustnative_web::form::form;
 use rustnative_web::live::{Live, LiveProps};
@@ -320,7 +320,7 @@ fn serve() -> (String, Arc<LiveServer<TallyApp>>) {
             })
             .public(),
         );
-    let app = live.mount(app, "/_rn/live/tally");
+    let app = live.mount::<()>(app, "/_rn/live/tally", MethodRouter::public);
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {

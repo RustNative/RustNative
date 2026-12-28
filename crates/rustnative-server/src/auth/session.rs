@@ -129,12 +129,18 @@ impl State {
         self.changed = true;
     }
 
+    /// The session the request came with, if another took its place: one that
+    /// is renewed keeps its family.
+    fn replaced(&self) -> Option<&Data> {
+        self.opened.as_ref().filter(|opened| self.data.family != opened.family)
+    }
+
     /// The session the request came with, if it has ended, and the name its
     /// end is recorded under: its family's when another session took its
     /// place, its id's when it only has a new one.
     fn ended(&self) -> Option<(&Data, String)> {
         let opened = self.opened.as_ref()?;
-        if self.data.family != opened.family {
+        if self.replaced().is_some() {
             Some((opened, format!("family:{}", opened.family)))
         } else if self.data.id != opened.id {
             Some((opened, format!("id:{}", opened.id)))
@@ -267,6 +273,23 @@ fn written<T: Serialize>(key: &str, value: &T) -> Option<String> {
             ));
         })
         .ok()
+}
+
+#[cfg(feature = "serve")]
+impl Session {
+    /// The family of the session, which stays when it is renewed; empty for one
+    /// this request began.
+    pub(crate) fn family(&self) -> String {
+        self.state().data.family.clone()
+    }
+
+    /// The family of the session this request came with, if it has signed its
+    /// person out and nobody else in.
+    pub(crate) fn signed_out(&self) -> Option<String> {
+        let state = self.state();
+        let nobody = !state.data.values.contains_key(PRINCIPAL_KEY);
+        state.replaced().filter(|_| nobody).map(|opened| opened.family.clone())
+    }
 }
 
 #[expect(clippy::must_use_candidate, reason = "called to end a session; few need to know which")]

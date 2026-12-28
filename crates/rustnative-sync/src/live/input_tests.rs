@@ -149,7 +149,7 @@ impl Client {
             run_session(&app, Services::default(), None, &mut None, &scheduler, inbox);
         });
         let (outbound, frames) = async_mpsc::channel(BATCHES);
-        commands.send(Command::Attach(1, outbound, None)).unwrap();
+        commands.send(Command::Attach(1, outbound, None, None)).unwrap();
         let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
         Self { commands, heard, held, frames, events: 0, answered: 0, runtime }
     }

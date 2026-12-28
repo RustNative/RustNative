@@ -13,7 +13,7 @@ use rustnative_core::environment::SizeClass;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Component, ComponentContext, Event, Node, NodeId,
 };
-use rustnative_server::{ServerApp, get};
+use rustnative_server::{MethodRouter, ServerApp, get};
 use rustnative_sync::live::{LiveApp, LiveServer};
 use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::{Head, Page};
@@ -203,7 +203,8 @@ fn serve() -> (String, Sender<()>) {
     let form =
         || async { Page::new::<Form>(Head::new("Form", "Fields, for tests."), ()).lang("en") };
     let app = ServerApp::new().route("/", get(page).public()).route("/words", get(form).public());
-    let app = words.mount(live.mount(app, "/live"), "/live-words");
+    let app = live.mount::<()>(app, "/live", MethodRouter::public);
+    let app = words.mount::<()>(app, "/live-words", MethodRouter::public);
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {

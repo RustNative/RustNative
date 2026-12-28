@@ -27,7 +27,7 @@ use std::time::Duration;
 
 use rustnative_core::environment::keys;
 use rustnative_core::{Component, ComponentContext, Cursor, Event, Node, classes};
-use rustnative_server::{ServerApp, get};
+use rustnative_server::{MethodRouter, ServerApp, get};
 use rustnative_sync::live::{LiveApp, LiveServer};
 use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::{Client, Head, Page};
@@ -223,7 +223,7 @@ fn serve() -> String {
     let live = LiveServer::new(InsetsApp, Duration::from_secs(30));
     live.set_browser_encoding(std::sync::Arc::new(rustnative_web::live::encode));
     let app = ServerApp::new().route("/", get(rows).public()).route("/sized", get(sized).public());
-    let app = live.mount(app, "/_rn/live/insets");
+    let app = live.mount::<()>(app, "/_rn/live/insets", MethodRouter::public);
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {

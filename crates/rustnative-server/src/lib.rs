@@ -68,6 +68,8 @@ pub mod response;
 pub mod scope;
 pub mod security;
 pub mod serverless;
+#[cfg(feature = "serve")]
+pub mod upgrade;
 pub mod web;
 
 #[cfg(feature = "serve")]

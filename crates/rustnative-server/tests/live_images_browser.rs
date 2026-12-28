@@ -12,7 +12,7 @@ use rustnative_core::{
     Color, Component, ComponentContext, DrawList, Event, ImageData, LayoutStyle, Node, NodeId,
     Paint, RectF,
 };
-use rustnative_server::{ServerApp, get};
+use rustnative_server::{MethodRouter, ServerApp, get};
 use rustnative_sync::live::{LiveApp, LiveServer};
 use rustnative_web::live::{Live, LiveProps};
 use rustnative_web::{Head, Page};
@@ -115,7 +115,7 @@ fn serve() -> String {
             .lang("en")
     };
     let app = ServerApp::new().prefix("/app").route("/", get(page).public());
-    let app = live.mount(app, "/live");
+    let app = live.mount::<()>(app, "/live", MethodRouter::public);
     let listener = runtime.block_on(tokio::net::TcpListener::bind("127.0.0.1:0")).unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {

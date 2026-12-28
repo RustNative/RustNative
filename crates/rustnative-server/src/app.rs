@@ -140,7 +140,7 @@ fn take(kept: &Kept) -> Option<RequestContext> {
 
 /// Runs a middleware; one that panics is a `500`, and one whose offloaded
 /// work was dropped is a `503`.
-fn caught(work: impl FnOnce() -> Result<(), ServerError>) -> Result<(), ServerError> {
+pub(crate) fn caught(work: impl FnOnce() -> Result<(), ServerError>) -> Result<(), ServerError> {
     catch(false, work).unwrap_or_else(|payload| Err(panicked(&*payload, "a middleware panicked")))
 }
 
@@ -179,6 +179,13 @@ pub type Upgrade = Arc<
         + Sync,
 >;
 
+#[cfg(feature = "serve")]
+/// What answers one request that switches protocols.
+type Upgrading = Box<
+    dyn FnOnce(http::Request<hyper::body::Incoming>) -> Result<http::Response<Body>, ServerError>
+        + Send,
+>;
+
 /// A route as the application lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteInfo {
@@ -202,11 +209,11 @@ enum Operations {
 
 /// A server application; see the crate documentation.
 pub struct ServerApp {
-    routes: Vec<(Route, Arc<str>, MethodRouter<Guarded>)>,
-    state: Arc<TypeMap>,
+    pub(crate) routes: Vec<(Route, Arc<str>, MethodRouter<Guarded>)>,
+    pub(crate) state: Arc<TypeMap>,
     security: Security,
     prefix: String,
-    before: Vec<Before>,
+    pub(crate) before: Vec<Before>,
     after: Vec<After>,
     readiness: Vec<(String, Arc<dyn Fn() -> bool + Send + Sync>)>,
     report: Vec<String>,
@@ -266,6 +273,7 @@ impl ServerApp {
     /// on the application's own listener. The handler must check what it
     /// needs (the `Origin`, a session); the application's middleware does
     /// not run for an upgrade. One that panics is answered with a `500`.
+    /// [`MethodRouter::upgrade`] is for one that people sign in to.
     #[must_use]
     pub fn upgrade(mut self, path: &str, handler: Upgrade) -> Self {
         self.upgrades.push((format!("{}{path}", self.prefix), handler));
@@ -532,7 +540,45 @@ impl ServerApp {
             errors: AtomicU64::new(0),
             micros: AtomicU64::new(0),
             at_work: tokio::sync::watch::channel(0).0,
+            #[cfg(feature = "serve")]
+            ends: tokio::sync::broadcast::channel(crate::upgrade::ENDS).0,
         }))
+    }
+
+    /// Attaches to `context` what every request has before the middleware
+    /// runs: its forgery token, the script nonce, where the application is
+    /// mounted, and its key. The token, whether it is new, and the nonce.
+    pub(crate) fn introduce(
+        &self,
+        context: &mut RequestContext,
+        owner_key: &Secret<[u8; 32]>,
+    ) -> (String, bool, String) {
+        let existing = context.cookie_unnoted(CSRF_COOKIE).map(str::to_owned);
+        let issued = existing.is_none();
+        let csrf = existing.unwrap_or_else(|| random_token(24));
+        let nonce = random_token(16);
+        context.insert(CsrfToken(csrf.clone()));
+        context.insert(CspNonce(nonce.clone()));
+        context.insert(crate::request::MountPrefix(self.prefix.clone()));
+        context.insert(crate::deferred::AppKey(owner_key.clone()));
+        (csrf, issued, nonce)
+    }
+
+    /// `path` below the prefix the application is mounted at, if it is.
+    fn below<'a>(&self, path: &'a str) -> Option<&'a str> {
+        match path.strip_prefix(self.prefix.as_str()) {
+            Some("") => Some("/"),
+            Some(below) if below.starts_with('/') => Some(below),
+            _ => None,
+        }
+    }
+
+    /// The route that answers `path`, with its parameters and their order.
+    fn route_of(&self, path: &str) -> Option<(usize, rustnative_core::RouteParams, Vec<String>)> {
+        self.routes.iter().enumerate().find_map(|(index, (route, ..))| {
+            let names = route.parameter_names().into_iter().map(str::to_owned).collect();
+            Some((index, route.matches(path)?, names))
+        })
     }
 }
 
@@ -540,7 +586,7 @@ pub(crate) struct Inner {
     pub(crate) app: ServerApp,
     limiter: Arc<RateLimiter>,
     deferred: Arc<dyn crate::deferred::DeferredStore>,
-    owner_key: Secret<[u8; 32]>,
+    pub(crate) owner_key: Secret<[u8; 32]>,
     /// Whether the warning that owners fall back to this process's random
     /// key has been given (or is not needed: a key was configured).
     owner_key_warned: AtomicBool,
@@ -550,6 +596,9 @@ pub(crate) struct Inner {
     /// How many requests are being answered, those whose client has left
     /// included ([`AtWork`]).
     at_work: tokio::sync::watch::Sender<usize>,
+    /// The ids of the sessions that end here.
+    #[cfg(feature = "serve")]
+    pub(crate) ends: tokio::sync::broadcast::Sender<String>,
 }
 
 /// One request being answered, until this is dropped.
@@ -642,11 +691,7 @@ impl AppService {
         let app = &self.0.app;
         let (mut parts, body) = request.into_parts();
         let path = parts.uri.path();
-        let below = match path.strip_prefix(app.prefix.as_str()) {
-            Some("") => Some("/"),
-            Some(below) if below.starts_with('/') => Some(below),
-            _ => None,
-        };
+        let below = app.below(path);
         let body = body
             .and_then(|body| below.map(|_| body).ok_or_else(|| ServerError::not_found().into()));
         let address = app.security.client_address(client.map(|peer| peer.ip()), &parts.headers);
@@ -770,6 +815,18 @@ impl AppService {
                 *response.status_mut() = status;
             }
         }
+        // Now that it is recorded: whoever holds a connection of that session
+        // asks again. Of one that another takes the place of only later: the
+        // browser may not have the new cookie yet.
+        #[cfg(feature = "serve")]
+        if let Some(ended) = context
+            .values
+            .get::<crate::auth::session::Session>()
+            .and_then(crate::auth::session::Session::signed_out)
+        {
+            // An error is that nobody has a connection to end.
+            drop(self.0.ends.send(ended));
+        }
         if let Some(settle) = exit.settle {
             settle.left(&response);
         }
@@ -892,18 +949,14 @@ impl AppService {
             }
         }
 
-        let Some((params, order, pattern, router)) =
-            app.routes.iter().find_map(|(route, pattern, router)| {
-                Some((
-                    route.matches(&context.path)?,
-                    route.parameter_names().into_iter().map(str::to_owned).collect(),
-                    pattern,
-                    router,
-                ))
-            })
-        else {
+        let Some((index, params, order)) = app.route_of(&context.path) else {
             return fail(ServerError::not_found());
         };
+        let (_, pattern, router) = &app.routes[index];
+        #[cfg(feature = "serve")]
+        if router.handlers.is_empty() && !router.upgrades.is_empty() {
+            return fail(ServerError::new(StatusCode::UPGRADE_REQUIRED, "Open a WebSocket here"));
+        }
         let Some(handler) = router.handler(&context.method) else {
             let mut response =
                 fail(ServerError::new(StatusCode::METHOD_NOT_ALLOWED, "Method not allowed"));
@@ -919,14 +972,7 @@ impl AppService {
         context.params = params;
         context.param_order = order;
         context.body = body;
-        let existing = context.cookie_unnoted(CSRF_COOKIE).map(str::to_owned);
-        let issued = existing.is_none();
-        let csrf = existing.unwrap_or_else(|| random_token(24));
-        let nonce = random_token(16);
-        context.insert(CsrfToken(csrf.clone()));
-        context.insert(CspNonce(nonce.clone()));
-        context.insert(crate::request::MountPrefix(app.prefix.clone()));
-        context.insert(crate::deferred::AppKey(self.0.owner_key.clone()));
+        let (csrf, issued, nonce) = app.introduce(context, &self.0.owner_key);
 
         for middleware in &app.before {
             if let Err(error) = caught(|| middleware(context)) {
@@ -1209,17 +1255,13 @@ impl AppService {
                 let answer = move |mut request: http::Request<hyper::body::Incoming>| {
                     let service = service.clone();
                     async move {
-                        let upgrade = service
+                        let client = service
                             .0
                             .app
-                            .upgrades
-                            .iter()
-                            .find(|(path, _)| request.uri().path() == path)
-                            .map(|(_, handler)| Arc::clone(handler));
-                        if let Some(handler) = upgrade {
+                            .security
+                            .client_address(Some(peer.ip()), request.headers());
+                        if let Some(handler) = service.upgrade_for(&request, client, peer) {
                             let security = &service.0.app.security;
-                            let client =
-                                security.client_address(Some(peer.ip()), request.headers());
                             // An upgrade counts against the client's rate
                             // limit like any request (`L9-F8`).
                             let key = crate::security::bucket_name(client);
@@ -1243,7 +1285,7 @@ impl AppService {
                                 .web
                                 .live_images(&app.prefix, move |name| limiter.invite(&key, name));
                             request.extensions_mut().insert(images);
-                            return Ok(service.upgraded(&handler, request, client, peer).await);
+                            return Ok(service.upgraded(handler, request, peer).await);
                         }
                         Ok(service.collect_and_handle(request, Some(peer), Some(deadline)).await)
                     }
@@ -1290,25 +1332,64 @@ impl AppService {
     }
 
     #[cfg(feature = "serve")]
+    /// What answers `request`, if it is one that switches protocols: an
+    /// upgrade at its path, or one of the route a page is at.
+    fn upgrade_for(
+        &self,
+        request: &http::Request<hyper::body::Incoming>,
+        client: Option<std::net::IpAddr>,
+        peer: SocketAddr,
+    ) -> Option<Upgrading> {
+        let app = &self.0.app;
+        let path = request.uri().path();
+        if let Some((_, handler)) = app.upgrades.iter().find(|(own, _)| path == own) {
+            let handler = Arc::clone(handler);
+            return Some(Box::new(move |request| Ok(handler(request, client))));
+        }
+        if request.method() != Method::GET || !request.headers().contains_key(header::UPGRADE) {
+            return None;
+        }
+        let path = app.below(path)?;
+        let (route, params, param_order) = app.route_of(path)?;
+        let (query, name) = crate::upgrade::named(request.uri().query().unwrap_or_default());
+        let (_, handler) = app.routes[route].2.upgrades.iter().find(|(own, _)| own == name)?;
+        let handler = Arc::clone(handler);
+        let admission = crate::upgrade::Admission {
+            service: self.clone(),
+            route,
+            path: path.to_owned(),
+            query,
+            params,
+            param_order,
+            headers: request.headers().clone(),
+            peer,
+            address: client,
+        };
+        Some(Box::new(move |request| handler(request, admission)))
+    }
+
+    #[cfg(feature = "serve")]
     /// What `handler` answers to `request`, which asks to switch protocols;
     /// one that panics is a `500` like any other, and not a connection that
     /// ends without a word (`L9-F8`).
     async fn upgraded(
         &self,
-        handler: &Upgrade,
+        handler: Upgrading,
         request: http::Request<hyper::body::Incoming>,
-        client: Option<std::net::IpAddr>,
         peer: SocketAddr,
     ) -> http::Response<Body> {
         let mut refused = http::Request::new(());
         *refused.method_mut() = request.method().clone();
         *refused.uri_mut() = request.uri().clone();
         *refused.headers_mut() = request.headers().clone();
-        let error = match catch(false, || handler(request, client)) {
-            Ok(response) => return response,
-            Err(payload) => panicked(&*payload, "the upgrade handler panicked"),
+        let unhandled = match catch(false, || handler(request)) {
+            Ok(Ok(response)) => return response,
+            Ok(Err(error)) => error.into(),
+            Err(payload) => {
+                Unhandled(panicked(&*payload, "the upgrade handler panicked"), Outcome::Interrupted)
+            }
         };
-        let refused = refused.map(|()| Err(Unhandled(error, Outcome::Interrupted)));
+        let refused = refused.map(|()| Err(unhandled));
         into_body(self.handle_within(refused, Some(peer), None).await)
     }
 

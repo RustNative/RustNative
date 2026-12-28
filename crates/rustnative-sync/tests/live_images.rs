@@ -10,7 +10,7 @@ use futures_util::{SinkExt, StreamExt};
 use rustnative_core::{
     Color, Component, DrawList, Event, ImageData, LayoutStyle, Node, NodeId, Paint, RectF,
 };
-use rustnative_server::{Security, ServerApp};
+use rustnative_server::{MethodRouter, Security, ServerApp};
 use rustnative_sync::live::{LiveApp, LiveServer};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -91,7 +91,7 @@ fn live() -> Arc<LiveServer<Boards>> {
 
 /// Serves `app`, below `/app`, with the boards at `/live`; its address.
 async fn serve(app: ServerApp) -> String {
-    let app = live().mount(app.prefix("/app"), "/live");
+    let app = live().mount::<()>(app.prefix("/app"), "/live", MethodRouter::public);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
     tokio::spawn(app.into_service().serve(listener, std::future::pending()));

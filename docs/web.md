@@ -33,8 +33,8 @@ A subtree picks its render mode:
 - **client**: a `#[client]` component, compiled to JavaScript;
 - **WebAssembly**: `wasm_subtree!`;
 - **server-interactive**: `Live`, where the state stays on the server and
-  the DOM is patched over a socket (served to whoever opens that socket, so
-  nothing private belongs in it yet: `docs/sync.md`, "Who is served");
+  the DOM is patched over a socket, for whoever may have the page
+  (`docs/sync.md`, "Who is served");
 - **automatic**: server-interactive until the client module arrives, then
   handed over with its state.
 

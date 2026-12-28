@@ -494,8 +494,10 @@ globalThis.location = new URL("https://example.test/");
 globalThis.CustomEvent = class { constructor(type, { detail } = {}) { Object.assign(this, { type, detail }); } };
 globalThis.document = { dispatchEvent: ({ type }) => { told.push(type); }, documentElement: { setAttribute: (name) => { told.push(name); } }, adoptedStyleSheets: [], getElementById: () => null, activeElement: null };
 let socket;
-globalThis.WebSocket = class { constructor() { socket = this; this.readyState = 1; } send(text) { this.sent = JSON.parse(text); } close() {} };
-const root = { contains: () => false };
+globalThis.WebSocket = class { constructor(url) { socket = this; this.url = String(url); this.readyState = 1; } send(text) { this.sent = JSON.parse(text); } close() {} };
+let left = null;
+document.createElement = () => ({ setAttribute(name, value) { this[name] = value; } });
+const root = { contains: () => false, replaceWith: (nothing) => { left = nothing; } };
 const make = () => {
   const island = new rn.LiveIsland({ i: 0, url: "/live", flow: { t: "root" } }, root);
   for (const name of ["reportHost", "observe", "show", "putBack", "takeOver", "later"]) island[name] = () => {};
@@ -540,6 +542,7 @@ const does = {
   welcome: (island, frame) => [island.session, island.secret, island.welcomed, frame.session, frame.secret, true],
   // Remembered since when, and not told yet: `rn.js` and the server are of one version here.
   outdated: (island) => [typeof island.outdated, told.length, "number", 0],
+  denied: (island, frame) => [island.ended, told.join(), left["data-rn-denied"], true, "rn:live-denied", frame.status],
   dom: (island, frame) => [island.shown, island.snapshot, island.sealed, frame.element, frame.snapshot, frame.sealed ?? null],
   acknowledged: (island, frame) => [island.unacknowledged.length, island.snapshot, island.sealed, 0, frame.snapshot, frame.sealed ?? null],
   watch: (island, frame) => [island.watched, frame.keys],
@@ -560,6 +563,27 @@ for (const frame of server) {
   const both = act(island, frame);
   same(frame.frame, both.slice(0, both.length / 2), both.slice(both.length / 2));
   same(`${frame.frame} refuses`, told.includes("rn:live-refused"), Boolean(frame.refused?.includes(frame.acknowledged)));
+}
+
+// Where a drain sends it: a part of a page stays its page's, on that server.
+const page = "/app/salaries?year=26&_rn_live=table";
+for (const [url, to, at] of [
+  ["/live", "wss://b.example/new", "wss://b.example/new"],
+  [page, "wss://b.example/new", `wss://b.example${page}`],
+  [page, "https://b.example", `wss://b.example${page}`],
+  [page, "", `wss://example.test${page}`],
+]) {
+  const island = make();
+  island.spec = { ...island.spec, url };
+  const pauses = [];
+  island.later = (run, delay) => { pauses.push(delay); if (pauses.length < 4) run(); };
+  island.connect();
+  island.welcomed = true;
+  island.receive({ frame: "drain", to, after_ms: 7, acknowledged: 0 });
+  same("the way of a drain", socket.url, at);
+  // And one that only sends it on is asked less and less.
+  while (pauses.length < 4) island.receive({ frame: "drain", to, after_ms: 0, acknowledged: 0 });
+  same("the pauses of drains", pauses, [7, 100, 200, 400]);
 }
 process.stdout.write(JSON.stringify([wrong, [...new Set(unread)], seen.size]));
 "#;
