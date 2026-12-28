@@ -17,6 +17,8 @@ contract is held by `crates/rustnative-core/tests/invalidation.rs` against
 | A descendant publishes a different preference value | the ancestors that read that preference | `Preference(key)` |
 | A container a component read the size classes of crosses a class boundary | that component | `Environment("rustnative.container-size")` |
 | The theme changes | every component | `Theme` |
+| The slice of a store that a component selected changes | that component | `Store` |
+| A failure below an error boundary is contained at it | the boundary | `Failure` |
 | `ComponentTree::render()` is called explicitly | every component | `Forced` |
 | A component is created | it | `Initial` |
 

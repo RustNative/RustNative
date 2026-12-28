@@ -1196,3 +1196,69 @@ fn a_task_holding_its_background_is_dropped_with_the_tree() {
     drop(tree);
     assert!(KEEPER_DROPPED.with(|flag| flag.get()), "dropped with the tree");
 }
+
+/// A panel that reads its size, there or not.
+struct Panels(bool);
+
+impl Component for Panels {
+    type Props = NoProps;
+    type Message = ();
+    fn new(_props: NoProps) -> Self {
+        Self(true)
+    }
+    fn props(&self) -> &NoProps {
+        &NO_PROPS
+    }
+    fn set_props(&mut self, _props: NoProps) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let panel = self.0.then(|| context.child::<Panel>("panel"));
+        Node::column("root", [Node::button("toggle", "Toggle")].into_iter().chain(panel))
+    }
+    fn view(&self) -> Node {
+        unreachable!()
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::Click { .. }) {
+            self.0 = !self.0;
+        }
+    }
+}
+
+struct Panel;
+
+impl Component for Panel {
+    type Props = NoProps;
+    type Message = ();
+    fn new(_props: NoProps) -> Self {
+        Self
+    }
+    fn props(&self) -> &NoProps {
+        &NO_PROPS
+    }
+    fn set_props(&mut self, _props: NoProps) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let _ = context.container_classes("panel");
+        Node::column("panel", [])
+    }
+    fn view(&self) -> Node {
+        unreachable!()
+    }
+    fn update(&mut self, _event: Event) {}
+}
+
+// One was kept for each component there had ever been.
+#[test]
+fn the_size_of_a_removed_components_node_is_not_kept() {
+    let mut tree = ComponentTree::new(Panels(true));
+    let toggle = Event::Click { target: NodeId::from_key("toggle") };
+    for _ in 0..3 {
+        let watched = tree.watched_nodes();
+        assert_eq!(watched.len(), 1);
+        let size = crate::layout::Size { width: 900, height: 700 };
+        tree.report_sizes(watched.into_iter().map(|node| (node, size)));
+        assert_eq!(tree.node_sizes.len(), 1);
+        tree.dispatch(toggle.clone());
+        assert_eq!((tree.watched_nodes().len(), tree.node_sizes.len()), (0, 0));
+        tree.dispatch(toggle.clone());
+    }
+}

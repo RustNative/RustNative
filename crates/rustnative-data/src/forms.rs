@@ -550,7 +550,7 @@ impl<'a> Form<'a> {
     /// its field. One the schema does not map
     /// ([`Schema::constraint`]) fails the submission without its name, which
     /// is the database's and not for the person to read; the name goes to
-    /// standard error (`L8-F16`).
+    /// the framework's log (`L8-F16`).
     pub fn finish(&mut self, outcome: Result<(), SubmitError>) {
         self.submission = match outcome {
             Ok(()) => Submission::Succeeded,

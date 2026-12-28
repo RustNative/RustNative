@@ -188,15 +188,15 @@ pub enum Request {
         mode: Option<OverlayMode>,
     },
     /// Starts recording input and service responses. Text entered into a
-    /// field is withheld unless its key contains one of `reveal` and none
-    /// of `redact` (`L3-F41`; [`RecordingPolicy`]).
+    /// field is withheld unless its key holds one of `reveal`, as whole
+    /// words, and none of `redact` anywhere (`L3-F41`; [`RecordingPolicy`]).
     StartRecording {
-        /// Node keys whose text is withheld even when revealed; any key
-        /// containing one of these matches.
+        /// Node keys whose text is withheld even when revealed: any key that
+        /// contains one of these, in the middle of a word too.
         #[serde(default)]
         redact: Vec<String>,
-        /// Node keys whose text is recorded; any key containing one of
-        /// these matches.
+        /// Node keys whose text is recorded: any key that holds one of these
+        /// as whole words (`search` reveals `search-box`, not `research`).
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         reveal: Vec<String>,
     },

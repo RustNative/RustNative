@@ -72,7 +72,8 @@ pub(crate) fn busy() -> ServiceError {
 /// a synchronous store costs nothing an asynchronous one would save.
 ///
 /// Keys are arbitrary UTF-8; a store maps them to its medium however it
-/// likes (the Windows file store hex-encodes them into file names).
+/// likes (the hosts' file store names a file by a hash of the key, and keeps
+/// the key in it).
 ///
 /// Several windows, and several processes, can share one store. A value
 /// computed from the stored one (a list with an item added) goes through

@@ -1509,7 +1509,7 @@ impl Node {
 
     /// Fails on the first node, in preorder, whose id an earlier node
     /// already has — the same one every time, whatever else repeats. A
-    /// debug build also names both nodes on standard error, by key and
+    /// debug build also names both nodes in the framework's log, by key and
     /// position, since the id alone does not say which two collided.
     pub(crate) fn validate_unique_ids(&self) -> Result<(), TreeError> {
         let mut seen = HashMap::new();

@@ -25,8 +25,7 @@ pub enum RenderCause {
     Environment(&'static str),
     /// A preference it read, published by a descendant, changed.
     Preference(&'static str),
-    /// The theme or motion preference changed, which every component may
-    /// depend on.
+    /// The theme changed, which every component may depend on.
     Theme,
     /// A full render was requested explicitly.
     Forced,

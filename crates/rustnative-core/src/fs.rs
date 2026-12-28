@@ -52,7 +52,7 @@
 //! no other user can reach, as the XDG Base Directory specification
 //! requires of it. One that is set but missing, or open to others (a
 //! non-login shell under WSL sets it to a directory that does not exist),
-//! is passed over for the next base with a warning on standard error, as
+//! is passed over for the next base with a warning in the framework's log, as
 //! the specification asks of an application whose runtime directory is
 //! unusable.
 
@@ -116,8 +116,9 @@ pub fn write_atomic_timed(path: impl AsRef<Path>, bytes: &[u8]) -> io::Result<Op
 /// as with [`write_atomic`]; keep secrets under the user's own profile.
 ///
 /// Used for persisted component state, which can hold what the person
-/// typed. It is also what a writer of keys or tokens should call (the
-/// CLI's `update keygen` is to move to it in its own unit, U49).
+/// typed. It is also what a writer of keys or tokens should call that may
+/// replace the old one; [`create_private_file`] makes a file that must not
+/// exist yet.
 ///
 /// # Errors
 ///
@@ -468,7 +469,7 @@ fn user_base(lookup: Lookup<'_>) -> Option<PathBuf> {
         .or_else(|| variable_directory(lookup, "HOME").map(|home| home.join(".cache")))
 }
 
-/// Says `message` on standard error, the first time only.
+/// Says `message` in the framework's log, the first time only.
 #[cfg(all(unix, not(target_os = "macos")))]
 fn warn_once(message: &str) {
     static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);

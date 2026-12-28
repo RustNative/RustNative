@@ -30,7 +30,7 @@
 //! next input and paint. When the component tree is dropped first, its tasks
 //! are dropped with it, which saves too.
 //!
-//! A save that fails (or panics) is reported on standard error and still
+//! A save that fails (or panics) is reported in the framework's log and still
 //! owed: the next change or [`LocalTable::flush`], which returns the error,
 //! tries again.
 

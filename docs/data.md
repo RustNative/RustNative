@@ -381,7 +381,7 @@ let schema = Schema::new()
   has the error of a value that is no whole number.
 - A storage constraint violation maps back to its field. One the schema does
   not map fails the submission without showing its database name, which is
-  written to standard error.
+  written to the framework's log.
 - `Form` adds the submission lifecycle: `Idle`, `Submitting`, `Succeeded`,
   and `Failed`.
 
@@ -526,7 +526,7 @@ its pins. Write an internationalized name in its ASCII form (`xn--…`).
   - `to_mermaid()` draws the machine.
   - `StateMachine::check(&first)` lists the states no path reaches and the
     transitions never taken; assert that it is empty in a test. A debug build
-    also writes them to standard error when the machine is made.
+    also writes them to the framework's log when the machine is made.
 - `BackgroundWork` runs a job once its `Constraints` hold: the network,
   external power, or `max_delay` after it was scheduled, whichever comes first.
   - On Windows, `WindowsConditions` answers with `GetSystemPowerStatus`

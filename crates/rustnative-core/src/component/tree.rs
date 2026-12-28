@@ -2926,11 +2926,13 @@ impl ComponentTree {
         self.published.remove(&id);
         self.preferences_seen.remove(&id);
         self.commands.clear_owner(id);
-        self.size_reads.remove(&id);
+        // Its nodes are its own, and no later component has its id.
+        for (node, _) in self.size_reads.remove(&id).into_iter().flatten() {
+            self.node_sizes.remove(&node);
+        }
         self.selections.remove(&id);
         self.scoped.remove(&id);
         self.boundaries.remove(&id);
-        self.hidden.remove(&id);
         self.deferreds.remove(&id);
         self.deferred_keys.remove(&id);
         self.composed.remove(&id);

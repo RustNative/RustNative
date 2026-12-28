@@ -4,7 +4,7 @@
 //!
 //! [`MachineState::transitions`] is the machine's declared shape: what the
 //! diagram draws and what [`StateMachine::check`] reads. A debug build
-//! reports what is wrong with it on standard error when a machine is made,
+//! reports what is wrong with it in the framework's log when a machine is made,
 //! and a transition the machine makes that is not declared when it makes it.
 
 use std::cell::RefCell;
@@ -153,7 +153,7 @@ impl<S: MachineState> StateMachine<S> {
     /// A machine in `initial`, which is entered now when `background` is
     /// given (the state's work needs somewhere to run).
     ///
-    /// A debug build writes what [`Self::check`] finds to standard error. It
+    /// A debug build writes what [`Self::check`] finds to the framework's log. It
     /// is not an error here, because a machine may be made in a later state
     /// (restored from storage, say) from which not every state is reachable:
     /// assert that `check` of the first state is empty in a test.

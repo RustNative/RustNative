@@ -42,7 +42,8 @@ pub struct RenderInfo {
     /// The component's key path.
     pub component: String,
     /// Why it rendered: `initial`, `event`, `message`, `props`,
-    /// `environment(<key>)`, `preference(<key>)`, `theme`, or `forced`.
+    /// `environment(<key>)`, `preference(<key>)`, `theme`, `store`, `failure`,
+    /// or `forced`.
     pub cause: String,
 }
 
