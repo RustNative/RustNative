@@ -375,6 +375,8 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   in a settings type's defaults counts as missing, not as `[redacted]`. The
   type is `rustnative_core::secret::Secret`; `config::Secret` is the same one.
 - `Chunks::send` is async (it was `send_async`).
+- `Jobs::run` leaves the jobs that are still due in the queue at shutdown. It
+  used to run them all first.
 - `TrafficSplitter` passes on neither the fields about one connection
   (`Connection`, what it names, `Upgrade`, …) nor what a client says of where
   it came from (`Forwarded`, `X-Forwarded-*`, `X-Real-IP`); it writes

@@ -79,7 +79,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::OptionalExtension as _;
 use rustnative_core::AppError;
@@ -1006,13 +1006,22 @@ impl Jobs {
     /// SQLite refused; the job being run is retried once its lease expires.
     pub async fn work_until_idle(&self) -> Result<(), DbError> {
         while self.work_one().await? {}
+        self.forget_done().await
+    }
+
+    /// Deletes the `done` rows past the retention window.
+    async fn forget_done(&self) -> Result<(), DbError> {
         let before = as_i64(self.now().saturating_sub(self.retain.as_secs()));
         let expired = "DELETE FROM _jobs WHERE status = 'done' AND finished_at <= ?1";
         self.db.write(move |connection| Ok(connection.execute(expired, [before])?)).await?;
         Ok(())
     }
 
-    /// Works until `shutdown`, polling every `interval` when idle. A
+    /// Works until `shutdown`, polling every `interval` when idle. The job
+    /// that runs at `shutdown` is finished; those still due stay queued
+    /// (migration, 2026-12: it went on until none was due). `done` rows past
+    /// the retention window are deleted at every poll, and while there is
+    /// always a job due, once every `interval` and at most once a second. A
     /// database error is reported on standard error, and the worker tries
     /// again after `interval`. Kinds of work that wait or are scheduled, and
     /// that this worker did not register, are named there once, at the start.
@@ -1030,9 +1039,29 @@ impl Jobs {
             }
         }
         let mut shutdown = std::pin::pin!(shutdown);
+        let report = |error: DbError| {
+            rustnative_core::log::error(&format!("rustnative-server: jobs: {error}"));
+        };
+        let mut idle = true;
+        let mut forgot = Instant::now();
         loop {
-            if let Err(error) = self.work_until_idle().await {
-                rustnative_core::log::error(&format!("rustnative-server: jobs: {error}"));
+            // Between two jobs, never in the middle of one. The task that
+            // sends the shutdown has its turn while a job is looked for.
+            tokio::select! {
+                biased;
+                () = &mut shutdown => return,
+                () = std::future::ready(()) => {}
+            }
+            if idle || forgot.elapsed() >= interval.max(Duration::from_secs(1)) {
+                forgot = Instant::now();
+                self.forget_done().await.unwrap_or_else(report);
+            }
+            idle = !self.work_one().await.unwrap_or_else(|error| {
+                report(error);
+                false
+            });
+            if !idle {
+                continue;
             }
             tokio::select! {
                 () = tokio::time::sleep(interval) => {}

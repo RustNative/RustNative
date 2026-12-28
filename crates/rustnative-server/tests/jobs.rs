@@ -1033,3 +1033,73 @@ async fn an_order_and_its_job_are_stored_together_or_not_at_all() {
     place("tea", true).await.unwrap();
     assert_eq!(stored(), (1, vec![r#"{"order":1}"#.to_owned()]));
 }
+
+static BUSY_RUNS: AtomicU32 = AtomicU32::new(0);
+static BUSY_ENOUGH: Semaphore = Semaphore::const_new(0);
+
+/// One of a queue that does not empty.
+#[derive(Serialize, Deserialize)]
+struct Busy;
+
+#[async_trait::async_trait]
+impl Job for Busy {
+    const KIND: &'static str = "busy";
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        if BUSY_RUNS.fetch_add(1, Ordering::SeqCst) == 74 {
+            BUSY_ENOUGH.add_permits(1);
+        }
+        Ok(())
+    }
+}
+
+// Review of server and sync, 15: `run` heard of `shutdown`, and deleted done
+// rows, only when no job was due.
+#[tokio::test]
+async fn a_worker_with_jobs_due_stops_at_shutdown_and_forgets_what_is_done() {
+    let db = Db::memory("jobs-busy", 2).unwrap();
+    let jobs = Jobs::new(db).unwrap().retain(Duration::ZERO).register::<Busy>();
+    for _ in 0..200 {
+        jobs.enqueue(&Busy, None).await.unwrap();
+    }
+    jobs.run(Duration::from_millis(5), async {
+        BUSY_ENOUGH.acquire().await.unwrap().forget();
+    })
+    .await;
+    assert_eq!(BUSY_RUNS.load(Ordering::SeqCst), 75, "the running job was finished, no other");
+    let left = jobs.inspect().unwrap();
+    let of = |status: &str| left.iter().filter(|job| job.status == status).count();
+    assert_eq!(of("queued"), 125, "the rest is still due");
+    // 75 jobs of 20 ms take over a second, so the rows were swept once.
+    assert!(of("done") < 75, "{} done rows kept", of("done"));
+}
+
+static QUICK_RUNS: AtomicU32 = AtomicU32::new(0);
+
+/// Waits for nothing.
+#[derive(Serialize, Deserialize)]
+struct Quick;
+
+#[async_trait::async_trait]
+impl Job for Quick {
+    const KIND: &'static str = "quick";
+    async fn run(&self, _: &JobContext) -> Result<(), rustnative_core::AppError> {
+        QUICK_RUNS.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn jobs_that_wait_for_nothing_leave_a_turn_to_who_sends_the_shutdown() {
+    let jobs = Jobs::new(Db::memory("jobs-quick", 2).unwrap()).unwrap().register::<Quick>();
+    for _ in 0..50 {
+        jobs.enqueue(&Quick, None).await.unwrap();
+    }
+    let (tell, told) = tokio::sync::oneshot::channel();
+    // On this thread's runtime, which has no other.
+    let sender = tokio::spawn(async move { tell.send(()) });
+    jobs.run(Duration::from_millis(5), async { told.await.unwrap() }).await;
+    sender.await.unwrap().unwrap();
+    let ran = QUICK_RUNS.load(Ordering::SeqCst);
+    assert!(ran < 50, "it heard of it only when no job was left");
+}
