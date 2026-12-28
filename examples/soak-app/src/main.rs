@@ -20,7 +20,8 @@
 //! - `sync`: three replicas writing and deleting random records of 200
 //!   and syncing through one server;
 //! - `durable`: the order workflow (`examples/workflow-crash`) started and
-//!   run to completion, again and again;
+//!   run to completion, again and again; its journal keeps what finished in
+//!   the last seconds, and its rows and its file stay within that;
 //! - `tui`: the to-do list (`examples/tui-demo`) on the synthetic terminal,
 //!   one session for the whole run, holding 20 tasks: each round adds a
 //!   task through the field and Ctrl+S, ticks it done, and removes it;
@@ -46,7 +47,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt as _, StreamExt as _};
 use rustnative_conformance::reference::{ReferenceScreen, Variant};
@@ -474,11 +475,78 @@ fn sync() {
     });
 }
 
+/// How long the `durable` scenario's journal keeps a finished workflow.
+const KEPT: Duration = Duration::from_secs(2);
+
+/// What the harness cannot see: the journal on disk.
+struct Journal {
+    db: Db,
+    path: String,
+    /// When the workflows finished that it may still hold.
+    finished: VecDeque<Instant>,
+    /// The most of them there have been: the file keeps the room they took.
+    most: u64,
+}
+
+impl Journal {
+    /// The rows of a workflow: its own, and one for each of its steps.
+    const ROWS: u64 = 4;
+    /// The room of one, in bytes: a page is more than its rows and their
+    /// entries in the indexes take.
+    const ROOM: u64 = 4096;
+    /// The room for the tables, and for SQLite's log, which is written back
+    /// each 4 MiB.
+    const BASE: u64 = 16 * 1024 * 1024;
+
+    /// Notes that a workflow finished.
+    fn note(&mut self) {
+        let now = Instant::now();
+        self.finished.push_back(now);
+        // As long again, for a run that is slow to delete them.
+        self.finished.retain(|finished| now.duration_since(*finished) <= 2 * KEPT);
+        let held = u64::try_from(self.finished.len()).unwrap_or(u64::MAX);
+        self.most = self.most.max(held);
+    }
+
+    /// Fails when the journal holds more than the workflows of the last
+    /// [`KEPT`], or takes more room than those need.
+    fn check(&self) {
+        let rows: i64 = self
+            .db
+            .get()
+            .or_fail("get a connection")
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM _workflows) + (SELECT COUNT(*) FROM _workflow_steps)
+                    + (SELECT COUNT(*) FROM _workflow_signals)
+                    + (SELECT COUNT(*) FROM _workflow_versions)",
+                [],
+                |row| row.get(0),
+            )
+            .or_fail("count the journal's rows");
+        let most = u64::try_from(self.finished.len()).unwrap_or(u64::MAX) * Self::ROWS;
+        if u64::try_from(rows).unwrap_or(0) > most {
+            fail("the journal", format!("holds {rows} rows, and may hold {most}"));
+        }
+        let size = |suffix| {
+            std::fs::metadata(format!("{}{suffix}", self.path)).map_or(0, |file| file.len())
+        };
+        let (bytes, most) = (size("") + size("-wal"), Self::BASE + self.most * Self::ROOM);
+        if bytes > most {
+            fail("the journal", format!("takes {bytes} bytes, and may take {most}"));
+        }
+    }
+}
+
 fn durable() {
-    let db = Db::open(&scratch_database("durable"), 1).or_fail("open the database");
+    let path = scratch_database("durable");
+    let db = Db::open(&path, 1).or_fail("open the database");
     workflow_crash::schema(&db.blocking_writer().or_fail("get a connection"))
         .or_fail("create the schema");
-    let engine = LocalEngine::new(db).or_fail("start the engine").register(workflow_crash::Fulfil);
+    let mut journal = Journal { db: db.clone(), path, finished: VecDeque::new(), most: 0 };
+    let engine = LocalEngine::new(db)
+        .or_fail("start the engine")
+        .retain(KEPT)
+        .register(workflow_crash::Fulfil);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -497,6 +565,16 @@ fn durable() {
             match engine.status(&id).or_fail("read a workflow's status") {
                 Some(Status::Completed(_)) => done(),
                 other => fail("a workflow", format!("ended {other:?}")),
+            }
+            // The application's own rows are its own to delete.
+            journal
+                .db
+                .write(|connection| Ok(connection.execute("DELETE FROM effects", [])?))
+                .await
+                .or_fail("delete the order's effects");
+            journal.note();
+            if order % 50 == 49 {
+                journal.check();
             }
         }
     });
