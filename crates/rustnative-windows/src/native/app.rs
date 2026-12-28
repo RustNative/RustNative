@@ -70,19 +70,32 @@ fn process_start() {
     }
 }
 
-pub(crate) fn run_application(
-    application: &mut Application,
+/// What [`prepare`] has ready for a run, and holds until its end.
+pub(crate) struct Ready {
+    _instance: Option<super::single_instance::Instance>,
+}
+
+/// Everything a start can be refused for, before `application` is changed or
+/// told anything: a refused one is handed back as it was. `None` if this
+/// launch is done, as the instance that runs has its `launch_url`.
+pub(crate) fn prepare(
+    application: &Application,
     app_id: Option<&str>,
-    launch_url: Option<String>,
-) -> Result<(), Error> {
+    launch_url: Option<&str>,
+) -> Result<Option<Ready>, Error> {
+    // From inside one of this backend's own callbacks, which hold the state
+    // a run needs.
+    if super::context::busy() {
+        return Err(Error::Reentered);
+    }
     // A single-instance application hands its launch URL to the running
     // instance, if there is one, instead of starting a second copy.
-    let _instance = match app_id {
+    let instance = match app_id {
         Some(app_id) => {
-            let url = launch_url.as_deref().unwrap_or_default();
+            let url = launch_url.unwrap_or_default();
             match super::single_instance::launch(app_id, url) {
                 Ok(super::single_instance::Launch::Instance(instance)) => Some(instance),
-                Ok(super::single_instance::Launch::HandedOver) => return Ok(()),
+                Ok(super::single_instance::Launch::HandedOver) => return Ok(None),
                 Err(error) => {
                     let limit = super::single_instance::UNATTENDED;
                     let name = super::single_instance::known_as(application, app_id);
@@ -96,8 +109,15 @@ pub(crate) fn run_application(
     process_start();
     rustnative_core::log::set_error_log(crate::crash::log);
     rustnative_core::dev::capture_panics();
-    let instance = module_instance();
-    register_window_classes(instance)?;
+    register_window_classes(module_instance())?;
+    Ok(Some(Ready { _instance: instance }))
+}
+
+pub(crate) fn run_application(
+    application: &mut Application,
+    _ready: Ready,
+    launch_url: Option<String>,
+) -> Result<(), Error> {
     rustnative_core::perf::mark(rustnative_core::perf::StartupPhase::RuntimeReady);
     // Declared before the registry so it is dropped after it: OLE must stay
     // initialized until every window has revoked its drop target.

@@ -9,11 +9,12 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use rustnative_conformance::host::{ConformanceHost, Driver, Means, Offer, Unsupported};
+use rustnative_conformance::refusal::a_refused_start_leaves_it_unstarted;
 use rustnative_core::{
     AccessibilityRole, AccessibleAction, Alignment, Application, CalendarDate, ColumnStyle,
     Component, ComponentContext, Composition, Event, KeyCode, KeyModifiers, LayoutDirection,
-    LayoutStyle, Lifecycle, MotionPreference, Node, NodeId, Overflow, Rect, ServiceError, Services,
-    Size, SizeMode, StateChange, StateStore, Window, WindowId,
+    LayoutStyle, Lifecycle, MotionPreference, Node, NodeId, Overflow, Platform as _, Rect,
+    ServiceError, Services, Size, SizeMode, StateChange, StateStore, Window, WindowId,
 };
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
@@ -1823,6 +1824,15 @@ impl ConformanceHost for AndroidHost {
             instrumentation,
         });
     }
+}
+
+pub(super) fn a_run_outside_an_activitys_start_gives_the_application_back(_: &Instrumentation) {
+    on_main(|| {
+        let refused = a_refused_start_leaves_it_unstarted(|application| {
+            crate::AndroidPlatform::new().run(application)
+        });
+        assert!(matches!(refused, crate::Error::NoActivity), "{refused:?}");
+    });
 }
 
 pub(super) fn the_shared_guarantee_suites_hold_on_android(instrumentation: &Instrumentation) {

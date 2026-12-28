@@ -35,8 +35,8 @@ impl Component for OpenLink {
 
 fn main() {
     let window = Window::new("Open link", Size::new(240, 120));
-    let mut application = Application::new(OpenLink::new(()), window);
-    if let Err(error) = HostPlatform::new().run(&mut application) {
+    let application = Application::new(OpenLink::new(()), window);
+    if let Err(error) = HostPlatform::new().run(application) {
         eprintln!("{error}");
     }
     std::process::exit(1);

@@ -499,7 +499,7 @@ mod tests {
                 "run" => {
                     // The run ends once its window is up.
                     post_quit(0);
-                    platform.run(&mut application).unwrap();
+                    platform.run(application).unwrap();
                 }
                 "a host's loop" => platform.with_external(&mut application, |_| ()).unwrap(),
                 "a host's window" => platform.embed(host.hwnd, &mut application, |_| ()).unwrap(),

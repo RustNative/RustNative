@@ -6,7 +6,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use rustnative_core::app_id::InvalidAppId;
-use rustnative_core::{Application, Platform, PlatformCapabilities, SystemClock};
+use rustnative_core::{Application, Platform, PlatformCapabilities, RunError, SystemClock};
 use rustnative_drawlist::GridMapping;
 
 use crate::color::DetectInput;
@@ -53,6 +53,12 @@ impl std::error::Error for TuiError {
     }
 }
 
+impl From<rustnative_core::RunError<Self>> for TuiError {
+    fn from(error: rustnative_core::RunError<Self>) -> Self {
+        error.into_error()
+    }
+}
+
 /// Runs an [`Application`] in the terminal the process was started in.
 ///
 /// ```no_run
@@ -71,8 +77,8 @@ impl std::error::Error for TuiError {
 ///
 /// let channel = rustnative_tui::Channel::new();
 /// let services = rustnative_tui::services("com.example.hello", "Hello", &channel)?;
-/// let mut application = Application::with_services(Hello, Window::new("Hello", Size::new(0, 0)), services);
-/// TuiPlatform::new().with_channel(channel).run(&mut application)?;
+/// let application = Application::with_services(Hello, Window::new("Hello", Size::new(0, 0)), services);
+/// TuiPlatform::new().with_channel(channel).run(application)?;
 /// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 ///
@@ -156,21 +162,26 @@ impl TuiPlatform {
 impl Platform for TuiPlatform {
     type Error = TuiError;
 
-    fn run(&mut self, application: &mut Application) -> Result<(), Self::Error> {
+    fn run(&mut self, mut application: Application) -> Result<(), RunError<Self::Error>> {
         rustnative_core::log::set_error_log(crate::guard::log);
-        let terminal = crate::term::open().map_err(TuiError::Terminal)?;
-        let adopted = application.take();
+        let terminal = match crate::term::open() {
+            Ok(terminal) => terminal,
+            Err(error) => return Err(RunError::refused(application, TuiError::Terminal(error))),
+        };
+        // Another host may have shown it: here nothing has the focus yet.
+        for window in application.window_ids() {
+            application.adopt_focus(window, None);
+        }
         let mut session = Session::new(
             terminal,
-            adopted,
+            application,
             Arc::new(SystemClock),
             self.config,
             Arc::clone(&self.channel),
         );
         // The session answers a panic by the application's policy itself.
         // One it cannot (in the answer, say) ends the run like any other
-        // failure: state saved, the terminal given back, the application
-        // returned to the caller.
+        // failure: state saved, the terminal given back.
         let ran = rustnative_core::panic::catch(false, || {
             session.start();
             while !session.is_finished() {
@@ -184,11 +195,12 @@ impl Platform for TuiPlatform {
         }
         let flushed = session.finish();
         let failure = session.take_failure();
+        // The terminal first: what the application says as it goes is seen.
         let Session { app, terminal, .. } = session;
         drop(terminal);
-        *application = app;
+        drop(app);
         let failure = match failure {
-            None => return flushed.map_err(TuiError::State),
+            None => return Ok(flushed.map_err(TuiError::State)?),
             Some(SessionError::Io(error)) => TuiError::Terminal(error),
             Some(SessionError::ComponentPanicked(message)) => TuiError::ComponentPanicked(message),
             Some(SessionError::Tree(error)) => TuiError::Tree(error),
@@ -200,7 +212,7 @@ impl Platform for TuiPlatform {
                 "rustnative-tui: the final state was not saved: {error}"
             ));
         }
-        Err(failure)
+        Err(failure.into())
     }
 
     /// What this terminal is known to realize before it is asked: the

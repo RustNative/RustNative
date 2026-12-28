@@ -1143,7 +1143,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         None,
     );
 
-    rustnative_host::run(&mut application, &identity)?;
+    rustnative_host::run(application, &identity)?;
 
     Ok(())
 }

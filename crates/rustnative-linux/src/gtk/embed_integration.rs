@@ -6,7 +6,10 @@
 use std::time::Duration;
 
 use gtk::prelude::*;
-use rustnative_core::{Application, Component, Event, Node, NodeId, Services, Size, Window};
+use rustnative_conformance::refusal::a_refused_start_leaves_it_unstarted;
+use rustnative_core::{
+    Application, Component, Event, Node, NodeId, Platform as _, Services, Size, Window,
+};
 
 use super::testing::{on_gtk, pump_for, pump_until};
 
@@ -209,10 +212,7 @@ fn a_panic_while_starting_lets_the_next_application_run() {
                     "external" => {
                         drop(crate::LinuxPlatform::new().with_external(&mut application, |_| ()));
                     }
-                    "run" => drop(rustnative_core::Platform::run(
-                        &mut crate::LinuxPlatform::new(),
-                        &mut application,
-                    )),
+                    "run" => drop(crate::LinuxPlatform::new().run(application)),
                     _ => {
                         // SAFETY: `application` outlives the harness, a
                         // temporary of this statement.
@@ -311,6 +311,11 @@ fn a_second_application_on_the_thread_is_refused() {
                 let refused = crate::LinuxPlatform::new().embed(&mut inner, |_| ());
                 let refused = refused.expect_err("one at a time").to_string();
                 assert!(refused.contains("already running"), "{refused}");
+                // `run` gives it back as it was.
+                let refused = a_refused_start_leaves_it_unstarted(|application| {
+                    crate::LinuxPlatform::new().run(application)
+                });
+                assert!(refused.to_string().contains("already running"), "{refused}");
                 assert!(!guest.finished(), "the first runs on");
             })
             .expect("external");

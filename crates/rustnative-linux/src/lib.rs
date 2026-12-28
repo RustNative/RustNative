@@ -32,10 +32,10 @@
 //! #     fn update(&mut self, _event: Event) {}
 //! # }
 //! fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let mut application =
+//!     let application =
 //!         Application::new(Greeter::new(()), Window::new("Greeter", Size::new(320, 200)));
 //!     // Blocks until the last window closes.
-//!     LinuxPlatform::new().run(&mut application)?;
+//!     LinuxPlatform::new().run(application)?;
 //!     Ok(())
 //! }
 //! ```
@@ -172,9 +172,9 @@ pub fn run_catalogue(
     first: &str,
 ) -> Result<(), Error> {
     use rustnative_core::Platform as _;
-    let mut application = rustnative_core::Application::new(
+    let application = rustnative_core::Application::new(
         rustnative_core::preview::Catalogue::open(previews, first),
         rustnative_core::Window::new("Previews", rustnative_core::Size::new(960, 640)),
     );
-    LinuxPlatform::new().run(&mut application)
+    Ok(LinuxPlatform::new().run(application)?)
 }

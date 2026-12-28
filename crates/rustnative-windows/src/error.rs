@@ -430,6 +430,12 @@ fn write_context(f: &mut fmt::Formatter<'_>, context: &NativeContext) -> fmt::Re
 
 impl std::error::Error for Error {}
 
+impl From<rustnative_core::RunError<Self>> for Error {
+    fn from(error: rustnative_core::RunError<Self>) -> Self {
+        error.into_error()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

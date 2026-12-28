@@ -13,6 +13,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use rustnative_conformance::refusal::a_refused_start_leaves_it_unstarted;
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Application, ColumnStyle, Component, Event, Lifecycle,
     Node, NodeId, PanicPolicy, Size, Window, WindowId,
@@ -1011,8 +1012,8 @@ fn a_run_reaches_its_loop(what: &str) {
     let timer = unsafe { SetTimer(std::ptr::null_mut(), 0, 20, Some(tick)) };
     assert_ne!(timer, 0, "SetTimer");
     let props = CountProps { clicks: Rc::default() };
-    let mut application = Application::new(Counter::new(props), counter_window("next"));
-    let ran = crate::WindowsPlatform::new().run(&mut application);
+    let application = Application::new(Counter::new(props), counter_window("next"));
+    let ran = crate::WindowsPlatform::new().run(application);
     // SAFETY: the thread timer made above.
     unsafe { KillTimer(std::ptr::null_mut(), timer) };
     assert!(ran.is_ok(), "{what}: {ran:?}");
@@ -1030,16 +1031,16 @@ fn a_run_reaches_its_loop(what: &str) {
 fn a_run_started_inside_a_callback_is_refused_and_leaves_its_queue_alone() {
     use rustnative_core::Platform as _;
     let _lock = super::harness::exclusive();
-    let props = CountProps { clicks: Rc::default() };
-    let mut application = Application::new(Counter::new(props), counter_window("inner"));
     let arrived = Rc::new(Cell::new(false));
-    let refused = super::context::exclusive(|| {
-        let arrived = arrived.clone();
-        super::context::when_free("test", std::ptr::null_mut(), move || arrived.set(true));
-        crate::WindowsPlatform::new().run(&mut application)
-    })
-    .expect("nothing held the state");
-    assert!(matches!(refused, Err(crate::Error::Reentered)), "{refused:?}");
+    let refused = a_refused_start_leaves_it_unstarted(|application| {
+        super::context::exclusive(|| {
+            let arrived = arrived.clone();
+            super::context::when_free("test", std::ptr::null_mut(), move || arrived.set(true));
+            crate::WindowsPlatform::new().run(application)
+        })
+        .expect("nothing held the state")
+    });
+    assert!(matches!(refused, crate::Error::Reentered), "{refused:?}");
     assert!(arrived.get(), "the refused run dropped the outer callback's queued work");
 }
 
@@ -1049,10 +1050,9 @@ fn a_run_or_guest_whose_first_render_panics_leaves_no_window_and_no_work_behind(
     use rustnative_core::Platform as _;
     let _lock = super::harness::exclusive();
 
-    let mut application = broken_application();
-    let failed = crate::WindowsPlatform::new().run(&mut application);
+    let application = broken_application();
+    let failed = crate::WindowsPlatform::new().run(application);
     assert!(failed.is_err(), "{failed:?}");
-    drop(application);
     no_primary_window_left("run");
     // Nothing queued during the failed start reached the application in
     // its teardown, to panic again and end the next run (re-review 2,

@@ -8,6 +8,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut application =
         Application::new(Gallery::new(()), Window::new("Rust Native gallery", Size::new(900, 720)));
     application.set_theme(gallery::theme());
-    HostPlatform::new().run(&mut application)?;
+    HostPlatform::new().run(application)?;
     Ok(())
 }

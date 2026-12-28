@@ -60,12 +60,12 @@ mod android {
     fn main() -> Result<(), Box<dyn std::error::Error>> {
         let services =
             Services::default().with_state_store(Arc::new(FileStateStore::for_application()?));
-        let mut application = Application::with_services(
+        let application = Application::with_services(
             super::Counter::new(()),
             Window::new("Embedded", Size::new(360, 400)),
             services,
         );
-        rustnative_android::AndroidPlatform::new().run(&mut application)?;
+        rustnative_android::AndroidPlatform::new().run(application)?;
         Ok(())
     }
 

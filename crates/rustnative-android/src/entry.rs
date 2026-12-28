@@ -5,9 +5,8 @@
 //! there as it does on a desktop. The application's portable `main` stays
 //! as it is everywhere else; `export_main!` exports the `JNI_OnLoad` that
 //! records it, and the launcher activity's creation runs it on the main
-//! thread. Its `AndroidPlatform::run` adopts the application
-//! (`Application::take`) and returns; the main looper drives it from then
-//! on.
+//! thread. Its `AndroidPlatform::run` keeps the application and returns; the
+//! main looper drives it from then on.
 
 use std::cell::RefCell;
 use std::sync::OnceLock;

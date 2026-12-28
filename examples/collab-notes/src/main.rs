@@ -50,12 +50,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let services = rustnative_host::services(&identity)?;
     let http = services.http().cloned().ok_or("this host has no HTTP service")?;
     let transport = Arc::new(HttpSync::new(http, "http://127.0.0.1:8090", Vec::new()));
-    let mut application = Application::with_services(
+    let application = Application::with_services(
         Editor::new(EditorProps { replica, doc: "shopping".into(), transport }),
         Window::new("Collaborative notes", Size::new(420, 320)),
         services,
     );
     // Each replica is its own instance: no single-instance hand-off.
-    rustnative_host::HostPlatform::new().run(&mut application)?;
+    rustnative_host::HostPlatform::new().run(application)?;
     Ok(())
 }

@@ -152,12 +152,12 @@ mod android {
             "Product services",
         )?;
         let services = rustnative_host::services(&identity)?.with_flags(Flags::new());
-        let mut application = Application::with_services(
+        let application = Application::with_services(
             super::Product::new(()),
             Window::new("Product services", Size::new(480, 320)),
             services,
         );
-        rustnative_host::run(&mut application, &identity)?;
+        rustnative_host::run(application, &identity)?;
         Ok(())
     }
 

@@ -44,9 +44,9 @@
 //! fn main() -> Result<(), Box<dyn std::error::Error>> {
 //!     let app = rustnative_host::AppIdentity::new("com.example.notes", "Notes")?;
 //!     let services = rustnative_host::services(&app)?;
-//!     let mut application =
+//!     let application =
 //!         Application::with_services(Notes, Window::new("Notes", Size::new(480, 320)), services);
-//!     rustnative_host::run(&mut application, &app)?;
+//!     rustnative_host::run(application, &app)?;
 //!     Ok(())
 //! }
 //! ```
@@ -80,7 +80,7 @@ use std::fmt;
 use std::sync::Arc;
 
 pub use rustnative_core::Platform;
-use rustnative_core::{Application, ServiceError, Services};
+use rustnative_core::{Application, RunError, ServiceError, Services};
 
 /// Who the application is: what single-instance hand-off, the state store's
 /// folder, the crash directory, secure storage, and notifications are keyed
@@ -199,11 +199,17 @@ impl fmt::Display for NoBackendError {
 
 impl std::error::Error for NoBackendError {}
 
+impl From<rustnative_core::RunError<Self>> for NoBackendError {
+    fn from(error: rustnative_core::RunError<Self>) -> Self {
+        error.into_error()
+    }
+}
+
 impl Platform for NoBackend {
     type Error = NoBackendError;
 
-    fn run(&mut self, _application: &mut Application) -> Result<(), Self::Error> {
-        Err(NoBackendError)
+    fn run(&mut self, application: Application) -> Result<(), RunError<Self::Error>> {
+        Err(RunError::refused(application, NoBackendError))
     }
 
     fn native_extension(&self) -> &dyn std::any::Any {
@@ -229,10 +235,12 @@ pub fn platform(app: &AppIdentity) -> HostPlatform {
 ///
 /// The backend failed to start or a component panicked under the
 /// terminating policy — or, on a target with no backend, [`NoBackendError`].
+/// A start that was refused gives the application back
+/// ([`RunError::Refused`]), for [`terminal`], say.
 pub fn run(
-    application: &mut Application,
+    application: Application,
     app: &AppIdentity,
-) -> Result<(), <HostPlatform as Platform>::Error> {
+) -> Result<(), RunError<<HostPlatform as Platform>::Error>> {
     platform(app).run(application)
 }
 

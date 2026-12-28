@@ -1,0 +1,10 @@
+error[E0382]: borrow of moved value: `application`
+  --> tests/ui/application_after_run.rs:10:13
+   |
+ 7 |     application: Application,
+   |     ----------- move occurs because `application` has type `Application`, which does not implement the `Copy` trait
+ 8 | ) -> Result<(), RunError<P::Error>> {
+ 9 |     platform.run(application)?;
+   |                  ----------- value moved here
+10 |     let _ = application.window_ids();
+   |             ^^^^^^^^^^^ value borrowed here after move

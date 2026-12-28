@@ -33,12 +33,12 @@
 //! #     fn update(&mut self, _event: Event) {}
 //! # }
 //! fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     let mut application =
+//!     let application =
 //!         Application::new(Greeter::new(()), Window::new("Greeter", Size::new(320, 200)));
 //!
 //!     // Blocks until the last window closes. A failure here carries the
 //!     // window and node it concerns — see [`Error`] and [`NativeContext`].
-//!     WindowsPlatform::new().run(&mut application)?;
+//!     WindowsPlatform::new().run(application)?;
 //!     Ok(())
 //! }
 //! ```
@@ -245,11 +245,11 @@ pub fn run_catalogue(
     first: &str,
 ) -> Result<(), Error> {
     use rustnative_core::Platform as _;
-    let mut application = rustnative_core::Application::new(
+    let application = rustnative_core::Application::new(
         rustnative_core::preview::Catalogue::open(previews, first),
         rustnative_core::Window::new("Previews", rustnative_core::Size::new(960, 640)),
     );
-    WindowsPlatform::new().run(&mut application)
+    Ok(WindowsPlatform::new().run(application)?)
 }
 
 /// The top-level `HWND` of window `id`, as an integer, if it is open on

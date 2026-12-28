@@ -15,11 +15,11 @@ fn main() {
         pseudo: arguments.iter().any(|argument| argument == "--pseudo"),
         right_to_left: arguments.iter().any(|argument| argument == "--rtl"),
     };
-    let mut application = Application::new(
+    let application = Application::new(
         ReferenceScreen::new(variant),
         Window::new("Reference application", Size::new(480, 600)),
     );
-    if let Err(error) = HostPlatform::new().run(&mut application) {
+    if let Err(error) = HostPlatform::new().run(application) {
         eprintln!("{error}");
         std::process::exit(1);
     }

@@ -5,8 +5,8 @@ use rustnative_core::{Application, Component, Platform, Size, Window};
 use rustnative_host::HostPlatform;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut application =
+    let application =
         Application::new(App::new(()), Window::new("Rust Native filter", Size::new(520, 640)));
-    HostPlatform::new().run(&mut application)?;
+    HostPlatform::new().run(application)?;
     Ok(())
 }

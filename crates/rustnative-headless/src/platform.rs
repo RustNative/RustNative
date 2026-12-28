@@ -6,7 +6,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use rustnative_core::{
-    Application, Capability, Platform, PlatformCapabilities, UnsupportedPlatform, WindowId,
+    Application, Capability, Platform, PlatformCapabilities, RunError, UnsupportedPlatform,
+    WindowId,
 };
 
 use crate::measure::HeadlessMeasurer;
@@ -35,14 +36,14 @@ use crate::tree::HeadlessTree;
 ///     fn update(&mut self, _event: Event) {}
 /// }
 ///
-/// let mut application = Application::new(Hello::new(()), Window::new("Hello", Size::new(200, 100)));
+/// let application = Application::new(Hello::new(()), Window::new("Hello", Size::new(200, 100)));
 /// let mut platform = HeadlessPlatform::new();
-/// platform.run(&mut application)?;
+/// platform.run(application)?;
 /// let tree = platform.realized(rustnative_core::WindowId::PRIMARY).expect("realized");
 /// assert!(tree.describe().contains("\"Hello\""));
 ///
 /// // The view, in markup:
-/// assert_eq!(rustnative_core::rsx! { <Label key="hello" text="Hello" /> }, application.view());
+/// assert_eq!(rustnative_core::rsx! { <Label key="hello" text="Hello" /> }, Hello.view());
 /// # Ok::<(), rustnative_core::UnsupportedPlatform>(())
 /// ```
 #[derive(Debug)]
@@ -131,10 +132,10 @@ impl Platform for HeadlessPlatform {
         Some(rustnative_style::HEADLESS_UNITS)
     }
 
-    fn run(&mut self, application: &mut Application) -> Result<(), Self::Error> {
+    fn run(&mut self, mut application: Application) -> Result<(), RunError<Self::Error>> {
         let _ = application.enable_inspection_from_env();
         application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());
-        self.realize(application);
+        self.realize(&application);
         // Quiet means no change delivered, ready tasks or not: a pump runs
         // passes within a budget (L3-F22), so a task still ready after it
         // is pumped again at once (M5), but a task that keeps waking itself
@@ -144,13 +145,13 @@ impl Platform for HeadlessPlatform {
         while quiet_since.elapsed() < self.idle_timeout {
             let inspected = application.poll_inspection(&crate::HeadlessInspect::new(&self.trees));
             if application.pump_tasks() || inspected {
-                self.realize(application);
+                self.realize(&application);
                 quiet_since = Instant::now();
             } else if !application.has_ready_tasks() {
                 std::thread::sleep(Duration::from_millis(1));
             }
         }
-        self.realize(application);
+        self.realize(&application);
         Ok(())
     }
 
@@ -204,7 +205,7 @@ mod tests {
     #[test]
     fn a_run_with_a_task_that_wakes_itself_ends_at_the_idle_timeout() {
         use rustnative_core::Component as _;
-        let mut application = Application::new(
+        let application = Application::new(
             Spinner::new(()),
             rustnative_core::Window::new("spinning", rustnative_core::Size::new(100, 100)),
         );
@@ -225,7 +226,7 @@ mod tests {
         });
         HeadlessPlatform::new()
             .with_idle_timeout(Duration::from_millis(50))
-            .run(&mut application)
+            .run(application)
             .expect("a headless run");
         let _sent = done.send(());
         assert!(started.elapsed() < Duration::from_secs(20));

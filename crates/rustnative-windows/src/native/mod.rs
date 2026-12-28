@@ -104,7 +104,7 @@ mod virtual_list_integration;
 pub(crate) mod win32;
 pub(crate) mod window_handles;
 
-pub(super) use app::run_application;
+pub(super) use app::{prepare, run_application};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::WM_APP;
 

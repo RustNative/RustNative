@@ -520,12 +520,12 @@ backend's whole set of services.
 ```rust
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = rustnative_host::AppIdentity::new("com.example.inbox", "Inbox")?;
-    let mut application = Application::with_services(
+    let application = Application::with_services(
         Inbox::new(()),
         Window::new("Inbox", Size::new(640, 480)),
         rustnative_host::services(&app)?,
     );
-    rustnative_host::run(&mut application, &app)?;
+    rustnative_host::run(application, &app)?;
     Ok(())
 }
 ```

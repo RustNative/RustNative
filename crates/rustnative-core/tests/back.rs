@@ -91,24 +91,3 @@ fn back_is_the_hosts_until_there_is_somewhere_to_go_back_to() {
     assert_eq!(label(&application, "depth"), "depth 1");
     assert!(!application.handles_back(WindowId::PRIMARY, None));
 }
-
-#[test]
-fn taking_an_application_leaves_an_empty_one_and_moves_every_window() {
-    let mut application =
-        Application::new(Screens::new(()), Window::new("Screens", Size::new(300, 200)));
-    application.dispatch(Event::Click { target: rustnative_core::NodeId::from_key("push") });
-    let mut adopted = application.take();
-    // L3-F14: what is left behind answers whatever an application is asked.
-    assert_eq!(application.window_ids(), [WindowId::PRIMARY]);
-    assert_eq!(application.window().title(), "");
-    assert_eq!(application.view().depth(), 1);
-    assert!(application.components().last_render_error().is_none());
-    assert!(!application.pump_tasks());
-    assert!(
-        !application.dispatch(Event::Click { target: rustnative_core::NodeId::from_key("push") })
-    );
-    // The taken application is the same one, state and all.
-    assert_eq!(label(&adopted, "depth"), "depth 2");
-    adopted.dispatch(Event::Click { target: rustnative_core::NodeId::from_key("push") });
-    assert_eq!(label(&adopted, "depth"), "depth 3");
-}

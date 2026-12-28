@@ -10,7 +10,7 @@
 //! change.
 
 #[cfg(target_os = "linux")]
-use rustnative_core::{Application, Capability};
+use rustnative_core::{Application, Capability, RunError};
 
 #[cfg(target_os = "linux")]
 use crate::Error;
@@ -40,10 +40,23 @@ impl ToolkitKind {
 /// What a toolkit implementation provides to the shared half.
 #[cfg(target_os = "linux")]
 pub(crate) trait Toolkit {
+    /// What [`Self::prepare`] has ready for a run, and holds until its end.
+    type Ready;
+
+    /// Everything a start can be refused for, before `application` is asked
+    /// or told anything: a refused one is handed back as it was. `None` if
+    /// this launch is done, as the instance that runs has its link.
+    fn prepare(
+        &self,
+        application: &Application,
+        options: &RunOptions,
+    ) -> Result<Option<Self::Ready>, Error>;
+
     /// Runs `application` until its last window closes.
     fn run(
         &self,
         application: &mut Application,
+        ready: Self::Ready,
         options: &RunOptions,
         session: &Session,
     ) -> Result<(), Error>;
@@ -77,11 +90,18 @@ fn implementation(kind: ToolkitKind) -> impl Toolkit {
 #[cfg(target_os = "linux")]
 pub(crate) fn run(
     kind: ToolkitKind,
-    application: &mut Application,
+    mut application: Application,
     options: &RunOptions,
     session: &Session,
-) -> Result<(), Error> {
-    implementation(kind).run(application, options, session)
+) -> Result<(), RunError<Error>> {
+    let toolkit = implementation(kind);
+    let ready = match toolkit.prepare(&application, options) {
+        Ok(Some(ready)) => ready,
+        Ok(None) => return Ok(()),
+        Err(error) => return Err(RunError::refused(application, error)),
+    };
+    application.set_environment(&rustnative_core::keys::CAPABILITIES, capabilities(kind, session));
+    Ok(toolkit.run(&mut application, ready, options, session)?)
 }
 
 /// Everything the backend realizes in `session` with `kind`: the shared

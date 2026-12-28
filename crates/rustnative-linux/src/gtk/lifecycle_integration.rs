@@ -789,7 +789,7 @@ fn a_termination_signal_ends_the_run_with_its_state_saved() {
     on_gtk(|| {
         let seen = Seen::default();
         let store = MemoryStateStore::new();
-        let mut application = draft(&seen, &store);
+        let application = draft(&seen, &store);
         glib::timeout_add_local_once(
             Duration::from_millis(300),
             crate::gtk::callbacks::callback!("test signal", None, || (), move || {
@@ -799,10 +799,9 @@ fn a_termination_signal_ends_the_run_with_its_state_saved() {
                 assert!(status.is_ok_and(|status| status.success()), "kill runs");
             }),
         );
-        crate::LinuxPlatform::new().run(&mut application).expect("the run ends cleanly");
+        crate::LinuxPlatform::new().run(application).expect("the run ends cleanly");
         assert_eq!(*seen.borrow(), [Lifecycle::Terminating], "told once");
         assert_eq!(saved(&store).as_deref(), Some("1"), "what it saved in answer is kept");
-        assert_eq!(application.window_ids(), [WindowId::PRIMARY]);
     });
 }
 
@@ -894,7 +893,10 @@ fn the_link_an_application_is_launched_with_is_shown_in_its_window() {
             app_id: None,
         };
         let session = crate::desktop::Session::detect();
-        super::app::run_application(&mut application, &options, &session)
+        let ready = super::app::prepare(&application, &options)
+            .expect("a start with nothing in its way")
+            .expect("no other instance to hand the link to");
+        super::app::run_application(&mut application, ready, &options, &session)
             .expect("the run ends cleanly");
         assert_eq!(shown.borrow().as_deref(), Some("notes://open/42"));
     });
@@ -949,7 +951,7 @@ fn writes_until_it_ends() {
     let directory = std::env::var("RUSTNATIVE_STUCK_STORE").expect("a directory");
     let store = crate::FileStateStore::in_directory(directory).expect("a store");
     let seen = Seen::default();
-    let mut application = Application::with_services(
+    let application = Application::with_services(
         Draft::new(Rc::clone(&seen)),
         Window::new("Draft", Size::new(200, 120)),
         Services::default().with_state_store(Arc::new(store)),
@@ -972,7 +974,7 @@ fn writes_until_it_ends() {
             }
         ),
     );
-    crate::LinuxPlatform::new().run(&mut application).expect("the run ends cleanly");
+    crate::LinuxPlatform::new().run(application).expect("the run ends cleanly");
     println!("ended: {:?}", seen.borrow());
 }
 
@@ -993,7 +995,7 @@ fn child_runs_an_application_that_gets_stuck() {
             },
             _ => || (),
         };
-        let mut application =
+        let application =
             Application::new(Stuck::new(at_the_end), Window::new("Stuck", Size::new(200, 120)));
         glib::timeout_add_local_once(
             Duration::from_millis(200),
@@ -1004,7 +1006,7 @@ fn child_runs_an_application_that_gets_stuck() {
                 println!("running");
             }),
         );
-        crate::LinuxPlatform::new().run(&mut application).expect("the run ends cleanly");
+        crate::LinuxPlatform::new().run(application).expect("the run ends cleanly");
     });
 }
 

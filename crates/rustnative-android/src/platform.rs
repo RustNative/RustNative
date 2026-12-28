@@ -1,7 +1,7 @@
 //! The `Platform` entry point this backend exposes to `rustnative_core`.
 
 use rustnative_core::app_id::InvalidAppId;
-use rustnative_core::{Application, Platform, PlatformCapabilities};
+use rustnative_core::{Application, Platform, PlatformCapabilities, RunError};
 
 use crate::Error;
 
@@ -11,13 +11,11 @@ use crate::Error;
 ///
 /// Android owns the main thread's loop, so `run` does not block: called
 /// from the application's `main` — which `export_main!` exports for the
-/// launcher activity to start — it **adopts** the application (it moves it
-/// out of the caller's binding, leaving an empty one behind:
-/// `Application::take`), shows its primary window in the activity, and
-/// returns `Ok(())`. From then on the main looper drives the application
-/// until its primary activity finishes; it outlives configuration changes
-/// and activity recreation. Called anywhere else, `run` returns
-/// [`Error::NoActivity`].
+/// launcher activity to start — it keeps the application, shows its primary
+/// window in the activity, and returns `Ok(())`. From then on the main
+/// looper drives the application until its primary activity finishes; it
+/// outlives configuration changes and activity recreation. Called anywhere
+/// else, `run` refuses with [`Error::NoActivity`].
 #[derive(Debug, Default, Clone)]
 pub struct AndroidPlatform {
     app_id: Option<String>,
@@ -56,12 +54,18 @@ impl AndroidPlatform {
 impl Platform for AndroidPlatform {
     type Error = Error;
 
-    fn run(&mut self, application: &mut Application) -> Result<(), Self::Error> {
+    fn run(&mut self, mut application: Application) -> Result<(), RunError<Self::Error>> {
         use rustnative_core::WindowId;
-        let pending = crate::entry::take_pending().ok_or(Error::NoActivity)?;
+        let Some(pending) = crate::entry::take_pending() else {
+            return Err(RunError::refused(application, Error::NoActivity));
+        };
         rustnative_core::perf::mark(rustnative_core::perf::StartupPhase::RuntimeReady);
-        crate::inspect::enable_from_intent(application, pending.intent.as_ref());
-        let backend = crate::backend::Backend::start(application.take());
+        crate::inspect::enable_from_intent(&mut application, pending.intent.as_ref());
+        // Another host may have shown it: here nothing has the focus yet.
+        for window in application.window_ids() {
+            application.adopt_focus(window, None);
+        }
+        let backend = crate::backend::Backend::start(application);
         let attached = backend.guarded(WindowId::PRIMARY, |registry| {
             registry.attach_activity(
                 WindowId::PRIMARY,
@@ -74,7 +78,7 @@ impl Platform for AndroidPlatform {
         crate::entry::deliver_early();
         backend.drain();
         if let Some(error) = backend.take_error() {
-            return Err(error);
+            return Err(error.into());
         }
         if attached.is_some() {
             rustnative_core::perf::mark(rustnative_core::perf::StartupPhase::FirstFrame);
@@ -110,8 +114,8 @@ impl Platform for AndroidPlatform {
 impl Platform for AndroidPlatform {
     type Error = Error;
 
-    fn run(&mut self, _application: &mut Application) -> Result<(), Self::Error> {
-        Err(Error::UnsupportedHost)
+    fn run(&mut self, application: Application) -> Result<(), RunError<Self::Error>> {
+        Err(RunError::refused(application, Error::UnsupportedHost))
     }
 
     fn style_capabilities(&self) -> rustnative_core::StyleCapabilities {
@@ -128,5 +132,20 @@ impl Platform for AndroidPlatform {
 
     fn native_extension(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(all(test, not(target_os = "android")))]
+mod tests {
+    use rustnative_conformance::refusal::a_refused_start_leaves_it_unstarted;
+
+    use super::*;
+
+    #[test]
+    fn a_start_on_another_system_gives_the_application_back() {
+        let refused = a_refused_start_leaves_it_unstarted(|application| {
+            AndroidPlatform::new().run(application)
+        });
+        assert!(matches!(refused, Error::UnsupportedHost), "{refused:?}");
     }
 }

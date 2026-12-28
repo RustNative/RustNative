@@ -2,7 +2,7 @@
 //! back into a live reference — the GTK counterpart of
 //! `rustnative_windows`'s `native::context`, with the same invariant:
 //!
-//! 1. `LinuxPlatform::run` takes `&mut Application` and does not return
+//! 1. `LinuxPlatform::run` owns the `Application` and does not return
 //!    until the main loop has ended, so the `Application` outlives every
 //!    window, every widget callback, and every queued work item that runs
 //!    while the loop does.

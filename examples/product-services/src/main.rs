@@ -12,11 +12,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let identity =
         rustnative_host::AppIdentity::new("dev.rustnative.product-services", "Product services")?;
     let services = rustnative_host::services(&identity)?.with_flags(Flags::new());
-    let mut application = Application::with_services(
+    let application = Application::with_services(
         Product::new(()),
         Window::new("Product services", Size::new(480, 320)),
         services,
     );
-    rustnative_host::run(&mut application, &identity)?;
+    rustnative_host::run(application, &identity)?;
     Ok(())
 }

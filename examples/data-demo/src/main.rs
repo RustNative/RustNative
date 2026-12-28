@@ -14,11 +14,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // mutations survive a restart — with the in-process server as HTTP.
     let identity = rustnative_host::AppIdentity::new("RustNative.DataDemo", "Rust Native data")?;
     let services = rustnative_host::services(&identity)?.with_http(Arc::new(server.clone()));
-    let mut application = Application::with_services(
+    let application = Application::with_services(
         Board::new(server),
         Window::new("Rust Native data", Size::new(560, 520)),
         services,
     );
-    rustnative_host::run(&mut application, &identity)?;
+    rustnative_host::run(application, &identity)?;
     Ok(())
 }

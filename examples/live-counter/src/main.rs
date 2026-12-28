@@ -35,8 +35,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // The connection is kept up on the runtime's threads.
     let _inside = runtime.enter();
     let client = LiveClient::connect("ws://127.0.0.1:8095");
-    let mut application =
+    let application =
         Application::new(RemoteView::new(client), Window::new("Live counter", Size::new(360, 240)));
-    HostPlatform::new().run(&mut application)?;
+    HostPlatform::new().run(application)?;
     Ok(())
 }

@@ -35,6 +35,9 @@
 //! - **host keys** ([`host_keys`]) — every environment key a backend's host
 //!   feeds, seen by a component in one of its real windows; on the headless
 //!   backend in `tests/host_keys.rs`;
+//! - **a refused start** ([`refusal`]) — an application a backend cannot
+//!   start is given back unstarted, and runs on another; called by each
+//!   backend's own test of a start it refuses;
 //! - **service contracts** ([`services`]) — what every implementation of a
 //!   core service promises, run against the core's fakes in
 //!   `tests/services_fake.rs`;
@@ -138,6 +141,7 @@ pub mod macro_cases;
 pub mod mutants;
 pub mod nests;
 pub mod reference;
+pub mod refusal;
 pub mod services;
 pub mod suites;
 pub mod syntax;

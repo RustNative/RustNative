@@ -387,11 +387,17 @@ fn cycles() {
         let quits = cycle % 2 == 0;
         let fault = if quits { Fault::Quit } else { Fault::Duplicate };
         let root = Probe { fault, ..Probe::new(()) };
-        let mut application = Application::new(root, Window::new("Probe", Size::new(0, 0)));
-        let ended = TuiPlatform::new().run(&mut application);
+        let application = Application::new(root, Window::new("Probe", Size::new(0, 0)));
+        let ended = TuiPlatform::new().run(application);
         let as_asked = match &ended {
             Ok(()) => quits,
-            Err(error) => !quits && matches!(error, rustnative_tui::TuiError::Tree(_)),
+            Err(error) => {
+                !quits
+                    && matches!(
+                        error,
+                        rustnative_core::RunError::Failed(rustnative_tui::TuiError::Tree(_))
+                    )
+            }
         };
         assert!(as_asked, "run {cycle}: {ended:?}");
         assert_eq!(terminal_state(), state, "the mode is back after run {cycle}");
@@ -576,9 +582,8 @@ fn child() {
         // A program that hands the terminal to a screen, takes it back,
         // and hands it over again. The first outcome joins the last line:
         // ConPTY repaints over anything printed between the two.
-        let mut application =
-            Application::new(Probe::new(()), Window::new("Probe", Size::new(0, 0)));
-        first = TuiPlatform::new().run(&mut application);
+        let application = Application::new(Probe::new(()), Window::new("Probe", Size::new(0, 0)));
+        first = TuiPlatform::new().run(application);
     }
     let window = Window::new("Probe", Size::new(0, 0));
     let mut application = match scenario.as_str() {
@@ -599,7 +604,7 @@ fn child() {
     if scenario == "contained" {
         application.set_panic_policy(PanicPolicy::ReportAndContinue);
     }
-    let outcome = first.and(TuiPlatform::new().run(&mut application));
+    let outcome = first.and(TuiPlatform::new().run(application));
     println!("AFTER {}", terminal_state());
     match outcome {
         Ok(()) => println!("RESULT ok"),

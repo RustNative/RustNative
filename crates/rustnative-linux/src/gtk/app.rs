@@ -8,7 +8,7 @@ use rustnative_core::Application;
 use super::backend::Backend;
 use crate::Error;
 use crate::desktop::Session;
-use crate::desktop::single_instance::{Launch, launch, launch_token};
+use crate::desktop::single_instance::{Instance, Launch, launch, launch_token};
 use crate::toolkit::RunOptions;
 
 /// Initializes GTK on this thread, answering a missing display server as
@@ -58,16 +58,23 @@ fn tell_the_person(name: &str) {
     drop(gtk::glib::MainContext::default().block_on(closed));
 }
 
-pub(crate) fn run_application(
-    application: &mut Application,
+/// What [`prepare`] has ready for a run, and holds until its end.
+pub(crate) struct Ready {
+    _instance: Option<Instance>,
+}
+
+/// Everything a start can be refused for, before `application` is asked or
+/// told anything: a refused one is handed back as it was. `None` if this
+/// launch is done, as the instance that runs has its link.
+pub(crate) fn prepare(
+    application: &Application,
     options: &RunOptions,
-    _session: &Session,
-) -> Result<(), Error> {
+) -> Result<Option<Ready>, Error> {
     init()?;
     refuse_nested()?;
     // The id names the application to the desktop: its Wayland app id and
     // X11 class (which match it to its desktop entry), and its one instance.
-    let mut _instance = None;
+    let mut instance = None;
     if let Some(app_id) = options.app_id.as_deref() {
         gtk::glib::set_prgname(Some(app_id));
         let activated = |activation: crate::desktop::single_instance::Activation| {
@@ -86,16 +93,25 @@ pub(crate) fn run_application(
         };
         let url = options.launch_url.as_deref();
         match launch(app_id, url, launch_token().as_deref(), activated) {
-            Ok(Launch::Run(instance)) => _instance = instance,
+            Ok(Launch::Run(of_this_process)) => instance = of_this_process,
             // Another instance runs: it got this launch's link (or just
             // comes forward) and this one ends.
-            Ok(Launch::HandedOver) => return Ok(()),
+            Ok(Launch::HandedOver) => return Ok(None),
             Err(error) => {
                 tell_the_person(known_as(application, app_id));
                 return Err(error);
             }
         }
     }
+    Ok(Some(Ready { _instance: instance }))
+}
+
+pub(crate) fn run_application(
+    application: &mut Application,
+    _ready: Ready,
+    options: &RunOptions,
+    _session: &Session,
+) -> Result<(), Error> {
     rustnative_core::dev::capture_panics();
     rustnative_core::perf::mark(rustnative_core::perf::StartupPhase::RuntimeReady);
 

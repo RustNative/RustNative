@@ -36,7 +36,7 @@
 //! structure, which is why they can be stated once here instead of at every
 //! call site:
 //!
-//! 1. `WindowsPlatform::run` takes `&mut Application` and does not return
+//! 1. `WindowsPlatform::run` owns the `Application` and does not return
 //!    until the message loop has exited, so the `Application` outlives
 //!    every `Runtime`, every native window, and every message dispatched
 //!    to one.

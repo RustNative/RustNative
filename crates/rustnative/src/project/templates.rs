@@ -86,7 +86,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             rustnative_host::terminal_services(&identity, &platform)?,
         );
         application.set_theme(rustnative_core::app_theme!());
-        platform.run(&mut application)?;
+        platform.run(application)?;
         return Ok(());
     }
     let mut application = Application::with_services(
@@ -96,7 +96,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     // The theme `app.css` describes, compiled by the build script.
     application.set_theme(rustnative_core::app_theme!());
-    rustnative_host::run(&mut application, &identity)?;
+    rustnative_host::run(application, &identity)?;
     Ok(())
 }
 
@@ -241,7 +241,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             rustnative_host::terminal_services(&identity, &platform)?,
         );
         application.set_theme(rustnative_core::app_theme!());
-        platform.run(&mut application)?;
+        platform.run(application)?;
         return Ok(());
     }
     let mut application = Application::with_services(
@@ -251,7 +251,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     );
     // The theme `app.css` describes, compiled by the build script.
     application.set_theme(rustnative_core::app_theme!());
-    rustnative_host::run(&mut application, &identity)?;
+    rustnative_host::run(application, &identity)?;
     Ok(())
 }
 

@@ -1,7 +1,7 @@
 //! The `Platform` entry point this backend exposes to `rustnative_core`.
 
 use rustnative_core::app_id::InvalidAppId;
-use rustnative_core::{Application, Platform, PlatformCapabilities};
+use rustnative_core::{Application, Platform, PlatformCapabilities, RunError};
 
 use crate::Error;
 use crate::desktop::Session;
@@ -124,7 +124,7 @@ impl LinuxPlatform {
     /// second launch does not open a second copy: it hands the URL it was
     /// launched with to the running instance as
     /// [`rustnative_core::Event::DeepLink`] and exits. If that instance does
-    /// not answer, the launch says so in a dialog and `run` fails with
+    /// not answer, the launch says so in a dialog and `run` refuses with
     /// [`Error::InstanceNotAnswering`].
     ///
     /// # Errors
@@ -167,12 +167,11 @@ impl LinuxPlatform {
 impl Platform for LinuxPlatform {
     type Error = Error;
 
-    fn run(&mut self, application: &mut Application) -> Result<(), Self::Error> {
+    fn run(&mut self, application: Application) -> Result<(), RunError<Self::Error>> {
         let options = crate::toolkit::RunOptions {
             launch_url: crate::toolkit::launch_url(std::env::args_os()),
             app_id: self.app_id.clone(),
         };
-        application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());
         crate::toolkit::run(self.toolkit, application, &options, &Session::detect())
     }
 
@@ -197,8 +196,8 @@ impl Platform for LinuxPlatform {
 impl Platform for LinuxPlatform {
     type Error = Error;
 
-    fn run(&mut self, _application: &mut Application) -> Result<(), Self::Error> {
-        Err(Error::UnsupportedHost)
+    fn run(&mut self, application: Application) -> Result<(), RunError<Self::Error>> {
+        Err(RunError::refused(application, Error::UnsupportedHost))
     }
 
     // The tables describe the backend, not the machine compiling it: a
@@ -233,5 +232,15 @@ mod tests {
         }
         let platform = LinuxPlatform::new().with_app_id("com.example.notes").unwrap();
         assert_eq!(platform.app_id(), Some("com.example.notes"));
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    #[test]
+    fn a_start_on_another_system_gives_the_application_back() {
+        let refused =
+            rustnative_conformance::refusal::a_refused_start_leaves_it_unstarted(|application| {
+                LinuxPlatform::new().run(application)
+            });
+        assert!(matches!(refused, Error::UnsupportedHost), "{refused:?}");
     }
 }

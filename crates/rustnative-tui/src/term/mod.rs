@@ -331,7 +331,11 @@ pub fn open() -> io::Result<ProcessTerminal> {
 mod tests {
     use std::sync::mpsc;
 
+    use rustnative_conformance::refusal::a_refused_start_leaves_it_unstarted;
+    use rustnative_core::Platform as _;
+
     use super::*;
+    use crate::{TuiError, TuiPlatform};
 
     // The review of L6-F1's repair: taken again beside a thread that was still
     // giving it back, the terminal got the old mode last, and looked taken.
@@ -365,5 +369,14 @@ mod tests {
             was_taken.recv().unwrap();
         });
         assert!(hold.armed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn a_run_that_gets_no_terminal_gives_the_application_back() {
+        let _held = Claim::take().expect("no other test here opens the terminal");
+        let refused =
+            a_refused_start_leaves_it_unstarted(|application| TuiPlatform::new().run(application));
+        let TuiError::Terminal(error) = refused else { panic!("{refused:?}") };
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
     }
 }

@@ -790,8 +790,8 @@ mod tests {
     /// A launch of `app_id` that must fail because the running one does not
     /// answer.
     fn launch_that_fails(app_id: &str) {
-        let mut application = application(&title_of(app_id));
-        let ended = crate::native::run_application(&mut application, Some(app_id), None);
+        let application = application(&title_of(app_id));
+        let ended = crate::native::prepare(&application, Some(app_id), None).map(drop);
         assert!(
             matches!(&ended, Err(crate::Error::InstanceNotAnswering { app_id: of }) if of == app_id),
             "{ended:?}"

@@ -40,30 +40,6 @@ struct WindowEntry {
 /// opens more like itself would never stop.
 const WINDOWS_AT_ONCE: usize = 64;
 
-/// The root of what [`Application::take`] leaves behind: nothing.
-struct Vacant;
-
-impl Component for Vacant {
-    type Props = ();
-    type Message = ();
-
-    fn new((): ()) -> Self {
-        Self
-    }
-
-    fn props(&self) -> &() {
-        &()
-    }
-
-    fn set_props(&mut self, (): ()) {}
-
-    fn view(&self) -> Node {
-        Node::column("vacant", [])
-    }
-
-    fn update(&mut self, _: Event) {}
-}
-
 /// Owns every open window's component tree and routes events, task
 /// completions, and deferred window-open/close requests between them.
 ///
@@ -112,7 +88,7 @@ impl Component for Vacant {
 /// assert_eq!(application.window_ids(), vec![WindowId::PRIMARY]);
 /// ```
 ///
-/// A platform backend takes it from here: `WindowsPlatform::run(&mut application)`
+/// A platform backend takes it from here: `WindowsPlatform::run(application)`
 /// creates the native windows, runs the message loop, and feeds real input
 /// back through `dispatch_to_window`.
 pub struct Application {
@@ -323,45 +299,6 @@ impl Application {
         // entry is installed.
         application.apply_queued_window_commands();
         application
-    }
-
-    /// Moves the application out, leaving an empty one in its place.
-    ///
-    /// For a host whose loop the application cannot block in: Android's
-    /// main thread belongs to the host's own loop, so its backend's
-    /// `Platform::run` adopts the application it was handed and returns,
-    /// and the host's loop drives it from then on. What is left behind is
-    /// an application like any other, with default services and one window
-    /// that shows nothing, so nothing that can be asked of an application
-    /// fails on it; dropping it does nothing.
-    ///
-    /// ```
-    /// use rustnative_core::{Application, Component, Event, Node, Size, Window};
-    /// # struct Root;
-    /// # impl Component for Root {
-    /// #     type Props = ();
-    /// #     type Message = ();
-    /// #     fn new((): Self::Props) -> Self { Self }
-    /// #     fn props(&self) -> &Self::Props { &() }
-    /// #     fn set_props(&mut self, (): Self::Props) {}
-    /// #     fn view(&self) -> Node { Node::label("greeting", "Hello") }
-    /// #     fn update(&mut self, _event: Event) {}
-    /// # }
-    /// let mut application = Application::new(Root, Window::new("Root", Size::new(320, 200)));
-    /// let adopted = application.take();
-    /// assert_eq!(adopted.window_ids().len(), 1);
-    /// assert_eq!(application.window().title(), "");
-    /// assert_eq!(application.view().depth(), 1);
-    /// ```
-    #[must_use]
-    pub fn take(&mut self) -> Self {
-        let vacant = Self::new(Vacant, Window::new("", crate::layout::Size::new(0, 0)));
-        let mut taken = std::mem::replace(self, vacant);
-        // The host it is taken to starts with nothing focused.
-        for window in taken.window_ids() {
-            taken.adopt_focus(window, None);
-        }
-        taken
     }
 
     /// Tells window `id` which of its nodes has the focus, as a host shows

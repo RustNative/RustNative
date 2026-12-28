@@ -193,9 +193,9 @@ pub fn main() {
         }
         return;
     }
-    let mut application =
+    let application =
         Application::new(Planner::new(()), Window::new("Planner", Size::new(480, 480)));
-    if let Err(error) = WindowsPlatform::new().run(&mut application) {
+    if let Err(error) = WindowsPlatform::new().run(application) {
         eprintln!("{error}");
         std::process::exit(1);
     }

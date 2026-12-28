@@ -26,9 +26,9 @@ use rustnative_tui::{Channel, TuiPlatform};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let channel = Channel::new();
     let services = rustnative_tui::services("com.example.todo", "To do", &channel)?;
-    let mut application =
+    let application =
         Application::with_services(Todo::new(()), Window::new("To do", Size::new(0, 0)), services);
-    TuiPlatform::new().with_channel(channel).run(&mut application)?;
+    TuiPlatform::new().with_channel(channel).run(application)?;
     Ok(())
 }
 ```
@@ -388,7 +388,8 @@ another terminal, and the application runs in it unchanged (verified in
 tmux). Both directions are answered as the host permitting neither.
 Incremental adoption works at the process level instead: a terminal program
 can hand the terminal to a Rust Native screen and take it back
-(`rustnative_tui::guard::restore`, then a new `TuiPlatform::run`).
+(`rustnative_tui::guard::restore`, then `TuiPlatform::run` with a new
+application: one that ran is gone).
 
 ## Inspection and the development loop
 

@@ -168,6 +168,10 @@ const TESTS: &[(&str, Test)] = &[
         realization::churn_returns_the_census_to_its_baseline,
     ),
     (
+        "realization::a_run_outside_an_activitys_start_gives_the_application_back",
+        realization::a_run_outside_an_activitys_start_gives_the_application_back,
+    ),
+    (
         "realization::the_shared_guarantee_suites_hold_on_android",
         realization::the_shared_guarantee_suites_hold_on_android,
     ),

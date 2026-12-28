@@ -89,11 +89,11 @@
 //! #     fn view(&self) -> Node { Node::label("greeting", "Hello") }
 //! #     fn update(&mut self, _event: Event) {}
 //! # }
-//! # fn run<P: Platform>(platform: &mut P) -> Result<(), P::Error> {
-//! let mut application =
+//! # fn run<P: Platform>(platform: &mut P) -> Result<(), rustnative_core::RunError<P::Error>> {
+//! let application =
 //!     Application::new(Greeter::new(()), Window::new("Greeter", Size::new(320, 200)));
-//! // e.g. `rustnative_windows::WindowsPlatform::new().run(&mut application)?;`
-//! platform.run(&mut application)?;
+//! // e.g. `rustnative_windows::WindowsPlatform::new().run(application)?;`
+//! platform.run(application)?;
 //! # Ok(())
 //! # }
 //! ```
@@ -312,9 +312,8 @@
 //!   so, and `HeadlessApp::settle` panics on it, naming the components.
 //! - **`ComponentContext::callback`** takes its message type from the
 //!   component: drop the turbofish.
-//! - **Closing the last window** through `Application::take` leaves one
-//!   window with nothing in it. One transaction opens at most 64 windows,
-//!   those that opened windows open included; the rest are refused with
+//! - **One transaction opens at most 64 windows**, those that opened
+//!   windows open included; the rest are refused with
 //!   `RenderError::TooManyWindows`.
 //! - **The motion preference** is the environment's `REDUCED_MOTION` and
 //!   nothing else: `ComponentTree::motion_preference` and
@@ -369,8 +368,7 @@
 //! - **Composition needs the focus**: a step for a node that does not have
 //!   it is dropped. A host that puts a tree behind UI that is there already
 //!   calls `ComponentTree::adopt_focus` or `Application::adopt_focus`; a test
-//!   that composes sends `Event::FocusGained` first. An application moved
-//!   with `Application::take` has nothing focused.
+//!   that composes sends `Event::FocusGained` first.
 //! - **The inspector** closes a connection that has not presented the token
 //!   within the handshake's one deadline, sends an empty line first, or
 //!   whose first line is over `inspect::MAX_FIRST_LINE`: send a short
@@ -698,6 +696,30 @@
 //!   has each one's locale, line and message. A line that does not parse is
 //!   shown as `pl.ftl:3: …`, as the other problems were, not `pl.ftl line 3: …`,
 //!   and two catalogues for one locale as `pl.ftl: two catalogues …`.
+//!
+//! # Migration notes (2026-12, `U51`): a run owns its application
+//!
+//! [`Platform::run`] takes the application itself and not a borrow of it:
+//!
+//! - **An application** writes `platform.run(application)?`, and most often
+//!   `let application` without the `mut`. `?` goes on as it did into
+//!   `Box<dyn Error>` and into the backend's own error. `Box<dyn Error +
+//!   Send + Sync>` takes the latter alone, as an application stays on its
+//!   thread: `.map_err(RunError::into_error)?`.
+//! - **After a run** the application is gone, on every backend. On Android
+//!   an empty one was left in its place, on others one whose windows were
+//!   closed. Who needs it afterwards runs the loop: `with_external` on
+//!   Windows and Linux, `Session` in a terminal, `HeadlessApp` in a test.
+//! - **A `match` on the error** goes by [`RunError::error`] or `into_error`.
+//!   [`RunError::Refused`] has the application, for another platform.
+//! - **A backend of your own** changes two things: `run`'s signature, and
+//!   each `return Err(..)` for a start it refuses, which becomes
+//!   `Err(RunError::refused(application, error))`. A `?` on its own error
+//!   stays, and says that the application had begun. Implement
+//!   `From<RunError<Self>>` for the error where callers use `?` into it.
+//! - **`Application::take`** is gone. A backend that keeps the application
+//!   has it already; one that shows it where another host may have had it
+//!   calls [`Application::adopt_focus`] with `None` for each window.
 //!
 //! # Migration note (2026-12, what a parent sets on a child)
 //!
@@ -1043,7 +1065,7 @@ pub use node::{
 pub use panic::{PanicAction, PanicPolicy, PanicReport};
 pub use permission::{FixedPermissions, Permission, PermissionService, PermissionState};
 pub use persistence::{MemoryStateStore, Persisted, StateChange, StateStore};
-pub use platform::{Platform, UnsupportedPlatform};
+pub use platform::{Platform, RunError, UnsupportedPlatform};
 pub use reconcile::{FocusPlace, TreeDiff, TreeNode, TreeOp, TreeSnapshot};
 #[cfg(feature = "threads")]
 pub use scheduler::TokioExecutor;

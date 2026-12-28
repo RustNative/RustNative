@@ -205,12 +205,12 @@ fn child() {
     let services = rustnative_tui::services(APP_ID, "Suites", &channel).expect("the services");
     let terminal =
         Terminal { services: services.clone(), folder, tells_exactly: scenario == "kitty" };
-    let mut application = Application::with_services(
+    let application = Application::with_services(
         Suites(Some(terminal)),
         Window::new("Suites", Size::new(0, 0)),
         services,
     );
-    TuiPlatform::new().with_channel(channel).run(&mut application).expect("the run");
+    TuiPlatform::new().with_channel(channel).run(application).expect("the run");
 }
 
 // ----------------------------------------------------------------------

@@ -98,6 +98,7 @@ reports every affected position.
 | 0.1.0 | A broken `rustnative.toml` is a compile error (U32, U34; `docs/styling.md`) | None possible: the fix is to the manifest. |
 | 0.1.0 | `WorkConstraints::deadline` (`Constraints` in `rustnative-data`) became `max_delay`: a time from when the job is scheduled, on every host. `BackgroundWork` read it as a time on its clock (`rustnative-data`'s notes) | None possible: what was `now + delay` becomes `delay`, and only the application knows which it wrote. The new name makes each use a compile error. |
 | 0.1.0 | `SyntheticTerminal::take_written` keeps at most 1 MiB between takes (U32; `docs/tui.md`) | None possible; `take_written_counted` says what a take left out. |
+| 0.1.0 | `Platform::run` takes the application itself, and its error is a `RunError`, which has the application when the start was refused; `Application::take` is gone (U51, A49; `rustnative_core`'s migration notes) | Not written yet (`OWED.md`): `.run(&mut application)` becomes `.run(application)`. rustc names every such call, the `mut` that is then too much, and each `Platform` of an application's own. |
 
 ## MSRV
 

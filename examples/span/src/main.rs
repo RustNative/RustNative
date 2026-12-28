@@ -5,8 +5,8 @@ use rustnative_host::HostPlatform;
 use span::{DESKTOP_WINDOW, Thermostat};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut application =
+    let application =
         Application::new(Thermostat::new(()), Window::new("Thermostat", DESKTOP_WINDOW));
-    HostPlatform::new().run(&mut application)?;
+    HostPlatform::new().run(application)?;
     Ok(())
 }

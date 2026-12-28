@@ -221,7 +221,7 @@ mod android {
             Window::new("Rust Native gallery", Size::new(900, 720)),
         );
         application.set_theme(super::theme());
-        rustnative_host::HostPlatform::new().run(&mut application)?;
+        rustnative_host::HostPlatform::new().run(application)?;
         Ok(())
     }
 

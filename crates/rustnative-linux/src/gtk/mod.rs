@@ -75,13 +75,24 @@ use crate::toolkit::{RunOptions, Toolkit};
 pub(crate) struct Gtk4;
 
 impl Toolkit for Gtk4 {
+    type Ready = app::Ready;
+
+    fn prepare(
+        &self,
+        application: &Application,
+        options: &RunOptions,
+    ) -> Result<Option<Self::Ready>, Error> {
+        app::prepare(application, options)
+    }
+
     fn run(
         &self,
         application: &mut Application,
+        ready: Self::Ready,
         options: &RunOptions,
         session: &Session,
     ) -> Result<(), Error> {
-        app::run_application(application, options, session)
+        app::run_application(application, ready, options, session)
     }
 
     fn capabilities(&self, session: &Session) -> Vec<Capability> {

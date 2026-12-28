@@ -135,8 +135,8 @@ fn child() {
     if pty::scenario().is_none() {
         return;
     }
-    let mut application = Application::new(Reader::new(()), Window::new("Reader", Size::new(0, 0)));
-    TuiPlatform::new().run(&mut application).expect("the run");
+    let application = Application::new(Reader::new(()), Window::new("Reader", Size::new(0, 0)));
+    TuiPlatform::new().run(application).expect("the run");
 }
 
 // ----------------------------------------------------------------------

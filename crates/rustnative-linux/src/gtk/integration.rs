@@ -5,11 +5,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gtk::prelude::*;
+use rustnative_conformance::refusal::a_refused_start_leaves_it_unstarted;
 use rustnative_conformance::walk::{Step, Walk, steps, turns};
 use rustnative_core::{
     Alignment, Application, Axis, ColumnStyle, Component, ComponentContext, EdgeInsets, Event,
-    LayoutDirection, LayoutStyle, MenuBar, MenuItem, Node, NodeId, Overflow, Size, SizeMode,
-    Window, WindowId,
+    LayoutDirection, LayoutStyle, MenuBar, MenuItem, Node, NodeId, Overflow, Platform as _, Size,
+    SizeMode, Window, WindowId,
 };
 
 use super::layout_widget::{self, from_right};
@@ -1398,6 +1399,11 @@ fn child_starts_gtk_twice_without_a_display() {
         let started = super::app::init();
         assert!(matches!(started, Err(crate::Error::NoDisplay { .. })), "{attempt}: {started:?}");
     }
+    // A run gives the application back, for a terminal, say.
+    let refused = a_refused_start_leaves_it_unstarted(|application| {
+        crate::LinuxPlatform::new().run(application)
+    });
+    assert!(matches!(refused, crate::Error::NoDisplay { .. }), "{refused:?}");
 }
 
 // GTK answers the second attempt as if there were a display, and the first
@@ -1465,21 +1471,20 @@ fn child_launches_beside_an_instance_that_hangs() {
                 }
             ),
         );
-        let mut application =
-            Application::new(Exploder::new(()), Window::new("Second", Size::new(200, 100)));
-        let ended = rustnative_core::Platform::run(
-            &mut crate::LinuxPlatform::new().with_app_id(&app_id).expect("a good id"),
-            &mut application,
-        );
+        // Refused, not failed: it is told by the title of the application,
+        // which comes back unstarted.
+        let refused = a_refused_start_leaves_it_unstarted(|application| {
+            crate::LinuxPlatform::new().with_app_id(&app_id).expect("a good id").run(application)
+        });
         person.remove();
         assert!(
-            matches!(&ended, Err(crate::Error::InstanceNotAnswering { app_id: of }) if *of == app_id),
-            "it ended as if all were well: {ended:?}"
+            matches!(&refused, crate::Error::InstanceNotAnswering { app_id: of } if *of == app_id),
+            "{refused:?}"
         );
         let read = read.borrow();
         assert!(
             read.iter()
-                .any(|text| text.starts_with("Second is") && text.contains("does not answer")),
+                .any(|text| text.starts_with("Refused is") && text.contains("does not answer")),
             "nothing on the screen said so: {read:?}"
         );
     });

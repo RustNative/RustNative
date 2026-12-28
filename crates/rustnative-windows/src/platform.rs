@@ -3,7 +3,7 @@
 #[cfg(windows)]
 use rustnative_core::Capability;
 use rustnative_core::app_id::InvalidAppId;
-use rustnative_core::{Application, Platform, PlatformCapabilities};
+use rustnative_core::{Application, Platform, PlatformCapabilities, RunError};
 
 use crate::Error;
 
@@ -159,13 +159,20 @@ impl WindowsPlatform {
 impl Platform for WindowsPlatform {
     type Error = Error;
 
-    fn run(&mut self, application: &mut Application) -> Result<(), Self::Error> {
-        application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());
-        crate::native::run_application(
-            application,
+    fn run(&mut self, mut application: Application) -> Result<(), RunError<Self::Error>> {
+        let launch_url = crate::native::single_instance::launch_url(std::env::args_os());
+        let ready = match crate::native::prepare(
+            &application,
             self.app_id.as_deref(),
-            crate::native::single_instance::launch_url(std::env::args_os()),
-        )
+            launch_url.as_deref(),
+        ) {
+            Ok(Some(ready)) => ready,
+            // The running instance has the link: this launch is done.
+            Ok(None) => return Ok(()),
+            Err(error) => return Err(RunError::refused(application, error)),
+        };
+        application.set_environment(&rustnative_core::keys::CAPABILITIES, self.capabilities());
+        Ok(crate::native::run_application(&mut application, ready, launch_url)?)
     }
 
     fn style_capabilities(&self) -> rustnative_core::StyleCapabilities {
@@ -253,8 +260,8 @@ impl Platform for WindowsPlatform {
 impl Platform for WindowsPlatform {
     type Error = Error;
 
-    fn run(&mut self, _application: &mut Application) -> Result<(), Self::Error> {
-        Err(Error::UnsupportedHost)
+    fn run(&mut self, application: Application) -> Result<(), RunError<Self::Error>> {
+        Err(RunError::refused(application, Error::UnsupportedHost))
     }
 
     // The tables describe the backend, not the machine compiling it: a
@@ -504,5 +511,20 @@ mod tests {
             };
             assert!(source.contains(&format!("fn {test}(")), "{capability:?}: no test {test}");
         }
+    }
+}
+
+#[cfg(all(test, not(windows)))]
+mod elsewhere {
+    use rustnative_conformance::refusal::a_refused_start_leaves_it_unstarted;
+
+    use super::*;
+
+    #[test]
+    fn a_start_on_another_system_gives_the_application_back() {
+        let refused = a_refused_start_leaves_it_unstarted(|application| {
+            WindowsPlatform::new().run(application)
+        });
+        assert!(matches!(refused, Error::UnsupportedHost), "{refused:?}");
     }
 }

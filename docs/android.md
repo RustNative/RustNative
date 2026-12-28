@@ -41,8 +41,8 @@ entry; the desktop `main.rs` calls the same function:
 ```rust
 // src/lib.rs
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let mut application = Application::new(Root::new(()), Window::new("Notes", Size::new(640, 400)));
-    HostPlatform::new().with_app_id(APP_ID)?.run(&mut application)?;
+    let application = Application::new(Root::new(()), Window::new("Notes", Size::new(640, 400)));
+    HostPlatform::new().with_app_id(APP_ID)?.run(application)?;
     Ok(())
 }
 
@@ -65,9 +65,8 @@ does not need.
 On the desktops `run` owns the thread until the application ends. On
 Android the main thread belongs to Android's `Looper`: the launcher
 activity's `onCreate` calls the exported `main`, and `AndroidPlatform::run`
-**adopts** the application — it moves it out of the caller's binding
-(`Application::take`), attaches it to the activity, realizes the first
-frame, and returns `Ok(())`. From then on the looper drives it. `main`
+**keeps** the application — it attaches it to the activity, realizes the
+first frame, and returns `Ok(())`. From then on the looper drives it. `main`
 should return once `run` has; an error it returns is written to the log
 (`adb logcat -s RustNative`).
 

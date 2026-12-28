@@ -46,3 +46,7 @@ async-trait.workspace = true
 tokio.workspace = true
 # The main-looper wake pipe (`looper`).
 libc = "0.2"
+
+[dev-dependencies]
+# The shared check of a refused start, on the machine that builds.
+rustnative-conformance.workspace = true

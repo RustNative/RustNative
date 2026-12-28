@@ -67,7 +67,7 @@ allow_bare = 0
 expect_attr = 0
 unwrap = 0
 expect = 0
-panic = 5
+panic = 6  # U51: `refusal`, a check for each backend's own test, says what a start that is not refused did
 let_ignore = 0
 raw_catch = 0
 

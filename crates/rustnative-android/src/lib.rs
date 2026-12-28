@@ -40,11 +40,11 @@
 //! #     fn update(&mut self, _event: Event) {}
 //! # }
 //! pub fn main() {
-//!     let mut application =
+//!     let application =
 //!         Application::new(Greeter::new(()), Window::new("Greeter", Size::new(320, 200)));
 //!     // On Android, `run` adopts the application and returns at once; the
 //!     // host's own loop drives it from then on.
-//!     AndroidPlatform::new().run(&mut application).expect("the application started");
+//!     AndroidPlatform::new().run(application).expect("the application started");
 //! }
 //!
 //! #[cfg(target_os = "android")]
@@ -394,9 +394,9 @@ pub fn run_catalogue(
     first: &str,
 ) -> Result<(), Error> {
     use rustnative_core::Platform as _;
-    let mut application = rustnative_core::Application::new(
+    let application = rustnative_core::Application::new(
         rustnative_core::preview::Catalogue::open(previews, first),
         rustnative_core::Window::new("Previews", rustnative_core::Size::new(400, 800)),
     );
-    AndroidPlatform::new().run(&mut application)
+    Ok(AndroidPlatform::new().run(application)?)
 }

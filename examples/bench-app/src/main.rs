@@ -295,8 +295,8 @@ mod native {
     /// thread; `driver` closes the window when it is done.
     fn run<C: Component>(root: C, driver: impl FnOnce() -> Value + Send + 'static) -> Value {
         let driver = std::thread::spawn(driver);
-        let mut application = Application::new(root, Window::new(TITLE, Size::new(480, 720)));
-        let ran = WindowsPlatform::new().run(&mut application);
+        let application = Application::new(root, Window::new(TITLE, Size::new(480, 720)));
+        let ran = WindowsPlatform::new().run(application);
         assert!(ran.is_ok(), "the backend failed: {ran:?}");
         driver.join().unwrap_or_else(|_| json!({ "error": "the driver panicked" }))
     }
