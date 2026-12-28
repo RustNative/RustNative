@@ -446,6 +446,418 @@ final class RnProbe {
         return start < 0 ? "" : held.subSequence(start, end).toString();
     }
 
+    /** The field in {@code view}: itself, or a stepper's number. */
+    static android.widget.EditText field(View view) {
+        return (android.widget.EditText)
+            (view instanceof android.widget.EditText ? view : ((android.view.ViewGroup) view).getChildAt(1));
+    }
+
+    /** Selects all the field in {@code view} holds, as its menu does. */
+    static void selectAll(View view) {
+        android.widget.EditText edit = field(view);
+        if (edit.getTransformationMethod()
+                instanceof android.text.method.PasswordTransformationMethod) {
+            // The menu of a masked one has no such item.
+            edit.selectAll();
+        } else {
+            edit.onTextContextMenuItem(android.R.id.selectAll);
+        }
+    }
+
+    /** Clicks the child {@code index} of {@code view}. */
+    static void press(View view, int index) {
+        ((android.view.ViewGroup) view).getChildAt(index).performClick();
+    }
+
+    /** The connection {@link #enter} last opened to type through. */
+    private static android.view.inputmethod.InputConnection opened;
+
+    /**
+     * Enters {@code text} in the field in {@code view} in one of the ways a
+     * person, a keyboard, a screen reader or a password manager does. What a
+     * paste brings is handed over as Android hands it over, and the
+     * clipboard is neither read nor written.
+     */
+    static void enter(View view, String way, String text) {
+        android.widget.EditText edit = field(view);
+        switch (way) {
+            case "commit":
+                opened = edit.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+                if (opened != null) {
+                    opened.commitText(text, 1);
+                }
+                break;
+            case "compose":
+                opened = edit.onCreateInputConnection(new android.view.inputmethod.EditorInfo());
+                if (opened != null) {
+                    opened.setComposingText(text, 1);
+                }
+                break;
+            case "commit on":
+                // Through the connection a keyboard still holds.
+                opened.commitText(text, 1);
+                opened.deleteSurroundingText(1, 0);
+                opened.finishComposingText();
+                break;
+            case "paste":
+                if (Build.VERSION.SDK_INT >= 31) {
+                    edit.performReceiveContent(new android.view.ContentInfo.Builder(
+                        android.content.ClipData.newPlainText("", text),
+                        android.view.ContentInfo.SOURCE_CLIPBOARD).build());
+                }
+                break;
+            case "autofill":
+                if (Build.VERSION.SDK_INT >= 26) {
+                    edit.autofill(android.view.autofill.AutofillValue.forText(text));
+                }
+                break;
+            case "screen reader":
+                android.os.Bundle said = new android.os.Bundle();
+                said.putCharSequence(android.view.accessibility.AccessibilityNodeInfo
+                    .ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+                int set = android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT;
+                view.performAccessibilityAction(set, said);
+                edit.performAccessibilityAction(set, said);
+                break;
+            case "undo":
+                edit.onTextContextMenuItem(android.R.id.undo);
+                break;
+            default:
+                throw new IllegalArgumentException(way);
+        }
+    }
+
+    /** Thrown to leave a loop of {@link #turn}. */
+    private static final class Turned extends RuntimeException {}
+
+    /**
+     * Lets the main looper run for {@code millis}: a tap, a list's choice
+     * and a dialog's button are each posted. The suites keep the main
+     * thread, so its loop runs here, until a message of our own leaves it.
+     */
+    private static void turn(long millis) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+            throw new Turned();
+        }, millis);
+        try {
+            android.os.Looper.loop();
+        } catch (Turned turned) {
+            // It ran.
+        }
+    }
+
+    /** Hands {@code activity} a key pressed and released, as its window does. */
+    private static void keyPress(RnActivity activity, int code) {
+        long now = android.os.SystemClock.uptimeMillis();
+        for (int action : new int[] {0, 1}) {
+            activity.dispatchKeyEvent(new android.view.KeyEvent(now, now, action, code, 0));
+        }
+    }
+
+    /**
+     * Hands {@code activity} a finger that goes down on {@code view} at the
+     * share {@code from} of its width and up at {@code to}, as its window
+     * does.
+     */
+    private static void finger(RnActivity activity, View view, float from, float to) {
+        int[] corner = new int[2];
+        view.getLocationInWindow(corner);
+        long down = android.os.SystemClock.uptimeMillis();
+        for (int step = 0; step <= 5; step++) {
+            int action = step == 0 ? MotionEvent.ACTION_DOWN
+                : step == 5 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE;
+            if (action == MotionEvent.ACTION_MOVE && from == to) {
+                continue;
+            }
+            float share = from + (to - from) * Math.min(step, 4) / 4;
+            MotionEvent event = MotionEvent.obtain(down, down + step * 20L, action,
+                corner[0] + view.getWidth() * share, corner[1] + view.getHeight() / 2f, 0);
+            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            activity.dispatchTouchEvent(event);
+            event.recycle();
+        }
+        // A list tells of a tap only once it was seen pressed.
+        turn(150);
+    }
+
+    /** What is on the screen above {@code activity}'s own window: a dialog, or a list to choose from. */
+    private static List<View> open(RnActivity activity) {
+        List<View> above = new ArrayList<>(
+            android.view.inspector.WindowInspector.getGlobalWindowViews());
+        above.remove(activity.getWindow().getDecorView());
+        return above;
+    }
+
+    /** How many windows {@link #open} finds. */
+    static int above(RnActivity activity) {
+        return open(activity).size();
+    }
+
+    private static <T extends View> T inside(View view, Class<T> kind) {
+        if (kind.isInstance(view)) {
+            return kind.cast(view);
+        }
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                T found = inside(group.getChildAt(i), kind);
+                if (found != null) {
+                    return found;
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Chooses another item, or another day, than {@code view} shows in what is
+     * open above {@code activity}, if anything is.
+     */
+    static void choose(RnActivity activity, View view) {
+        for (View root : open(activity)) {
+            android.widget.DatePicker day = inside(root, android.widget.DatePicker.class);
+            android.widget.ListView list = inside(root, android.widget.ListView.class);
+            if (day != null) {
+                int now = day.getDayOfMonth();
+                day.updateDate(day.getYear(), day.getMonth(), now > 1 ? now - 1 : 2);
+                root.findViewById(android.R.id.button1).performClick();
+            } else if (list != null) {
+                int at = ((android.widget.Spinner) view).getSelectedItemPosition() == 0 ? 1 : 0;
+                list.performItemClick(list.getChildAt(at), at, list.getItemIdAtPosition(at));
+            }
+        }
+        turn(100);
+    }
+
+    /** The row of item {@code at} of {@code list}, which is scrolled there if it is not in sight. */
+    private static View item(android.widget.ListView list, int at) {
+        View row = list.getChildAt(at - list.getFirstVisiblePosition());
+        if (row == null || row.getTop() < 0 || row.getBottom() > list.getHeight()) {
+            list.setSelection(at);
+            turn(100);
+            row = list.getChildAt(at - list.getFirstVisiblePosition());
+        }
+        return row;
+    }
+
+    /**
+     * Does by {@code means} what changes the value of {@code view}, as a
+     * person does it, and lets the looper bring what comes of it. False if
+     * {@code means} changes no control of its kind.
+     */
+    static boolean change(RnActivity activity, View view, String means) {
+        // A person acts on what is drawn.
+        turn(50);
+        boolean text = view instanceof android.widget.EditText;
+        if (text || view instanceof RnStepper) {
+            android.widget.EditText edit = field(view);
+            String had = edit.getText().toString();
+            String typed = text ? "c" : "7".equals(had) ? "8" : "7";
+            if (means.equals("Pointer")) {
+                if (text) {
+                    return false;
+                }
+                View down = ((android.view.ViewGroup) view).getChildAt(0);
+                finger(activity, down.isEnabled() || had.compareTo("0") != 0 ? down
+                    : ((android.view.ViewGroup) view).getChildAt(2), 0.5f, 0.5f);
+                return true;
+            }
+            edit.requestFocus();
+            if (text) {
+                edit.setSelection(edit.length());
+            } else {
+                edit.selectAll();
+            }
+            switch (means) {
+                case "Keyboard":
+                    keyPress(activity, text ? android.view.KeyEvent.KEYCODE_C
+                        : android.view.KeyEvent.KEYCODE_0 + typed.charAt(0) - '0');
+                    break;
+                case "Paste":
+                    paste(edit, typed);
+                    break;
+                case "InputMethod":
+                    enter(view, "commit", typed);
+                    break;
+                default:
+                    enter(view, "screen reader", text ? had + typed : typed);
+                    break;
+            }
+            return true;
+        }
+        if (means.equals("Paste") || means.equals("InputMethod")) {
+            return false;
+        }
+        boolean keys = means.equals("Keyboard");
+        boolean pointer = means.equals("Pointer");
+        int click = android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK;
+        if (keys && !view.requestFocus()) {
+            throw new IllegalStateException(view + " takes no focus");
+        }
+        if (view instanceof android.widget.SeekBar) {
+            android.widget.SeekBar bar = (android.widget.SeekBar) view;
+            boolean least = bar.getProgress() == bar.getMin();
+            if (keys) {
+                keyPress(activity, least ? android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+                    : android.view.KeyEvent.KEYCODE_DPAD_LEFT);
+            } else if (pointer) {
+                float at = bar.getProgress() * 2 < bar.getMax() ? 0.75f : 0.25f;
+                finger(activity, bar, at, at);
+            } else {
+                bar.performAccessibilityAction(least
+                    ? android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    : android.view.accessibility.AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD,
+                    null);
+            }
+        } else if (view instanceof android.widget.ListView) {
+            android.widget.ListView list = (android.widget.ListView) view;
+            int at = list.getCheckedItemPosition() == 0 ? 1 : 0;
+            if (keys) {
+                for (int step = 0; step < 3 && list.getSelectedItemPosition() != at; step++) {
+                    keyPress(activity, list.getSelectedItemPosition() < at
+                        ? android.view.KeyEvent.KEYCODE_DPAD_DOWN
+                        : android.view.KeyEvent.KEYCODE_DPAD_UP);
+                }
+                keyPress(activity, android.view.KeyEvent.KEYCODE_ENTER);
+            } else if (pointer) {
+                finger(activity, item(list, at), 0.5f, 0.5f);
+            } else {
+                item(list, at).performAccessibilityAction(click, null);
+            }
+        } else {
+            if (keys) {
+                keyPress(activity, android.view.KeyEvent.KEYCODE_SPACE);
+            } else if (pointer) {
+                finger(activity, view, 0.5f, 0.5f);
+            } else {
+                view.performAccessibilityAction(click, null);
+            }
+            turn(50);
+            choose(activity, view);
+        }
+        turn(50);
+        return true;
+    }
+
+    /** Drags the thumb of the toggle {@code view} to its other side. */
+    static void dragThumb(RnActivity activity, View view) {
+        android.widget.Switch toggle = (android.widget.Switch) view;
+        android.graphics.Rect thumb = toggle.getThumbDrawable().getBounds();
+        float width = view.getWidth();
+        int by = toggle.isChecked() ? -2 : 2;
+        finger(activity, view, thumb.exactCenterX() / width,
+            (thumb.exactCenterX() + by * thumb.width()) / width);
+    }
+
+    /** What {@code view} shows as its value. */
+    static String shown(View view) {
+        if (view instanceof android.widget.CompoundButton) {
+            return Boolean.toString(((android.widget.CompoundButton) view).isChecked());
+        }
+        if (view instanceof android.widget.SeekBar) {
+            // Where the thumb stands as well.
+            return ((android.widget.SeekBar) view).getProgress() + " at "
+                + ((android.widget.SeekBar) view).getThumb().getBounds().left;
+        }
+        if (view instanceof android.widget.Spinner) {
+            return String.valueOf(((android.widget.Spinner) view).getSelectedItem());
+        }
+        if (view instanceof android.widget.ListView) {
+            return Integer.toString(((android.widget.ListView) view).getCheckedItemPosition());
+        }
+        return (view instanceof RnStepper ? field(view) : (TextView) view).getText().toString();
+    }
+
+    /** Which of "click" and "select" a screen reader is offered for {@code view}. */
+    static String offered(View view) {
+        List<android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction> offered =
+            view.createAccessibilityNodeInfo().getActionList();
+        List<String> said = new java.util.ArrayList<>();
+        if (offered.contains(
+            android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK)) {
+            said.add("click");
+        }
+        if (offered.contains(
+            android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_SELECT)) {
+            said.add("select");
+        }
+        return String.join(" ", said);
+    }
+
+    /** Selects {@code view} as a screen reader does; whether it took that. */
+    static boolean select(View view) {
+        return view.performAccessibilityAction(
+            android.view.accessibility.AccessibilityNodeInfo.ACTION_SELECT, null);
+    }
+
+    /** All the field {@code view} holds, once it is selected and the field offers to copy it. */
+    static String copied(View view) {
+        android.widget.EditText edit = field(view);
+        edit.requestFocus();
+        selectAll(view);
+        boolean offered = edit.createAccessibilityNodeInfo().getActionList().contains(
+            android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_COPY);
+        return !offered ? "" : edit.getText().subSequence(
+            edit.getSelectionStart(), edit.getSelectionEnd()).toString();
+    }
+
+    /**
+     * Whether a screen reader is told that {@code view} is only read. Android
+     * has no word for that: it is in use, can have the focus, and offers
+     * nothing that changes it.
+     */
+    static boolean toldReadOnly(View view) {
+        return view.createAccessibilityNodeInfo().isEnabled() && view.hasFocusable()
+            && !offersChange(view);
+    }
+
+    private static boolean offersChange(View view) {
+        if (view instanceof RnStepper || view instanceof android.widget.ListView) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); i++) {
+                if (offersChange(group.getChildAt(i))) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        android.view.accessibility.AccessibilityNodeInfo info = view.createAccessibilityNodeInfo();
+        List<android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction> offered =
+            info.getActionList();
+        if (view instanceof android.widget.EditText) {
+            return info.isEditable() || offered.contains(android.view.accessibility
+                .AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT);
+        }
+        if (view instanceof android.widget.SeekBar) {
+            return offered.contains(android.view.accessibility.AccessibilityNodeInfo
+                    .AccessibilityAction.ACTION_SET_PROGRESS)
+                || offered.contains(android.view.accessibility.AccessibilityNodeInfo
+                    .AccessibilityAction.ACTION_SCROLL_FORWARD)
+                || offered.contains(android.view.accessibility.AccessibilityNodeInfo
+                    .AccessibilityAction.ACTION_SCROLL_BACKWARD);
+        }
+        return info.isEnabled() && (info.isClickable() || offered.contains(android.view
+            .accessibility.AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK));
+    }
+
+    /**
+     * What the field in {@code view} holds, how much of it is selected, what
+     * is being composed in it, whether a keyboard is shown for it, its input
+     * type, and whether it shows dots.
+     */
+    static String[] entered(View view) {
+        android.text.Editable held = field(view).getText();
+        int start = android.view.inputmethod.BaseInputConnection.getComposingSpanStart(held);
+        int end = android.view.inputmethod.BaseInputConnection.getComposingSpanEnd(held);
+        android.widget.EditText edit = field(view);
+        return new String[] {held.toString(),
+            Integer.toString(Math.abs(edit.getSelectionEnd() - edit.getSelectionStart())),
+            start < 0 ? "" : held.subSequence(start, end).toString(),
+            Boolean.toString(edit.onCheckIsTextEditor()), Integer.toString(edit.getInputType()),
+            Boolean.toString(edit.getTransformationMethod()
+                instanceof android.text.method.PasswordTransformationMethod)};
+    }
+
     /**
      * How many of the views watched something still holds: all were taken
      * out of the tree, so one in a window yet is as much left behind as one

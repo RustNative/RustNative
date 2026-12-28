@@ -50,18 +50,6 @@ pub const GAPS: &[Gap] = &[
     },
     Gap {
         backend: "android",
-        suite: "a_read_only_control_takes_no_change",
-        kind: Kind::Unwritten,
-        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
-    },
-    Gap {
-        backend: "android",
-        suite: "a_read_only_field_can_be_copied_from",
-        kind: Kind::Unwritten,
-        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
-    },
-    Gap {
-        backend: "android",
         suite: "an_arrow_key_follows_what_its_component_did",
         kind: Kind::Platform,
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",
@@ -77,12 +65,6 @@ pub const GAPS: &[Gap] = &[
         suite: "arrows_stay_among_the_rows_in_view",
         kind: Kind::Platform,
         reason: "Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`)",
-    },
-    Gap {
-        backend: "android",
-        suite: "assistive_technology_is_told_what_is_read_only",
-        kind: Kind::Unwritten,
-        reason: "the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend",
     },
     Gap {
         backend: "linux",

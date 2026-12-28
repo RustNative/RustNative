@@ -339,4 +339,7 @@ public final class RnBridge {
 
     /** Runs the device suite (instrumentation thread). */
     static native void nativeRunTests(android.app.Instrumentation instrumentation, String filter);
+
+    /** Runs what the device suite has for the main thread next (main thread). */
+    static native void nativeSuiteTask();
 }

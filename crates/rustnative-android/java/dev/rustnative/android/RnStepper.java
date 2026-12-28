@@ -1,6 +1,7 @@
 package dev.rustnative.android;
 
 import android.content.Context;
+import android.os.Bundle;
 import android.text.Editable;
 import android.text.InputType;
 import android.text.TextWatcher;
@@ -63,6 +64,9 @@ final class RnStepper extends LinearLayout {
 
             @Override
             public void afterTextChanged(Editable s) {
+                if (RnReadOnly.is(tag)) {
+                    return;
+                }
                 try {
                     long value = Long.parseLong(s.toString());
                     if (value != tag.value && value >= tag.min && value <= tag.max) {
@@ -73,9 +77,61 @@ final class RnStepper extends LinearLayout {
                 }
             }
         });
+        number.setAccessibilityDelegate(new Number());
+        number.setOnFocusChangeListener(new OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean focused) {
+                if (!focused) {
+                    // Left half typed, or out of the range: never a value.
+                    show();
+                } else if (RnReadOnly.is(tag)) {
+                    RnReadOnly.putKeyboardAway(v);
+                }
+            }
+        });
+    }
+
+    /** What a screen reader sets the number to, when it may. */
+    private final class Number extends AccessibilityDelegate {
+        @Override
+        public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(host, info);
+            if (RnReadOnly.is(tag)) {
+                info.setEditable(false);
+                info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT);
+            }
+        }
+
+        @Override
+        public boolean performAccessibilityAction(View host, int action, Bundle arguments) {
+            return !(RnReadOnly.is(tag) && action == AccessibilityNodeInfo.ACTION_SET_TEXT)
+                && super.performAccessibilityAction(host, action, arguments);
+        }
+    }
+
+    EditText number() {
+        return number;
+    }
+
+    /** Shows the value Rust last set. */
+    private void show() {
+        String text = Long.toString(tag.value);
+        if (!number.getText().toString().equals(text)) {
+            number.setText(text);
+        }
+    }
+
+    /** Lets the buttons be pressed that would change the value. */
+    void refresh() {
+        boolean free = isEnabled() && !RnReadOnly.is(tag);
+        down.setEnabled(free && tag.value > tag.min);
+        up.setEnabled(free && tag.value < tag.max);
     }
 
     private void step(int by) {
+        if (RnReadOnly.is(tag)) {
+            return;
+        }
         long value = Math.max(tag.min, Math.min(tag.max, tag.value + by));
         if (value != tag.value) {
             RnViews.report(tag, Rn.EV_VALUE, value, 0, null);
@@ -86,12 +142,8 @@ final class RnStepper extends LinearLayout {
         tag.min = min;
         tag.max = max;
         tag.value = value;
-        String text = Long.toString(value);
-        if (!number.getText().toString().equals(text)) {
-            number.setText(text);
-        }
-        down.setEnabled(isEnabled() && value > min);
-        up.setEnabled(isEnabled() && value < max);
+        show();
+        refresh();
     }
 
     @Override

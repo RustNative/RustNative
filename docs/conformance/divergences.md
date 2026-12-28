@@ -39,12 +39,9 @@ methods").
 | Backend | Suite | Kind | Why, and what closes it |
 | --- | --- | --- | --- |
 | android | `a_composition_commits_into_the_field` | platform | an Android keyboard composes every word it types, and the field reports each step as its text (`TextWatcher`): holding the change back until the commit would keep live text from the component |
-| android | `a_read_only_control_takes_no_change` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
-| android | `a_read_only_field_can_be_copied_from` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
 | android | `an_arrow_key_follows_what_its_component_did` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`) |
 | android | `arrows_choose_among_radio_buttons` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (its own `RadioGroup` does too), and chooses with Enter or a tap |
 | android | `arrows_stay_among_the_rows_in_view` | platform | Android moves the focus itself, by place and without choosing, among radio buttons as among any views (`arrows_choose_among_radio_buttons`) |
-| android | `assistive_technology_is_told_what_is_read_only` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
 | linux | `a_read_only_control_takes_no_change` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
 | linux | `a_read_only_field_can_be_copied_from` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |
 | linux | `assistive_technology_is_told_what_is_read_only` | unwritten | the backend does not hold a read-only control yet, and its driver has not `change`, `shown`, `copied` and `told_read_only`; both come with its own mend |

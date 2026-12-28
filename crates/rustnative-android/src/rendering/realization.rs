@@ -485,6 +485,10 @@ impl Renderer {
             told.visible(!node.hidden, |visible| controls::set_visible(&view, visible))
         })?;
         told.enabled(!node.disabled, |enabled| controls::set_enabled(&view, enabled))?;
+        let read_only = node.accessibility.is_read_only();
+        if read_only || told.read_only.get().is_some() {
+            told.read_only(read_only, |only| controls::set_read_only(&view, only))?;
+        }
         self.apply_opacity(node.id)?;
         if let Some(object) = self.registry.get_mut(node.id) {
             if object.cursor != node.cursor {

@@ -8,12 +8,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use rustnative_conformance::host::{ConformanceHost, Driver, Offer, Unsupported};
+use rustnative_conformance::host::{ConformanceHost, Driver, Means, Offer, Unsupported};
 use rustnative_core::{
-    AccessibleAction, Alignment, Application, CalendarDate, ColumnStyle, Component,
-    ComponentContext, Composition, Event, KeyCode, KeyModifiers, LayoutDirection, LayoutStyle,
-    Lifecycle, MotionPreference, Node, NodeId, Overflow, Rect, ServiceError, Services, Size,
-    SizeMode, StateChange, StateStore, Window, WindowId,
+    AccessibilityRole, AccessibleAction, Alignment, Application, CalendarDate, ColumnStyle,
+    Component, ComponentContext, Composition, Event, KeyCode, KeyModifiers, LayoutDirection,
+    LayoutStyle, Lifecycle, MotionPreference, Node, NodeId, Overflow, Rect, ServiceError, Services,
+    Size, SizeMode, StateChange, StateStore, Window, WindowId,
 };
 
 use super::harness::{Harness, Instrumentation, java, keep, on_main, with_kept};
@@ -103,7 +103,7 @@ pub(super) fn every_kind_is_its_platform_view_at_its_rectangle(_: &Instrumentati
             ("radio", "android.widget.RadioButton"),
             ("slider", "android.widget.SeekBar"),
             ("progress", "android.widget.ProgressBar"),
-            ("select", "android.widget.Spinner"),
+            ("select", "dev.rustnative.android.RnReadOnly$Choice"),
             ("date", "android.widget.Button"),
             ("spinner", "dev.rustnative.android.RnStepper"),
             ("separator", "android.view.View"),
@@ -1335,6 +1335,13 @@ impl Driver for AndroidDriver<'_> {
     // unconsumed Tab (`ViewRootImpl`'s `performFocusNavigation`).
     fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) -> Result<(), Unsupported> {
         let code = key_code(key).ok_or(Unsupported)?;
+        // Among radio buttons an arrow moves the focus by place and chooses
+        // nothing, a gap `rustnative_conformance::gaps` declares. It is
+        // pressed only where one is read-only, to see that it stays as it is.
+        let arrow = matches!(key, KeyCode::ArrowDown | KeyCode::ArrowRight);
+        if arrow && !self.has_read_only_radio() {
+            return Err(Unsupported);
+        }
         let meta = if modifiers.shift { META_SHIFT_ON } else { 0 }
             | if modifiers.ctrl { META_CTRL_ON } else { 0 }
             | if modifiers.alt { META_ALT_ON } else { 0 };
@@ -1568,8 +1575,46 @@ impl Driver for AndroidDriver<'_> {
         }
         Ok(())
     }
+
+    // Keys and fingers go to the activity as its window hands them over, and
+    // what opens is chosen from (`RnProbe.change`); no clipboard is touched
+    // from Android 12 on.
+    fn change(&mut self, key: &str, means: Means) -> Result<(), Unsupported> {
+        self.harness.settle();
+        let did = java(
+            Class::Probe,
+            "change",
+            "(Ldev/rustnative/android/RnActivity;Landroid/view/View;Ljava/lang/String;)Z",
+            &[
+                Arg::Obj(&super::harness::test_activity()),
+                Arg::Obj(&self.harness.expect(key)),
+                Arg::Str(&format!("{means:?}")),
+            ],
+        )
+        .bool();
+        self.harness.settle();
+        if did { Ok(()) } else { Err(Unsupported) }
+    }
+
+    fn shown(&self, key: &str) -> Result<String, Unsupported> {
+        self.harness.settle();
+        self.probe("shown", key).string().ok_or(Unsupported)
+    }
+
+    fn copied(&mut self, key: &str) -> Result<String, Unsupported> {
+        self.harness.settle();
+        self.probe("copied", key).string().ok_or(Unsupported)
+    }
+
+    fn told_read_only(&self, key: &str) -> Result<bool, Unsupported> {
+        self.harness.settle();
+        let view = [Arg::Obj(&self.harness.expect(key))];
+        Ok(java(Class::Probe, "toldReadOnly", "(Landroid/view/View;)Z", &view).bool())
+    }
 }
 
+const KEYCODE_DPAD_DOWN: i32 = 20;
+const KEYCODE_DPAD_RIGHT: i32 = 22;
 const KEYCODE_TAB: i32 = 61;
 // `MotionEvent` actions and its first button.
 const ACTION_DOWN: i32 = 0;
@@ -1590,6 +1635,8 @@ const FOCUS_FORWARD: i32 = 2;
 fn key_code(key: KeyCode) -> Option<i32> {
     match key {
         KeyCode::Tab => Some(KEYCODE_TAB),
+        KeyCode::ArrowDown => Some(KEYCODE_DPAD_DOWN),
+        KeyCode::ArrowRight => Some(KEYCODE_DPAD_RIGHT),
         // KEYCODE_A is 29, and the alphabet follows it.
         KeyCode::Character(character) if character.is_ascii_lowercase() => {
             Some(29 + i32::from(u8::try_from(character).unwrap_or(b'a') - b'a'))
@@ -1637,6 +1684,27 @@ impl AndroidDriver<'_> {
         .is_ok_and(Ret::bool);
         self.harness.pump();
         taken
+    }
+
+    fn has_read_only_radio(&self) -> bool {
+        self.harness.with_registry(|registry| {
+            registry
+                .windows
+                .get(&WindowId::PRIMARY)
+                .and_then(|runtime| runtime.renderer.as_ref())
+                .is_some_and(|renderer| {
+                    renderer.snapshot.nodes().any(|node| {
+                        node.accessibility.role() == AccessibilityRole::RadioButton
+                            && node.accessibility.is_read_only()
+                    })
+                })
+        })
+    }
+
+    /// What the probe's `method` says of `key`'s view.
+    fn probe(&self, method: &str, key: &str) -> Ret {
+        let view = self.harness.expect(key);
+        java(Class::Probe, method, "(Landroid/view/View;)Ljava/lang/String;", &[Arg::Obj(&view)])
     }
 
     /// An input method's `method` with `text`, through `connection` to `key`.

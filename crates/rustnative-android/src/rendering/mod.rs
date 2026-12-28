@@ -50,6 +50,8 @@ pub(crate) struct HostObject {
 pub(crate) struct Told {
     visible: Cell<Option<bool>>,
     enabled: Cell<Option<bool>>,
+    /// Told once it is so: a new view is not.
+    read_only: Cell<Option<bool>>,
     alpha: Cell<Option<f32>>,
     right_to_left: Cell<Option<bool>>,
     frame: Cell<Option<[i32; 4]>>,
@@ -72,7 +74,14 @@ macro_rules! told {
         }
     };
 }
-told!(visible: bool, enabled: bool, alpha: f32, right_to_left: bool, frame: [i32; 4]);
+told!(
+    visible: bool,
+    enabled: bool,
+    read_only: bool,
+    alpha: f32,
+    right_to_left: bool,
+    frame: [i32; 4],
+);
 
 /// What, beyond its kind, decided which view realizes a node.
 #[derive(Debug, Clone, PartialEq, Eq)]

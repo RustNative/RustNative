@@ -52,10 +52,16 @@ final class RnViews {
         final int kind;
         /** The selection Rust last set, for widgets that report it late. */
         int selected = -1;
-        /** A numeric value Rust last set (a stepper's), and its range. */
+        /** Whether Rust last set it on (a check box, a radio button, a toggle). */
+        boolean checked;
+        /** A numeric value Rust last set (a stepper's or a slider's), and a stepper's range. */
         long value;
         long min;
         long max;
+        /** Whether a person may not change the value ({@link RnReadOnly}). */
+        boolean readOnly;
+        /** The input type of a field that is only read, for when it may be edited again. */
+        int inputType;
         /** The date Rust last set, as yyyymmdd. */
         int date;
         /** What the connections of keyboards to this view share. */
@@ -128,7 +134,15 @@ final class RnViews {
                 radio.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        report(tag, Rn.EV_TOGGLED, 1, 0, null);
+                        if (!RnReadOnly.is(tag)) {
+                            report(tag, Rn.EV_TOGGLED, 1, 0, null);
+                        }
+                    }
+                });
+                radio.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
+                    @Override
+                    public void onCheckedChanged(CompoundButton b, boolean checked) {
+                        RnReadOnly.kept(tag, b, checked);
                     }
                 });
                 view = radio;
@@ -138,7 +152,9 @@ final class RnViews {
                 seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
                     @Override
                     public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
-                        if (fromUser) {
+                        if (fromUser && RnReadOnly.is(tag)) {
+                            bar.setProgress((int) tag.value);
+                        } else if (fromUser) {
                             report(tag, Rn.EV_VALUE, progress, 0, null);
                         }
                     }
@@ -155,7 +171,7 @@ final class RnViews {
                 view = new ProgressBar(activity, null, android.R.attr.progressBarStyleHorizontal);
                 break;
             case Rn.SELECT:
-                Spinner spinner = new Spinner(activity, Spinner.MODE_DROPDOWN);
+                Spinner spinner = new RnReadOnly.Choice(activity);
                 spinner.setAdapter(shown(activity));
                 ((ArrayAdapter<?>) spinner.getAdapter())
                     .setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
@@ -165,7 +181,7 @@ final class RnViews {
                         // The spinner reports its first selection after
                         // layout, long after Rust set it: only a change from
                         // what Rust set is the person's.
-                        if (position != tag.selected) {
+                        if (position != tag.selected && !RnReadOnly.is(tag)) {
                             tag.selected = position;
                             report(tag, Rn.EV_SELECTION, position, 0, null);
                         }
@@ -177,14 +193,18 @@ final class RnViews {
                 view = spinner;
                 break;
             case Rn.LIST_BOX:
-                ListView list = new ListView(activity);
+                final ListView list = new RnReadOnly.Items(activity);
                 list.setChoiceMode(ListView.CHOICE_MODE_SINGLE);
                 list.setAdapter(new ArrayAdapter<String>(activity,
                     android.R.layout.simple_list_item_single_choice));
                 list.setOnItemClickListener(new AdapterView.OnItemClickListener() {
                     @Override
                     public void onItemClick(AdapterView<?> parent, View v, int position, long id) {
-                        report(tag, Rn.EV_SELECTION, position, 0, null);
+                        if (RnReadOnly.is(tag)) {
+                            choose(list, tag.selected);
+                        } else {
+                            report(tag, Rn.EV_SELECTION, position, 0, null);
+                        }
                     }
                 });
                 view = list;
@@ -194,13 +214,18 @@ final class RnViews {
                 date.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
+                        if (RnReadOnly.is(tag)) {
+                            return;
+                        }
                         int current = tag.date;
                         DatePickerDialog dialog = new DatePickerDialog(activity,
                             new DatePickerDialog.OnDateSetListener() {
                                 @Override
                                 public void onDateSet(DatePicker picker, int y, int m, int d) {
-                                    report(tag, Rn.EV_DATE, y * 10000L + (m + 1) * 100L + d, 0,
-                                        null);
+                                    if (!RnReadOnly.is(tag)) {
+                                        report(tag, Rn.EV_DATE, y * 10000L + (m + 1) * 100L + d,
+                                            0, null);
+                                    }
                                 }
                             }, current / 10000, (current / 100) % 100 - 1, current % 100);
                         dialog.show();
@@ -249,6 +274,8 @@ final class RnViews {
                 public void onFocusChange(View v, boolean focused) {
                     if (!focused) {
                         RnInput.giveUp(v);
+                    } else if (v instanceof EditText && RnReadOnly.is(tag)) {
+                        RnReadOnly.putKeyboardAway(v);
                     }
                     report(tag, focused ? Rn.EV_FOCUS : Rn.EV_BLUR, 0, 0, null);
                 }
@@ -271,7 +298,9 @@ final class RnViews {
         button.setOnCheckedChangeListener(new CompoundButton.OnCheckedChangeListener() {
             @Override
             public void onCheckedChanged(CompoundButton b, boolean checked) {
-                report(tag, Rn.EV_TOGGLED, checked ? 1 : 0, 0, null);
+                if (!RnReadOnly.kept(tag, b, checked)) {
+                    report(tag, Rn.EV_TOGGLED, checked ? 1 : 0, 0, null);
+                }
             }
         });
         return button;
@@ -296,7 +325,9 @@ final class RnViews {
 
             @Override
             public void afterTextChanged(Editable s) {
-                report(tag, Rn.EV_TEXT, 0, 0, s.toString());
+                if (!RnReadOnly.is(tag)) {
+                    report(tag, Rn.EV_TEXT, 0, 0, s.toString());
+                }
             }
         });
         return edit;
@@ -588,18 +619,10 @@ final class RnViews {
         EditText edit = (EditText) view;
         int type = InputType.TYPE_CLASS_TEXT
             | (masked ? InputType.TYPE_TEXT_VARIATION_PASSWORD : 0);
-        if (edit.getInputType() == type) {
+        if (RnReadOnly.inputType(edit) == type) {
             return;
         }
-        // Changing the type resets the font and the caret: they are kept.
-        android.graphics.Typeface face = edit.getTypeface();
-        int start = edit.getSelectionStart();
-        int end = edit.getSelectionEnd();
-        edit.setInputType(type);
-        edit.setTypeface(face);
-        if (start >= 0 && end >= 0) {
-            edit.setSelection(start, end);
-        }
+        RnReadOnly.setInputType(edit, type);
     }
 
     /**
@@ -645,6 +668,10 @@ final class RnViews {
     }
 
     static void setChecked(View view, boolean checked) {
+        Tag tag = tagOf(view);
+        if (tag != null) {
+            tag.checked = checked;
+        }
         if (view instanceof CompoundButton && ((CompoundButton) view).isChecked() != checked) {
             ((CompoundButton) view).setChecked(checked);
         }
@@ -662,6 +689,10 @@ final class RnViews {
                 seek.setMax(high);
             }
             seek.setProgress((int) Math.max(low, Math.min(high, value)));
+            Tag tag = tagOf(view);
+            if (tag != null) {
+                tag.value = seek.getProgress();
+            }
         } else if (view instanceof RnStepper) {
             ((RnStepper) view).set(min, max, value);
         }
@@ -704,13 +735,17 @@ final class RnViews {
                 ((Spinner) view).setSelection(selected, false);
             }
         } else if (view instanceof ListView) {
-            ListView list = (ListView) view;
-            if (selected >= 0) {
-                list.setItemChecked(selected, true);
-            } else {
-                list.clearChoices();
-                list.requestLayout();
-            }
+            choose((ListView) view, selected);
+        }
+    }
+
+    /** Marks the item {@code selected} of {@code list} as the chosen one (-1: none). */
+    private static void choose(ListView list, int selected) {
+        if (selected >= 0) {
+            list.setItemChecked(selected, true);
+        } else {
+            list.clearChoices();
+            list.requestLayout();
         }
     }
 
@@ -740,6 +775,9 @@ final class RnViews {
                 ViewGroup group = (ViewGroup) view;
                 for (int i = 0; i < group.getChildCount(); i++) {
                     group.getChildAt(i).setEnabled(enabled);
+                }
+                if (view instanceof RnStepper) {
+                    ((RnStepper) view).refresh();
                 }
             }
         }

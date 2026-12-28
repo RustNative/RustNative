@@ -100,6 +100,7 @@ fn methods() -> Vec<NativeMethod> {
         method("nativeHostChanged", "()V", native_host_changed as *mut c_void),
         method("nativeTimer", "(J)V", native_timer as *mut c_void),
         method("nativeRunJob", "(Ljava/lang/String;)Z", native_run_job as *mut c_void),
+        method("nativeSuiteTask", "()V", native_suite_task as *mut c_void),
         method(
             "nativeRunTests",
             "(Landroid/app/Instrumentation;Ljava/lang/String;)V",
@@ -430,6 +431,11 @@ extern "system" fn native_run_job(
         crate::services::run_job(&name)
     });
     if again { JNI_TRUE } else { JNI_FALSE }
+}
+
+extern "system" fn native_suite_task(_env: JNIEnv<'_>, _class: JClass<'_>) {
+    #[cfg(feature = "device-tests")]
+    super::guard("nativeSuiteTask", crate::looper::run_suite_task);
 }
 
 extern "system" fn native_run_tests(

@@ -109,9 +109,26 @@ pub(crate) fn post(task: impl FnOnce() + Send + 'static) {
     }
 }
 
+/// What the device suite has for the main thread.
+#[cfg(feature = "device-tests")]
+static SUITE: Mutex<VecDeque<Task>> = Mutex::new(VecDeque::new());
+
+/// Runs the first of the suite's tasks (main thread).
+#[cfg(feature = "device-tests")]
+pub(crate) fn run_suite_task() {
+    let task = SUITE.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
+    if let Some(task) = task {
+        task();
+    }
+}
+
 #[cfg(feature = "device-tests")]
 /// Runs `task` on the main thread and waits for its result — directly when
 /// this is the main thread.
+///
+/// It runs in a message of Java's and not in [`woken`]: a test may let the
+/// looper run its messages (`RnProbe.turn`), and an `ALooper` that is polled
+/// within a callback of its own reads what it has freed.
 ///
 /// # Panics
 ///
@@ -121,21 +138,29 @@ pub(crate) fn on_main<R: Send + 'static>(task: impl FnOnce() -> R + Send + 'stat
         return task();
     }
     let (reply, answer) = std::sync::mpsc::channel();
-    post(move || {
+    SUITE.lock().unwrap_or_else(PoisonError::into_inner).push_back(Box::new(move || {
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(task));
         #[expect(
             clippy::let_underscore_must_use,
             reason = "the receiver may have hung up, and then no one is waiting for the answer"
         )]
         let _ = reply.send(outcome);
-    });
-    match answer.recv() {
-        Ok(Ok(value)) => value,
-        Ok(Err(payload)) => std::panic::resume_unwind(payload),
-        Err(std::sync::mpsc::RecvError) => {
-            panic!("the main thread's looper stopped before running the task")
-        }
-    }
+    }));
+    let posted = crate::jni_host::call_static(
+        crate::jni_host::Class::Instrumentation,
+        "postSuiteTask",
+        "()V",
+        &[],
+    );
+    let why = match posted {
+        Ok(_) => match answer.recv() {
+            Ok(Ok(value)) => return value,
+            Ok(Err(payload)) => std::panic::resume_unwind(payload),
+            Err(std::sync::mpsc::RecvError) => "its looper stopped".to_owned(),
+        },
+        Err(error) => error.to_string(),
+    };
+    panic!("the main thread did not run the task: {why}")
 }
 
 /// Locks `file`, and says whether it could; it always can if it may `wait`.

@@ -142,20 +142,34 @@ final class RnAccess {
             }
             if ((flags & READ_ONLY) != 0) {
                 info.setEditable(false);
+                info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_TEXT);
+                info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS);
+                if (RnReadOnly.changes(host, AccessibilityNodeInfo.ACTION_CLICK)) {
+                    RnReadOnly.notClicked(info);
+                    // Selecting a widget is a click on it.
+                    info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SELECT);
+                }
+                if (RnReadOnly.changes(host, AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                    info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+                    info.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+                }
             }
             if ((flags & RANGE) != 0) {
                 info.setRangeInfo(AccessibilityNodeInfo.RangeInfo.obtain(
                     AccessibilityNodeInfo.RangeInfo.RANGE_TYPE_FLOAT, min, max, current));
-                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS);
-                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
-                info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+                if ((flags & READ_ONLY) == 0) {
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SET_PROGRESS);
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
+                }
             }
             if ((flags & EXPANDABLE) != 0) {
                 info.addAction((flags & EXPANDED) != 0
                     ? AccessibilityNodeInfo.AccessibilityAction.ACTION_COLLAPSE
                     : AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND);
             }
-            if ((flags & INVOKE) != 0) {
+            if ((flags & INVOKE) != 0 && ((flags & READ_ONLY) == 0
+                || !RnReadOnly.changes(host, AccessibilityNodeInfo.ACTION_CLICK))) {
                 info.setClickable(true);
                 info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
             }
@@ -182,8 +196,21 @@ final class RnAccess {
             return said == null || said.length() == 0 ? state : said + ", " + state;
         }
 
+        /** Whether the Android action {@code code} would change a node's value. */
+        boolean changes(int code) {
+            return code == AccessibilityNodeInfo.ACTION_SET_TEXT
+                || code == AccessibilityNodeInfo.ACTION_PASTE
+                || code == AccessibilityNodeInfo.ACTION_CUT
+                || code == android.R.id.accessibilityActionSetProgress
+                || ((flags & RANGE) != 0 && (code == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    || code == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD));
+        }
+
         /** The portable action an Android action stands for, or 0. */
         int action(int code, Bundle arguments) {
+            if ((flags & READ_ONLY) != 0 && changes(code)) {
+                return 0;
+            }
             if (code == AccessibilityNodeInfo.ACTION_CLICK && (flags & INVOKE) != 0) {
                 return (flags & CHECKABLE) != 0 ? ACT_TOGGLE : ACT_INVOKE;
             }
@@ -245,6 +272,10 @@ final class RnAccess {
                 // Android would draw it as selected, and tell nobody. A
                 // widget is chosen with a click.
                 action = AccessibilityNodeInfo.ACTION_CLICK;
+            }
+            if ((spec.flags & READ_ONLY) != 0
+                && (spec.changes(action) || RnReadOnly.changes(host, action))) {
+                return false;
             }
             if (!framework && super.performAccessibilityAction(host, action, arguments)) {
                 return true;

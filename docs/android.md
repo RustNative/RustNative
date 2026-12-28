@@ -103,6 +103,14 @@ store brings back what was flushed (see Lifecycle).
 | Foreign | the application's own `View` (`register_foreign`, `register_foreign_class`) |
 | Virtual list | the visible range only; rows leaving it give their views to rows entering it |
 
+A control whose value is only read (`AccessibilityInfo::read_only`) takes the
+focus and changes only when it is rendered anew. A field's text can be
+selected and copied, and no keyboard comes up for it; a select and a date
+picker open nothing. Android has nothing by which a screen reader could be told
+"read-only", so no word is spoken for it: such a control is in use and offers
+no action that would change its value, and that is all TalkBack has to go by.
+Say it in the control's name or description where it matters.
+
 Layout is the portable engine's, in density-independent pixels; `RnLayout`
 places each child at its rectangle in device pixels, rounding edges (not
 sizes) so neighbours never overlap or gap. Text and controls are measured

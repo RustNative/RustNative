@@ -265,6 +265,11 @@ public class RnInstrumentation extends Instrumentation {
         return automation;
     }
 
+    /** Has the main thread run the suite's next task, in a message of its own. */
+    static void postSuiteTask() {
+        RnBridge.main().post(() -> RnBridge.nativeSuiteTask());
+    }
+
     static boolean inTouchMode(Activity activity) {
         return activity.getWindow().getDecorView().isInTouchMode();
     }

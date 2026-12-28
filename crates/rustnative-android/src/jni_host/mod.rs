@@ -98,12 +98,14 @@ pub(crate) enum Class {
     Probe,
     Host,
     Input,
+    /// Fields and controls that are only read.
+    ReadOnly,
     Jobs,
     Http,
 }
 
 impl Class {
-    pub(crate) const ALL: [Self; 20] = [
+    pub(crate) const ALL: [Self; 21] = [
         Self::Bridge,
         Self::Views,
         Self::Layout,
@@ -122,6 +124,7 @@ impl Class {
         Self::Probe,
         Self::Host,
         Self::Input,
+        Self::ReadOnly,
         Self::Jobs,
         Self::Http,
     ];
@@ -147,6 +150,7 @@ impl Class {
             Self::Probe => "dev/rustnative/android/RnProbe",
             Self::Host => "dev/rustnative/android/RnHost",
             Self::Input => "dev/rustnative/android/RnInput",
+            Self::ReadOnly => "dev/rustnative/android/RnReadOnly",
             Self::Jobs => "dev/rustnative/android/RnJobService",
             Self::Http => "dev/rustnative/android/RnHttp",
         }

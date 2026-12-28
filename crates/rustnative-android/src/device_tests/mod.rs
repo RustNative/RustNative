@@ -21,6 +21,7 @@ pub(crate) mod harness;
 mod host_keys;
 mod input;
 mod made_anew;
+mod read_only;
 mod realization;
 mod services;
 mod styling;
@@ -55,6 +56,42 @@ const TESTS: &[(&str, Test)] = &[
     (
         "realization::a_field_a_render_hides_hears_that_it_lost_the_focus",
         realization::a_field_a_render_hides_hears_that_it_lost_the_focus,
+    ),
+    (
+        "read_only::a_read_only_field_takes_nothing_a_person_enters",
+        read_only::a_read_only_field_takes_nothing_a_person_enters,
+    ),
+    (
+        "read_only::a_composition_ends_when_its_field_turns_read_only",
+        read_only::a_composition_ends_when_its_field_turns_read_only,
+    ),
+    (
+        "read_only::a_field_that_may_be_edited_again_takes_text",
+        read_only::a_field_that_may_be_edited_again_takes_text,
+    ),
+    (
+        "read_only::a_read_only_password_is_shown_and_masked",
+        read_only::a_read_only_password_is_shown_and_masked,
+    ),
+    (
+        "read_only::a_read_only_field_brings_up_no_keyboard",
+        read_only::a_read_only_field_brings_up_no_keyboard,
+    ),
+    (
+        "read_only::a_number_left_half_typed_is_the_value_again",
+        read_only::a_number_left_half_typed_is_the_value_again,
+    ),
+    (
+        "read_only::a_read_only_control_is_not_offered_to_be_selected",
+        read_only::a_read_only_control_is_not_offered_to_be_selected,
+    ),
+    (
+        "read_only::a_read_only_control_opens_nothing_and_is_not_dragged",
+        read_only::a_read_only_control_opens_nothing_and_is_not_dragged,
+    ),
+    (
+        "read_only::a_read_only_row_s_view_is_handed_on_to_be_typed_in",
+        read_only::a_read_only_row_s_view_is_handed_on_to_be_typed_in,
     ),
     (
         "input::text_for_a_view_that_is_gone_is_typed_nowhere",

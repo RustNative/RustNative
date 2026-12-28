@@ -326,6 +326,12 @@ pub(crate) fn set_options(view: &JavaRef, options: &[String], selected: i32) -> 
     )
 }
 
+/// Makes the value of `view` one a person cannot change, or can again.
+pub(crate) fn set_read_only(view: &JavaRef, read_only: bool) -> Result<(), Error> {
+    let args = [Arg::Obj(view), Arg::Bool(read_only)];
+    call_static(Class::ReadOnly, "set", &format!("({VIEW}Z)V"), &args).map(|_| ())
+}
+
 pub(crate) fn set_enabled(view: &JavaRef, enabled: bool) -> Result<(), Error> {
     views("setEnabled", &format!("({VIEW}Z)V"), &[Arg::Obj(view), Arg::Bool(enabled)])
 }
