@@ -440,6 +440,53 @@ mod tests {
     }
 
     thread_local! {
+        /// How often [`hears`] was sent the number of the framework's wake.
+        static HEARD: Cell<u32> = const { Cell::new(0) };
+    }
+
+    unsafe extern "system" fn hears(
+        hwnd: HWND,
+        message: u32,
+        wparam: usize,
+        lparam: isize,
+        _id: usize,
+        _data: usize,
+    ) -> isize {
+        if message == super::super::WM_FRAMEWORK_SCHEDULE {
+            HEARD.set(HEARD.get() + 1);
+        }
+        // SAFETY: the message unchanged, to the next procedure of the chain.
+        unsafe { windows_sys::Win32::UI::Shell::DefSubclassProc(hwnd, message, wparam, lparam) }
+    }
+
+    /// Catches: `WM_APP + 1`, the first number anyone takes for a message of
+    /// their own, kept from every window that is not the framework's, by a
+    /// host's loop and by the framework's own.
+    #[test]
+    fn a_message_of_a_window_that_is_not_ours_is_left_to_it_whatever_its_number() {
+        let theirs = super::super::test_support::TestWindow::new();
+        // SAFETY: a live window of this thread, and a procedure that outlives it.
+        let watched = unsafe {
+            windows_sys::Win32::UI::Shell::SetWindowSubclass(theirs.hwnd, Some(hears), 1, 0)
+        };
+        assert_ne!(watched, 0);
+        let at =
+            |hwnd| MSG { hwnd, message: super::super::WM_FRAMEWORK_SCHEDULE, ..MSG::default() };
+        let mut application = Application::new(Empty, Window::new("guest", Size::new(200, 100)));
+        crate::WindowsPlatform::new()
+            .with_external(&mut application, |guest| {
+                let ours = guest.primary().unwrap();
+                assert!(guest.handle_message(&at(ours)).unwrap(), "the framework's wake");
+                assert!(!guest.handle_message(&at(theirs.hwnd)).unwrap(), "a window of the host");
+                assert!(!guest.handle_message(&at(std::ptr::null_mut())).unwrap(), "its thread");
+                assert_eq!(HEARD.get(), 0, "the host dispatches it");
+                super::super::message_loop::handle_message(&at(theirs.hwnd)).unwrap();
+                assert_eq!(HEARD.get(), 1, "the framework's own loop dispatches it");
+            })
+            .unwrap();
+    }
+
+    thread_local! {
         /// Whether a [`Draft`] panics once it has written.
         static FAILS: Cell<bool> = const { Cell::new(false) };
     }

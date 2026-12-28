@@ -532,7 +532,7 @@ pub(crate) fn window_state(hwnd: HWND) -> (bool, bool) {
 }
 
 /// Whether `hwnd` is of this backend's root window class.
-fn is_framework_root(hwnd: HWND) -> bool {
+pub(crate) fn is_framework_root(hwnd: HWND) -> bool {
     let mut name = [0_u16; 64];
     // SAFETY: `name` is a writable buffer of the length passed; the call
     // accepts any window handle and returns 0 for an invalid one.

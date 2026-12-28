@@ -27,7 +27,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::container::container_proc;
-use super::context::{busy, quiet, root_window, when_free, with_runtime, with_runtime_when_free};
+use super::context::{
+    busy, is_framework_root, quiet, root_window, when_free, with_runtime, with_runtime_when_free,
+};
 use super::delivered::Delivered;
 use super::input::pointer::{
     LONG_PRESS_TIMER_ID, MOUSE_POINTER_ID, WM_FRAMEWORK_CAPTURE_LOST, WM_POINTERCAPTURECHANGED,
@@ -122,7 +124,10 @@ pub(crate) fn handle_message(message: &MSG) -> Result<LoopStep, Error> {
         return Ok(LoopStep::Quit);
     }
 
-    if message.message == WM_FRAMEWORK_SCHEDULE && busy() {
+    // The number is anyone's (`WM_APP + 1`): it is the framework's only at a
+    // window of its own.
+    let schedule = message.message == WM_FRAMEWORK_SCHEDULE && is_framework_root(message.hwnd);
+    if schedule && busy() {
         // A host's loop (`ExternalLoop`) calling in from inside a component
         // callback, which holds the state: `with_runtime` would drop the
         // pump, and with it a resume for good. Run it once that callback is
@@ -138,7 +143,7 @@ pub(crate) fn handle_message(message: &MSG) -> Result<LoopStep, Error> {
         return Ok(LoopStep::Continue);
     }
 
-    if message.message == WM_FRAMEWORK_SCHEDULE {
+    if schedule {
         // The only thing that ever posts this custom message is the waker
         // `create_window_once` installs, targeting that same window's own
         // top-level hwnd — so this resolves the handle directly rather than
@@ -205,9 +210,7 @@ pub(crate) fn handle_message(message: &MSG) -> Result<LoopStep, Error> {
 /// message for one of the framework's windows and returns `true`, or
 /// returns `false` for a message that is the host's.
 pub(crate) fn handle_for_host(message: &MSG) -> Result<bool, Error> {
-    let ours = message.message == WM_FRAMEWORK_SCHEDULE
-        || super::context::runtime_ref(root_window(message.hwnd)).is_some();
-    if !ours {
+    if super::context::runtime_ref(root_window(message.hwnd)).is_none() {
         return Ok(false);
     }
     handle_message(message)?;
