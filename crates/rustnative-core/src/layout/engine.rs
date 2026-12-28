@@ -2472,6 +2472,29 @@ mod tests {
         assert_eq!(padded.width, plain.width + 16);
     }
 
+    // Review of core: the diff said a changed padding moves nothing, so a
+    // host kept the box measured with the old one.
+    #[test]
+    fn a_leaf_whose_padding_alone_changes_is_laid_out_again() {
+        let theme = crate::style::Theme::default();
+        let view = |padding: i32| {
+            let style = crate::style::VisualStyle::new().padding(EdgeInsets::all(padding));
+            let own_width = LayoutStyle::new().width(SizeMode::Auto);
+            Node::row(
+                "root",
+                [Node::label_with_layout("badge", "badge", own_width).with_style(style)],
+            )
+        };
+        let mut snapshot = TreeSnapshot::default();
+        let _first = snapshot.update(&view(2), Some(&theme)).unwrap();
+        let before = LayoutEngine::new().layout(&snapshot, Size::new(400, 100));
+        let diff = snapshot.update(&view(8), Some(&theme)).unwrap();
+        let after = LayoutEngine::new().layout(&snapshot, Size::new(400, 100));
+        let badge = NodeId::from_key("badge");
+        assert_eq!(after[&badge].width, before[&badge].width + 12);
+        assert!(diff.invalidates_layout(), "what changed its size asks for layout");
+    }
+
     // L3-RP7: a fixed child's size is taken out of the space a `Fill`
     // sibling shares, and counts toward its container's natural size.
     #[test]

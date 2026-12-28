@@ -244,13 +244,6 @@ pub(super) enum Change {
     Geometry,
 }
 
-/// Classifies every field of a node, so the diff cannot be blind to one
-/// (L3-F1: `control`, `grid`, `cursor`, `foreign`, and `shared_id` were
-/// once compared nowhere, and native objects kept their old values).
-///
-/// The destructuring is exhaustive on purpose: a field added to
-/// [`TreeNode`] does not compile here until it is classified as geometry,
-/// in-place, or not node data at all.
 /// Whether `next` differs from `previous` in nothing that can move it or
 /// change its size but its text: a leaf whose text changed and measures
 /// as it did needs no layout (L3-F30).
@@ -260,6 +253,13 @@ pub(crate) fn only_text_can_move(previous: &TreeNode, next: &TreeNode) -> bool {
     classify(previous, &same_text) != Change::Geometry
 }
 
+/// Classifies every field of a node, so the diff cannot be blind to one
+/// (L3-F1: `control`, `grid`, `cursor`, `foreign`, and `shared_id` were
+/// once compared nowhere, and native objects kept their old values).
+///
+/// The destructuring is exhaustive on purpose: a field added to
+/// [`TreeNode`] does not compile here until it is classified as geometry,
+/// in-place, or not node data at all.
 pub(super) fn classify(previous: &TreeNode, next: &TreeNode) -> Change {
     let TreeNode {
         // Identity pairs the two nodes; position is a `Move`, not an `Update`.
@@ -314,7 +314,10 @@ pub(super) fn classify(previous: &TreeNode, next: &TreeNode) -> Change {
         || previous.visual_style.properties().typography_override()
             != visual_style.properties().typography_override()
         || previous.style_override.properties().typography_override()
-            != style_override.properties().typography_override();
+            != style_override.properties().typography_override()
+        // A text leaf's box is measured with its padding.
+        || previous.visual_style.properties().padding_override()
+            != visual_style.properties().padding_override();
     if geometry {
         return Change::Geometry;
     }
