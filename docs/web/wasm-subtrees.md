@@ -64,6 +64,29 @@ reported as `rn:mismatch` and repaired). The
 page's content security policy gains exactly `'wasm-unsafe-eval'`, and only
 on pages that have a subtree.
 
+### What the browser is like
+
+A page is rendered before any browser is known, so its components read the
+defaults: a light scheme, full motion, ordinary contrast, a fine pointer, a
+window 1024 wide. A subtree's first view reads the same, or it would not be the
+server's markup. Once it has taken the markup over, before the next frame is
+painted, it hears the real ones, and each change from then on:
+
+| Key | The browser's |
+|---|---|
+| `COLOR_SCHEME`, `REDUCED_MOTION` | `prefers-color-scheme`, `prefers-reduced-motion` |
+| `CONTRAST` | `prefers-contrast: more`, or `forced-colors` |
+| `POINTER` | `pointer: coarse` |
+| `WINDOW_WIDTH`, `SIZE_CLASS` | the window's width and height, in CSS pixels |
+| `CAPABILITIES` | HTTP, input and drawing always; storage and the clipboard where the page may use them |
+
+In a worker it is one message later. `LOCALE` and `LAYOUT_DIRECTION` are the
+page's from the first view on. What a component of the page provides around the
+subtree (`provide_env`) of these keys stays as it is; an application's own keys
+do not cross, so pass those as props. Not fed are the text scale (the browser
+scales the page itself), the posture, the window mode and the safe area. Styles
+need none of this: `dark:`, `sm:` and the rest are CSS on every page.
+
 `.in_worker()` runs the module in a Web Worker instead: the page keeps the
 DOM and its events, the worker the logic, and views cross as data.
 

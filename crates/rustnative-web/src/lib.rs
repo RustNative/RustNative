@@ -72,6 +72,11 @@
 //!   `/_rn/icon-{size}.{hash}.png`** ([`pwa::Pwa::drawn_icons`]), where the
 //!   manifest names them; `/_rn/icon-192.png` and `/_rn/icon-512.png` answer
 //!   no more.
+//! - **A WebAssembly subtree's component reads what the browser is like**
+//!   (`keys::COLOR_SCHEME`, `REDUCED_MOTION`, `CONTRAST`, `POINTER`,
+//!   `WINDOW_WIDTH`, `SIZE_CLASS`), where it read the defaults, and
+//!   `keys::CAPABILITIES` is what a module can do: HTTP, storage, the
+//!   clipboard, its input and its drawing, also in the page's markup.
 //! - **[`client::IslandKind::Wasm`] has a field `env`**, the language and
 //!   direction its module starts in. A module and the page it runs on are of
 //!   one build, so both sides change together.
@@ -188,6 +193,8 @@ pub mod pwa;
 pub mod request;
 pub mod runtime;
 pub mod svg;
+#[doc(hidden)]
+pub mod traits;
 #[allow(
     unsafe_code,
     reason = "the module exports unmangled functions the browser runtime calls by name"

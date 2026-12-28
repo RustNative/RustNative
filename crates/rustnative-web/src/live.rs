@@ -107,12 +107,14 @@ where
 
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let page = context.services().extension::<ServerRender>();
-        // On a page, as its session renders it, which does not know the page's
-        // language: the first frame would change it before the person's eyes.
+        // On a page, as its session renders it, which knows neither the page's
+        // language nor what a browser can do: the first frame would change it
+        // before the person's eyes.
         // Elsewhere no session follows.
         if page.is_some() {
             context.provide_env(&keys::LOCALE, keys::LOCALE.default_value());
             context.provide_env(&keys::LAYOUT_DIRECTION, keys::LAYOUT_DIRECTION.default_value());
+            context.provide_env(&keys::CAPABILITIES, keys::CAPABILITIES.default_value());
         }
         let node = context.child_with_props::<C, _>("live", self.props.props.clone(), C::new);
         if let Some(render) = page {

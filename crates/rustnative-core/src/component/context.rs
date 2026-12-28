@@ -641,6 +641,17 @@ impl<M: Send + 'static> ComponentContext<'_, M> {
         self.tree.read_env(self.parent, key)
     }
 
+    /// What [`Self::env`] reads, if an ancestor provided it or the host set
+    /// it; `None` where `env` gives the key's default. For a component that
+    /// hands its surroundings on to another tree, which has defaults and a
+    /// host of its own. Recorded as a read is.
+    pub fn provided_env<T: crate::environment::EnvValue>(
+        &mut self,
+        key: &crate::environment::EnvKey<T>,
+    ) -> Option<T> {
+        self.tree.read_provided_env(self.parent, key)
+    }
+
     /// What the backend realizing this window realizes
     /// ([`crate::environment::keys::CAPABILITIES`]) — the portable question
     /// to ask instead of which platform this is (`PLAN.md` 2.5). Recorded

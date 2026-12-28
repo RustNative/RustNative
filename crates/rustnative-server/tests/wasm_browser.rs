@@ -18,7 +18,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use rustnative_core::{Component, ComponentContext, Event, Node};
+use rustnative_core::{ColorScheme, Component, ComponentContext, Event, Node, keys};
 use rustnative_server::{ServerApp, get};
 use rustnative_web::wasm::{WasmProps, WasmSubtree};
 use rustnative_web::{Client, Head, Page, Strategy};
@@ -28,6 +28,7 @@ use web_subtree::counter::Counter;
 use web_subtree::loaded::Loaded;
 use web_subtree::notes::{Notes, NotesProps};
 use web_subtree::pair::Pair;
+use web_subtree::place::Place;
 use web_subtree::spoken::Spoken;
 
 /// Builds the example for the browser; `None` when this machine cannot
@@ -70,9 +71,22 @@ enum Kind {
     Notes,
     Pair,
     PairInWorker,
-    Loaded { worker: bool, sends: bool },
-    Busy { worker: bool, tells: bool },
-    Spoken { worker: bool },
+    Loaded {
+        worker: bool,
+        sends: bool,
+    },
+    Busy {
+        worker: bool,
+        tells: bool,
+    },
+    Spoken {
+        worker: bool,
+    },
+    /// `dark`: the page provides that scheme around it.
+    Place {
+        worker: bool,
+        dark: bool,
+    },
     Plain,
 }
 
@@ -146,6 +160,18 @@ impl Component for Host {
                     WasmSubtree::new,
                 )
             }
+            Kind::Place { worker, dark } => {
+                if dark {
+                    context.provide_env(&keys::COLOR_SCHEME, ColorScheme::Dark);
+                }
+                let props = WasmProps::new("web-subtree", "place", ());
+                let props = if worker { props.in_worker() } else { props };
+                context.child_with_props::<WasmSubtree<Place>, _>(
+                    "subtree",
+                    props,
+                    WasmSubtree::new,
+                )
+            }
             Kind::Plain => Node::label("plain", "Nothing runs here"),
         };
         Node::column("host", [Node::label("title", "Subtree"), subtree])
@@ -193,7 +219,11 @@ fn serve(module: Vec<u8>) -> String {
             .route(&at("loaded-there"), get(move || async move { there(kind(false)) }).public())
             .route(&at("sent"), get(move || async move { page(kind(true)) }).public());
         let spoken = move || async move { page(Kind::Spoken { worker }).lang("ar") };
-        let app = app.route(&at("spoken"), get(spoken).public());
+        let place = |dark| move || async move { page(Kind::Place { worker, dark }) };
+        let app = app
+            .route(&at("spoken"), get(spoken).public())
+            .route(&at("place"), get(place(false)).public())
+            .route(&at("dark-place"), get(place(true)).public());
         [false, true].into_iter().fold(app, |app, tells| {
             let kind = Kind::Busy { worker, tells };
             app.route(&busy(worker, tells), get(move || async move { page(kind) }).public())
@@ -320,6 +350,61 @@ fn a_webassembly_subtree_goes_on_in_its_pages_language() {
         let said = "document.getElementById('i0-said').textContent";
         page.wait_until(&format!("{said}.endsWith(', 1')"), WAIT).unwrap();
         assert_eq!(page.eval(said).unwrap(), "ar right to left, 1", "{path}");
+        let console = page.console();
+        assert!(!console.iter().any(|line| line.contains("rn:mismatch")), "{path}: {console:?}");
+    }
+}
+
+// Plan Task 3.6, the Web's host traits: a module read the defaults in every
+// browser. Its first view is still the server's, which knows none.
+#[test]
+fn a_webassembly_subtree_hears_what_the_persons_browser_is_like() {
+    let Some(module) = module() else { return };
+    let name = "a_webassembly_subtree_hears_what_the_persons_browser_is_like";
+    let needs = ["Emulation.setEmulatedMedia", "Emulation.setDeviceMetricsOverride"];
+    let Some(browser) = browser_with_or_skip(name, &needs) else { return };
+    let origin = serve(module);
+    let media = |page: &rustnative_web_testing::Page, features: &[(&str, &str)]| {
+        let features: Vec<_> = features
+            .iter()
+            .map(|(name, value)| serde_json::json!({ "name": name, "value": value }))
+            .collect();
+        page.call("Emulation.setEmulatedMedia", serde_json::json!({ "features": features }))
+            .unwrap();
+    };
+    for path in ["/place", "/place-in-worker", "/dark-place", "/dark-place-in-worker"] {
+        let page = browser.page().unwrap();
+        let provided = path.starts_with("/dark");
+        media(
+            &page,
+            &[
+                ("prefers-color-scheme", "light"),
+                ("prefers-reduced-motion", "reduce"),
+                ("prefers-contrast", "more"),
+            ],
+        );
+        page.emulate(None, Some(500)).unwrap();
+        page.goto(&format!("{origin}{path}")).unwrap();
+        let sent = page.eval("fetch(location.href).then((page) => page.text())").unwrap();
+        let assumed = format!(
+            "{} Full Standard Fine 1024 Medium [true, false]",
+            if provided { "Dark" } else { "Light" }
+        );
+        assert!(sent.as_str().unwrap().contains(&assumed), "{path}: {sent}");
+        let is = |expected: &str| {
+            let shown =
+                format!("document.getElementById('i0-place')?.textContent === '{expected}'");
+            let waited = page.wait_until(&shown, WAIT);
+            let is = page.eval("document.getElementById('i0-place')?.textContent");
+            assert!(waited.is_ok(), "{path}: {is:?} is not {expected}: {:?}", page.console());
+        };
+        let scheme = if provided { "Dark" } else { "Light" };
+        is(&format!("{scheme} Reduced High Fine 500 Compact [true, false]"));
+        // Each changed by itself while it runs; the page's own scheme stays.
+        media(&page, &[("prefers-color-scheme", if provided { "light" } else { "dark" })]);
+        is("Dark Full Standard Fine 500 Compact [true, false]");
+        page.emulate(None, Some(900)).unwrap();
+        is("Dark Full Standard Fine 900 Expanded [true, false]");
         let console = page.console();
         assert!(!console.iter().any(|line| line.contains("rn:mismatch")), "{path}: {console:?}");
     }

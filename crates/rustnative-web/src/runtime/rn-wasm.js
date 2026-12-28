@@ -173,6 +173,22 @@ export default (rn) => {
     };
   })();
 
+  /// The media queries of what the person's browser is like, by the names the
+  /// module reads (`Traits`, `traits.rs`).
+  const MEDIA = {
+    dark: "(prefers-color-scheme: dark)",
+    reduced: "(prefers-reduced-motion: reduce)",
+    contrast: "(prefers-contrast: more), (forced-colors: active)",
+    coarse: "(pointer: coarse)",
+  };
+  function traits() {
+    let storage = true;
+    // Reading it throws where the person allows the page none.
+    try { storage = Boolean(localStorage); } catch { storage = false; }
+    const media = Object.entries(MEDIA).map(([name, query]) => [name, matchMedia(query).matches]);
+    return { ...Object.fromEntries(media), width: innerWidth, area: [innerWidth, innerHeight], clipboard: Boolean(navigator.clipboard), storage };
+  }
+
   /// A WebAssembly subtree on the page's main thread. Its logic is the
   /// module's: events go in, and each render asks for its view.
   class WasmIsland extends Island {
@@ -210,15 +226,35 @@ export default (rn) => {
         this.latest = this.subtree.view(true);
       }
       this.attach(this.fresh);
+      this.tellTraits();
       // A message of the first render asks for no pump.
       this.schedule();
     }
 
-    /// What the module begins with; `env`, what the subtree's place on the
-    /// page knows (its language), goes from the server to it unread.
+    /// What the module begins with. `env` goes to it unread: what the
+    /// subtree's place on the page knows (its language, and what the page
+    /// provides), and the platform the browser says it runs on.
     start() {
       const { component, s: props, env } = this.spec;
-      return { component, props, env, scope: this.scope, flow: this.flow };
+      const browser = /** @type {any} */ (navigator);
+      const platform = browser.userAgentData?.platform || browser.platform || "";
+      return { component, props, env: { ...env, platform }, scope: this.scope, flow: this.flow };
+    }
+
+    /// The first view is as the server's markup, which knows no browser; from
+    /// then on the module hears what this one is like, and each change.
+    tellTraits() {
+      if (this.ended) return;
+      let told = "";
+      const tell = () => {
+        const now = traits(), text = json(now);
+        if (text === told) return;
+        told = text;
+        this.dispatch({ traits: now });
+      };
+      for (const query of Object.values(MEDIA)) this.on("change", tell, {}, matchMedia(query));
+      this.on("resize", tell, {}, globalThis);
+      tell();
     }
 
     /// Whether the server's markup is another than the module's first view,
@@ -286,7 +322,7 @@ export default (rn) => {
           if (this.tree) this.schedule();
           // Before the island says that it has drawn this one (`realize`).
           else if (!asked && this.other()) { asked = true; worker.postMessage({ type: "other" }); }
-          else { this.attach(this.fresh); /** @type {any} */ (resolve)(); }
+          else { this.attach(this.fresh); this.tellTraits(); /** @type {any} */ (resolve)(); }
         };
         this.worker.postMessage({ type: "init", url: local(this.spec.m).href, ...this.start() });
       });

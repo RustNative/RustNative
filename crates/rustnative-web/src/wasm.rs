@@ -129,13 +129,22 @@ where
     fn update(&mut self, _: Event) {}
 
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let page = context.services().extension::<ServerRender>();
+        if page.is_some() {
+            // What the module's component will be told, not the page's.
+            context.provide_env(&keys::CAPABILITIES, crate::traits::capabilities());
+        }
         let node = context.child_with_props::<C, _>("wasm", self.props.props.clone(), C::new);
-        if let Some(render) = context.services().extension::<ServerRender>() {
+        if let Some(render) = page {
+            let provided = crate::traits::Traits::provided(context);
             let rtl = context.env(&keys::LAYOUT_DIRECTION).is_rtl();
-            let env = json!({
+            let mut env = json!({
                 "locale": context.env(&keys::LOCALE).tag(),
                 "dir": if rtl { "rtl" } else { "ltr" },
             });
+            if provided != crate::traits::Traits::default() {
+                env["provided"] = json!(provided);
+            }
             if let (Some(owner), Ok(state)) =
                 (node.id().owner(), crate::client::state_json(&self.props.props))
             {
@@ -389,6 +398,7 @@ pub mod host {
     use serde_json::{Value, json};
 
     use super::{fetch, fetched};
+    use crate::traits::Traits;
 
     #[link(wasm_import_module = "rn")]
     unsafe extern "C" {
@@ -457,6 +467,9 @@ pub mod host {
         shown: WireKeys,
         executor: HostExecutor,
         options: Value,
+        /// What the page provides around the subtree, which its host does not
+        /// change.
+        provided: Traits,
         /// Where the component's own editors draw the text being typed: left,
         /// top, width and height, by node key.
         carets: BTreeMap<String, (i32, i32, i32, i32)>,
@@ -543,6 +556,12 @@ pub mod host {
             let direction = if dir == "rtl" { LayoutDirection::Rtl } else { LayoutDirection::Ltr };
             tree.set_environment(&keys::LAYOUT_DIRECTION, direction);
         }
+        tree.set_environment(&keys::CAPABILITIES, crate::traits::capabilities());
+        let provided: Traits = input
+            .get("env")
+            .and_then(|env| serde_json::from_value(env.get("provided")?.clone()).ok())
+            .unwrap_or_default();
+        provided.tell(&mut tree, &Traits::default());
         // A render error is kept in the tree's `last_render_error`; the page
         // reads the view either way.
         drop(tree.render());
@@ -555,18 +574,24 @@ pub mod host {
                 shown: WireKeys::default(),
                 executor,
                 options,
+                provided,
                 carets: BTreeMap::new(),
             });
         });
         1
     }
 
-    /// Delivers the event in the input.
+    /// Delivers the event in the input, or what the browser is like
+    /// (`{traits}`).
     pub fn dispatch(length: usize) {
         let input: Value = serde_json::from_slice(&inbox()[..length]).unwrap_or_default();
         HOST.with(|host| {
             if let Some(host) = host.borrow_mut().as_mut() {
-                if let Some(event) = crate::client::event_from_json(&input, &host.shown) {
+                if let Some(traits) = input.get("traits") {
+                    if let Ok(traits) = serde_json::from_value::<Traits>(traits.clone()) {
+                        traits.tell(&mut host.tree, &host.provided);
+                    }
+                } else if let Some(event) = crate::client::event_from_json(&input, &host.shown) {
                     host.tree.dispatch(event);
                 }
             }

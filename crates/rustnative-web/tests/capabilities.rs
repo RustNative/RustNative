@@ -36,11 +36,15 @@ const WITNESSES: &[(Capability, &str, &str)] = &[
     (Capability::Cursors, CHECKLIST, "the_web_column_of_the_checklist_in_a_browser"),
     (Capability::ServiceWorker, OFFLINE, "an_offline_application_in_a_browser"),
     (Capability::BackgroundWorkers, SUBTREES, "webassembly_subtrees_in_a_browser"),
+    (
+        Capability::HostTraits,
+        SUBTREES,
+        "a_webassembly_subtree_hears_what_the_persons_browser_is_like",
+    ),
 ];
 
 /// What is advertised and not shown by a test in a browser, and why.
 const NOT_SHOWN: &[(Capability, &str)] = &[
-    (Capability::HostTraits, "only CAPABILITIES is fed; styles follow the browser by CSS"),
     (Capability::Notifications, "no browser test"),
     (Capability::SystemShare, "no browser test"),
     (Capability::Downloads, "no browser test"),

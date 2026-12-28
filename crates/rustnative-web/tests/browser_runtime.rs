@@ -1497,14 +1497,14 @@ fn an_island_that_breaks_says_so_and_leaves_the_others() {
     let Some(site) = Site::start("an_island_that_breaks_says_so_and_leaves_the_others") else {
         return;
     };
-    // A worker whose module breaks on the first event it gets.
+    // A worker whose module breaks on the first event of the page.
     site.server.set(
         "/worker.js",
         Response::ok(
             "text/javascript",
             r#"self.onmessage = ({ data }) => {
   if (data.type === "init") self.postMessage({ type: "view", seen: 0, view: { rules: [], element: { t: "button", k: "press", a: [["id", data.scope + "press"]], c: ["Press"] } } });
-  else if (data.type === "event") self.postMessage({ type: "error", message: "unreachable" });
+  else if (data.type === "event" && !data.event.traits) self.postMessage({ type: "error", message: "unreachable" });
 };"#,
         ),
     );

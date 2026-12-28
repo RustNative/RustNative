@@ -950,6 +950,76 @@ fn a_subtree_is_rendered_in_the_language_it_goes_on_in() {
     assert!(html.contains(r#""env":{"dir":"rtl","locale":"ar"}"#), "{html}");
 }
 
+/// Says what it can do, below a page that is dark.
+struct Asks;
+impl Component for Asks {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("asks", "")
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        use rustnative_core::Capability::{Notifications, Storage};
+        let can = context.capabilities();
+        Node::label(
+            "asks",
+            format!("can {:?}", [Storage, Notifications].map(|it| can.supports(it))),
+        )
+    }
+    fn update(&mut self, _: Event) {}
+}
+
+struct Asked;
+impl Component for Asked {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("asked", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        use rustnative_core::{ColorScheme, SizeClasses, keys};
+        use rustnative_web::live::{Live, LiveProps};
+        use rustnative_web::wasm::{WasmProps, WasmSubtree};
+        context.provide_env(&keys::COLOR_SCHEME, ColorScheme::Dark);
+        context.provide_env(&keys::SIZE_CLASS, SizeClasses::of(1200, 700));
+        let page = context.child::<Asks>("page");
+        let props = WasmProps::new("app", "asks", ());
+        let module =
+            context.child_with_props::<WasmSubtree<Asks>, _>("module", props, WasmSubtree::new);
+        let props = LiveProps::server("/live", ());
+        let session = context.child_with_props::<Live<Asks>, _>("session", props, Live::new);
+        Node::column("asked", [page, module, session])
+    }
+}
+
+// Plan Task 3.6, the Web's host traits: the markup said yes where the other
+// side, a module or a session, says no.
+#[test]
+fn a_subtree_is_rendered_with_what_its_other_side_can_do() {
+    let html = render(Page::new::<Asked>(head(), ()), &cx("/")).html;
+    let said: Vec<&str> =
+        html.split("can [").skip(1).map(|rest| rest.split(']').next().unwrap()).collect();
+    assert_eq!(said, ["true, true", "true, false", "false, false"], "{html}");
+    let provided =
+        r#""env":{"dir":"ltr","locale":"en-US","provided":{"area":[840,600],"dark":true}}"#;
+    assert!(html.contains(provided), "{html}");
+}
+
 // Its review: an application that shares the component has no session.
 #[test]
 fn a_live_component_outside_a_page_keeps_the_persons_language() {

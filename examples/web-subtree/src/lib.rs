@@ -10,6 +10,7 @@
 //!   of another component, or a message of the first render in a browser.
 //! - [`busy`]: a task that is always ready, beside a button.
 //! - [`spoken`]: says the language and direction it is in.
+//! - [`place`]: says what the browser it is in is like.
 //!
 //! Built for the browser with
 //! `cargo build -p web-subtree --target wasm32-unknown-unknown --release`.
@@ -21,6 +22,7 @@ rustnative_web::wasm_subtree! {
     "loaded" => loaded::Loaded,
     "busy" => busy::Busy,
     "spoken" => spoken::Spoken,
+    "place" => place::Place,
 }
 
 #[rustnative_web::client]
@@ -471,6 +473,43 @@ pub mod spoken {
                     Node::button("ask", "Ask"),
                 ],
             )
+        }
+    }
+}
+
+pub mod place {
+    //! A component that is as the person's browser is.
+
+    use rustnative_core::{Capability, Component, ComponentContext, Event, Node, keys};
+
+    /// See the [module documentation](self).
+    pub struct Place;
+
+    impl Component for Place {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("place", "")
+        }
+        fn update(&mut self, _: Event) {}
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let scheme = context.env(&keys::COLOR_SCHEME);
+            let motion = context.env(&keys::REDUCED_MOTION);
+            let contrast = context.env(&keys::CONTRAST);
+            let pointer = context.env(&keys::POINTER);
+            let width = context.env(&keys::WINDOW_WIDTH);
+            let class = context.env(&keys::SIZE_CLASS).width;
+            let can = context.capabilities();
+            let asks = [Capability::Storage, Capability::Notifications].map(|it| can.supports(it));
+            let is = format!("{scheme:?} {motion:?} {contrast:?} {pointer:?} {width} {class:?}");
+            Node::label("place", format!("{is} {asks:?}"))
         }
     }
 }

@@ -1623,12 +1623,20 @@ impl ComponentTree {
     }
 
     pub(crate) fn read_env<T: EnvValue>(&mut self, id: ComponentId, key: &EnvKey<T>) -> T {
+        self.read_provided_env(id, key).unwrap_or_else(|| key.default_value())
+    }
+
+    pub(crate) fn read_provided_env<T: EnvValue>(
+        &mut self,
+        id: ComponentId,
+        key: &EnvKey<T>,
+    ) -> Option<T> {
         let (value, version) = match self.stored_at(id, key.name()) {
             Some(stored) => (stored.get::<T>(), stored.version),
             None => (None, 0),
         };
         self.env_seen.entry(id).or_default().insert(key.name(), version);
-        value.unwrap_or_else(|| key.default_value())
+        value
     }
 
     pub(crate) fn provide_env<T: EnvValue>(&mut self, id: ComponentId, key: &EnvKey<T>, value: T) {
