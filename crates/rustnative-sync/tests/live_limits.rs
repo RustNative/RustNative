@@ -14,7 +14,7 @@ use std::time::Duration;
 use futures_util::{SinkExt, StreamExt};
 use rustnative_core::{Component, Event, Node};
 use rustnative_server::{MethodRouter, ServerApp};
-use rustnative_sync::live::{LiveApp, LiveServer, MAX_CLIENT_FRAME};
+use rustnative_sync::live::{LiveApp, LiveClient, LiveServer, MAX_CLIENT_FRAME};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, DuplexStream};
 use tokio::net::{TcpListener, TcpStream};
@@ -514,4 +514,147 @@ fn a_session_of_a_later_runtime_ends_with_its_grace_period_too() {
     for _ in 0..2 {
         ended.recv_timeout(Duration::from_secs(10)).expect("a session is still held");
     }
+}
+
+/// Accepts the next client of `listener`, says that it has it, and shows it a
+/// tree; what is left of the connection.
+async fn welcomed(listener: &TcpListener) -> WebSocketStream<TcpStream> {
+    let (stream, _) = listener.accept().await.unwrap();
+    let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+    socket.next().await.unwrap().unwrap();
+    let welcome = json!({ "frame": "welcome", "protocol": 1, "session": "a", "secret": "b" });
+    let view = rustnative_core::wire::WireNode::from_node(&Node::label("shown", "There"));
+    let tree = json!({ "frame": "tree", "tree": view, "acknowledged": 0, "snapshot": null });
+    for frame in [welcome, tree] {
+        socket.send(Message::Text(frame.to_string())).await.unwrap();
+    }
+    socket
+}
+
+async fn until(client: &LiveClient, done: impl Fn(&LiveClient) -> bool) {
+    loop {
+        let (_, changed) = client.now();
+        if done(client) {
+            return;
+        }
+        changed.await;
+    }
+}
+
+/// Has the test's clock go on by a tenth of a second at most when all wait, so
+/// that what the system has on its way is there long before a limit is.
+fn in_small_steps() -> JoinHandle<()> {
+    tokio::time::pause();
+    tokio::spawn(async {
+        loop {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+}
+
+/// Whether `work` is done after more than `least` seconds and within `most`.
+async fn is_done_between(least: u64, most: u64, work: impl Future<Output = ()>) -> bool {
+    tokio::pin!(work);
+    tokio::time::timeout(Duration::from_secs(least), &mut work).await.is_err()
+        && tokio::time::timeout(Duration::from_secs(most - least), &mut work).await.is_ok()
+}
+
+// Whole-branch review, finding 14: it was connected for good.
+#[tokio::test]
+async fn a_client_notices_that_its_server_is_gone_without_a_word() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap()));
+    // It neither reads nor answers from here on.
+    let _silent = welcomed(&listener).await;
+    until(&client, |client| client.view().is_some()).await;
+    let _steps = in_small_steps();
+    let gone = until(&client, |client| !client.is_connected());
+    assert!(is_done_between(55, 75, gone).await);
+    // What was shown stays, and it comes back.
+    assert!(client.view().is_some());
+    tokio::time::resume();
+    let _back = welcomed(&listener).await;
+    until(&client, LiveClient::is_connected).await;
+}
+
+// Finding 14: a server that is there and answers, though it has nothing to say.
+#[tokio::test]
+async fn a_client_keeps_a_quiet_server_that_answers() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap()));
+    let mut quiet = welcomed(&listener).await;
+    until(&client, |client| client.view().is_some()).await;
+    let answering = tokio::spawn(async move { while quiet.next().await.is_some() {} });
+    let _steps = in_small_steps();
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    assert!(client.is_connected() && !answering.is_finished());
+}
+
+// Finding 14: twenty times a second, for as long as the server was full.
+#[tokio::test]
+async fn a_client_asks_a_full_server_less_and_less() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let _client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap()));
+    let mut asked = 0;
+    let full = async {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            // It takes the connection and closes it, as a full server does.
+            drop(tokio_tungstenite::accept_async(stream).await);
+            asked += 1;
+        }
+    };
+    // At 0, 0.1, 0.3, 0.7 and 1.5 s; a slow machine is later.
+    drop(tokio::time::timeout(Duration::from_secs(3), full).await);
+    assert!((2..=5).contains(&asked), "asked {asked} times in three seconds");
+}
+
+// It took a `404` for the last word: an instance without the route yet, as in a
+// rolling deploy.
+#[tokio::test]
+async fn a_client_asks_again_where_its_address_is_not_there_yet() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap()));
+    let (mut stream, _) = listener.accept().await.unwrap();
+    let mut asked = [0; 1024];
+    assert!(stream.read(&mut asked).await.unwrap() > 0);
+    stream.write_all(b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+    let again = tokio::time::timeout(Duration::from_secs(20), listener.accept());
+    again.await.expect("it did not ask again").unwrap();
+    assert_eq!(client.denied(), None);
+}
+
+// An instance that drains sends whoever comes on, at once: through a load
+// balancer, back to itself.
+#[tokio::test]
+async fn a_client_that_is_sent_in_a_circle_goes_round_less_and_less() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}", listener.local_addr().unwrap());
+    let _client = LiveClient::connect(&url);
+    let mut asked = 0;
+    let circle = async {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let on = json!({
+                "frame": "drain", "to": url, "after_ms": 0, "sealed": null, "acknowledged": 0,
+            });
+            socket.send(Message::Text(on.to_string())).await.unwrap();
+            asked += 1;
+        }
+    };
+    drop(tokio::time::timeout(Duration::from_secs(3), circle).await);
+    assert!((2..=5).contains(&asked), "sent on {asked} times in three seconds");
+}
+
+// Finding 14: nothing limited it.
+#[tokio::test]
+async fn a_client_gives_up_a_server_that_does_not_answer_its_handshake() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = LiveClient::connect(&format!("ws://{}", listener.local_addr().unwrap()));
+    let _silent = listener.accept().await.unwrap();
+    let _steps = in_small_steps();
+    let again = async { drop(listener.accept().await.unwrap()) };
+    assert!(is_done_between(8, 12, again).await);
+    assert!(!client.is_connected());
 }

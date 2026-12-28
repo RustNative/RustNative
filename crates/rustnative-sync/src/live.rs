@@ -50,7 +50,6 @@
 //! The transport is a WebSocket carrying JSON frames.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::future::Future;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak, mpsc};
@@ -3775,23 +3774,23 @@ impl LiveClient {
             inner.state.lock().unwrap_or_else(PoisonError::into_inner).deny(status);
             inner.changed.send_modify(|version| *version += 1);
         };
+        // How often it was tried since a server last had this client.
+        let mut tries = 0;
         loop {
             let connecting =
                 async { tokio_tungstenite::connect_async(handshake(&url, who())?).await };
+            let connecting = tokio::time::timeout(HELLO_TIMEOUT, connecting);
             let Some(connecting) = unless(&mut gone, connecting).await else { return };
             let socket = match connecting {
-                Ok((socket, _)) => socket,
-                // As the server has it: the person may not be here. Too often,
-                // or not now, is asked again.
-                Err(Error::Http(answer))
-                    if answer.status().is_client_error()
-                        && !matches!(answer.status().as_u16(), 408 | 429) =>
-                {
+                Ok(Ok((socket, _))) => socket,
+                // The person may not be here. Anything else is asked again: an
+                // instance may not have the route yet.
+                Ok(Err(Error::Http(answer))) if matches!(answer.status().as_u16(), 401 | 403) => {
                     deny(answer.status().as_u16());
                     return;
                 }
-                Err(_) => {
-                    let pause = tokio::time::sleep(Duration::from_millis(100));
+                Ok(Err(_)) | Err(_) => {
+                    let pause = tokio::time::sleep(retry_after(&mut tries));
                     if unless(&mut gone, pause).await.is_none() {
                         return;
                     }
@@ -3809,18 +3808,22 @@ impl LiveClient {
                     dom: None,
                 }
             };
-            if sink
-                .send(Message::Text(serde_json::to_string(&hello).unwrap_or_default()))
-                .await
-                .is_err()
-            {
-                continue;
-            }
+            // The bytes sent since something was heard, and the most that one
+            // message had: on a slow line the server's word comes behind those
+            // before it. What the first brings, nobody knows.
+            let mut unheard = 0;
+            let mut largest = u64::MAX;
+            let quiet = tokio::time::sleep(PING_AFTER);
+            tokio::pin!(quiet);
+            let mut asked = false;
+            let hello = Message::Text(serde_json::to_string(&hello).unwrap_or_default());
+            // One it does not get ends the connection below.
+            let mut lost = !in_time(&mut sink, hello, &mut unheard).await;
             let mut redirect = None;
             // Events wait for the server to say which session this is.
             let mut welcomed = false;
             let mut outdated = false;
-            'connection: loop {
+            while !lost {
                 tokio::select! {
                     _ = &mut gone => {
                         let frames = if welcomed {
@@ -3845,12 +3848,32 @@ impl LiveClient {
                     () = inner.unsent.notified(), if welcomed => {
                         let frames = inner.state.lock().unwrap_or_else(PoisonError::into_inner).unsent();
                         for frame in frames {
-                            if sink.send(Message::Text(serde_json::to_string(&frame).unwrap_or_default())).await.is_err() {
-                                break 'connection;
+                            let frame = serde_json::to_string(&frame).unwrap_or_default();
+                            if !in_time(&mut sink, Message::Text(frame), &mut unheard).await {
+                                lost = true;
+                                break;
                             }
                         }
                     }
+                    // The network may be gone without a word of it, and what is
+                    // sent then is taken all the same.
+                    () = &mut quiet => {
+                        if asked || !in_time(&mut sink, Message::Ping(Vec::new()), &mut unheard).await {
+                            break;
+                        }
+                        asked = true;
+                        let within = answer_within(unheard.saturating_add(largest));
+                        quiet.as_mut().reset(tokio::time::Instant::now() + within);
+                    }
                     message = stream.next() => {
+                        if let Some(Ok(message)) = &message {
+                            let heard = u64::try_from(message.len()).unwrap_or(u64::MAX);
+                            if welcomed && message.is_text() {
+                                largest = if largest == u64::MAX { heard } else { largest.max(heard) };
+                            }
+                            (unheard, asked) = (0, false);
+                            quiet.as_mut().reset(tokio::time::Instant::now() + PING_AFTER);
+                        }
                         let Some(Ok(Message::Text(text))) = message else {
                             if matches!(message, Some(Ok(_))) { continue; }
                             break;
@@ -3866,6 +3889,7 @@ impl LiveClient {
                                     .welcome(session, secret);
                                 inner.changed.send_modify(|version| *version += 1);
                                 welcomed = true;
+                                tries = 0;
                                 inner.unsent.notify_one();
                             }
                             Ok(ServerFrame::Denied { status }) => {
@@ -3953,9 +3977,13 @@ impl LiveClient {
             inner.changed.send_modify(|version| *version += 1);
             if let Some(to) = redirect {
                 url = moved(&url, to);
-                continue;
+                // One that had this client said how long to wait. Another only
+                // sends it on, and there may be no end of that.
+                if welcomed {
+                    continue;
+                }
             }
-            let pause = if outdated { OUTDATED_RETRY } else { Duration::from_millis(50) };
+            let pause = if outdated { OUTDATED_RETRY } else { retry_after(&mut tries) };
             if unless(&mut gone, tokio::time::sleep(pause)).await.is_none() {
                 return;
             }
@@ -4077,7 +4105,9 @@ impl LiveClient {
         self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).view()
     }
 
-    /// Whether the connection is up.
+    /// Whether the connection is up. One that is gone without a word of it is
+    /// noticed after about a minute, when the server has not answered a ping;
+    /// after a large tree a little later, as a slow line may still bring it.
     #[must_use]
     pub fn is_connected(&self) -> bool {
         self.inner.state.lock().unwrap_or_else(PoisonError::into_inner).connected
@@ -4142,6 +4172,27 @@ fn moved(here: &str, to: String) -> String {
 
 /// `rustnative_web::live::PART`, which this has not without a server.
 const PART: &str = "_rn_live";
+
+/// How long to wait before the next of `tries` since a server last had this
+/// client, as the browser runtime does: a server that is full, or starts, is
+/// not asked by everybody ten times a second.
+fn retry_after(tries: &mut u32) -> Duration {
+    let wait = Duration::from_millis(100 << (*tries).min(6));
+    *tries += 1;
+    wait.min(Duration::from_secs(5))
+}
+
+/// Sends `message`; whether the system took it in the time that a slow line has
+/// for it. Its bytes are added to `unheard`.
+async fn in_time(
+    sink: &mut (impl futures_util::Sink<Message> + Unpin),
+    message: Message,
+    unheard: &mut u64,
+) -> bool {
+    *unheard = unheard.saturating_add(u64::try_from(message.len()).unwrap_or(u64::MAX));
+    let sending = tokio::time::timeout(answer_within(*unheard), sink.send(message));
+    matches!(sending.await, Ok(Ok(())))
+}
 
 /// What `work` comes to, or none if `gone` is first.
 async fn unless<T>(gone: &mut oneshot::Receiver<()>, work: impl Future<Output = T>) -> Option<T> {

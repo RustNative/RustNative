@@ -281,6 +281,11 @@ Application::new(RemoteView::new(client), window)
   lets the session go at once. The browser runtime does so when its page is left
   for another. Any other end is a lost connection, and the session waits for the
   grace period.
+- **A connection that is gone.** Often nothing says so. The server asks a client
+  that is silent, and a `LiveClient` a server that is: after 20 s, and it leaves
+  the connection when no answer comes within 40 s and the time a slow line needs
+  for what is on its way. It tries again after 0.1 s, then after twice as long
+  each time up to 5 s, until a server has it.
 - **Reconnection.** The client reconnects with its session id and secret.
   Within the grace period the tree is still there, and nothing is lost. A
   client that was on another instance meanwhile brings that one's newer
