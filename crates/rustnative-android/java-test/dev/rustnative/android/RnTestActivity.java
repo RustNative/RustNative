@@ -15,6 +15,16 @@ public class RnTestActivity extends RnActivity {
         return super.dispatchTouchEvent(event);
     }
 
+    /** Whether other activities are refused, as Android does to an application nobody sees. */
+    boolean refusing;
+
+    @Override
+    public void startActivity(android.content.Intent intent) {
+        if (!refusing) {
+            super.startActivity(intent);
+        }
+    }
+
     /** Resources as on another display, or null. */
     private android.content.res.Resources elsewhere;
 

@@ -64,6 +64,11 @@ pub(crate) struct WindowRuntime {
     /// Whether the activity was stopped since it was last seen (a start then
     /// brings it forward, rather than creating it).
     pub(crate) backgrounded: bool,
+    /// Whether the activity was stopped, and has not been started since nor
+    /// followed by another.
+    pub(crate) hidden: bool,
+    /// Whether no window was in sight when this one's activity was asked for.
+    pub(crate) asked_hidden: bool,
     /// The options menu last sent to the activity.
     pub(crate) menu: Option<Vec<crate::menus::Entry>>,
     /// Running animations and transitions (`animation`).
@@ -102,6 +107,8 @@ impl WindowRuntime {
             traits: None,
             started: false,
             backgrounded: false,
+            hidden: false,
+            asked_hidden: false,
             menu: None,
             animation: crate::animation::AnimationState::default(),
             overlay: None,
@@ -246,6 +253,7 @@ impl WindowRegistry {
         runtime.animation.frame_requested = false;
         runtime.density = density;
         runtime.opening = false;
+        runtime.hidden = false;
         runtime.destroyed = false;
         runtime.back_claimed = false;
         runtime.menu = None;
@@ -854,33 +862,67 @@ impl WindowRegistry {
         for id in closing {
             self.close(id);
         }
-        let primary =
-            self.windows.get(&WindowId::PRIMARY).and_then(|runtime| runtime.activity.clone());
         for id in desired {
-            if id == WindowId::PRIMARY || self.windows.contains_key(&id) {
-                continue;
+            if id != WindowId::PRIMARY && !self.windows.contains_key(&id) {
+                let runtime = WindowRuntime {
+                    opening: true,
+                    opened_as: next_identity(),
+                    ..WindowRuntime::new(id, 1.0)
+                };
+                self.windows.insert(id, runtime);
+                self.open(id)?;
             }
-            let Some(primary) = &primary else { continue };
-            let title = self
-                .with_application(|application| {
-                    application.window_for(id).map(|definition| definition.title().to_owned())
-                })
-                .unwrap_or_default();
-            let opened_as = next_identity();
-            let runtime = WindowRuntime { opening: true, opened_as, ..WindowRuntime::new(id, 1.0) };
-            self.windows.insert(id, runtime);
-            call_static(
-                Class::Bridge,
-                "openWindow",
-                "(Landroid/app/Activity;JLjava/lang/String;)V",
-                &[
-                    Arg::Obj(primary),
-                    Arg::Long(i64::try_from(opened_as).unwrap_or(0)),
-                    Arg::Str(&title),
-                ],
-            )?;
         }
         crate::menus::sync(self)
+    }
+
+    /// Asks Android for the activity of window `id`, which is entered as
+    /// opening, from that of another one: one in sight if there is any, and
+    /// the first window's if it can.
+    fn open(&mut self, id: WindowId) -> Result<(), Error> {
+        let from = self
+            .windows
+            .iter()
+            .filter_map(|(id, runtime)| Some(((runtime.hidden, *id), runtime.activity.clone()?)))
+            .min_by_key(|(order, _)| *order);
+        let Some(runtime) = self.windows.get_mut(&id) else { return Ok(()) };
+        // Without a window in sight Android may refuse, and does not say so.
+        // Without any activity, as between two of a window's own, nobody is
+        // asked at all. Both are asked again (`open_the_refused`).
+        runtime.asked_hidden = from.as_ref().is_none_or(|((hidden, _), _)| *hidden);
+        let opened_as = runtime.opened_as;
+        let Some((_, activity)) = from else { return Ok(()) };
+        let title = self
+            .with_application(|application| {
+                application.window_for(id).map(|definition| definition.title().to_owned())
+            })
+            .unwrap_or_default();
+        call_static(
+            Class::Bridge,
+            "openWindow",
+            "(Landroid/app/Activity;JLjava/lang/String;)V",
+            &[
+                Arg::Obj(&activity),
+                Arg::Long(i64::try_from(opened_as).unwrap_or(0)),
+                Arg::Str(&title),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// A window is in front: asks again for those that were asked for while
+    /// none was in sight, and have not come.
+    pub(crate) fn open_the_refused(&mut self) -> Result<(), Error> {
+        let refused: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|(_, runtime)| runtime.opening && runtime.asked_hidden)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in refused {
+            self.open(id)?;
+        }
+        Ok(())
     }
 
     /// Closes window `id`: its views go, and its activity finishes.

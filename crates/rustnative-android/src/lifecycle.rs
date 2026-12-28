@@ -129,6 +129,7 @@ mod platform {
             protocol::LC_START => {
                 let returning = registry.windows.get_mut(&window).is_some_and(|runtime| {
                     runtime.started = true;
+                    runtime.hidden = false;
                     std::mem::take(&mut runtime.backgrounded)
                 });
                 // This activity can be seen again; its first start is its
@@ -141,12 +142,18 @@ mod platform {
                 if let Some(runtime) = registry.windows.get_mut(&window) {
                     runtime.started = false;
                     runtime.backgrounded = true;
+                    runtime.hidden = true;
                 }
                 // This activity can no longer be seen, while the process
                 // (and its other activities) may run on.
                 registry.window_lifecycle(window, WindowLifecycle::Backgrounded);
             }
-            protocol::LC_RESUME if primary => registry.lifecycle(Lifecycle::Resuming)?,
+            protocol::LC_RESUME => {
+                if primary {
+                    registry.lifecycle(Lifecycle::Resuming)?;
+                }
+                registry.open_the_refused()?;
+            }
             protocol::LC_PAUSE if primary => registry.lifecycle(Lifecycle::Suspending)?,
             protocol::LC_SAVE => {
                 if let Err(error) = registry.with_application(Application::flush_state) {

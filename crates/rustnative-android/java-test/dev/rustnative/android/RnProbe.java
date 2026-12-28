@@ -106,6 +106,11 @@ final class RnProbe {
         RnAccess.sdk = sdk == 0 ? Build.VERSION.SDK_INT : sdk;
     }
 
+    /** See {@link RnTestActivity#refusing}. */
+    static void refuse(android.app.Activity activity, boolean refusing) {
+        ((RnTestActivity) activity).refusing = refusing;
+    }
+
     /** See {@link RnTestActivity#onDisplay}. */
     static void onDisplay(android.app.Activity activity, float times) {
         ((RnTestActivity) activity).onDisplay(times);

@@ -364,19 +364,92 @@ fn each_window<R>(read: impl Fn(&crate::registry::WindowRuntime) -> R) -> Vec<R>
     })
 }
 
-/// Closes [`Opener`]'s second window, and brings the first one back.
+/// Closes the windows [`Opener`] opened, and brings the first one back.
 fn close_second(instrumentation: &Instrumentation) {
     on_main(|| {
         super::harness::with_kept(|harness| {
             harness.with_registry(|registry| {
-                let second = registry.windows.keys().copied().max().expect("a window");
-                registry.close_requested(second).expect("asked to close");
+                let all: Vec<WindowId> = registry.windows.keys().copied().collect();
+                for opened in all.into_iter().filter(|id| *id != WindowId::PRIMARY) {
+                    registry.close_requested(opened).expect("asked to close");
+                }
             });
         });
     });
     let soon = std::time::Duration::from_secs(10);
     instrumentation.wait_for("the window to go", soon, || shown() == [true]);
     instrumentation.bring_to_front();
+}
+
+// Android starts no activity for an application nobody sees, and does not
+// say so. The window was taken to be on its way for ever.
+pub(super) fn a_window_asked_for_out_of_sight_opens_on_return(instrumentation: &Instrumentation) {
+    /// The suite's process may start activities at any time: they are
+    /// refused in its activity instead.
+    fn refuse(refusing: bool) {
+        let activity = super::harness::test_activity();
+        let signature = "(Landroid/app/Activity;Z)V";
+        java(Class::Probe, "refuse", signature, &[Arg::Obj(&activity), Arg::Bool(refusing)]);
+    }
+    let soon = std::time::Duration::from_secs(10);
+    on_main(|| {
+        super::harness::keep(Harness::launch(Application::new(
+            Opener::new(()),
+            Window::new("Opener", Size::new(360, 400)),
+        )));
+    });
+    instrumentation.shell("input keyevent KEYCODE_HOME");
+    instrumentation
+        .wait_for("the window to leave", soon, || each_window(|runtime| runtime.hidden) == [true]);
+    on_main(|| {
+        refuse(true);
+        super::harness::with_kept(|harness| harness.click("open"));
+    });
+    assert_eq!(on_main(shown), [true, false], "it is on its way");
+    on_main(|| refuse(false));
+    instrumentation.bring_to_front();
+    let came = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        instrumentation.wait_for("the second window", soon, || shown() == [true, true]);
+    }));
+    close_second(instrumentation);
+    assert!(came.is_ok(), "it never came");
+}
+
+// Review of the row above: the first window's activity was the only one asked,
+// and a window that nobody was asked for was taken to be on its way for ever.
+pub(super) fn a_window_opens_from_whichever_window_is_there(instrumentation: &Instrumentation) {
+    open_second(instrumentation);
+    let soon = std::time::Duration::from_secs(10);
+    // Android has taken the first window's activity, and then every one.
+    for (all, windows) in [(false, 3), (true, 4)] {
+        on_main(move || {
+            super::harness::with_kept(|harness| {
+                let taken = harness.with_registry(|registry| {
+                    let gone = registry.windows.iter_mut();
+                    let gone = gone.filter(|(id, _)| all || **id == WindowId::PRIMARY);
+                    gone.map(|(id, runtime)| (*id, runtime.activity.take())).collect::<Vec<_>>()
+                });
+                harness.click("open");
+                harness.with_registry(|registry| {
+                    for (id, activity) in taken {
+                        registry.windows.get_mut(&id).expect("the window").activity = activity;
+                    }
+                    if all {
+                        // What the next activity in front does.
+                        registry.open_the_refused().expect("asked for again");
+                    }
+                });
+            });
+        });
+        let came = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            instrumentation.wait_for("the window", soon, move || shown() == vec![true; windows]);
+        }));
+        if came.is_err() {
+            close_second(instrumentation);
+            panic!("it never came, with every activity gone: {all}");
+        }
+    }
+    close_second(instrumentation);
 }
 
 // Whichever window came first gave all of them its display's density.
