@@ -161,15 +161,16 @@ fn the_next_migration_comes_from_the_model() {
         "#,
     )
     .unwrap();
-    let plan = diff(&current, &desired, &[]).unwrap();
+    // `display_name` has no default, so only a rename makes a plan of it.
+    let refused = diff(&current, &desired, &[]).unwrap_err();
     assert_eq!(
-        plan.possible_renames,
+        refused.possible_renames,
         [PossibleRename { table: "users".into(), from: "name".into(), to: "display_name".into() }],
         "a dropped and an added column of one type: perhaps a rename"
     );
-    assert!(plan.up.contains("CREATE TABLE tags") && plan.up.contains("DROP TABLE notes"));
 
-    let plan = diff(&current, &desired, &plan.possible_renames).unwrap();
+    let plan = diff(&current, &desired, &refused.possible_renames).unwrap();
+    assert!(plan.up.contains("CREATE TABLE tags") && plan.up.contains("DROP TABLE notes"));
     assert!(plan.up.contains("RENAME COLUMN name TO display_name"), "{}", plan.up);
     assert!(!plan.up.contains("DROP COLUMN name"));
 
@@ -1014,6 +1015,60 @@ fn a_crash_in_a_migration_leaves_the_old_schema_whole() {
     drop(connection);
     drop(db);
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+// Review of server and sync, 10: the plan passed on an empty development
+// database and failed on the first one with data.
+#[test]
+fn a_new_column_that_a_table_with_rows_does_not_take_is_refused() {
+    let model = |columns: &str| {
+        let id = r#"{ name = "id", type = "INTEGER", primary_key = true }"#;
+        Schema::parse(&format!("[tables.t]\ncolumns = [{id}{columns}]")).unwrap()
+    };
+    let bare = model("");
+    for (column, why) in [
+        (r#"type = "TEXT", not_null = true"#, "NOT NULL column with default value NULL"),
+        (r#"type = "TEXT", default = "CURRENT_TIMESTAMP""#, "non-constant default"),
+    ] {
+        let refused =
+            diff(&bare, &model(&format!(r#", {{ name = "n", {column} }}"#)), &[]).unwrap_err();
+        assert_eq!(refused.changes.len(), 1, "{:?}", refused.changes);
+        let text = refused.to_string();
+        assert!(text.contains("t.n: a new column") && text.contains(why), "{text}");
+        assert_eq!(refused.possible_renames, []);
+    }
+
+    // With rows, what is not refused is taken.
+    let named = model(r#", { name = "n", type = "TEXT", not_null = true, default = "''" }"#);
+    let plan = diff(&bare, &named, &[]).unwrap();
+    let connection = rusqlite::Connection::open_in_memory().unwrap();
+    connection
+        .execute_batch(&format!(
+            "CREATE TABLE t (id INTEGER PRIMARY KEY); INSERT INTO t VALUES (1); {}",
+            plan.up
+        ))
+        .unwrap();
+
+    // It may be a renamed one, so whoever asks for the plan can ask that.
+    let was = model(r#", { name = "was", type = "TEXT", not_null = true }"#);
+    let now = model(r#", { name = "now", type = "TEXT", not_null = true }"#);
+    let refused = diff(&was, &now, &[]).unwrap_err();
+    let rename = PossibleRename { table: "t".into(), from: "was".into(), to: "now".into() };
+    assert_eq!(refused.possible_renames, std::slice::from_ref(&rename));
+    assert!(diff(&was, &now, &[rename]).unwrap().up.contains("RENAME COLUMN was TO now"));
+    // No question whose answer would not help.
+    let mut typed = was.clone();
+    typed.tables.get_mut("t").unwrap().columns[0].kind = "TEXT".into();
+    assert_eq!(diff(&typed, &now, &[]).unwrap_err().possible_renames, []);
+
+    // Dropping it is allowed; the way back says what it needs.
+    let plan = diff(&was, &bare, &[]).unwrap();
+    assert!(plan.down.starts_with("-- A table with rows does not take"), "{}", plan.down);
+    let empty = rusqlite::Connection::open_in_memory().unwrap();
+    empty
+        .execute_batch(&format!("CREATE TABLE t (id INTEGER PRIMARY KEY); {}", plan.down))
+        .unwrap();
+    assert_eq!(Schema::of(&empty).unwrap(), was);
 }
 
 // L9-F13: names went into SQL as text.

@@ -190,12 +190,16 @@ pub fn run(here: &Path, command: &DbCommand) -> Result<()> {
             let mut confirmed =
                 renames.iter().map(|rename| parse_rename(rename)).collect::<Result<Vec<_>>>()?;
             let drops = drops.iter().map(|drop| parse_drop(drop)).collect::<Result<Vec<_>>>()?;
-            let plan = diff(&current, &desired, &confirmed).map_err(usage)?;
+            // A new column that SQLite refuses may be a renamed one: ask first.
+            let possible_renames = match diff(&current, &desired, &confirmed) {
+                Ok(plan) => plan.possible_renames,
+                Err(refused) if refused.possible_renames.is_empty() => return Err(usage(refused)),
+                Err(refused) => refused.possible_renames,
+            };
             // Review 6: a `--drop` that names no column that looks renamed
             // is a typo, not a no-op.
             if let Some((table, column)) = drops.iter().find(|(table, column)| {
-                !plan
-                    .possible_renames
+                !possible_renames
                     .iter()
                     .any(|possible| &possible.table == table && &possible.from == column)
             }) {
@@ -206,7 +210,7 @@ pub fn run(here: &Path, command: &DbCommand) -> Result<()> {
             let stdin = std::io::stdin();
             // L10-F18: a column that may have been renamed is dropped only
             // when someone said so, here or with `--drop`.
-            for possible in plan.possible_renames {
+            for possible in possible_renames {
                 let PossibleRename { table, from, to } = &possible;
                 if drops.iter().any(|(drop_table, column)| drop_table == table && column == from) {
                     continue;

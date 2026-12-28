@@ -291,6 +291,29 @@ fn a_changed_column_refuses_the_whole_diff() {
     let _ = std::fs::remove_dir_all(project);
 }
 
+// Review of server and sync, 10: a renamed column without a default is asked
+// about before the addition it looks like is refused.
+#[test]
+fn a_new_column_without_a_default_is_refused_unless_it_is_a_rename() {
+    let (project, run) = project("needs-default");
+    let model = std::fs::read_to_string(project.join("schema.toml")).unwrap();
+    std::fs::write(
+        project.join("schema.toml"),
+        model.replace("not_null = true, default = \"''\"", "not_null = true"),
+    )
+    .unwrap();
+    let (ok, text) = run(&["db", "diff", "next", "--no-prompt"]);
+    assert!(!ok && text.contains("--rename users.name:display_name"), "{text}");
+    let (ok, text) = run(&["db", "diff", "next", "--drop", "users.name"]);
+    assert!(!ok && text.contains("users.display_name: a new column"), "{text}");
+    assert_eq!(std::fs::read_dir(project.join("migrations")).unwrap().count(), 4);
+    #[expect(
+        clippy::let_underscore_must_use,
+        reason = "best-effort cleanup: the path may already be gone"
+    )]
+    let _ = std::fs::remove_dir_all(project);
+}
+
 // L10-F18 (3): an unreadable history is not an empty one.
 #[test]
 fn diff_refuses_a_history_it_cannot_read() {

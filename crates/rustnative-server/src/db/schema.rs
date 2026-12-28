@@ -256,20 +256,25 @@ pub struct Plan {
     pub possible_renames: Vec<PossibleRename>,
 }
 
-/// Changes to existing columns, which SQLite cannot make in place. A
-/// generated rebuild of the table would drop what the model does not carry
-/// (`UNIQUE`, `REFERENCES`, `CHECK`, indexes), so [`diff`] refuses.
+/// Changes SQLite cannot make to a table in place: to an existing column,
+/// or a new column that a table with rows does not take. A generated rebuild
+/// of the table would drop what the model does not carry (`UNIQUE`,
+/// `REFERENCES`, `CHECK`, indexes), so [`diff`] refuses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unalterable {
     /// `table.column: property from → to`, each one.
     pub changes: Vec<String>,
+    /// Where nothing but new columns is in the way: the drop-and-add pairs
+    /// that might be renames, for with those confirmed there may be no new
+    /// column. Else empty.
+    pub possible_renames: Vec<PossibleRename>,
 }
 
 impl std::fmt::Display for Unalterable {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             formatter,
-            "SQLite cannot change an existing column in place: {}; write this migration by hand \
+            "SQLite cannot change these columns in place: {}; write this migration by hand \
              (make the new table, copy the rows, drop the old one, rename), then diff again; \
              nothing was written",
             self.changes.join("; ")
@@ -285,6 +290,20 @@ impl Plan {
     pub fn is_empty(&self) -> bool {
         self.up.is_empty()
     }
+}
+
+/// Whether a table that has rows takes `column` as an addition; if not, why.
+/// SQLite is asked, for it takes more from an empty table: a development
+/// database would accept what the one with data refuses.
+fn addable(column: &Column) -> Result<(), String> {
+    Connection::open_in_memory()
+        .and_then(|connection| {
+            connection.execute_batch(&format!(
+                "CREATE TABLE a (b); INSERT INTO a VALUES (1); ALTER TABLE a ADD COLUMN {};",
+                Column { name: "c".into(), ..column.clone() }.definition()
+            ))
+        })
+        .map_err(|error| error.to_string())
 }
 
 fn create(name: &str, table: &Table) -> String {
@@ -308,7 +327,10 @@ fn create(name: &str, table: &Table) -> String {
 ///
 /// An existing column's type, `NOT NULL`, default, or key changed; then
 /// there is no migration at all, not one without that change (`L9-F24`;
-/// migration, 2026-12: this returned the plan and left the change out).
+/// migration, 2026-12: this returned the plan and left the change out). Or a
+/// new column is one that a table with rows does not take: `NOT NULL` without
+/// a default, or a default that is an expression (migration, 2026-12: this
+/// wrote it, and it failed on the first database with data).
 pub fn diff(
     current: &Schema,
     desired: &Schema,
@@ -316,6 +338,7 @@ pub fn diff(
 ) -> Result<Plan, Unalterable> {
     let (mut up, mut down) = (String::new(), String::new());
     let mut changes = Vec::new();
+    let mut refused_additions = 0;
     let mut possible = Vec::new();
     for (name, table) in &desired.tables {
         let Some(existing) = current.tables.get(name) else {
@@ -387,6 +410,15 @@ pub fn diff(
             }
         }
         for column in &added {
+            // A key's column is among the changes already.
+            if let Some(why) = (!column.primary_key).then(|| addable(column).err()).flatten() {
+                refused_additions += 1;
+                changes.push(format!(
+                    "{table_name}.{}: a new column that a table with rows does not take ({why}); \
+                     give it a default that is a constant",
+                    column.name
+                ));
+            }
             let _ = writeln!(up, "ALTER TABLE {name} ADD COLUMN {};", column.definition());
             down.insert_str(
                 0,
@@ -395,9 +427,16 @@ pub fn diff(
         }
         for column in &removed {
             let _ = writeln!(up, "ALTER TABLE {name} DROP COLUMN {};", quoted(&column.name));
+            // Its data is gone, so nobody but a person knows what to put there.
+            let note = if addable(column).is_err() {
+                "-- A table with rows does not take this column back as it was: before you roll \
+                 back, give it a default here.\n"
+            } else {
+                ""
+            };
             down.insert_str(
                 0,
-                &format!("ALTER TABLE {name} ADD COLUMN {};\n", column.definition()),
+                &format!("{note}ALTER TABLE {name} ADD COLUMN {};\n", column.definition()),
             );
         }
     }
@@ -408,7 +447,10 @@ pub fn diff(
         }
     }
     if !changes.is_empty() {
-        return Err(Unalterable { changes });
+        if changes.len() > refused_additions {
+            possible.clear();
+        }
+        return Err(Unalterable { changes, possible_renames: possible });
     }
     Ok(Plan { up, down, possible_renames: possible })
 }

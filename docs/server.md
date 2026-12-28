@@ -212,9 +212,11 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   With `--no-prompt` (or with no answer on standard input), an unanswered
   one is an error. A `--drop` that names no such column is an error too.
 - `diff` refuses a change to an existing column's type, `NOT NULL`,
-  default, or primary key, which SQLite cannot make in place. It names each
-  one, writes nothing (not the additions beside it either), and exits with
-  an error: write that migration by hand, then run `diff` again.
+  default, or primary key, which SQLite cannot make in place. It refuses a
+  new column that a table with rows does not take: `NOT NULL` without a
+  default, or a default that is an expression. It names each one, writes
+  nothing (not the additions beside it either), and exits with an error:
+  write that migration by hand, then run `diff` again.
 - To rebuild a table by hand, make the new table, copy the rows, drop the
   old one, and rename, in that order, and make its indexes and triggers
   again. `migrate` and `rollback` turn foreign keys off while they run, so
@@ -225,6 +227,9 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   without its key (`CREATE TABLE … AS SELECT` copies no key). Rows that were
   wrong before stop nothing, unless you copy them into a table of another
   name: they are named once in the error log.
+- A dropped column that was `NOT NULL` without a default cannot come back to
+  a table with rows. The `down` says so in a comment: give the column a
+  default there before you roll back.
 - `squash` makes the whole schema again, in the text the migrations gave it:
   constraints, indexes, views, and triggers. It refuses a history that
   leaves rows in a table, has moved an `AUTOINCREMENT` counter, or sets
@@ -248,6 +253,8 @@ rustnative db grant-admin app.db ada    # the auth kit's first administrator
   migration. The format of the record is in `_formats` (`docs/formats.md`):
   a record without checksums, or in another format, is refused, and nothing
   is applied.
+- `db diff` used to write a new `NOT NULL` column without a default. That
+  migration failed on the first database with rows; `diff` now refuses it.
 - Breaking: `db migrate`, `db rollback` and `Migrations::apply` used to run with foreign
   keys on. A `DELETE` in a migration no longer takes rows of other tables with
   it (`ON DELETE CASCADE`, `SET NULL`), and an `UPDATE` of a key no longer
