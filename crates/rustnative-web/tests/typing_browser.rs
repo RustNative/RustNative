@@ -1122,6 +1122,35 @@ fn a_word_that_was_given_up_goes_into_no_field_but_its_own() {
         ))
         .unwrap();
     assert_eq!(refused, json!([true, true, false]), "late");
+    // The focus is back as soon as the word has ended, in the same step: a
+    // timer of a busy page is late, and an iPhone closes its keyboard by then.
+    for (then, place) in [("at('o')", "at('o')"), ("at('e1')", "at('e1').shadowRoot.firstChild")] {
+        let (_server, page) = page("['e0']", then);
+        let got = page
+            .eval(&format!(
+                "(() => {{ const place = {place}; old[0].focus(); \
+                   const had = at('e0').shadowRoot.activeElement === old[0]; \
+                   old[0].dispatchEvent(new CompositionEvent('compositionend', {{ bubbles: true, composed: true }})); \
+                   return [had, place.getRootNode().activeElement === place, old[0].isConnected, heard]; }})()"
+            ))
+            .unwrap();
+        assert_eq!(got, json!([true, true, true, []]), "at once: {then}");
+    }
+    // Not where the word ends as the focus leaves: that is on its way to what
+    // was pressed, and a browser drops its own move for one that is made in it.
+    for (then, next) in [("at('e1')", "at('o')"), ("at('o')", "at('b')")] {
+        let (_server, page) = page("['e0']", then);
+        let got = page
+            .eval(&format!(
+                "(async () => {{ old[0].focus(); \
+                   old[0].addEventListener('blur', () => old[0].dispatchEvent( \
+                     new CompositionEvent('compositionend', {{ bubbles: true, composed: true }})), {{ once: true }}); \
+                   {next}.focus(); const at_once = document.activeElement === {next}; await settledSoon(); \
+                   return [at_once, document.activeElement === {next}]; }})()"
+            ))
+            .unwrap();
+        assert_eq!(got, json!([true, true]), "as the focus leaves: {next}");
+    }
     // Of two old ones it is the one that has the focus that is over with that.
     let (_server, page_) = page("['e0', 'e1']", "at('o')");
     let got = page_

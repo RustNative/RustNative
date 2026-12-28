@@ -2449,13 +2449,17 @@ const hiddenField = (shadow) => {
     shadow.prepend(next);
     if (shadow.activeElement === field) person = next;
   };
-  // A field that goes with the focus takes an iPhone's keyboard with it.
-  field.settle = () => {
+  // Gives the focus to what the person was in, if this field has it.
+  field.back = () => {
     // The page may have taken it out, or moved it, with the focus.
     if (shadow.activeElement === field || person && document.activeElement === document.body) {
       person?.focus({ preventScroll: true });
       field.blur();
     }
+  };
+  // A field that goes with the focus takes an iPhone's keyboard with it.
+  field.settle = () => {
+    field.back();
     if (field.rests) field.remove();
   };
   field.addEventListener("focus", (/** @type {any} */ { relatedTarget }) => {
@@ -2492,6 +2496,10 @@ const hiddenField = (shadow) => {
       Object.defineProperties(told, { defaultPrevented: { get: () => event.defaultPrevented }, preventDefault: { value: () => event.preventDefault() } });
       if (at !== field) at?.dispatchEvent(told);
     }
+    // As the word ends, not after: a busy page lets a timer wait, and an
+    // iPhone closes the keyboard if the focus comes back that late. Not from
+    // where it is about to go, if the word ends as it leaves.
+    if (type === "compositionend" && shadow.activeElement === field) field.back();
     if (field.rests) setTimeout(field.settle, 0);
   });
   // Not scrolled by a person: a bar that takes room would leave a browser
