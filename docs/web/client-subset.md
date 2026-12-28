@@ -168,6 +168,8 @@ borrows. The translation keeps Rust's meaning:
   whose type is from outside the module —
   copies it: assigning it, passing it, returning it, binding it in a
   pattern, putting it in a struct, or calling a `self` method on it.
+- A constant makes a new value wherever it is named: after
+  `self.draft = EMPTY;`, a write to `self.draft` leaves `EMPTY` as it was.
 - A shared reference `&T` reads what it refers to; nothing changes it while
   it lives.
 - A `&mut` is a borrow of a place. `&mut place` passed to a function or

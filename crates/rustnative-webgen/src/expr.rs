@@ -18,7 +18,7 @@ use syn::spanned::Spanned;
 use crate::compare::Written;
 use crate::emit::{ident, string};
 use crate::ir::{Seq, V};
-use crate::items::{Cx, Shape};
+use crate::items::{Cx, Shape, writable};
 use crate::refuse;
 use crate::ty::{IntK, Ty, is_own, last_segment};
 
@@ -361,7 +361,34 @@ impl Cx<'_> {
         if value.mutref.is_none() && reads_place(expr) && self.module.copies(&value.ty) {
             return Ok(value.map(|js| format!("rn.clone({js})")));
         }
-        Ok(value)
+        Ok(self.own_const(expr, value))
+    }
+
+    /// `value`, read from `expr`, as a value of its own if it is a constant
+    /// or a part of one: naming a constant makes a new value in Rust, and a
+    /// write into it (`self.draft = EMPTY; self.draft.rows.push(..)`) must
+    /// not change the constant (web review 7).
+    pub fn own_const(&self, expr: &syn::Expr, value: V) -> V {
+        let mut root = bare(expr);
+        loop {
+            root = match root {
+                syn::Expr::Field(field) => bare(&field.base),
+                syn::Expr::Index(index) => bare(&index.expr),
+                _ => break,
+            };
+        }
+        let name = match root {
+            syn::Expr::Path(path) => path.path.get_ident().map(ToString::to_string),
+            _ => None,
+        };
+        let constant = name.is_some_and(|name| {
+            self.module.const_values.contains(&name) && self.lookup(&name).is_none()
+        });
+        if constant && writable(&value.ty) {
+            value.map(|js| format!("rn.clone({js})"))
+        } else {
+            value
+        }
     }
 
     /// A by-value read of what is kept: an element, a branch's value, a
@@ -577,6 +604,8 @@ impl Cx<'_> {
     ) -> R<(String, Ty, bool)> {
         if !binds_ref_mut(pat) {
             let value = self.expr_ref(expr, None)?;
+            // What the pattern binds is moved out of it.
+            let value = self.own_const(expr, value);
             return Ok(self.scrutinee(value, span));
         }
         let genuine = matched_through_mut(self, expr);
@@ -1516,6 +1545,7 @@ impl Cx<'_> {
                     }
                 }
                 let iterable = self.expr_ref(&mut looped.expr, None)?;
+                let iterable = self.own_const(&looped.expr, iterable);
                 // `for x in &mut v`: `x` is a `&mut` to each element.
                 let iterable = lent_each(iterable);
                 self.for_each(looped, iterable, &label, span)

@@ -83,6 +83,10 @@ pub struct Module {
     pub methods: HashMap<(String, String), FnSig>,
     /// Its constants, by name.
     pub consts: HashMap<String, Ty>,
+    /// Those that are values and not references: Rust makes a new value
+    /// wherever one is named, and JavaScript has the one object (web
+    /// review 7).
+    pub const_values: HashSet<String>,
     /// The type of the message its component's `update` takes.
     pub message: Ty,
 }
@@ -101,6 +105,14 @@ pub fn orderable(ty: &Ty) -> bool {
         }
     }
     matches!(ty, Ty::Float(_)) || total(ty)
+}
+
+/// Whether a value of `ty` is a JavaScript object that client logic can
+/// write into. Into a framework value with no field the subset can assign
+/// it cannot: its builder methods give a new one.
+pub fn writable(ty: &Ty) -> bool {
+    let fixed = ty.is_framework_copy() && crate::methods::framework_fields(ty).is_none();
+    !ty.is_primitive() && !fixed
 }
 
 impl Module {
@@ -136,8 +148,7 @@ impl Module {
     /// framework value with no field the subset can assign may be shared:
     /// its builder methods give a new one.
     pub fn copies(&self, ty: &Ty) -> bool {
-        let fixed = ty.is_framework_copy() && crate::methods::framework_fields(ty).is_none();
-        !ty.is_primitive() && !fixed && self.is_copy(ty)
+        self.is_copy(ty) && writable(ty)
     }
 
     /// The type in `ty` for which the runtime's `rn.eq` may not answer as
@@ -824,6 +835,9 @@ fn collect(module: &syn::ItemMod, errors: &mut Vec<syn::Error>) -> Module {
             }
             syn::Item::Const(item) => {
                 out.consts.insert(item.ident.to_string(), read(&item.ty, &local));
+                if !matches!(*item.ty, syn::Type::Reference(_)) {
+                    out.const_values.insert(item.ident.to_string());
+                }
             }
             syn::Item::Impl(item) => {
                 let syn::Type::Path(self_ty) = &*item.self_ty else { continue };

@@ -389,3 +389,122 @@ fn a_path_means_what_it_names_and_not_what_shares_its_last_name() {
     let start = namesakes::Namesakes { log: Vec::new(), last };
     agree(start, &[click("a"), click("b"), click("a")], false);
 }
+
+/// Values that began as a constant and are written into (web review 7).
+#[rustnative_web::client]
+pub mod constants {
+    use rustnative_core::{Event, Node};
+    use rustnative_web::Effects;
+    use serde::{Deserialize, Serialize};
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Draft {
+        pub title: String,
+        pub rows: Vec<i32>,
+        pub tags: Vec<Vec<i32>>,
+    }
+
+    const EMPTY: Draft = Draft { title: String::new(), rows: Vec::new(), tags: Vec::new() };
+    const NONE: Vec<i32> = Vec::new();
+    const MAYBE: Option<Vec<i32>> = Some(Vec::new());
+    const PAIRS: [(i32, i32); 2] = [(1, 2), (3, 4)];
+    const NAMES: &[&str] = &["a", "b"];
+    const ALSO: Draft = EMPTY;
+
+    #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+    pub struct Constants {
+        pub log: Vec<String>,
+        pub draft: Draft,
+        pub rows: Vec<i32>,
+    }
+
+    #[derive(Debug, Clone, PartialEq)]
+    pub enum Msg {}
+
+    impl Draft {
+        fn total(&self) -> usize {
+            self.rows.len() + self.title.len() + self.tags.len()
+        }
+
+        fn with(mut self, row: i32) -> Self {
+            self.rows.push(row);
+            self
+        }
+    }
+
+    fn filled(mut draft: Draft) -> usize {
+        draft.rows.push(1);
+        draft.rows.len()
+    }
+
+    fn empty() -> Draft {
+        EMPTY
+    }
+
+    impl Constants {
+        pub fn update(&mut self, _event: Event, _fx: &mut Effects<Msg>) {
+            self.draft = EMPTY;
+            self.draft.rows.push(1);
+            self.draft.tags.push(NONE);
+            self.draft.tags[0].push(2);
+            self.rows = EMPTY.rows;
+            self.rows.push(3);
+            let mut bound = NONE;
+            bound.push(4);
+            let mut again = if bound.is_empty() { bound } else { NONE };
+            again.push(5);
+            let mut given = empty();
+            given.rows.push(6);
+            let more: Draft = EMPTY.with(7);
+            let filled = filled(EMPTY);
+            self.log.push(format!("{} {} {filled}", more.rows.len(), given.rows.len()));
+            match EMPTY {
+                Draft { mut rows, title, .. } if title.is_empty() => rows.push(8),
+                _ => self.log.push("a title".to_owned()),
+            }
+            let Draft { mut rows, .. } = EMPTY;
+            rows.push(9);
+            if let Some(mut list) = MAYBE {
+                list.push(10);
+            }
+            let mut held = MAYBE.unwrap_or_default();
+            held.push(11);
+            let mut drafts = vec![EMPTY; 2];
+            drafts[0].rows.push(12);
+            drafts.push(ALSO);
+            drafts[2].rows.push(13);
+            for mut pair in PAIRS {
+                pair.0 += 1;
+                self.log.push(format!("{}", pair.0));
+            }
+            let part = Draft { title: "t".to_owned(), ..EMPTY };
+            let kept: Option<Draft> = if self.rows.len() > 9 { None } else { Some(part) };
+            let mut whole = kept.unwrap_or(EMPTY);
+            whole.rows.push(14);
+            let now = [
+                EMPTY.total(),
+                ALSO.total(),
+                NONE.len(),
+                MAYBE.unwrap_or_default().len(),
+                drafts[1].rows.len(),
+                NAMES.iter().map(|name| name.len()).sum(),
+            ];
+            for count in now {
+                self.log.push(format!("{count}"));
+            }
+            self.log.push(format!("{} {}", PAIRS[0].0, PAIRS[1].0));
+            self.log.push(format!("{} {}", self.draft == EMPTY, NAMES.contains(&"b")));
+        }
+
+        pub fn view(&self) -> Node {
+            Node::label("root", self.log.join("; "))
+        }
+    }
+}
+
+#[test]
+fn what_is_written_into_a_value_never_changes_the_constant_it_was() {
+    let draft = constants::Draft { title: "old".into(), rows: vec![1], tags: Vec::new() };
+    let start = constants::Constants { log: Vec::new(), draft, rows: Vec::new() };
+    agree(start, &[click("new"), click("new")], false);
+}

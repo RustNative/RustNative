@@ -1526,7 +1526,18 @@ impl Cx<'_> {
         }
         let receiver = match stable {
             Some(place) => place,
-            None => self.expr_ref(&mut call.receiver, None)?,
+            None => {
+                let receiver = self.expr_ref(&mut call.receiver, None)?;
+                let sig = match &receiver.ty {
+                    Ty::Adt(adt) => self.module.methods.get(&(adt.clone(), method.clone())),
+                    _ => None,
+                };
+                let reads = match sig {
+                    Some(sig) => sig.receiver == Some(crate::items::Receiver::Ref),
+                    None => ONLY_READ.contains(&method.as_str()),
+                };
+                if reads { receiver } else { self.own_const(&call.receiver, receiver) }
+            }
         };
         let receiver_ty = receiver.ty.clone();
         match &receiver_ty {
@@ -3369,6 +3380,13 @@ impl Cx<'_> {
         Ok(format!("rn.pad({text}, {options}, {numeric})"))
     }
 }
+
+/// Methods that read their receiver by reference and give nothing that can
+/// be written through: a constant they are called on needs no copy.
+const ONLY_READ: &[&str] = &[
+    "clone", "contains", "eq", "first", "get", "is_empty", "is_none", "is_some", "iter", "join",
+    "last", "len", "ne", "to_vec",
+];
 
 fn strip_ref(expr: &mut syn::Expr) -> &mut syn::Expr {
     match expr {
