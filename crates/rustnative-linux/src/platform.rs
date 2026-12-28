@@ -53,7 +53,7 @@ impl LinuxPlatform {
     /// The guest cannot be returned, stored, or leaked past the borrow of
     /// `application` (L6-F54):
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0521
     /// # use rustnative_core::{Application, Component, Event, Node, Size, Window};
     /// # struct Hello;
     /// # impl Component for Hello {
@@ -66,9 +66,13 @@ impl LinuxPlatform {
     /// #     fn update(&mut self, _: Event) {}
     /// # }
     /// let mut application = Application::new(Hello, Window::new("Hello", Size::new(320, 200)));
-    /// let escaped = rustnative_linux::LinuxPlatform::new()
-    ///     .with_external(&mut application, |guest| guest);
+    /// let mut escaped = None;
+    /// rustnative_linux::LinuxPlatform::new()
+    ///     .with_external(&mut application, |guest| escaped = Some(guest));
     /// ```
+    ///
+    /// (`tests/borrow.rs` holds the compiler to that very error; a stable
+    /// `rustdoc` accepts any.)
     ///
     /// # Errors
     ///

@@ -3207,6 +3207,34 @@ mod tests {
         assert!(shown.contains("typed <R>") && !shown.contains("report"), "{shown}");
     }
 
+    // L6-F3: the tests above panic in a render and in the terminal's write;
+    // a panic in the steps between the two ends the run by default as well.
+    #[test]
+    fn a_panic_in_layout_measuring_or_painting_ends_the_run_with_state_saved() {
+        for step in [Step::Layout, Step::Measure, Step::Paint] {
+            let terminal = SyntheticTerminal::new(40, 10, Answers::modern());
+            let store = Store::new(Write::Take);
+            let mut session = session(terminal.clone(), Saving::default(), &store, false);
+            session.start();
+            turn(&mut session);
+            assert!(!session.is_finished(), "{step:?}");
+            fault::arm(step, "typed <Q>");
+            terminal.send(b"Q");
+            turn(&mut session);
+            assert!(!fault::is_armed(), "{step:?} is not reached");
+            assert!(session.is_finished(), "{step:?}: the default policy ends the application");
+            session.finish().expect("the state was saved");
+            assert!(store.saves() > 0, "{step:?}");
+            assert!(terminal.is_given_back(), "{step:?}");
+            let failure = session.take_failure();
+            assert!(
+                matches!(&failure, Some(SessionError::ComponentPanicked(message))
+                    if *message == format!("{step:?} panicked")),
+                "{failure:?}"
+            );
+        }
+    }
+
     // U45 review, R5: with something moving on the screen, a frame that
     // went on failing was tried again at every tick.
     #[test]

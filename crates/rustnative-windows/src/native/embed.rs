@@ -348,9 +348,9 @@ mod tests {
     /// when the closure returns, whatever the host did with what it was
     /// lent (L6-F54, plan task 0.29). Forgetting the `&mut` it is lent does
     /// nothing, so this is no proof that a guest cannot be leaked: that
-    /// proof is the `compile_fail` doctest on `WindowsPlatform::with_external`
-    /// (the guest cannot leave the closure) and the guest having no public
-    /// constructor. This checks the cleanup that soundness rests on.
+    /// proof is `tests/borrow.rs` (the guest cannot leave the closure) and the
+    /// guest having no public constructor. This checks the cleanup that
+    /// soundness rests on.
     // L6-F54
     #[test]
     #[allow(

@@ -1,0 +1,37 @@
+error: lifetime may not live long enough
+ --> tests/ui/lent_to_a_closure.rs:5:62
+  |
+5 |     let _guest = platform.with_external(application, |guest| guest);
+  |                                                       ------ ^^^^^ returning this value requires that `'1` must outlive `'2`
+  |                                                       |    |
+  |                                                       |    return type of closure is &'2 mut ExternalLoop<'_>
+  |                                                       has type `&'1 mut ExternalLoop<'_>`
+
+error[E0521]: borrowed data escapes outside of closure
+  --> tests/ui/lent_to_a_closure.rs:10:60
+   |
+ 9 |     let mut escaped = None;
+   |         ----------- `escaped` declared here, outside of the closure body
+10 |     let _ran = platform.with_external(application, |guest| escaped = Some(guest));
+   |                                                     -----  ^^^^^^^^^^^^^^^^^^^^^ `guest` escapes the closure body here
+   |                                                     |
+   |                                                     `guest` is a reference that is only valid in the closure body
+
+error: lifetime may not live long enough
+  --> tests/ui/lent_to_a_closure.rs:14:52
+   |
+14 |     let _root = platform.embed(application, |root| root);
+   |                                              ----- ^^^^ returning this value requires that `'1` must outlive `'2`
+   |                                              |   |
+   |                                              |   return type of closure is &'2 mut EmbeddedRoot<'_>
+   |                                              has type `&'1 mut EmbeddedRoot<'_>`
+
+error[E0521]: borrowed data escapes outside of closure
+  --> tests/ui/lent_to_a_closure.rs:19:51
+   |
+18 |     let mut escaped = None;
+   |         ----------- `escaped` declared here, outside of the closure body
+19 |     let _ran = platform.embed(application, |root| escaped = Some(root));
+   |                                             ----  ^^^^^^^^^^^^^^^^^^^^ `root` escapes the closure body here
+   |                                             |
+   |                                             `root` is a reference that is only valid in the closure body

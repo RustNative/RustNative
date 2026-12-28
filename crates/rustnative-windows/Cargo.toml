@@ -112,6 +112,8 @@ windows-core = { version = "0.62", default-features = false, features = ["std"] 
 rustnative-update.workspace = true
 
 [dev-dependencies]
+# `tests/borrow.rs`: what a host is lent cannot be kept.
+trybuild = "1"
 # The clipboard of a window station of the tests' own
 # (`native::guarantees_integration`).
 windows-sys = { workspace = true, features = ["Win32_System_StationsAndDesktops"] }

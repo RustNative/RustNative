@@ -32,7 +32,9 @@ pub(super) fn a_widget_keeps_what_the_application_sent(_: &Instrumentation) {
         id: "glance".into(),
         content: WidgetContent {
             title: "Today".into(),
-            lines: vec!["3 tasks".into(), "1 overdue".into()],
+            // The separators of an older version, in what somebody wrote
+            // (L6-F36).
+            lines: vec!["3 tasks".into(), "paid\u{1}pay\u{2}Pay again".into()],
             actions: vec![TrayMenuItem::new("open", "Open")],
         },
     });
@@ -48,7 +50,7 @@ pub(super) fn a_widget_keeps_what_the_application_sent(_: &Instrumentation) {
         serde_json::from_str::<serde_json::Value>(&stored).expect("an object"),
         serde_json::json!({
             "title": "Today",
-            "lines": ["3 tasks", "1 overdue"],
+            "lines": ["3 tasks", "paid\u{1}pay\u{2}Pay again"],
             "actions": [["open", "Open"]],
         }),
     );

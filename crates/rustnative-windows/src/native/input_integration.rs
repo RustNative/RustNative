@@ -750,6 +750,118 @@ fn native_drop_target_negotiates_and_delivers_files() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Accepts every drag over it, and panics at the event named in `at`.
+struct FragileZone {
+    at: Rc<Cell<&'static str>>,
+    input: Option<InputRequests>,
+}
+
+impl Component for FragileZone {
+    type Props = ();
+    type Message = ();
+
+    fn new((): ()) -> Self {
+        Self { at: Rc::default(), input: None }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column_with_layout("zone", [], fixed(120, 50), ColumnStyle::new())
+            .with_input(InputInterest::new().drop_target())
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.input = Some(context.input());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        let event = match event {
+            Event::DragEnter { .. } => "DragEnter",
+            Event::DragOver { .. } => "DragOver",
+            Event::DragLeave { .. } => "DragLeave",
+            Event::Drop { .. } => "Drop",
+            _ => return,
+        };
+        assert!(self.at.get() != event, "{event} panicked on purpose");
+        if matches!(event, "DragEnter" | "DragOver") {
+            let input = self.input.as_ref().expect("rendered before any event");
+            input.set_drop_effect(DropEffect::Copy);
+        }
+    }
+}
+
+/// OLE calls a drop target's methods from inside its own dispatch, and a
+/// panic that leaves one ends the process: each follows the panic policy,
+/// as a panic from the mouse does, and the next drag is taken as usual
+/// (L6-F24).
+#[test]
+fn a_component_that_panics_on_a_drag_or_a_drop_follows_the_panic_policy() {
+    use windows::Win32::Foundation::{E_FAIL, POINTL};
+    use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_COPY};
+    use windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS;
+
+    let at = Rc::new(Cell::new(""));
+    let component = FragileZone { at: at.clone(), input: None };
+    let mut application =
+        Application::new(component, Window::new("fragile zone", Size::new(320, 200)));
+    application.set_panic_policy(rustnative_core::PanicPolicy::ReportAndContinue);
+    // SAFETY: `application` outlives `harness`.
+    let harness = unsafe { NativeHarness::attach(&mut application) };
+    let center = screen_center(harness.expect_control(WindowId::PRIMARY, "zone"));
+    let point = POINTL { x: center.x, y: center.y };
+    let target = harness
+        .with_runtime(WindowId::PRIMARY, |runtime| runtime.input.drag.registration.clone())
+        .expect("every window registers a drop target");
+    // One whole drag, which `ends` with a drop or by leaving: what each
+    // method answered, and the effect it left.
+    let drag = |ends: &'static str| {
+        let keys = MODIFIERKEYS_FLAGS(0);
+        ["DragEnter", "DragOver", ends].map(|method| {
+            let mut effect = DROPEFFECT_COPY;
+            let slot: *mut DROPEFFECT = &raw mut effect;
+            // SAFETY: `slot` is valid for each call; no data object is a
+            // drag that offers nothing this backend reads.
+            let answer = unsafe {
+                match method {
+                    "DragEnter" => target.DragEnter(None, keys, point, slot),
+                    "DragOver" => target.DragOver(keys, point, slot),
+                    "DragLeave" => target.DragLeave(),
+                    _ => target.Drop(None, keys, point, slot),
+                }
+            };
+            (method, answer.map(|()| effect).map_err(|error| error.code()))
+        })
+    };
+
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let answers =
+        [("DragEnter", "Drop"), ("DragOver", "Drop"), ("DragLeave", "DragLeave"), ("Drop", "Drop")]
+            .map(|(fragile, ends)| {
+                at.set(fragile);
+                let broken = drag(ends);
+                at.set("");
+                (fragile, broken, drag("Drop"))
+            });
+    std::panic::set_hook(previous_hook);
+
+    for (fragile, broken, whole) in answers {
+        for (method, answer) in broken {
+            assert_eq!(answer.is_err(), method == fragile, "{fragile}: {method} {answer:?}");
+            if let Err(code) = answer {
+                assert_eq!(code, E_FAIL, "{fragile}");
+            }
+        }
+        assert!(
+            whole.iter().all(|(_, answer)| *answer == Ok(DROPEFFECT_COPY)),
+            "after {fragile} panicked, a drag was not taken: {whole:?}"
+        );
+    }
+    assert!(!harness.quit_requested(), "the policy kept the application running");
+    assert!(NativeHarness::window_exists(harness.hwnd(WindowId::PRIMARY)));
+}
+
 /// A controller stand-in drives the production polling path: the timer is
 /// armed only while a node wants gamepads, events reach that node only
 /// while its window is active, and polling slows when nothing is connected.
@@ -1065,35 +1177,62 @@ fn a_hovering_pen_holds_nothing_and_its_barrel_button_is_the_secondary() {
 #[test]
 fn an_input_methods_candidates_open_at_the_caret_the_component_drew() {
     use windows_sys::Win32::UI::Input::Ime::{
-        CANDIDATEFORM, ImmGetCandidateWindow, ImmGetContext, ImmReleaseContext,
+        CANDIDATEFORM, HIMC, ImmAssociateContext, ImmCreateContext, ImmDestroyContext,
+        ImmGetCandidateWindow, ImmGetContext, ImmReleaseContext,
     };
+    // An input context of the test's own: a session without an input method
+    // gives its windows none, and there this test checked nothing.
+    struct OwnContext {
+        window: HWND,
+        own: HIMC,
+        before: HIMC,
+    }
+    impl OwnContext {
+        fn for_window(window: HWND) -> Self {
+            // SAFETY: takes nothing; the context is destroyed on drop.
+            let own = unsafe { ImmCreateContext() };
+            assert!(!own.is_null(), "Windows made no input context");
+            // SAFETY: a live window of this thread and a live context.
+            let before = unsafe { ImmAssociateContext(window, own) };
+            Self { window, own, before }
+        }
+    }
+    impl Drop for OwnContext {
+        fn drop(&mut self) {
+            // SAFETY: gives the window back the context it had, and destroys
+            // this one, which nothing uses any more.
+            unsafe {
+                ImmAssociateContext(self.window, self.before);
+                ImmDestroyContext(self.own);
+            }
+        }
+    }
     // Where the thread's input method would open its list for `hwnd`.
-    fn candidates(hwnd: HWND) -> Option<(i32, i32, i32)> {
+    fn candidates(hwnd: HWND) -> (i32, i32, i32) {
         let mut form = CANDIDATEFORM::default();
         // SAFETY: `hwnd` is live, `form` writable, and the context released.
         unsafe {
             let context = ImmGetContext(hwnd);
-            if context.is_null() {
-                return None;
-            }
+            assert!(!context.is_null(), "the window has the test's own context");
             ImmGetCandidateWindow(context, 0, &raw mut form);
             ImmReleaseContext(hwnd, context);
         }
-        Some((form.ptCurrentPos.x, form.ptCurrentPos.y, form.rcArea.top))
+        (form.ptCurrentPos.x, form.ptCurrentPos.y, form.rcArea.top)
     }
 
     let fixture = Fixture::new();
     let mut application = fixture.application(false);
     // SAFETY: `application` outlives `harness`.
     let mut harness = unsafe { NativeHarness::attach(&mut application) };
-    let editor = harness.expect_control(WindowId::PRIMARY, "editor");
+    // What its input method talks to is the window inside it.
+    let editor = harness.with_runtime(WindowId::PRIMARY, |runtime| {
+        let object = runtime.renderer.registry.get(NodeId::from_key("editor"));
+        object.and_then(super::registry::NativeObject::content_hwnd).expect("a container")
+    });
+    let _context = OwnContext::for_window(editor);
     // SAFETY: `editor` is a live window of this thread.
     unsafe { SetFocus(editor) };
     harness.post(harness.hwnd(WindowId::PRIMARY), 0, 0, 0);
-    if candidates(editor).is_none() {
-        eprintln!("this session has no input contexts: the caret's place is not checked");
-        return;
-    }
     for composition in [Composition::Started, Composition::Updated { text: "ab".into(), cursor: 2 }]
     {
         let target = Some(NodeId::from_key("editor"));
@@ -1102,7 +1241,7 @@ fn an_input_methods_candidates_open_at_the_caret_the_component_drew() {
     }
     let dpi = harness.with_runtime_mut(WindowId::PRIMARY, |runtime| runtime.renderer.scale_dpi());
     let device = |value| super::dpi::to_device(value, dpi);
-    let expected = Some((device(21), device(30), device(10)));
+    let expected = (device(21), device(30), device(10));
     assert_eq!(candidates(editor), expected, "under the caret, and not over it");
 
     // Another editor of the thread moved it; the next composition moves it back.

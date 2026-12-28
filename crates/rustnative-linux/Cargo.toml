@@ -61,6 +61,8 @@ pangocairo = "0.21"
 unicode-segmentation = "1.13"
 
 [dev-dependencies]
+# `tests/borrow.rs`: what a host is lent cannot be kept.
+trybuild = "1"
 # The shared guarantee suites (Milestone 41), run here over the GTK harness.
 rustnative-conformance.workspace = true
 # Keys for the certificates a test's own TLS servers show (`services::http`).

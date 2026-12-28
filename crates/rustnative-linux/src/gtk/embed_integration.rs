@@ -236,8 +236,8 @@ fn a_panic_while_starting_lets_the_next_application_run() {
 
 // L6-F54: what a host may do in safe code with what it is lent leaves
 // nothing that reaches an application that is gone. Forgetting the `&mut`
-// holds nothing; that the guest itself cannot leave the closure is the
-// `compile_fail` example of `LinuxPlatform::with_external`. A GTK object is
+// holds nothing; that the guest itself cannot leave the closure is
+// `tests/borrow.rs`. A GTK object is
 // the host's to keep, so its callbacks must find nothing to call.
 #[test]
 #[allow(

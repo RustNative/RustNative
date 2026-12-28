@@ -19,8 +19,8 @@
 mod common;
 
 use rustnative_core::{
-    Component, ComponentContext, Event, LayoutStyle, MotionPreference, Node, RowStyle, SizeMode,
-    classes, perf,
+    ColumnStyle, Component, ComponentContext, EdgeInsets, Event, LayoutStyle, MotionPreference,
+    Node, Overflow, RowStyle, SizeMode, classes, perf,
 };
 use rustnative_tui::TuiHarness;
 
@@ -337,4 +337,95 @@ fn one_click_in_a_list_ten_times_longer_visits_about_as_many_nodes() {
 #[test]
 fn one_click_in_a_list_whose_rows_declare_a_command_visits_about_as_many_nodes() {
     list_ten_times_longer(true);
+}
+
+/// A list of rows inside a container that scrolls, twenty rows high.
+struct Scroller {
+    rows: usize,
+}
+
+impl Component for Scroller {
+    type Props = usize;
+    type Message = ();
+    fn new(rows: usize) -> Self {
+        Self { rows }
+    }
+    fn props(&self) -> &usize {
+        &self.rows
+    }
+    fn set_props(&mut self, rows: usize) {
+        self.rows = rows;
+    }
+    fn view(&self) -> Node {
+        Node::column("unused", [])
+    }
+    fn update(&mut self, _event: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let list = context.child_with_props::<List, _>("list", (self.rows, false), List::new);
+        Node::column_with_layout(
+            "scroller",
+            [list],
+            LayoutStyle::new().width(SizeMode::Fill).height(SizeMode::Fixed(20 * 16)),
+            ColumnStyle::new().padding(EdgeInsets::all(0)).gap(0).overflow(Overflow::Scroll),
+        )
+    }
+}
+
+/// The nodes, the visits of the costliest of five notches of the wheel over
+/// a scrolling container of `rows` rows, and those of the costliest of ten
+/// clicks on a row that is in view then: the frame paints again, and nothing
+/// but that row changed.
+fn one_scroll_and_one_click(rows: usize) -> (usize, usize, usize) {
+    let mut terminal =
+        TuiHarness::launch(common::window("budget"), 80, 24, move || Scroller::new(rows));
+    terminal.session_mut().set_motion_preference(MotionPreference::Reduced);
+    terminal.settle();
+    let nodes = terminal.model().nodes().count();
+    let mut scrolled = 0;
+    for _ in 0..5 {
+        let _before_this_notch = perf::take_visits();
+        terminal.wheel(5, 5, true);
+        scrolled = scrolled.max(perf::take_visits());
+    }
+    let offset = terminal.node("scroller").expect("it is shown").scroll.y;
+    assert!(offset > 0, "the wheel scrolled it");
+    let (key, cells) = (0..rows)
+        .map(|index| format!("row{index}"))
+        .filter_map(|key| terminal.node(&key).map(|node| (key, node.visible_cells)))
+        .find(|(_, cells)| !cells.is_empty())
+        .expect("a row is in view");
+    assert_ne!(key, "row0", "the first row was scrolled away");
+    let (column, row) = (u16::try_from(cells.x).unwrap(), u16::try_from(cells.y).unwrap());
+    let mut clicked = 0;
+    for _ in 0..10 {
+        let _before_this_click = perf::take_visits();
+        terminal.click(column, row);
+        clicked = clicked.max(perf::take_visits());
+    }
+    let text = terminal.node(&key).and_then(|node| node.text).unwrap_or_default();
+    assert!(text.ends_with("#0"), "the clicks rendered: {text}");
+    (nodes, scrolled, clicked)
+}
+
+/// L6-F40: a container of 16 000 rows took 83 ms to paint, because every
+/// row scrolled away was asked about, and each asked about all the others.
+/// What a frame paints is what is in view; a notch of the wheel moves every
+/// row, and asks about each a fixed number of times.
+#[test]
+fn a_scrolled_container_ten_times_longer_paints_with_about_as_many_visits() {
+    let (small_nodes, small_scroll, small) = one_scroll_and_one_click(1_000);
+    let (large_nodes, large_scroll, large) = one_scroll_and_one_click(10_000);
+    println!(
+        "scrolled: {small_nodes} nodes: {small_scroll} visits a notch, {small} a click; \
+         {large_nodes} nodes: {large_scroll} and {large}"
+    );
+    assert!(large_nodes > 9 * small_nodes);
+    if cfg!(debug_assertions) {
+        assert!(small > 0 && small_scroll > 0, "the work was counted");
+        assert!(2 * large <= 3 * small, "a click: {small} visits, and {large} in the longer one");
+        assert!(
+            large_scroll <= 15 * small_scroll,
+            "a notch: {small_scroll} visits, and {large_scroll} in the longer one"
+        );
+    }
 }

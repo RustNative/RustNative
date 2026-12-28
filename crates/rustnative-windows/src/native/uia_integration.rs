@@ -29,14 +29,17 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::UI::Accessibility::{
     CUIAutomation8, IUIAutomation, IUIAutomationElement, IUIAutomationEventHandler,
-    IUIAutomationEventHandler_Impl, IUIAutomationInvokePattern, IUIAutomationRangeValuePattern,
-    IUIAutomationTogglePattern, ToggleState_Off, ToggleState_On, TreeScope_Children,
-    TreeScope_Subtree, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_CustomControlTypeId,
-    UIA_EVENT_ID, UIA_InvokePatternId, UIA_LevelPropertyId, UIA_LiveRegionChangedEventId,
-    UIA_PositionInSetPropertyId, UIA_RangeValuePatternId, UIA_SizeOfSetPropertyId,
-    UIA_SliderControlTypeId, UIA_TogglePatternId,
+    IUIAutomationEventHandler_Impl, IUIAutomationExpandCollapsePattern, IUIAutomationInvokePattern,
+    IUIAutomationRangeValuePattern, IUIAutomationScrollItemPattern,
+    IUIAutomationSelectionItemPattern, IUIAutomationTogglePattern, IUIAutomationValuePattern,
+    ToggleState_Off, ToggleState_On, TreeScope_Children, TreeScope_Subtree,
+    UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_CustomControlTypeId, UIA_EVENT_ID,
+    UIA_ExpandCollapsePatternId, UIA_InvokePatternId, UIA_LevelPropertyId,
+    UIA_LiveRegionChangedEventId, UIA_PositionInSetPropertyId, UIA_RangeValuePatternId,
+    UIA_ScrollItemPatternId, UIA_SelectionItemPatternId, UIA_SizeOfSetPropertyId,
+    UIA_SliderControlTypeId, UIA_TogglePatternId, UIA_ValuePatternId,
 };
-use windows::core::{Ref, implement};
+use windows::core::{BSTR, Ref, implement};
 
 use windows_sys::Win32::UI::WindowsAndMessaging::{KillTimer, SetTimer};
 
@@ -773,5 +776,125 @@ fn native_uia_an_action_that_panics_follows_the_panic_policy() {
     assert_eq!(invoked, (true, true, "Fragile".to_owned()), "each panic answers an error");
     assert!(!harness.quit_requested(), "the policy kept the application running");
     assert!(harness.error_for(WindowId::PRIMARY).is_none());
+    assert!(NativeHarness::window_exists(harness.hwnd(WindowId::PRIMARY)));
+}
+
+/// One node for each pattern a client acts through; whatever it does there
+/// is noted, and panics.
+struct FragileKinds {
+    heard: Log,
+}
+
+impl Component for FragileKinds {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { heard: Log::default() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        use AccessibilityRole as Role;
+        use AccessibleActionKind as Kind;
+        let of = |key: &str, info: AccessibilityInfo| {
+            Node::column_with_layout(key, [], fixed(120, 24), ColumnStyle::new())
+                .with_accessibility(info.name(key))
+        };
+        let info = AccessibilityInfo::new;
+        Node::column(
+            "root",
+            [
+                of("value", info(Role::TextInput).text_value("a").action(Kind::SetValue)),
+                of("range", info(Role::Slider).range(0.0, 9.0, 1.0, 1.0).action(Kind::SetValue)),
+                of(
+                    "toggle",
+                    info(Role::CheckBox).checked(CheckedState::Unchecked).action(Kind::Toggle),
+                ),
+                of(
+                    "expand",
+                    info(Role::Button).expanded(false).action(Kind::Expand).action(Kind::Collapse),
+                ),
+                of("select", info(Role::ListItem).selected(false).action(Kind::Select)),
+                of("scroll", info(Role::ListItem).action(Kind::ScrollIntoView)),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        if let Event::AccessibilityAction { action, .. } = event {
+            self.heard.borrow_mut().push(format!("{:?}", action.kind()));
+            panic!("a screen reader's {action:?} panicked on purpose");
+        }
+    }
+}
+
+/// Invoke is one of seven patterns a client acts through, each a COM object
+/// of its own: a panic in any follows the panic policy (L6-F12).
+#[test]
+#[ignore = "a UI Automation client's call sends real input to the desktop it is on: run it on a desktop of its own; CI runs it with --ignored"]
+fn native_uia_a_panic_in_any_pattern_follows_the_panic_policy() {
+    let component = FragileKinds::new(());
+    let heard = component.heard.clone();
+    let mut application =
+        Application::new(component, Window::new("fragile kinds", Size::new(320, 400)));
+    application.set_panic_policy(rustnative_core::PanicPolicy::ReportAndContinue);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let keys = ["value", "range", "toggle", "expand", "select", "scroll"];
+    let windows = keys.map(|key| hwnd(&harness, key));
+
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let (refused, names) = with_client(&mut harness, move |automation| {
+        let [value, range, toggle, expand, select, scroll] =
+            windows.map(|window| element(automation, window));
+        // SAFETY: (whole block) pattern calls and reads on live elements.
+        unsafe {
+            let text: IUIAutomationValuePattern =
+                value.GetCurrentPatternAs(UIA_ValuePatternId).expect("a value pattern");
+            let number: IUIAutomationRangeValuePattern =
+                range.GetCurrentPatternAs(UIA_RangeValuePatternId).expect("a range pattern");
+            let check: IUIAutomationTogglePattern =
+                toggle.GetCurrentPatternAs(UIA_TogglePatternId).expect("a toggle pattern");
+            let open: IUIAutomationExpandCollapsePattern =
+                expand.GetCurrentPatternAs(UIA_ExpandCollapsePatternId).expect("an expand pattern");
+            let item: IUIAutomationSelectionItemPattern = select
+                .GetCurrentPatternAs(UIA_SelectionItemPatternId)
+                .expect("a selection pattern");
+            let view: IUIAutomationScrollItemPattern =
+                scroll.GetCurrentPatternAs(UIA_ScrollItemPatternId).expect("a scroll pattern");
+            let refused = [
+                text.SetValue(&BSTR::from("b")).is_err(),
+                number.SetValue(5.0).is_err(),
+                check.Toggle().is_err(),
+                open.Expand().is_err(),
+                open.Collapse().is_err(),
+                item.Select().is_err(),
+                item.AddToSelection().is_err(),
+                view.ScrollIntoView().is_err(),
+            ];
+            (refused, [value, range, toggle, expand, select, scroll].map(|of| name(&of)))
+        }
+    });
+    std::panic::set_hook(previous_hook);
+
+    // Heard, so each was refused for its panic and for nothing else.
+    assert_eq!(
+        *heard.borrow(),
+        [
+            "SetValue",
+            "SetValue",
+            "Toggle",
+            "Expand",
+            "Collapse",
+            "Select",
+            "Select",
+            "ScrollIntoView"
+        ]
+    );
+    assert_eq!(refused, [true; 8], "each panic answers an error");
+    assert_eq!(names, keys, "and each element still answers");
+    assert!(!harness.quit_requested(), "the policy kept the application running");
     assert!(NativeHarness::window_exists(harness.hwnd(WindowId::PRIMARY)));
 }
