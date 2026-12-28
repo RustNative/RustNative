@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use rustnative_conformance::gaps::{GAPS, Kind, MEANS, lacks};
+use rustnative_conformance::gaps::{DIFFERENCES, GAPS, Kind, MEANS, lacks};
 use rustnative_conformance::host::Means;
 use rustnative_conformance::suites;
 use rustnative_conformance::suites::read_only;
@@ -19,10 +19,10 @@ fn page() -> Option<String> {
     workspace.join("STANDARDS.md").is_file().then(read)
 }
 
-/// The rows of the page's "Driver gaps" table: backend, suite, kind,
-/// reason.
-fn documented(page: &str) -> Vec<(String, String, String, String)> {
-    let section = page.split("## Driver gaps").nth(1).unwrap_or_default();
+/// The rows of the page's table of four columns under `heading`, the second
+/// without its code marks.
+fn documented(page: &str, heading: &str) -> Vec<(String, String, String, String)> {
+    let section = page.split(&format!("\n## {heading}\n")).nth(1).unwrap_or_default();
     let section = section.split("\n## ").next().unwrap_or_default();
     section
         .lines()
@@ -46,7 +46,7 @@ fn documented(page: &str) -> Vec<(String, String, String, String)> {
 #[test]
 fn the_page_lists_exactly_the_declared_gaps() {
     let Some(page) = page() else { return };
-    let documented = documented(&page);
+    let documented = documented(&page, "Driver gaps");
     let declared: Vec<(String, String, String, String)> = GAPS
         .iter()
         .map(|gap| {
@@ -144,4 +144,44 @@ fn the_gaps_are_exactly_these() {
         "gaps::GAPS changed: closing a gap removes its row here; a new one (either kind) is \
          added here on purpose, and an unwritten one is owed work, in OWED.md"
     );
+}
+
+// L4.1.
+#[test]
+fn the_page_lists_exactly_the_declared_differences() {
+    let Some(page) = page() else { return };
+    let declared: Vec<(String, String, String, String)> = DIFFERENCES
+        .iter()
+        .map(|row| {
+            let heard = match row.heard {
+                [] => "nothing".to_owned(),
+                lines => {
+                    lines.iter().map(|line| format!("`{line}`")).collect::<Vec<_>>().join(", ")
+                }
+            };
+            let heard = format!("{heard}; renders: {}", row.renders);
+            (row.backend.to_owned(), row.step.to_owned(), heard, row.reason.to_owned())
+        })
+        .collect();
+    assert_eq!(
+        documented(&page, "Differences in the reference session"),
+        declared,
+        "docs/conformance/divergences.md and gaps::DIFFERENCES differ"
+    );
+}
+
+// A table that grows by itself declares the hosts equal by exempting them.
+#[test]
+fn the_differences_are_exactly_these() {
+    let declared: Vec<(&str, &str)> =
+        DIFFERENCES.iter().map(|row| (row.backend, row.step)).collect();
+    let pinned = [("linux", "tab to the name"), ("linux", "type the name"), ("windows", "open")];
+    assert_eq!(
+        declared, pinned,
+        "gaps::DIFFERENCES changed: a new row is a step that people see differ, added here on \
+         purpose; at eight rows the session has to change, not the table"
+    );
+    for row in DIFFERENCES {
+        assert!(BACKENDS.contains(&row.backend) && row.backend != "headless", "{row:?}");
+    }
 }

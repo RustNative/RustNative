@@ -158,7 +158,7 @@ impl LinuxDriver<'_> {
 
     /// Clicks `widget` at these parts of its width and height, in whichever
     /// window it is.
-    fn click_at(&self, widget: &impl IsA<gtk::Widget>, [across, down]: [f32; 2]) {
+    pub(super) fn click_at(&self, widget: &impl IsA<gtk::Widget>, [across, down]: [f32; 2]) {
         let widget = widget.as_ref();
         let native = widget.native().expect("a window around it");
         let surface = native.surface().and_downcast::<gdk4_x11::X11Surface>();

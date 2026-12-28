@@ -53,6 +53,22 @@ methods").
 | terminal | `reduced_motion_arrives_at_once` | platform | the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there |
 | terminal | `reduced_motion_ends_what_is_moving` | platform | the terminal draws in cells and applies a position change in one step, with or without motion (`transitions_declared_on_position_change_in_one_step`); only opacity and colours animate there |
 
+## Differences in the reference session
+
+`the_reference_session_leaves_the_same_trace` does the same thing on every
+backend: tabs through the reference screen, types into its fields, clicks,
+resizes, scrolls, sleeps, wakes and closes. After each step the component must have
+heard what it hears on headless, in the same order, and have rendered as
+often. A step where a backend differs by design has a row here, which says
+what is heard there (`…` leaves open what follows) and how often it renders; the table is `rustnative_conformance::gaps::DIFFERENCES`,
+kept equal by the same test. A row whose step no longer differs fails too.
+
+| Backend | Step | Heard there | Why |
+| --- | --- | --- | --- |
+| linux | tab to the name | nothing; renders: 0 | every tab of the strip is a button of its own and a stop of Tab, as in GTK's stack switcher; on the other hosts the strip is one stop |
+| linux | type the name | `FocusLost sections`, `FocusGained name-input`, `TextChanged name-input A`, `TextChanged name-input Al`; renders: 4 | the field gets the keyboard only now, as Tab was still among the tabs before |
+| windows | open | `WindowResized …`, `WindowMoved`; renders: 3 | Windows makes a window with its frame in the size that was asked for, and puts it where it likes: it tells the size of the content and the place once both are known |
+
 ## Means a read-only suite lacks
 
 The read-only suites change every kind of control with each means a person has

@@ -34,7 +34,7 @@ use rustnative_core::{
 use super::atspi_reader::{self, Answer, Request};
 use super::backend::{Work, post};
 use super::lifecycle_integration::{logind, prepare};
-use super::testing::{Harness, on_gtk, pump_for, pump_until};
+use super::testing::{Harness, on_gtk, pump_for, pump_until, wait_frames};
 use crate::desktop::fake_bus::FakeService;
 
 /// The GTK harness as a conformance host.
@@ -46,8 +46,14 @@ pub(super) struct LinuxDriver<'a> {
 }
 
 impl Driver for LinuxDriver<'_> {
+    // With the mouse where there is one of our own to move: the button takes
+    // the keyboard, as under a person's, and then says that it was clicked.
     fn click(&mut self, key: &str) {
-        self.harness.click(key);
+        if std::env::var("RUSTNATIVE_PRIVATE_X").as_deref() == Ok("1") {
+            self.click_at(&self.harness.expect(key), [0.5, 0.5]);
+        } else {
+            self.harness.click(key);
+        }
     }
 
     fn type_text(&mut self, key: &str, text: &str) {
@@ -205,6 +211,15 @@ impl Driver for LinuxDriver<'_> {
             dimension(size.height, surface.height(), height),
         );
         xdotool(&["windowsize", &self.xid(), &width, &height]);
+        // The content's own size: GTK hears of the window's and lays out a
+        // frame or more later.
+        let asked = (size.width, size.height);
+        pump_until("the window's new size", Duration::from_secs(10), || {
+            let (width, height) = self.harness.with_registry(|registry| {
+                registry.windows[&WindowId::PRIMARY].root.allocated_size()
+            });
+            (u32::try_from(width), u32::try_from(height)) == (Ok(asked.0), Ok(asked.1))
+        });
         self.settle();
         Ok(())
     }
@@ -448,9 +463,15 @@ impl LinuxDriver<'_> {
         self.pointer_to(1.0, 1.0);
     }
 
-    /// Lets the X server deliver what was sent and the backend handle it.
+    /// Lets what `xdotool` sent arrive and the backend handle it. No time is
+    /// waited for: `xdotool` ends once the server has taken its input, so
+    /// this connection's next answer comes after every event of it; what GTK
+    /// leaves to a frame (a size, a pointer's crossing) has had two.
     pub(super) fn settle(&self) {
-        pump_for(Duration::from_millis(100));
+        let window = self.window();
+        gtk::prelude::WidgetExt::display(&window).sync();
+        self.harness.pump();
+        wait_frames(&window, 2);
         self.harness.pump();
     }
 }

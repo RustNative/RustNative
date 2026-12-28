@@ -72,12 +72,21 @@ impl Component for ReferenceScreen {
     }
 
     fn view(&self) -> Node {
-        let field = |key: &str, label: &'static str, value: &'static str| {
+        self.with_fields(self.text("name-value"), self.text("email-value"))
+    }
+
+    fn update(&mut self, _: Event) {}
+}
+
+impl ReferenceScreen {
+    /// The screen, with these texts in its two fields.
+    pub(crate) fn with_fields(&self, name: String, email: String) -> Node {
+        let field = |key: &str, label: &'static str, value: String| {
             Node::column_with_layout(
                 format!("{key}-row"),
                 [
                     Node::label(format!("{key}-label"), self.text(label)),
-                    Node::text_input(format!("{key}-input"), self.text(value)).with_accessibility(
+                    Node::text_input(format!("{key}-input"), value).with_accessibility(
                         AccessibilityInfo::new(AccessibilityRole::TextInput)
                             .labelled_by(format!("{key}-label"))
                             .focusable(true),
@@ -100,8 +109,8 @@ impl Component for ReferenceScreen {
                     0,
                     LayoutStyle::default(),
                 ),
-                field("name", "full-name", "name-value"),
-                field("email", "email", "email-value"),
+                field("name", "full-name", name),
+                field("email", "email", email),
                 Node::row_with_layout(
                     "actions",
                     [
@@ -123,8 +132,6 @@ impl Component for ReferenceScreen {
             ColumnStyle::new().padding(EdgeInsets::all(16)).gap(12).overflow(Overflow::Scroll),
         )
     }
-
-    fn update(&mut self, _: Event) {}
 }
 
 #[cfg(test)]

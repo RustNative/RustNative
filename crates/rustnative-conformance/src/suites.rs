@@ -12,6 +12,7 @@
 mod geometry;
 mod input;
 pub mod read_only;
+mod session;
 
 pub use geometry::padding_margin_gap_and_height_place_the_nodes;
 pub use input::{
@@ -31,6 +32,8 @@ pub use read_only::{
     a_read_only_control_takes_no_change, a_read_only_field_can_be_copied_from,
     assistive_technology_is_told_what_is_read_only,
 };
+
+pub use session::the_reference_session_leaves_the_same_trace;
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -910,6 +913,7 @@ pub fn all(host: &mut impl ConformanceHost) {
     a_read_only_control_takes_no_change(host);
     a_read_only_field_can_be_copied_from(host);
     assistive_technology_is_told_what_is_read_only(host);
+    the_reference_session_leaves_the_same_trace(host);
 }
 
 /// The name of every suite [`all`] runs, in order.
@@ -949,4 +953,5 @@ pub const NAMES: &[&str] = &[
     "a_read_only_control_takes_no_change",
     "a_read_only_field_can_be_copied_from",
     "assistive_technology_is_told_what_is_read_only",
+    "the_reference_session_leaves_the_same_trace",
 ];

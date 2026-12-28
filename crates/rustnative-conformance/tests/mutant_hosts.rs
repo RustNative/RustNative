@@ -130,6 +130,7 @@ fn every_suite_defined_is_named() {
         include_str!("../src/suites/geometry.rs"),
         include_str!("../src/suites/input.rs"),
         include_str!("../src/suites/read_only.rs"),
+        include_str!("../src/suites/session.rs"),
     ]
     .iter()
     .flat_map(|source| source.split("pub fn ").skip(1))

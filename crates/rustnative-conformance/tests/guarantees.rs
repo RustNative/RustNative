@@ -328,3 +328,9 @@ fn the_reference_driver_refuses_what_no_person_could_do() {
         }
     }
 }
+
+// L4.1: the trace of a whole session, here against itself.
+#[test]
+fn the_reference_session_leaves_the_same_trace() {
+    suites::the_reference_session_leaves_the_same_trace(&mut HeadlessHost);
+}

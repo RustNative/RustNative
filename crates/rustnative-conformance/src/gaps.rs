@@ -128,6 +128,56 @@ pub const GAPS: &[Gap] = &[
     },
 ];
 
+/// One step of the reference session
+/// ([`crate::suites::the_reference_session_leaves_the_same_trace`]) at which a
+/// backend lets the component hear something else than headless, by design.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Difference {
+    /// The backend, as its [`crate::host::ConformanceHost::name`] answers.
+    pub backend: &'static str,
+    /// The step, by its name in the script.
+    pub step: &'static str,
+    /// What the component hears there, line by line; `…` at the end of one
+    /// leaves open what follows.
+    pub heard: &'static [&'static str],
+    /// How often it renders there.
+    pub renders: u32,
+    /// Why the host does so.
+    pub reason: &'static str,
+}
+
+/// Every declared difference of the reference session, by backend and then in
+/// the script's order. Mirrored by `docs/conformance/divergences.md` and
+/// pinned by `tests/divergences.rs`, as [`GAPS`] is.
+pub const DIFFERENCES: &[Difference] = &[
+    Difference {
+        backend: "linux",
+        step: "tab to the name",
+        heard: &[],
+        renders: 0,
+        reason: "every tab of the strip is a button of its own and a stop of Tab, as in GTK's stack switcher; on the other hosts the strip is one stop",
+    },
+    Difference {
+        backend: "linux",
+        step: "type the name",
+        heard: &[
+            "FocusLost sections",
+            "FocusGained name-input",
+            "TextChanged name-input A",
+            "TextChanged name-input Al",
+        ],
+        renders: 4,
+        reason: "the field gets the keyboard only now, as Tab was still among the tabs before",
+    },
+    Difference {
+        backend: "windows",
+        step: "open",
+        heard: &["WindowResized …", "WindowMoved"],
+        renders: 3,
+        reason: "Windows makes a window with its frame in the size that was asked for, and puts it where it likes: it tells the size of the content and the place once both are known",
+    },
+];
+
 /// A means a backend's driver does not have, of those the read-only suites try
 /// on a kind of control ([`Control::means`], and assistive technology).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

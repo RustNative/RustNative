@@ -187,8 +187,18 @@ fn screen_rect(hwnd: HWND) -> RECT {
 }
 
 impl Driver for WindowsDriver<'_> {
+    // The messages a mouse sends, to the control itself: it takes the
+    // keyboard, as under a person's, and then says that it was clicked. (To
+    // our own window only; the mouse stays where it is.)
     fn click(&mut self, key: &str) {
-        self.harness.click(WindowId::PRIMARY, key);
+        let control = self.harness.expect_control(WindowId::PRIMARY, key);
+        let mut client = RECT::default();
+        // SAFETY: a live window of this thread, and a writable rectangle.
+        unsafe { GetClientRect(control, &raw mut client) };
+        let middle = client_point(client.right / 2, client.bottom / 2);
+        self.harness.post(control, WM_LBUTTONDOWN, 0x0001, middle);
+        self.harness.post(control, WM_LBUTTONUP, 0, middle);
+        self.harness.pump();
     }
 
     fn type_text(&mut self, key: &str, text: &str) {

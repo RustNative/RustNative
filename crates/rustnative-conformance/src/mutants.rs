@@ -161,6 +161,8 @@ pub enum Mutation {
     PlacedAsParent,
     /// Input at a disabled or hidden node falls through to the button `go`.
     InertFallsThrough,
+    /// A click is delivered twice.
+    ClickTwice,
     /// Input waits until no task is ready, as a host does whose loop pumps
     /// again from inside itself: a task that wakes itself keeps the click
     /// from ever arriving (L3-F22).
@@ -470,6 +472,12 @@ pub const ALL: &[Case] = &[
         || MutantHost::new(Mutation::ReadOnlyUntold),
         "`held` is told as read-only: false",
     ),
+    (
+        "the_reference_session_leaves_the_same_trace",
+        suites::the_reference_session_leaves_the_same_trace,
+        || MutantHost::new(Mutation::ClickTwice),
+        "expected cancel: ",
+    ),
 ];
 
 /// Further faults of [`suites::a_read_only_control_takes_no_change`], each
@@ -629,6 +637,7 @@ impl Driver for MutantDriver {
         self.inner.click(key);
         self.given = key == "given" || (self.given && key != "again");
         match self.mutation {
+            Mutation::ClickTwice => self.inner.click(key),
             Mutation::RenderAfterClick => self.remount(),
             Mutation::LeakPerClick => self.leak(),
             _ => {}
