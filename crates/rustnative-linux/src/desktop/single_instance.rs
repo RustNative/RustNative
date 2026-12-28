@@ -9,7 +9,7 @@
 //! URL) or `Activate` (without one) on it, passing the launch's activation
 //! token so the compositor lets the first instance's window come forward,
 //! and exits. When the running instance does not answer, the launch fails and
-//! the person is told ([`launch`]).
+//! the person is told (`launch`).
 //!
 //! The session bus is per login session, so two people signed in to one
 //! machine each get their own instance. A bus whose policy lets another
