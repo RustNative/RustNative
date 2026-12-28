@@ -55,6 +55,7 @@ final class RnMenus {
             }
             if ((model.flags[i] & 8) != 0) {
                 SubMenu sub = parent.addSubMenu(Menu.NONE, i, i, model.labels[i]);
+                sub.getItem().setEnabled((model.flags[i] & 1) != 0);
                 containers[i] = sub;
                 continue;
             }

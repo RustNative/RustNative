@@ -158,3 +158,45 @@ fn a_command_bound_item_follows_its_command() {
         assert_eq!(harness.expect_as::<gtk::Label>("count").text(), "refreshes: 1 opened: 0");
     });
 }
+
+// Its items looked enabled, and a choice of one was refused without a word.
+#[test]
+fn nothing_in_a_disabled_submenu_can_be_chosen() {
+    on_gtk(|| {
+        let inner = |key: &str| {
+            MenuItem::submenu(
+                key,
+                "More",
+                [
+                    MenuItem::action(format!("{key}-open"), "Open"),
+                    MenuItem::command(format!("{key}-refresh"), "Refresh", REFRESH),
+                ],
+            )
+        };
+        let menu = MenuBar::new([
+            inner("top").enabled(false),
+            MenuItem::submenu("outer", "Outer", [inner("below")]).enabled(false),
+            MenuItem::submenu("on", "On", [inner("off").enabled(false), inner("in-use")]),
+        ]);
+        let mut application = Application::new(
+            Refresher::new(()),
+            Window::new("Menus", Size::new(320, 240)).with_menu(menu),
+        );
+        // SAFETY: as above.
+        let harness = unsafe { Harness::attach(&mut application) };
+        // The command is enabled, and every item is brought up to it.
+        harness.click("arm");
+        harness.with_registry(|registry| {
+            let menu = registry.window_menu(WindowId::PRIMARY).expect("realized");
+            for (submenu, enabled) in
+                [("top", false), ("below", false), ("off", false), ("in-use", true)]
+            {
+                for item in ["open", "refresh"] {
+                    let key = format!("{submenu}-{item}");
+                    let action = menu.action_of(NodeId::from_key(&key)).expect("an action");
+                    assert_eq!(action.is_enabled(), enabled, "{key}");
+                }
+            }
+        });
+    });
+}

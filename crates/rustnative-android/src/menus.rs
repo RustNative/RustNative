@@ -5,9 +5,9 @@
 //! The menu is flattened into parallel arrays — each entry naming its
 //! parent, so submenus survive — and rebuilt by the activity when it
 //! changes. Items bound to a command follow it (enabled, unless the item
-//! itself is not, checked, and its shortcut), as on every other backend;
-//! choosing one invokes the command, and choosing a plain item delivers
-//! `Event::MenuAction`.
+//! itself or a submenu it is in is not, checked, and its shortcut), as on
+//! every other backend; choosing one invokes the command, and choosing a
+//! plain item delivers `Event::MenuAction`.
 
 use rustnative_core::{CommandId, MenuBar, MenuItem, NodeId};
 
@@ -33,23 +33,26 @@ type CommandState = Option<(bool, Option<bool>, Option<char>)>;
 pub(crate) fn flatten(bar: &MenuBar, state: &dyn Fn(CommandId) -> CommandState) -> Vec<Entry> {
     let mut entries = Vec::new();
     for item in bar.items() {
-        push(item, -1, state, &mut entries);
+        push(item, (-1, true), state, &mut entries);
     }
     entries
 }
 
+/// Adds `item` and what is in it, below entry `parent`; nothing in a menu
+/// that is not `offered` is enabled.
 fn push(
     item: &MenuItem,
-    parent: i32,
+    (parent, offered): (i32, bool),
     state: &dyn Fn(CommandId) -> CommandState,
     entries: &mut Vec<Entry>,
 ) {
     let command = item.bound_command();
     // A command that nobody declares now is a disabled one.
-    let (offered, checked, shortcut) = command.map_or((true, item.is_checked(), None), |command| {
-        state(command).unwrap_or((false, item.is_checked(), None))
-    });
-    let enabled = offered && item.is_enabled();
+    let (declared, checked, shortcut) = command
+        .map_or((true, item.is_checked(), None), |command| {
+            state(command).unwrap_or((false, item.is_checked(), None))
+        });
+    let enabled = offered && declared && item.is_enabled();
     let mut flags = 0;
     if enabled {
         flags |= 1;
@@ -76,7 +79,7 @@ fn push(
         command,
     });
     for child in item.children() {
-        push(child, index, state, entries);
+        push(child, (index, enabled), state, entries);
     }
 }
 
@@ -221,5 +224,29 @@ mod tests {
         let entries = flatten(&bar, &|command| (command == SAVE).then_some((true, None, None)));
         let enabled: Vec<bool> = entries.iter().map(|entry| entry.flags & 1 == 1).collect();
         assert_eq!(enabled, [true, false, false]);
+    }
+
+    // The command of an item in one ran all the same.
+    #[test]
+    fn nothing_in_a_disabled_submenu_is_enabled() {
+        const SAVE: CommandId = CommandId::new("test.save");
+        let inner = |key: &str| {
+            MenuItem::submenu(
+                key,
+                "More",
+                [
+                    MenuItem::action(format!("{key}-open"), "Open"),
+                    MenuItem::command(format!("{key}-save"), "Save", SAVE),
+                ],
+            )
+        };
+        let bar = MenuBar::new([
+            inner("top").enabled(false),
+            MenuItem::submenu("outer", "Outer", [inner("below")]).enabled(false),
+            inner("in-use"),
+        ]);
+        let entries = flatten(&bar, &|_| Some((true, None, None)));
+        let enabled: Vec<bool> = entries.iter().map(|entry| entry.flags & 1 == 1).collect();
+        assert_eq!(enabled, [[false; 7].as_slice(), &[true; 3]].concat());
     }
 }

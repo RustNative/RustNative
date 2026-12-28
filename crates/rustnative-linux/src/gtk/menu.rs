@@ -13,6 +13,9 @@
 //! attribute — which GTK only displays; the shortcut itself is handled with
 //! the window's other command shortcuts (`gtk::input`).
 //!
+//! A disabled submenu still opens here; each item in it is disabled, so
+//! nothing in it can be chosen.
+//!
 //! The menu bar is in the window: GTK 4 exports only an application-wide
 //! menu to a global menu bar, and a Rust Native menu belongs to a window,
 //! so `Capability::GlobalMenuBar` is not advertised.
@@ -33,7 +36,8 @@ struct Entry {
     item: NodeId,
     label: String,
     action: gio::SimpleAction,
-    /// Whether the item itself is enabled: its command alone does not say.
+    /// Whether the item itself and every submenu it is in are enabled: its
+    /// command alone does not say.
     enabled: bool,
     command: Option<CommandId>,
     /// The menu the item is in, and its position there, so a changed
@@ -115,10 +119,11 @@ fn append_submenu(menu: &gio::Menu, label: &str, submenu: &gio::Menu) {
 }
 
 /// Builds `items` into `menu`, adding each selectable item's action to
-/// `group`.
+/// `group`. None is enabled unless the menu itself is `offered`.
 fn fill(
     menu: &gio::Menu,
     items: &[MenuItem],
+    offered: bool,
     window: WindowId,
     group: &gio::SimpleActionGroup,
     entries: &mut Vec<Entry>,
@@ -138,7 +143,8 @@ fn fill(
         }
         if item.is_submenu() {
             let submenu = gio::Menu::new();
-            fill(&submenu, item.children(), window, group, entries);
+            let offered = offered && item.is_enabled();
+            fill(&submenu, item.children(), offered, window, group, entries);
             append_submenu(&section, item.label(), &submenu);
             continue;
         }
@@ -147,7 +153,8 @@ fn fill(
             Some(checked) => gio::SimpleAction::new_stateful(&name, None, &checked.to_variant()),
             None => gio::SimpleAction::new(&name, None),
         };
-        action.set_enabled(item.is_enabled());
+        let enabled = offered && item.is_enabled();
+        action.set_enabled(enabled);
         let id = item.id();
         action.connect_activate(crate::gtk::callbacks::callback!(
             "connect_activate",
@@ -171,7 +178,7 @@ fn fill(
             item: id,
             label: item.label().to_owned(),
             action,
-            enabled: item.is_enabled(),
+            enabled,
             command: item.bound_command(),
             parent: section.clone(),
             position,
@@ -191,13 +198,15 @@ impl WindowMenu {
         for item in bar.items() {
             if item.is_submenu() {
                 let submenu = gio::Menu::new();
-                fill(&submenu, item.children(), window, &group, &mut entries);
+                let offered = item.is_enabled();
+                fill(&submenu, item.children(), offered, window, &group, &mut entries);
                 append_submenu(&model, item.label(), &submenu);
             } else if !item.is_separator() {
                 // A menu bar shows only menus: an action at the top level
                 // opens a menu holding just itself.
                 let submenu = gio::Menu::new();
-                fill(&submenu, std::slice::from_ref(item), window, &group, &mut entries);
+                let alone = std::slice::from_ref(item);
+                fill(&submenu, alone, true, window, &group, &mut entries);
                 append_submenu(&model, item.label(), &submenu);
             }
         }
