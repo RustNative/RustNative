@@ -31,6 +31,10 @@
 //! last write to it: nothing made in a process that lives on is lost by that.
 //! One that the store never had is sent without a claim.
 //!
+//! A version of the application can lack a handler, in one window or both,
+//! until one is registered: the mutation waits for that, over a crash too.
+//! What may be about the same thing keeps its order; what is not may overtake.
+//!
 //! A server's half — running a key's write once — is
 //! `rustnative-server/tests/deferred.rs`; a write torn half way through is
 //! `FileStateStore`'s (`rustnative-core/tests/state_formats.rs`).
@@ -346,6 +350,9 @@ struct Item {
     maker: usize,
     place: u64,
     kind: Kind,
+    /// Which thing it is about; `None`: it does not say.
+    #[serde(default)]
+    about: Option<u8>,
 }
 
 type Id = (usize, u64);
@@ -483,6 +490,42 @@ fn person(index: usize) -> Owner {
     Owner::Principal(format!("person {index}"))
 }
 
+/// Registers the code that sends mutations of `name`.
+fn handle(
+    client: &QueryClient,
+    name: &str,
+    server: &Arc<Mutex<Server>>,
+    fuse: &Arc<Fuse>,
+    disk: &Disk,
+) {
+    let (server, fuse, disk) = (Arc::clone(server), Arc::clone(fuse), disk.clone());
+    client.register_mutation(name, move |request| {
+        let (server, fuse) = (Arc::clone(&server), Arc::clone(&fuse));
+        let disk = disk.clone();
+        async move {
+            if !fuse.step() {
+                std::future::pending::<()>().await;
+            }
+            let _running = Running::start(&server, &disk, &request);
+            let (network, answer) = {
+                let mut server = server.lock();
+                let arrives = !matches!(server.network, Network::Down | Network::Busy);
+                let answer = arrives.then(|| server.answer(&request));
+                (server.network, answer)
+            };
+            if !fuse.step() {
+                std::future::pending::<()>().await;
+            }
+            match (network, answer) {
+                (Network::Up, Some(answer)) => answer,
+                (Network::Hangs, _) => std::future::pending().await,
+                (Network::Busy, _) => Err(MutationError::NotYet("busy".into())),
+                _ => Err(MutationError::Unreachable("no answer".into())),
+            }
+        }
+    });
+}
+
 /// One run of the application. Ending it drops its tasks with its tree, as a
 /// tree does since U35.
 struct Process {
@@ -522,32 +565,7 @@ impl Process {
             let client = QueryClient::new()
                 .in_process(Arc::clone(&disk.process))
                 .with_offline_queue(Arc::new(disk.clone()), ConflictPolicy::ClientWins);
-            let (server, fuse) = (Arc::clone(server), Arc::clone(fuse));
-            client.register_mutation("add", move |request| {
-                let (server, fuse) = (Arc::clone(&server), Arc::clone(&fuse));
-                let disk = disk.clone();
-                async move {
-                    if !fuse.step() {
-                        std::future::pending::<()>().await;
-                    }
-                    let _running = Running::start(&server, &disk, &request);
-                    let (network, answer) = {
-                        let mut server = server.lock();
-                        let arrives = !matches!(server.network, Network::Down | Network::Busy);
-                        let answer = arrives.then(|| server.answer(&request));
-                        (server.network, answer)
-                    };
-                    if !fuse.step() {
-                        std::future::pending::<()>().await;
-                    }
-                    match (network, answer) {
-                        (Network::Up, Some(answer)) => answer,
-                        (Network::Hangs, _) => std::future::pending().await,
-                        (Network::Busy, _) => Err(MutationError::NotYet("busy".into())),
-                        _ => Err(MutationError::Unreachable("no answer".into())),
-                    }
-                }
-            });
+            handle(&client, "add", server, fuse, &disk);
             client.set_owner(person(owner));
             client
         });
@@ -618,7 +636,14 @@ impl Process {
         for client in &self.clients {
             let held_up = client.store().read(|cache| cache.held_up().map(|held| held.key.clone()));
             let Some(held_up) = held_up else { continue };
-            let queued = client.queued_mutations();
+            let (mut queued, unhandled) = (client.queued_mutations(), client.unhandled_mutations());
+            queued.retain(|queued| !unhandled.contains(queued));
+            if !unhandled.is_empty() {
+                // What waits for one of those may be before it.
+                let held_up = queued.iter().any(|one| first_key(&one.key) == first_key(&held_up));
+                assert!(held_up, "one that can be sent is held up");
+                continue;
+            }
             let first = queued.first().map(|queued| first_key(&queued.key));
             assert_eq!(first, Some(first_key(&held_up)), "the rest waits for the one held up");
         }
@@ -629,6 +654,11 @@ impl Process {
 enum Op {
     /// One of the clients makes a mutation.
     Mutate(usize, Kind),
+    /// The same, of a kind that has no handler yet, if so, and about one
+    /// thing, if it says which.
+    MutateLate(usize, bool, Option<u8>),
+    /// A client gets that handler.
+    Register(usize),
     /// A client learns whether the network is reachable.
     Online(usize, bool),
     Network(Network),
@@ -682,6 +712,8 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
         Op::Open(0),
         Op::Online(0, true),
         Op::Online(1, true),
+        Op::Register(0),
+        Op::Register(1),
         Op::Settle,
         // The longest wait before a mutation is sent again, by either client,
         // and before the other sees it.
@@ -689,21 +721,44 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
         Op::Wait(HOUR),
         Op::Wait(HOUR),
     ];
-    for op in ops.iter().chain(&finish) {
+    // Two clients of which one had no handler send by turns, and each looks
+    // every ten seconds whether it is its own.
+    let late = |op: &Op| matches!(op, Op::MutateLate(..) | Op::Register(_));
+    let turns = if ops.iter().any(late) { &[Op::Wait(60); 2][..] } else { &[] };
+    // Which thing each is about.
+    let mut about = BTreeMap::new();
+    for op in ops.iter().chain(&finish).chain(turns) {
         if fuse.crashed() {
             break;
         }
         match *op {
-            Op::Mutate(maker, kind) => {
-                let item = Item { maker, place: made[maker], kind };
+            Op::Mutate(..) | Op::MutateLate(..) => {
+                let (maker, kind, name, thing) = match *op {
+                    Op::Mutate(maker, kind) => (maker, kind, "add", None),
+                    Op::MutateLate(maker, true, thing) => (maker, Kind::Fine, "late", thing),
+                    Op::MutateLate(maker, false, thing) => (maker, Kind::Fine, "add", thing),
+                    _ => unreachable!("the arm is of these two"),
+                };
+                let item = Item { maker, place: made[maker], kind, about: thing };
+                about.insert((maker, item.place), thing);
                 made[maker] += 1;
                 makers.insert((maker, item.place), owner);
                 made_at.insert((maker, item.place), clock.now());
-                process.clients[maker].mutate(Mutation::new("add", item));
+                let mutation = Mutation::new(name, item);
+                process.clients[maker]
+                    .mutate(match thing {
+                        Some(thing) => mutation.invalidates(["things", &thing.to_string()]),
+                        None => mutation,
+                    })
+                    .unwrap();
                 // The call returned in a living process: it is made.
                 if !fuse.crashed() {
                     kept.insert((maker, item.place), (kind, clock.now()));
                 }
+            }
+            Op::Register(client) => {
+                let disk = &process.disks[client];
+                handle(&process.clients[client], "late", &server, &fuse, disk);
             }
             Op::Online(client, online) => process.clients[client].set_online(online),
             Op::Network(network) => server.lock().network = network,
@@ -779,8 +834,13 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
 
     server.lock().network = Network::Up;
     server.lock().running.clear();
-    let mut next = Process::start(&files, &server, &Fuse::new(usize::MAX), &clock, owner, apart);
+    let fuse = Fuse::new(usize::MAX);
+    let mut next = Process::start(&files, &server, &fuse, &clock, owner, apart);
     next.settle();
+    // The handler that was missing comes with the next run, and not at once.
+    for client in 0..2 {
+        handle(&next.clients[client], "late", &server, &fuse, &next.disks[client]);
+    }
     // What the first run claimed, it holds for half a minute.
     for seconds in NEXT_RUN {
         next.wait(seconds);
@@ -798,7 +858,15 @@ fn crash_after(steps: usize, ops: &[Op], apart: bool) -> bool {
         let effects = server.effects.iter().filter(|id| !given_up.contains(*id));
         let places = effects.filter(|(by, _)| *by == maker);
         let places = places.map(|(_, place)| *place).collect::<Vec<_>>();
-        let in_order = places.windows(2).all(|pair| pair[0] < pair[1]);
+        let may_be_one = |one, other| match (about[&(maker, one)], about[&(maker, other)]) {
+            (Some(one), Some(other)) => one == other,
+            _ => true,
+        };
+        let in_order = places.iter().enumerate().all(|(at, place)| {
+            let later = &places[at + 1..];
+            !later.contains(place)
+                && later.iter().all(|later| place < later || !may_be_one(*place, *later))
+        });
         assert!(in_order, "client {maker}'s run once and in order: {places:?} (step {steps})");
     }
     for (id, (kind, _)) in kept {
@@ -939,7 +1007,9 @@ fn an_expired_mutation_whose_sending_was_cut_off_makes_way_for_the_next() {
     let mut process = Process::start(&files, &server, &fuse, &clock, 0, false);
     let client = process.clients[0].clone();
     let make = |place| {
-        client.mutate(Mutation::new("add", Item { maker: 0, place, kind: Kind::Fine }));
+        client
+            .mutate(Mutation::new("add", Item { maker: 0, place, kind: Kind::Fine, about: None }))
+            .unwrap();
     };
     client.set_online(false);
     make(0);
@@ -1029,7 +1099,11 @@ fn a_mutation_taken_over_before_its_request_began_is_left_to_who_has_it() {
         server.lock().network = Network::Hangs;
         awake.clients[0].set_online(false);
         slept.clients[0]
-            .mutate(Mutation::new("add", Item { maker: 0, place: 0, kind: Kind::Fine }));
+            .mutate(Mutation::new(
+                "add",
+                Item { maker: 0, place: 0, kind: Kind::Fine, about: None },
+            ))
+            .unwrap();
         if handed_over {
             for tree in slept.trees.iter_mut().flatten() {
                 tree.pump_tasks();
@@ -1217,6 +1291,28 @@ fn a_claim_renewed_by_a_process_that_is_awake_is_not_lost_to_a_small_leap() {
     ]);
 }
 
+#[test]
+fn a_mutation_without_a_handler_is_sent_after_a_crash_at_any_point() {
+    let (late, soon) = (|thing| Op::MutateLate(0, true, thing), Op::MutateLate(0, false, Some(1)));
+    crash_everywhere(&[late(Some(1)), soon, late(None), Op::Settle, Op::Register(1), Op::Wait(60)]);
+    // The one with the handler takes the late one, and waits for the one in
+    // conflict, which the other client holds.
+    crash_everywhere(&[Op::Mutate(0, Kind::Conflicting), late(None), Op::Register(1)]);
+    // The one with the handler takes the late one, and the other gets a
+    // handler too, while what that holds is about the same thing.
+    crash_everywhere(&[
+        late(Some(1)),
+        soon,
+        Op::Settle,
+        Op::Network(Network::Busy),
+        Op::Register(1),
+        Op::Settle,
+        Op::Register(0),
+        Op::Settle,
+        Op::Network(Network::Up),
+    ]);
+}
+
 fn op() -> impl Strategy<Value = Op> {
     let client = || 0..2_usize;
     let kind = prop::sample::select(vec![Kind::Fine, Kind::Fine, Kind::Refused, Kind::Conflicting]);
@@ -1248,6 +1344,17 @@ fn op_or_fault() -> impl Strategy<Value = Op> {
     ]
 }
 
+/// With mutations of a kind that has no handler until it gets one.
+fn op_or_late() -> impl Strategy<Value = Op> {
+    let client = || 0..2_usize;
+    let thing = || prop::sample::select(vec![None, Some(1), Some(1), Some(2), Some(2)]);
+    prop_oneof![
+        5 => op(),
+        4 => (client(), any::<bool>(), thing()).prop_map(|(at, late, thing)| Op::MutateLate(at, late, thing)),
+        1 => client().prop_map(Op::Register),
+    ]
+}
+
 fn op_or_older() -> impl Strategy<Value = Op> {
     prop_oneof![6 => op(), 1 => Just(Op::Older)]
 }
@@ -1272,6 +1379,13 @@ proptest! {
     #[test]
     fn no_setting_of_the_clock_loses_or_repeats_a_mutation(
         ops in prop::collection::vec(op_or_set_clock(), 1..12)
+    ) {
+        crash_everywhere(&ops);
+    }
+
+    #[test]
+    fn no_missing_handler_loses_or_repeats_a_mutation(
+        ops in prop::collection::vec(op_or_late(), 1..12)
     ) {
         crash_everywhere(&ops);
     }

@@ -245,6 +245,8 @@ pub struct Board {
     server: DemoServer,
     client: Option<QueryClient>,
     added: u32,
+    /// Why the last task could not be added, for the person to read.
+    refused: Option<String>,
 }
 
 impl Component for Board {
@@ -252,7 +254,7 @@ impl Component for Board {
     type Message = ();
 
     fn new(server: DemoServer) -> Self {
-        Self { server, client: None, added: 0 }
+        Self { server, client: None, added: 0, refused: None }
     }
     fn props(&self) -> &DemoServer {
         &self.server
@@ -267,16 +269,21 @@ impl Component for Board {
     fn update(&mut self, event: Event) {
         let Some(client) = &self.client else { return };
         if clicked(&event, "add") {
-            self.added += 1;
-            let task = Task { id: 0, title: format!("New task {}", self.added) };
+            let task = Task { id: 0, title: format!("New task {}", self.added + 1) };
             let shown = task.clone();
-            client.mutate(
+            let made = client.mutate(
                 Mutation::new("add", &task)
                     .optimistic::<Pages<Task, u32>>(tasks_key(), move |pages| {
                         pages.items.push(shown.clone()); // where the server will put it
                     })
                     .invalidates(tasks_key()),
             );
+            // Refused, nothing was added: what the person entered (here, the
+            // number of the next task) stays, and they are told.
+            match made {
+                Ok(()) => (self.added, self.refused) = (self.added + 1, None),
+                Err(refused) => self.refused = Some(format!("Not added: {refused}")),
+            }
         } else if clicked(&event, "load-more") {
             client.fetch_next_page(&tasks_key());
         } else if clicked(&event, "network") {
@@ -324,6 +331,7 @@ impl Component for Board {
                     ],
                 ),
                 Node::label("status", status_text),
+                Node::label("refused", self.refused.clone().unwrap_or_default()),
                 context.child::<Summary>("summary"),
                 context.child::<TaskList>("list"),
                 context.boundary::<Weather>(

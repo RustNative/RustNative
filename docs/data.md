@@ -149,17 +149,27 @@ match client.use_query(context, Query::new(["todos"], fetch_todos).empty_when(Ve
 ## Mutations and the offline queue
 
 ```rust
-client.mutate(
+let made = client.mutate(
     Mutation::new("add", &task)
         .optimistic::<Pages<Task, u32>>(["tasks"], move |pages| {
             pages.items.push(task.clone()); // it can run again, on newer data
         })
         .invalidates("tasks"),
 );
+if let Err(refused) = made {
+    self.problem = Some(refused.to_string()); // keep the input, tell the person
+}
 ```
 
 - A mutation is data: a kind and a JSON payload. The code that sends each
   kind is registered once with `register_mutation`.
+- A payload that JSON cannot hold (a map whose keys are tuples, say) is
+  refused: `mutate` returns a `PayloadError`, and nothing is shown, stored,
+  or sent. A `NaN` or an infinite number is not refused: it is written as
+  `null`, which a server refuses for an `f64` and reads as `None` for an
+  `Option<f64>`.
+  - Migration, 2026-12 (breaking): `mutate` returned nothing, and sent `null`
+    for such a payload.
 - Optimistic updates apply at once. When the server rejects the mutation
   each is rolled back, unless newer data has replaced it, and its query is
   fetched again.
@@ -183,6 +193,44 @@ client.mutate(
     it is a day old. One being sent when the process ends is sent again by
     the next run.
   - A handler that panics rejects its mutation, and the next one is sent.
+- **A kind without a handler is kept.** A new version renamed the kind, say, or
+  registers its handler late. The mutation stays in the queue, unsent, until a
+  handler is registered, which starts it, or until it is a day old.
+  - What is made after it and may be about the same thing waits for it: sent
+    first, it would be overwritten by the older change later on. Everything else
+    is sent.
+  - Two mutations may be about the same thing when a query that one names, in
+    `invalidates` or `optimistic`, is one of the other's, or above or below it
+    (`todos` and `todos/1`). What waits is waited for in its turn.
+  - A mutation that names no query may be about anything, so it holds up
+    everything made after it. Name the queries, as narrowly as they are.
+  - No hold lasts. Every mutation expires a day after it was made, and is then
+    dropped, counted in `dropped`; what waited for it is sent, unless it has
+    expired too. What was made a minute after it has a minute left. If the
+    clock was ahead when it was made and is set back later, the hold is longer
+    by as much.
+  - `MutationStatus::unhandled` counts them, `unhandled_mutations` lists them,
+    and `Cache::waiting` says which mutation waits for which of them. The log
+    names each such kind once, as soon as the queue is loaded in a tree, online
+    or not.
+  - When you rename a kind, keep a handler of the old name, or move each over:
+
+    ```rust
+    for old in client.unhandled_mutations() {
+        if old.kind == "rename" {
+            let _moved = client.rename_mutation(&old.key, "retitle", old.payload);
+        }
+    }
+    ```
+
+  - `discard(key)` drops one. A renamed one keeps its idempotency key: if an
+    earlier version had sent it and the server ran it, a Rust Native server
+    refuses the new request (`422`) rather than run it twice. It then counts as
+    rejected and is rolled back, though the first request had its effect; the
+    queries it names are asked for again and show it.
+  - Where several windows or processes share the store, one that has the handler
+    sends it, after the earlier ones that another window sends and that may be
+    about the same thing. A version from before 2026-12 on the same store rejects it.
 - **One key for each request.** So that a mutation sent twice runs once, its
   handler's writes carry an idempotency key, the same on every attempt.
   - `Endpoint::write` and `Endpoint::call` send it, to the client's own

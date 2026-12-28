@@ -137,7 +137,7 @@ pub use machine::{MachineProblem, MachineState, StateMachine, StateScope};
 pub use migrate::{MigrationError, Migrations, Planned, VersionedStore};
 pub use mutation::{
     ConflictPolicy, HeldUp, Mutation, MutationError, MutationRequest, MutationStatus, Owner,
-    QueuedMutation,
+    PayloadError, QueuedMutation, Waiting,
 };
 pub use operation::{Operation, OperationState, Progress};
 pub use query::{

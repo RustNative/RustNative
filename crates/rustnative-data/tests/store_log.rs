@@ -63,7 +63,7 @@ fn a_stored_queue_that_was_damaged_is_told_of_and_put_back() {
     client.register_mutation("add", |_| async { Ok(()) });
     client.set_owner(Owner::SignedOut);
     client.bind(BACKGROUND.take().unwrap());
-    client.mutate(Mutation::new("add", "a secret"));
+    client.mutate(Mutation::new("add", "a secret")).unwrap();
     for file in std::fs::read_dir(&directory).unwrap().flatten().map(|file| file.path()) {
         if file.extension().is_some_and(|extension| extension != "lock") && file.is_file() {
             std::fs::write(file, b"torn").unwrap();
@@ -98,9 +98,9 @@ fn a_loss_that_cannot_be_told_from_sending_is_told_of() {
             client
         };
         let here = on(Owner::SignedOut);
-        here.mutate(Mutation::new("add", "stays"));
+        here.mutate(Mutation::new("add", "stays")).unwrap();
         let mut before = store.load(OFFLINE_QUEUE_KEY).unwrap().unwrap();
-        here.mutate(Mutation::new("add", "a secret"));
+        here.mutate(Mutation::new("add", "a secret")).unwrap();
         if older {
             let mut queue: serde_json::Value = serde_json::from_slice(&before).unwrap();
             queue.as_object_mut().unwrap().remove("written").unwrap();
@@ -109,7 +109,7 @@ fn a_loss_that_cannot_be_told_from_sending_is_told_of() {
         store.save(OFFLINE_QUEUE_KEY, &before).unwrap();
         let there = on(Owner::Principal("bob".into()));
         for _ in 0..writes {
-            there.mutate(Mutation::new("add", "bob's"));
+            there.mutate(Mutation::new("add", "bob's")).unwrap();
         }
         for _ in 0..2 {
             here.set_online(false);

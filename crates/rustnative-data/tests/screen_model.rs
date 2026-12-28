@@ -249,14 +249,14 @@ impl Harness {
                 let row = name(person, self.added);
                 self.added += 1;
                 let shown = row.clone();
-                client().mutate(
-                    Mutation::new("add", (person, row)).optimistic::<Pages<String, usize>>(
+                client()
+                    .mutate(Mutation::new("add", (person, row)).optimistic::<Pages<String, usize>>(
                         ["rows"],
                         move |pages| {
                             pages.items.push(shown.clone());
                         },
-                    ),
-                );
+                    ))
+                    .unwrap();
             }
             Op::Arrives => {
                 let row = name(person, self.added);

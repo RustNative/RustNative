@@ -67,7 +67,7 @@ fn the_error_log_keeps_no_stored_value_and_no_secret_of_a_url() {
     rustnative_core::log::set_error_log(write);
     let store: Arc<dyn StateStore> = Arc::new(MemoryStateStore::default());
     store.save("notes", br#"{"a":{"id":"a","count":"typed"}}"#).unwrap();
-    let _tree = ComponentTree::new(Host);
+    let mut tree = ComponentTree::new(Host);
     let background = BACKGROUND.take().unwrap();
     let table = LocalTable::<Note>::persisted("notes", store, "notes", &background).unwrap();
     drop(table);
@@ -78,13 +78,36 @@ fn the_error_log_keeps_no_stored_value_and_no_secret_of_a_url() {
         let client = QueryClient::new().with_offline_queue(store, ConflictPolicy::ServerWins);
         assert_eq!(client.queued_mutations(), []);
     }
+    // A kind without a handler is told of once the queue is loaded, before
+    // anything could be sent: nobody has signed in. Not one that gets its
+    // handler in the same turn.
+    let store = Arc::new(MemoryStateStore::default());
+    let entry = |kind, key| {
+        format!(
+            r#"{{"kind":"{kind}","payload":"typed","invalidates":[],"key":"{key}","expires":{}}}"#,
+            u64::MAX
+        )
+    };
+    let queue = [entry("rename", 1), entry("add", 2), entry("rename", 3)].join(",");
+    let queue = format!(r#"{{"version":2,"mutations":[{queue}]}}"#);
+    store.save(OFFLINE_QUEUE_KEY, queue.as_bytes()).unwrap();
+    let client = QueryClient::new().with_offline_queue(store, ConflictPolicy::ServerWins);
+    client.bind(background);
+    client.register_mutation("add", |_| async { Ok(()) });
+    for _ in 0..3 {
+        tree.pump_tasks();
+    }
     rustnative_core::log::error("could not cache https://ann:typed@host/a?sig=typed");
     let lines = LINES.take();
-    assert_eq!(lines.len(), 4, "{lines:?}");
+    assert_eq!(lines.len(), 5, "{lines:?}");
     assert!(lines[0].contains("under notes does not decode"), "{lines:?}");
     assert!(lines[0].contains("Data error at line 1, column 30"), "where it is: {lines:?}");
     assert!(lines[1].contains("Data error at line 1"), "{lines:?}");
     assert!(lines[2].contains("a queue of version 3"), "{lines:?}");
+    assert!(
+        lines[3].contains(r#"a mutation of kind "rename", and this client has no handler"#),
+        "{lines:?}"
+    );
     assert!(!lines.iter().any(|line| line.contains("typed")), "{lines:?}");
 }
 

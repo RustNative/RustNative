@@ -8,6 +8,10 @@
 //!
 //! # Lifecycle
 //!
+//! A payload that JSON cannot hold (a map whose keys are tuples, say) stops
+//! the mutation before any of this: [`QueryClient::mutate`] returns a
+//! [`PayloadError`], and nothing is shown, stored, or sent.
+//!
 //! 1. The mutation's optimistic updates apply to the cached queries at once.
 //!    Until it is settled no fetch replaces them: the server may have
 //!    answered before the change. Where there is nothing to replace (the
@@ -37,10 +41,47 @@
 //!    and offer to give it up ([`QueryClient::discard`]).
 //! 5. **Told that it is offline** ([`QueryClient::set_online`]), the client
 //!    sends nothing until it is told otherwise.
+//! 6. **Without a handler for its kind** (a new version renamed it, say, or
+//!    registers it late), it stays in the queue, unsent, until one is
+//!    registered, which starts it, or until it expires. It is the one
+//!    exception to the order: what is made after it overtakes it, unless it
+//!    may be about the same thing. See [below](#a-kind-without-a-handler).
 //!
 //! All this runs in the component tree that used the client last, and goes on
 //! in another when that one ends; without a tree, mutations are stored, and
 //! sent when one attaches. See [`query`](crate::query).
+//!
+//! # A kind without a handler
+//!
+//! What the queue knows of a mutation's subject is the queries it names:
+//! those it [invalidates](Mutation::invalidates) and those it
+//! [updates](Mutation::optimistic). Two mutations **may be about the same
+//! thing** when a query of one is a query of the other, or above or below it
+//! (`todos` and `todos/1`), and when one of them names none, as nobody can tell
+//! then. So, while a mutation has no handler:
+//!
+//! - A later one that may be about the same thing waits for it. Sent first, it
+//!   would be overwritten by the older change later on. What may be about the
+//!   same thing as one that waits so waits too.
+//! - Every other one is sent, in order.
+//! - One that names no queries holds up everything made after it. Name them.
+//! - Another client of this process, or another process, that has the handler
+//!   sends it. Until then no client holds it: each lists it.
+//!
+//! No hold lasts: a mutation expires [`QUEUE_LIFETIME`] after it was made, by
+//! the system's clock, and there is none without an expiry. It is dropped then,
+//! unsent, as any other, and what waited for it is sent, unless it has expired
+//! too: what was made soon after it has as little time left. Where the clock
+//! was ahead when the mutation was made and is set back later, the hold lasts
+//! longer than a day, by as much.
+//!
+//! [`MutationStatus::unhandled`] counts them,
+//! [`QueryClient::unhandled_mutations`] lists them, and [`Cache::waiting`] says
+//! what waits for which of them. The log names each such kind once, in the turn
+//! after the queue is loaded and a tree is there. The application can
+//! register a handler of the old kind, make another kind of one
+//! ([`QueryClient::rename_mutation`]), or drop it ([`QueryClient::discard`]).
+//! A version before 2026-12 on the same store still rejects them.
 //!
 //! # Deferred writes
 //!
@@ -94,9 +135,12 @@
 //! client left when it was dropped or its last tree ended, and what an
 //! earlier run left, is taken over by the next client of that owner that
 //! changes its queue, reconnects, or starts. A client whose mutations were
-//! taken over sends what it makes next after them. No client writes over
-//! another's entries, in this process or in another one: each changes the
-//! stored queue in one step ([`StateStore::update`]).
+//! taken over sends what it makes next after them. Where two clients share
+//! what was left, as only one of them has a handler for some of it, a mutation
+//! taken over waits for the other client's earlier ones that may be about the
+//! same thing: a client looks every 10 s whether those have been sent. No
+//! client writes over another's entries, in this process or in another one:
+//! each changes the stored queue in one step ([`StateStore::update`]).
 //!
 //! **Two processes** on one store share its queue: either sends the oldest
 //! mutation, one at a time between them. In the step that picks a mutation, a
@@ -148,7 +192,14 @@
 //! - [`MutationRequest`] gains `key` and `owner`, [`QueuedMutation`] gains
 //!   `key`, `owner`, `expires`, and `force`, and [`MutationStatus`] gains
 //!   `dropped` and `unsaved` (struct literals must name them; `Default`
-//!   covers the status).
+//!   covers the status). So do `updates` in [`QueuedMutation`] and
+//!   `unhandled` in [`MutationStatus`].
+//! - A mutation whose kind has no handler is kept until one is registered. It
+//!   used to be rejected.
+//! - **Breaking:** [`QueryClient::mutate`] returns a
+//!   `Result<(), `[`PayloadError`]`>`: a payload that JSON cannot hold is
+//!   refused. It used to be sent as `null`, as if that were the write. Keep
+//!   what the person entered, and tell them.
 //! - [`MutationError`] gains `OutcomeUnknown` and `NotSent` (a `match` on it
 //!   must name them), and [`MutationStatus`] gains `unknown`.
 //!   [`Endpoint::write`](crate::Endpoint::write) used to take a write whose
@@ -218,6 +269,7 @@
 //!
 //! [`StateStore`]: rustnative_core::StateStore
 //! [`Cache::held_up`]: crate::Cache::held_up
+//! [`Cache::waiting`]: crate::Cache::waiting
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -424,6 +476,9 @@ pub struct MutationStatus {
     pub pending: usize,
     /// Mutations waiting to be sent.
     pub queued: usize,
+    /// Those of [`Self::queued`] whose kind has no handler
+    /// ([`QueryClient::unhandled_mutations`]).
+    pub unhandled: usize,
     /// Mutations the server rejected, since the client was made or another
     /// owner was named.
     pub rejected: usize,
@@ -449,6 +504,7 @@ impl Default for MutationStatus {
         Self {
             pending: 0,
             queued: 0,
+            unhandled: 0,
             rejected: 0,
             unknown: 0,
             online: true,
@@ -469,6 +525,20 @@ pub struct HeldUp {
     /// How many attempts in a row have. One that the state store kept from
     /// beginning is none.
     pub attempts: u32,
+}
+
+/// A queued mutation that is not sent before another one, which has no handler
+/// ([`Cache::waiting`](crate::Cache::waiting)).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    /// Its key.
+    pub key: String,
+    /// The key of the one it waits for, one of
+    /// [`QueryClient::unhandled_mutations`]: made before it, and maybe about
+    /// the same thing.
+    pub waits_for: String,
+    /// The kind of that one, which has no handler.
+    pub kind: String,
 }
 
 /// Why the server did not accept a mutation.
@@ -588,6 +658,10 @@ pub struct QueuedMutation {
     pub payload: Value,
     /// The queries to invalidate once it is sent.
     pub invalidates: Vec<QueryKey>,
+    /// The queries it updated optimistically. After a restart nothing is left
+    /// of the updates, but it is still about these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub updates: Vec<QueryKey>,
     /// Its idempotency key ([`MutationRequest::key`]).
     #[serde(default)]
     pub key: String,
@@ -604,6 +678,20 @@ pub struct QueuedMutation {
     pub force: bool,
 }
 
+impl QueuedMutation {
+    /// Whether both may be about the same thing: a query of one is one of the
+    /// other's, or above or below it, or one of them names none.
+    fn may_be_about(&self, other: &Self) -> bool {
+        let of = |queued: &Self| [&queued.invalidates[..], &queued.updates].concat();
+        let (ours, theirs) = (of(self), of(other));
+        ours.is_empty()
+            || theirs.is_empty()
+            || ours.iter().any(|one| {
+                theirs.iter().any(|other| one.starts_with(other) || other.starts_with(one))
+            })
+    }
+}
+
 /// What an optimistic update makes of a query's data; `None` when there is
 /// none of its type.
 type Apply = Rc<dyn Fn(Option<&Erased>) -> Option<Erased>>;
@@ -616,10 +704,39 @@ type Handler = Rc<dyn Fn(MutationRequest, Turn) -> LocalFuture<Result<Handled, N
 /// the store has no claim of it that will do.
 struct NotBegun(Option<String>);
 
+/// Why [`QueryClient::mutate`] refused a mutation: JSON cannot hold its
+/// payload. Nothing of it was shown, stored, or sent.
+#[derive(Debug)]
+pub struct PayloadError {
+    kind: String,
+    source: serde_json::Error,
+}
+
+impl PayloadError {
+    /// The kind of the refused mutation.
+    #[must_use]
+    pub fn kind(&self) -> &str {
+        &self.kind
+    }
+}
+
+impl fmt::Display for PayloadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "a mutation of kind {:?} cannot be sent: {}", self.kind, self.source)
+    }
+}
+
+impl std::error::Error for PayloadError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.source)
+    }
+}
+
 /// A change to send; see the [module documentation](self).
 pub struct Mutation {
     kind: String,
-    payload: Value,
+    /// Or why it has none, for [`QueryClient::mutate`] to say.
+    payload: Result<Value, serde_json::Error>,
     optimistic: Vec<(QueryKey, Apply)>,
     invalidates: Vec<QueryKey>,
 }
@@ -634,11 +751,14 @@ impl fmt::Debug for Mutation {
 }
 
 impl Mutation {
-    /// A mutation of `kind` carrying `payload`.
+    /// A mutation of `kind` carrying `payload`. One that JSON cannot hold is
+    /// refused by [`QueryClient::mutate`]. A `NaN` or an infinite number in it
+    /// is not: `serde_json` writes `null` for those. A server refuses that
+    /// for an `f64`, but reads it as `None` for an `Option<f64>`.
     pub fn new(kind: impl Into<String>, payload: impl Serialize) -> Self {
         Self {
             kind: kind.into(),
-            payload: serde_json::to_value(payload).unwrap_or(Value::Null),
+            payload: serde_json::to_value(payload),
             optimistic: Vec::new(),
             invalidates: Vec::new(),
         }
@@ -1084,6 +1204,10 @@ pub(crate) struct Mutations {
     /// the queue. When its trees end another client may take them over, and
     /// the ones it makes next must not overtake them.
     made: HashSet<String>,
+    /// The first keys of others that this client waits for, while they are in
+    /// the queue: those that it found without a handler, as another client may
+    /// have one, and those before what it took over ([`Self::before`]).
+    others: HashSet<String>,
     /// The updates of every unsettled mutation, in the order they were made.
     optimistic: Vec<Update>,
     busy: Option<Busy>,
@@ -1102,6 +1226,8 @@ pub(crate) struct Mutations {
     told_offline: bool,
     /// Whether the application has been told its queue is held.
     told_held: bool,
+    /// The kinds that the log was told have no handler.
+    told_unhandled: HashSet<String>,
 }
 
 impl Default for Mutations {
@@ -1125,6 +1251,7 @@ impl Default for Mutations {
             owner: Owner::Unknown,
             unowned: HashSet::new(),
             made: HashSet::new(),
+            others: HashSet::new(),
             optimistic: Vec::new(),
             busy: None,
             alone: Arc::default(),
@@ -1135,6 +1262,7 @@ impl Default for Mutations {
             tried: None,
             told_offline: false,
             told_held: false,
+            told_unhandled: HashSet::new(),
         }
     }
 }
@@ -1195,6 +1323,15 @@ impl Mutations {
                     queued.owner == self.owner
                 }
         })
+    }
+
+    fn has_handler(&self, queued: &QueuedMutation) -> bool {
+        self.handlers.contains_key(&queued.kind)
+    }
+
+    /// Those of [`Self::own`] that no handler can send.
+    fn unhandled(&self) -> impl Iterator<Item = &QueuedMutation> {
+        self.own().filter(|queued| !self.has_handler(queued))
     }
 
     /// Whether an unsettled mutation has an optimistic update on `key`.
@@ -1264,19 +1401,99 @@ impl Mutations {
 
     /// The oldest mutation in `queue` that this client is to send, or to wait
     /// for: another process may be sending it, expired or not, or, when this
-    /// client made it, another client.
+    /// client made it, another client. One without a handler is passed over,
+    /// and so is what may be about the same thing as one that is. What no
+    /// client holds yet waits as it will once this one does
+    /// ([`Self::before`]).
     fn front<'a>(
         &self,
         queue: &'a [Entry],
         held: &BTreeMap<String, u64>,
         now: u64,
     ) -> Option<&'a Known> {
-        queue.iter().filter_map(Entry::known).find(|Known { mutation, claim }| {
-            let being_sent = claim.as_ref().is_some_and(|claim| claim.is_live(now));
-            mutation.owner == self.owner
-                && (mutation.expires > now || being_sent)
-                && (self.holds(held, &mutation.key) || self.made.contains(first_key(&mutation.key)))
+        let behind = self.behind(queue, now);
+        let found = queue.iter().enumerate().filter_map(|(at, entry)| {
+            let known = entry.known().filter(|known| self.is_due(known, now))?;
+            let queued = &known.mutation;
+            let taken = held.contains_key(&queued.key);
+            let waits = !taken && self.has_handler(queued) && !self.has_made(queued);
+            waits.then_some((at, queued))
+        });
+        let before = found.flat_map(|(at, queued)| self.before(&queue[..at], held, queued));
+        let before = before.map(|one| one.key.as_str()).collect::<HashSet<_>>();
+        queue.iter().filter_map(Entry::known).find(|known| {
+            let queued = &known.mutation;
+            self.is_due(known, now)
+                && (self.holds(held, &queued.key)
+                    || self.has_made(queued)
+                    || self.others.contains(first_key(&queued.key))
+                    || before.contains(queued.key.as_str()))
+                && (known.is_claimed_elsewhere(&self.process.id, now)
+                    || !behind.contains_key(queued.key.as_str()))
         })
+    }
+
+    fn has_made(&self, queued: &QueuedMutation) -> bool {
+        self.made.contains(first_key(&queued.key))
+    }
+
+    /// Those of `earlier` that `queued`, which this client did not make and no
+    /// client holds yet, waits for once this one holds it: another client's,
+    /// maybe about the same thing. Whoever left them all, an earlier run, say,
+    /// made them in this order, and a client takes only what it has a handler
+    /// for.
+    fn before<'a>(
+        &self,
+        earlier: &'a [Entry],
+        held: &BTreeMap<String, u64>,
+        queued: &QueuedMutation,
+    ) -> impl Iterator<Item = &'a QueuedMutation> {
+        earlier.iter().filter_map(Entry::mutation).filter(move |one| {
+            one.owner == queued.owner && !self.holds(held, &one.key) && one.may_be_about(queued)
+        })
+    }
+
+    /// Whether it is the owner's, and has not expired, or is being sent.
+    fn is_due(&self, known: &Known, now: u64) -> bool {
+        let being_sent = known.claim.as_ref().is_some_and(|claim| claim.is_live(now));
+        known.mutation.owner == self.owner && (known.mutation.expires > now || being_sent)
+    }
+
+    /// The mutations in `queue` that are not to be sent, by key, each with the
+    /// one that has no handler: itself, or one made before it, which it, or one
+    /// that waits so, may be about the same thing as.
+    ///
+    /// It always ends: every entry expires, and what waits for one goes on
+    /// then.
+    // ponytail: each is compared with all that wait before it; group them by
+    // query if someone keeps thousands.
+    fn behind<'a>(&self, queue: &'a [Entry], now: u64) -> BTreeMap<&'a str, &'a QueuedMutation> {
+        let mut passed = Vec::<(&QueuedMutation, &QueuedMutation)>::new();
+        for known in queue.iter().filter_map(Entry::known).filter(|known| self.is_due(known, now)) {
+            let queued = &known.mutation;
+            let before = || {
+                let before = passed.iter().find(|(before, _)| before.may_be_about(queued));
+                before.map(|(_, unhandled)| *unhandled)
+            };
+            let unhandled = if self.has_handler(queued) { before() } else { Some(queued) };
+            passed.extend(unhandled.map(|unhandled| (queued, unhandled)));
+        }
+        passed.into_iter().map(|(queued, unhandled)| (queued.key.as_str(), unhandled)).collect()
+    }
+
+    /// What [`Cache::waiting`](crate::Cache::waiting) shows.
+    fn waiting(&self) -> Vec<Waiting> {
+        let behind = self.behind(&self.queue, self.process.now());
+        let waiting = self.own().filter(|queued| self.has_handler(queued));
+        let waiting = waiting.filter_map(|queued| {
+            let unhandled = behind.get(queued.key.as_str())?;
+            Some(Waiting {
+                key: queued.key.clone(),
+                waits_for: unhandled.key.clone(),
+                kind: unhandled.kind.clone(),
+            })
+        });
+        waiting.collect()
     }
 
     /// Whether `front` is the mutation this client has tried to send.
@@ -1409,8 +1626,13 @@ impl Mutations {
             true
         };
         self.queue = queue;
+        let unhandled = self.unhandled().map(|queued| first_key(&queued.key).to_owned());
+        let unhandled = unhandled.collect::<Vec<_>>();
+        self.others.extend(unhandled);
         let queue = &self.queue;
-        self.made.retain(|made| queue.iter().any(|entry| entry.is_write(made)));
+        let is_queued = |made: &String| queue.iter().any(|entry| entry.is_write(made));
+        self.made.retain(is_queued);
+        self.others.retain(is_queued);
         // So that it does not expire while it is sent, saved or not.
         let sending = done.next.as_ref().map(|next| next.key.as_str()).or(self.sending());
         if let Some(key) = sending.map(str::to_owned) {
@@ -1552,17 +1774,29 @@ impl Mutations {
     fn hold(&mut self, held: &mut BTreeMap<String, u64>, attached: bool, saved: bool) {
         let holder = self.holder;
         self.elsewhere.clear();
-        for queued in self.queue.iter().filter_map(Entry::mutation) {
+        let mut first = Vec::new();
+        for (at, entry) in self.queue.iter().enumerate() {
+            let Some(queued) = entry.mutation() else { continue };
             match held.get(&queued.key) {
                 Some(by) if *by != holder => {
                     self.elsewhere.insert(queued.key.clone());
                 }
-                None if attached && queued.owner == self.owner && self.owner != Owner::Unknown => {
+                // One it cannot send is left to whoever can.
+                None if attached
+                    && queued.owner == self.owner
+                    && self.owner != Owner::Unknown
+                    && self.has_handler(queued) =>
+                {
+                    if !self.has_made(queued) {
+                        let before = self.before(&self.queue[..at], held, queued);
+                        first.extend(before.map(|one| first_key(&one.key).to_owned()));
+                    }
                     held.insert(queued.key.clone(), holder);
                 }
                 _ => {}
             }
         }
+        self.others.extend(first);
         // Only once the store no longer has it: so no client sends one that
         // another has just finished sending.
         if saved {
@@ -1578,17 +1812,20 @@ impl Mutations {
         let renew = (self.store.is_some() && (sends || self.busy.is_some())).then_some(RENEW);
         // Another process may send the mutation this one has tried, too.
         let tried = (self.store.is_some() && self.tried.is_some()).then_some(LEASE);
+        // Or one that has no handler here, and may have one there.
+        let known = self.owner != Owner::Unknown;
+        let unhandled = self.store.is_some() && known && self.unhandled().next().is_some();
+        let unhandled = unhandled.then_some(LEASE);
         // Another client's or process's to send, and shown or waited for here:
         // its end is seen in the store.
         let shown = self.optimistic.iter().map(|update| &update.made);
-        let followed = shown.chain(&self.made).any(|made| {
+        let followed = shown.chain(&self.made).chain(&self.others).any(|made| {
             let written = self.queue.iter().filter(|entry| entry.is_write(made));
             written.filter_map(Entry::known).any(|known| {
                 known.is_claimed_elsewhere(&self.process.id, now)
                     || self.elsewhere.contains(&known.mutation.key)
             })
         });
-        let known = self.owner != Owner::Unknown;
         let entries = self.queue.iter().filter(|_| known).flat_map(|entry| {
             // This process's own, too: one that expired is dropped only then.
             let claim = entry.known().and_then(|known| known.claim.as_ref());
@@ -1598,7 +1835,7 @@ impl Mutations {
         let entries = entries.flatten().filter(|at| *at > now).map(|at| {
             Duration::from_millis(at - now).clamp(Duration::from_secs(1), QUEUE_LIFETIME)
         });
-        entries.chain(renew).chain(tried).chain(followed.then_some(RENEW)).min()
+        entries.chain(renew).chain(tried).chain(unhandled).chain(followed.then_some(RENEW)).min()
     }
 }
 
@@ -1689,6 +1926,9 @@ impl QueryClient {
     /// A handler that panics rejects its mutation. One that has not answered
     /// within the [send limit](Self::with_send_limit) is cancelled, and its
     /// mutation sent again later.
+    ///
+    /// Mutations of `kind` that waited for a handler are sent now; see the
+    /// [module documentation](self#a-kind-without-a-handler).
     pub fn register_mutation<F, Fut>(&self, kind: impl Into<String>, send: F)
     where
         F: Fn(MutationRequest) -> Fut + 'static,
@@ -1728,6 +1968,10 @@ impl QueryClient {
         // borrowed.
         let replaced = self.inner.mutations.borrow_mut().handlers.insert(kind.into(), handler);
         drop(replaced);
+        // Without a tree nothing is sent, and attaching one looks.
+        if self.current().is_some() {
+            self.advance();
+        }
     }
 
     /// Queues mutations in `store`, which keeps them across restarts;
@@ -1827,6 +2071,39 @@ impl QueryClient {
             self.inner.cache.update(move |cache| cache.mutations.dropped += done.expired);
         }
         self.show_mutations();
+        self.tell_unhandled();
+    }
+
+    /// Logs each kind in the queue that has no handler, whoever it is of, once:
+    /// after this turn, in which one may still be registered. So the developer
+    /// hears of it when the queue is loaded, not when it is sent, offline and
+    /// before anybody signs in.
+    fn tell_unhandled(&self) {
+        fn untold(mutations: &Mutations) -> Option<String> {
+            let queued = mutations.queue.iter().filter_map(Entry::mutation);
+            let mut unhandled = queued.filter(|queued| !mutations.has_handler(queued));
+            let untold = unhandled.find(|one| !mutations.told_unhandled.contains(&one.kind));
+            untold.map(|queued| queued.kind.clone())
+        }
+        if untold(&self.inner.mutations.borrow()).is_none() {
+            return;
+        }
+        let Some((_, background)) = self.current() else { return };
+        let client = Rc::downgrade(&self.inner);
+        background.spawn_local(async move {
+            let Some(inner) = client.upgrade() else { return };
+            let mut mutations = inner.mutations.borrow_mut();
+            while let Some(kind) = untold(&mutations) {
+                rustnative_core::log::error(&format!(
+                    "rustnative-data: the offline queue has a mutation of kind {kind:?}, and this \
+                     client has no handler for that: it is kept until one is registered here, \
+                     another client that has one sends it, or it expires, and what may be about \
+                     the same thing waits for it \
+                     (QueryClient::register_mutation, QueryClient::rename_mutation)"
+                ));
+                mutations.told_unhandled.insert(kind);
+            }
+        });
     }
 
     /// Sets `alarm` to ring after `delay`, in the tree used last, or
@@ -1918,15 +2195,20 @@ impl QueryClient {
 
     /// Shows components the mutations' progress.
     fn show_mutations(&self) {
-        let (pending, queued, unsaved) = {
+        let (pending, queued, unhandled, unsaved, waiting) = {
             let mutations = self.inner.mutations.borrow();
             let sending = mutations.sending();
             let waiting = mutations.own().filter(|queued| Some(queued.key.as_str()) != sending);
-            (usize::from(sending.is_some()), waiting.count(), mutations.unsaved.is_some())
+            let unhandled = mutations.unhandled().count();
+            let pending = usize::from(sending.is_some());
+            let unsaved = mutations.unsaved.is_some();
+            (pending, waiting.count(), unhandled, unsaved, mutations.waiting())
         };
         self.inner.cache.update(move |cache| {
             cache.mutations.pending = pending;
             cache.mutations.queued = queued;
+            cache.mutations.unhandled = unhandled;
+            cache.waiting = waiting;
             cache.mutations.unsaved = unsaved;
         });
     }
@@ -2017,6 +2299,42 @@ impl QueryClient {
         self.inner.mutations.borrow().own().cloned().collect()
     }
 
+    /// Those of [`Self::queued_mutations`] whose kind has no handler
+    /// registered with this client, oldest first
+    /// ([`MutationStatus::unhandled`]). They wait for one until they expire;
+    /// see the [module documentation](self#a-kind-without-a-handler).
+    #[must_use]
+    pub fn unhandled_mutations(&self) -> Vec<QueuedMutation> {
+        self.inner.mutations.borrow().unhandled().cloned().collect()
+    }
+
+    /// Makes the mutation `key` (one of [`Self::unhandled_mutations`]) one of
+    /// `kind` with `payload`, in its place in the queue, and sends it if that
+    /// kind has a handler. `false` when it is not one of them, or another
+    /// process is sending it.
+    ///
+    /// For a version that renamed a kind, or changed what it carries. It keeps
+    /// its idempotency key, as an earlier version may have sent it: a
+    /// `RustNative` server that ran it then refuses this other request (`422`),
+    /// and does not run it twice. The mutation is then
+    /// [rejected](MutationStatus::rejected) and rolled back, though the first
+    /// request had its effect: what is shown is right again once the queries
+    /// it names have been asked for anew.
+    #[must_use]
+    pub fn rename_mutation(&self, key: &str, kind: impl Into<String>, payload: Value) -> bool {
+        let renamed = {
+            let mut mutations = self.inner.mutations.borrow_mut();
+            let queued = mutations.unhandled().find(|one| first_key(&one.key) == first_key(key));
+            let Some(queued) = queued.cloned() else { return false };
+            let renamed = QueuedMutation { kind: kind.into(), payload, ..queued };
+            mutations.owe(Change::Replace(renamed.key.clone(), renamed.clone()));
+            renamed
+        };
+        self.advance();
+        // As it is stored: not so when another process had claimed it.
+        self.inner.mutations.borrow().own().any(|queued| *queued == renamed)
+    }
+
     /// Takes the mutation `key` (one of [`Self::queued_mutations`]) out of
     /// the queue and rolls back its optimistic updates; `false` when it is
     /// not there. The mutations after it are sent.
@@ -2049,8 +2367,17 @@ impl QueryClient {
     /// Applies `mutation`'s optimistic updates and queues it, to be sent
     /// after the ones made before it: at once, when none is waiting and the
     /// network is reachable. See the [module documentation](self).
-    pub fn mutate(&self, mutation: Mutation) {
+    ///
+    /// # Errors
+    ///
+    /// JSON cannot hold the payload. The mutation is not made: no query
+    /// changes, and nothing is stored or sent.
+    pub fn mutate(&self, mutation: Mutation) -> Result<(), PayloadError> {
         let Mutation { kind, payload, optimistic, invalidates } = mutation;
+        let payload = match payload {
+            Ok(payload) => payload,
+            Err(source) => return Err(PayloadError { kind, source }),
+        };
         let made = fresh_key();
         let mut updates = Vec::new();
         for (key, change) in optimistic {
@@ -2067,6 +2394,7 @@ impl QueryClient {
                 kind,
                 payload,
                 invalidates,
+                updates: updates.iter().map(|update| update.key.clone()).collect(),
                 key: made,
                 owner: mutations.owner.clone(),
                 expires: mutations.process.now().saturating_add(millis(QUEUE_LIFETIME)),
@@ -2089,6 +2417,7 @@ impl QueryClient {
             mutations.owe(Change::Add(queued));
         }
         self.advance();
+        Ok(())
     }
 
     /// The tree of attachment `id`, the client's no more, polled the mutation
@@ -2150,13 +2479,9 @@ impl QueryClient {
             };
             (mutations.handlers.get(&queued.kind).cloned(), mutations.conflict, turn)
         };
-        let Some(handler) = handler else {
-            rustnative_core::log::error(&format!(
-                "rustnative-data: no handler registered for mutation {:?}",
-                queued.kind
-            ));
-            return (queued, Outcome::Rejected);
-        };
+        // Never: one without is not sent, and none is ever taken away. Were it
+        // so, it would stay in the queue.
+        let Some(handler) = handler else { return (queued, Outcome::Gone) };
         let mut refused = 0;
         loop {
             let request = MutationRequest {

@@ -37,12 +37,14 @@ impl Component for Board {
     fn update(&mut self, event: Event) {
         let (Some(client), Event::Click { target }) = (&self.client, event) else { return };
         if target == NodeId::from_key("add") {
-            client.mutate(Mutation::new("add", "rejected item").optimistic::<Vec<String>>(
-                ["items"],
-                |items| {
-                    items.push("rejected item".into());
-                },
-            ));
+            client
+                .mutate(Mutation::new("add", "rejected item").optimistic::<Vec<String>>(
+                    ["items"],
+                    |items| {
+                        items.push("rejected item".into());
+                    },
+                ))
+                .unwrap();
         }
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {

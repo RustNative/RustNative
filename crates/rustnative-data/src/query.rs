@@ -521,6 +521,7 @@ pub struct Cache {
     /// a query's component observes, so every one renders again.
     pub(crate) owners: u64,
     pub(crate) held_up: Option<crate::mutation::HeldUp>,
+    pub(crate) waiting: Vec<crate::mutation::Waiting>,
 }
 
 impl Cache {
@@ -537,6 +538,15 @@ impl Cache {
     #[must_use]
     pub fn held_up(&self) -> Option<&crate::mutation::HeldUp> {
         self.held_up.as_ref()
+    }
+
+    /// The queued mutations that wait for one without a handler, and for which
+    /// ([`QueryClient::unhandled_mutations`]), oldest first. Those that wait
+    /// for the one that is [held up](Self::held_up), or for their turn, are not
+    /// in it.
+    #[must_use]
+    pub fn waiting(&self) -> &[crate::mutation::Waiting] {
+        &self.waiting
     }
 
     /// Whether `key` is loading its next page.
