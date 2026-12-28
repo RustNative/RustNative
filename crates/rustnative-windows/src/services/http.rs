@@ -158,34 +158,37 @@ struct Target {
 
 fn crack(url: &str) -> Result<Target, ServiceError> {
     let url_wide = wide(url);
-    let mut host = vec![0_u16; 256];
-    let mut path = vec![0_u16; 2048];
-    let mut extra = vec![0_u16; 2048];
+    // No buffer but a length that is not 0 asks where in `url_wide` a part
+    // is, however long: a signed link's query is.
     let mut parts = URL_COMPONENTS {
         dwStructSize: u32::try_from(size_of::<URL_COMPONENTS>()).unwrap_or(0),
-        lpszHostName: host.as_mut_ptr(),
-        dwHostNameLength: 256,
-        lpszUrlPath: path.as_mut_ptr(),
-        dwUrlPathLength: 2048,
-        lpszExtraInfo: extra.as_mut_ptr(),
-        dwExtraInfoLength: 2048,
+        dwHostNameLength: 1,
+        dwUrlPathLength: 1,
+        dwExtraInfoLength: 1,
         ..URL_COMPONENTS::default()
     };
-    // SAFETY: a nul-terminated URL (length 0 means "terminated"); each
-    // component buffer is live and its length is given in characters.
+    // SAFETY: a nul-terminated URL (length 0 means "terminated"), and a
+    // size-stamped description without buffers to write to.
     if unsafe { WinHttpCrackUrl(url_wide.as_ptr(), 0, 0, &raw mut parts) } == 0 {
         return Err(last_error("WinHttpCrackUrl"));
     }
-    let text = |buffer: &[u16], length: u32| {
-        String::from_utf16_lossy(&buffer[..usize::try_from(length).unwrap_or(0).min(buffer.len())])
+    let text = |part: *mut u16, length: u32| {
+        // A part that is not there has no place, and no length.
+        let start = (part as usize).checked_sub(url_wide.as_ptr() as usize)? / size_of::<u16>();
+        let end = start.checked_add(usize::try_from(length).ok()?)?;
+        url_wide.get(start..end).map(String::from_utf16_lossy)
     };
+    let text = |part, length| text(part, length).unwrap_or_default();
     Ok(Target {
         secure: parts.nScheme == WINHTTP_INTERNET_SCHEME_HTTPS,
-        host: text(&host, parts.dwHostNameLength),
+        host: text(parts.lpszHostName, parts.dwHostNameLength),
         port: parts.nPort,
         // The fragment is the client's own, never sent (RFC 9110 §4.2.5).
-        path: text(&path, parts.dwUrlPathLength)
-            + text(&extra, parts.dwExtraInfoLength).split('#').next().unwrap_or_default(),
+        path: text(parts.lpszUrlPath, parts.dwUrlPathLength)
+            + text(parts.lpszExtraInfo, parts.dwExtraInfoLength)
+                .split('#')
+                .next()
+                .unwrap_or_default(),
     })
 }
 
@@ -724,6 +727,28 @@ mod tests {
     use windows_sys::Win32::Networking::WinHttp::{
         WINHTTP_ACCESS_TYPE_NAMED_PROXY, WINHTTP_ACCESS_TYPE_NO_PROXY,
     };
+
+    // A path or a query of 2,048 characters or more was refused.
+    #[test]
+    fn an_address_of_any_length_is_asked_for() {
+        let (path, query) = ("p".repeat(6_000), "q".repeat(6_000));
+        let (port, server) = serve(1, |_, _| EMPTY.to_vec());
+        let request = HttpRequest::get(format!("http://127.0.0.1:{port}/{path}?{query}#top"));
+        let outcome = send("test", &CertificatePins::new(), &request);
+        let seen = finish(port, 1, server);
+        assert_eq!(outcome.map(|response| response.status()).ok(), Some(200));
+        let line = format!("GET /{path}?{query} HTTP/1.1\r\n");
+        assert!(seen[0].starts_with(&line), "{:.60}", seen[0]);
+
+        let cracked = |url: &str| {
+            let target = crack(url).unwrap();
+            (target.secure, target.host, target.port, target.path)
+        };
+        let of = |secure, host: &str, port, path: &str| (secure, host.into(), port, path.into());
+        assert_eq!(cracked("https://a.example"), of(true, "a.example", 443, ""));
+        assert_eq!(cracked("http://a.example:81?x=1"), of(false, "a.example", 81, "?x=1"));
+        assert_eq!(cracked("http://me:key@a.example/b#c"), of(false, "a.example", 80, "/b"));
+    }
 
     // Review A13: only the first host was asked about. Decided here, since
     // a pinned host is one with a certificate, which loopback has not.
