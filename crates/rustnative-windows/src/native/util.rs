@@ -12,7 +12,7 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetActiveWindow, GetFocus, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetCursorPos, GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsChild,
-    IsWindow,
+    IsWindow, PostMessageW,
 };
 
 use super::win32::informational;
@@ -94,6 +94,14 @@ pub(crate) fn active_window() -> HWND {
 pub(crate) fn focus_window(hwnd: HWND) {
     // SAFETY: any handle value; it answers the window that had the keyboard.
     informational(unsafe { SetFocus(hwnd) });
+}
+
+/// Puts `message`, which carries nothing, in the queue of `hwnd`'s thread,
+/// from any thread. Returns whether it is there.
+pub(crate) fn post(hwnd: HWND, message: u32) -> bool {
+    // SAFETY: any handle value; the parameters are 0, so whoever handles the
+    // message finds no pointer in them but null.
+    unsafe { PostMessageW(hwnd, message, 0, 0) != 0 }
 }
 
 /// Those of `windows` that are inside `root`, at any depth.

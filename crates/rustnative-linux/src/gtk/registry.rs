@@ -706,8 +706,8 @@ impl WindowRegistry {
         if self.windows.values().any(|other| other.modal_parent == Some(parent)) {
             return;
         }
-        if let Some(window) = self.windows.get(&parent).and_then(|parent| parent.window.as_ref()) {
-            window.set_sensitive(true);
+        if let Some(parent) = self.windows.get_mut(&parent) {
+            parent.set_answering(true);
         }
     }
 
@@ -796,13 +796,12 @@ impl WindowRegistry {
                 || (),
                 move |_| post(Work::Destroyed(id))
             ));
-            if let Some(parent) = modal_parent
-                .and_then(|parent| self.windows.get(&parent))
-                .and_then(|runtime| runtime.window.clone())
-            {
-                window.set_transient_for(Some(&parent));
-                window.set_modal(true);
-                parent.set_sensitive(false);
+            if let Some(parent) = modal_parent.and_then(|parent| self.windows.get_mut(&parent)) {
+                if let Some(over) = &parent.window {
+                    window.set_transient_for(Some(over));
+                    window.set_modal(true);
+                    parent.set_answering(false);
+                }
             }
             Some(window)
         };

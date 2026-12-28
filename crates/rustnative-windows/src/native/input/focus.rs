@@ -6,20 +6,19 @@ use std::cell::Cell;
 use rustnative_core::{Event, KeyCode, KeyModifiers, NodeId, TreeSnapshot};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GA_ROOT, GW_ENABLEDPOPUP, GetWindow, UIS_CLEAR, UISF_HIDEACCEL, UISF_HIDEFOCUS,
+    GA_ROOT, GW_ENABLEDPOPUP, GetWindow, UIS_CLEAR, UISF_HIDEACCEL, UISF_HIDEFOCUS, WM_NULL,
 };
 
 use super::super::context::{ancestor, root_window, with_runtime_when_free};
 use super::super::runtime::Runtime;
 use super::super::uia::reachable;
-use super::super::util::{active_window, focus_window, focused_window};
+use super::super::util::{active_window, focus_window, focused_window, post};
+use super::super::win32::best_effort;
 
 thread_local! {
     /// The window and the node that a component of this thread was last told
     /// has the keyboard, to be read while the state is held elsewhere.
     static KEYBOARD: Cell<Option<(HWND, NodeId)>> = const { Cell::new(None) };
-    /// The control [`window_enabled`] took the keyboard from.
-    static TAKEN: Cell<HWND> = const { Cell::new(std::ptr::null_mut()) };
 }
 
 /// Where the keyboard is as far as any component here has been told.
@@ -116,6 +115,66 @@ fn focus_by_key(runtime: &Runtime, id: NodeId) {
     }
 }
 
+/// What had the keyboard in a window that lost it, to be given back
+/// ([`give_back`]): Windows gives it to the window itself.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Kept {
+    /// The control, or a window inside it or beside it that is no node's.
+    hwnd: HWND,
+    pub(super) node: Option<NodeId>,
+}
+
+/// Remembers what in `window` has the keyboard now, as long as the window is
+/// without it. Returns whether the keyboard is in the window.
+fn keep(window: HWND) -> bool {
+    let hwnd = focused_window();
+    let here = root_window(hwnd) == window;
+    if here {
+        with_runtime_when_free("keep_focus", window, move |runtime| {
+            let node = runtime.renderer.registry.id_for_hwnd(hwnd);
+            runtime.input.kept = (hwnd != window).then_some(Kept { hwnd, node });
+        });
+    }
+    here
+}
+
+/// Gives the keyboard back to what had it before `runtime`'s window lost it,
+/// once the window is active and nothing else in it has the keyboard. What is
+/// gone, disabled or hidden by then is not given it, and Tab goes on as after
+/// any focused control that is.
+fn give_back(runtime: &mut Runtime) {
+    let window = runtime.window;
+    // (A tree embedded in a host's window is in the active one.)
+    if active_window() != ancestor(window, GA_ROOT) || !reachable(window).enabled {
+        return;
+    }
+    let at = focused_window();
+    if !at.is_null() && at != window {
+        // Somebody put it there; in this window, `sync_focus` forgets the rest.
+        return;
+    }
+    // Remembered until the next message finds the keyboard there
+    // (`sync_focus`): Windows restores a minimized window step by step, and
+    // gives the keyboard to the window itself once more on the way.
+    let Some(kept) = runtime.input.kept else { return };
+    let renderer = &runtime.renderer;
+    let to = match kept.node {
+        Some(node) if takes_keys(&renderer.snapshot, node) => {
+            renderer.registry.get(node).map(super::super::registry::NativeObject::hwnd)
+        }
+        Some(_) => None,
+        None => Some(kept.hwnd).filter(|hwnd| {
+            let reach = reachable(*hwnd);
+            root_window(*hwnd) == window && reach.enabled && reach.shown
+        }),
+    };
+    if to.is_none() {
+        runtime.input.kept = None;
+        runtime.input.focus_place.follow(&renderer.snapshot, None);
+    }
+    focus_window(to.unwrap_or(window));
+}
+
 /// `window` was disabled, by a dialog that opens over it, or enabled again.
 ///
 /// The keyboard leaves it now, not when the dialog takes it: what a person
@@ -125,11 +184,7 @@ fn focus_by_key(runtime: &Runtime, id: NodeId) {
 /// runs its own loop there.
 pub(crate) fn window_enabled(window: HWND, enabled: bool) {
     if !enabled {
-        let at = focused_window();
-        let here = root_window(at) == window;
-        // None elsewhere: what an earlier dialog took is not given back now.
-        TAKEN.with(|taken| taken.set(if here { at } else { std::ptr::null_mut() }));
-        if here {
+        if keep(window) {
             focus_window(std::ptr::null_mut());
         }
         if told_keyboard().is_some_and(|(told, _)| told == window) {
@@ -137,15 +192,44 @@ pub(crate) fn window_enabled(window: HWND, enabled: bool) {
         }
     }
     with_runtime_when_free("sync_focus", window, move |runtime| {
-        // One that never showed took it nowhere: it goes back.
-        let taken = TAKEN.with(Cell::get);
-        // (A tree embedded in a host's window is in the active one.)
-        let active = active_window() == ancestor(window, GA_ROOT);
-        let nowhere = active && focused_window().is_null();
-        if enabled && nowhere && root_window(taken) == window {
-            focus_window(taken);
+        // A dialog that never showed took the keyboard nowhere. After one
+        // that did, the window is not active yet (`window_focused`).
+        if enabled {
+            give_back(runtime);
         }
         sync_focus(runtime);
+    });
+}
+
+/// `window` is no longer the active one: another of this program is, or of
+/// another.
+pub(crate) fn window_deactivated(window: HWND) {
+    keep(window);
+}
+
+/// `runtime`'s window was minimized, which took the keyboard from what was
+/// last told to have it before any message said so.
+pub(crate) fn window_minimized(runtime: &mut Runtime) {
+    if runtime.input.kept.is_none() && focused_window().is_null() {
+        let object = runtime.focused.and_then(|node| runtime.renderer.registry.get(node));
+        let hwnd = object.map(super::super::registry::NativeObject::hwnd);
+        runtime.input.kept = hwnd.map(|hwnd| Kept { hwnd, node: runtime.focused });
+    }
+}
+
+/// `window` itself has the keyboard, as Windows gives it to a window that is
+/// activated, whatever had it before.
+///
+/// The component is told where it is after the messages that are here already:
+/// the click that activated the window, or whoever moved the keyboard into a
+/// window that was not active, may have it elsewhere by then.
+pub(crate) fn window_focused(window: HWND) {
+    with_runtime_when_free("give_back", window, move |runtime| {
+        if runtime.input.kept.is_some() {
+            give_back(runtime);
+            let posted = post(window, WM_NULL);
+            best_effort(posted, "PostMessageW(WM_NULL)", "told with the next message");
+        }
     });
 }
 
@@ -165,6 +249,10 @@ pub(crate) fn sync_focus(runtime: &mut Runtime) {
     if next.is_some() || told_keyboard().is_some_and(|(at, _)| at == window) {
         KEYBOARD.with(|keyboard| keyboard.set(next.map(|node| (window, node))));
     }
+    let at = focused_window();
+    if next.is_some() || at != window && root_window(at) == window {
+        runtime.input.kept = None;
+    }
     if next == runtime.focused {
         return;
     }
@@ -178,7 +266,9 @@ pub(crate) fn sync_focus(runtime: &mut Runtime) {
     }
 
     runtime.focused = next;
-    runtime.input.focus_place.follow(&runtime.renderer.snapshot, next);
+    // The window without the keyboard still has a place to go on from.
+    let kept = runtime.input.kept.and_then(|kept| kept.node);
+    runtime.input.focus_place.follow(&runtime.renderer.snapshot, next.or(kept));
     // Half a character typed into the old target is nobody's.
     runtime.input.high_surrogate = None;
     if let Some(current) = next {

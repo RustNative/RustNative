@@ -538,6 +538,10 @@ fn create_control(
             let scrolled = gtk::ScrolledWindow::new();
             scrolled.set_child(Some(&view));
             scrolled.set_has_frame(true);
+            // Else it takes the keyboard before the text in it, and no letter
+            // arrives. `grab_focus` on it is refused now, and whoever asks
+            // goes on to the text with `child_focus`.
+            scrolled.set_focusable(false);
             scrolled.upcast()
         }
         Control::Image { .. } => {

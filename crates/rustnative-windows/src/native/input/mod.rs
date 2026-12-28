@@ -20,7 +20,7 @@ pub(crate) mod pointer;
 
 pub(crate) use focus::{
     choose_next_radio, focus_next, focused_node, set_hovered, set_pressed, sync_focus, takes_keys,
-    told_keyboard, window_enabled,
+    told_keyboard, window_deactivated, window_enabled, window_focused, window_minimized,
 };
 pub(crate) use keys::{key_code, modifiers};
 
@@ -38,6 +38,9 @@ pub(crate) struct InputState {
     pub(crate) gamepad: gamepad::GamepadInputState,
     /// Where the next Tab goes on from, also when the focused node is gone.
     pub(crate) focus_place: rustnative_core::FocusPlace,
+    /// What had the keyboard when the window lost it to a dialog or another
+    /// window; none while the window has it.
+    pub(crate) kept: Option<focus::Kept>,
     /// The last node that had focus. A window that is activated again gives
     /// it back, which is no move and scrolls nothing.
     pub(crate) last_focused: Option<rustnative_core::NodeId>,
@@ -64,7 +67,8 @@ pub(crate) fn apply_requests(runtime: &mut Runtime, requests: Vec<InputRequest>)
 /// no longer exist, notes where focus is, and starts or stops controller
 /// polling.
 pub(crate) fn after_render(runtime: &mut Runtime) {
-    let focused = focus::focused_node(runtime).or(runtime.focused);
+    let kept = runtime.input.kept.and_then(|kept| kept.node);
+    let focused = focus::focused_node(runtime).or(runtime.focused).or(kept);
     runtime.input.focus_place.follow(&runtime.renderer.snapshot, focused);
     pointer::prune(runtime);
     let snapshot = &runtime.renderer.snapshot;

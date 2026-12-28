@@ -37,6 +37,7 @@ pub(crate) use drop::sync_drop_target;
 
 use super::backend::{Work, answer, post};
 use super::registry::{WindowRegistry, WindowRuntime};
+use super::rendering::realization::Focus;
 
 /// One window's input bookkeeping.
 pub(crate) struct InputState {
@@ -48,8 +49,12 @@ pub(crate) struct InputState {
     pub(crate) sequences: HashMap<usize, u32>,
     pub(crate) next_sequence_id: u32,
     pub(crate) focused: Option<NodeId>,
+    /// What in the focused node has the keyboard: a text inside its field.
+    focused_widget: glib::WeakRef<gtk::Widget>,
     /// Where the next Tab goes on from when the focused node is gone.
     pub(crate) focus_place: rustnative_core::FocusPlace,
+    /// What had the keyboard before a dialog opened over the window.
+    kept: Option<Focus>,
     /// Back and Forward, while held.
     pub(crate) side_buttons: PointerButtons,
     /// Where each node said its caret is, in its own coordinates.
@@ -81,7 +86,9 @@ impl Default for InputState {
             sequences: HashMap::new(),
             next_sequence_id: 1,
             focused: None,
+            focused_widget: glib::WeakRef::new(),
             focus_place: rustnative_core::FocusPlace::default(),
+            kept: None,
             side_buttons: PointerButtons::none(),
             carets: HashMap::new(),
             caret_told: None,
@@ -449,13 +456,51 @@ fn focus_widget(root: &impl IsA<gtk::Widget>) -> Option<gtk::Widget> {
 }
 
 impl WindowRuntime {
+    /// Has the window answer, or not while a dialog is open over it.
+    ///
+    /// GTK takes the keyboard from a widget that stops answering and does not
+    /// give it back, so what had it is remembered here. What is gone, disabled
+    /// or hidden by then is not given it, and Tab goes on as after any focused
+    /// widget that is. (Nothing takes the keyboard in between: GTK gives none
+    /// to a widget that does not answer.)
+    pub(crate) fn set_answering(&mut self, answering: bool) {
+        let Some(window) = self.window.clone() else { return };
+        // A second dialog finds the window without the keyboard already.
+        if !answering && window.is_sensitive() {
+            self.input.kept = self.keyboard();
+        }
+        window.set_sensitive(answering);
+        if !answering {
+            return;
+        }
+        let Some(kept) = self.input.kept.take() else { return };
+        let registry = &self.renderer.registry;
+        let usable = registry
+            .get(kept.node)
+            .is_some_and(|object| object.widget.is_sensitive() && object.widget.is_mapped());
+        if usable {
+            kept.restore_behind(registry, &self.root);
+        } else {
+            self.input.focus_place.follow(&self.renderer.snapshot, None);
+        }
+    }
+
+    /// Where the keyboard is. While a menu has it, that is where it was when
+    /// the menu was opened.
+    fn keyboard(&self) -> Option<Focus> {
+        let registry = &self.renderer.registry;
+        Focus::at(registry, focus_widget(&self.root)?)
+            .or_else(|| Focus::at(registry, self.input.focused_widget.upgrade()?))
+    }
+
     /// Notes where the keyboard is after a render, which also follows every
     /// change of the focus that a node hears of.
     pub(crate) fn follow_focus(&mut self) {
         let focused = focus_widget(&self.root)
             .and_then(|widget| self.renderer.registry.node_for_widget(&widget))
             .or(self.input.focused);
-        self.input.focus_place.follow(&self.renderer.snapshot, focused);
+        let kept = self.input.kept.as_ref().map(|kept| kept.node);
+        self.input.focus_place.follow(&self.renderer.snapshot, focused.or(kept));
         let removed = focused.is_some_and(|node| !self.renderer.snapshot.contains(node));
         if let Some(window) = self.window.as_ref().filter(|_| removed) {
             // GTK plans to give the keyboard to another widget once the window
@@ -692,6 +737,7 @@ impl WindowRegistry {
         let next = focus_widget
             .as_ref()
             .and_then(|widget| runtime.renderer.registry.node_for_widget(widget));
+        runtime.input.focused_widget.set(focus_widget.as_ref().filter(|_| next.is_some()));
         let native_text = focus_widget.as_ref().is_some_and(|widget| {
             widget.is::<gtk::Text>()
                 || widget.is::<gtk::TextView>()

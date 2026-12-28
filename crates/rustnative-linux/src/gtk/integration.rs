@@ -8,7 +8,8 @@ use gtk::prelude::*;
 use rustnative_conformance::walk::{Step, Walk, steps, turns};
 use rustnative_core::{
     Alignment, Application, Axis, ColumnStyle, Component, ComponentContext, EdgeInsets, Event,
-    LayoutDirection, LayoutStyle, Node, NodeId, Overflow, Size, SizeMode, Window, WindowId,
+    LayoutDirection, LayoutStyle, MenuBar, MenuItem, Node, NodeId, Overflow, Size, SizeMode,
+    Window, WindowId,
 };
 
 use super::layout_widget::{self, from_right};
@@ -224,6 +225,218 @@ fn a_closed_window_leaves_nothing_in_the_backend() {
         pump_until("the closed windows' widgets to go", Duration::from_secs(10), || {
             roots.iter().all(|root| root.upgrade().is_none())
         });
+    });
+}
+
+/// Three fields, of which a link says what became of the second, and a menu
+/// whose command opens a dialog.
+struct Form {
+    second: String,
+    heard: Rc<RefCell<Vec<Event>>>,
+    windows: Option<rustnative_core::WindowRequests>,
+}
+
+impl Component for Form {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { second: String::new(), heard: Rc::default(), windows: None }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let is = |what: &str| self.second == what;
+        let second = if is("larger") {
+            Node::multiline_text("second", "some words")
+        } else if is("date") {
+            let date = rustnative_core::CalendarDate::new(2026, 5, 20).expect("a date");
+            Node::date_picker("second", date)
+        } else {
+            Node::text_input("second", "some words")
+        };
+        let second = second.disabled(is("disabled")).hidden(is("hidden"));
+        let third = if is("gone before lines") {
+            Node::multiline_text("third", "")
+        } else {
+            Node::text_input("third", "")
+        };
+        let fields = [
+            Some(Node::text_input("first", "")),
+            (!self.second.starts_with("gone")).then_some(second),
+            Some(third),
+        ];
+        Node::column("form", fields.into_iter().flatten())
+    }
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        self.windows = Some(context.windows());
+        self.view()
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::DeepLink { url } => self.second = url,
+            Event::MenuAction { .. } => {
+                let windows = self.windows.as_ref().expect("it was rendered");
+                let dialog = Window::new("Dialog", Size::new(200, 150));
+                windows.open(Self::new(()), dialog, Some(WindowId::PRIMARY));
+            }
+            Event::FocusGained { .. } | Event::FocusLost { .. } => {
+                self.heard.borrow_mut().push(event);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Catches: the keyboard elsewhere after a dialog than where it was before, so
+/// that a person starts again at the first control; in a control that can no
+/// longer be typed in, or beside the text in it, where no letter arrives; a
+/// field whose text is all selected by it.
+// U51k review 6.
+#[test]
+fn the_keyboard_is_back_where_it_was_after_a_dialog() {
+    use super::backend::{Work, post};
+
+    const MENU: bool = true;
+    // Whether the menu bar has the keyboard as the dialogs open, how many do,
+    // what becomes of the field meanwhile, and where a Tab goes if it cannot
+    // have the keyboard back.
+    let cases: [(bool, usize, &[&str], Option<&str>); 10] = [
+        (!MENU, 1, &[""], None),
+        (MENU, 1, &[""], None),
+        (!MENU, 2, &[""], None),
+        (!MENU, 1, &["larger"], None),
+        (MENU, 1, &["larger"], None),
+        (!MENU, 1, &["gone", ""], None),
+        (!MENU, 1, &["gone"], Some("third")),
+        (!MENU, 1, &["gone before lines"], Some("third")),
+        (!MENU, 1, &["hidden"], Some("third")),
+        (!MENU, 1, &["disabled"], Some("first")),
+    ];
+    on_gtk(move || {
+        for (from_menu, dialogs, links, tab) in cases {
+            let case = format!("{links:?}, {dialogs}, from the menu: {from_menu}");
+            let form = Form::new(());
+            let heard = Rc::clone(&form.heard);
+            let file = MenuItem::submenu("file", "File", [MenuItem::action("delete", "Delete")]);
+            let window = Window::new("Main", Size::new(320, 240)).with_menu(MenuBar::new([file]));
+            let mut application = Application::new(form, window);
+            // SAFETY: `application` outlives `harness`, declared after it.
+            let harness = unsafe { Harness::attach(&mut application) };
+            let main = harness.gtk_window(WindowId::PRIMARY).expect("open");
+            // The field whose own text has the keyboard: a letter typed while
+            // the widget around it has it arrives nowhere.
+            let focused = || {
+                let focus = gtk::prelude::GtkWindowExt::focus(&main)?;
+                assert!(focus.is::<gtk::Text>() || focus.is::<gtk::TextView>(), "{focus:?}");
+                ["first", "second", "third"].into_iter().find(|key| {
+                    let field = harness.widget(WindowId::PRIMARY, key);
+                    field.is_some_and(|field| focus.is_ancestor(&field))
+                })
+            };
+            let field = harness.expect("second");
+            assert!(field.grab_focus());
+            let text = field.clone().dynamic_cast::<gtk::Editable>().expect("a field");
+            text.select_region(2, 4);
+            harness.pump();
+            assert_eq!(focused(), Some("second"), "{case}: before");
+            heard.borrow_mut().clear();
+
+            let (action, bar) = harness.with_registry(|registry| {
+                let menu = registry.window_menu(WindowId::PRIMARY).expect("realized");
+                let action = menu.action_of(NodeId::from_key("delete")).expect("declared");
+                (action, menu.widget().clone())
+            });
+            if from_menu {
+                // As GTK has it until the command of an open menu has run.
+                let item = bar.first_child().expect("the File menu");
+                gtk::prelude::GtkWindowExt::set_focus(&main, Some(&item));
+                harness.pump();
+                assert_eq!(gtk::prelude::GtkWindowExt::focus(&main), Some(item), "{case}");
+            }
+            for _ in 0..dialogs {
+                action.activate(None);
+                harness.pump();
+            }
+            harness.settle();
+            for link in links {
+                let url = (*link).to_owned();
+                post(Work::Event(WindowId::PRIMARY, Event::DeepLink { url }));
+                harness.pump();
+            }
+            let open = harness.live_windows().split_off(1);
+            assert_eq!(open.len(), dialogs, "{case}");
+            for dialog in open {
+                assert!(!main.is_sensitive(), "{case}: a dialog is open over it");
+                post(Work::CloseRequested(dialog));
+                harness.pump();
+            }
+            harness.settle();
+            assert!(main.is_sensitive(), "{case}: the parent answers again");
+
+            let target = NodeId::from_key("second");
+            let lost = Event::FocusLost { target };
+            if let Some(tab) = tab {
+                assert_eq!(focused(), None, "{case}: nothing else is given the keyboard");
+                assert_eq!(*heard.borrow(), [lost], "{case}");
+                harness.with_registry(|registry| registry.tab(WindowId::PRIMARY, false));
+                assert_eq!(focused(), Some(tab), "{case}: Tab");
+            } else {
+                assert_eq!(focused(), Some("second"), "{case}: after");
+                assert_eq!(*heard.borrow(), [lost, Event::FocusGained { target }], "{case}");
+            }
+            if *links == [""] {
+                assert_eq!(text.selection_bounds(), Some((2, 4)), "{case}: the selection");
+            }
+        }
+    });
+}
+
+/// Catches: the keyboard, after a dialog that a chosen date opens, in the
+/// calendar GTK has closed behind it, where no key does anything.
+// U51k review 6.
+#[test]
+fn the_keyboard_is_on_a_date_once_its_calendar_is_closed_behind_a_dialog() {
+    on_gtk(|| {
+        let mut form = Form::new(());
+        form.second = "date".to_owned();
+        let edit = MenuItem::submenu("file", "File", [MenuItem::action("delete", "Delete")]);
+        let window = Window::new("Main", Size::new(320, 240)).with_menu(MenuBar::new([edit]));
+        let mut application = Application::new(form, window);
+        // SAFETY: `application` outlives `harness`, declared after it.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let main = harness.gtk_window(WindowId::PRIMARY).expect("open");
+        let date = harness.expect_as::<gtk::MenuButton>("second");
+        let popover = date.popover().expect("a popover");
+        let calendar = popover.child().expect("a calendar");
+        popover.popup();
+        pump_until("the calendar to open", Duration::from_secs(10), || calendar.is_mapped());
+        assert!(calendar.grab_focus());
+        harness.pump();
+        let focused = || gtk::prelude::GtkWindowExt::focus(&main).expect("somewhere");
+        let in_calendar =
+            |widget: &gtk::Widget| *widget == calendar || widget.is_ancestor(&calendar);
+        assert!(in_calendar(&focused()), "before: {:?}", focused());
+
+        let action = harness.with_registry(|registry| {
+            let menu = registry.window_menu(WindowId::PRIMARY).expect("realized");
+            menu.action_of(NodeId::from_key("delete")).expect("declared")
+        });
+        action.activate(None);
+        harness.pump();
+        harness.settle();
+        pump_until("GTK to close it", Duration::from_secs(10), || !calendar.is_mapped());
+        let dialog = harness.live_windows()[1];
+        super::backend::post(super::backend::Work::CloseRequested(dialog));
+        harness.pump();
+        harness.settle();
+        let after = focused();
+        assert!(
+            after.is_ancestor(&date) || after == *date.upcast_ref::<gtk::Widget>(),
+            "{after:?}"
+        );
+        assert!(after.is_mapped() && !in_calendar(&after), "{after:?}");
     });
 }
 

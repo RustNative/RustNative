@@ -23,8 +23,8 @@ use windows_sys::Win32::UI::Input::Ime::{
     NI_COMPOSITIONSTR, SCS_SETSTR,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetFocus, GetKeyboardState, SetFocus, SetKeyboardState, VK_CONTROL, VK_DOWN, VK_LEFT, VK_MENU,
-    VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
+    GetFocus, GetKeyboardState, SetActiveWindow, SetFocus, SetKeyboardState, VK_CONTROL, VK_DOWN,
+    VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetWindowRect, PBT_APMRESUMEAUTOMATIC, PBT_APMSUSPEND, SWP_NOACTIVATE,
@@ -923,6 +923,15 @@ fn a_control_given_the_focus_back_scrolls_nothing() {
     assert!(before - start >= 400, "scrolled from {start} to {before} only");
     assert_eq!(focus(&mut driver, std::ptr::null_mut()), None);
     assert_eq!(focus(&mut driver, button).as_deref(), Some("only"));
+    assert_eq!(driver.scroll_offset("page"), before);
+    // And by the window itself, which was left and is activated again.
+    let other = super::test_support::TestWindow::new_top_level();
+    for active in [other.hwnd, window] {
+        // SAFETY: a live window of this thread.
+        unsafe { SetActiveWindow(active) };
+        driver.harness.pump();
+    }
+    assert_eq!(super::util::focused_window(), button);
     assert_eq!(driver.scroll_offset("page"), before);
 }
 

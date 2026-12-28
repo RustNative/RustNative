@@ -15,15 +15,16 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BN_CLICKED, CBN_SELCHANGE, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, EN_CHANGE, GetMessageW, KillTimer, LBN_SELCHANGE, MSG,
-    PM_NOREMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetWindowPos, TranslateMessage, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND,
-    WM_CTLCOLORBTN, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ENABLE,
-    WM_ENDSESSION, WM_HSCROLL, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NOTIFY, WM_PAINT, WM_POINTERDOWN, WM_POINTERUP,
-    WM_POINTERUPDATE, WM_POWERBROADCAST, WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONDBLCLK,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
-    WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
+    PM_NOREMOVE, PeekMessageW, PostMessageW, PostQuitMessage, RegisterClassW, SIZE_MINIMIZED,
+    SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, TranslateMessage, WA_INACTIVE, WM_ACTIVATE,
+    WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CTLCOLORBTN, WM_CTLCOLOREDIT,
+    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_ENABLE, WM_ENDSESSION, WM_HSCROLL, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_MOVE, WM_NCCREATE, WM_NOTIFY,
+    WM_PAINT, WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE, WM_POWERBROADCAST,
+    WM_QUERYENDSESSION, WM_QUIT, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS,
+    WM_SETTINGCHANGE, WM_SIZE, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_XBUTTONDBLCLK,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW,
 };
 
 use super::container::container_proc;
@@ -858,6 +859,16 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             input::window_enabled(hwnd, wparam != 0);
             default()
         }
+        WM_ACTIVATE => {
+            if u32::from(super::util::loword(wparam)) == WA_INACTIVE {
+                input::window_deactivated(hwnd);
+            }
+            default()
+        }
+        WM_SETFOCUS => {
+            input::window_focused(hwnd);
+            default()
+        }
         // Under this backend's own loop the wake is handled before dispatch
         // (`handle_message`); under a host's loop (`ExternalLoop`,
         // `EmbeddedRoot`) it arrives here.
@@ -989,6 +1000,9 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
         }
         WM_SIZE => {
             with_runtime_when_free("WM_SIZE", hwnd, move |runtime| {
+                if wparam == SIZE_MINIMIZED as usize {
+                    input::window_minimized(runtime);
+                }
                 // Device pixels from Win32; the application hears logical ones.
                 let dpi = super::dpi::dpi_of(hwnd);
                 let logical = |value: u16| {
@@ -1075,8 +1089,7 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             // which `native::input::pointer` calls while this window's
             // runtime is borrowed — so do not resolve it here; re-post, and
             // let the posted message check the real capture state.
-            // SAFETY: `hwnd` is the live window this callback is for.
-            let posted = unsafe { PostMessageW(hwnd, WM_FRAMEWORK_CAPTURE_LOST, 0, 0) } != 0;
+            let posted = super::util::post(hwnd, WM_FRAMEWORK_CAPTURE_LOST);
             best_effort(posted, "PostMessageW(capture lost)", "a lost capture ends at release");
             0
         }
@@ -1165,6 +1178,14 @@ fn close(hwnd: HWND) {
     // A window with no runtime published yet is still a real window that
     // asked to close, so honor it.
     if destroy.unwrap_or(true) {
+        // Before the dialog is gone: Windows then activates the window it was
+        // over, unless that is disabled, and otherwise another program's.
+        let owner = with_runtime(hwnd, |runtime| runtime.modal_parent);
+        if let Some(owner) = owner.filter(|owner| !owner.is_null()) {
+            // SAFETY: any handle value; it answers whether the window was
+            // disabled.
+            ignored_by_contract(unsafe { EnableWindow(owner, 1) });
+        }
         // SAFETY: `hwnd` is the window that asked to close; a stale handle
         // makes the call fail, which is reported below.
         //

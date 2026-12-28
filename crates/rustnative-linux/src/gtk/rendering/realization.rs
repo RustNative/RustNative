@@ -115,9 +115,10 @@ impl std::fmt::Debug for Renderer {
     }
 }
 
-/// Where a window's keyboard is before a render.
-struct Focus {
-    node: NodeId,
+/// Where a window's keyboard is before a render, or before a dialog opens
+/// over the window.
+pub(crate) struct Focus {
+    pub(crate) node: NodeId,
     widget: gtk::Widget,
     /// What is selected in the text it is in, and that text.
     selection: Option<((i32, i32), gtk::glib::GString)>,
@@ -130,7 +131,11 @@ fn selected(text: &gtk::Text) -> (i32, i32) {
 
 impl Focus {
     fn of(registry: &NativeRegistry, window_root: &RnLayout) -> Option<Self> {
-        let widget = RootExt::focus(&window_root.root()?)?;
+        Self::at(registry, RootExt::focus(&window_root.root()?)?)
+    }
+
+    /// The keyboard in `widget`, if that is in a node.
+    pub(crate) fn at(registry: &NativeRegistry, widget: gtk::Widget) -> Option<Self> {
         let node = registry.node_for_widget(&widget)?;
         let selection =
             widget.downcast_ref::<gtk::Text>().map(|text| (selected(text), text.text()));
@@ -147,6 +152,20 @@ impl Focus {
     /// it only for another one, and a replaced widget is gone. The node hears
     /// nothing: the focus it is told of is where the render left it.
     fn restore(self, registry: &NativeRegistry, window_root: &RnLayout) {
+        self.give_back(true, registry, window_root);
+    }
+
+    /// [`Self::restore`], after a dialog over the window. What had the
+    /// keyboard may be closed since, as a date's calendar is behind a dialog:
+    /// then its node has it as if the widget were gone.
+    pub(crate) fn restore_behind(self, registry: &NativeRegistry, window_root: &RnLayout) {
+        let open = self.widget.is_mapped();
+        self.give_back(open, registry, window_root);
+    }
+
+    /// Gives the keyboard back, to the widget that had it if `open` and it is
+    /// still the node's, else to what takes it in the node now.
+    fn give_back(self, open: bool, registry: &NativeRegistry, window_root: &RnLayout) {
         let Some(root) = window_root.root() else { return };
         let within = |widget: &gtk::Widget| widget.root().as_ref() == Some(&root);
         let now = RootExt::focus(&root);
@@ -154,7 +173,9 @@ impl Focus {
             return;
         }
         let Some(object) = registry.get(self.node) else { return };
-        let target = if within(&self.widget) {
+        // (One that was taken from the node may serve another by now.)
+        let its = registry.node_for_widget(&self.widget) == Some(self.node);
+        let target = if open && its && within(&self.widget) {
             // GTK lets go of the selection of a text that leaves its
             // container, be it only for another one.
             if let (Some(text), Some((selection, content))) =

@@ -28,6 +28,8 @@ pub(crate) mod dpi;
 #[cfg(test)]
 mod dpi_integration;
 pub(crate) mod embed;
+#[cfg(test)]
+mod focus_back_integration;
 pub(crate) mod foreign;
 pub(crate) mod graphics;
 #[cfg(test)]
