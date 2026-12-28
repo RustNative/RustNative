@@ -56,6 +56,9 @@ mod measure;
 mod memory_watch;
 mod menu;
 pub(crate) mod message_loop;
+pub(crate) mod modal;
+#[cfg(test)]
+mod modal_integration;
 #[cfg(test)]
 mod navigation_integration;
 mod ownership;

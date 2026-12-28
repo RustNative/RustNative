@@ -65,6 +65,7 @@ fn show_file_dialog(
     // observes it, so `windows`'s `CoCreateInstance` below runs within that
     // same already-initialized apartment without needing its own init call.
     let owner = resolve_owner(request);
+    let _over = owner.map(|owner| crate::native::modal::Over::system(owner.0));
     match request.kind {
         FileDialogKind::OpenFile => show_open(request, owner),
         FileDialogKind::SaveFile => show_save(request, owner),

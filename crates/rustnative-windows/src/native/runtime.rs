@@ -18,7 +18,7 @@ use super::input::{self, InputState};
 use super::lifecycle::StoredPlacement;
 use super::menu::build_native_menu;
 use super::rendering::Renderer;
-use super::util::{enable_window, module_instance, post, wide};
+use super::util::{module_instance, post, wide};
 use super::virtual_list;
 use super::win32::{best_effort, ignored_by_contract, must_succeed};
 use super::{WINDOW_CLASS_NAME, WM_FRAMEWORK_SCHEDULE};
@@ -37,7 +37,8 @@ use crate::error::NativeContext;
 pub(crate) struct Runtime {
     application: HostRef<Application>,
     pub(crate) window_id: WindowId,
-    pub(crate) modal_parent: HWND,
+    /// Set while this window is a dialog over another.
+    pub(crate) over: Option<super::modal::Over>,
     pub(crate) renderer: Renderer,
     pub(crate) window: HWND,
     pub(crate) focused: Option<NodeId>,
@@ -561,6 +562,8 @@ impl WindowRegistry {
         // need a second borrow of `self` for no benefit.
         let owner = modal_parent
             .and_then(|parent_id| self.runtimes.get(&parent_id))
+            // One whose parent has closed opens without a parent.
+            .filter(|parent| !parent.destroyed)
             .map_or(std::ptr::null_mut(), |runtime| runtime.window);
         // The primary window of an embedded application is a child of the
         // host's window (`EmbeddedRoot`), not a top-level window.
@@ -578,7 +581,7 @@ impl WindowRegistry {
         let mut runtime = Box::new(Runtime {
             application: self.application,
             window_id: id,
-            modal_parent: owner,
+            over: None,
             renderer: Renderer::new(),
             window: std::ptr::null_mut(),
             focused: None,
@@ -731,7 +734,7 @@ impl WindowRegistry {
             ignored_by_contract(unsafe { ShowWindow(hwnd, SW_SHOW) });
         }
         if !owner.is_null() {
-            enable_window(owner, false);
+            runtime.over = Some(super::modal::Over::window(owner));
         }
 
         Ok(())

@@ -788,22 +788,11 @@ fn quit_message_loop() {
     super::embed::request_quit(1);
 }
 
-/// Extracts a human-readable message from a caught panic's payload.
-///
-/// The parameter is the *unboxed* payload, and both callers must pass
-/// `payload.as_ref()` rather than `&payload`. That is not a style
-/// preference: `Box<dyn Any + Send>` is itself `Sized`, `Send`, and
-/// `'static`, so it satisfies `Any` too — `&payload` coerces the **box** to
-/// `&dyn Any` instead of dereferencing to the value inside it, and every
-/// `downcast_ref` then misses. This code had exactly that bug, and it was
-/// invisible until the native integration tests provoked a real component
-/// panic and read the message back: every caught panic reported
-/// "component panicked with a non-string payload", discarding the one piece
-/// of diagnostic information a caught panic carries.
 /// The development error overlay: the panic and its source position, in a
 /// window owned by the application's.
 fn show_dev_error(owner: HWND, text: &str) {
     let text = format!("A component panicked.\n\n{text}");
+    let _over = super::modal::Over::system(owner);
     informational(super::util::error_box(owner, &text, "RustNative — development error"));
 }
 
@@ -862,8 +851,17 @@ fn window_proc_impl(delivered: &Delivered) -> LRESULT {
         // pickers and its questions all disable the window they belong to,
         // and enable it again, also where they failed to open.
         WM_ENABLE => {
-            input::window_enabled(hwnd, wparam != 0);
+            let enabled = wparam != 0;
+            if enabled && !super::modal::may_be_enabled(hwnd) {
+                enable_window(hwnd, false);
+                return 0;
+            }
+            input::window_enabled(hwnd, enabled);
             default()
+        }
+        super::modal::WM_FRAMEWORK_DIALOG_GONE => {
+            super::modal::settle(hwnd);
+            0
         }
         WM_ACTIVATE => {
             if u32::from(super::util::loword(wparam)) == WA_INACTIVE {
@@ -1190,10 +1188,9 @@ fn close(hwnd: HWND) {
     if destroy.unwrap_or(true) {
         // Before the dialog is gone: Windows then activates the window it was
         // over, unless that is disabled, and otherwise another program's.
-        let owner = with_runtime(hwnd, |runtime| runtime.modal_parent);
-        if let Some(owner) = owner.filter(|owner| !owner.is_null()) {
-            enable_window(owner, true);
-        }
+        // (With another dialog open over it, that one.)
+        let over = with_runtime(hwnd, |runtime| runtime.over.take());
+        drop(over);
         // SAFETY: `hwnd` is the window that asked to close; a stale handle
         // makes the call fail, which is reported below.
         //
@@ -1216,6 +1213,8 @@ fn destroyed(hwnd: HWND, runtime: super::context::RuntimeRef) {
     if let Some(ready) = runtime.with(super::uia::release_window) {
         super::uia::raise(ready);
     }
+    drop(runtime.with(|runtime| runtime.over.take()));
+    super::modal::forget(hwnd);
     runtime.with(|runtime| {
         runtime.destroyed = true;
         // Before Windows destroys the children with this window.
@@ -1236,9 +1235,6 @@ fn destroyed(hwnd: HWND, runtime: super::context::RuntimeRef) {
         // it actually stops existing — see `native::window_handles`'s
         // module doc comment.
         super::window_handles::clear(runtime.window_id);
-        if !runtime.modal_parent.is_null() {
-            enable_window(runtime.modal_parent, true);
-        }
         // An embedded root going away ends nothing but itself.
         // Nor does one its owner destroys as it tears the run down.
         if runtime.window_id == rustnative_core::WindowId::PRIMARY

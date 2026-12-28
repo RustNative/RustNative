@@ -165,7 +165,9 @@ pub(crate) struct Kept {
 fn keep(window: HWND) -> bool {
     let hwnd = focused_window();
     let here = root_window(hwnd) == window;
-    if here {
+    // The window itself has it behind a dialog as another over it closes:
+    // what had it before is still the one.
+    if here && (hwnd != window || reachable(window).enabled) {
         with_runtime_when_free("keep_focus", window, move |runtime| {
             let node = runtime.renderer.registry.id_for_hwnd(hwnd);
             runtime.input.kept = (hwnd != window).then_some(Kept { hwnd, node });
