@@ -310,6 +310,52 @@ fn an_offline_application_in_a_browser() {
     );
 }
 
+// A browser may refuse a site all storage: a full disk, a private window's
+// limits, a Safari that has lost its folder. The worker cannot keep the
+// runtime then, so it does not install, and it promises nothing it cannot
+// hold; the application goes on online as one without a worker.
+#[test]
+fn an_application_whose_storage_is_refused_works_online_without_a_worker() {
+    let _alone = one_at_a_time();
+    let Some(browser) = browser_with_or_skip(
+        "an_application_whose_storage_is_refused_works_online_without_a_worker",
+        &["Storage.overrideQuotaForOrigin"],
+    ) else {
+        return;
+    };
+    let delivered = Arc::new(AtomicUsize::new(0));
+    let (origin, _service) = serve(Arc::clone(&delivered));
+    let page = browser.page().unwrap();
+    page.call(
+        "Storage.overrideQuotaForOrigin",
+        serde_json::json!({ "origin": origin, "quotaSize": 1 }),
+    )
+    .unwrap();
+    for visit in 1..=2 {
+        page.goto(&format!("{origin}/")).unwrap();
+        page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
+        // The page's own registration, or the same once more: how it ends.
+        let ended = page
+            .eval(
+                "(async () => { \
+                   const found = await navigator.serviceWorker.register('/_rn/sw.js', { scope: '/' }); \
+                   const worker = found.installing ?? found.waiting ?? found.active; \
+                   while (worker && !['activated', 'redundant'].includes(worker.state)) \
+                     await new Promise((resolve) => worker.addEventListener('statechange', resolve, { once: true })); \
+                   return `${worker?.state} ${navigator.serviceWorker.controller}`; })()",
+            )
+            .unwrap();
+        assert_eq!(ended, "redundant null", "visit {visit}");
+        page.click("#i0-add").unwrap();
+        page.click("#i0-send").unwrap();
+        page.wait_until("document.getElementById('i0-sent').textContent === 'ok 1'", WAIT).unwrap();
+        assert_eq!(delivered.load(Ordering::SeqCst), visit, "delivered at once");
+    }
+    let console = page.console();
+    let told: Vec<_> = console.iter().filter(|line| line.starts_with("error")).collect();
+    assert!(told.is_empty(), "nobody is told of an error: {told:?}");
+}
+
 // ------------------------------------------------- deferred writes ----
 // `L7-F6` (indicators U30, U33): a queued call carries an idempotency key,
 // the owner it was queued under, and an expiry.

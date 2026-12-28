@@ -45,6 +45,12 @@ Migration, 2026-12: only what the handler read counted, and `headers` and
 `owner` of `RequestInfo` are a `Personal<_>`, which is read as before and made
 with `into`.
 
+A browser that gives the application no storage usually installs no worker,
+since it could not keep the runtime. (A Safari that has lost its storage may
+say that it kept a file and not have it; the worker then asks the network.)
+Either way the application works online, and nobody is shown an error; with no
+network it does not load. Each visit tries again.
+
 Two kinds of queued call are not delivered, and the page hears of each as an
 event on `document` with `detail: { url, body }`:
 
