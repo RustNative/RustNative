@@ -1283,7 +1283,124 @@ fn a_paste_from_a_clipboard_that_cannot_be_opened_says_so() {
             let _ctrl = CtrlHeld::press();
             harness.post(top, WM_KEYDOWN, usize::from(b'V'), 0);
         }
+        hear(&mut harness, &fixture, "clip:PasteFailed");
         drop(done);
     });
     assert_eq!(fixture.take(), ["keydown:Character('V')", "clip:PasteFailed"]);
+}
+
+/// Pumps until `fixture` has recorded `entry`, for five seconds.
+fn hear(harness: &mut NativeHarness, fixture: &Fixture, entry: &str) {
+    hear_times(harness, fixture, entry, 1);
+}
+
+/// [`hear`], until it has recorded it as often as that.
+fn hear_times(harness: &mut NativeHarness, fixture: &Fixture, entry: &str, times: usize) {
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while fixture.entries().iter().filter(|heard| *heard == entry).count() < times {
+        assert!(std::time::Instant::now() < until, "no {entry}: {:?}", fixture.entries());
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        harness.pump();
+    }
+}
+
+/// The window's thread read the clipboard itself, and stood still for as long
+/// as the program that has it, or wrote it, took. The test's own reader: no
+/// clipboard is opened.
+#[test]
+fn a_slow_clipboard_holds_up_no_window_and_pastes_stay_in_order() {
+    use std::sync::{Mutex, PoisonError, mpsc};
+    use std::time::{Duration, Instant};
+    /// What the next read waits for: the clipboard's owner, who thinks.
+    static OWNER: Mutex<Option<mpsc::Receiver<()>>> = Mutex::new(None);
+    /// The test's text once the owner gave it, and else no text at once.
+    #[expect(clippy::unnecessary_wraps, reason = "the shape of the clipboard's own reader")]
+    fn read() -> Result<Option<String>, rustnative_core::ServiceError> {
+        let owner = OWNER.lock().unwrap_or_else(PoisonError::into_inner).take();
+        Ok(owner.map(|owner| {
+            // Longer than a window may stand still, and not for ever.
+            owner.recv_timeout(Duration::from_secs(1)).ok();
+            PASTED.to_owned()
+        }))
+    }
+    let fixture = Fixture::new();
+    let mut application = fixture.application(false);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let top = harness.hwnd(WindowId::PRIMARY);
+    harness.with_runtime_mut(WindowId::PRIMARY, |runtime| runtime.input.pastes.read = read);
+    fixture.take();
+    let press = |harness: &mut NativeHarness| {
+        let _ctrl = CtrlHeld::press();
+        harness.post(top, WM_KEYDOWN, usize::from(b'V'), 0);
+    };
+
+    let (gives, owner) = mpsc::channel();
+    *OWNER.lock().unwrap() = Some(owner);
+    let started = Instant::now();
+    press(&mut harness);
+    let took = started.elapsed();
+    assert!(took < Duration::from_millis(500), "the window stood still for {took:?}");
+    assert_eq!(fixture.take(), ["keydown:Character('V')"], "its text is still to come");
+    // Another waits for its turn.
+    press(&mut harness);
+    std::thread::sleep(Duration::from_millis(50));
+    harness.pump();
+    assert_eq!(fixture.take(), ["keydown:Character('V')"]);
+    gives.send(()).unwrap();
+    hear(&mut harness, &fixture, "clip:Paste, no text");
+    assert_eq!(fixture.take(), ["clip:Paste, the test's text", "clip:Paste, no text"]);
+
+    // A clipboard nobody holds is told with the key, before what is typed
+    // next; this machine may be slow to start a thread.
+    harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+        runtime.input.pastes.at_once = Duration::from_secs(5);
+    });
+    press(&mut harness);
+    assert_eq!(fixture.take(), ["keydown:Character('V')", "clip:Paste, no text"]);
+
+    // One whose text is there first is not told before the one asked for
+    // earlier.
+    let (earlier, told) = mpsc::channel();
+    harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+        runtime.input.pastes.waiting.push_back((None, told));
+    });
+    press(&mut harness);
+    std::thread::sleep(Duration::from_millis(50));
+    harness.pump();
+    assert_eq!(fixture.take(), ["keydown:Character('V')"]);
+    earlier.send(rustnative_core::ClipboardAction::PasteFailed).unwrap();
+    harness.post(top, super::input::clipboard::WM_FRAMEWORK_PASTED, 0, 0);
+    hear(&mut harness, &fixture, "clip:Paste, no text");
+    assert_eq!(fixture.take(), ["clip:PasteFailed", "clip:Paste, no text"]);
+}
+
+/// Two at once held up each other: the second found the clipboard open, for as
+/// long as the program that wrote the text took to give it to the first, and
+/// failed. The test's own reader: no clipboard is opened.
+#[test]
+fn one_paste_does_not_fail_because_another_is_being_read() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static READING: AtomicUsize = AtomicUsize::new(0);
+    static MOST: AtomicUsize = AtomicUsize::new(0);
+    #[expect(clippy::unnecessary_wraps, reason = "the shape of the clipboard's own reader")]
+    fn read() -> Result<Option<String>, rustnative_core::ServiceError> {
+        MOST.fetch_max(READING.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        READING.fetch_sub(1, Ordering::SeqCst);
+        Ok(None)
+    }
+    let fixture = Fixture::new();
+    let mut application = fixture.application(false);
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let top = harness.hwnd(WindowId::PRIMARY);
+    harness.with_runtime_mut(WindowId::PRIMARY, |runtime| runtime.input.pastes.read = read);
+    fixture.take();
+    for _ in 0..2 {
+        let _ctrl = CtrlHeld::press();
+        harness.post(top, WM_KEYDOWN, usize::from(b'V'), 0);
+    }
+    hear_times(&mut harness, &fixture, "clip:Paste, no text", 2);
+    assert_eq!(MOST.load(Ordering::SeqCst), 1, "how many read the clipboard at once");
 }

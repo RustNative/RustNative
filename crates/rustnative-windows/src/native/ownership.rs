@@ -17,6 +17,7 @@
 //! | A worker's `AppContainer` profile, job, pipes | its `IsolatedWorker` | `spawn` | its drop, which ends the worker first | `a_dropped_worker_leaves_no_container_behind` |
 //! | A COM apartment | the value entering it returns | `ffi`'s one entry | its drop, on the same thread | `every_com_apartment_entered_is_left` |
 //! | The low-memory watcher thread and its kernel objects | `MemoryWatcher` | `run_application` | its drop: stop event set, thread joined, handles closed | `memory_watch::tests::the_watcher_starts_and_stops_cleanly` |
+//! | A paste's two reading threads | themselves | Ctrl+V in a window | with the clipboard's answer, which only a hung owner of the clipboard withholds | — |
 //! | Escape-hatch handle table entries | `crate::handle`, written only by the registry | object insertion | object removal or registry drop | `integration::native_handle_validates_and_goes_stale` |
 //!
 //! Conventions, which every new module follows:

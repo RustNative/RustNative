@@ -53,6 +53,7 @@ pub(crate) struct InputState {
     /// The number field a person is typing in and the number last told of
     /// it, which is not told again when they are done.
     pub(crate) told_number: Option<(rustnative_core::NodeId, i64)>,
+    pub(crate) pastes: clipboard::Pastes,
 }
 
 /// Applies the input requests components made during the dispatch that

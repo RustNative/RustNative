@@ -27,8 +27,9 @@ impl rustnative_core::ClipboardService for WindowsClipboard {
 /// waiting briefly for another process that holds it.
 ///
 /// Shared by [`WindowsClipboard::read_text`] (which runs it on the blocking
-/// pool) and the native backend's paste handling (which runs it on the UI
-/// thread, inside the key press that asked for it).
+/// pool) and the native backend's paste handling (which runs it on a thread of
+/// its own): it takes as long as the process that wrote the text takes to give
+/// it, so never on the thread that shows windows.
 #[cfg(windows)]
 pub(crate) fn read_text_now() -> Result<Option<String>, rustnative_core::ServiceError> {
     Clipboard::open()

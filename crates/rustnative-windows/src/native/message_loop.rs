@@ -1130,6 +1130,10 @@ fn window_proc_impl(delivered: &Delivered) -> LRESULT {
             with_runtime_when_free("clipboard", hwnd, clipboard::changed);
             0
         }
+        clipboard::WM_FRAMEWORK_PASTED => {
+            with_runtime_when_free("pasted", hwnd, clipboard::pasted);
+            0
+        }
         WM_DESTROY => {
             // What must happen before Windows destroys the children, and
             // needs no runtime, happens now — also when the runtime is held
