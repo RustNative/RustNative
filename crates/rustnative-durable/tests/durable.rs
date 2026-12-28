@@ -365,6 +365,11 @@ async fn a_worker_that_always_fails_is_given_up_when_its_restarts_are_used_up() 
         let worker = supervise(policy, move || {
             let run = counter.fetch_add(1, Ordering::SeqCst) + 1;
             async move {
+                if run > 100 {
+                    // One restarted without a pause leaves no time for the
+                    // limit below.
+                    std::future::pending::<()>().await;
+                }
                 assert!(run % 2 == 0, "a bug in run {run}");
                 Err(format!("run {run} failed"))
             }
