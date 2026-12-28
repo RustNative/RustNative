@@ -241,8 +241,9 @@ chart ignores them: they are not drawn, scaled, read out, or summarized.
 
 The text a component shows of its own accord, such as "Dismiss", "Clear",
 "Working…", and the chart's announcements and summary, comes from the
-`STRINGS` environment key (`Strings`). The defaults are English. An
-application that translates provides its own table with
+`STRINGS` environment key (`Strings`). So does a text its props leave empty:
+a dialog's "OK" and "Cancel" and a search field's "Search". The defaults are
+English. An application that translates provides its own table with
 `context.provide_env(&STRINGS, strings)`.
 
 ## Host content

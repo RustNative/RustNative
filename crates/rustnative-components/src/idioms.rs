@@ -59,6 +59,12 @@ pub struct Strings {
     pub dismiss: String,
     /// A search field's clear button.
     pub clear: String,
+    /// The accessible name of a search field whose props give it none.
+    pub search: String,
+    /// A dialog's confirming button whose props give it no text.
+    pub ok: String,
+    /// A dialog's cancelling button whose props give it no text.
+    pub cancel: String,
     /// The accessible name of a command palette.
     pub command_palette: String,
     /// The accessible name of a command palette's query field.
@@ -89,6 +95,9 @@ impl Default for Strings {
             working: "Working…".into(),
             dismiss: "Dismiss".into(),
             clear: "Clear".into(),
+            search: "Search".into(),
+            ok: "OK".into(),
+            cancel: "Cancel".into(),
             command_palette: "Command palette".into(),
             command: "Command".into(),
             chart_hint: "Focus the chart and use the arrow keys to read its points.".into(),

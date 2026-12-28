@@ -34,6 +34,12 @@ fn named(node: Node, change: impl FnOnce(AccessibilityInfo) -> AccessibilityInfo
     node.with_accessibility(info)
 }
 
+/// The text an application gave in its props, or the component's own from
+/// [`Strings`] when it gave none.
+fn given_or(given: &str, own: String) -> String {
+    if given.is_empty() { own } else { given.to_owned() }
+}
+
 fn store<T: 'static>(name: &str, value: T) -> Store<T> {
     Store::new(name, value)
 }
@@ -223,13 +229,14 @@ impl Component for TextField {
 pub struct SearchFieldProps {
     /// The bound query.
     pub query: Store<String>,
-    /// What it searches, for its accessible name.
+    /// What it searches, for its accessible name; [`Strings::search`] when
+    /// empty.
     pub label: String,
 }
 
 impl Default for SearchFieldProps {
     fn default() -> Self {
-        Self { query: store("query", String::new()), label: "Search".into() }
+        Self { query: store("query", String::new()), label: String::new() }
     }
 }
 
@@ -265,12 +272,12 @@ impl Component for SearchField {
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         let query = context.select(&self.props.query, String::clone);
         let empty = query.is_empty();
+        let Strings { search, clear, .. } = context.env(&STRINGS);
         let field = Node::text_input("query", query).with_accessibility(
             AccessibilityInfo::new(AccessibilityRole::TextInput)
-                .name(self.props.label.clone())
+                .name(given_or(&self.props.label, search))
                 .focusable(true),
         );
-        let clear = context.env(&STRINGS).clear;
         Node::row("search", [field, Node::button("clear", clear).disabled(empty)])
     }
 }
@@ -596,9 +603,9 @@ pub struct DialogProps {
     pub title: String,
     /// Its message.
     pub message: String,
-    /// The confirming action.
+    /// The confirming action and its text; [`Strings::ok`] when empty.
     pub confirm: (CommandId, String),
-    /// The cancelling action.
+    /// The cancelling action and its text; [`Strings::cancel`] when empty.
     pub cancel: (CommandId, String),
     /// Whether confirming destroys something.
     pub destructive: bool,
@@ -609,8 +616,8 @@ impl Default for DialogProps {
         Self {
             title: String::new(),
             message: String::new(),
-            confirm: (CommandId::new("rustnative.dialog.confirm"), "OK".into()),
-            cancel: (CommandId::new("rustnative.dialog.cancel"), "Cancel".into()),
+            confirm: (CommandId::new("rustnative.dialog.confirm"), String::new()),
+            cancel: (CommandId::new("rustnative.dialog.cancel"), String::new()),
             destructive: false,
         }
     }
@@ -623,13 +630,20 @@ impl Default for DialogProps {
 pub struct Dialog {
     props: DialogProps,
     idioms: Idioms,
+    strings: Strings,
+}
+
+impl Dialog {
+    fn cancel_text(&self) -> String {
+        given_or(&self.props.cancel.1, self.strings.cancel.clone())
+    }
 }
 
 impl Component for Dialog {
     type Props = DialogProps;
     type Message = ();
     fn new(props: DialogProps) -> Self {
-        Self { props, idioms: Idioms::default() }
+        Self { props, idioms: Idioms::default(), strings: Strings::default() }
     }
     fn props(&self) -> &DialogProps {
         &self.props
@@ -638,15 +652,15 @@ impl Component for Dialog {
         self.props = props;
     }
     fn view(&self) -> Node {
-        let (confirm_command, confirm_text) = &self.props.confirm;
-        let (cancel_command, cancel_text) = &self.props.cancel;
-        let confirm = Node::button("confirm", confirm_text.clone()).with_command(*confirm_command);
+        let (confirm, text) = &self.props.confirm;
+        let confirm =
+            Node::button("confirm", given_or(text, self.strings.ok.clone())).with_command(*confirm);
         let confirm = if self.props.destructive {
             confirm.with_class(classes!("bg-danger text-on-danger"))
         } else {
             confirm.with_class(classes!("bg-accent text-on-accent"))
         };
-        let cancel = Node::button("cancel", cancel_text.clone()).with_command(*cancel_command);
+        let cancel = Node::button("cancel", self.cancel_text()).with_command(self.props.cancel.0);
         let buttons = if self.idioms.confirm_first { [confirm, cancel] } else { [cancel, confirm] };
         Node::column(
             "dialog",
@@ -670,15 +684,14 @@ impl Component for Dialog {
     fn update(&mut self, _: Event) {}
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         self.idioms = context.env(&IDIOMS);
+        self.strings = context.env(&STRINGS);
         if self.idioms.escape_dismisses {
             // Escape invokes the cancel command wherever focus is inside.
-            let (cancel, label) = self.props.cancel.clone();
-            context.command(rustnative_core::Command::new(cancel, label).shortcut(
-                rustnative_core::Shortcut::new(
-                    KeyCode::Escape,
-                    rustnative_core::KeyModifiers::default(),
-                ),
-            ));
+            let cancel = rustnative_core::Command::new(self.props.cancel.0, self.cancel_text());
+            context.command(cancel.shortcut(rustnative_core::Shortcut::new(
+                KeyCode::Escape,
+                rustnative_core::KeyModifiers::default(),
+            )));
         }
         self.view()
     }

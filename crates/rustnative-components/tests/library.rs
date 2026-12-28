@@ -15,13 +15,14 @@ use rustnative_components::behaviour::TreeItem;
 use rustnative_components::{
     ActionButton, ActionButtonProps, Badge, BadgeProps, ButtonVariant, Chart, ChartKind,
     ChartProps, CommandPalette, CommandPaletteProps, DataTable, DataTableProps, Dialog,
-    DialogProps, IDIOMS, Idioms, ListView, ListViewProps, RadioGroup, RadioGroupProps, Section,
-    SectionLayout, SectionedView, SectionedViewProps, Series, TextField, Toast, ToastProps, Tone,
-    TreeView, TreeViewProps, sorted_order, with_roles,
+    DialogProps, IDIOMS, Idioms, ListView, ListViewProps, RadioGroup, RadioGroupProps, SearchField,
+    SearchFieldProps, Section, SectionLayout, SectionedView, SectionedViewProps, Series, TextField,
+    Toast, ToastProps, Tone, TreeView, TreeViewProps, sorted_order, with_roles,
 };
 use rustnative_core::{
     AccessibilityRole, AccessibilityTree, Command, CommandId, Component, ComponentContext, Event,
-    KeyCode, KeyModifiers, LiveAnnouncements, Node, NodeId, Services, Size, Store, Window, rsx,
+    KeyCode, KeyModifiers, LiveAnnouncements, Node, NodeId, Services, Size, Store, VirtualRange,
+    Window, rsx,
 };
 use rustnative_headless::{HeadlessApp, Query};
 
@@ -653,4 +654,92 @@ fn component_text_comes_from_the_environment() {
     stores().toast.set(Some("Gespeichert".into()));
     app.settle();
     assert!(app.find(&Query::text("Schließen")).is_ok(), "{}", app.golden());
+}
+
+/// A search field and a dialog whose props say nothing.
+struct Untold;
+
+impl Component for Untold {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("untold", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        if let Some(strings) = TEXT.with(|text| text.borrow().clone()) {
+            context.provide_env(&rustnative_components::STRINGS, strings);
+        }
+        let search = context.child_with_props::<SearchField, _>(
+            "search",
+            SearchFieldProps::default(),
+            SearchField::new,
+        );
+        let dialog = context.child_with_props::<Dialog, _>(
+            "dialog",
+            DialogProps { title: "?".into(), ..DialogProps::default() },
+            Dialog::new,
+        );
+        Node::column("untold", [search, dialog])
+    }
+}
+
+/// L8-F15 (4): a default nobody passed stayed English under translated
+/// `Strings`.
+#[test]
+fn text_no_props_give_comes_from_the_environment() {
+    use rustnative_components::Strings;
+    let shown = |strings: Option<Strings>| {
+        TEXT.with(|text| *text.borrow_mut() = strings);
+        let app = HeadlessApp::launch(Window::new("Untold", Size::new(600, 400)), || Untold);
+        let name = |key: &str| {
+            let node = app.find(&Query::key(key)).unwrap();
+            let named = node.accessibility.name_hint().map(str::to_owned);
+            (node.text.clone().unwrap_or_default(), named)
+        };
+        (name("query").1, name("confirm").0, name("cancel").0)
+    };
+    let own =
+        |search: &str, ok: &str, cancel: &str| (Some(search.into()), ok.into(), cancel.into());
+    assert_eq!(shown(None), own("Search", "OK", "Cancel"));
+    let german = Strings {
+        search: "Suchen".into(),
+        ok: "Übernehmen".into(),
+        cancel: "Abbrechen".into(),
+        ..Strings::default()
+    };
+    assert_eq!(shown(Some(german)), own("Suchen", "Übernehmen", "Abbrechen"));
+}
+
+/// L8-F15 (3): every click on an item gave each item before it a key for good.
+#[test]
+fn a_click_on_an_item_interns_no_key() {
+    let mut list = ListView::new(ListViewProps {
+        label: "Rows".into(),
+        items: (0..500).map(|row| row.to_string()).collect(),
+        ..ListViewProps::default()
+    });
+    list.update(Event::VisibleRangeChanged {
+        target: NodeId::from_key("list"),
+        range: VirtualRange { first: 0, last_exclusive: 500 },
+    });
+    let mut tree = TreeView::new(TreeViewProps {
+        label: "Files".into(),
+        items: (0..500)
+            .map(|id| TreeItem { id: id.to_string(), parent: None, label: String::new() })
+            .collect(),
+    });
+    let (item, node) = (NodeId::from_key("item-499"), NodeId::from_key("node-499"));
+    let before = NodeId::interned_keys();
+    list.update(Event::Click { target: item });
+    tree.update(Event::Click { target: node });
+    assert_eq!(NodeId::interned_keys(), before);
+    assert_eq!(list.props().selected.get(), Some(499), "the click was found");
 }
