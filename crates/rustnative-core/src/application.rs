@@ -1038,9 +1038,10 @@ impl Application {
                 (entry.state.modal_parent() == Some(current)).then_some(*child)
             }));
         }
-        // A closing window's persisted writes are flushed before its tree
-        // goes; any its store refuses are kept and retried by the next
-        // flush, so closing a window never loses what it saved.
+        // A closing window's persisted writes are flushed once its tree is
+        // gone, so what a component writes as it is dropped is among them;
+        // any its store refuses are kept and retried by the next flush, so
+        // closing a window never loses what it saved.
         let mut closing = closing.into_iter().collect::<Vec<_>>();
         closing.sort();
         let mut failures = Vec::new();

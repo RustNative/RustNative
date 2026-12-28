@@ -73,7 +73,8 @@ pub(crate) fn flush(runtime: &Runtime) {
 /// The flushes and the order are kept here rather than by
 /// `Application::lifecycle` so that each window's event goes through its
 /// `Runtime::dispatch`, which re-renders and applies what the component did
-/// in answer. A panic is that window's, and keeps nothing from the others.
+/// in answer. A panic is that window's, and keeps nothing from the others nor
+/// the second flush; one of the store is an error of the flush.
 pub(crate) fn tell(hwnd: HWND, lifecycle: Lifecycle) {
     when_free("lifecycle", hwnd, move || tell_now(hwnd, lifecycle));
 }
@@ -141,7 +142,9 @@ fn store(runtime: &Runtime) -> Option<std::sync::Arc<dyn StateStore>> {
     runtime.with_application(|application| application.services().state_store().cloned())
 }
 
-/// Saves the primary window's placement; called as it closes.
+/// Saves the primary window's placement; called as it closes. A store that
+/// panics is one that refuses, as wherever core writes to it: the window
+/// still goes, and the run ends with it.
 pub(crate) fn save_placement(runtime: &Runtime) {
     // An embedded root's placement is the host's to keep, and one that could
     // not be read is the person's: this window's is a default (L3-F17).
@@ -172,8 +175,11 @@ pub(crate) fn save_placement(runtime: &Runtime) {
         maximized: placement.showCmd == SW_SHOWMAXIMIZED as u32,
     };
     if let Ok(bytes) = serde_json::to_vec(&saved) {
+        let kept = rustnative_core::panic::guarded("a save", true, || {
+            store.save(PLACEMENT_KEY, &bytes).is_ok()
+        });
         best_effort(
-            store.save(PLACEMENT_KEY, &bytes).is_ok(),
+            kept.unwrap_or(false),
             "save(window placement)",
             "the window opens at its default place next time",
         );

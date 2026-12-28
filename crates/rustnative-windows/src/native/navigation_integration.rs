@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use rustnative_core::persistence::SAVE_DELAY;
 use rustnative_core::{
     Application, Clock as _, Component, ComponentContext, Event, KeyCode, LayoutStyle, Lifecycle,
-    MemoryStateStore, Node, NodeId, Persisted, ServiceError, Services, Size, StateChange,
-    StateStore, SystemClock, Window, WindowId,
+    MemoryStateStore, Node, NodeId, PanicPolicy, Persisted, ServiceError, Services, Size,
+    StateChange, StateStore, SystemClock, Window, WindowId,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::UI::Controls::TCM_GETITEMRECT;
@@ -302,13 +302,15 @@ struct Drafting {
     name: &'static str,
     told: Told,
     draft: Option<Persisted<String>>,
+    /// Panics once it has answered.
+    panics: bool,
 }
 
 impl Component for Drafting {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self { name: "", told: Told::default(), draft: None }
+        Self { name: "", told: Told::default(), draft: None, panics: false }
     }
     fn props(&self) -> &() {
         &()
@@ -327,6 +329,7 @@ impl Component for Drafting {
             if let Some(draft) = &self.draft {
                 draft.set(&format!("{lifecycle:?}"));
             }
+            assert!(!self.panics, "a component's own, on purpose");
         }
     }
 }
@@ -339,7 +342,7 @@ impl Component for Drafting {
 fn every_window_hears_that_the_machine_sleeps_or_the_session_ends() {
     let told = Told::default();
     let store = MemoryStateStore::new();
-    let of = |name| Drafting { name, told: told.clone(), draft: None };
+    let of = |name| Drafting { name, told: told.clone(), draft: None, panics: false };
     let window = |name: &'static str| Window::new(name, Size::new(240, 120)).with_state_key(name);
     let services = Services::default().with_state_store(Arc::new(store.clone()));
     let mut application = Application::with_services(of("first"), window("first"), services);
@@ -374,6 +377,127 @@ fn every_window_hears_that_the_machine_sleeps_or_the_session_ends() {
     harness.send(first, super::memory_watch::WM_FRAMEWORK_LOW_MEMORY, 0, 0);
     let low = Lifecycle::LowMemory;
     assert_eq!(told.take(), [("first", low), ("second", low)]);
+}
+
+/// A component that panicked in answer to the session's end took the second
+/// save from every window (L3-F3): Windows may end the process before the run
+/// saves at its own end.
+#[test]
+fn a_component_that_panics_as_the_session_ends_keeps_no_draft_from_the_disk() {
+    let told = Told::default();
+    let store = MemoryStateStore::new();
+    let of = |name, panics| Drafting { name, told: told.clone(), draft: None, panics };
+    let window = |name: &'static str| Window::new(name, Size::new(240, 120)).with_state_key(name);
+    let services = Services::default().with_state_store(Arc::new(store.clone()));
+    let mut application = Application::with_services(of("first", true), window("first"), services);
+    application.open_window(of("second", false), window("second"), None);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+
+    harness.send(harness.hwnd(WindowId::PRIMARY), WM_ENDSESSION, 1, 0);
+
+    let ends = Lifecycle::Terminating;
+    assert_eq!(told.take(), [("first", ends), ("second", ends)]);
+    for name in ["first", "second"] {
+        let draft = store.load(&format!("{name}#draft")).unwrap();
+        assert_eq!(draft.as_deref(), Some(&b"\"Terminating\""[..]), "{name}");
+    }
+}
+
+/// A store that panics at the next write of a key that ends in what it holds.
+#[derive(Clone, Default)]
+struct Breaks {
+    inner: MemoryStateStore,
+    next: Arc<Mutex<Option<&'static str>>>,
+}
+
+impl Breaks {
+    fn write(&self, key: &str) {
+        let mut next = self.next.lock().unwrap();
+        let breaks = next.is_some_and(|end| key.ends_with(end));
+        if breaks {
+            *next = None;
+        }
+        // Not poisoned: the next write asks again.
+        drop(next);
+        assert!(!breaks, "the store's own, on purpose");
+    }
+}
+
+impl StateStore for Breaks {
+    fn load(&self, key: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        self.inner.load(key)
+    }
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+        self.write(key);
+        self.inner.save(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<(), ServiceError> {
+        self.write(key);
+        self.inner.remove(key)
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        self.write(key);
+        self.inner.update(key, change)
+    }
+}
+
+// L3-F3, for the store: what it panicked over is written with the next save.
+#[test]
+fn a_store_that_panics_as_the_session_ends_is_asked_again() {
+    let log = Log::default();
+    let store = Breaks::default();
+    let mut application = application(&log, &store);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let tabs = harness.expect_control(WindowId::PRIMARY, "tabs");
+    let window = harness.hwnd(WindowId::PRIMARY);
+    let refused = |step: &str| {
+        let failures = super::win32::failures();
+        assert!(
+            matches!(&failures[..], [one] if one.contains("flush_state")),
+            "{step}: {failures:?}"
+        );
+    };
+
+    // The session may go on: the timer asks again.
+    click_tab(&mut harness, tabs, 1);
+    *store.next.lock().unwrap() = Some("#choices");
+    harness.send(window, WM_QUERYENDSESSION, 0, 0);
+    refused("asked");
+    assert_eq!(stored(&store.inner, "main"), None);
+    assert!(harness.next_save().is_some(), "it is saved without another event");
+
+    // It ends: the save after the components were told is the last.
+    *store.next.lock().unwrap() = Some("#choices");
+    harness.send(window, WM_ENDSESSION, 1, 0);
+    refused("ended");
+    assert_eq!(stored(&store.inner, "main").as_deref(), Some("1"));
+    assert!(log.events.borrow().contains(&format!("{:?}", Lifecycle::Terminating)));
+}
+
+/// The run did not end where the application goes on after a panic: the store
+/// panicked over the window's place, and the rest of its end was left out.
+#[test]
+fn a_store_that_panics_over_the_place_of_the_last_window_lets_the_run_end() {
+    let store = Breaks::default();
+    let mut application = application(&Log::default(), &store);
+    application.set_panic_policy(PanicPolicy::ReportAndContinue);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    *store.next.lock().unwrap() = Some("window-placement/primary");
+    harness.request_close(WindowId::PRIMARY);
+    assert_eq!(*store.next.lock().unwrap(), None, "it was asked to keep the place");
+    assert!(harness.is_destroyed(WindowId::PRIMARY) && harness.quit_requested());
+    let failures = super::win32::failures();
+    assert!(
+        matches!(&failures[..], [one] if one.contains("save(window placement)")),
+        "{failures:?}"
+    );
 }
 
 /// Pumps, with no event of a person, until `done`.
