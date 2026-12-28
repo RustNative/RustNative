@@ -3,15 +3,7 @@ yanked = "deny"
 # Each ignore names the advisory, the code that reaches the crate, why that
 # use is not exposed, and what lifts it (OWED.md, Task 1.6). `.cargo/audit.toml`
 # mirrors this list for `cargo audit`.
-ignore = [
-    # crypto-bigint 0.5 under p256 0.13 (the server's passkeys and Web Push).
-    # The fix is in crypto-bigint 0.7.9, reached through p256 0.14 /
-    # elliptic-curve 0.14, which declare Rust 1.87: within the MSRV (1.91), and
-    # the upgrade is owed. Passkey verification works on public data only. Web Push signs VAPID tokens and derives ECDH secrets
-    # with secret scalars, so a timing side channel is the residual exposure;
-    # it needs an attacker who can time the push sender's arithmetic.
-    { id = "RUSTSEC-2026-0387", reason = "the upgrade to p256 0.14 is owed; secret use limited to Web Push signing/ECDH" },
-]
+ignore = []
 
 [licenses]
 version = 2
@@ -45,18 +37,19 @@ skip = [
     # wayland-backend 0.3 (GTK's Wayland side, the Linux backend) uses
     # downcast-rs 1; wasmi 0.46 (the CLI's WASI runner) uses 2.
     { crate = "downcast-rs@1.2.1", reason = "wayland-backend 0.3 has not moved to downcast-rs 2" },
-    # rand_core 0.6 (under p256/elliptic-curve, the server's passkeys) uses
-    # getrandom 0.2; everything else is on 0.3.
-    { crate = "getrandom@0.2.17", reason = "the RustCrypto elliptic-curve 0.13 stack is on rand_core 0.6" },
-    # ed25519-dalek 3 (the updater, for RUSTSEC-2026-0620) is on the digest
-    # 0.11 stack; p256 0.13, hmac/hkdf 0.12 and the workspace's own sha2 stay
-    # on 0.10 until p256 0.14 is taken (OWED.md, Task 1.13).
-    { crate = "sha2@0.10.9", reason = "p256 0.13 and hmac/hkdf 0.12 are on digest 0.10; ed25519-dalek 3 is on 0.11" },
-    { crate = "digest@0.10.7", reason = "the digest 0.10 stack, as sha2 0.10" },
-    { crate = "block-buffer@0.10.4", reason = "the digest 0.10 stack, as sha2 0.10" },
-    { crate = "crypto-common@0.1.6", reason = "the digest 0.10 stack, as sha2 0.10" },
-    { crate = "cpufeatures@0.2.17", reason = "the digest 0.10 stack, as sha2 0.10" },
-    { crate = "signature@2.2.0", reason = "p256 0.13's ecdsa is on signature 2; ed25519 3 is on 3" },
+    # The server and the CLI call getrandom 0.2 themselves, and rand_core 0.6
+    # does (under argon2, aes-gcm and tungstenite, the server's); everything
+    # else is on 0.3 or later.
+    { crate = "getrandom@0.2.17", reason = "the server, the CLI and rand_core 0.6 are on getrandom 0.2" },
+    # p256 0.14 (the server's passkeys and Web Push) is on rand_core 0.10.
+    { crate = "rand_core@0.6.4", reason = "argon2, aes-gcm and tungstenite are on rand_core 0.6; p256 0.14 is on 0.10" },
+    # argon2 with blake2 (the server's passwords), aes-gcm (its sessions and
+    # Web Push) and sha1 (WebSocket handshakes) are on the RustCrypto digest
+    # 0.10 stack; the rest is on 0.11.
+    { crate = "digest@0.10.7", reason = "argon2, aes-gcm and sha1 are on the digest 0.10 stack" },
+    { crate = "block-buffer@0.10.4", reason = "argon2, aes-gcm and sha1 are on the digest 0.10 stack" },
+    { crate = "crypto-common@0.1.6", reason = "argon2, aes-gcm and sha1 are on the digest 0.10 stack" },
+    { crate = "cpufeatures@0.2.17", reason = "argon2, aes-gcm and sha1 are on the digest 0.10 stack" },
 ]
 wildcards = "deny"
 # A path-only dev-dependency on an example is dropped by `cargo publish`;

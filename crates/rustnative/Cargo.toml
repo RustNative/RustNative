@@ -47,7 +47,7 @@ crc32fast = "1"
 tokio = { workspace = true, features = ["rt-multi-thread", "net"] }
 rustnative-update.workspace = true
 getrandom = "0.2"
-sha2 = "0.10"
+sha2 = "0.11"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = "1"
@@ -66,7 +66,7 @@ proptest = "1"
 # The serverless and equivalence tests: the example in every shape, in Edge.
 web-notes = { path = "../../examples/web-notes" }
 rustnative-web-testing.workspace = true
-sha2 = "0.10"
+sha2 = "0.11"
 
 [target.'cfg(windows)'.dev-dependencies]
 # The packaging tests read a built executable's version resource and

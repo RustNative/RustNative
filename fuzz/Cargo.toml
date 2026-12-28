@@ -43,7 +43,7 @@ http = "1"
 proc-macro2 = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 syn = { version = "2", features = ["full"] }
 
 [profile.release]

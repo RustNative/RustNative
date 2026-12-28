@@ -10,7 +10,7 @@
 use std::sync::Mutex;
 
 use base64::Engine;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, Redirects, ServiceError};
 use rustnative_server::config::Secret;
 use rustnative_server::push::{
@@ -36,7 +36,7 @@ fn subscription(endpoint: &str) -> Subscription {
     Subscription {
         endpoint: endpoint.to_owned(),
         keys: SubscriptionKeys {
-            p256dh: engine.encode(ua.public_key().to_encoded_point(false).as_bytes()),
+            p256dh: engine.encode(ua.public_key().to_sec1_point(false).as_bytes()),
             auth: engine.encode([9u8; 16]),
         },
     }

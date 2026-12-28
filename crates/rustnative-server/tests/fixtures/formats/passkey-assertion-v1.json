@@ -1,0 +1,14 @@
+{
+  "client_data": "eyJ0eXBlIjoid2ViYXV0aG4uZ2V0IiwiY2hhbGxlbmdlIjoiZnJvemVuIiwib3JpZ2luIjoiaHR0cHM6Ly9leGFtcGxlLmNvbSJ9",
+  "high_s": {
+    "auth_data": "o3mm9u6vuaVeN4wRgDTidR5oL6ufLTCrE9ISVYbOGUcFAAAAAQ",
+    "sign_count": 1,
+    "signature": "MEYCIQDAFMtu1KebLB0BlFaULeE1ndJ0a66FDDFQx81stT59wQIhANh325ZZYRHvc1iSB_SgRGmF8MV0QrOzrPDI2PTieRPv"
+  },
+  "low_s": {
+    "auth_data": "o3mm9u6vuaVeN4wRgDTidR5oL6ufLTCrE9ISVYbOGUcFAAAAAg",
+    "sign_count": 2,
+    "signature": "MEUCIQCp97p4kokp_Yt37KCX75fb_y5G_NjcRgtTvRjYZE6-owIgWsZoe0h7Uu4xJHLCqOJowxwt07_4zRlL4Is_HQGQJ3M"
+  },
+  "public_key": "BFkat3HrvP1tnLkJTRBlKK3Rpp1EwsH2J_CJ7Fi5xhrfn05qvw0EXAxpOjxorXyXynK-ZN70om_s0mPdmKkngPA"
+}

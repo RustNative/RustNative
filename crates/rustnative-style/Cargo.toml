@@ -30,4 +30,4 @@ tokens = ["dep:proc-macro2", "dep:quote"]
 
 [dev-dependencies]
 # Checks the vendored theme against the digest `VENDORED.md` records.
-sha2 = "0.10"
+sha2 = "0.11"

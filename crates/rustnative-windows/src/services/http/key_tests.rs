@@ -11,6 +11,7 @@ use std::time::Duration;
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
 use p256::pkcs8::{EncodePrivateKey, EncodePublicKey};
+use p256::{PublicKey, SecretKey};
 use tokio_rustls::rustls::crypto::{CryptoProvider, ring};
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
 use tokio_rustls::rustls::server::WebPkiClientVerifier;
@@ -41,7 +42,7 @@ fn key() -> SigningKey {
 
 /// The server's certificate, made for [`key`].
 fn certificate() -> CertificateDer<'static> {
-    let info = key().verifying_key().to_public_key_der().unwrap();
+    let info = PublicKey::from(key().verifying_key()).to_public_key_der().unwrap();
     let sign = |signed: &[u8]| {
         let signature: Signature = key().sign(signed);
         signature.to_der().as_bytes().to_vec()
@@ -80,7 +81,7 @@ impl Server {
         } else {
             config.with_no_client_auth()
         };
-        let key = key().to_pkcs8_der().unwrap();
+        let key = SecretKey::from(key()).to_pkcs8_der().unwrap();
         let key = PrivatePkcs8KeyDer::from(key.as_bytes().to_vec());
         let mut config = config.with_single_cert(vec![certificate()], key.into()).unwrap();
         // Tickets that the client closes on unread would reset the connection,

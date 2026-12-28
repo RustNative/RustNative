@@ -922,7 +922,8 @@ mod tests {
     /// What pins `key`.
     fn pin(key: &p256::ecdsa::SigningKey) -> [u8; 32] {
         use p256::pkcs8::EncodePublicKey as _;
-        let info = key.verifying_key().to_public_key_der().expect("a public key");
+        let info =
+            p256::PublicKey::from(key.verifying_key()).to_public_key_der().expect("a public key");
         sha256(info.as_bytes()).expect("GLib computes SHA-256")
     }
 
@@ -930,7 +931,8 @@ mod tests {
     fn pem(serial: u8, key: &p256::ecdsa::SigningKey) -> String {
         use p256::ecdsa::signature::Signer as _;
         use p256::pkcs8::{EncodePrivateKey as _, EncodePublicKey as _, LineEnding};
-        let info = key.verifying_key().to_public_key_der().expect("a public key");
+        let info =
+            p256::PublicKey::from(key.verifying_key()).to_public_key_der().expect("a public key");
         let certificate = rustnative_conformance::certificates::certificate(
             "localhost",
             serial,
@@ -940,7 +942,8 @@ mod tests {
                 signature.to_der().as_bytes().to_vec()
             },
         );
-        let private = key.to_pkcs8_pem(LineEnding::LF).expect("a private key");
+        let private =
+            p256::SecretKey::from(key).to_pkcs8_pem(LineEnding::LF).expect("a private key");
         format!(
             "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n{}",
             glib::base64_encode(&certificate),

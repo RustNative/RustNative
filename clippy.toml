@@ -26,13 +26,13 @@ too-many-lines-threshold = 200
 # never built for Android. Neither is code this workspace runs twice.
 #
 # `rustnative-update`'s ed25519-dalek 3 (taken for RUSTSEC-2026-0620) is on
-# the RustCrypto digest 0.11 stack while p256 0.13, hmac/hkdf 0.12 and the
-# workspace's sha2 are on 0.10, until p256 0.14 is taken (OWED.md, Task
-# 1.13); deny.toml's `[bans] skip` names the same six.
+# the RustCrypto digest 0.11 stack, and so are p256, hmac, hkdf and sha2;
+# argon2, aes-gcm and sha1 (the server's) are on 0.10. deny.toml's
+# `[bans] skip` names the same four.
 #
 # `rustnative-cli`'s wasmi has a feature that is off here, and with it
 # hashbrown 0.15: that one is in Cargo.lock and in no build.
-allowed-duplicate-crates = ["syn", "jni-sys", "windows-sys", "sha2", "digest", "block-buffer", "crypto-common", "cpufeatures", "signature", "hashbrown"]
+allowed-duplicate-crates = ["syn", "jni-sys", "windows-sys", "digest", "block-buffer", "crypto-common", "cpufeatures", "hashbrown"]
 
 # `unwrap_used`/`expect_used` (see `[workspace.lints.clippy]` in the root
 # Cargo.toml) are about *library* code panicking inside somebody else's

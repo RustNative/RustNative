@@ -16,7 +16,7 @@ use bytes::Bytes;
 use hkdf::Hkdf;
 use http::StatusCode;
 use p256::ecdsa::signature::Verifier;
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use rustnative_core::api_schema::{ApiSchema, object};
 use rustnative_core::server_fn::{
     ServerComponentDef, ServerFn, ServerFnError, call, fetch_component,
@@ -414,7 +414,7 @@ fn web_push_encrypts_for_the_subscriber_and_signs_with_vapid() {
     let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
     // The browser's side.
     let ua_secret = p256::SecretKey::from_slice(&[5; 32]).unwrap();
-    let ua_public = ua_secret.public_key().to_encoded_point(false);
+    let ua_public = ua_secret.public_key().to_sec1_point(false);
     let auth = [9u8; 16];
     // The server's side, with a fixed ephemeral key for the test.
     let ephemeral = p256::SecretKey::from_slice(&[7; 32]).unwrap();

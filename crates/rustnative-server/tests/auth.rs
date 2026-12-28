@@ -370,7 +370,7 @@ fn auth_data(flags: u8, count: u32) -> Vec<u8> {
 
 /// An attestation (`none`) of the credential `cred`, whose COSE key says
 /// `algorithm` of its P-256 `point`: kty, alg, and crv.
-fn attestation(algorithm: [i64; 3], point: &p256::EncodedPoint) -> Vec<u8> {
+fn attestation(algorithm: [i64; 3], point: &p256::Sec1Point) -> Vec<u8> {
     // Flags: present, verified, attested.
     let mut registration = auth_data(0x45, 0);
     registration.extend_from_slice(&[0; 16]); // AAGUID
@@ -400,7 +400,7 @@ fn attestation(algorithm: [i64; 3], point: &p256::EncodedPoint) -> Vec<u8> {
 #[test]
 fn a_passkey_key_that_is_not_es256_on_p256_is_refused() {
     let key = SigningKey::from_slice(&[3; 32]).unwrap();
-    let point = key.verifying_key().to_encoded_point(false);
+    let point = key.verifying_key().to_sec1_point(false);
     let passkeys = Passkeys::new("example.com", "https://example.com");
     let register = |algorithm| {
         let session = Session::default();
@@ -425,7 +425,7 @@ fn an_unknown_challenge_s_refusal_names_the_shared_store() {
     let elsewhere =
         Passkeys::new("example.com", "https://example.com").start_registration(&session, b"ada");
     let key = SigningKey::from_slice(&[3; 32]).unwrap();
-    let point = key.verifying_key().to_encoded_point(false);
+    let point = key.verifying_key().to_sec1_point(false);
     let client = client_data("webauthn.create", &elsewhere);
     let refused =
         passkeys.register(&session, b"ada", &client, &attestation([2, -7, 1], &point)).unwrap_err();
@@ -459,14 +459,14 @@ impl Signed {
 }
 
 fn credential(key: &SigningKey) -> Credential {
-    let point = key.verifying_key().to_encoded_point(false);
+    let point = key.verifying_key().to_sec1_point(false);
     Credential { id: b"synced".to_vec(), public_key: point.as_bytes().to_vec(), sign_count: 0 }
 }
 
 #[test]
 fn a_passkey_registers_then_signs_in_once_per_counter() {
     let key = SigningKey::from_slice(&[3; 32]).unwrap();
-    let point = key.verifying_key().to_encoded_point(false);
+    let point = key.verifying_key().to_sec1_point(false);
     let passkeys = Passkeys::new("example.com", "https://example.com");
     let session = Session::default();
 
@@ -541,7 +541,7 @@ type Ceremony<'a> = (&'a str, Start, &'a [u8], Option<&'a [u8]>, Result<(), Pass
 fn a_passkey_challenge_is_for_one_session_one_ceremony_and_one_person() {
     let key = SigningKey::from_slice(&[5; 32]).unwrap();
     let passkeys = Passkeys::new("example.com", "https://example.com");
-    let point = key.verifying_key().to_encoded_point(false);
+    let point = key.verifying_key().to_sec1_point(false);
     let attestation = attestation([2, -7, 1], &point);
     let register: Start = |passkeys, session| passkeys.start_registration(session, b"ada");
     let ada: Start = |passkeys, session| passkeys.start_sign_in(session, Some(b"ada"));

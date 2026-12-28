@@ -9,8 +9,6 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use sha2::Digest as _;
-
 const WAIT: Duration = Duration::from_secs(20);
 
 /// The subtree's crate.
@@ -176,7 +174,7 @@ fn a_static_build_runs_its_webassembly_module_in_a_browser() {
     // One file, the one the page asks for.
     let folder = target.join("web/client");
     let bytes = std::fs::read(target.join("web/wasm/tap-parts.wasm")).unwrap();
-    let digest = format!("{:x}", sha2::Sha256::digest(&bytes));
+    let digest = rustnative_update::sha256_hex(&bytes);
     let (hash, _) = digest.split_at(16);
     let file = format!("tap-parts.{hash}.wasm");
     let modules: Vec<String> = std::fs::read_dir(folder.join("_rn/w"))

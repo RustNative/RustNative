@@ -53,7 +53,7 @@ use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use http::StatusCode;
 use rusqlite::types::Value;
 use rusqlite::{Connection, Transaction, TransactionBehavior};

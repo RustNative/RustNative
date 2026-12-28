@@ -43,10 +43,17 @@ rustnative-server-macros.workspace = true
 rusqlite = { version = "0.41", default-features = false, features = ["bundled"], optional = true }
 aes-gcm = "0.10"
 argon2 = { version = "0.5", features = ["std"] }
-p256 = { version = "0.13", features = ["ecdsa", "ecdh"] }
-hkdf = "0.12"
-hmac = "0.12"
-sha2 = "0.10"
+# Without `std`, which only adds random keys of its own from a third getrandom
+# (the keys here come from the application or from the one above), and without
+# `pem`. `precomputed-tables` is off on purpose: a signature takes 0.12 ms
+# without it and 0.04 ms with it, and it needs `primeorder` named here for its
+# `std`, and one more package.
+# `pkcs8` is needed though nothing names it: it alone brings `ecdsa`'s `der`, and
+# with it `Signature::from_der`, which reads a passkey's signature.
+p256 = { version = "0.14", default-features = false, features = ["ecdsa", "ecdh", "pkcs8"] }
+hkdf = "0.13"
+hmac = "0.13"
+sha2 = "0.11"
 
 [dev-dependencies]
 hyper = { version = "1", features = ["client", "server", "http1"] }
@@ -63,7 +70,7 @@ web-subtree = { path = "../../examples/web-subtree" }
 # A paused clock, for the tests of what a lease outlasts.
 tokio = { workspace = true, features = ["test-util"] }
 aes-gcm = "0.10"
-hkdf = "0.12"
+hkdf = "0.13"
 
 [target.'cfg(unix)'.dev-dependencies]
 # Lowering the descriptor limit, to run the listener out of descriptors.

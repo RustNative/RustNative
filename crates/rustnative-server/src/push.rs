@@ -21,7 +21,8 @@
 //! endpoint outside [`WEB_PUSH_PROVIDERS`] unless
 //! [`with_hosts`](Vapid::with_hosts) admits it. `with_hosts` returns a
 //! `Result` (2026-12): it refuses a pattern that is no DNS name, or that
-//! covers a whole top-level domain (`*.com`).
+//! covers a whole top-level domain (`*.com`). [`encrypt_with`] takes the
+//! `SecretKey` of p256 0.14 (2026-12; it was 0.13's).
 
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes128Gcm, Nonce};
@@ -29,7 +30,7 @@ use base64::Engine;
 use hkdf::Hkdf;
 use p256::ecdsa::signature::Signer;
 use p256::ecdsa::{Signature, SigningKey};
-use p256::elliptic_curve::sec1::ToEncodedPoint;
+use p256::elliptic_curve::sec1::ToSec1Point;
 use p256::{PublicKey, SecretKey};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, Method, Redirects, ServiceError};
 use serde::{Deserialize, Serialize};
@@ -203,7 +204,7 @@ pub fn encrypt_with(
 ) -> Result<Vec<u8>, PushError> {
     let ua_key =
         PublicKey::from_sec1_bytes(ua_public).map_err(|_| error("the subscriber's key"))?;
-    let as_public = ephemeral.public_key().to_encoded_point(false);
+    let as_public = ephemeral.public_key().to_sec1_point(false);
     let shared = p256::ecdh::diffie_hellman(ephemeral.to_nonzero_scalar(), ua_key.as_affine());
 
     let mut info = b"WebPush: info\0".to_vec();
@@ -292,7 +293,7 @@ impl Vapid {
     ///
     /// The private key is not a P-256 scalar.
     pub fn public_key(&self) -> Result<String, PushError> {
-        Ok(B64.encode(self.signing_key()?.verifying_key().to_encoded_point(false).as_bytes()))
+        Ok(B64.encode(self.signing_key()?.verifying_key().to_sec1_point(false).as_bytes()))
     }
 
     /// The `Authorization` header for a push to `endpoint` (RFC 8292).

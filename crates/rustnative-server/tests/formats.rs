@@ -1,7 +1,7 @@
 //! The server's frozen formats (`docs/formats.md`), each a fixture written
 //! once that today's reader must still accept: the job queue and migrations
-//! tables, the ended sessions, a server function's bodies, a signed bearer token, and a stored
-//! passkey credential. A change to any of them is a new version and a new
+//! tables, the ended sessions, a server function's bodies, a signed bearer token, a stored passkey
+//! credential and what it signed, and Web Push's. A change to any of them is a new version and a new
 //! fixture, never an edit to these.
 
 #![allow(
@@ -12,19 +12,22 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use bytes::Bytes;
 use http::{Request, StatusCode};
 use rustnative_core::api_schema::{ApiSchema, object};
 use rustnative_core::server_fn::{ServerFn, ServerFnError, call};
 use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError};
-use rustnative_server::auth::passkey::Credential;
-use rustnative_server::auth::session::{DatabaseEnded, EndedSessions as _};
+use rustnative_server::auth::passkey::{Assertion, ChallengeStore, Credential, Passkeys};
+use rustnative_server::auth::session::{DatabaseEnded, EndedSessions as _, Session};
 use rustnative_server::auth::token::{Claims, TokenSigner};
 use rustnative_server::config::Secret;
 use rustnative_server::db::Db;
 use rustnative_server::db::migrate::{Migration, Migrations};
 use rustnative_server::functions::server_fn;
 use rustnative_server::jobs::{Job, JobContext, Jobs};
+use rustnative_server::push::{Vapid, encrypt_with};
 use rustnative_server::{ServerApp, ServerError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -271,4 +274,92 @@ fn a_job_queue_in_another_format_is_refused_and_unchanged() {
     let refused = Jobs::new(db.clone()).err().unwrap().to_string();
     assert!(refused.contains("from before formats were recorded"), "{refused}");
     assert_eq!(everything(&db), before);
+}
+
+/// Accepts any challenge: the frozen one was issued long ago.
+struct Issued;
+
+impl ChallengeStore for Issued {
+    fn issue(&self, _: &str, _: std::time::Duration) {}
+    fn take(&self, _: &str) -> bool {
+        true
+    }
+}
+
+/// Signed with `p256` 0.13. An authenticator may answer with either of the
+/// two halves an ECDSA signature's `s` can be in, so there is one of each.
+#[test]
+fn passkey_assertion_v1_still_signs_in() {
+    let frozen: Value =
+        serde_json::from_str(include_str!("fixtures/formats/passkey-assertion-v1.json")).unwrap();
+    let bytes = |value: &Value| URL_SAFE_NO_PAD.decode(value.as_str().unwrap()).unwrap();
+    let passkeys =
+        Passkeys::new("example.com", "https://example.com").with_challenge_store(Arc::new(Issued));
+    for half in ["low_s", "high_s"] {
+        let signed = &frozen[half];
+        let mut signature = bytes(&signed["signature"]);
+        let sign_in = |signature: &[u8]| {
+            let session = Session::default();
+            session.set(
+                "passkey",
+                &serde_json::json!({ "challenge": "frozen", "purpose": "SignIn", "user": b"ada" }),
+            );
+            let mut credential =
+                Credential { id: vec![1], public_key: bytes(&frozen["public_key"]), sign_count: 0 };
+            let assertion = Assertion {
+                client_data: &bytes(&frozen["client_data"]),
+                auth_data: &bytes(&signed["auth_data"]),
+                signature,
+                user_handle: None,
+            };
+            passkeys.verify(&session, b"ada", &mut credential, &assertion)?;
+            Ok::<_, rustnative_server::auth::passkey::PasskeyError>(credential.sign_count)
+        };
+        assert_eq!(
+            sign_in(&signature).map(Value::from),
+            Ok(signed["sign_count"].clone()),
+            "{half}"
+        );
+        *signature.last_mut().unwrap() ^= 1;
+        assert!(sign_in(&signature).is_err(), "{half}, changed");
+    }
+}
+
+/// A browser subscribed with the key it was given: another one from the same
+/// secret would end every subscription.
+#[test]
+fn vapid_v1_keeps_its_public_key_and_its_tokens_still_verify() {
+    use p256::ecdsa::signature::Verifier;
+    let frozen = include_str!("fixtures/formats/vapid-v1.txt").trim();
+    let (token, key) = frozen.strip_prefix("vapid t=").unwrap().split_once(", k=").unwrap();
+    let vapid = Vapid::new(Secret::new([3; 32]), "mailto:ops@example.com");
+    assert_eq!(vapid.public_key().unwrap(), key);
+    let (signed, signature) = token.rsplit_once('.').unwrap();
+    let signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
+    p256::ecdsa::VerifyingKey::from_sec1_bytes(&URL_SAFE_NO_PAD.decode(key).unwrap())
+        .unwrap()
+        .verify(signed.as_bytes(), &p256::ecdsa::Signature::from_slice(&signature).unwrap())
+        .unwrap();
+}
+
+/// RFC 8291's own example (section 5 and appendix A).
+#[test]
+fn a_web_push_body_is_the_one_the_standard_gives() {
+    let bytes = |text: &str| URL_SAFE_NO_PAD.decode(text).unwrap();
+    let ephemeral = bytes("yfWPiYE-n46HLnH0KqZOF1fJJU3MYrct3AELtAQ-oRw");
+    let body = encrypt_with(
+        b"When I grow up, I want to be a watermelon",
+        &bytes(
+            "BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4",
+        ),
+        &bytes("BTBZMqHH6r4Tts7J_aSIgg"),
+        &p256::SecretKey::from_slice(&ephemeral).unwrap(),
+        bytes("DGv6ra1nlYgDCS1FRnbzlw").try_into().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        URL_SAFE_NO_PAD.encode(body),
+        "DGv6ra1nlYgDCS1FRnbzlwAAEABBBP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6Tlz\
+         AC8wEqKK6PBru3jl7A_yl95bQpu6cVPTpK4Mqgkf1CXztLVBSt2Ks3oZwbuwXPXLWyouBWLVWGNWQexSgSxsj_Qulcy4a-fN"
+    );
 }
