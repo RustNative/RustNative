@@ -500,14 +500,22 @@ pub enum AskError {
     /// This many actors are running, the limit: the message was not taken
     /// ([`LocalActorSystem::limits`]).
     TooManyActors(usize),
-    /// Its handler panicked.
+    /// It panicked, in its handler or as it started.
     Panicked,
-    /// The work its handler had offloaded was dropped.
+    /// The work it had offloaded there was dropped.
     Cancelled,
     /// It stopped before replying.
     Stopped,
     /// It was evicted again before it took the message.
     NotStarted,
+}
+
+#[cfg(feature = "local")]
+impl AskError {
+    /// Of an actor that unwound with `payload`.
+    fn unwound(payload: &(dyn std::any::Any + Send)) -> Self {
+        if is_cancellation(payload) { Self::Cancelled } else { Self::Panicked }
+    }
 }
 
 #[cfg(feature = "local")]
@@ -929,7 +937,15 @@ impl<A: Actor> ActorTask<A> {
             }
         }
         if actor.is_none() {
-            match A::start(&self.context.id, &self.context.storage).await {
+            // Called inside: it may panic before it returns its future. One
+            // that panicked is one that failed, and the mailbox goes on.
+            let started =
+                catch_async(async { A::start(&self.context.id, &self.context.storage).await });
+            let started = match started.await {
+                Ok(started) => started.map_err(AskError::Storage),
+                Err(payload) => Err(AskError::unwound(&*payload)),
+            };
+            match started {
                 Ok(started) => *actor = Some(started),
                 Err(error) => {
                     match input {
@@ -938,7 +954,7 @@ impl<A: Actor> ActorTask<A> {
                                 clippy::let_underscore_must_use,
                                 reason = "the receiver may have hung up, and then no one is waiting for the answer"
                             )]
-                            let _ = reply.send(Err(AskError::Storage(error)));
+                            let _ = reply.send(Err(error));
                         }
                         Input::Alarm(firing) => self.release(&firing).await,
                     }
@@ -959,13 +975,7 @@ impl<A: Actor> ActorTask<A> {
                     clippy::let_underscore_must_use,
                     reason = "the receiver may have hung up, and then no one is waiting for the answer"
                 )]
-                let _ = reply.send(handled.map_err(|payload| {
-                    if is_cancellation(&*payload) {
-                        AskError::Cancelled
-                    } else {
-                        AskError::Panicked
-                    }
-                }));
+                let _ = reply.send(handled.map_err(|payload| AskError::unwound(&*payload)));
             }
             Input::Alarm(firing) => {
                 if !self.alarm(instance, &firing).await {

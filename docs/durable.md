@@ -337,7 +337,9 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
   actors run at once (`LocalActorSystem::limits`); past either, `ask`
   answers with an error at once (`AskError::MailboxFull`,
   `AskError::TooManyActors`). A handler that panics answers with
-  `AskError::Panicked`, and the actor restarts from its storage. A message sent as an
+  `AskError::Panicked`, and the actor restarts from its storage. An
+  `Actor::start` that panics is one that failed: whoever asked gets the same
+  error, and an alarm waits as after its handler's crash. A message sent as an
   idle actor is evicted is still handled.
 - **Time.** `with_clock` gives an actor system, an `EventRunner`,
   `Operations` or a `LocalEngine` a clock that a test moves, in

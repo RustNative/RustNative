@@ -625,3 +625,47 @@ async fn an_evicted_instance_and_its_successor_never_overlap() {
     assert_eq!(OVERLAPS.load(Ordering::SeqCst), 0, "two instances handled at once");
     assert_eq!(system.ask("a", 0).await.unwrap(), 320, "no update lost");
 }
+
+/// Panics whenever it starts, but for the first time.
+struct Unstartable;
+
+static STARTS: AtomicU32 = AtomicU32::new(0);
+
+#[async_trait::async_trait]
+impl Actor for Unstartable {
+    type Message = ();
+    type Reply = ();
+
+    async fn start(_: &str, _: &Storage) -> Result<Self, StorageError> {
+        assert_eq!(STARTS.fetch_add(1, Ordering::SeqCst), 0, "a bug in the start");
+        Ok(Self)
+    }
+
+    async fn handle(&mut self, (): (), context: &ActorContext) {
+        context.set_alarm(Duration::ZERO).await.unwrap();
+        panic!("so that it is started again");
+    }
+}
+
+// Durable review D7: such a panic ended the actor's task. Whoever asked
+// heard that the actor stopped, and its alarm waited out a lease of a minute
+// each time, uncounted.
+#[tokio::test(start_paused = true)]
+async fn a_panic_as_an_actor_starts_is_a_failed_start() {
+    let db = Db::memory("actors-unstartable", 2).unwrap();
+    steady(&db);
+    let clock = Arc::new(AtomicU64::new(1_000_000));
+    let system = LocalActorSystem::<Unstartable>::new(db, Duration::from_secs(3600)).unwrap();
+    let system = system.with_clock(Arc::clone(&clock));
+    system.ask("a", ()).await.unwrap_err();
+    assert_eq!(system.fire_alarms().await.unwrap(), 1);
+    for wait in [2000, 4000, 8000] {
+        // Answered behind the alarm, which was released by then.
+        let answer = system.ask("a", ()).await;
+        assert_eq!(answer, Err(AskError::Panicked));
+        clock.fetch_add(wait - 1, Ordering::SeqCst);
+        assert_eq!(system.fire_alarms().await.unwrap(), 0, "delivered again within {wait} ms");
+        clock.fetch_add(1, Ordering::SeqCst);
+        assert_eq!(system.fire_alarms().await.unwrap(), 1, "not delivered after {wait} ms");
+    }
+}
