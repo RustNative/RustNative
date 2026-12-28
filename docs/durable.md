@@ -294,7 +294,8 @@ runner.run_until_idle().await?;
   only the failed records are redelivered (Web milestone K,
   `a_function_batch_reports_its_partial_failures`). The handler contract
   does not change. Records that carry one event id are handed to the
-  handler once, and a failure of that event fails every one of them.
+  handler once, and a failure of that event fails every one of them. The
+  queue is told only which failed; the event's id and the error are logged.
   Deduplication across invocations is the queue's, or a key the handler
   checks against its data service.
 

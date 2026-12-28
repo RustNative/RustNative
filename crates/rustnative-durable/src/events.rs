@@ -583,8 +583,9 @@ impl EventRunner {
 /// them. A record whose body is an [`EventEnvelope`] is taken as it is;
 /// any other body is the data of a `sqs.message` event whose id is the
 /// message id. Records that carry one event id are handed over once, and
-/// a failure of that event fails each of them. The invocation's scope ends
-/// with the batch.
+/// a failure of that event fails each of them, and is logged with the
+/// event's id and the error, which the answer has no place for. The
+/// invocation's scope ends with the batch.
 ///
 /// Pass it to [`rustnative_server::serverless::lambda::run`].
 #[must_use = "the hook does nothing until it is passed to `lambda::run`"]
@@ -617,6 +618,11 @@ pub fn sqs_batch(
         let scope = RequestScope::default();
         let result = rustnative_server::serverless::block_on(handler.handle(&batch, &scope));
         drop(scope);
+        // The queue is told which, and not why: the function's log is where
+        // its operator reads that.
+        for (id, error) in &result.failed {
+            rustnative_core::log::error(&format!("rustnative-durable: events: {id}: {error}"));
+        }
         let failures: Vec<Value> = result
             .failed
             .iter()

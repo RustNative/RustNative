@@ -6,12 +6,17 @@
     reason = "a failed expectation in an integration test is the test failing"
 )]
 
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
+use rustnative_durable::events::sqs_batch;
 use rustnative_durable::{
-    LocalEngine, Status, Workflow, WorkflowContext, WorkflowEngine, WorkflowError,
+    BatchResult, EventEnvelope, EventHandler, LocalEngine, Status, Workflow, WorkflowContext,
+    WorkflowEngine, WorkflowError,
 };
+use rustnative_server::RequestScope;
 use rustnative_server::db::Db;
+use serde_json::json;
 
 static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -57,4 +62,33 @@ async fn a_workflow_that_is_not_registered_is_named_once() {
     assert_eq!(new.status("a").unwrap(), Some(Status::Running));
     old.run_until_idle().await;
     assert_eq!(new.status("a").unwrap(), Some(Status::Completed("null".into())));
+}
+
+struct Refuses;
+
+#[async_trait::async_trait]
+impl EventHandler for Refuses {
+    async fn handle(&self, batch: &[EventEnvelope], _: &RequestScope) -> BatchResult {
+        let mut result = BatchResult::default();
+        for event in batch.iter().filter(|event| event.data == "bad") {
+            result.failed.push((event.id.clone(), "the address has no town".into()));
+        }
+        result
+    }
+}
+
+// Durable review D5: a queue is told which message failed, and nothing said
+// why.
+#[test]
+fn a_failed_record_is_logged_with_its_reason() {
+    rustnative_core::log::set_error_log(write);
+    let records = json!([
+        { "messageId": "good-record", "body": "fine" },
+        { "messageId": "bad-record", "body": "bad" },
+    ]);
+    let hook = sqs_batch(Arc::new(Refuses));
+    let reply = hook(json!({ "Records": records }), Duration::from_secs(30));
+    assert_eq!(reply, json!({ "batchItemFailures": [{ "itemIdentifier": "bad-record" }] }));
+    let said = lines("-record");
+    assert_eq!(said, ["rustnative-durable: events: bad-record: the address has no town"]);
 }
