@@ -104,22 +104,63 @@ struct Painter<'a> {
     width: Width,
     /// The terminal's own background, when it answered.
     background: Option<Color>,
+    /// The widget's opacity, its parents' included.
+    opacity: f32,
 }
 
 impl<'a> Painter<'a> {
-    fn new(grid: &'a mut Grid, clip: GridRect, context: &PaintContext<'_>) -> Self {
+    fn new(grid: &'a mut Grid, clip: GridRect, context: &PaintContext<'_>, opacity: f32) -> Self {
         let clip = clip.intersect(&grid.bounds());
-        Self { grid, clip, width: context.width, background: context.background }
+        Self { grid, clip, width: context.width, background: context.background, opacity }
     }
 
-    /// Prints `text` on one row and returns the columns it takes.
+    /// Prints `text` on one row, each cluster [`Self::over`] its cell, and
+    /// returns the columns it takes, drawn or not.
     fn print(&mut self, x: i32, y: i32, text: &str, style: CellStyle) -> i32 {
-        self.grid.print(x, y, text, style, self.clip, self.width)
+        let mut column = x;
+        for grapheme in crate::width::graphemes(text) {
+            let (style, clip) = match self.over(column, y, style) {
+                Some(style) => (style, self.clip),
+                None => (style, GridRect::new(0, 0, 0, 0)),
+            };
+            column += self.grid.print(column, y, grapheme, style, clip, self.width);
+        }
+        column - x
     }
 
-    /// Fills `rect` with blanks in `style`.
+    /// Fills `rect` with blanks in `style`, each [`Self::over`] its cell.
     fn fill(&mut self, rect: GridRect, style: CellStyle) {
-        self.grid.fill(rect.intersect(&self.clip), style);
+        let bounds = rect.intersect(&self.clip);
+        for y in bounds.y..bounds.bottom() {
+            for x in bounds.x..bounds.right() {
+                if let Some(style) = self.over(x, y, style) {
+                    self.grid.fill(GridRect::new(x, y, 1, 1), style);
+                }
+            }
+        }
+    }
+
+    /// `color`'s alpha once this widget's opacity is taken into it.
+    fn alpha(&self, color: Color) -> u8 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "alpha × opacity in 0..=1 stays in 0..=255"
+        )]
+        let alpha = (f32::from(color.alpha) * self.opacity).round().clamp(0.0, 255.0) as u8;
+        alpha
+    }
+
+    /// `color` as a cell can show it, which has no alpha: mixed with the
+    /// background it lies on, and full where nobody knows that one. `None`
+    /// is nothing to draw.
+    fn mixed(&self, color: Color, beneath: Option<Color>) -> Option<Color> {
+        let Color { red, green, blue, .. } = color;
+        match (self.alpha(color), beneath) {
+            (0, _) => None,
+            (alpha, Some(beneath)) => Some(blend(Color::rgba(red, green, blue, alpha), beneath)),
+            (_, None) => Some(Color::rgb(red, green, blue)),
+        }
     }
 
     /// The background at a cell, or at the nearest one that shows of this
@@ -130,10 +171,19 @@ impl<'a> Painter<'a> {
         self.grid.get(x, y).and_then(|cell| cell.style.bg)
     }
 
-    /// `style` over what is at a cell: its background is kept when `style`
-    /// has none.
-    fn over(&self, x: i32, y: i32, style: CellStyle) -> CellStyle {
-        if style.bg.is_some() { style } else { style.bg(self.beneath(x, y)) }
+    /// `style` over what is at a cell, whose background is kept when `style`
+    /// has none, or `None` when that draws nothing: its foreground is
+    /// [`Self::mixed`] with the background. The terminal's own foreground
+    /// cannot be, so one that is less than half there is faint.
+    fn over(&self, x: i32, y: i32, style: CellStyle) -> Option<CellStyle> {
+        let style = if style.bg.is_some() { style } else { style.bg(self.beneath(x, y)) };
+        let beneath = style.bg.or(self.background);
+        let foreground = match style.fg {
+            Some(color) => Some(self.mixed(color, beneath)?),
+            None => None,
+        };
+        let faint = self.opacity < 0.5 && (foreground.is_none() || beneath.is_none());
+        Some(style.fg(foreground).attrs(if faint { Attrs::DIM } else { Attrs::NONE }))
     }
 
     /// Lays `bg` over `rect`, keeping the text there.
@@ -142,12 +192,11 @@ impl<'a> Painter<'a> {
         let bounds = rect.intersect(&self.clip);
         for y in bounds.y..bounds.bottom() {
             for x in bounds.x..bounds.right() {
-                let color = match (bg.alpha, self.beneath(x, y).or(self.background)) {
-                    (255, _) => bg,
-                    (_, Some(beneath)) => blend(bg, beneath),
-                    (alpha, None) if alpha >= 128 => Color::rgb(bg.red, bg.green, bg.blue),
-                    _ => continue,
-                };
+                let beneath = self.beneath(x, y).or(self.background);
+                if beneath.is_none() && self.alpha(bg) < 128 {
+                    continue;
+                }
+                let Some(color) = self.mixed(bg, beneath) else { continue };
                 self.grid.restyle(GridRect::new(x, y, 1, 1), |style| style.bg(Some(color)));
             }
         }
@@ -159,10 +208,7 @@ impl<'a> Painter<'a> {
             return;
         }
         let (left, top, right, bottom) = (rect.x, rect.y, rect.right() - 1, rect.bottom() - 1);
-        let mut put = |x: i32, y: i32, glyph: &str| {
-            let style = self.over(x, y, style);
-            self.print(x, y, glyph, style);
-        };
+        let mut put = |x: i32, y: i32, glyph: &str| self.print(x, y, glyph, style);
         for x in left + 1..right {
             put(x, top, "─");
             put(x, bottom, "─");
@@ -234,9 +280,6 @@ fn style_of(
     if node.disabled {
         attrs = attrs.with(Attrs::DIM);
     }
-    if model.opacity(node.id) < 0.5 {
-        attrs = attrs.with(Attrs::DIM);
-    }
     (CellStyle { fg, bg, attrs }, border)
 }
 
@@ -253,17 +296,18 @@ pub fn paint_window(
     // visited — not the tree (L3-F30); the terminal diff then writes only
     // the cells that changed.
     let ids = model.on_screen();
-    let mut known: HashMap<NodeId, bool> = HashMap::new();
+    let mut known = HashMap::new();
     let mut scrollers = Vec::new();
     for id in ids {
-        if !model.shown(id, &mut known) {
+        let opacity = model.shown_opacity(id, &mut known);
+        if opacity <= 0.0 {
             continue;
         }
         let Some(node) = model.get(id).cloned() else { continue };
         if node.draws_scroll_bar() {
-            scrollers.push(node.clone());
+            scrollers.push((node.clone(), opacity));
         }
-        let mut to = Painter::new(grid, node.visible_cells, context);
+        let mut to = Painter::new(grid, node.visible_cells, context, opacity);
         // On the grid, too: a node can reach past the window.
         let shown = to.clip;
         let spot = paint_node(model, &mut to, &node, context);
@@ -287,8 +331,9 @@ pub fn paint_window(
         }
     }
     // Scroll bars stand beside the content they scroll, over a border.
-    for node in &scrollers {
-        draw_scrollbar(&mut Painter::new(grid, node.visible_cells, context), node, context.mapping);
+    for (node, opacity) in &scrollers {
+        let mut to = Painter::new(grid, node.visible_cells, context, *opacity);
+        draw_scrollbar(&mut to, node, context.mapping);
     }
     // An open select's list is drawn over everything else.
     if let Some(focused) = model.focused() {
@@ -347,8 +392,7 @@ fn draw_scrollbar(to: &mut Painter<'_>, node: &RealizedNode, mapping: GridMappin
         } else {
             ("│", Attrs::DIM)
         };
-        let style = to.over(column, y, CellStyle::DEFAULT.attrs(attrs));
-        to.print(column, y, glyph, style);
+        to.print(column, y, glyph, CellStyle::DEFAULT.attrs(attrs));
     }
 }
 
@@ -428,7 +472,7 @@ fn paint_popup(
 ) -> Option<CursorSpot> {
     let Some(Control::Select { options, selected }) = &node.control else { return None };
     let frame = popup_frame(node, options, grid.bounds(), context.width);
-    let mut to = Painter::new(grid, frame, context);
+    let mut to = Painter::new(grid, frame, context, 1.0);
     to.fill(frame, CellStyle::DEFAULT.bg(context.background));
     to.frame(frame, CellStyle::DEFAULT);
     let rows = usize::try_from(frame.height - 2).unwrap_or(0);
@@ -461,7 +505,7 @@ pub fn paint_overlay(
     context: &PaintContext<'_>,
 ) {
     let clip = grid.bounds();
-    let _ = rasterize(list, clip, context.mapping, &mut Painter::new(grid, clip, context));
+    let _ = rasterize(list, clip, context.mapping, &mut Painter::new(grid, clip, context, 1.0));
 }
 
 impl RasterTarget for Painter<'_> {
@@ -470,33 +514,34 @@ impl RasterTarget for Painter<'_> {
     }
 
     fn fill(&mut self, x: i32, y: i32, color: Color) {
-        let color = match self.beneath(x, y).or(self.background) {
-            Some(beneath) if color.alpha < 255 => blend(color, beneath),
-            _ => Color::rgb(color.red, color.green, color.blue),
-        };
-        Painter::fill(self, GridRect::new(x, y, 1, 1), CellStyle::DEFAULT.bg(Some(color)));
-    }
-
-    fn stroke(&mut self, x: i32, y: i32, edges: Edges, color: Color) {
-        let ink = Color::rgb(color.red, color.green, color.blue);
-        let style = self.over(x, y, CellStyle::DEFAULT.fg(Some(ink)));
-        self.print(x, y, border_glyph(edges), style);
-    }
-
-    fn text(&mut self, x: i32, y: i32, text: &str, _rows: f32, color: Color, clip: GridRect) {
-        let ink = Color::rgb(color.red, color.green, color.blue);
-        let clip = clip.intersect(&self.clip);
-        let mut column = x;
-        for grapheme in crate::width::graphemes(text) {
-            let style = self.over(column, y, CellStyle::DEFAULT.fg(Some(ink)));
-            column += self.grid.print(column, y, grapheme, style, clip, self.width);
+        if let Some(color) = self.mixed(color, self.beneath(x, y).or(self.background)) {
+            Painter::fill(self, GridRect::new(x, y, 1, 1), CellStyle::DEFAULT.bg(Some(color)));
         }
     }
 
+    fn stroke(&mut self, x: i32, y: i32, edges: Edges, color: Color) {
+        self.print(x, y, border_glyph(edges), CellStyle::DEFAULT.fg(Some(color)));
+    }
+
+    fn text(&mut self, x: i32, y: i32, text: &str, _rows: f32, color: Color, clip: GridRect) {
+        let whole = self.clip;
+        self.clip = clip.intersect(&whole);
+        self.print(x, y, text, CellStyle::DEFAULT.fg(Some(color)));
+        self.clip = whole;
+    }
+
     fn image(&mut self, x: i32, y: i32, upper: Color, lower: Color) {
-        let beneath = self.beneath(x, y).or(self.background).unwrap_or(Color::rgb(0, 0, 0));
-        let (upper, lower) = (blend(upper, beneath), blend(lower, beneath));
-        self.print(x, y, "▀", CellStyle::DEFAULT.fg(Some(upper)).bg(Some(lower)));
+        let own = self.beneath(x, y);
+        let beneath = own.or(self.background);
+        // A half with nothing to draw leaves the cell's background.
+        let (glyph, ink, ground) = match (self.mixed(upper, beneath), self.mixed(lower, beneath)) {
+            (Some(upper), Some(lower)) => ("▀", upper, Some(lower)),
+            (Some(upper), None) => ("▀", upper, own),
+            (None, Some(lower)) => ("▄", lower, own),
+            (None, None) => return,
+        };
+        let style = CellStyle::DEFAULT.fg(Some(ink)).bg(ground);
+        self.grid.print(x, y, glyph, style, self.clip, self.width);
     }
 }
 
@@ -515,6 +560,8 @@ fn paint_node(
     let rtl = node.direction == LayoutDirection::Rtl;
     let focused = model.focused() == Some(node.id);
     to.tint(rect, style.bg);
+    // What is drawn now lies on that.
+    let style = style.bg(None);
     match node.kind {
         NodeKind::Column | NodeKind::Row | NodeKind::Canvas | NodeKind::Surface => {
             if let Some(border) = border {
@@ -532,7 +579,6 @@ fn paint_node(
             let columns = usize::try_from(rect.width.max(1)).unwrap_or(1);
             for (row, line) in context.width.wrap(&text, columns).iter().enumerate() {
                 let y = rect.y + i32::try_from(row).unwrap_or(0);
-                let style = to.over(rect.x, y, style);
                 let used = i32::try_from(context.width.of(line)).unwrap_or(0);
                 to.print(if rtl { rect.right() - used } else { rect.x }, y, line, style);
             }
@@ -543,7 +589,7 @@ fn paint_node(
             let y = rect.y + (rect.height - 1) / 2;
             let inner = usize::try_from((rect.width - 4).max(0)).unwrap_or(0);
             let (label, used) = context.width.truncate(&text, inner);
-            let mut look = to.over(rect.x, y, style);
+            let mut look = style;
             if focused {
                 look = look.attrs(Attrs::REVERSE);
             }
@@ -577,7 +623,7 @@ fn paint_node(
                 context.width,
             );
             model.widget_mut(node.id).edit.scroll = widget.edit.scroll;
-            let look = to.over(rect.x, y, style).attrs(Attrs::UNDERLINE);
+            let look = style.attrs(Attrs::UNDERLINE);
             to.fill(GridRect::new(rect.x, y, rect.width, 1), look);
             draw_field_line(
                 to,
@@ -605,7 +651,7 @@ fn paint_node(
             let spans = tab_spans(tabs.labels(), context.width);
             let mut spot = None;
             for (index, (label, (start, _))) in tabs.labels().iter().zip(&spans).enumerate() {
-                let mut look = to.over(rect.x + start, y, style);
+                let mut look = style;
                 if index == tabs.selected() {
                     look = look.attrs(Attrs::REVERSE);
                     if focused {
@@ -694,13 +740,11 @@ fn paint_marked(
     let first = rect.y + (rect.height - high).max(0) / 2;
     let focus = |look: CellStyle| if focused { look.attrs(Attrs::REVERSE) } else { look };
     for (y, line) in (first..).zip(&lines) {
-        let base = to.over(rect.x, y, style);
-        let look = if mark.is_empty() { focus(base.attrs(Attrs::UNDERLINE)) } else { base };
+        let look = if mark.is_empty() { focus(style.attrs(Attrs::UNDERLINE)) } else { style };
         to.print(rect.x + beside, y, line, look);
     }
     if !mark.is_empty() {
-        let base = to.over(rect.x, first, style);
-        to.print(rect.x, first, mark, focus(base));
+        to.print(rect.x, first, mark, focus(style));
     }
     CursorSpot { x: rect.x + i32::from(!mark.is_empty()), y: first, visible: false }
 }
@@ -720,7 +764,7 @@ fn paint_control(
         return Some(paint_marked(to, rect, control, text, style, focused, context));
     }
     let y = rect.y + (rect.height - 1) / 2;
-    let base = to.over(rect.x, y, style);
+    let base = style;
     let focus = |look: CellStyle| if focused { look.attrs(Attrs::REVERSE) } else { look };
     let spot = |x: i32| Some(CursorSpot { x, y, visible: false });
     match control {
@@ -791,7 +835,7 @@ fn paint_control(
             let mut cursor_spot = spot(rect.x);
             for (row, index) in (first..items.len()).take(rows).enumerate() {
                 let y = rect.y + i32::try_from(row).unwrap_or(0);
-                let mut look = to.over(rect.x, y, style);
+                let mut look = style;
                 if Some(index) == *selected {
                     look = look.attrs(Attrs::BOLD);
                 }
@@ -816,12 +860,7 @@ fn paint_control(
                 for row in 0..rows_i {
                     let glyph =
                         if row >= position && row < position + thumb { "█" } else { "│" };
-                    to.print(
-                        rect.right() - 1,
-                        rect.y + row,
-                        glyph,
-                        to.over(rect.right() - 1, rect.y + row, CellStyle::DEFAULT),
-                    );
+                    to.print(rect.right() - 1, rect.y + row, glyph, CellStyle::DEFAULT);
                 }
             }
             cursor_spot
@@ -873,7 +912,7 @@ fn paint_control(
             let (caret_x, caret_y) =
                 reveal(&value, &mut widget.edit, columns, rows, true, context.width);
             *model.widget_mut(node.id) = widget;
-            let look = to.over(rect.x, rect.y, style);
+            let look = style;
             let lines = visual_lines(&value, columns, context.width, true);
             for (row, line) in lines.iter().skip(widget.edit.scroll).take(rows).enumerate() {
                 let y = rect.y + i32::try_from(row).unwrap_or(0);

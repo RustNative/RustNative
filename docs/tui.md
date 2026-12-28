@@ -186,10 +186,10 @@ the terminal it runs in, light or dark. `rustnative_style::TUI`:
 
 | Property | Answer |
 |---|---|
-| `color`, `background-color` | approximated: the terminal's colour depth (below); translucent colours blended over what is beneath |
+| `color`, `background-color` | approximated: the terminal's colour depth (below); a cell has no alpha, so a translucent colour is mixed with the cell's background, or the terminal's own where it said which (OSC 11). Where nobody knows it, text and drawings are full, and a box's background is full from one half and left out below. Alpha 0 draws nothing and leaves what is there |
 | `border-color` | approximated: box drawing on the box's edge cells |
 | `font-weight` | approximated: 600 and above bold, 300 and below faint |
-| `opacity` | approximated: 0 draws nothing, below one half faint, otherwise opaque |
+| `opacity` | approximated: a node's and its parents' are taken into each colour's alpha (above); 0 draws nothing. Text in the terminal's own colour, or over a background nobody knows, is faint below one half and otherwise opaque. A node does not fade as one: a box and the text on it are mixed each by itself, so the text nears the box's colour and not what lies beneath (at one half, white on blue over black is `(128,128,178)`, not `(128,128,128)`) |
 | `overflow`, `display`, and every layout property | realized |
 | `border-radius`, `font-size`, `font-family`, `box-shadow` | unavailable — a cell has none of them; declaring one for a `tui` target (`[style] targets = ["tui"]`) is a build error naming `rustnative_style::TUI` |
 
@@ -309,7 +309,8 @@ Autowrap is off while the session runs, so writing the last column never
 scrolls.
 
 Animations run on the core's `Timeline`: opacity and colours animate (an
-opacity transition goes faint below one half and disappears at zero);
+opacity transition mixes the colours that can be, turns the others faint below
+one half, and disappears at zero);
 position and size move in one step, since a cell cannot move by less than
 itself. Under reduced motion, transitions jump and an unknown progress bar
 stands still.

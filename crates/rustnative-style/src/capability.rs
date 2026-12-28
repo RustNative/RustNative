@@ -196,7 +196,8 @@ table!(TUI, "terminal", [
     Foreground => StyleSupport::Approximated(
         "the terminal's colour depth, detected rather than assumed: true colour exactly, otherwise the nearest \
          colour of the 256- or 16-colour palette; none at all under `NO_COLOR`. A colour equal to the default \
-         theme's is the terminal's own default colour"
+         theme's is the terminal's own default colour. A translucent one is mixed with the cell's background \
+         where that is known, and drawn full where it is not; a transparent one draws nothing"
     ),
     Background => StyleSupport::Approximated(
         "as `color`: the cells' background at the terminal's colour depth; translucent colours are blended over \
@@ -219,8 +220,9 @@ table!(TUI, "terminal", [
     Shadow => StyleSupport::Unavailable("a character cell casts no shadow, and drawing one would fake a window"),
     Overflow => StyleSupport::Realized,
     Opacity => StyleSupport::Approximated(
-        "zero draws nothing; below one half the content is faint (SGR 2); otherwise it is opaque — a cell has \
-         no partial transparency"
+        "taken into the alpha of each colour, the parents' opacity included, and zero draws nothing. The \
+         terminal's own colours, and a colour over a background nobody knows, cannot be mixed: below one half \
+         they are faint (SGR 2), otherwise opaque"
     ),
     Display => StyleSupport::Realized,
 ]);

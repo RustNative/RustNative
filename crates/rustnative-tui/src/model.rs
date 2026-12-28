@@ -915,20 +915,24 @@ impl TuiModel {
     /// anywhere, is its `visible_cells`.
     #[must_use]
     pub fn is_shown(&self, id: NodeId) -> bool {
-        self.shown(id, &mut HashMap::new())
+        self.shown_opacity(id, &mut HashMap::new()) > 0.0
     }
 
-    /// [`Self::is_shown`] for many nodes: each ancestor is asked once, and
-    /// the answers are kept in `known`.
-    pub(crate) fn shown(&self, id: NodeId, known: &mut HashMap<NodeId, bool>) -> bool {
+    /// The opacity node `id` is drawn with, its parents' included: 0 when it
+    /// is not shown ([`Self::is_shown`]). For many nodes: each ancestor is
+    /// asked once, and the answers are kept in `known`.
+    pub(crate) fn shown_opacity(&self, id: NodeId, known: &mut HashMap<NodeId, f32>) -> f32 {
         if let Some(answer) = known.get(&id) {
             return *answer;
         }
-        let Some(node) = self.nodes.get(&id) else { return false };
+        let Some(node) = self.nodes.get(&id) else { return 0.0 };
         rustnative_core::perf::visit(1);
-        let answer = !node.hidden
-            && self.opacity(id) > 0.0
-            && node.parent.is_none_or(|parent| self.shown(parent, known));
+        let own = if node.hidden { 0.0 } else { self.opacity(id) };
+        let answer = if own > 0.0 {
+            own * node.parent.map_or(1.0, |parent| self.shown_opacity(parent, known))
+        } else {
+            0.0
+        };
         known.insert(id, answer);
         answer
     }
@@ -986,7 +990,9 @@ impl TuiModel {
             .rev()
             .filter_map(|id| self.nodes.get(&id))
             .inspect(|_| rustnative_core::perf::visit(1))
-            .find(|node| node.visible_cells.contains(x, y) && self.shown(node.id, &mut known))
+            .find(|node| {
+                node.visible_cells.contains(x, y) && self.shown_opacity(node.id, &mut known) > 0.0
+            })
             .map(|node| node.id)
     }
 
