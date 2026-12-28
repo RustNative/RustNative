@@ -341,6 +341,8 @@ const TESTS: &[(&str, Test)] = &[
         "surfaces::a_constrained_job_runs_through_job_scheduler",
         surfaces::a_constrained_job_runs_through_job_scheduler,
     ),
+    ("surfaces::a_stopped_job_ends_before_it_runs_again", surfaces::a_stopped_job_ends_before_it_runs_again),
+    ("surfaces::a_job_that_panics_is_tried_again", surfaces::a_job_that_panics_is_tried_again),
     (
         "conformance::a_node_s_cursor_is_its_view_s_pointer_icon",
         conformance::a_node_s_cursor_is_its_view_s_pointer_icon,

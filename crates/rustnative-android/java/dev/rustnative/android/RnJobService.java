@@ -7,6 +7,7 @@ import android.app.job.JobService;
 import android.content.ComponentName;
 import android.content.Context;
 import android.os.PersistableBundle;
+import android.util.SparseArray;
 
 /**
  * Constrained background work (`AndroidWork`): `JobScheduler` runs a job
@@ -51,22 +52,76 @@ public class RnJobService extends JobService {
         return scheduler != null && scheduler.getPendingJob(id) != null;
     }
 
-    @Override
-    public boolean onStartJob(final JobParameters parameters) {
-        RnBridge.load(this);
-        final String name = parameters.getExtras().getString(NAME);
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                boolean again = RnBridge.nativeRunJob(name == null ? "" : name);
-                jobFinished(parameters, again);
+    /** The last run of each job that has not ended yet, by the job's id. */
+    private static final SparseArray<Run> RUNS = new SparseArray<>();
+
+    /** One run of a job, on a thread of its own. */
+    private static final class Run extends Thread {
+        private final RnJobService service;
+        private final JobParameters parameters;
+        /** The run before this one, while that may still be at work. */
+        private Run before;
+        volatile boolean stopped;
+
+        Run(RnJobService service, JobParameters parameters, Run before) {
+            super("rustnative-job");
+            this.service = service;
+            this.parameters = parameters;
+            this.before = before;
+        }
+
+        @Override
+        public void run() {
+            // A handler that was told to stop may take its time: the same
+            // work is not done twice at once.
+            while (before != null) {
+                try {
+                    before.join();
+                    before = null;
+                } catch (InterruptedException e) {
+                    // Nobody interrupts it but a handler's own doing: wait on.
+                }
             }
-        }, "rustnative-job").start();
+            if (!stopped) {
+                String name = parameters.getExtras().getString(NAME);
+                boolean again = RnBridge.nativeRunJob(name == null ? "" : name);
+                if (!stopped) {
+                    service.jobFinished(parameters, again);
+                }
+            }
+            synchronized (RUNS) {
+                if (RUNS.get(parameters.getJobId()) == this) {
+                    RUNS.remove(parameters.getJobId());
+                }
+            }
+        }
+    }
+
+    /** Whether Android has stopped the job whose handler runs on this thread. */
+    static boolean stopped() {
+        Thread thread = Thread.currentThread();
+        return thread instanceof Run && ((Run) thread).stopped;
+    }
+
+    @Override
+    public boolean onStartJob(JobParameters parameters) {
+        RnBridge.load(this);
+        synchronized (RUNS) {
+            Run run = new Run(this, parameters, RUNS.get(parameters.getJobId()));
+            RUNS.put(parameters.getJobId(), run);
+            run.start();
+        }
         return true;
     }
 
     @Override
     public boolean onStopJob(JobParameters parameters) {
+        synchronized (RUNS) {
+            Run run = RUNS.get(parameters.getJobId());
+            if (run != null) {
+                run.stopped = true;
+            }
+        }
         // The constraints stopped holding: run it again once they hold.
         return true;
     }

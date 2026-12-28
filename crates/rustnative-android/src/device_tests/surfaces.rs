@@ -2,7 +2,7 @@
 //! application sends is read back from the system's own records.
 
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use rustnative_core::surfaces::{
@@ -434,6 +434,74 @@ pub(super) fn a_constrained_job_runs_through_job_scheduler(instrumentation: &Ins
     instrumentation.shell(&format!("cmd jobscheduler run -f {} {}", package(), job_id("suite")));
     wait("the job to run", || RAN.load(Ordering::SeqCst));
     wait("the job to finish", || !AndroidWork::is_pending("suite"));
+}
+
+/// The runs of [`a_stopped_job_ends_before_it_runs_again`]: those begun,
+/// those at work, the most at work at once, and those that saw the stop.
+static BEGUN: AtomicU32 = AtomicU32::new(0);
+static WORKING: AtomicU32 = AtomicU32::new(0);
+static MOST: AtomicU32 = AtomicU32::new(0);
+static STOPPED: AtomicU32 = AtomicU32::new(0);
+
+fn run_now(instrumentation: &Instrumentation, name: &str) {
+    AndroidWork::schedule(name, Constraints { network: true, charging: false, max_delay: None })
+        .expect("scheduled");
+    instrumentation.shell(&run_command(name));
+}
+
+fn run_command(name: &str) -> String {
+    format!("cmd jobscheduler run -f {} {}", package(), job_id(name))
+}
+
+pub(super) fn a_stopped_job_ends_before_it_runs_again(instrumentation: &Instrumentation) {
+    for count in [&BEGUN, &WORKING, &MOST, &STOPPED] {
+        count.store(0, Ordering::SeqCst);
+    }
+    AndroidWork::register("suite.long", || {
+        MOST.fetch_max(WORKING.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+        if BEGUN.fetch_add(1, Ordering::SeqCst) == 0 {
+            // The first run works until it is stopped, and ends its step.
+            let until = Instant::now() + Duration::from_secs(5);
+            while !AndroidWork::is_stopped() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            STOPPED.fetch_add(u32::from(AndroidWork::is_stopped()), Ordering::SeqCst);
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        WORKING.fetch_sub(1, Ordering::SeqCst);
+        false
+    });
+    assert!(!AndroidWork::is_stopped(), "this is no job");
+    run_now(instrumentation, "suite.long");
+    wait("the first run", || BEGUN.load(Ordering::SeqCst) == 1);
+    // Scheduled anew while it runs: Android stops that run.
+    run_now(instrumentation, "suite.long");
+    wait("the second run", || {
+        // Until the stop is through, Android begins no other.
+        instrumentation.shell(&run_command("suite.long"));
+        BEGUN.load(Ordering::SeqCst) == 2
+    });
+    wait("both to end", || WORKING.load(Ordering::SeqCst) == 0);
+    assert_eq!(STOPPED.load(Ordering::SeqCst), 1, "the first run heard that it is stopped");
+    assert_eq!(MOST.load(Ordering::SeqCst), 1, "one run at a time");
+    wait("the job to finish", || !AndroidWork::is_pending("suite.long"));
+}
+
+pub(super) fn a_job_that_panics_is_tried_again(instrumentation: &Instrumentation) {
+    static TRIED: AtomicU32 = AtomicU32::new(0);
+    TRIED.store(0, Ordering::SeqCst);
+    AndroidWork::register("suite.panics", || {
+        assert!(TRIED.fetch_add(1, Ordering::SeqCst) > 0, "the first try fails, as the test wants");
+        false
+    });
+    run_now(instrumentation, "suite.panics");
+    wait("the first try", || TRIED.load(Ordering::SeqCst) == 1);
+    // It is pending again only once Android has heard how the first one went.
+    wait("the second try", || {
+        instrumentation.shell(&run_command("suite.panics"));
+        TRIED.load(Ordering::SeqCst) == 2
+    });
+    wait("the job to finish", || !AndroidWork::is_pending("suite.panics"));
 }
 
 fn package() -> String {
