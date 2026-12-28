@@ -117,12 +117,12 @@ raw_catch = 0
 
 [crates."rustnative-headless"]
 unsafe = 0
-allow = 8
+allow = 9
 allow_bare = 0
 expect_attr = 5
 unwrap = 2
 expect = 4
-panic = 7
+panic = 8
 let_ignore = 15
 raw_catch = 0
 

@@ -241,3 +241,124 @@ fn typing_stops_where_the_field_stops_taking_text() {
     app.type_text(&Query::key("text"), "ab.cd").unwrap();
     assert!(app.find(&Query::text("holds ab.cd")).is_ok());
 }
+
+/// Every control that a key works on, and what the application heard.
+struct Keys {
+    heard: Vec<String>,
+    checked: bool,
+    text: String,
+}
+
+impl Component for Keys {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { heard: Vec::new(), checked: false, text: String::new() }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let link = Control::Link { text: "Help".to_owned() };
+        Node::column(
+            "root",
+            [
+                Node::label("heard", self.heard.join(" ")),
+                Node::checkbox("check", "Check", self.checked),
+                Node::control("switch", Control::Toggle { label: "Switch".into(), on: true }),
+                Node::control("link", link),
+                Node::text_input("line", &self.text),
+                Node::multiline_text("lines", &self.text),
+                Node::slider("slider", 5, 0, 10),
+                Node::tab_bar("tabs", ["One", "Two"], 0, LayoutStyle::default()),
+                Node::button("button", "Button"),
+            ],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        self.heard.push(match event {
+            Event::Toggled { on, .. } => {
+                self.checked = on;
+                format!("toggled:{on}")
+            }
+            Event::Click { .. } => "click".to_owned(),
+            Event::TextChanged { value, .. } => {
+                self.text = value;
+                format!("text:{:?}", self.text)
+            }
+            Event::TextInput { text, .. } => format!("input:{text}"),
+            _ => return,
+        });
+    }
+}
+
+fn keys(focus: &str) -> HeadlessApp {
+    let mut app = HeadlessApp::launch(Window::new("Keys", Size::new(400, 600)), || Keys::new(()));
+    while app.realized().focused() != Some(NodeId::from_key(focus)) {
+        app.tab();
+    }
+    app
+}
+
+/// Space on a focused check box, Enter on a link and a letter in a field did
+/// nothing here, so a test that nothing happens passed.
+#[test]
+fn a_key_does_what_the_focused_control_does_with_it() {
+    use KeyCode::{Backspace, Character, Enter, Space};
+    let cases: [(&str, &[KeyCode], &str); 7] = [
+        ("check", &[Space, Space], "toggled:true toggled:false"),
+        ("switch", &[Space], "toggled:false"),
+        ("link", &[Enter], "click"),
+        ("button", &[Enter, Space], "click click"),
+        ("button", &[Character('A')], "input:a"),
+        (
+            "line",
+            &[Character('a'), Space, Backspace, Enter, Backspace, Backspace],
+            r#"text:"a" text:"a " text:"a" text:"""#,
+        ),
+        ("lines", &[Character('a'), Enter], r#"text:"a" text:"a\n""#),
+    ];
+    for (focus, pressed, heard) in cases {
+        let mut app = keys(focus);
+        for key in pressed {
+            app.press(*key, KeyModifiers::default());
+        }
+        let label = app.find(&Query::key("heard")).unwrap().text.clone();
+        assert_eq!(label.as_deref(), Some(heard), "{focus}: {pressed:?}");
+    }
+    let mut app = keys("line");
+    app.press(Character('a'), KeyModifiers { shift: true, ..KeyModifiers::default() });
+    assert_eq!(app.find(&Query::key("line")).unwrap().text.as_deref(), Some("A"));
+}
+
+/// What the driver does not do, or hosts do differently, fails the test that
+/// asks for it.
+#[test]
+fn a_key_that_is_not_acted_on_is_refused() {
+    use KeyCode::{ArrowRight, Backspace, Character, Enter, Space};
+    let none = KeyModifiers::default();
+    let ctrl = KeyModifiers { ctrl: true, ..none };
+    let shift = KeyModifiers { shift: true, ..none };
+    let cases = [
+        ("check", Enter, none, "press Space"),
+        ("link", Space, none, "press Enter"),
+        ("slider", ArrowRight, none, "use set_value"),
+        ("tabs", ArrowRight, none, "use select_tab"),
+        ("line", Character('v'), ctrl, "use set_text"),
+        ("line", Backspace, ctrl, "use set_text"),
+        ("line", Character('1'), shift, "use type_text"),
+    ];
+    for (focus, key, modifiers, instead) in cases {
+        let mut app = keys(focus);
+        let pressed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.press(key, modifiers);
+        }));
+        let message = pressed.unwrap_err().downcast::<String>().unwrap();
+        assert!(message.contains(instead), "{focus}: {message}");
+    }
+    // What does nothing on a host is no error.
+    for (focus, key) in [("check", Character('x')), ("button", ArrowRight), ("line", ArrowRight)] {
+        keys(focus).press(key, none);
+    }
+}

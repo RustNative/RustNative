@@ -797,21 +797,29 @@ impl HeadlessApp {
     ///
     /// A declared command whose shortcut matches takes the key first.
     /// Tab and Shift+Tab move focus through [`HeadlessTree::tab_order`]
-    /// ([`HeadlessTree::next_focus`]), an arrow key goes from one radio button
-    /// of a container to the next and chooses it, and Enter and Space activate
-    /// a focused button — the host behaviours a native control provides, and which a
-    /// component therefore never implements itself.
+    /// ([`HeadlessTree::next_focus`]). The application hears of any other
+    /// key, and then the focused control does what it does with it on a host,
+    /// which a component therefore never implements itself:
+    ///
+    /// - an arrow key goes from one radio button of a container to the next
+    ///   and chooses it;
+    /// - Enter and Space activate a button, Enter a link, and Space a check
+    ///   box, a switch or a radio button;
+    /// - a character, Backspace, and Enter in a field of several lines change
+    ///   a text field, whose caret is always at the end;
+    /// - elsewhere a character arrives as [`Event::TextInput`].
     ///
     /// # Panics
     ///
     /// When a dialog is open over the window: a person's keys go to the
-    /// dialog ([`Self::focus_window`] turns to it).
-    #[allow(clippy::panic, reason = "documented: a key that reaches nothing must fail the test")]
+    /// dialog ([`Self::focus_window`] turns to it). Also when the focused
+    /// control would do something with the key that this driver does not do,
+    /// or that hosts do not agree on; the message names what to call instead.
     pub fn press(&mut self, key: KeyCode, modifiers: KeyModifiers) {
         if let Err(error) = self.reachable() {
-            panic!("{key:?} was not pressed: {error}");
+            not_pressed(key, &error);
         }
-        let focused = self.realized().focused();
+        let (window, focused) = (self.window, self.realized().focused());
         if key == KeyCode::Tab && !modifiers.ctrl && !modifiers.alt {
             if let Some(next) = self.realized().next_focus(modifiers.shift) {
                 self.move_focus(Some(next), false);
@@ -824,28 +832,154 @@ impl HeadlessApp {
             self.settle();
             return;
         }
+        let act = |app: &Self| match app.key_action(focused, key, modifiers) {
+            Ok(event) => event,
+            Err(error) => not_pressed(key, &error),
+        };
+        // Refused before the application hears of the key.
+        act(self);
         self.dispatch(Event::KeyDown { target: focused, key, modifiers });
-        // Not behind a dialog that the component opened on this key.
-        let radio = focused.filter(|_| !self.app.has_dialog(self.window));
-        let tree = self.realized();
-        let next = radio.and_then(|radio| tree.next_radio(radio, key, modifiers));
-        if let Some(next) = next {
-            self.move_focus(Some(next), false);
-            self.dispatch(Event::Toggled { target: next, on: true });
-        }
-        if matches!(key, KeyCode::Enter | KeyCode::Space) {
-            if let Some(target) = focused {
-                if self
-                    .realized()
-                    .get(target)
-                    .is_some_and(|node| node.kind == NodeKind::Button && node.is_interactable())
-                {
-                    self.dispatch(Event::Click { target });
+        // Nothing behind a dialog that the component opened on this key.
+        if self.window == window && self.reachable().is_ok() {
+            let tree = self.realized();
+            // From a radio button that the component hid the arrow still goes
+            // on, though the keyboard has left it.
+            let next = focused.and_then(|radio| tree.next_radio(radio, key, modifiers));
+            if let Some(next) = next {
+                self.move_focus(Some(next), false);
+                self.dispatch(Event::Toggled { target: next, on: true });
+            } else if tree.focused() == focused {
+                match act(self) {
+                    Some(Event::TextChanged { target, value }) => self.edit(target, value),
+                    Some(event) => self.dispatch(event),
+                    None => {}
                 }
             }
         }
         let focused = self.realized().focused();
         self.dispatch(Event::KeyUp { target: focused, key, modifiers });
+    }
+
+    /// What the control `target`, which has the keyboard, does with `key`.
+    fn key_action(
+        &self,
+        target: Option<NodeId>,
+        key: KeyCode,
+        modifiers: KeyModifiers,
+    ) -> Result<Option<Event>, QueryError> {
+        use KeyCode::{
+            ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Character, End, Enter, Home, PageDown,
+            PageUp, Space,
+        };
+        use rustnative_core::Control;
+        let held = modifiers.ctrl || modifiers.alt || modifiers.meta;
+        let text = match key {
+            _ if held => None,
+            Space => Some(" ".to_owned()),
+            // Hosts report a letter's key in either case.
+            Character(c) if modifiers.shift => Some(c.to_uppercase().collect()),
+            Character(c) => Some(c.to_lowercase().collect()),
+            _ => None,
+        };
+        let typed = |target| text.clone().map(|text| Event::TextInput { target, text });
+        let node = target.and_then(|id| self.realized().get(id));
+        let Some(node) = node.filter(|node| !node.disabled && !node.hidden) else {
+            return Ok(typed(target));
+        };
+        let refuse = |why: &str| Err(not_interactable(node, why));
+        let target = node.id;
+        if is_text_field(node) {
+            return self.key_in_field(node, key, modifiers, text);
+        }
+        let operates = !held
+            && matches!(
+                key,
+                ArrowLeft
+                    | ArrowRight
+                    | ArrowUp
+                    | ArrowDown
+                    | Home
+                    | End
+                    | PageUp
+                    | PageDown
+                    | Space
+                    | Enter
+                    | Character(_)
+            );
+        Ok(match (node.kind, &node.control) {
+            (NodeKind::Button, _) if matches!(key, Enter | Space) => Some(Event::Click { target }),
+            (NodeKind::TabBar, _) if operates && text.is_none() && key != Enter => {
+                return refuse("the driver does not move among tabs by key (use select_tab)");
+            }
+            (_, Some(Control::Link { .. })) if key == Enter => Some(Event::Click { target }),
+            (_, Some(Control::Link { .. })) if key == Space => {
+                return refuse("not every host follows a link on Space (press Enter)");
+            }
+            (_, Some(control)) if toggled(control).is_some() => match key {
+                Space => toggled(control).map(|on| Event::Toggled { target, on }),
+                Enter => return refuse("not every host changes it on Enter (press Space)"),
+                _ => None,
+            },
+            (
+                _,
+                Some(
+                    Control::Slider { .. }
+                    | Control::Spinner { .. }
+                    | Control::Select { .. }
+                    | Control::ListBox { .. }
+                    | Control::DatePicker { .. },
+                ),
+            ) => {
+                if operates {
+                    return refuse(
+                        "the driver does not operate it by key (use set_value, choose, or \
+                         pick_date)",
+                    );
+                }
+                None
+            }
+            _ => typed(Some(target)),
+        })
+    }
+
+    /// What `key`, which types `text`, does in the text field `node`.
+    fn key_in_field(
+        &self,
+        node: &crate::tree::RealizedNode,
+        key: KeyCode,
+        modifiers: KeyModifiers,
+        text: Option<String>,
+    ) -> Result<Option<Event>, QueryError> {
+        let refuse = |why: &str| Err(not_interactable(node, why));
+        let command = modifiers.ctrl || modifiers.meta;
+        let mut value = self.field_text(node.id);
+        match key {
+            KeyCode::Character(c) if modifiers.shift && !c.is_alphabetic() => {
+                return refuse(
+                    "what Shift makes of this key is the keyboard layout's to say (use type_text)",
+                );
+            }
+            KeyCode::Character(c) if command && "axvyz".contains(c.to_ascii_lowercase()) => {
+                return refuse(
+                    "the driver has no selection, clipboard or undo in a field (use set_text)",
+                );
+            }
+            KeyCode::Backspace if modifiers.ctrl || modifiers.alt || modifiers.meta => {
+                return refuse("the driver deletes single characters (use set_text)");
+            }
+            // What a person counts as one character can be several.
+            KeyCode::Backspace if !value.is_ascii() => {
+                return refuse("the driver deletes from plain ASCII only (use set_text)");
+            }
+            KeyCode::Backspace if value.is_empty() => return Ok(None),
+            KeyCode::Backspace => drop(value.pop()),
+            KeyCode::Enter if node.kind != NodeKind::TextInput => value.push('\n'),
+            _ => match text {
+                Some(text) => value.push_str(&text),
+                None => return Ok(None),
+            },
+        }
+        Ok(Some(Event::TextChanged { target: node.id, value }))
     }
 
     /// Presses Tab.
@@ -1474,6 +1608,16 @@ impl Drop for HeadlessApp {
 fn is_text_field(node: &crate::tree::RealizedNode) -> bool {
     node.kind == NodeKind::TextInput
         || matches!(node.control, Some(rustnative_core::Control::MultilineText { .. }))
+}
+
+/// Ends a test whose `key` a person could not have pressed, or that nothing
+/// here would act on.
+#[allow(
+    clippy::panic,
+    reason = "documented at `HeadlessApp::press`: such a key must fail the test"
+)]
+fn not_pressed(key: KeyCode, error: &QueryError) -> ! {
+    panic!("{key:?} was not pressed: {error}")
 }
 
 fn not_interactable(node: &crate::tree::RealizedNode, reason: &str) -> QueryError {
