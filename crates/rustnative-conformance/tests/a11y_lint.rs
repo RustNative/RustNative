@@ -664,12 +664,13 @@ fn every_collection_can_be_announced_in_every_state() {
     states::<TreeView>(
         "TreeView",
         [
-            ("empty", TreeViewProps { label: "Files".into(), items: vec![] }),
+            ("empty", TreeViewProps { label: "Files".into(), ..TreeViewProps::default() }),
             (
                 "filled",
                 TreeViewProps {
                     label: "Files".into(),
                     items: vec![item("src", None), item("lib.rs", Some("src"))],
+                    ..TreeViewProps::default()
                 },
             ),
         ],

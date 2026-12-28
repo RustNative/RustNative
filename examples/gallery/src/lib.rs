@@ -34,6 +34,8 @@ pub struct Gallery {
     size: Store<usize>,
     sort: Store<Option<(usize, bool)>>,
     toast: Store<Option<String>>,
+    file: Store<Option<String>>,
+    opened: Store<Option<String>>,
 }
 
 impl Gallery {
@@ -100,6 +102,8 @@ impl Gallery {
                         label: "lib.rs".into(),
                     },
                 ],
+                selected: self.file.clone(),
+                activated: self.opened.clone(),
             },
             TreeView::new,
         );
@@ -162,6 +166,8 @@ impl Component for Gallery {
             size: Store::new("gallery.size", 0),
             sort: Store::new("gallery.sort", None),
             toast: Store::new("gallery.toast", None),
+            file: Store::new("gallery.file", None),
+            opened: Store::new("gallery.opened", None),
         }
     }
     fn props(&self) -> &() {

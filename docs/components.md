@@ -89,6 +89,20 @@ tree's item and moves on in a grid, the tabs, and a date. The library's
 components pass the environment's `LAYOUT_DIRECTION`. A `Chart` draws its
 categories from left to right in every layout, and its arrows follow the plot.
 
+## Choosing in a tree
+
+`TreeView` writes two stores. `selected` is the id of the item the arrows or a
+click last reached; set it, and the tree goes there and opens what the item is
+in. `activated` is the id of the item chosen by Enter, or by a click on an item
+without children, and an application opens that one:
+
+```rust
+let opened = self.opened.clone();
+let (file, _) = context.select(&self.opened, move |file| (file.clone(), opened.version()));
+```
+
+The version is there because the same item can be chosen twice.
+
 ## Adaptive navigation and the command palette
 
 `AdaptiveNavigation` picks its form from the window's size class
@@ -350,6 +364,11 @@ renders every script (`TextProfile::full()`).
 
 - The store bound to a `ListView` becomes `None` when the item it names is gone.
   While the list has no items it stays, as they may still be loading.
+- `TreeViewProps` has the stores `selected` and `activated`: a struct literal
+  without `..Default::default()` needs them, and one with it makes new ones each
+  time, so an application that reads them keeps its own. A row is shown selected
+  only once it is; the first one used to be from the start. `TreeNav::toggle` on
+  an item without children does nothing; a click is `TreeNav::click`.
 - `ListSelection::key`, `TreeNav::key`, `GridNav::key`, and `DateEntry::key`
   take `rtl: bool` last, as `TabsBehaviour::key` does.
 

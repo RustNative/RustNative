@@ -338,11 +338,61 @@ impl TreeNav {
         self.items = items;
     }
 
-    /// Expands or collapses `id`.
+    /// Expands or collapses `id`; an item with no children has nothing to
+    /// expand. What was focused below an item that closes hands the focus to
+    /// it.
     pub fn toggle(&mut self, id: &str) {
-        if !self.expanded.remove(id) {
+        if self.expanded.remove(id) {
+            let focused = self.focused.as_deref();
+            if focused.is_some_and(|focused| self.above(focused).contains(&id)) {
+                self.focused = Some(id.to_owned());
+            }
+        } else if self.has_children(id) {
             self.expanded.insert(id.to_owned());
         }
+    }
+
+    /// Focuses `id`, and expands what it is in so that it shows. Whether
+    /// there is such an item.
+    pub fn focus(&mut self, id: &str) -> bool {
+        if !self.items.iter().any(|item| item.id == id) {
+            return false;
+        }
+        let above = self.above(id).into_iter().map(str::to_owned).collect::<Vec<_>>();
+        self.expanded.extend(above);
+        self.focused = Some(id.to_owned());
+        true
+    }
+
+    /// Handles a click on `id`: it takes the focus, as the next arrow goes on
+    /// from there. An item with children opens or closes, one without is
+    /// activated.
+    pub fn click(&mut self, id: &str) -> Outcome {
+        if !self.focus(id) {
+            return Outcome::Ignored;
+        }
+        if !self.has_children(id) {
+            return Outcome::Activated;
+        }
+        self.toggle(id);
+        if self.expanded.contains(id) { Outcome::Opened } else { Outcome::Closed }
+    }
+
+    /// The ids of the items `id` is in, the nearest first.
+    fn above(&self, id: &str) -> Vec<&str> {
+        let parents = self
+            .items
+            .iter()
+            .filter_map(|item| Some((item.id.as_str(), item.parent.as_deref()?)))
+            .collect::<std::collections::HashMap<_, _>>();
+        let mut above = Vec::new();
+        let mut at = id;
+        // Items can name each other as parents: each is gone through once.
+        while let Some(parent) = parents.get(at).copied().filter(|up| !above.contains(up)) {
+            above.push(parent);
+            at = parent;
+        }
+        above
     }
 
     fn has_children(&self, id: &str) -> bool {
@@ -837,6 +887,53 @@ mod tests {
         tree.key(KeyCode::ArrowLeft, false);
         assert_eq!(tree.focused(), Some("src"));
         assert_eq!(tree.key(KeyCode::ArrowLeft, false), Outcome::Closed);
+    }
+
+    // A click left the focus where it was, so the next arrow went on from
+    // there; and it "opened" a file, which Left then had to close first.
+    #[test]
+    fn a_click_in_a_tree_moves_the_focus() {
+        let item = |id: &str, parent: Option<&str>| TreeItem {
+            id: id.into(),
+            parent: parent.map(Into::into),
+            label: id.into(),
+        };
+        let mut tree = TreeNav::new(vec![
+            item("src", None),
+            item("bin", Some("src")),
+            item("main", Some("bin")),
+            item("README", None),
+        ]);
+        assert_eq!(tree.click("README"), Outcome::Activated);
+        assert!(tree.expanded().is_empty(), "it has nothing to open");
+        tree.key(KeyCode::ArrowUp, false);
+        assert_eq!(tree.focused(), Some("src"));
+
+        assert!(tree.focus("main"));
+        assert_eq!(tree.visible().len(), 4, "what it is in opened");
+        tree.key(KeyCode::ArrowLeft, false);
+        assert_eq!(tree.focused(), Some("bin"));
+        tree.focus("main");
+        tree.toggle("src");
+        assert_eq!(tree.focused(), Some("src"), "a hidden item keeps no focus");
+        assert_eq!(tree.click("src"), Outcome::Opened);
+        assert_eq!(tree.click("src"), Outcome::Closed);
+
+        assert!(!tree.focus("gone"));
+        assert_eq!(tree.click("gone"), Outcome::Ignored);
+    }
+
+    #[test]
+    fn items_that_are_each_others_parents_do_not_hang() {
+        let item = |id: &str, parent: &str| TreeItem {
+            id: id.into(),
+            parent: Some(parent.into()),
+            label: id.into(),
+        };
+        let mut tree = TreeNav::new(vec![item("a", "b"), item("b", "a")]);
+        assert!(tree.focus("a"));
+        tree.toggle("b");
+        assert_eq!(tree.visible(), []);
     }
 
     #[test]

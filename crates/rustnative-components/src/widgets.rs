@@ -12,7 +12,7 @@
 //! Every style is written against the semantic role tokens
 //! (`components.css`, `docs/tokens.md`), never against a brand value.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use rustnative_core::environment::keys;
@@ -1324,12 +1324,32 @@ impl Component for DataTable {
 }
 
 /// A tree view.
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct TreeViewProps {
     /// What the tree is of: its accessible name, since it takes focus.
     pub label: String,
     /// The items, parents before children.
     pub items: Vec<TreeItem>,
+    /// The bound selection: the id of the item the arrows or a click last
+    /// reached, `None` before that and when it is gone. Written by the
+    /// application, it moves the tree there and opens what the item is in.
+    pub selected: Store<Option<String>>,
+    /// The id of the item last activated: by Enter, or by a click on one
+    /// without children. The same item again is another write
+    /// ([`Store::version`]). An application opens the item, and may set it
+    /// back to `None`.
+    pub activated: Store<Option<String>>,
+}
+
+impl Default for TreeViewProps {
+    fn default() -> Self {
+        Self {
+            label: String::new(),
+            items: Vec::new(),
+            selected: store("selection", None),
+            activated: store("activated", None),
+        }
+    }
 }
 
 /// A tree with keyboard navigation ([`TreeNav`]), each visible item a row.
@@ -1338,6 +1358,30 @@ pub struct TreeView {
     props: TreeViewProps,
     nav: TreeNav,
     rtl: bool,
+}
+
+impl TreeView {
+    /// Goes to where the selection is, whoever made it.
+    fn follow(&mut self) {
+        let selected = self.props.selected.get();
+        if let Some(id) = selected.filter(|id| self.nav.focused() != Some(id.as_str())) {
+            self.nav.focus(&id);
+        }
+    }
+
+    /// Tells the application what `outcome` came to.
+    fn tell(&self, outcome: Outcome) {
+        if outcome == Outcome::Ignored {
+            return;
+        }
+        let focused = self.nav.focused().map(str::to_owned);
+        if self.props.selected.read(|selected| *selected != focused) {
+            self.props.selected.set(focused.clone());
+        }
+        if outcome == Outcome::Activated {
+            self.props.activated.set(focused);
+        }
+    }
 }
 
 impl Component for TreeView {
@@ -1356,7 +1400,7 @@ impl Component for TreeView {
         self.props = props;
     }
     fn view(&self) -> Node {
-        let focused = self.nav.focused().map(str::to_owned);
+        let selected = self.props.selected.get();
         let expanded: &BTreeSet<String> = self.nav.expanded();
         let parents = self
             .props
@@ -1364,7 +1408,18 @@ impl Component for TreeView {
             .iter()
             .filter_map(|item| item.parent.as_deref())
             .collect::<BTreeSet<_>>();
-        let rows = self.nav.visible().into_iter().map(|(item, depth)| {
+        let visible = self.nav.visible();
+        // An item's siblings show whenever it does.
+        let mut siblings = HashMap::<Option<&str>, u32>::new();
+        let places = visible
+            .iter()
+            .map(|(item, _)| {
+                let count = siblings.entry(item.parent.as_deref()).or_default();
+                *count += 1;
+                *count
+            })
+            .collect::<Vec<_>>();
+        let rows = visible.into_iter().zip(places).map(|((item, depth), place)| {
             let has_children = parents.contains(item.id.as_str());
             let marker = if !has_children {
                 "  "
@@ -1379,7 +1434,9 @@ impl Component for TreeView {
             let indent = "    ".repeat(depth);
             let mut info = AccessibilityInfo::new(AccessibilityRole::TreeItem)
                 .name(item.label.clone())
-                .selected(focused.as_deref() == Some(item.id.as_str()))
+                .selected(selected.as_deref() == Some(item.id.as_str()))
+                .level(u32::try_from(depth + 1).unwrap_or(u32::MAX))
+                .position_in_set(place, siblings[&item.parent.as_deref()])
                 .focusable(true);
             if has_children {
                 info = info.expanded(expanded.contains(&item.id));
@@ -1396,7 +1453,15 @@ impl Component for TreeView {
     fn update(&mut self, event: Event) {
         match event {
             Event::KeyDown { key, .. } => {
-                self.nav.key(key, self.rtl);
+                self.follow();
+                let arrow = matches!(key, KeyCode::ArrowDown | KeyCode::ArrowUp);
+                // The first arrow selects where the focus is, as in a list.
+                let outcome = if arrow && self.props.selected.read(Option::is_none) {
+                    if self.nav.focused().is_some() { Outcome::Moved } else { Outcome::Ignored }
+                } else {
+                    self.nav.key(key, self.rtl)
+                };
+                self.tell(outcome);
             }
             Event::Click { target } => {
                 // Only shown rows are matched, so a click interns only keys
@@ -1408,7 +1473,8 @@ impl Component for TreeView {
                     .find(|(item, _)| target.is_key(&format!("node-{}", item.id)))
                     .map(|(item, _)| item.id.clone())
                 {
-                    self.nav.toggle(&id);
+                    let outcome = self.nav.click(&id);
+                    self.tell(outcome);
                 }
             }
             _ => {}
@@ -1416,6 +1482,19 @@ impl Component for TreeView {
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
         self.rtl = is_rtl(context);
+        let selected = context.select(&self.props.selected, Clone::clone);
+        self.follow();
+        // The application would read the id of an item that is gone.
+        let gone = selected
+            .as_ref()
+            .is_some_and(|selected| !self.props.items.iter().any(|item| item.id == *selected));
+        let store = self.props.selected.clone();
+        context.effect("selection", (selected.clone(), gone), move |_| {
+            if gone && store.read(|now| *now == selected) {
+                store.set(None);
+            }
+            Box::new(|| {})
+        });
         self.view()
     }
 }

@@ -44,6 +44,8 @@ struct Stores {
     sort: Store<Option<(usize, bool)>>,
     toast: Store<Option<String>>,
     palette: Store<String>,
+    file: Store<Option<String>>,
+    opened: Store<Option<String>>,
 }
 
 fn stores() -> Stores {
@@ -138,6 +140,8 @@ impl Component for Gallery {
                         label: "main.rs".into(),
                     },
                 ],
+                selected: s.file,
+                activated: s.opened,
             },
             TreeView::new,
         );
@@ -196,6 +200,8 @@ fn launch() -> HeadlessApp {
             sort: Store::new("sort", None),
             toast: Store::new("toast", None),
             palette: Store::new("palette", String::new()),
+            file: Store::new("file", None),
+            opened: Store::new("opened", None),
         });
     });
     INVOKED.with(|invoked| invoked.borrow_mut().clear());
@@ -666,12 +672,14 @@ fn a_tree_view_keeps_what_was_expanded_when_an_item_is_added() {
     let mut tree = TreeView::new(TreeViewProps {
         label: "Files".into(),
         items: vec![item("src", None), item("main", Some("src"))],
+        ..TreeViewProps::default()
     });
     tree.update(Event::Click { target: NodeId::from_key("node-src") });
     assert!(format!("{:?}", tree.view()).contains("main"), "expanded");
     tree.set_props(TreeViewProps {
         label: "Files".into(),
         items: vec![item("src", None), item("main", Some("src")), item("lib", Some("src"))],
+        ..TreeViewProps::default()
     });
     let view = format!("{:?}", tree.view());
     assert!(view.contains("main") && view.contains("lib"), "still expanded: {view}");
@@ -769,6 +777,7 @@ fn a_click_on_an_item_interns_no_key() {
         items: (0..500)
             .map(|id| TreeItem { id: id.to_string(), parent: None, label: String::new() })
             .collect(),
+        ..TreeViewProps::default()
     });
     let (item, node) = (NodeId::from_key("item-499"), NodeId::from_key("node-499"));
     let before = NodeId::interned_keys();
@@ -917,4 +926,53 @@ fn a_tree_opens_towards_its_children_from_right_to_left() {
     press_in(&mut app, "tree", KeyCode::ArrowLeft);
     assert!(app.find(&Query::key("node-main")).is_ok());
     assert_eq!(text(&app, "node-src"), "▾ src");
+}
+
+/// What the tree says of `node`: how deep it is, its place among its
+/// siblings, and whether it is selected.
+fn placed(app: &HeadlessApp, node: &str) -> (Option<u32>, Option<(u32, u32)>, Option<bool>) {
+    let info = &app.find(&Query::key(node)).unwrap().accessibility;
+    (info.stated_level(), info.position(), info.selected_state())
+}
+
+#[test]
+fn a_tree_tells_which_item_was_chosen_and_where_it_is() {
+    let mut app = launch();
+    let Stores { file, opened, .. } = stores();
+    assert_eq!(placed(&app, "node-src"), (Some(1), Some((1, 1)), Some(false)));
+    press_in(&mut app, "tree", KeyCode::ArrowDown);
+    assert_eq!(file.get().as_deref(), Some("src"));
+    press_in(&mut app, "tree", KeyCode::ArrowRight);
+    press_in(&mut app, "tree", KeyCode::ArrowDown);
+    assert_eq!(file.get().as_deref(), Some("main"));
+    assert_eq!(placed(&app, "node-main"), (Some(2), Some((1, 1)), Some(true)));
+    assert_eq!(opened.get(), None, "only moved to");
+    press_in(&mut app, "tree", KeyCode::Enter);
+    assert_eq!(opened.get().as_deref(), Some("main"));
+
+    // Another click on the same file is heard too.
+    let before = opened.version();
+    app.click(&Query::key("node-main")).unwrap();
+    assert_ne!(opened.version(), before);
+    // The mouse and the keyboard go on from each other.
+    app.click(&Query::key("node-src")).unwrap();
+    assert_eq!(file.get().as_deref(), Some("src"));
+    assert!(app.find(&Query::key("node-main")).is_err(), "closed");
+    press_in(&mut app, "tree", KeyCode::ArrowRight);
+    press_in(&mut app, "tree", KeyCode::ArrowRight);
+    assert_eq!(file.get().as_deref(), Some("main"));
+}
+
+#[test]
+fn a_tree_goes_to_the_item_its_application_selects() {
+    let mut app = launch();
+    let file = stores().file;
+    file.set(Some("main".into()));
+    app.settle();
+    assert_eq!(placed(&app, "node-main").2, Some(true), "what it is in opened");
+    press_in(&mut app, "tree", KeyCode::ArrowUp);
+    assert_eq!(file.get().as_deref(), Some("src"));
+    file.set(Some("gone".into()));
+    app.settle();
+    assert_eq!(file.get(), None, "there is no such item");
 }
