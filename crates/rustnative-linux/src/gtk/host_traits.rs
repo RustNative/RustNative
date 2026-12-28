@@ -22,7 +22,7 @@
 //! the desktop's scheme.
 
 use rustnative_core::{
-    Application, ColorScheme, Contrast, HostPalette, Locale, MotionPreference, Scalar, keys,
+    Application, ColorScheme, Contrast, HostPalette, Idioms, Locale, MotionPreference, Scalar, keys,
 };
 
 use crate::desktop::settings::SettingsPortal;
@@ -105,6 +105,7 @@ fn readable_on(color: rustnative_core::Color) -> rustnative_core::Color {
 
 /// Feeds the host's traits into `application`'s environment.
 pub(crate) fn apply(application: &mut Application, traits: &HostTraits) {
+    application.set_environment(&keys::IDIOMS, Idioms::gnome());
     application.set_environment(&keys::COLOR_SCHEME, traits.scheme);
     application.set_environment(&keys::TEXT_SCALE, traits.text_scale);
     application.set_environment(&keys::CONTRAST, traits.contrast);
@@ -174,6 +175,7 @@ mod tests {
         };
         apply(&mut application, &traits);
         let of = rustnative_core::WindowId::PRIMARY;
+        assert_eq!(application.environment_for(of, &keys::IDIOMS), Idioms::gnome());
         assert_eq!(application.environment_for(of, &keys::COLOR_SCHEME), traits.scheme);
         assert_eq!(application.environment_for(of, &keys::TEXT_SCALE), traits.text_scale);
         assert_eq!(application.environment_for(of, &keys::CONTRAST), traits.contrast);

@@ -18,8 +18,8 @@
 //! re-reading everything on any change is cheap and cannot drift.
 
 use rustnative_core::{
-    Application, Color, ColorScheme, Contrast, HostPalette, Locale, MotionPreference, Scalar,
-    WindowId, WindowMode, keys,
+    Application, Color, ColorScheme, Contrast, HostPalette, Idioms, Locale, MotionPreference,
+    Scalar, WindowId, WindowMode, keys,
 };
 use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Globalization::GetUserDefaultLocaleName;
@@ -157,6 +157,7 @@ pub(crate) fn read() -> HostTraits {
 
 /// Feeds the host's traits into `application`'s environment.
 pub(crate) fn apply(application: &mut Application, traits: &HostTraits) {
+    application.set_environment(&keys::IDIOMS, Idioms::windows());
     application.set_environment(&keys::COLOR_SCHEME, traits.scheme);
     application.set_environment(&keys::TEXT_SCALE, traits.text_scale);
     application.set_environment(&keys::CONTRAST, traits.contrast);
@@ -311,7 +312,7 @@ mod tests {
     }
 
     /// Who feeds each key in a window of this backend's.
-    const FEEDS: [(&str, Feed); 14] = [
+    const FEEDS: [(&str, Feed); 15] = [
         (keys::LOCALE.name(), Feed::Host),
         (keys::LAYOUT_DIRECTION.name(), Feed::Host),
         (keys::TEXT_SCALE.name(), Feed::Host),
@@ -330,6 +331,7 @@ mod tests {
             keys::KEY_NAMES.name(),
             Feed::Nothing("the machine the code runs on, which is its default"),
         ),
+        (keys::IDIOMS.name(), Feed::Nothing("Windows' own, which are its default")),
     ];
 
     // Task 3.6 step 2: through the platform's own entry, so that what
@@ -461,6 +463,7 @@ mod tests {
         };
         apply(&mut application, &traits);
         let of = rustnative_core::WindowId::PRIMARY;
+        assert_eq!(application.environment_for(of, &keys::IDIOMS), Idioms::windows());
         assert_eq!(application.environment_for(of, &keys::COLOR_SCHEME), traits.scheme);
         assert_eq!(application.environment_for(of, &keys::TEXT_SCALE), traits.text_scale);
         assert_eq!(application.environment_for(of, &keys::CONTRAST), traits.contrast);

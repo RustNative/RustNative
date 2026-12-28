@@ -3,18 +3,18 @@
 //! traits of the person's browser that they are told from then on.
 //!
 //! A page is rendered before any browser is known, so a server assumes one: a
-//! light scheme, ordinary contrast, full motion, a fine pointer, a window
-//! 1024 wide. The first view of the other side assumes the same, or it would
-//! not be the server's markup; the runtime tells it the real ones as soon as it
-//! has taken the markup over, and again at each change. What the page itself
-//! provides around the component stays.
+//! light scheme, ordinary contrast, full motion, a fine pointer, a window 1024
+//! wide, the idioms of Windows. The first view of the other side assumes the
+//! same, or it would not be the server's markup; the runtime tells it the real
+//! ones as soon as it has taken the markup over, and again at each change.
+//! What the page itself provides around the component stays.
 //!
 //! Here is what crosses. What reads it from a component's environment and
 //! gives it to a tree is in `component`, below this module in the map.
 
 use serde::{Deserialize, Serialize};
 
-use crate::{Capability, PlatformCapabilities};
+use crate::{Capability, Idioms, PlatformCapabilities};
 
 /// The host traits that are known. In [`WirePlace::provided`]: those the page
 /// provides around the component. From a browser: its own.
@@ -39,6 +39,10 @@ pub struct WireTraits {
     /// A width and a height of the window's size classes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub area: Option<(u32, u32)>,
+    /// How things are laid out and dismissed. Only a page says it: a browser
+    /// names its platform ([`WirePlace::platform`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub idioms: Option<Idioms>,
 }
 
 /// Where on a page a component goes on, as the page says it: `env` in a

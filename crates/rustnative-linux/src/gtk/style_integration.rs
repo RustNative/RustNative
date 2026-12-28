@@ -9,9 +9,9 @@ use gtk::prelude::*;
 use rustnative_conformance::host_keys::{Feed, HostKeys};
 use rustnative_core::{
     Application, CalendarDate, ColorScheme, ColumnStyle, Component, Contrast, Control, Event,
-    ImageData, LayoutDirection, LayoutStyle, Locale, MotionPreference, Node, NodeId, Overflow,
-    Platform as _, Scalar, Size, SizeClasses, SizeMode, Typography, VisualStyle, Window, WindowId,
-    keys,
+    Idioms, ImageData, LayoutDirection, LayoutStyle, Locale, MotionPreference, Node, NodeId,
+    Overflow, Platform as _, Scalar, Size, SizeClasses, SizeMode, Typography, VisualStyle, Window,
+    WindowId, keys,
 };
 
 use super::atspi_reader::{Answer, Request};
@@ -642,7 +642,7 @@ fn a_declared_font_grows_with_the_text_scale_and_the_layout_follows() {
 }
 
 /// Who feeds each key in a window of this backend's.
-const FEEDS: [(&str, Feed); 14] = [
+const FEEDS: [(&str, Feed); 15] = [
     (keys::LOCALE.name(), Feed::Host),
     (keys::LAYOUT_DIRECTION.name(), Feed::Host),
     (keys::TEXT_SCALE.name(), Feed::Host),
@@ -661,6 +661,7 @@ const FEEDS: [(&str, Feed); 14] = [
     // Once, before the first window: what changes later is not told (OWED.md).
     (keys::CAPABILITIES.name(), Feed::Host),
     (keys::KEY_NAMES.name(), Feed::Nothing("the machine the code runs on, which is its default")),
+    (keys::IDIOMS.name(), Feed::Host),
 ];
 
 // Task 3.6 step 2: through the platform's own entry, so that what `run` does
@@ -714,6 +715,7 @@ fn every_trait_the_desktop_feeds_arrives_in_a_real_window() {
                 seen.arrived(&keys::REDUCED_MOTION, &MotionPreference::Reduced);
                 seen.arrived(&keys::LOCALE, &Locale::new("ar-EG"));
                 seen.arrived(&keys::LAYOUT_DIRECTION, &LayoutDirection::Rtl);
+                seen.arrived(&keys::IDIOMS, &Idioms::gnome());
                 seen.arrived(&keys::CAPABILITIES, &platform.capabilities());
 
                 // The size GTK gave the window's content.

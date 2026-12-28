@@ -15,7 +15,7 @@ const NO_HOST: Feed =
     Feed::Nothing("there is no host: a test provides the value in the tree it launches");
 
 /// What `HeadlessApp` itself feeds.
-const FEEDS: [(&str, Feed); 14] = [
+const FEEDS: [(&str, Feed); 15] = [
     (keys::LOCALE.name(), NO_HOST),
     (keys::LAYOUT_DIRECTION.name(), NO_HOST),
     (keys::TEXT_SCALE.name(), NO_HOST),
@@ -30,6 +30,7 @@ const FEEDS: [(&str, Feed); 14] = [
     (keys::POINTER.name(), NO_HOST),
     (keys::CAPABILITIES.name(), Feed::Host),
     (keys::KEY_NAMES.name(), Feed::Nothing("the machine the code runs on, which is its default")),
+    (keys::IDIOMS.name(), NO_HOST),
 ];
 
 /// Sees one key arrive.
@@ -108,7 +109,7 @@ fn a_key_without_a_row_and_a_row_without_a_key_are_faults() {
 
 #[test]
 fn a_key_that_arrives_though_nothing_feeds_it_is_a_fault() {
-    const DENIED: [(&str, Feed); 14] = {
+    const DENIED: [(&str, Feed); 15] = {
         let mut rows = FEEDS;
         rows[8] = (keys::SAFE_AREA.name(), NO_HOST);
         rows

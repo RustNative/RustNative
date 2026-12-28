@@ -36,8 +36,8 @@ with `ComponentContext::bind_shortcut`. The key does what the button does.
 
 ## The components and their accessibility
 
-Each role below is asserted by the library's tests
-(`crates/rustnative-components/tests/library.rs`).
+The roles below are asserted in every state of each component
+(`crates/rustnative-conformance/tests/a11y_lint.rs`).
 
 | Component | Realized as | Semantics |
 |---|---|---|
@@ -51,7 +51,7 @@ Each role below is asserted by the library's tests
 | `EmptyState` | labels and an optional action | a heading and its message |
 | `ProgressIndicator` | the host progress bar | a progress bar, determinate or not |
 | `Toolbar` | host buttons | a toolbar of command buttons |
-| `Dialog` | a container | a dialog; button order follows the host's idiom |
+| `Dialog` | a container | a dialog; button order follows the host's idiom (`docs/idioms/windows.md`) |
 | `Toast` | a label | its message is a polite status (its button is not read out); it dismisses itself |
 | `TabView` | a tab strip and a panel | a tab list and a tab panel |
 | `ListView` | a virtual list | a list, named by its `label`, with position-in-set and selection |
@@ -325,6 +325,10 @@ renders every script (`TextProfile::full()`).
   "NaN", "inf" and "infinity" are text, since a person can be called Nan.
   Text sorts as the host sorts it (`LocaleService::compare`), which has to be
   one order of all texts.
+- `Idioms` and `IDIOMS` are `rustnative_core`'s (`rustnative_components` still
+  names them), and each backend provides its own: a dialog on Linux and Android
+  has Cancel first. `Idioms::mark_destructive`, which nothing read, is gone.
+- `AdaptiveNavigation::style_for` and `NavigationStyle` are gone.
 - `DataTable` and `SectionedView` have a `label`, their accessible name, and
   `SectionedView` a store for the item that was chosen (`activated`).
 - `rsx!` and `.rsx` markup evaluate every attribute value and braced

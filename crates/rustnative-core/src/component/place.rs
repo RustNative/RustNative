@@ -3,12 +3,12 @@
 //! this module's [`ComponentContext`] and [`ComponentTree`].
 
 use super::{ComponentContext, ComponentTree};
-use crate::MotionPreference;
 use crate::environment::{
     ColorScheme, Contrast, EnvKey, EnvValue, Locale, PointerPrecision, SizeClass, SizeClasses, keys,
 };
 use crate::layout::LayoutDirection;
 use crate::wire::{WirePlace, WireTraits};
+use crate::{Idioms, MotionPreference};
 
 impl WirePlace {
     /// The place of the component of `context`.
@@ -33,6 +33,15 @@ impl WirePlace {
             tree.set_environment(&keys::LAYOUT_DIRECTION, direction);
         }
         self.provided.tell(tree, &WireTraits::default());
+    }
+
+    /// Gives `tree` what its browser is like, once it has taken the page's
+    /// markup over: `traits`, and the idioms of the platform the browser named.
+    /// What the page provides stays.
+    pub fn tell_browser(&self, tree: &mut ComponentTree, traits: &WireTraits) {
+        traits.tell(tree, &self.provided);
+        let idioms = self.platform.as_deref().map(Idioms::of);
+        WireTraits { idioms, ..WireTraits::default() }.tell(tree, &self.provided);
     }
 }
 
@@ -68,6 +77,7 @@ impl WireTraits {
             area: context
                 .provided_env(&keys::SIZE_CLASS)
                 .map(|it| (length(it.width), length(it.height))),
+            idioms: context.provided_env(&keys::IDIOMS),
         }
     }
 
@@ -100,6 +110,7 @@ impl WireTraits {
         set(tree, &keys::SIZE_CLASS, self.area, fixed.area, |(width, height)| {
             SizeClasses::of(width, height)
         });
+        set(tree, &keys::IDIOMS, self.idioms, fixed.idioms, |idioms| idioms);
     }
 }
 
@@ -140,7 +151,7 @@ mod tests {
     fn every_trait_told_is_in_the_environment_but_for_the_pages_own() {
         let all = json!({
             "dark": true, "reduced": true, "contrast": true, "coarse": true,
-            "width": 390, "area": [390, 844],
+            "width": 390, "area": [390, 844], "idioms": Idioms::macos(),
         });
         let tree = told(all.clone(), json!({}));
         assert_eq!(tree.environment(&keys::COLOR_SCHEME), ColorScheme::Dark);
@@ -149,10 +160,11 @@ mod tests {
         assert_eq!(tree.environment(&keys::POINTER), PointerPrecision::Coarse);
         assert_eq!(tree.environment(&keys::WINDOW_WIDTH), 390);
         assert_eq!(tree.environment(&keys::SIZE_CLASS), SizeClasses::of(390, 844));
+        assert_eq!(tree.environment(&keys::IDIOMS), Idioms::macos());
 
         let own = json!({
             "dark": false, "reduced": false, "contrast": false, "coarse": false,
-            "width": 1024, "area": [840, 600],
+            "width": 1024, "area": [840, 600], "idioms": Idioms::windows(),
         });
         let tree = told(all, own);
         assert_eq!(tree.root_environment().names().count(), 0, "the page's own stay");
@@ -179,6 +191,23 @@ mod tests {
         let mut tree = ComponentTree::new(Empty);
         WirePlace::default().tell(&mut tree);
         assert_eq!(tree.root_environment().names().count(), 0, "nothing is known of it");
+    }
+
+    // Review of the components, 9: nothing read the platform the page sent.
+    #[test]
+    fn a_browsers_idioms_come_after_its_first_view_but_for_the_pages_own() {
+        let idioms = |provided: serde_json::Value| {
+            let mut tree = ComponentTree::new(Empty);
+            let place = json!({ "provided": provided, "platform": "macOS" });
+            let place: WirePlace = serde_json::from_value(place).unwrap();
+            place.tell(&mut tree);
+            let first = tree.environment(&keys::IDIOMS);
+            place.tell_browser(&mut tree, &WireTraits::default());
+            (first, tree.environment(&keys::IDIOMS))
+        };
+        let (windows, macos) = (Idioms::windows(), Idioms::macos());
+        assert_eq!(idioms(json!({})), (windows, macos), "the first view is the server's");
+        assert_eq!(idioms(json!({ "idioms": windows })), (windows, windows), "the page's own");
     }
 
     // Review of the Live session's place: it comes from a client, and had no

@@ -488,8 +488,46 @@ fn every_example_is_linted_or_has_no_screen() {
 const DO: CommandId = CommandId::new("lint.do");
 const UNDO: CommandId = CommandId::new("lint.undo");
 
-/// Lints component `C` in each of `states`, as a root of its own.
+/// The roles `docs/components.md` promises of each component of the library.
+const ROLES: [(&str, &[AccessibilityRole]); 20] = {
+    use AccessibilityRole as R;
+    [
+        ("ActionButton", &[R::Button]),
+        ("TextField", &[R::TextInput, R::Alert]),
+        ("SearchField", &[R::TextInput]),
+        ("RadioGroup", &[R::Group, R::RadioButton]),
+        ("Card", &[R::Group, R::Heading { level: 3 }]),
+        ("Badge", &[R::Label]),
+        ("Avatar", &[R::Image]),
+        ("EmptyState", &[R::Heading { level: 2 }]),
+        ("ProgressIndicator", &[R::ProgressBar]),
+        ("Toolbar", &[R::Toolbar, R::Button]),
+        ("Dialog", &[R::Dialog]),
+        ("Toast", &[R::Status]),
+        ("TabView", &[R::TabList, R::TabPanel]),
+        ("ListView", &[R::List, R::ListItem]),
+        ("SectionedView", &[R::List, R::Heading { level: 3 }]),
+        ("DataTable", &[R::Table, R::Cell]),
+        ("TreeView", &[R::Tree, R::TreeItem]),
+        ("CommandPalette", &[R::Dialog, R::List]),
+        ("AdaptiveNavigation", &[R::TabList, R::Tab]),
+        ("Chart", &[R::Table]),
+    ]
+};
+
+#[test]
+fn the_guides_table_of_components_is_the_one_whose_roles_are_asserted() {
+    let guide = include_str!("../../../docs/components.md");
+    let (_, table) = guide.split_once("| Component | Realized as |").unwrap();
+    let (table, _) = table.split_once("\n\n").unwrap();
+    let named = table.lines().filter_map(|row| row.strip_prefix("| `")?.split('`').next());
+    assert!(named.eq(ROLES.map(|(name, _)| name)), "{table}");
+}
+
+/// Lints component `C` in each of `states`, as a root of its own, and looks
+/// for the roles it is promised to have.
 fn states<C: Component>(name: &str, states: impl IntoIterator<Item = (&'static str, C::Props)>) {
+    let mut found = Vec::new();
     for (state, props) in states {
         // Three widths: compact, medium, and expanded.
         for width in [400, 700, 1000] {
@@ -498,7 +536,12 @@ fn states<C: Component>(name: &str, states: impl IntoIterator<Item = (&'static s
             let root = move || C::new(props.clone());
             let mut app = launch(Services::default(), role_theme(), size, root);
             lint(&format!("{name}, {state}, {width} wide"), &mut app);
+            found.extend(app.realized().nodes().map(|node| node.accessibility.role()));
         }
+    }
+    let (_, promised) = ROLES.iter().find(|(component, _)| name.ends_with(component)).unwrap();
+    for role in *promised {
+        assert!(found.contains(role), "{name} has no {role:?}");
     }
 }
 

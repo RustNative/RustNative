@@ -28,7 +28,7 @@
 //! host_keys.arrived(&keys::WINDOW_WIDTH, &500);
 //! app.resize(Size::new(700, 300));
 //! host_keys.arrived(&keys::WINDOW_WIDTH, &700);
-//! // `host_keys.finish()` would now fail: thirteen keys have no row in the table.
+//! // `host_keys.finish()` would now fail: fourteen keys have no row in the table.
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -180,6 +180,7 @@ fn each_key(visit: &mut impl KeyVisitor) {
     visit.key(&keys::POINTER);
     visit.key(&keys::CAPABILITIES);
     visit.key(&keys::KEY_NAMES);
+    visit.key(&keys::IDIOMS);
 }
 
 /// A function over keys of every type.

@@ -278,6 +278,20 @@
         1280,
         720
       ]
+    },
+    {
+      "env": {
+        "platform": "macOS",
+        "provided": {
+          "idioms": {
+            "confirm_first": false,
+            "escape_dismisses": true
+          }
+        }
+      },
+      "frame": "hello",
+      "protocol": 1,
+      "session": null
     }
   ],
   "names": {

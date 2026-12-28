@@ -8,7 +8,8 @@
 //! changed value.
 
 use rustnative_core::{
-    Application, Color, ColorScheme, Contrast, HostPalette, Locale, MotionPreference, Scalar, keys,
+    Application, Color, ColorScheme, Contrast, HostPalette, Idioms, Locale, MotionPreference,
+    Scalar, keys,
 };
 
 #[cfg(target_os = "android")]
@@ -134,6 +135,7 @@ fn readable_on(color: Color) -> Color {
 
 /// Feeds `traits` into the application's environment.
 pub(crate) fn apply(application: &mut Application, traits: &HostTraits) {
+    application.set_environment(&keys::IDIOMS, Idioms::android());
     application.set_environment(&keys::COLOR_SCHEME, traits.scheme);
     application.set_environment(&keys::TEXT_SCALE, traits.text_scale);
     application.set_environment(&keys::CONTRAST, traits.contrast);
@@ -169,5 +171,31 @@ mod tests {
         let plain = from_values(&[], "en-US", &[]);
         assert_eq!(plain.scheme, ColorScheme::Light);
         assert_eq!(plain.contrast, Contrast::Standard);
+    }
+
+    #[test]
+    fn the_hosts_idioms_reach_the_environment() {
+        use rustnative_core::{Component, Event, Node, Size, Window, WindowId};
+        struct Blank;
+        impl Component for Blank {
+            type Props = ();
+            type Message = ();
+            fn new((): ()) -> Self {
+                Self
+            }
+            fn props(&self) -> &() {
+                &()
+            }
+            fn set_props(&mut self, (): ()) {}
+            fn view(&self) -> Node {
+                Node::label("blank", "")
+            }
+            fn update(&mut self, _: Event) {}
+        }
+        let mut application = Application::new(Blank, Window::new("t", Size::new(10, 10)));
+        apply(&mut application, &from_values(&[], "en-US", &[]));
+        let idioms = application.environment_for(WindowId::PRIMARY, &keys::IDIOMS);
+        assert_eq!(idioms, Idioms::android());
+        assert!(!idioms.confirm_first, "the confirming action is at the end");
     }
 }

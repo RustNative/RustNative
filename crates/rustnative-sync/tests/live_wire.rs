@@ -27,7 +27,7 @@ use rustnative_core::wire::{
 };
 use rustnative_core::{
     AccessibilityRole, Alignment, Axis, CalendarDate, Component, Constraints, Control, Cursor,
-    DrawList, EdgeInsets, Event, GridPlacement, GridStyle, ImageData, ItemExtent, KeyCode,
+    DrawList, EdgeInsets, Event, GridPlacement, GridStyle, Idioms, ImageData, ItemExtent, KeyCode,
     KeyModifiers, LayoutDirection, LayoutStyle, Node, NodeId, Overflow, RowStyle, SizeMode, Track,
     VirtualListStyle,
 };
@@ -232,6 +232,16 @@ fn client() -> Vec<ClientFrame> {
         ..dark
     };
     frames.push(ClientFrame::Host(HostFacts { traits, ..facts(None) }));
+    let idioms = WireTraits { idioms: Some(Idioms::gnome()), ..WireTraits::default() };
+    frames.push(ClientFrame::Hello {
+        protocol: 1,
+        session: None,
+        secret: None,
+        sealed: None,
+        dom: None,
+        // Every page says its browser's platform.
+        env: Some(WirePlace { provided: idioms, platform: text("macOS"), ..WirePlace::default() }),
+    });
     frames
 }
 

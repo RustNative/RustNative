@@ -462,9 +462,8 @@ pub mod host {
         shown: WireKeys,
         executor: HostExecutor,
         options: Value,
-        /// What the page provides around the subtree, which its host does not
-        /// change.
-        provided: WireTraits,
+        /// Where on the page it is, as the page and the browser said it.
+        place: WirePlace,
         /// Where the component's own editors draw the text being typed: left,
         /// top, width and height, by node key.
         carets: BTreeMap<String, (i32, i32, i32, i32)>,
@@ -559,7 +558,7 @@ pub mod host {
                 shown: WireKeys::default(),
                 executor,
                 options,
-                provided: place.provided,
+                place,
                 carets: BTreeMap::new(),
             });
         });
@@ -574,7 +573,7 @@ pub mod host {
             if let Some(host) = host.borrow_mut().as_mut() {
                 if let Some(traits) = input.get("traits") {
                     if let Ok(traits) = serde_json::from_value::<WireTraits>(traits.clone()) {
-                        traits.tell(&mut host.tree, &host.provided);
+                        host.place.tell_browser(&mut host.tree, &traits);
                     }
                     if let Ok(offers) = serde_json::from_value::<Offers>(traits.clone()) {
                         offers.tell(&mut host.tree);

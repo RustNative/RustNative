@@ -326,9 +326,23 @@ fn a_dialog_follows_the_hosts_button_order() {
     assert!(confirm < cancel, "Windows: the confirming button first");
     let dialog = app.find_all(&Query::role(AccessibilityRole::Dialog));
     assert!(dialog.iter().any(|node| node.name.as_deref() == Some("Delete file?")));
-    // Another host's idioms, as a backend would provide them.
-    assert!(!Idioms::macos().confirm_first);
-    let _ = IDIOMS;
+}
+
+/// Each host's idioms, as its backend gives them to the application.
+#[test]
+fn a_dialog_has_the_order_its_backend_gives_it() {
+    for (idioms, confirm_first) in [
+        (Idioms::windows(), true),
+        (Idioms::macos(), false),
+        (Idioms::gnome(), false),
+        (Idioms::android(), false),
+    ] {
+        let mut app = launch();
+        app.application_mut().set_environment(&IDIOMS, idioms);
+        app.settle();
+        let x = |key: &str| app.find(&Query::key(key)).unwrap().window_rect.x;
+        assert_eq!(x("confirm") < x("cancel"), confirm_first, "{idioms:?}");
+    }
 }
 
 /// What the parent heard since the last look.

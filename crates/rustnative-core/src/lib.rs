@@ -976,8 +976,8 @@ pub use contracts::{
 };
 pub use control::{CalendarDate, Control};
 pub use environment::{
-    Breakpoint, ColorScheme, Contrast, EnvKey, EnvValue, Environment, Locale, PointerPrecision,
-    Posture, Preference, PreferenceKey, SizeClass, SizeClasses, WindowMode, keys,
+    Breakpoint, ColorScheme, Contrast, EnvKey, EnvValue, Environment, Idioms, Locale,
+    PointerPrecision, Posture, Preference, PreferenceKey, SizeClass, SizeClasses, WindowMode, keys,
 };
 pub use error::AppError;
 pub use event::{BackEdge, BackPhase, Event, SharedContent, SharedItem};

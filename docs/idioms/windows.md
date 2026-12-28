@@ -2,12 +2,12 @@
 
 `PLAN.md` Milestone 48 (`C23`). A control can be the same on every host and
 still behave differently on each: button order, how things are dismissed,
-where destructive actions go. `rustnative_components::Idioms` carries
-these differences. Components read them from the environment (`IDIOMS`),
-so a test can supply another host's idioms.
+how a list is walked. `rustnative_core::Idioms` carries what differs between
+hosts. Each backend gives its own to the environment (`keys::IDIOMS`), and
+components read them there. An application, or a test, provides others with
+`context.provide_env(&IDIOMS, Idioms::macos())`.
 
-`Idioms::windows()` is the default. This page is the whole table for
-Windows.
+This page is the whole table for Windows.
 
 ## Dialogs
 
@@ -16,11 +16,23 @@ Windows.
 | Button order | confirm, then cancel ("OK", "Cancel") | `Dialog`, from `Idioms::confirm_first` |
 | Default button | the confirming button | `Dialog`: Enter activates it |
 | Escape | cancels, wherever focus is in the dialog | `Dialog`, from `Idioms::escape_dismisses` |
-| Destructive confirm | labelled with the verb ("Delete"), not "OK", and styled `danger` | `Dialog` with `destructive: true`, from `Idioms::mark_destructive` |
+| Destructive confirm | labelled with the verb ("Delete"), not "OK", and styled `danger` | `Dialog` with `destructive: true` |
 | Title | a sentence-case heading, no trailing punctuation | the application's text |
 
-On macOS and GNOME, the cancelling button comes first (`Idioms::macos()`).
-The library's tests assert both orders.
+The order of the two buttons on each host:
+
+| Host | Order | Given by |
+|---|---|---|
+| Windows | confirm, cancel | the Windows backend, `Idioms::windows()` |
+| Linux | cancel, confirm | the GTK backend, `Idioms::gnome()` |
+| Android | cancel, confirm | the Android backend, `Idioms::android()` |
+| Web, a WebAssembly subtree | that of the visitor's system | the browser, once the subtree has begun |
+| Web, a page and a Live subtree | confirm, cancel | one order for every visitor, since a page is kept and given to others |
+| Terminal, headless | confirm, cancel | the default |
+
+A page that is rendered for one request can look at the request's
+`Sec-CH-UA-Platform` or `User-Agent` itself and provide `IDIOMS`; its answer is
+then not kept in a cache.
 
 ## Buttons and commands
 
