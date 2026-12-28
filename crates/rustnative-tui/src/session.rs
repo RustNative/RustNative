@@ -224,6 +224,8 @@ pub struct Session<T: Terminal> {
     pointer_capture: Option<(NodeId, u32)>,
     pastes: Vec<(WindowId, NodeId, Arc<Read>)>,
     stats: SessionStats,
+    /// How often a pump changed what the application shows.
+    changes: u64,
     quit: bool,
     failure: Option<SessionError>,
     entered: bool,
@@ -317,6 +319,7 @@ impl<T: Terminal> Session<T> {
             pointer_capture: None,
             pastes: Vec::new(),
             stats: SessionStats::default(),
+            changes: 0,
             quit: false,
             failure: None,
             entered: false,
@@ -417,6 +420,12 @@ impl<T: Terminal> Session<T> {
     /// The services' channel.
     pub fn channel(&self) -> &Arc<Channel> {
         &self.channel
+    }
+
+    /// How often a pump changed what the application shows: a wake alone
+    /// has a frame drawn too, but is no change.
+    pub(crate) const fn changes(&self) -> u64 {
+        self.changes
     }
 
     /// Whether the session has ended.
@@ -943,6 +952,8 @@ impl<T: Terminal> Session<T> {
                 })?;
                 Some(changed || inspected)
             });
+            // A panic ends the pump with windows left to run.
+            self.changes += u64::from(outcome != Some(false));
             match outcome {
                 // Tasks still ready after a pump: its resume has woken the
                 // terminal, so the loop reads input before the next one.

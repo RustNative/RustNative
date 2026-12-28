@@ -476,6 +476,7 @@ impl TuiHarness {
     pub fn settle(&mut self) {
         let mut busy = 0;
         for _ in 0..100 {
+            let before = self.session.changes();
             self.executor.run_until_stalled();
             self.session.step(Some(Duration::ZERO));
             self.executor.run_until_stalled();
@@ -486,7 +487,7 @@ impl TuiHarness {
             // Frames are paced in real use; here every settled change is
             // drawn, so a test sees the screen its input led to. What was
             // drawn can have set off more, which another round looks for.
-            let changed = self.session.is_dirty();
+            let changed = self.session.changes() != before;
             self.session.frame_if_dirty();
             // A pump runs passes within its budget (L3-F22): a task still
             // ready after it waits for the next round. A task that is only
@@ -931,6 +932,55 @@ mod tests {
     fn components_that_keep_each_other_stale_are_named() {
         let window = Window::new("stale", Size::new(100, 100));
         drop(TuiHarness::launch(window, 20, 5, || Restless::new(true)));
+    }
+
+    /// Shows a count, and fails once, when it is 1, if it `fails`.
+    struct Counts {
+        count: Store<u32>,
+        fails: bool,
+    }
+
+    impl Component for Counts {
+        type Props = ();
+        type Message = ();
+        fn new((): ()) -> Self {
+            Self { count: Store::new("count", 0), fails: false }
+        }
+        fn props(&self) -> &() {
+            &()
+        }
+        fn set_props(&mut self, (): ()) {}
+        fn view(&self) -> Node {
+            Node::label("count", "count")
+        }
+        fn update(&mut self, _: Event) {}
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let count = context.select(&self.count, |count| *count);
+            let fails = count == 1 && std::mem::take(&mut self.fails);
+            assert!(!fails, "the render failed");
+            Node::label("count", format!("count {count}"))
+        }
+    }
+
+    // The review of `Session::changes`: a panic ends a pump at its window, so
+    // what the windows after it have to do is still undone.
+    #[test]
+    fn a_pump_that_a_panic_cut_short_is_not_a_quiet_one() {
+        let count = Store::new("count", 0);
+        let counts = |fails| Counts { count: count.clone(), fails };
+        let window = |title: &str| Window::new(title, Size::new(100, 100));
+        let mut terminal = TuiHarness::launch(window("first"), 20, 5, || counts(true));
+        let app = terminal.application_mut();
+        app.set_panic_policy(rustnative_core::PanicPolicy::ReportAndContinue);
+        app.open_window(counts(false), window("second"), None);
+        terminal.settle();
+        assert!(terminal.text().contains("count 0"), "{}", terminal.text());
+        count.set(1);
+        let before = terminal.session.changes();
+        terminal.session.after_input();
+        assert_ne!(terminal.session.changes(), before, "the second has not run");
+        terminal.settle();
+        assert!(terminal.text().contains("count 1"), "{}", terminal.text());
     }
 
     // U32: every byte the session wrote stayed in memory until a test took
