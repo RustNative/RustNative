@@ -35,6 +35,14 @@ const KEY_LIMIT: Duration = Duration::from_millis(500);
 /// would have said is read again once it is on the bus.
 const TRAITS_LIMIT: Duration = Duration::from_secs(1);
 const GNOME_INTERFACE: &str = "org.gnome.desktop.interface";
+/// What [`traits_of`] is made from, in its order.
+const KEYS: [(&str, &str); 5] = [
+    (APPEARANCE, "color-scheme"),
+    (APPEARANCE, "contrast"),
+    (APPEARANCE, "reduced-motion"),
+    (APPEARANCE, "accent-color"),
+    (GNOME_INTERFACE, "text-scaling-factor"),
+];
 
 /// What the portal said, each trait optional.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -89,47 +97,42 @@ impl SettingsPortal {
         let proxy = self.proxy.as_ref()?;
         let arguments = (namespace, key).to_variant();
         let call = |method: &str| {
-            let left = until.saturating_duration_since(Instant::now()).min(KEY_LIMIT);
-            let left = i32::try_from(left.as_millis()).ok().filter(|left| *left > 0)?;
             Some(proxy.call_sync(
                 method,
                 Some(&arguments),
                 gio::DBusCallFlags::NONE,
-                left,
+                time_left(until)?,
                 gio::Cancellable::NONE,
             ))
         };
-        let reply = match call("ReadOne")? {
-            Ok(reply) => return reply.child_value(0).as_variant(),
+        match call("ReadOne")? {
+            Ok(reply) => read_one(&reply),
             // Version 1 has no such method; one that said nothing is not
             // asked twice.
-            Err(error) if refused(&error) => call("Read")?.ok()?,
-            Err(_) => return None,
-        };
-        let outer = reply.child_value(0).as_variant()?;
-        // `Read` returns `v`, whose value some portals wrap in a second `v`.
-        Some(outer.as_variant().unwrap_or(outer))
+            Err(error) if refused(&error) => read(&call("Read")?.ok()?),
+            Err(_) => None,
+        }
     }
 
-    /// Everything this module reads.
+    /// Everything this module reads, before the first window.
     #[must_use]
     pub fn traits(&self) -> PortalTraits {
         let until = Instant::now() + TRAITS_LIMIT;
-        let read = |namespace: &str, key: &str| self.read_by(namespace, key, until);
-        let number =
-            |namespace: &str, key: &str| read(namespace, key).and_then(|value| value.get::<u32>());
-        PortalTraits {
-            scheme: number(APPEARANCE, "color-scheme").and_then(scheme),
-            contrast: number(APPEARANCE, "contrast")
-                .map(|value| if value == 1 { Contrast::High } else { Contrast::Standard }),
-            motion: number(APPEARANCE, "reduced-motion").map(|value| {
-                if value == 1 { MotionPreference::Reduced } else { MotionPreference::Full }
-            }),
-            accent: read(APPEARANCE, "accent-color").and_then(|value| accent(&value)),
-            text_scale: read(GNOME_INTERFACE, "text-scaling-factor")
-                .and_then(|value| value.get::<f64>())
-                .and_then(text_scale),
-        }
+        traits_of(&KEYS.map(|(namespace, key)| self.read_by(namespace, key, until)))
+    }
+
+    /// [`Self::traits`], for the thread that shows the windows once there
+    /// are some: it waits for no answer, and `answered` gets them.
+    pub(crate) fn traits_later(&self, answered: impl FnOnce(PortalTraits) + 'static) {
+        let Some(proxy) = self.proxy.clone() else { return };
+        glib::MainContext::ref_thread_default().spawn_local(async move {
+            let until = Instant::now() + TRAITS_LIMIT;
+            let mut answers = [const { None }; KEYS.len()];
+            for (answer, (namespace, key)) in answers.iter_mut().zip(KEYS) {
+                *answer = read_later(&proxy, namespace, key, until).await;
+            }
+            answered(traits_of(&answers));
+        });
     }
 
     /// Calls `changed` whenever the portal reports a setting this module
@@ -168,6 +171,61 @@ impl SettingsPortal {
     #[must_use]
     pub fn is_available(&self) -> bool {
         self.read(APPEARANCE, "color-scheme").is_some()
+    }
+}
+
+/// How long a call may take that is to be over by `until`, in milliseconds;
+/// `None` when there is no time left.
+fn time_left(until: Instant) -> Option<i32> {
+    let left = until.saturating_duration_since(Instant::now()).min(KEY_LIMIT);
+    i32::try_from(left.as_millis()).ok().filter(|left| *left > 0)
+}
+
+/// The value in an answer of `ReadOne`.
+fn read_one(reply: &glib::Variant) -> Option<glib::Variant> {
+    reply.child_value(0).as_variant()
+}
+
+/// The value in an answer of `Read`: a `v`, whose value some portals wrap in a
+/// second `v`.
+fn read(reply: &glib::Variant) -> Option<glib::Variant> {
+    let outer = read_one(reply)?;
+    Some(outer.as_variant().unwrap_or(outer))
+}
+
+/// [`SettingsPortal::read_by`], which waits for nothing.
+async fn read_later(
+    proxy: &gio::DBusProxy,
+    namespace: &str,
+    key: &str,
+    until: Instant,
+) -> Option<glib::Variant> {
+    let arguments = (namespace, key).to_variant();
+    let call = |method: &'static str| {
+        let left = time_left(until)?;
+        Some(proxy.call_future(method, Some(&arguments), gio::DBusCallFlags::NONE, left))
+    };
+    match call("ReadOne")?.await {
+        Ok(reply) => read_one(&reply),
+        Err(error) if refused(&error) => read(&call("Read")?.await.ok()?),
+        Err(_) => None,
+    }
+}
+
+/// What the portal's answers for [`KEYS`] say.
+fn traits_of(answers: &[Option<glib::Variant>; KEYS.len()]) -> PortalTraits {
+    let [scheme_said, contrast, motion, accent_said, scale] = answers;
+    let number =
+        |answer: &Option<glib::Variant>| answer.as_ref().and_then(glib::Variant::get::<u32>);
+    PortalTraits {
+        scheme: number(scheme_said).and_then(scheme),
+        contrast: number(contrast)
+            .map(|value| if value == 1 { Contrast::High } else { Contrast::Standard }),
+        motion: number(motion).map(|value| {
+            if value == 1 { MotionPreference::Reduced } else { MotionPreference::Full }
+        }),
+        accent: accent_said.as_ref().and_then(accent),
+        text_scale: scale.as_ref().and_then(glib::Variant::get::<f64>).and_then(text_scale),
     }
 }
 

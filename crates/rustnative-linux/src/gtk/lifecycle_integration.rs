@@ -1023,6 +1023,10 @@ impl Drop for Child {
 
 impl Child {
     fn stuck_in(place: &str, limit: &str) -> Self {
+        Self::stuck_with(place, limit, &[])
+    }
+
+    fn stuck_with(place: &str, limit: &str, environment: &[(&str, &str)]) -> Self {
         let mut process = std::process::Command::new(std::env::current_exe().expect("this binary"))
             .args([
                 "gtk::lifecycle_integration::child_runs_an_application_that_gets_stuck",
@@ -1032,6 +1036,7 @@ impl Child {
             ])
             .env(STUCK_IN, place)
             .env("RUSTNATIVE_LINUX_EXIT_SECONDS", limit)
+            .envs(environment.iter().copied())
             .stdout(std::process::Stdio::piped())
             .spawn()
             .expect("the child starts");
@@ -1111,6 +1116,32 @@ fn one_ending_that_arrives_as_two_signals_still_saves() {
             assert_eq!(status.code(), Some(0), "{first} and {second}");
         }
     });
+}
+
+// The window's thread waited for the system bus before the first window,
+// without a limit.
+#[test]
+fn an_application_starts_while_the_system_bus_says_nothing() {
+    let directory = std::env::temp_dir().join(format!("rn-silent-bus-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).expect("a directory");
+    let socket = directory.join("bus");
+    // Connections are taken, and nobody answers on them.
+    let listener = std::os::unix::net::UnixListener::bind(&socket).expect("a socket");
+    let address = format!("unix:path={}", socket.display());
+    let child = Child::stuck_with("running", "600", &[("DBUS_SYSTEM_BUS_ADDRESS", &address)]);
+    let (send, heard) = std::sync::mpsc::channel();
+    let process = child.process.id();
+    let limit = std::thread::spawn(move || {
+        if heard.recv_timeout(SOON).is_err() {
+            // Ends the wait below, and with it the test, as failed.
+            drop(std::process::Command::new("kill").args(["-KILL", &process.to_string()]).status());
+        }
+    });
+    child.says("running");
+    send.send(()).expect("the limit waits");
+    limit.join().expect("the limit");
+    drop((child, listener));
+    std::fs::remove_dir_all(&directory).expect("the directory goes");
 }
 
 // Review A1: also in what the application does as it ends.

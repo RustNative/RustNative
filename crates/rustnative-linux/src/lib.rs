@@ -78,6 +78,12 @@
 //! - A notification's body is text: markup in it is shown, not read.
 //! - `Capability::Storage` is advertised.
 //!
+//! # Migration (2026-12, the review of the native hosts)
+//!
+//! - `desktop::tray::Tray::show` takes a last argument that hears why no tray
+//!   host took the icon, and returns before one has: it used to wait for the
+//!   host, up to four seconds, and return that as its error.
+//!
 //! # Migration (2026-12, U51)
 //!
 //! - `LinuxPlatform::with_app_id` returns a `Result`, as `AppIdentity::new`

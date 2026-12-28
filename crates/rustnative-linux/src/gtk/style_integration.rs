@@ -583,6 +583,84 @@ fn the_desktops_scheme_and_text_scale_reach_the_environment_and_follow_changes()
     });
 }
 
+/// The window's thread waited for the portal, a second at most, each time a
+/// setting of the desktop's changed.
+#[test]
+fn a_portal_that_hangs_over_a_change_holds_up_no_window() {
+    on_gtk(|| {
+        use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        let hangs = Arc::new(AtomicBool::new(false));
+        let says = Arc::new(AtomicU32::new(2));
+        let (held, said) = (Arc::clone(&hangs), Arc::clone(&says));
+        let xml = r#"<node><interface name="org.freedesktop.portal.Settings">
+            <method name="ReadOne"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method>
+            <signal name="SettingChanged"><arg type="s"/><arg type="s"/><arg type="v"/></signal>
+            </interface></node>"#;
+        let mut portal = FakeService::start(
+            "org.freedesktop.portal.Desktop",
+            vec![Object {
+                path: "/org/freedesktop/portal/desktop".into(),
+                xml: xml.into(),
+                handler: Arc::new(move |_, _| {
+                    let scheme = said.load(Ordering::SeqCst);
+                    if held.load(Ordering::SeqCst) {
+                        crate::desktop::fake_bus::hold();
+                    }
+                    let value = glib::Variant::from_variant(&scheme.to_variant());
+                    Ok(glib::Variant::tuple_from_iter([value]))
+                }),
+            }],
+        );
+        let mut application =
+            Application::new(Scheme::new(()), Window::new("Scheme", Size::new(240, 120)));
+        // SAFETY: `application` outlives `harness`.
+        let harness = unsafe { Harness::attach(&mut application) };
+        let asked = portal.calls_to("ReadOne").len();
+        hangs.store(true, Ordering::SeqCst);
+        let change = || {
+            portal.emit(
+                "/org/freedesktop/portal/desktop",
+                "org.freedesktop.portal.Settings",
+                "SettingChanged",
+                (
+                    "org.freedesktop.appearance",
+                    "color-scheme",
+                    glib::Variant::from_variant(&1_u32.to_variant()),
+                )
+                    .to_variant(),
+            );
+        };
+        change();
+        // No turn of the main loop is long while the portal says nothing.
+        let context = glib::MainContext::default();
+        let mut longest = std::time::Duration::ZERO;
+        let started = std::time::Instant::now();
+        while started.elapsed() < std::time::Duration::from_millis(400) {
+            let turn = std::time::Instant::now();
+            if !context.iteration(false) {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            longest = longest.max(turn.elapsed());
+        }
+        assert!(portal.calls_to("ReadOne").len() > asked, "it was asked");
+        assert!(longest < std::time::Duration::from_millis(250), "{longest:?}");
+        // What it answers now is what it said before this change: it is asked
+        // again.
+        says.store(1, Ordering::SeqCst);
+        change();
+        super::testing::pump_for(std::time::Duration::from_millis(50));
+        portal.release();
+        super::testing::pump_until("the scheme", std::time::Duration::from_secs(5), || {
+            harness.pump();
+            harness.with_registry(|registry| {
+                registry.with_application(|application| {
+                    application.environment_for(WindowId::PRIMARY, &keys::COLOR_SCHEME)
+                })
+            }) == ColorScheme::Dark
+        });
+    });
+}
+
 /// GNOME takes a dark scheme back with 0, "no preference", never with 2, and
 /// the toolkit's own answer to that was the dark written into it before; a
 /// high contrast that ended left its theme behind.

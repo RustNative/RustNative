@@ -29,7 +29,7 @@ use rustnative_core::{
     Application, ColorScheme, Contrast, HostPalette, Idioms, Locale, MotionPreference, Scalar, keys,
 };
 
-use crate::desktop::settings::SettingsPortal;
+use crate::desktop::settings::PortalTraits;
 
 /// Everything this module reads, in one value — what a test compares.
 #[derive(Debug, Clone, PartialEq)]
@@ -152,10 +152,10 @@ impl Followed {
     }
 }
 
-/// Reads the host's current traits: the portal's, and where it has none the
-/// toolkit's own, which `followed` knows where this module wrote over them.
-pub(crate) fn read(portal: &SettingsPortal, followed: &Followed) -> HostTraits {
-    let from_portal = portal.traits();
+/// The host's current traits: what the portal said, and where it said
+/// nothing the toolkit's own, which `followed` knows where this module wrote
+/// over them.
+pub(crate) fn read(from_portal: &PortalTraits, followed: &Followed) -> HostTraits {
     let settings = gtk::Settings::default();
     let theme = settings
         .as_ref()

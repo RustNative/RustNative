@@ -17,7 +17,7 @@ use super::layout_widget::RnLayout;
 use super::rendering::number::{self, Typed};
 use super::rendering::realization::Renderer;
 use super::rendering::styling::StyleSheet;
-use crate::desktop::settings::SettingsPortal;
+use crate::desktop::settings::{PortalTraits, SettingsPortal};
 use crate::{Error, NativeContext};
 
 thread_local! {
@@ -130,6 +130,16 @@ impl std::fmt::Debug for WindowRuntime {
     }
 }
 
+/// Whether the settings portal is being asked what the desktop's settings are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asking {
+    No,
+    Yes,
+    /// Something changed after it was asked: its answer may be the old one,
+    /// so it is asked once more.
+    Again,
+}
+
 /// Every window of one run.
 pub(crate) struct WindowRegistry {
     application: HostRef<Application>,
@@ -145,6 +155,9 @@ pub(crate) struct WindowRegistry {
     embedded: bool,
     /// Where the desktop's appearance settings are read from.
     portal: SettingsPortal,
+    /// What they said last.
+    portal_traits: PortalTraits,
+    asking: Asking,
     /// Handlers on the process-wide `GtkSettings`, removed when this run
     /// ends.
     settings_handlers: Vec<glib::SignalHandlerId>,
@@ -169,7 +182,7 @@ impl WindowRegistry {
             "connect_changed",
             None,
             || (),
-            move || post(Work::HostTraitsChanged)
+            move || post(Work::PortalChanged)
         ));
         let mut settings_handlers = Vec::new();
         if let Some(settings) = gtk::Settings::default() {
@@ -200,7 +213,9 @@ impl WindowRegistry {
             primary_gone: false,
             styles: Rc::new(RefCell::new(StyleSheet::install())),
             embedded,
+            portal_traits: portal.traits(),
             portal,
+            asking: Asking::No,
             settings_handlers,
             followed: super::host_traits::Followed::default(),
             motion: rustnative_core::MotionPreference::Full,
@@ -220,6 +235,10 @@ impl WindowRegistry {
     #[cfg(test)]
     pub(crate) fn ignore_memory(&mut self) {
         self.lifecycle.ignore_memory();
+    }
+
+    pub(super) fn lifecycle_watchers_mut(&mut self) -> &mut super::lifecycle::Watchers {
+        &mut self.lifecycle
     }
 
     /// `window`'s menu bar, for tests.
@@ -283,15 +302,27 @@ impl WindowRegistry {
                         };
                         // Without a tray host the icon is not shown; the
                         // capability says so up front.
-                        match crate::desktop::tray::Tray::show(
-                            &app_id, &icon, &tooltip, menu, action,
-                        ) {
-                            Ok(tray) => self.tray = Some(tray),
-                            refused => super::best_effort(
-                                refused.map(drop),
+                        let failed = |reason: crate::desktop::DesktopError| {
+                            super::best_effort(
+                                Err::<(), _>(reason),
                                 "showing the tray icon",
                                 "the application runs without one",
-                            ),
+                            );
+                        };
+                        let refused = crate::gtk::callbacks::callback!(
+                            "tray refused",
+                            None,
+                            || (),
+                            move |reason| {
+                                failed(reason);
+                                post(Work::Call(Box::new(|registry| registry.tray = None)));
+                            }
+                        );
+                        match crate::desktop::tray::Tray::show(
+                            &app_id, &icon, &tooltip, menu, action, refused,
+                        ) {
+                            Ok(tray) => self.tray = Some(tray),
+                            Err(reason) => failed(reason),
                         }
                     }
                 }
@@ -334,10 +365,36 @@ impl WindowRegistry {
         }
     }
 
+    /// Asks the portal what the desktop's settings are now, and goes on: the
+    /// answer is another piece of work, however long the portal takes.
+    fn ask_portal(&mut self) {
+        if self.asking != Asking::No {
+            self.asking = Asking::Again;
+            return;
+        }
+        self.asking = Asking::Yes;
+        self.portal.traits_later(crate::gtk::callbacks::callback!(
+            "settings portal answer",
+            None,
+            || (),
+            move |traits| {
+                post(Work::Call(Box::new(move |registry| registry.portal_answered(traits))));
+            }
+        ));
+    }
+
+    fn portal_answered(&mut self, traits: PortalTraits) {
+        self.portal_traits = traits;
+        post(Work::HostTraitsChanged);
+        if std::mem::replace(&mut self.asking, Asking::No) == Asking::Again {
+            self.ask_portal();
+        }
+    }
+
     /// Reads the host's traits, makes GTK follow them, feeds them into the
     /// environment, and realizes whatever that changed in every window.
     pub(crate) fn refresh_host_traits(&mut self) -> Result<(), Error> {
-        let traits = super::host_traits::read(&self.portal, &self.followed);
+        let traits = super::host_traits::read(&self.portal_traits, &self.followed);
         self.followed.follow(&traits);
         self.styles
             .borrow_mut()
@@ -392,6 +449,7 @@ impl WindowRegistry {
             }
             Work::Lifecycle(lifecycle) => self.lifecycle_changed(lifecycle)?,
             Work::HostTraitsChanged => self.refresh_host_traits()?,
+            Work::PortalChanged => self.ask_portal(),
             Work::Key { window, key, modifiers, pressed } => {
                 self.key(window, key, modifiers, pressed)?;
             }

@@ -224,45 +224,28 @@ pub(super) fn shutting_down() {
 impl Watchers {
     /// Starts watching logind (on the system bus, if there is one), the
     /// desktop session (on the session bus) and the memory monitor. Runs on
-    /// the GTK thread, whose context delivers them.
+    /// the GTK thread, whose context delivers them; the first window waits
+    /// for neither bus.
     pub(crate) fn start() -> Self {
-        let mut watchers = Self::default();
-        if let Ok(system) = gio::bus_get_sync(gio::BusType::System, gio::Cancellable::NONE) {
-            let subscribe = |signal: &str, handler: Box<dyn Fn(bool)>| {
-                system.subscribe_to_signal(
-                    Some(LOGIND),
-                    Some(LOGIND_MANAGER),
-                    Some(signal),
-                    Some(LOGIND_PATH),
-                    None,
-                    gio::DBusSignalFlags::NONE,
-                    callback!("logind signal", None, || (), move |signal| {
-                        if let Some((starting,)) = signal.parameters.get::<(bool,)>() {
-                            handler(starting);
-                        }
-                    }),
-                )
-            };
-            let (inhibitor, bus) = (watchers.inhibitor.clone(), system.clone());
-            let sleep = subscribe(
-                "PrepareForSleep",
-                Box::new(move |starting| sleep_changed(starting, &inhibitor, &bus)),
-            );
-            let inhibitor = watchers.inhibitor.clone();
-            let shutdown = subscribe(
-                "PrepareForShutdown",
-                Box::new(move |starting| {
-                    if starting && !is_over(&inhibitor) {
-                        shutting_down();
-                    }
+        for (bus, watch) in [
+            (gio::BusType::System, Self::watch_logind as fn(&mut Self, &gio::DBusConnection)),
+            (gio::BusType::Session, |watchers, session| {
+                watchers.session = Some(SessionMonitor::start(session));
+            }),
+        ] {
+            gio::bus_get(
+                bus,
+                gio::Cancellable::NONE,
+                callback!("bus for the lifecycle", None, || (), move |connection| {
+                    // Without that bus there is nothing on it to hear.
+                    let Ok(connection) = connection else { return };
+                    post(Work::Call(Box::new(move |registry| {
+                        watch(registry.lifecycle_watchers_mut(), &connection);
+                    })));
                 }),
             );
-            watchers.subscriptions = vec![sleep, shutdown];
-            watchers.inhibitor.take(&system);
         }
-        watchers.session = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE)
-            .ok()
-            .map(|session| SessionMonitor::start(&session));
+        let mut watchers = Self::default();
         let monitor = gio::MemoryMonitor::dup_default();
         let handler = monitor.connect_low_memory_warning(crate::gtk::callbacks::callback!(
             "low memory warning",
@@ -277,6 +260,41 @@ impl Watchers {
         ));
         watchers.memory = Some((monitor, handler));
         watchers
+    }
+
+    /// Hears logind on `system`, and holds its lock.
+    fn watch_logind(&mut self, system: &gio::DBusConnection) {
+        let subscribe = |signal: &str, handler: Box<dyn Fn(bool)>| {
+            system.subscribe_to_signal(
+                Some(LOGIND),
+                Some(LOGIND_MANAGER),
+                Some(signal),
+                Some(LOGIND_PATH),
+                None,
+                gio::DBusSignalFlags::NONE,
+                callback!("logind signal", None, || (), move |signal| {
+                    if let Some((starting,)) = signal.parameters.get::<(bool,)>() {
+                        handler(starting);
+                    }
+                }),
+            )
+        };
+        let (inhibitor, bus) = (self.inhibitor.clone(), system.clone());
+        let sleep = subscribe(
+            "PrepareForSleep",
+            Box::new(move |starting| sleep_changed(starting, &inhibitor, &bus)),
+        );
+        let inhibitor = self.inhibitor.clone();
+        let shutdown = subscribe(
+            "PrepareForShutdown",
+            Box::new(move |starting| {
+                if starting && !is_over(&inhibitor) {
+                    shutting_down();
+                }
+            }),
+        );
+        self.subscriptions = vec![sleep, shutdown];
+        self.inhibitor.take(system);
     }
 
     /// The lock, for whoever ends the run to hold until its state is saved.

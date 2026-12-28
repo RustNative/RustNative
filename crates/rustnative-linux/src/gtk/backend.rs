@@ -61,8 +61,11 @@ pub(crate) enum Work {
     Destroyed(WindowId),
     /// The desktop said the process's life changes (`gtk::lifecycle`).
     Lifecycle(rustnative_core::Lifecycle),
-    /// A desktop setting the environment follows changed.
+    /// A setting of the toolkit's that the environment follows changed.
     HostTraitsChanged,
+    /// The settings portal said that a setting of the desktop's changed, or
+    /// came to the bus: it is asked.
+    PortalChanged,
     /// A key press or release that was not a shortcut.
     Key {
         window: WindowId,
@@ -118,6 +121,7 @@ impl std::fmt::Debug for Work {
             Self::Destroyed(window) => write!(f, "Destroyed({window:?})"),
             Self::Lifecycle(lifecycle) => write!(f, "Lifecycle({lifecycle:?})"),
             Self::HostTraitsChanged => f.write_str("HostTraitsChanged"),
+            Self::PortalChanged => f.write_str("PortalChanged"),
             Self::Key { window, key, pressed, .. } => {
                 write!(f, "Key({window:?}, {key:?}, {pressed})")
             }
@@ -516,7 +520,9 @@ impl Backend {
             | Work::ClosePanicked(window)
             | Work::ScaleChanged(window)
             | Work::SurfaceAllocated(window, _) => Some(*window),
-            Work::HostTraitsChanged | Work::Lifecycle(_) | Work::Call(_) => None,
+            Work::HostTraitsChanged | Work::PortalChanged | Work::Lifecycle(_) | Work::Call(_) => {
+                None
+            }
         };
         // `None` is a failure or a panic, which `guarded` recorded.
         self.guarded(window.unwrap_or(WindowId::PRIMARY), |registry| {
