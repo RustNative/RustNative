@@ -12,7 +12,9 @@ use crate::clock::{Hlc, ReplicaId};
 /// Whether a write of `value` at `stamp` replaces one of `current` at
 /// `current_stamp`: the later stamp wins, and equal stamps (one replica
 /// reusing a stamp, as after a restart with its clock set back) are settled
-/// by the values' serialized bytes, the same way on every replica.
+/// by the values' serialized bytes, the same way on every replica. Values
+/// that JSON cannot hold all count as equal here, so each replica keeps its
+/// own; `SyncedCollection` cannot send such a value either, and says so.
 fn replaces<T: Serialize>(stamp: Hlc, value: &T, current_stamp: Hlc, current: &T) -> bool {
     stamp > current_stamp
         || (stamp == current_stamp

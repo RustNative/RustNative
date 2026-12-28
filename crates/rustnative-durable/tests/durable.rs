@@ -363,6 +363,20 @@ async fn a_client_follows_and_cancels_a_server_operation() {
     assert_eq!(last, RemoteState::Cancelled);
 }
 
+// L8-F7 (sibling): it took the progress reported before it away.
+#[tokio::test(start_paused = true)]
+async fn progress_that_cannot_be_written_leaves_the_one_before_it() {
+    let operations = Operations::new();
+    let id = operations.start("ada", "Export", |reporter| async move {
+        reporter.report(25);
+        reporter.report(std::collections::HashMap::from([((1, 2), 50)]));
+        std::future::pending().await
+    });
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let running = RemoteState::Running { goal: "Export".into(), progress: Some(json!(25)) };
+    assert_eq!(operations.state("ada", &id), Some(running));
+}
+
 /// A server that answers every request with a value of the wrong type.
 struct Odd;
 

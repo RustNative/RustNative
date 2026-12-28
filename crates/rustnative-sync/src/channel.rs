@@ -52,7 +52,7 @@ impl LocalHub {
     }
 
     fn announce(&self, topic: &str) {
-        let members = serde_json::to_value(self.members(topic)).unwrap_or_default();
+        let members = Value::Object(self.members(topic).into_iter().collect());
         self.publish(&format!("presence:{topic}"), members);
     }
 }

@@ -8,6 +8,11 @@
 //!   actor's reply as JSON. The id is the path's segment, decoded once
 //!   ([`path::actor`], which the emulator's turns use too); one that is
 //!   empty, not UTF-8, or holds a `/` or a control character is `400`.
+//! - **A message runs once per request, and has no key**: sent again, it runs
+//!   again. So `503` means that no message ran, and may be sent again. `500`
+//!   means that it ran and its reply cannot be written; [`answer_headers`]
+//!   then mark the answer as one to a write that ran, and `Endpoint::write`
+//!   and the service worker do not send it again.
 //! - **Who may ask**: every message passes the application's [`Authorize`]
 //!   check first, with the actor id and the request's `Authorization`
 //!   header; a refused request is `403` and reaches no actor.
@@ -53,7 +58,20 @@ pub struct EdgeRequest<'a> {
     pub body: &'a [u8],
 }
 
-/// Answers one request for an actor: its status and JSON body. `backend`
+/// The headers of an [`answer`] of `status`. They tell the clients that look
+/// at them (`rustnative_server::deferred`) not to send a message again that
+/// has run: by itself a `500` says to them that it may.
+#[must_use]
+pub const fn answer_headers(status: u16) -> &'static [(&'static str, &'static str)] {
+    use rustnative_server::deferred::{FIRST_STATUS, REPLAYED};
+    match status {
+        500 => &[(REPLAYED, "1"), (FIRST_STATUS, "500")],
+        _ => &[],
+    }
+}
+
+/// Answers one request for an actor: its status and JSON body, to be sent
+/// with its [`answer_headers`]. `backend`
 /// must also implement alarm reads, through [`AlarmClock`]. A message goes
 /// through only if `authorize` allows it.
 pub fn answer<A>(
@@ -94,7 +112,17 @@ where
                 Err(failure) => return error(503, &failure.to_string()),
             };
             let reply = rustnative_server::serverless::block_on(actor.handle(message, &context));
-            (200, serde_json::to_string(&reply).unwrap_or_else(|_| "null".into()))
+            match serde_json::to_string(&reply) {
+                Ok(reply) => (200, reply),
+                Err(failure) => {
+                    rustnative_core::log::error(&format!(
+                        "rustnative-durable: actor {id:?} handled a message, but its reply cannot \
+                         be written: {}",
+                        rustnative_core::log::json_error(&failure)
+                    ));
+                    error(500, "the message was handled, but its reply cannot be written")
+                }
+            }
         }
         Some("alarm") => {
             // The alarm is cleared only after it has been handled, and only
@@ -229,9 +257,11 @@ where
     };
     let (status, reply) = answer::<A>(&backend, prefix, &request, authorize);
     let mut out = std::io::stdout().lock();
+    let headers: String =
+        answer_headers(status).iter().map(|(name, value)| format!("{name}: {value}\r\n")).collect();
     let _ = write!(
         out,
-        "Status: {status}\r\ncontent-type: application/json\r\ncache-control: no-store\r\n\r\n{reply}"
+        "Status: {status}\r\ncontent-type: application/json\r\ncache-control: no-store\r\n{headers}\r\n{reply}"
     );
     let _ = out.flush();
     std::process::ExitCode::SUCCESS
@@ -241,6 +271,9 @@ where
 mod tests {
     use std::collections::HashMap;
     use std::sync::Mutex;
+
+    use rustnative_core::{HttpRequest, HttpResponse, HttpService, ServiceError};
+    use rustnative_data::{Endpoint, HttpClient, MutationError};
 
     use super::*;
     use crate::StorageError;
@@ -324,6 +357,67 @@ mod tests {
         let get = EdgeRequest { method: "GET", ..post("/actors/a", b"") };
         assert_eq!(answer::<Counter>(&backend, "/actors/", &get, &ada_only).0, 405);
         assert_eq!(ask("/actors/a", br#""x""#).0, 400);
+    }
+
+    /// Counts, and replies with what JSON cannot hold: a map whose keys are
+    /// tuples.
+    struct Unwritable;
+
+    #[async_trait::async_trait]
+    impl Actor for Unwritable {
+        type Message = u32;
+        type Reply = HashMap<(u32, u32), u32>;
+        fn start(_: &str, _: &Storage) -> Result<Self, StorageError> {
+            Ok(Self)
+        }
+        async fn handle(&mut self, add: u32, context: &ActorContext) -> Self::Reply {
+            context.storage().put("count", &add).unwrap();
+            HashMap::from([((add, add), add)])
+        }
+    }
+
+    // L8-F7 (sibling): the requester was told 200 and `null`.
+    #[test]
+    fn a_reply_that_cannot_be_written_is_an_error_not_a_null() {
+        let backend: Arc<dyn AlarmClock> = Arc::new(Memory::default());
+        let ask =
+            |body| answer::<Unwritable>(&backend, "/actors/", &post("/actors/a", body), &ada_only);
+        let (status, reply) = ask(b"2");
+        assert_eq!(status, 500, "{reply}");
+        assert!(reply.contains("was handled"), "{reply}");
+        assert_eq!(backend.get("a", "count").unwrap().as_deref(), Some("2"));
+    }
+
+    /// An edge host in front of [`Unwritable`], counting what it is sent.
+    struct EdgeHost(Arc<dyn AlarmClock>, Mutex<u32>);
+
+    #[async_trait::async_trait]
+    impl HttpService for EdgeHost {
+        async fn execute(&self, request: HttpRequest) -> Result<HttpResponse, ServiceError> {
+            *self.1.lock().unwrap() += 1;
+            let message = post("/actors/a", b"2");
+            assert!(request.url().ends_with(message.path), "{}", request.url());
+            // Each request is an instance, with a runtime of its own.
+            let run = || answer::<Unwritable>(&self.0, "/actors/", &message, &ada_only);
+            let (status, reply) = std::thread::scope(|scope| scope.spawn(run).join()).unwrap();
+            let headers = answer_headers(status).iter();
+            let headers = headers.map(|(name, value)| ((*name).into(), (*value).into()));
+            Ok(HttpResponse::new(status, headers.collect(), reply.into_bytes()))
+        }
+    }
+
+    // A plain 500 means "not yet" to a mutation's handler: the message was
+    // sent again, and ran again, until the mutation expired.
+    #[tokio::test]
+    async fn a_message_that_ran_is_not_sent_again_for_its_unwritable_reply() {
+        const ADD: Endpoint<u32, ()> = Endpoint::post("actors/a");
+        let host = Arc::new(EdgeHost(Arc::new(Memory::default()), Mutex::default()));
+        let client = HttpClient::new(host.clone(), "https://edge.example.com/");
+        let sent = ADD.write(&client, &[], Some(&2)).await;
+        assert!(matches!(sent, Err(MutationError::OutcomeUnknown(_))), "{sent:?}");
+        assert_eq!(*host.1.lock().unwrap(), 1);
+        // What did not run may be sent again.
+        assert_eq!(answer_headers(503), []);
     }
 
     // L9-F35: a message from a requester the application refuses reaches

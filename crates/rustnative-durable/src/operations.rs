@@ -100,11 +100,22 @@ pub struct Reporter {
 }
 
 impl Reporter {
-    /// Reports progress.
+    /// Reports progress. What JSON cannot hold is logged, and the progress
+    /// reported before it stays.
     pub fn report(&self, progress: impl Serialize) {
+        let progress = match serde_json::to_value(progress) {
+            Ok(progress) => progress,
+            Err(error) => {
+                rustnative_core::log::error(&format!(
+                    "rustnative-durable: an operation's progress cannot be written: {}",
+                    rustnative_core::log::json_error(&error)
+                ));
+                return;
+            }
+        };
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         if let RemoteState::Running { progress: current, .. } = &mut *state {
-            *current = serde_json::to_value(progress).ok();
+            *current = Some(progress);
         }
     }
 

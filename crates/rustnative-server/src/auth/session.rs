@@ -181,10 +181,10 @@ impl Session {
     }
 
     /// Sets a value; one that does not serialize leaves the key unset, not
-    /// at its old value. Setting [`PRINCIPAL_KEY`] to someone else signs
+    /// at its old value, and is logged. Setting [`PRINCIPAL_KEY`] to someone else signs
     /// that person in, as [`Self::sign_in`] does.
     pub fn set<T: Serialize>(&self, key: &str, value: &T) {
-        self.change(key, serde_json::to_string(value).ok());
+        self.change(key, written(key, value));
     }
 
     /// Removes a value. Removing [`PRINCIPAL_KEY`] signs out, as
@@ -208,7 +208,8 @@ impl Session {
 
     /// Signs `principal` in: the one [`crate::auth::Authentication`] finds
     /// on the next request. This is a new session, holding nothing else
-    /// (`L9-F5`). Returns [`Self::ended`].
+    /// (`L9-F5`). A principal that does not serialize signs no one in, and is
+    /// logged. Returns [`Self::ended`].
     pub fn sign_in<P: Serialize>(&self, principal: &P) -> Option<SessionInfo> {
         self.sign_in_keeping(principal, &[])
     }
@@ -224,7 +225,7 @@ impl Session {
         let mut state = self.state();
         let mut values = state.data.values.clone();
         values.retain(|key, _| key != PRINCIPAL_KEY && keep.contains(&key.as_str()));
-        if let Ok(principal) = serde_json::to_string(principal) {
+        if let Some(principal) = written(PRINCIPAL_KEY, principal) {
             values.insert(PRINCIPAL_KEY.to_owned(), principal);
         }
         state.start_over(values);
@@ -253,6 +254,19 @@ impl Session {
     pub fn ended(&self) -> Option<SessionInfo> {
         self.state().ended_info()
     }
+}
+
+/// `value` as a session holds it under `key`. One that does not serialize is
+/// logged, without what it holds.
+fn written<T: Serialize>(key: &str, value: &T) -> Option<String> {
+    serde_json::to_string(value)
+        .map_err(|error| {
+            rustnative_core::log::error(&format!(
+                "rustnative-server: the session value {key:?} cannot be written, so it is unset: {}",
+                rustnative_core::log::json_error(&error)
+            ));
+        })
+        .ok()
 }
 
 #[expect(clippy::must_use_candidate, reason = "called to end a session; few need to know which")]

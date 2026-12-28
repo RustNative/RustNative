@@ -229,6 +229,13 @@ documents.ask("doc-1", Edit::Append(who, words)).await?;
   first, with the request's `Authorization` header; a refused request is
   `403` and reaches no actor. The id is decoded once from the path
   (`docs/web/deploy.md`), and it is the one the storage and the alarm use.
+- **A message sent to the edge again runs again**: it has no idempotency key.
+  - `503`: the actor's storage could not be read, and no message ran.
+  - `500`: the message ran, and its reply cannot be written as JSON (it used
+    to be answered `200` with `null`). `edge::serve` marks this answer
+    `x-rn-replayed`, with `x-rn-first-status: 500`, so `Endpoint::write` and
+    the service worker do not send the message again. If you call
+    `edge::answer` yourself, send its `answer_headers` too.
 
 ## Supervision
 
