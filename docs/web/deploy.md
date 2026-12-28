@@ -27,8 +27,13 @@ fn main() -> std::process::ExitCode {
 `run` reads the environment. With `AWS_LAMBDA_RUNTIME_API` it takes
 invocations from the function runtime; with `REQUEST_METHOD` it answers one
 WAGI request. Both call the same `AppService::handle` as the server does, so
-routing, security headers, sessions, CSRF, server functions, and pages
-behave identically.
+routing, security headers, sealing of sessions, CSRF, server functions, and
+pages are the same code in every shape. What the application remembers
+between two requests is not: by default that is one instance's memory, and an
+instance of these shapes does not live long. **With the defaults a sign-out
+does not hold on the edge, nor in a function beyond the instance that
+answered it.** See [what an instance forgets](#what-an-instance-forgets)
+before you deploy one.
 
 - **Function** (`serverless::lambda`): API Gateway v2 and function-URL
   events become requests; cookies, base64 bodies, and multi-value headers
@@ -52,8 +57,8 @@ behave identically.
   `ServerApp::client::<T>()`. Without the declaration, the edge shape answers
   404 for the module. The equivalence test caught this.
 - Sessions are sealed in a cookie with one key (`NOTES_SECRET_KEY` in the
-  example). Any instance of any shape reads them; nothing is kept in an
-  instance. A release build without the key does not start; a debug build
+  example). Any instance of any shape reads them. Which sessions have ended is
+  not in the cookie ([below](#what-an-instance-forgets)). A release build without the key does not start; a debug build
   makes one for the run, which in these shapes is one instance or one
   request, so set the key to sign in.
 - Configuration and secrets come from the environment per invocation. In the
@@ -63,6 +68,28 @@ behave identically.
   same problem as modules. In the serverless shapes, serve images from the
   static export's files or a content network rather than through the
   application.
+
+### What an instance forgets
+
+These are kept in the instance's memory unless the application gives them a
+place that every instance shares. A server forgets them when it restarts, a
+function whenever its host starts or replaces an instance, and the edge after
+every request.
+
+| What | With the default, on the edge | Give it |
+|---|---|---|
+| Sessions that ended | A sign-out only removes the browser's cookie. A copy of that cookie is a valid session until its lifetime is over | `Sessions::with_ended` with a store the instances share |
+| Idempotency keys of deferred writes | A write that is sent again runs again | `ServerApp::deferred_store` |
+| The key that names a write's owner, in an application without sessions and bearer tokens | Every answer names another owner, so a write queued offline is refused | `ServerApp::owner_key`, from a secret |
+| Passkey challenges | The answer to a challenge finds no challenge, so nobody signs in with a passkey | `Passkeys::with_challenge_store` |
+| The rate limit | It never counts more than one request | The limit of the host in front; the framework has no shared one |
+| The response cache | It never holds an answer for a second request | The cache of the host in front |
+
+A function has the same gaps between its instances: two requests of one person
+may reach two of them. `DatabaseEnded` keeps ended sessions in SQLite, which
+serves several instances only where they share the database's file. For the
+others, and on the edge, implement the store's trait (`EndedSessions`,
+`DeferredStore`, `ChallengeStore`) over a service that all instances reach.
 
 ### Host limits as capabilities (`W-SL-2`)
 
