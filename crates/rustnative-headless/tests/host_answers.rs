@@ -12,7 +12,7 @@ use rustnative_core::{
     InputRequests, LayoutStyle, Node, PlatformCapabilities, Point, PointerEvent, PointerKind, Size,
     SizeMode, Window, WindowId,
 };
-use rustnative_headless::{HeadlessApp, Query};
+use rustnative_headless::{HeadlessApp, HeadlessMeasurer, Query};
 
 /// Shows a copy button only where there is a clipboard, a notes field, and
 /// posts a notification when the notes change.
@@ -77,6 +77,34 @@ fn components_read_the_capabilities_the_backend_answers() {
         app.find(&Query::key("copy")).expect("copy").kind,
         rustnative_core::NodeKind::Button
     );
+}
+
+const RESTARTS: [fn(HeadlessApp) -> HeadlessApp; 3] =
+    [HeadlessApp::kill_and_restore, HeadlessApp::terminate_and_relaunch, |app| {
+        app.relaunch_with_deep_link("notes://app/items/1")
+    }];
+
+/// L4-F2: the next process runs on the host the test set up, whichever way it
+/// starts.
+#[test]
+fn every_restart_keeps_the_capabilities_of_the_host() {
+    for (which, restart) in RESTARTS.into_iter().enumerate() {
+        let app = launch().with_capabilities(PlatformCapabilities::new([Capability::Clipboard]));
+        let kind = restart(app).find(&Query::key("copy")).expect("copy").kind;
+        assert_eq!(kind, rustnative_core::NodeKind::Button, "restart {which}");
+    }
+}
+
+/// L4-F2: a test at a larger text scale was back at the usual one.
+#[test]
+fn every_restart_keeps_the_text_scale_of_the_host() {
+    let height = |app: &HeadlessApp| app.find(&Query::key("copy")).expect("copy").rect.height;
+    for (which, restart) in RESTARTS.into_iter().enumerate() {
+        let app = launch().with_measurer(HeadlessMeasurer::with_text_scale(2.0));
+        let before = height(&app);
+        assert!(before > height(&launch()), "the scale shows");
+        assert_eq!(height(&restart(app)), before, "restart {which}");
+    }
 }
 
 #[test]

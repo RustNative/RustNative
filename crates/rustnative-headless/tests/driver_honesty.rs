@@ -8,6 +8,7 @@
 )]
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rustnative_core::{
@@ -424,17 +425,16 @@ fn exhaustive_mode_survives_a_relaunch_with_a_deep_link() {
     drop(app);
 }
 
-/// Counts the drops of components that saw a kill.
-static DROPPED_AT_KILL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-
-/// Records being dropped, as a component that saves in `Drop` would.
-struct SavesOnDrop;
+/// Counts its own drops, as a component that saves in `Drop` would run there.
+struct SavesOnDrop {
+    dropped: Arc<AtomicUsize>,
+}
 
 impl Component for SavesOnDrop {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self
+        Self { dropped: Arc::default() }
     }
     fn props(&self) -> &() {
         &()
@@ -448,22 +448,30 @@ impl Component for SavesOnDrop {
 
 impl Drop for SavesOnDrop {
     fn drop(&mut self) {
-        DROPPED_AT_KILL.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.dropped.fetch_add(1, Ordering::SeqCst);
     }
 }
 
-/// L4-F2: a kill runs no destructor, so nothing that only `Drop` saves
-/// survives it.
+/// L4-F2: a process that ended runs no destructor, whichever way the next one
+/// starts, so nothing that only `Drop` saves survives it.
 #[test]
 fn a_kill_runs_no_destructor() {
-    let app = HeadlessApp::launch(Window::new("d", Size::new(100, 100)), || SavesOnDrop);
-    let restored = app.kill_and_restore();
-    assert_eq!(
-        DROPPED_AT_KILL.load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "the killed root was dropped"
-    );
-    drop(restored);
+    type Restart = fn(HeadlessApp) -> HeadlessApp;
+    let restarts: [(&str, Restart); 3] = [
+        ("kill_and_restore", HeadlessApp::kill_and_restore),
+        ("terminate_and_relaunch", HeadlessApp::terminate_and_relaunch),
+        ("relaunch_with_deep_link", |app| app.relaunch_with_deep_link("notes://app/items/1")),
+    ];
+    for (name, restart) in restarts {
+        let dropped = Arc::new(AtomicUsize::new(0));
+        let root = Arc::clone(&dropped);
+        let window = Window::new("d", Size::new(100, 100));
+        let app = HeadlessApp::launch(window, move || SavesOnDrop { dropped: Arc::clone(&root) });
+        let restored = restart(app);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0, "{name} dropped the ended process's root");
+        drop(restored);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1, "an application that is dropped is counted");
+    }
 }
 
 /// Waits twice on the window's thread, then reports.

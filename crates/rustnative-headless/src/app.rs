@@ -132,14 +132,17 @@ impl HeadlessApp {
         } else {
             services.with_state_store(Arc::clone(&state) as Arc<dyn rustnative_core::StateStore>)
         };
-        Self::start(factory, services, theme, state)
+        Self::start(factory, services, theme, state, |_| {})
     }
 
+    /// Launches the application; `prepare` is what the host has set up, or
+    /// delivers, before it settles for the first time.
     fn start(
         factory: Factory,
         services: Services,
         theme: Theme,
         state: Arc<MemoryStateStore>,
+        prepare: impl FnOnce(&mut Self),
     ) -> Self {
         use rustnative_core::perf::{self, StartupPhase};
         perf::mark(StartupPhase::RuntimeReady);
@@ -167,6 +170,7 @@ impl HeadlessApp {
             exhaustive: false,
             window: WindowId::PRIMARY,
         };
+        prepare(&mut headless);
         headless.settle();
         // The model is realized and settled: there is no paint, so the
         // first frame, first content, and interactive coincide here
@@ -1261,7 +1265,17 @@ impl HeadlessApp {
     /// a mutation that `rustnative_data`'s offline queue was sending is not
     /// sent again for up to 30 real seconds.
     #[must_use]
-    pub fn kill_and_restore(mut self) -> Self {
+    pub fn kill_and_restore(self) -> Self {
+        self.start_next_process(|_| {})
+    }
+
+    /// Ends this process as [`Self::kill_and_restore`] says and launches the
+    /// next one: the one way every restart takes, so that none runs a
+    /// destructor or forgets the host that the test set up (L4-F2). What the
+    /// test changed while the application ran ([`Self::set_window_mode`],
+    /// [`Self::set_keyboard_inset`], [`Self::application_mut`]) belongs to
+    /// the process that ends.
+    fn start_next_process(mut self, deliver: impl FnOnce(&mut Self)) -> Self {
         // The killed process's leftovers are not the test's; the new one's
         // are, so exhaustive mode carries over (L4-F21).
         let exhaustive = std::mem::take(&mut self.exhaustive);
@@ -1270,13 +1284,17 @@ impl HeadlessApp {
         let theme = self.theme.clone();
         let state = Arc::clone(&self.state);
         let http = self.http.take();
+        let measurer = self.measurer;
         let capabilities =
             self.app.environment_for(WindowId::PRIMARY, &rustnative_core::keys::CAPABILITIES);
         std::mem::forget(self);
-        let mut restored = Self::start(factory, services, theme, state);
-        restored.http = http;
-        restored.exhaustive = exhaustive;
-        restored.with_capabilities(capabilities)
+        Self::start(factory, services, theme, state, |next| {
+            next.http = http;
+            next.measurer = measurer;
+            next.exhaustive = exhaustive;
+            next.app.set_environment(&rustnative_core::keys::CAPABILITIES, capabilities);
+            deliver(next);
+        })
     }
 
     /// Terminates politely — `Lifecycle::Terminating`, which flushes — then
@@ -1295,42 +1313,15 @@ impl HeadlessApp {
         self.kill_and_restore()
     }
 
-    /// Launches a new process against the same state store and delivers
-    /// `url` before it has settled — a deep link arriving *during*
-    /// restoration, the collision the lifecycle suite exists to test.
+    /// Kills the process as [`Self::kill_and_restore`] does and launches a
+    /// new one against the same state store, delivering `url` before it has
+    /// settled — a deep link arriving *during* restoration, the collision
+    /// the lifecycle suite exists to test.
     #[must_use]
-    pub fn relaunch_with_deep_link(mut self, url: &str) -> Self {
-        let exhaustive = std::mem::take(&mut self.exhaustive);
-        let http = self.http.take();
-        let factory = self.begin_next_process();
-        let services = self.services.clone();
-        let theme = self.theme.clone();
-        let state = Arc::clone(&self.state);
-        drop(self);
-        let executor = ManualExecutor::new();
-        let services = services.with_clock(Arc::new(executor.clone()));
-        let mut app = factory(services.clone(), theme.clone(), Arc::new(executor.clone()));
-        app.set_environment(&rustnative_core::keys::CAPABILITIES, headless_capabilities());
-        app.open_url(url);
-        let mut restored = Self {
-            factory,
-            app,
-            executor,
-            services,
-            theme,
-            state,
-            http,
-            measurer: HeadlessMeasurer::new(),
-            trees: HashMap::new(),
-            input_requests: Vec::new(),
-            animation_requests: Vec::new(),
-            animators: HashMap::new(),
-            next_frame: None,
-            exhaustive,
-            window: WindowId::PRIMARY,
-        };
-        restored.settle();
-        restored
+    pub fn relaunch_with_deep_link(self, url: &str) -> Self {
+        self.start_next_process(|next| {
+            next.app.open_url(url);
+        })
     }
 
     /// Changes the theme — a configuration change — re-rendering and
