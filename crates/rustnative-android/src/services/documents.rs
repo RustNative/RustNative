@@ -24,6 +24,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rustnative_core::ServiceError;
 use rustnative_core::fs::write_atomic_private;
 
+#[cfg(target_os = "android")]
+use crate::looper::lock_file;
+
 /// How many writes that could not be settled are kept; one more drops the
 /// oldest.
 pub(crate) const KEPT: usize = 16;
@@ -477,7 +480,7 @@ impl Lock {
             std::fs::OpenOptions::new().write(true).create(true).truncate(false).open(&path)?;
         // Who had it removed the file as it let go: what is locked then has
         // no name, and the next to come would lock another.
-        Ok((flock(&file, wait)? && is_at(&file, &path)).then_some(Self { path, _file: file }))
+        Ok((lock_file(&file, wait)? && is_at(&file, &path)).then_some(Self { path, _file: file }))
     }
 }
 
@@ -500,26 +503,10 @@ fn is_at(_: &std::fs::File, _: &Path) -> bool {
     true
 }
 
-/// Locks `file`, and says whether it could; it always can if it may `wait`.
-#[cfg(target_os = "android")]
-fn flock(file: &std::fs::File, wait: bool) -> std::io::Result<bool> {
-    use std::os::fd::AsRawFd;
-    let how = if wait { libc::LOCK_EX } else { libc::LOCK_EX | libc::LOCK_NB };
-    // SAFETY: the descriptor is open for as long as `file` is borrowed.
-    if unsafe { libc::flock(file.as_raw_fd(), how) } == 0 {
-        return Ok(true);
-    }
-    let error = std::io::Error::last_os_error();
-    match error.kind() {
-        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => Ok(false),
-        _ => Err(error),
-    }
-}
-
 /// Elsewhere only this module's tests write, one at a time: a file that is
 /// there is theirs.
 #[cfg(not(target_os = "android"))]
-fn flock(file: &std::fs::File, _: bool) -> std::io::Result<bool> {
+fn lock_file(file: &std::fs::File, _: bool) -> std::io::Result<bool> {
     file.metadata().map(|_| true)
 }
 

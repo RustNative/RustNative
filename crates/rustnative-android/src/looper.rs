@@ -138,6 +138,23 @@ pub(crate) fn on_main<R: Send + 'static>(task: impl FnOnce() -> R + Send + 'stat
     }
 }
 
+/// Locks `file`, and says whether it could; it always can if it may `wait`.
+/// Nothing of the looper's: it is here because of `libc`, which this module
+/// alone names (rustnative-conformance `tests/architecture.rs`).
+pub(crate) fn lock_file(file: &std::fs::File, wait: bool) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let how = if wait { libc::LOCK_EX } else { libc::LOCK_EX | libc::LOCK_NB };
+    // SAFETY: the descriptor is open for as long as `file` is borrowed.
+    if unsafe { libc::flock(file.as_raw_fd(), how) } == 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.kind() {
+        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => Ok(false),
+        _ => Err(error),
+    }
+}
+
 /// Runs every queued task now, on this (the main) thread — what the device
 /// suite's harness does while the test holds the main thread.
 #[cfg(feature = "device-tests")]
