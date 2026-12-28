@@ -15,6 +15,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use super::animation::{self, AnimationState};
 use super::context::HostRef;
 use super::input::{self, InputState};
+use super::lifecycle::StoredPlacement;
 use super::menu::build_native_menu;
 use super::rendering::Renderer;
 use super::util::{enable_window, module_instance, wide};
@@ -53,6 +54,8 @@ pub(crate) struct Runtime {
     /// (`EmbeddedRoot`): a child window whose destruction does not end
     /// the application and whose placement is the host's.
     pub(crate) embedded: bool,
+    /// What was found stored of where the primary window was.
+    pub(crate) stored_placement: StoredPlacement,
     /// Advanced-input bookkeeping (pointers, capture, IME, drag-and-drop,
     /// controllers) — see `native::input`.
     pub(crate) input: InputState,
@@ -568,6 +571,7 @@ impl WindowRegistry {
             destroyed: false,
             tearing_down: false,
             embedded,
+            stored_placement: StoredPlacement::Known,
             input: InputState::default(),
             animation: AnimationState::default(),
             tray: super::surfaces::Tray::default(),

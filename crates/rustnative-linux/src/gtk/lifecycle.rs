@@ -55,7 +55,7 @@ use std::time::Duration;
 
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use rustnative_core::{Clock as _, Lifecycle, StateStore, SystemClock};
+use rustnative_core::{Clock as _, Lifecycle, ServiceError, StateStore, SystemClock};
 
 use super::backend::{Work, current, post};
 use super::callbacks::callback;
@@ -380,8 +380,12 @@ pub(crate) fn save_placement(window: &gtk::Window, store: &dyn StateStore) {
 }
 
 /// The saved placement, if any.
-pub(crate) fn saved_placement(store: &dyn StateStore) -> Option<Placement> {
-    Placement::decode(&store.load(PLACEMENT_KEY).ok()??)
+///
+/// # Errors
+///
+/// It cannot be read, which does not say that there is none (L3-F17).
+pub(crate) fn saved_placement(store: &dyn StateStore) -> Result<Option<Placement>, ServiceError> {
+    Ok(store.load(PLACEMENT_KEY)?.as_deref().and_then(Placement::decode))
 }
 
 /// Applies `placement` to `window` before it is shown: the size and

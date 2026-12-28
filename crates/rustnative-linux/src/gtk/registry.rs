@@ -58,6 +58,9 @@ pub(crate) struct WindowRuntime {
     pub(crate) size: Size,
     /// The window this one is modal to, if any.
     pub(crate) modal_parent: Option<WindowId>,
+    /// Whether a placement may be stored that could not be read: this
+    /// window's does not replace it.
+    placement_unread: bool,
     /// Whether a wake is already on its way to the loop.
     wake_pending: Arc<AtomicBool>,
     /// Keyboard, pointer, and input-method state (`gtk::input`).
@@ -745,7 +748,9 @@ impl WindowRegistry {
         let window = runtime.window.take();
         runtime.menu = None;
         if let Some(window) = window {
-            if id == WindowId::PRIMARY {
+            // One that could not be read is the person's: this window's is a
+            // default (L3-F17).
+            if id == WindowId::PRIMARY && !runtime.placement_unread {
                 if let Some(store) = self
                     .with_application(|application| application.services().state_store().cloned())
                 {
@@ -779,13 +784,23 @@ impl WindowRegistry {
                         (id == WindowId::PRIMARY)
                             .then(|| application.services().state_store().cloned())
                             .flatten()
-                            .and_then(|store| super::lifecycle::saved_placement(store.as_ref())),
+                            .map(|store| super::lifecycle::saved_placement(store.as_ref())),
                     )
                 })
             })
         else {
             return Ok(());
         };
+        let placement = placement.transpose().map(Option::flatten);
+        let placement_unread = placement.is_err();
+        let placement = placement.unwrap_or_else(|error| {
+            super::best_effort(
+                Err::<(), _>(error),
+                "reading the window's saved placement",
+                "it opens at its default place, and what is saved is kept",
+            );
+            None
+        });
         let root = RnLayout::default();
         root.on_resized(move |width, height| {
             crate::gtk::backend::guarded(
@@ -873,6 +888,7 @@ impl WindowRegistry {
             renderer: Renderer::new(id, Rc::clone(&self.styles)),
             size,
             modal_parent,
+            placement_unread,
             wake_pending: Arc::clone(&wake_pending),
             input,
             animation: super::animation::AnimationState::default(),

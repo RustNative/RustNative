@@ -523,6 +523,59 @@ fn a_second_launch_hands_its_link_to_the_first_instance() {
     assert!(log.events.borrow().contains(&"link myapp://open/7".to_owned()));
 }
 
+/// A store that cannot be read: an antivirus program or a backup holds its
+/// files.
+#[derive(Clone, Default)]
+struct Held(MemoryStateStore);
+
+impl StateStore for Held {
+    fn load(&self, _: &str) -> Result<Option<Vec<u8>>, ServiceError> {
+        Err(ServiceError::new("another program holds the file"))
+    }
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), ServiceError> {
+        self.0.save(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<(), ServiceError> {
+        self.0.remove(key)
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> StateChange,
+    ) -> Result<(), ServiceError> {
+        self.0.update(key, change)
+    }
+}
+
+// L3-F17: it was taken for a window that was never placed, and closing wrote
+// the default place over the person's.
+#[test]
+fn a_placement_that_cannot_be_read_is_not_replaced_when_the_window_closes() {
+    let place = |store: &MemoryStateStore| {
+        saved_placement(store).map(|(place, _)| (place.left, place.top, place.right, place.bottom))
+    };
+    let store = MemoryStateStore::new();
+    let run = |store: &dyn Fn(&Log) -> Application, at: Option<i32>| {
+        let mut application = store(&Log::default());
+        // SAFETY: `application` is declared first, so it outlives the harness.
+        let mut harness = unsafe { NativeHarness::attach(&mut application) };
+        if let Some(at) = at {
+            let window = harness.hwnd(WindowId::PRIMARY);
+            let flags = SWP_NOZORDER | SWP_NOACTIVATE;
+            // SAFETY: `window` is live; plain values.
+            unsafe { SetWindowPos(window, std::ptr::null_mut(), at, at, 420, 330, flags) };
+        }
+        harness.request_close(WindowId::PRIMARY);
+    };
+    run(&|log| application(log, &store), Some(140));
+    let placed = place(&store).expect("saved when the window closed");
+    run(&|log| application(log, &Held(store.clone())), None);
+    assert_eq!(place(&store), Some(placed), "what is stored is kept");
+    // It can be read again, and the window is moved.
+    run(&|log| application(log, &store), Some(90));
+    assert_ne!(place(&store), Some(placed));
+}
+
 #[test]
 fn the_primary_window_reopens_where_it_was_closed() {
     let store = MemoryStateStore::new();

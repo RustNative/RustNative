@@ -588,6 +588,51 @@ fn what_is_written_without_a_pause_is_saved_all_the_same() {
     });
 }
 
+/// A store that cannot be read.
+struct Held(MemoryStateStore);
+
+impl rustnative_core::StateStore for Held {
+    fn load(&self, _key: &str) -> Result<Option<Vec<u8>>, rustnative_core::ServiceError> {
+        Err(rustnative_core::ServiceError::new("the disk does not answer"))
+    }
+    fn save(&self, key: &str, value: &[u8]) -> Result<(), rustnative_core::ServiceError> {
+        self.0.save(key, value)
+    }
+    fn remove(&self, key: &str) -> Result<(), rustnative_core::ServiceError> {
+        self.0.remove(key)
+    }
+    fn update(
+        &self,
+        key: &str,
+        change: &mut dyn FnMut(Option<&[u8]>) -> rustnative_core::StateChange,
+    ) -> Result<(), rustnative_core::ServiceError> {
+        self.0.update(key, change)
+    }
+}
+
+// L3-F17: it was taken for a window that was never placed, and closing wrote
+// the default place over the person's.
+#[test]
+fn a_placement_that_cannot_be_read_is_not_replaced_when_the_window_closes() {
+    const KEY: &str = "rust-native/window-placement/primary";
+    on_gtk(|| {
+        let store = MemoryStateStore::new();
+        let place = || store.load(KEY).expect("a memory store reads");
+        store.save(KEY, b"260 180 0").expect("a memory store writes");
+        let platform = crate::LinuxPlatform::new();
+        let mut application = Application::with_services(
+            Draft::new(Seen::default()),
+            Window::new("Draft", Size::new(200, 120)),
+            Services::default().with_state_store(Arc::new(Held(store.clone()))),
+        );
+        platform.with_external(&mut application, |_| ()).expect("it runs");
+        assert_eq!(place().as_deref(), Some(&b"260 180 0"[..]), "what is stored is kept");
+        store.remove(KEY).expect("a memory store writes");
+        platform.with_external(&mut draft(&Seen::default(), &store), |_| ()).expect("it runs");
+        assert!(place().is_some(), "with nothing stored, closing stores it");
+    });
+}
+
 // The private X server has no window manager, so a window is exactly where
 // it was put.
 #[test]

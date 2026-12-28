@@ -42,6 +42,16 @@ use super::win32::best_effort;
 /// The key the primary window's placement is saved under.
 const PLACEMENT_KEY: &str = "rust-native/window-placement/primary";
 
+/// What was found under [`PLACEMENT_KEY`] as the window opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StoredPlacement {
+    /// A placement, or none.
+    Known,
+    /// The store could not say: this window's does not replace what may be
+    /// there.
+    Unread,
+}
+
 /// Writes what waits to be written before it returns: the session may end.
 pub(crate) fn flush(runtime: &Runtime) {
     let flushed = runtime.with_application(rustnative_core::Application::flush_state);
@@ -90,8 +100,12 @@ fn store(runtime: &Runtime) -> Option<std::sync::Arc<dyn StateStore>> {
 
 /// Saves the primary window's placement; called as it closes.
 pub(crate) fn save_placement(runtime: &Runtime) {
-    // An embedded root's placement is the host's to keep.
-    if runtime.window_id != WindowId::PRIMARY || runtime.embedded {
+    // An embedded root's placement is the host's to keep, and one that could
+    // not be read is the person's: this window's is a default (L3-F17).
+    if runtime.window_id != WindowId::PRIMARY
+        || runtime.embedded
+        || runtime.stored_placement == StoredPlacement::Unread
+    {
         return;
     }
     let Some(store) = store(runtime) else {
@@ -125,14 +139,24 @@ pub(crate) fn save_placement(runtime: &Runtime) {
 
 /// Restores the primary window's saved placement, if it has one and it is
 /// still on a connected monitor. Returns whether it did (and so showed the
-/// window).
-pub(crate) fn restore_placement(runtime: &Runtime) -> bool {
+/// window). One that cannot be read is kept as it is
+/// ([`StoredPlacement::Unread`]).
+pub(crate) fn restore_placement(runtime: &mut Runtime) -> bool {
     if runtime.window_id != WindowId::PRIMARY {
         return false;
     }
-    let Some(saved) = store(runtime)
-        .and_then(|store| store.load(PLACEMENT_KEY).ok().flatten())
-        .and_then(|bytes| serde_json::from_slice::<Placement>(&bytes).ok())
+    let stored = match store(runtime).map_or(Ok(None), |store| store.load(PLACEMENT_KEY)) {
+        Ok(stored) => stored,
+        Err(error) => {
+            runtime.stored_placement = StoredPlacement::Unread;
+            rustnative_core::log::error(&format!(
+                "rustnative: the window's saved placement could not be read ({error}); it opens at \
+                 its default place, and what is saved is kept"
+            ));
+            return false;
+        }
+    };
+    let Some(saved) = stored.and_then(|bytes| serde_json::from_slice::<Placement>(&bytes).ok())
     else {
         return false;
     };
