@@ -320,10 +320,8 @@ async fn a_client_that_never_reads_its_response_gives_its_slot_back() {
 }
 
 // L9-F43: a client that keeps reading its response, but below
-// `min_send_rate`, is cut off too, and its slot serves another client.
-// Linux only: Windows loopback buffers absorb the whole response, so the
-// server never waits on the reader there.
-#[cfg(target_os = "linux")]
+// `min_send_rate`, is cut off too, and its slot serves another client. Windows
+// took the whole response in one write, so nothing waited on the reader there.
 #[tokio::test]
 async fn a_client_that_reads_too_slowly_gives_its_slot_back() {
     let timeout = Duration::from_millis(500);
