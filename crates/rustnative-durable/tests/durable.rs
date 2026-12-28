@@ -350,6 +350,42 @@ async fn a_failing_worker_is_restarted_by_its_policy() {
     );
 }
 
+// Task 8.5 step 3: a worker that never stays up is given up on.
+#[tokio::test(start_paused = true)]
+async fn a_worker_that_always_fails_is_given_up_when_its_restarts_are_used_up() {
+    let restarts = |attempts| SupervisionPolicy::RestartWithBackoff {
+        initial: Duration::from_millis(5),
+        max: Duration::from_millis(20),
+        attempts,
+    };
+    let never = SupervisionPolicy::Isolate;
+    for (policy, runs) in [(never, 1), (restarts(0), 1), (restarts(1), 2), (restarts(4), 5)] {
+        let tries = Arc::new(AtomicU32::new(0));
+        let counter = Arc::clone(&tries);
+        let worker = supervise(policy, move || {
+            let run = counter.fetch_add(1, Ordering::SeqCst) + 1;
+            async move {
+                assert!(run % 2 == 0, "a bug in run {run}");
+                Err(format!("run {run} failed"))
+            }
+        });
+        // One restarted for ever would still be at it.
+        let history = tokio::time::timeout(Duration::from_secs(60), worker).await;
+        let history = history.unwrap_or_else(|_| panic!("{policy:?}: restarted for ever"));
+        let mut expected = Vec::new();
+        for run in 1..=runs {
+            let why = match run % 2 {
+                0 => format!("run {run} failed"),
+                _ => format!("a bug in run {run}"),
+            };
+            expected.extend([WorkerEvent::Started(run), WorkerEvent::Failed(why)]);
+        }
+        expected.push(WorkerEvent::GaveUp);
+        assert_eq!(history, expected, "{policy:?}");
+        assert_eq!(tries.load(Ordering::SeqCst), runs, "{policy:?}");
+    }
+}
+
 /// An application whose requests are signed in as their `x-user` header
 /// (a stand-in for sessions), with the operations mounted.
 fn operations_app(operations: &Operations) -> InProcess {
