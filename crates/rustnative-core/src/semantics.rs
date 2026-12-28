@@ -394,6 +394,7 @@ pub struct AccessibilityInfo {
     busy: bool,
     live: LiveRegion,
     position: Option<(u32, u32)>,
+    level: Option<u32>,
     actions: BTreeSet<AccessibleActionKind>,
     relationships: Relationships,
     elements: Vec<VirtualElement>,
@@ -421,6 +422,7 @@ impl AccessibilityInfo {
             busy: false,
             live: LiveRegion::Off,
             position: None,
+            level: None,
             actions: BTreeSet::new(),
             relationships: Relationships::default(),
             elements: Vec::new(),
@@ -564,6 +566,14 @@ impl AccessibilityInfo {
         self
     }
 
+    /// Declares how deep this node is in a tree, 1 at the top. A heading has
+    /// its level in its role ([`AccessibilityRole::Heading`]).
+    #[must_use]
+    pub const fn level(mut self, level: u32) -> Self {
+        self.level = Some(level);
+        self
+    }
+
     /// Declares support for `action`.
     #[must_use]
     pub fn action(mut self, action: AccessibleActionKind) -> Self {
@@ -693,6 +703,15 @@ impl AccessibilityInfo {
     #[must_use]
     pub const fn position(&self) -> Option<(u32, u32)> {
         self.position
+    }
+
+    /// Returns the heading's level, or the one [`Self::level`] declared.
+    #[must_use]
+    pub const fn stated_level(&self) -> Option<u32> {
+        match self.role {
+            AccessibilityRole::Heading { level } => Some(level as u32),
+            _ => self.level,
+        }
     }
 
     /// Returns whether `action` is supported.
@@ -869,6 +888,7 @@ mod tests {
             .read_only(true)
             .live(LiveRegion::Assertive)
             .position_in_set(3, 250)
+            .level(2)
             .action(AccessibleActionKind::Toggle)
             .labelled_by("caption")
             .described_by("hint")
@@ -879,6 +899,9 @@ mod tests {
         assert!(info.is_required() && info.is_busy() && info.is_read_only());
         assert_eq!(info.live_region(), LiveRegion::Assertive);
         assert_eq!(info.position(), Some((3, 250)));
+        assert_eq!(info.stated_level(), Some(2));
+        let heading = AccessibilityInfo::new(AccessibilityRole::Heading { level: 3 });
+        assert_eq!(heading.level(1).stated_level(), Some(3), "a heading's is its role's");
         assert!(info.supports(AccessibleActionKind::Toggle));
         assert!(!info.supports(AccessibleActionKind::Invoke));
         assert_eq!(info.labelled_by_node(), Some(NodeId::from_key("caption")));

@@ -8,7 +8,7 @@
 //! | range value | `VALUE_MIN`/`MAX`/`NOW` | `Value` interface |
 //! | text value | `VALUE_TEXT` | `Value.Text` |
 //! | checked, expanded, selected, busy | states | `GetState` |
-//! | read-only, required, heading level, position in set | properties | attributes and states |
+//! | read-only, required, level, position in set | properties | attributes and states |
 //! | labelled-by, described-by, controls | relations | `GetRelationSet` |
 //! | automation id | the widget's buildable id | `AccessibleId` |
 //! | live region | `gtk_accessible_announce`, as [`LiveAnnouncements`] says | an `Announcement` event |
@@ -123,7 +123,7 @@ pub(crate) struct Applied {
     busy: bool,
     read_only: bool,
     required: bool,
-    level: Option<u8>,
+    level: Option<u32>,
     position: Option<(u32, u32)>,
     labelled_by: Vec<NodeId>,
     described_by: Vec<NodeId>,
@@ -190,10 +190,7 @@ impl AccessibilityBridge {
                 busy: info.is_busy(),
                 read_only: info.is_read_only(),
                 required: info.is_required(),
-                level: match info.role() {
-                    AccessibilityRole::Heading { level } => Some(level),
-                    _ => None,
-                },
+                level: info.stated_level(),
                 position: info.position(),
                 labelled_by: resolve(Relation::LabelledBy),
                 described_by: resolve(Relation::DescribedBy),
@@ -330,7 +327,7 @@ impl AccessibilityBridge {
                 busy: info.is_busy(),
                 read_only: info.is_read_only(),
                 required: info.is_required(),
-                level: None,
+                level: info.stated_level(),
                 position: info.position(),
                 labelled_by: Vec::new(),
                 described_by: Vec::new(),
@@ -412,7 +409,8 @@ fn apply(
     }
     if changed(&|previous| previous.level != next.level) {
         match next.level {
-            Some(level) => properties.push(accessible::Property::Level(i32::from(level))),
+            Some(level) => properties
+                .push(accessible::Property::Level(i32::try_from(level).unwrap_or(i32::MAX))),
             None => reset(&[Kind::Level]),
         }
     }

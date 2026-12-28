@@ -16,21 +16,20 @@ use rustnative_core::{
 };
 use serde_json::{Value, json};
 
-fn role_name(role: AccessibilityRole) -> (String, Option<u8>) {
+fn role_name(role: AccessibilityRole) -> String {
     match role {
-        AccessibilityRole::Heading { level } => ("Heading".to_owned(), Some(level)),
-        other => (format!("{other:?}"), None),
+        AccessibilityRole::Heading { .. } => "Heading".to_owned(),
+        other => format!("{other:?}"),
     }
 }
 
 /// An accessibility description in the runtime's form.
 #[must_use]
 pub fn accessibility(info: &AccessibilityInfo) -> Value {
-    let (role, level) = role_name(info.role());
     let key = |id: NodeId| key_of(id);
     json!({
-        "role": role,
-        "level": level,
+        "role": role_name(info.role()),
+        "level": info.stated_level(),
         "name": info.name_hint(),
         "desc": info.description_hint(),
         "auto": info.automation_id_hint(),

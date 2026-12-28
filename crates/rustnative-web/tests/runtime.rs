@@ -84,6 +84,11 @@ fn kept_lists() -> [Node; 3] {
     ]
 }
 
+fn in_family(key: &str, family: &str) -> Node {
+    let typography = Typography { family: family.into(), size: 18, weight: 400 };
+    Node::label(key, "a").with_style(VisualStyle::new().typography(typography))
+}
+
 fn corpus() -> Vec<Node> {
     let item = |text: &str| {
         Node::label(text.to_lowercase(), text)
@@ -275,6 +280,7 @@ fn corpus() -> Vec<Node> {
                         .busy(true)
                         .live(rustnative_core::accessibility::LiveRegion::Polite)
                         .position_in_set(2, 5)
+                        .level(3)
                         .range(0.0, 1.0, 0.25, 0.1)
                         .focusable(true),
                 ),
@@ -282,17 +288,9 @@ fn corpus() -> Vec<Node> {
         ),
         Node::label("hidden", "gone").hidden(true),
         // L7-F17: an `&` of the application's own.
-        Node::label("ampersand", "a").with_style(VisualStyle::new().typography(Typography {
-            family: "Black & White".into(),
-            size: 18,
-            weight: 400,
-        })),
+        in_family("ampersand", "Black & White"),
         // L1-F17: a family goes to the runtime as given, and is written once.
-        Node::label("family", "a").with_style(VisualStyle::new().typography(Typography {
-            family: "a\0b".into(),
-            size: 18,
-            weight: 400,
-        })),
+        in_family("family", "a\0b"),
     ]
 }
 

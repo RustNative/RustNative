@@ -17,6 +17,7 @@ virtual elements are virtual views of an `AccessibilityNodeProvider`.
 | heading | `setHeading` (API 28+) |
 | read-only | not editable |
 | position in set | `CollectionItemInfo` |
+| level in a tree | not told: `AccessibilityNodeInfo` has no place for it |
 | labelled-by | `setLabeledBy` |
 | automation id | `setViewIdResourceName`, the node's key (what UI Automator and Espresso find it by) |
 | live region | an announcement when what it says (value, else name, else the text in it) changes or it appears; polite ones at most three at a time and once a second, and not one that comes with its container or as a row of a virtual list; assertive ones each at most once a second (`LiveAnnouncements`); the first assertive one of a render interrupts what the service is saying, an earlier assertive one too. Not `accessibilityLiveRegion`, which has the service speak every change |

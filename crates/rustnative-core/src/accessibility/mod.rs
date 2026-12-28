@@ -16,6 +16,7 @@
 //! | ranges | [`AccessibleValue::Range`] |
 //! | relationships | [`AccessibilityInfo::labelled_by`] and friends |
 //! | focus | [`AccessibilityInfo::focusable`] |
+//! | place in a tree | [`AccessibilityInfo::level`], [`AccessibilityInfo::position_in_set`] |
 //! | virtualized children | [`AccessibilityInfo::position_in_set`], [`VirtualElement`] |
 //!
 //! plus live regions ([`LiveRegion`], spoken by the rule of

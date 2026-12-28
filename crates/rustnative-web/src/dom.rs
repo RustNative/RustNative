@@ -1308,7 +1308,7 @@ impl<'a> Realizer<'a> {
         let mut out = Element::new("div")
             .attr("role", aria_role(info.role()).unwrap_or("group"))
             .attr("data-element", format!("{owner}~{key}"));
-        if let AccessibilityRole::Heading { level } = info.role() {
+        if let Some(level) = info.stated_level() {
             out = out.attr("aria-level", level.to_string());
         }
         if let Some(name) = info.name_hint() {
@@ -1423,9 +1423,11 @@ impl<'a> Realizer<'a> {
             if let Some(name) = aria_role(role) {
                 element.set("role", name);
             }
-            if let AccessibilityRole::Heading { level } = role {
-                element.set("aria-level", level.to_string());
-            }
+        }
+        // An `<h2>` is of level 2 as it is.
+        let native_heading = role == native && matches!(role, AccessibilityRole::Heading { .. });
+        if let Some(level) = info.stated_level().filter(|_| !native_heading) {
+            element.set("aria-level", level.to_string());
         }
         if let Some(name) = info.name_hint() {
             if visible_text != Some(name) && element.tag != "img" {

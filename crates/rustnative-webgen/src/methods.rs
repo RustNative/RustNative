@@ -2870,6 +2870,7 @@ impl Cx<'_> {
                 vec![Ty::Int(IntK::U32), Ty::Int(IntK::U32)],
                 format!("rn.w({r}, \"position\", [$0, $1])"),
             ),
+            (Ty::A11y, "level") => (vec![Ty::Int(IntK::U32)], format!("rn.w({r}, \"level\", $0)")),
             (Ty::A11y, "labelled_by") => {
                 (vec![Ty::Str], format!("rn.w({r}, \"labelledby\", String($0))"))
             }

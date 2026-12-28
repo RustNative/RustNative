@@ -75,8 +75,9 @@ HTML semantics first, ARIA where HTML has none:
 - a focusable node whose element is not focusable gets `tabindex="0"`; a
   button the model says is not focusable gets `tabindex="-1"`;
 - range values as `aria-valuemin`/`-max`/`-now` where the element has no
-  native value; checked, expanded, selected, busy, live-region, and
-  position-in-set states as their `aria-*` attributes;
+  native value; checked, expanded, selected, busy, live-region,
+  position-in-set, and level (of an item in a tree) states as their `aria-*`
+  attributes;
 - required as the HTML attribute on form controls, and `aria-required`
   elsewhere; disabled likewise;
 - read-only as `readonly` on a text, number or date field, and as

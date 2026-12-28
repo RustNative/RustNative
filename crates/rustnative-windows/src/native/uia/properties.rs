@@ -28,7 +28,7 @@ use windows::Win32::UI::Accessibility::{
     UIA_HelpTextPropertyId, UIA_HyperlinkControlTypeId, UIA_ImageControlTypeId,
     UIA_IsContentElementPropertyId, UIA_IsControlElementPropertyId, UIA_IsEnabledPropertyId,
     UIA_IsKeyboardFocusablePropertyId, UIA_IsPasswordPropertyId, UIA_IsRequiredForFormPropertyId,
-    UIA_LabeledByPropertyId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
+    UIA_LabeledByPropertyId, UIA_LevelPropertyId, UIA_ListControlTypeId, UIA_ListItemControlTypeId,
     UIA_LiveSettingPropertyId, UIA_MenuControlTypeId, UIA_MenuItemControlTypeId,
     UIA_NamePropertyId, UIA_PROPERTY_ID, UIA_PaneControlTypeId, UIA_PositionInSetPropertyId,
     UIA_ProgressBarControlTypeId, UIA_RadioButtonControlTypeId, UIA_SeparatorControlTypeId,
@@ -203,6 +203,10 @@ pub(crate) fn value(
         }
         UIA_SizeOfSetPropertyId => {
             info.position().and_then(|(_, size)| i32::try_from(size).ok()).map(VARIANT::from)
+        }
+        // A heading's has a property of its own, below.
+        UIA_LevelPropertyId if !matches!(info.role(), AccessibilityRole::Heading { .. }) => {
+            info.stated_level().and_then(|level| i32::try_from(level).ok()).map(VARIANT::from)
         }
         UIA_HeadingLevelPropertyId => match info.role() {
             AccessibilityRole::Heading { level } => {

@@ -32,8 +32,9 @@ use windows::Win32::UI::Accessibility::{
     IUIAutomationEventHandler_Impl, IUIAutomationInvokePattern, IUIAutomationRangeValuePattern,
     IUIAutomationTogglePattern, ToggleState_Off, ToggleState_On, TreeScope_Children,
     TreeScope_Subtree, UIA_ButtonControlTypeId, UIA_CheckBoxControlTypeId, UIA_CustomControlTypeId,
-    UIA_EVENT_ID, UIA_InvokePatternId, UIA_LiveRegionChangedEventId, UIA_PositionInSetPropertyId,
-    UIA_RangeValuePatternId, UIA_SizeOfSetPropertyId, UIA_SliderControlTypeId, UIA_TogglePatternId,
+    UIA_EVENT_ID, UIA_InvokePatternId, UIA_LevelPropertyId, UIA_LiveRegionChangedEventId,
+    UIA_PositionInSetPropertyId, UIA_RangeValuePatternId, UIA_SizeOfSetPropertyId,
+    UIA_SliderControlTypeId, UIA_TogglePatternId,
 };
 use windows::core::{Ref, implement};
 
@@ -135,7 +136,9 @@ impl Component for Probe {
                     AccessibilityInfo::new(AccessibilityRole::Status).live(LiveRegion::Polite),
                 ),
                 Node::label("item", "Third").with_accessibility(
-                    AccessibilityInfo::new(AccessibilityRole::ListItem).position_in_set(3, 250),
+                    AccessibilityInfo::new(AccessibilityRole::TreeItem)
+                        .position_in_set(3, 250)
+                        .level(2),
                 ),
                 Node::column_with_layout("chart", [], fixed(120, 40), ColumnStyle::new())
                     .with_accessibility(chart),
@@ -288,6 +291,7 @@ fn native_uia_reads_names_types_relationships_and_positions() {
             let label = email.CurrentLabeledBy().expect("a labelled-by element");
             let position = item.GetCurrentPropertyValue(UIA_PositionInSetPropertyId).unwrap();
             let size = item.GetCurrentPropertyValue(UIA_SizeOfSetPropertyId).unwrap();
+            let level = item.GetCurrentPropertyValue(UIA_LevelPropertyId).unwrap();
             (
                 name(&submit),
                 submit.CurrentControlType().unwrap(),
@@ -299,6 +303,7 @@ fn native_uia_reads_names_types_relationships_and_positions() {
                 agree.CurrentControlType().unwrap(),
                 i32::try_from(&position).unwrap(),
                 i32::try_from(&size).unwrap(),
+                i32::try_from(&level).unwrap(),
             )
         }
     });
@@ -311,6 +316,7 @@ fn native_uia_reads_names_types_relationships_and_positions() {
     assert_eq!(read.6, "I agree");
     assert_eq!(read.7, UIA_CheckBoxControlTypeId, "a custom container reports its declared role");
     assert_eq!((read.8, read.9), (3, 250), "a virtualized item reports its true position");
+    assert_eq!(read.10, 2, "and how deep in the tree it is");
 }
 
 /// A client toggles the custom check box and sets the custom slider; each

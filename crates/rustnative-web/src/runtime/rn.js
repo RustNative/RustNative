@@ -1717,8 +1717,8 @@ export class Realizer {
     if (role !== native && !unnamedGroup) {
       const name = ARIA_ROLES[a11y.role];
       set("role", name === undefined ? a11y.role.toLowerCase() : name);
-      if (a11y.role === "Heading") set("aria-level", a11y.level);
     }
+    if (a11y.role !== "Heading" || role !== native) set("aria-level", a11y.level);
     if (a11y.name != null && visibleText !== a11y.name && element.t !== "img") setAttr(element, "aria-label", a11y.name);
     set("aria-description", a11y.desc);
     set("data-automation-id", a11y.auto);

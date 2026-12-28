@@ -16,7 +16,7 @@ widgets the backend configured.
 | range value | `VALUE_MIN`, `VALUE_MAX`, `VALUE_NOW` (custom controls implement `GtkAccessibleRange`, so a set value comes back) | the `Value` interface |
 | text value | `VALUE_TEXT` | `Value.Text` |
 | checked, expanded, selected, busy | states | `GetState` |
-| read-only, required, heading level, position in set | properties | attributes and states |
+| read-only, required, level (of a heading, or in a tree), position in set | properties | attributes and states |
 | labelled-by, described-by, controls | relations | `GetRelationSet` |
 | automation id | the widget's buildable id | `AccessibleId` (see below) |
 | live region | `gtk_accessible_announce` when what it says (value, else name, else the text in it) changes or it appears; polite ones at most three at a time and once a second, and not one that comes with its container or as a row of a virtual list; assertive ones each at most once a second (`LiveAnnouncements`) | an announcement event |
