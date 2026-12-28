@@ -231,8 +231,9 @@ impl FileStateStore {
     }
 
     fn delete(&self, key: &str) -> Result<(), ServiceError> {
-        // The previous value first: a crash between the two leaves the
-        // current one, never an older one in its place.
+        // The previous value first: a crash of the process between the two
+        // leaves the current one, never an older one in its place. A power
+        // cut can: the folder is not flushed.
         for extension in [PREVIOUS, EXTENSION] {
             match crate::fs::retry_sharing(|| fs::remove_file(self.path_for(key, extension))) {
                 Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
