@@ -387,6 +387,7 @@ impl TuiModel {
         self.layout_cache.absorb(&self.snapshot, &diff);
         self.lists.sync_changes(&diff);
         let snapshot = &self.snapshot;
+        let had_focus = self.focused;
         self.focused = self
             .focused
             .filter(|id| snapshot.contains(*id) && !snapshot.is_effectively_hidden(*id));
@@ -514,6 +515,15 @@ impl TuiModel {
         self.size = size;
         self.direction = direction;
         self.complete = true;
+        // Only the select with the focus has its list open. It closes when
+        // the application made the select read-only, disabled it or hid it.
+        if let Some(id) = had_focus {
+            let chosen_from = self.is_interactable(id)
+                && self.get(id).is_some_and(|node| !node.accessibility.is_read_only());
+            if let Some(widget) = self.widgets.get_mut(&id).filter(|_| !chosen_from) {
+                widget.open = false;
+            }
+        }
         Ok(changed)
     }
 
@@ -655,13 +665,6 @@ impl TuiModel {
             transitions: node.transitions.clone(),
             direction: node_direction,
         };
-        // Nothing can be chosen in the open list of a select that the
-        // application makes read-only.
-        if realized.accessibility.is_read_only() {
-            if let Some(widget) = self.widgets.get_mut(&id) {
-                widget.open = false;
-            }
-        }
         // A list box's cursor follows its selection whenever a render
         // changes the selection (the application chose an item), and where
         // it has none or points past the items. The list scrolls to it only

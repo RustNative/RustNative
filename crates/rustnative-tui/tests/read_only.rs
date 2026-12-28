@@ -113,17 +113,27 @@ fn a_read_only_select_opens_no_list() {
     assert_eq!(probe.events(), Vec::<String>::new());
 }
 
-/// A select that is read-only once a second has passed.
+/// What the application makes of a select once a second has passed.
+#[derive(Debug, Clone, Copy)]
+enum Turn {
+    ReadOnly,
+    Disabled,
+    InADisabledColumn,
+    Hidden,
+    InAHiddenColumn,
+}
+
 struct Turning {
     log: common::Log,
-    read_only: bool,
+    to: Turn,
+    turned: bool,
 }
 
 impl Component for Turning {
     type Props = ();
     type Message = ();
     fn new((): ()) -> Self {
-        Self { log: common::Log::default(), read_only: false }
+        Self { log: common::Log::default(), to: Turn::ReadOnly, turned: false }
     }
     fn props(&self) -> &() {
         &()
@@ -131,42 +141,89 @@ impl Component for Turning {
     fn set_props(&mut self, (): ()) {}
     fn view(&self) -> Node {
         let choice = Node::select("choice", ["Red", "Green"], Some(0));
-        let info = choice.accessibility().clone().read_only(self.read_only);
-        common::dense("root", [choice.with_accessibility(info)])
+        let info = choice.accessibility().clone();
+        let column = |choice| common::dense("column", [choice]);
+        let column = match self.to {
+            _ if !self.turned => column(choice),
+            Turn::ReadOnly => column(choice.with_accessibility(info.read_only(true))),
+            Turn::Disabled => column(choice.disabled(true)),
+            Turn::InADisabledColumn => column(choice).disabled(true),
+            Turn::Hidden => column(choice.hidden(true)),
+            Turn::InAHiddenColumn => column(choice).hidden(true),
+        };
+        common::dense("root", [column])
     }
     fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
-        if !self.read_only {
+        if !self.turned {
             context.spawn_local(context.sleep(Duration::from_secs(1)));
         }
         self.view()
     }
     fn message(&mut self, (): ()) {
-        self.read_only = true;
+        self.turned = true;
     }
     fn update(&mut self, event: Event) {
         self.log.borrow_mut().push(event);
     }
 }
 
-/// The list of a select that is open when the application makes it read-only
-/// closes: the next Enter chooses nothing.
+/// Keys that arrive together are handled before the next picture: the one
+/// after the Enter goes to the application, and not to a list that a
+/// read-only select does not have.
 #[test]
-fn a_select_that_becomes_read_only_closes_its_list() {
+fn a_key_right_after_enter_on_a_read_only_select_reaches_the_application() {
     let log = common::Log::default();
     let root = Rc::clone(&log);
-    let mut terminal = TuiHarness::launch(common::window("read-only"), 60, 40, move || Turning {
+    let mut terminal = TuiHarness::launch(common::window("turning"), 60, 40, move || Turning {
         log: Rc::clone(&root),
-        read_only: false,
+        to: Turn::ReadOnly,
+        turned: true,
     });
     focus(&mut terminal, "choice");
-    terminal.press(KeyCode::Enter, PLAIN);
-    assert!(terminal.text().contains('┌'), "its list is open: {}", terminal.text());
-    terminal.advance(Duration::from_secs(1));
-    assert!(!terminal.text().contains('┌'), "its list closed: {}", terminal.text());
-    terminal.press(KeyCode::ArrowDown, PLAIN);
-    terminal.press(KeyCode::Enter, PLAIN);
-    let chosen = common::changes(&log).into_iter().filter(|event| event.target().is_some()).count();
-    assert_eq!(chosen, 0, "{:?}", log.borrow());
+    log.borrow_mut().clear();
+    terminal.send(b"\rz");
+    let keys: Vec<KeyCode> = log
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            Event::KeyDown { key, .. } => Some(*key),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(keys, [KeyCode::Enter, KeyCode::Character('z')]);
+}
+
+/// The open list of a select closes when the application takes the choice
+/// away: the next keys choose nothing, and it is not open when the select
+/// comes back.
+#[test]
+fn a_select_nobody_can_choose_from_any_more_closes_its_list() {
+    for to in [
+        Turn::ReadOnly,
+        Turn::Disabled,
+        Turn::InADisabledColumn,
+        Turn::Hidden,
+        Turn::InAHiddenColumn,
+    ] {
+        let log = common::Log::default();
+        let root = Rc::clone(&log);
+        let mut terminal = TuiHarness::launch(common::window("turning"), 60, 40, move || Turning {
+            log: Rc::clone(&root),
+            to,
+            turned: false,
+        });
+        focus(&mut terminal, "choice");
+        terminal.press(KeyCode::Enter, PLAIN);
+        assert!(terminal.text().contains('┌'), "its list is open: {}", terminal.text());
+        terminal.advance(Duration::from_secs(1));
+        assert!(!terminal.text().contains('┌'), "{to:?}: its list closed: {}", terminal.text());
+        assert!(!terminal.model().widget(NodeId::from_key("choice")).open, "{to:?}: it is open");
+        terminal.press(KeyCode::ArrowDown, PLAIN);
+        terminal.press(KeyCode::Enter, PLAIN);
+        let chosen =
+            log.borrow().iter().any(|event| matches!(event, Event::SelectionChanged { .. }));
+        assert!(!chosen, "{to:?}: {:?}", log.borrow());
+    }
 }
 
 /// A read-only list is still read: its cursor goes through the items, and the

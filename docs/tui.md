@@ -135,7 +135,8 @@ events a native control reports, the same focus rules:
 A read-only control (`AccessibilityInfo::read_only`) takes the focus, but no
 key, press or paste changes it: the caret moves in a field, whose text can be
 selected and copied, not cut; a list box's cursor moves, its choice stays; a
-select opens no list, and an open one closes when it becomes read-only. It
+select opens no list. (An open one closes when the application makes the
+select read-only, disables it or hides it.) It
 looks as an editable one does: what tells the two apart is the application's.
 
 A column that scrolls down (`Overflow::Scroll`, or a vertical virtual list)
