@@ -1,15 +1,25 @@
 # The core's algorithmic budgets (plan Task 3.1 step 4). See SCHEMA.md.
-# Not a shipped target: nothing here is measured by `rustnative bench`. The
-# ratio is checked by `rustnative-core`'s own test
-# `diffing_ten_times_the_children_is_at_most_the_budgeted_ratio_more_work`,
-# in steps of diff work; `diff_1e4_instructions`, an instruction count from
-# `iai-callgrind` on Linux, is owed to CI (U24).
+# Not a shipped target: nothing here is measured by `rustnative bench`. Each
+# key names the test that holds it. The keys that say so are also held in
+# instructions, by `tools/gate/instructions.py` under `valgrind` on Linux (CI
+# job `instructions`); beside each is what that counted, and with what.
 schema = 2
 target = "core"
 
 [budget]
-# One changed child among 10^5 keyed children, over the same among 10^4.
+# The diff of one changed child among 10^4 keyed children, in instructions.
+# 24,914,500 (Rust 1.99.1, valgrind 3.26.0, x86_64; three runs within 0.001 %).
+diff_1e4_instructions = { max = 25000000, tolerance = 0.05 }
+# One changed child among 10^5 keyed children, over the same among 10^4: in
+# steps of diff work by `rustnative-core`'s
+# `diffing_ten_times_the_children_is_at_most_the_budgeted_ratio_more_work`,
+# and in instructions.
+# 10.09 (Rust 1.99.1, valgrind 3.26.0).
 diff_ratio_1e5_1e4 = { max = 12, tolerance = 0.0 }
+# Laying out about 10^4 nodes over laying out about 10^3 (plan Task 3.3), in
+# instructions; linear work is 10.
+# 9.81 (Rust 1.99.1, valgrind 3.26.0).
+layout_ratio_1e4_1e3 = { max = 12, tolerance = 0.0 }
 # One changed leaf among about 10^4 nodes over the same among about 10^3.
 # Two tests hold it: `rustnative-core`'s
 # `one_changed_leaf_costs_the_same_in_a_tree_ten_times_larger` counts the core
@@ -26,8 +36,9 @@ markup_expand_ratio_2000_200 = { max = 12, tolerance = 0.0 }
 # A server request with the tracing middleware installed and tracing off (no
 # consent), over the same request without the middleware, counted in
 # allocations (plan Task 8.6, L9d.4) by `rustnative-observe`'s
-# `tracing_that_is_off_costs_a_request_nothing_measurable`. The same ratio in
-# instructions is owed to a CI job with `callgrind`, as `diff_1e4_instructions` is.
+# `tracing_that_is_off_costs_a_request_nothing_measurable`, and in instructions.
+# Counted: 1.001 to 1.007 in single runs, 1.004 to 1.006 as the mean of four the
+# script takes (Rust 1.99.1, valgrind 3.26.0).
 tracing_off_request_ratio = { max = 1.01, tolerance = 0.0 }
 # The bytes a mounted tree of 10^4 rows holds, each a component of four nodes,
 # over the bytes of the nodes it shows, without and with style classes, by

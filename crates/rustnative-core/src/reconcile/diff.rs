@@ -14,8 +14,8 @@ thread_local! {
 /// visits ([`crate::perf::visit`]) wherever visits are counted, so a
 /// backend's witness sees the snapshot update and diff too (L3-F30).
 /// ponytail: counts only the steps this file takes (`HashMap` work is
-/// amortized O(1) per step); an instruction count (`iai-callgrind`, owed to
-/// U24's CI job) sees everything.
+/// amortized O(1) per step); `tools/gate/instructions.py` counts the
+/// instructions of everything.
 #[inline]
 pub(crate) fn tally(steps: usize) {
     #[cfg(test)]

@@ -216,7 +216,7 @@ These hold for all 29 crates. Each layer in Part C inherits them; its section on
 
 - **Why:** `budgets/*.toml` exist for windows, linux, android, headless, web, serverless, tui; CI runs a matrix job `budgets`. Owed: memory only measured on Windows (`RESUME.md` item 1: `peak_memory_mb()` uses PowerShell `PeakWorkingSet64`); Linux frame times only on the reference machine; the Windows artifact budget measures the bench harness, not a shipping-shaped app (`budgets/windows.toml` comment). Core has a criterion bench (`rustnative-core/benches/core_benchmarks.rs`) whose results are not compared with anything.
 - **Bound:** every key in every budget file is **measured on its CI OS** (a key reported `MISS` fails the job unless marked `optional = true` with a reason); every core micro-benchmark has a budget key (`budgets/core.toml`: diff of 1 000/10 000 nodes, layout of 1 000 nodes, dispatch, scheduler wake) with tolerance from 10 observed runs; regressions > tolerance fail.
-- **Instrument:** `rustnative bench --check`; criterion with `--save-baseline` replaced by an instruction-count measurement on Linux (`iai-callgrind`/`cachegrind`) because wall-time benches on shared runners have ±30 % noise and instruction counts have < 1 %. Grade M3 (partial) → M4.
+- **Instrument:** `rustnative bench --check`; criterion with `--save-baseline` replaced by an instruction-count measurement on Linux (`valgrind --tool=callgrind`, by `tools/gate/instructions.py`) because wall-time benches on shared runners have ±30 % noise and instruction counts have < 1 %. Grade M3 (partial) → M4.
 - **Enforcement:** E4 (already for most keys) → E4 everywhere, with instruction-count gates for the core.
 - **Why this method:** instruction counts are the only reliable CI-hosted micro-benchmark signal; wall-time stays for user-visible budgets on the reference machine.
 
@@ -1643,7 +1643,7 @@ Run in a thread with a 2 MiB stack (`std::thread::Builder::new().stack_size(2 <<
 - [ ] **Step 1:** property: a keyed reorder of children yields only move operations for surviving keys (no remove+insert of a surviving key). Run; if the diff has no move operation type, this is a design gap → record and decide (moves matter for focus/IME preservation on native hosts).
 - [ ] **Step 2:** duplicate sibling keys → deterministic outcome + debug diagnostic naming both (test both builds via `cfg(debug_assertions)`).
 - [ ] **Step 3:** model-based oracle: naive diff (remove all, insert all) produces the same *resulting tree* as the real diff, for 1 024 generated tree pairs.
-- [ ] **Step 4:** complexity: benchmark diff at 10⁴ and 10⁵ keyed children with one change; instruction count via `iai-callgrind` on Linux; `budgets/core.toml` keys `diff_1e4_instructions`, `diff_ratio_1e5_1e4 = { max = 12 }`.
+- [ ] **Step 4:** complexity: benchmark diff at 10⁴ and 10⁵ keyed children with one change; instruction count via `valgrind --tool=callgrind` on Linux (`tools/gate/instructions.py`); `budgets/core.toml` keys `diff_1e4_instructions`, `diff_ratio_1e5_1e4 = { max = 12 }`.
 - [ ] **Step 5:** interner growth test: 10 000 identical renders of a page in a server-shaped loop → `NodeId::interned_keys()` unchanged after the first.
 - [ ] **Step 6: Commit** per step.
 

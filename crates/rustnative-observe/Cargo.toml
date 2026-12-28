@@ -32,3 +32,7 @@ server = ["dep:rustnative-server"]
 rustnative-observe = { path = ".", features = ["server"] }
 rustnative-server.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "net", "io-util"] }
+
+[[bench]]
+name = "instructions"
+harness = false
