@@ -235,7 +235,12 @@ unpacks it beside the running version. Only the updater that checked a
 manifest stages it. Version records written before the strict parser are
 migrated once (`docs/deploy/update-rules.md`). `activate`
 switches versions atomically. `Launcher` starts the current version and
-rolls back one that fails twice before `interactive`.
+rolls back one that fails twice before `interactive`. When the current
+version cannot be started at all (its program is missing, damaged or
+blocked), the one before it starts in the same launch and is current from
+then on (`Launch::Ran` with the older version; the error log says why the
+newer one did not start). When neither can be started, the error names both
+programs and both reasons.
 
 ## Generated native project files
 

@@ -23,7 +23,8 @@
 //! - **Automatic rollback.** The [`Launcher`] starts the current version.
 //!   A version that fails twice before reaching `interactive` (it calls
 //!   [`mark_interactive`] then — Milestone 42's startup phase) is rolled
-//!   back to the previous one.
+//!   back to the previous one. One that cannot be started at all is rolled
+//!   back at once, and the previous one starts in its place.
 //! - **Pinning.** An installation can be pinned to its version.
 //! - **Payloads.** A manifest may carry a model rather than the
 //!   application ([`PayloadKind::Model`]), with the application versions it
@@ -31,8 +32,9 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::ExitStatus;
+use std::process::Child;
 
+use rustnative_core::fs::retry_sharing;
 use rustnative_update::package::stored_entries;
 pub use rustnative_update::{
     Decision, Installation, PayloadKind, TrustedKey, UpdateError, UpdateManifest, VerifiedManifest,
@@ -264,7 +266,8 @@ pub fn mark_interactive(root: &Path, version: &Version) -> Result<(), UpdateErro
 }
 
 /// Starts the current version's `exe` under `root` and watches it: a
-/// version that fails twice before reaching `interactive` is rolled back.
+/// version that fails twice before reaching `interactive`, or cannot be
+/// started, is rolled back.
 pub struct Launcher {
     root: PathBuf,
     exe: String,
@@ -275,12 +278,13 @@ pub struct Launcher {
 pub enum Launch {
     /// It ran; its exit status's success.
     Ran {
-        /// Which version.
+        /// Which version: the one before the current when that could not be
+        /// started, which is current from then on.
         version: Version,
         /// Whether it exited successfully or reached `interactive`.
         healthy: bool,
     },
-    /// It failed twice and was rolled back to `to`.
+    /// It failed twice and was rolled back to `to`, which has not run yet.
     RolledBack {
         /// The failed version.
         from: Version,
@@ -296,22 +300,27 @@ impl Launcher {
         Self { root: root.into(), exe: exe.to_owned() }
     }
 
-    /// Runs the current version once.
+    /// Runs the current version once, or the one before it when the current
+    /// cannot be started: its program is missing, damaged or blocked. That is
+    /// [`Launch::Ran`] with the older version, and not [`Launch::RolledBack`],
+    /// after which nothing has run and the caller launches again. Why the
+    /// newer one did not start is a line in the error log.
     ///
     /// # Errors
     ///
-    /// There is no current version, or it cannot be started.
+    /// There is no current version, or neither can be started.
     pub fn launch(&self) -> Result<Launch, UpdateError> {
+        // A launcher has no console, and starts nothing else that sets this.
+        rustnative_core::log::set_error_log(crate::crash::log);
         let version = read_version(&self.root, "current")?
             .ok_or_else(|| UpdateError::Io("no version is current".to_owned()))?;
-        let directory = version_directory(&self.root, &version);
-        let status: ExitStatus = std::process::Command::new(directory.join(&self.exe))
-            .current_dir(&directory)
-            .env("RUSTNATIVE_UPDATE_ROOT", &self.root)
-            .env("RUSTNATIVE_VERSION", version.as_str())
-            .status()
-            .map_err(io)?;
-        let healthy = status.success() || directory.join(".interactive").exists();
+        let (version, mut program) = match self.start(&version) {
+            Ok(program) => (version, program),
+            Err(reason) => self.start_previous(&version, &reason)?,
+        };
+        let status = program.wait().map_err(io)?;
+        let interactive = version_directory(&self.root, &version).join(".interactive");
+        let healthy = status.success() || interactive.exists();
         if healthy {
             forget_failures(&self.root);
             return Ok(Launch::Ran { version, healthy });
@@ -333,6 +342,45 @@ impl Launcher {
             }
         }
         Ok(Launch::Ran { version, healthy })
+    }
+
+    /// Starts `version`; an error names its program and the reason.
+    fn start(&self, version: &Version) -> Result<Child, String> {
+        let directory = version_directory(&self.root, version);
+        let program = directory.join(&self.exe);
+        let mut command = std::process::Command::new(&program);
+        command
+            .current_dir(&directory)
+            .env("RUSTNATIVE_UPDATE_ROOT", &self.root)
+            .env("RUSTNATIVE_VERSION", version.as_str());
+        // A virus scanner may hold a program that has just been unpacked.
+        retry_sharing(|| command.spawn())
+            .map_err(|error| format!("{} cannot be started: {error}", program.display()))
+    }
+
+    /// Starts the version before `version`, which cannot be started for
+    /// `reason`, and makes it current. The pointers stay when it cannot be
+    /// started either: then neither is better than the other.
+    fn start_previous(
+        &self,
+        version: &Version,
+        reason: &str,
+    ) -> Result<(Version, Child), UpdateError> {
+        let also = |more: &str| UpdateError::Io(format!("{reason}; {more}"));
+        let previous = read_version(&self.root, "previous")
+            .map_err(|error| also(&format!("the version before it cannot be read: {error}")))?
+            .filter(|previous| previous != version)
+            .ok_or_else(|| also("there is no version before it"))?;
+        let program = self.start(&previous).map_err(|other| also(&other))?;
+        rustnative_core::log::error(&format!("{reason}; version {previous} runs in its place"));
+        // Not after it has ended: it may have made a newer one current by then.
+        let current = self.root.join("current");
+        if let Err(error) = write_atomically(&current, previous.as_str().as_bytes()) {
+            // It runs, and the next launch comes here again.
+            rustnative_core::log::error(&format!("{previous} could not be made current: {error}"));
+        }
+        forget_failures(&self.root);
+        Ok((previous, program))
     }
 }
 
@@ -774,5 +822,126 @@ mod tests {
         // The manifest itself is refused (`rustnative-update`'s
         // `malformed_manifests_are_refused`), so `stage` only ever sees a
         // `Version`, which is one path component.
+    }
+
+    /// An installation of the test's own, removed when it ends: 2.0.0 is
+    /// current and 1.0.0 the version before it, neither with a folder.
+    struct Installed(PathBuf);
+
+    impl Installed {
+        fn new(name: &str) -> Self {
+            let root =
+                std::env::temp_dir().join(format!("rustnative-{name}-{}", std::process::id()));
+            if root.exists() {
+                std::fs::remove_dir_all(&root).unwrap();
+            }
+            std::fs::create_dir_all(&root).unwrap();
+            std::fs::write(root.join("current"), "2.0.0").unwrap();
+            std::fs::write(root.join("previous"), "1.0.0").unwrap();
+            Self(root)
+        }
+
+        /// Gives `version` a folder, with `program` as its `app.exe`.
+        fn unpack(&self, version: &str, program: &str) {
+            let folder = self.0.join("versions").join(version);
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("app.exe"), system(program)).unwrap();
+        }
+
+        fn launch(&self) -> Result<Launch, UpdateError> {
+            Launcher::new(&self.0, "app.exe").launch()
+        }
+
+        fn current(&self) -> String {
+            std::fs::read_to_string(self.0.join("current")).unwrap()
+        }
+    }
+
+    impl Drop for Installed {
+        fn drop(&mut self) {
+            #[expect(clippy::let_underscore_must_use, reason = "best-effort cleanup")]
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // Branch review U1: every launch was an error, with the version before on
+    // the disk, and the application did not start again.
+    #[test]
+    fn a_version_that_cannot_be_started_gives_way_to_the_one_before_it_at_once() {
+        let nothing = |_: &Path| {};
+        let no_program = |folder: &Path| std::fs::create_dir_all(folder).unwrap();
+        // Windows starts no folder.
+        let no_file = |folder: &Path| std::fs::create_dir_all(folder.join("app.exe")).unwrap();
+        let broken: [fn(&Path); 3] = [nothing, no_program, no_file];
+        for (what, make) in ["no folder", "no program", "not a file"].into_iter().zip(broken) {
+            let installed = Installed::new("update-unstartable");
+            installed.unpack("1.0.0", "whoami.exe");
+            make(&installed.0.join("versions/2.0.0"));
+            std::fs::write(installed.0.join("failures"), "1").unwrap();
+            let ran = Launch::Ran { version: version("1.0.0"), healthy: true };
+            assert_eq!(installed.launch(), Ok(ran.clone()), "{what}");
+            assert_eq!(installed.current(), "1.0.0", "{what}");
+            assert_eq!(failures(&installed.0).unwrap(), 0, "{what}");
+            assert_eq!(installed.launch(), Ok(ran), "{what}, the next time");
+        }
+    }
+
+    #[test]
+    fn why_a_version_did_not_start_is_said_in_the_error_log() {
+        const CHILD: &str = "RUSTNATIVE_UPDATE_LOG_CHILD";
+        const NAME: &str = "why_a_version_did_not_start_is_said_in_the_error_log";
+        // The log is standard error's here, so a process of its own.
+        if let Some(root) = std::env::var_os(CHILD) {
+            Launcher::new(root, "app.exe").launch().unwrap();
+            return;
+        }
+        let installed = Installed::new("update-said");
+        installed.unpack("1.0.0", "whoami.exe");
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([&format!("update::tests::{NAME}"), "--exact", "--test-threads=1"])
+            .env(CHILD, &installed.0)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success(), "{said}");
+        let line = said.lines().find(|line| line.contains("cannot be started: "));
+        let line = line.unwrap_or_else(|| panic!("nothing was said: {said}"));
+        let program = Path::new("2.0.0").join("app.exe");
+        assert!(line.contains(&program.display().to_string()), "{line}");
+        assert!(line.ends_with("; version 1.0.0 runs in its place"), "{line}");
+    }
+
+    #[test]
+    fn when_neither_version_can_be_started_the_error_names_both() {
+        let installed = Installed::new("update-neither");
+        std::fs::create_dir_all(installed.0.join("versions/1.0.0/app.exe")).unwrap();
+        for _ in 0..2 {
+            let Err(UpdateError::Io(error)) = installed.launch() else { panic!("it started") };
+            let reasons: Vec<&str> = error.split("; ").collect();
+            assert_eq!(reasons.len(), 2, "{error}");
+            for (reason, version) in reasons.iter().zip(["2.0.0", "1.0.0"]) {
+                let program = installed.0.join("versions").join(version).join("app.exe");
+                let names = format!("{} cannot be started: ", program.display());
+                assert!(reason.strip_prefix(&names).is_some_and(|why| !why.is_empty()), "{error}");
+            }
+            assert_eq!(installed.current(), "2.0.0", "neither is better");
+        }
+        // Mended by hand, or once a scanner has let go of it.
+        installed.unpack("2.0.0", "whoami.exe");
+        let ran = Launch::Ran { version: version("2.0.0"), healthy: true };
+        assert_eq!(installed.launch(), Ok(ran));
+    }
+
+    #[test]
+    fn a_first_version_that_cannot_be_started_says_that_there_is_none_before_it() {
+        let installed = Installed::new("update-first");
+        for previous in [None, Some("2.0.0")] {
+            match previous {
+                None => std::fs::remove_file(installed.0.join("previous")).unwrap(),
+                Some(same) => std::fs::write(installed.0.join("previous"), same).unwrap(),
+            }
+            let Err(UpdateError::Io(error)) = installed.launch() else { panic!("it started") };
+            assert!(error.contains("2.0.0") && error.contains("no version before it"), "{error}");
+        }
     }
 }
