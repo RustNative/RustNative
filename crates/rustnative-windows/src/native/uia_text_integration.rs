@@ -17,16 +17,19 @@ use std::time::{Duration, Instant};
 
 use rustnative_core::{
     AccessibilityInfo, AccessibilityRole, Application, Component, Control, Event, LiveRegion, Node,
-    Size, Window, WindowId,
+    NodeId, Size, Window, WindowId,
 };
 use windows::Win32::UI::Accessibility::{
     IUIAutomation, IUIAutomationElement, IUIAutomationLegacyIAccessiblePattern,
     IUIAutomationPropertyChangedEventHandler, IUIAutomationPropertyChangedEventHandler_Impl,
-    IUIAutomationTextPattern, IUIAutomationValuePattern, TextUnit, TextUnit_Character,
+    IUIAutomationTextPattern, IUIAutomationTextRange, IUIAutomationValuePattern,
+    TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit, TextUnit_Character,
     TextUnit_Word, TreeScope_Element, UIA_HelpTextPropertyId, UIA_LegacyIAccessiblePatternId,
     UIA_PROPERTY_ID, UIA_TextPatternId, UIA_ValuePatternId,
 };
 use windows::core::{Ref, implement};
+use windows_sys::Win32::UI::Controls::EM_SETSEL;
+use windows_sys::Win32::UI::WindowsAndMessaging::WM_CHAR;
 
 use super::harness::NativeHarness;
 use super::message_loop::guarded_com;
@@ -39,6 +42,7 @@ const SECRET: &str = "hunter2";
 /// A form whose email field is refused at the second stage.
 struct Form {
     refused: bool,
+    email: String,
 }
 
 impl Component for Form {
@@ -46,7 +50,7 @@ impl Component for Form {
     type Message = ();
 
     fn new((): ()) -> Self {
-        Self { refused: false }
+        Self { refused: false, email: "ada at example".to_owned() }
     }
 
     fn props(&self) -> &() {
@@ -69,7 +73,7 @@ impl Component for Form {
             "form",
             [
                 Node::label("email label", "Email address"),
-                Node::text_input("email", "ada at example").with_accessibility(
+                Node::text_input("email", &self.email).with_accessibility(
                     field("email label")
                         .description(if self.refused { "No @ in it" } else { "Never shared" })
                         .automation_id("email-field"),
@@ -109,8 +113,12 @@ impl Component for Form {
     }
 
     fn update(&mut self, event: Event) {
-        if matches!(event, Event::Click { .. }) {
-            self.refused = true;
+        match event {
+            Event::Click { .. } => self.refused = true,
+            Event::TextChanged { value, target } if target == NodeId::from_key("email") => {
+                self.email = value;
+            }
+            _ => {}
         }
     }
 }
@@ -265,6 +273,67 @@ fn native_uia_every_edit_is_read_by_character_and_says_what_its_node_says() {
             }
         }
     }
+}
+
+/// What is selected in `field`, and the text before it: up to the caret,
+/// where nothing is selected.
+fn selected(field: &IUIAutomationElement) -> (String, String) {
+    // SAFETY: (whole block) reads of a live element.
+    unsafe {
+        let pattern = field.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId);
+        let Ok(pattern) = pattern else { return ("-".to_owned(), String::new()) };
+        let ranges = pattern.GetSelection().unwrap();
+        assert_eq!(ranges.Length().unwrap(), 1);
+        let range = ranges.GetElement(0).unwrap();
+        let before = pattern.DocumentRange().unwrap();
+        before
+            .MoveEndpointByRange(
+                TextPatternRangeEndpoint_End,
+                &range,
+                TextPatternRangeEndpoint_Start,
+            )
+            .unwrap();
+        let text = |range: &IUIAutomationTextRange| {
+            range.GetText(-1).map(|text| text.to_string()).unwrap_or_default()
+        };
+        (text(&range), text(&before))
+    }
+}
+
+/// Catches: a field that says its characters and not where the caret is or
+/// what is selected, so that a person who types hears neither the letter nor
+/// the place; and a masked text told by way of its selection.
+#[test]
+fn native_uia_a_field_says_where_its_caret_is_and_what_is_selected() {
+    let mut application = form();
+    // SAFETY: `application` outlives `harness`.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let mut ask = |key: &str, from: usize, to: isize| {
+        let hwnd = harness.expect_control(WindowId::PRIMARY, key);
+        harness.send(hwnd, EM_SETSEL, from, to);
+        let field = hwnd as usize;
+        with_client(&mut harness, move |automation| selected(&element(automation, field)))
+    };
+    let said = |selected: &str, before: &str| (selected.to_owned(), before.to_owned());
+    assert_eq!(ask("email", 4, 6), said("at", "ada "), "a selection");
+    assert_eq!(ask("email", 3, 3), said("", "ada"), "a caret");
+    assert_eq!(ask("notes", 4, 9), said("words", "two "), "a field of several lines");
+    assert_eq!(ask("count", 1, 1), said("", "2"), "a spinner's field");
+    for masked in ["secret", "unnamed secret"] {
+        for (from, to) in [(0, -1), (3, 5)] {
+            let (selected, before) = ask(masked, from, to);
+            let told = [&selected, &before];
+            assert!(told.iter().all(|text| !text.contains(|c| SECRET.contains(c))), "{told:?}");
+        }
+    }
+    // The letter a person types is the one before the caret then.
+    assert_eq!(ask("email", 3, 3).1, "ada");
+    let field = harness.expect_control(WindowId::PRIMARY, "email");
+    super::util::focus_window(field);
+    harness.post(field, WM_CHAR, usize::from(b'm'), 0);
+    let field = field as usize;
+    let typed = with_client(&mut harness, move |automation| selected(&element(automation, field)));
+    assert_eq!(typed, said("", "adam"));
 }
 
 /// Does nothing unless [`listen_in_another_process`] runs it: says which of
