@@ -1132,13 +1132,13 @@ fn a_launch_beside_an_instance_that_hangs_says_so_and_fails() {
             // It has the name, and its main loop does not turn.
             let hung = claim(&app_id, |_| {});
             assert!(matches!(hung, Claim::First(_)), "{hung:?}");
-            let output =
-                std::process::Command::new(std::env::current_exe().expect("the test binary"))
-                    .args(["gtk::integration::child_launches_beside_an_instance_that_hangs"])
-                    .args(["--exact", "--test-threads=1"])
-                    .env(HUNG_INSTANCE, &app_id)
-                    .output()
-                    .expect("the child runs");
+            let mut child =
+                std::process::Command::new(std::env::current_exe().expect("the test binary"));
+            child
+                .args(["gtk::integration::child_launches_beside_an_instance_that_hangs"])
+                .args(["--exact", "--test-threads=1"])
+                .env(HUNG_INSTANCE, &app_id);
+            let output = super::testing::alone_on_the_display(child);
             let said = String::from_utf8_lossy(&output.stdout);
             let errors = String::from_utf8_lossy(&output.stderr);
             assert!(output.status.success() && said.contains("1 passed"), "{said}\n{errors}");
@@ -1154,11 +1154,11 @@ fn reports_of(child: &str) -> Vec<rustnative_core::crash::CrashReport> {
         reason = "best-effort cleanup: the path may already be gone"
     )]
     let _ = std::fs::remove_dir_all(&directory);
-    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+    let mut process = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+    process
         .args([&format!("gtk::integration::{child}"), "--exact", "--test-threads=1"])
-        .env(CRASH_DIRECTORY, &directory)
-        .output()
-        .expect("the child runs");
+        .env(CRASH_DIRECTORY, &directory);
+    let output = super::testing::alone_on_the_display(process);
     assert!(
         output.status.success(),
         "the child survived its panics: {}",

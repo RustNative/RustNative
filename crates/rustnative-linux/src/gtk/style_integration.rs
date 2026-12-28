@@ -444,12 +444,12 @@ fn child_lists_more_options_than_it_had() {
 // its own, which such a fault ends.
 #[test]
 fn a_drop_down_keeps_its_rows_when_its_options_grow() {
-    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+    let mut child = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+    child
         .args(["gtk::style_integration::child_lists_more_options_than_it_had", "--exact"])
         .arg("--nocapture")
-        .env(MORE_OPTIONS, "1")
-        .output()
-        .expect("the child runs");
+        .env(MORE_OPTIONS, "1");
+    let output = super::testing::alone_on_the_display(child);
     let [said, complained] =
         [&output.stdout, &output.stderr].map(|bytes| String::from_utf8_lossy(bytes));
     assert!(

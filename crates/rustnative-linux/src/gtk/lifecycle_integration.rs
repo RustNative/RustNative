@@ -17,7 +17,7 @@ use rustnative_core::{
     Platform as _, Services, Size, StateStore as _, Window, WindowId,
 };
 
-use super::testing::{Harness, on_gtk, pump_until};
+use super::testing::{CHILD_LIMIT, Harness, on_gtk, pump_until};
 use crate::desktop::fake_bus::{FakeService, Object};
 
 type Seen = Rc<RefCell<Vec<Lifecycle>>>;
@@ -717,7 +717,7 @@ fn child_runs_an_application_that_gets_stuck() {
 /// A child process, killed when the test is done with it.
 struct Child {
     process: std::process::Child,
-    said: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+    said: std::sync::mpsc::Receiver<String>,
 }
 
 impl Drop for Child {
@@ -741,15 +741,26 @@ impl Child {
             .stdout(std::process::Stdio::piped())
             .spawn()
             .expect("the child starts");
-        let said = std::io::BufReader::new(process.stdout.take().expect("piped")).lines();
+        let lines = std::io::BufReader::new(process.stdout.take().expect("piped")).lines();
+        let (saying, said) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            lines.map_while(Result::ok).try_for_each(|line| saying.send(line))
+        });
         Self { process, said }
     }
 
-    /// Waits for the line that ends with `word`; the test harness's own
-    /// "running 1 test" is not the application's.
-    fn says(&mut self, word: &str) {
-        let heard = self.said.by_ref().any(|line| line.is_ok_and(|line| line.ends_with(word)));
-        assert!(heard, "the child ended before it said `{word}`");
+    /// Waits for the line that ends with `word`, at most [`CHILD_LIMIT`];
+    /// the test harness's own "running 1 test" is not the application's.
+    fn says(&self, word: &str) {
+        let until = std::time::Instant::now() + CHILD_LIMIT;
+        loop {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            match self.said.recv_timeout(left) {
+                Ok(line) if line.ends_with(word) => return,
+                Ok(_) => {}
+                Err(why) => panic!("the child did not say `{word}`: {why}"),
+            }
+        }
     }
 
     fn signal(&self, signal: &str) {
@@ -775,40 +786,49 @@ impl Child {
 // Review A1
 #[test]
 fn a_second_signal_ends_an_application_that_is_stuck() {
-    let mut child = Child::stuck_in("loop", "600");
-    child.says("stuck");
-    child.signal("-TERM");
-    assert!(child.ends_within(Duration::from_millis(700)).is_none(), "the first one asks");
-    child.signal("-HUP");
-    assert!(child.ends_within(Duration::from_millis(700)).is_none(), "a hangup only waits");
-    child.signal("-TERM");
-    let status = child.ends_within(SOON).expect("the second one ends it");
-    assert_eq!(status.code(), Some(128 + libc::SIGTERM));
+    // Its child has a window: `testing::alone_on_the_display`.
+    on_gtk(|| {
+        let mut child = Child::stuck_in("loop", "600");
+        child.says("stuck");
+        child.signal("-TERM");
+        assert!(child.ends_within(Duration::from_millis(700)).is_none(), "the first one asks");
+        child.signal("-HUP");
+        assert!(child.ends_within(Duration::from_millis(700)).is_none(), "a hangup only waits");
+        child.signal("-TERM");
+        let status = child.ends_within(SOON).expect("the second one ends it");
+        assert_eq!(status.code(), Some(128 + libc::SIGTERM));
+    });
 }
 
 // Re-review R1: the terminal that closes and the session that ends, or a
 // wrapper that passes on what the terminal sent already.
 #[test]
 fn one_ending_that_arrives_as_two_signals_still_saves() {
-    for (first, second) in [("-HUP", "-TERM"), ("-TERM", "-HUP"), ("-TERM", "-TERM")] {
-        let mut child = Child::stuck_in("save", "600");
-        child.says("running");
-        child.signal(first);
-        std::thread::sleep(Duration::from_millis(100));
-        child.signal(second);
-        child.says("saved");
-        let status = child.ends_within(SOON).expect("it ends by itself");
-        assert_eq!(status.code(), Some(0), "{first} and {second}");
-    }
+    // Its child has a window: `testing::alone_on_the_display`.
+    on_gtk(|| {
+        for (first, second) in [("-HUP", "-TERM"), ("-TERM", "-HUP"), ("-TERM", "-TERM")] {
+            let mut child = Child::stuck_in("save", "600");
+            child.says("running");
+            child.signal(first);
+            std::thread::sleep(Duration::from_millis(100));
+            child.signal(second);
+            child.says("saved");
+            let status = child.ends_within(SOON).expect("it ends by itself");
+            assert_eq!(status.code(), Some(0), "{first} and {second}");
+        }
+    });
 }
 
 // Review A1: also in what the application does as it ends.
 #[test]
 fn an_application_that_does_not_end_after_a_signal_is_ended_at_its_time_limit() {
-    let mut child = Child::stuck_in("end", "2");
-    child.says("running");
-    child.signal("-INT");
-    child.says("stuck");
-    let status = child.ends_within(SOON).expect("the time limit ends it");
-    assert_eq!(status.code(), Some(128 + libc::SIGINT));
+    // Its child has a window: `testing::alone_on_the_display`.
+    on_gtk(|| {
+        let mut child = Child::stuck_in("end", "2");
+        child.says("running");
+        child.signal("-INT");
+        child.says("stuck");
+        let status = child.ends_within(SOON).expect("the time limit ends it");
+        assert_eq!(status.code(), Some(128 + libc::SIGINT));
+    });
 }

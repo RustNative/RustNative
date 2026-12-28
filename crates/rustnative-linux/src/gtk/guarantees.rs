@@ -596,13 +596,13 @@ fn child_counts_what_mounting_leaves() {
 // too. An application that starts and ends is the other tests' every case.
 #[test]
 fn widgets_objects_and_descriptors_return_to_baseline() {
-    let output = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+    let mut child = std::process::Command::new(std::env::current_exe().expect("the test binary"));
+    child
         .args(["gtk::guarantees::child_counts_what_mounting_leaves", "--exact"])
         .env(COUNTING, "1")
         // Read once, as GObject starts.
-        .env("GOBJECT_DEBUG", "instance-count")
-        .output()
-        .expect("the child runs");
+        .env("GOBJECT_DEBUG", "instance-count");
+    let output = super::testing::alone_on_the_display(child);
     let said = format!(
         "{}{}",
         String::from_utf8_lossy(&output.stdout),

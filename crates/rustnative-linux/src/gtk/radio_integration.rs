@@ -1,8 +1,6 @@
 //! Radio buttons on real GTK: the ones a container holds are one group, and
 //! stay it when it changes.
 
-use std::time::Duration;
-
 use gtk::prelude::*;
 use rustnative_core::{Application, Component, Event, Node, Size, Window};
 
@@ -108,29 +106,18 @@ fn child_chooses_among_radio_buttons() {
 // it again, and the next choice among three went round it for ever.
 #[test]
 fn radio_buttons_are_the_group_of_their_container_whatever_changes() {
-    let mut child = std::process::Command::new(std::env::current_exe().expect("this binary"))
-        .args([
-            "gtk::radio_integration::child_chooses_among_radio_buttons",
-            "--exact",
-            "--ignored",
-            "--nocapture",
-        ])
-        .spawn()
-        .expect("the child starts");
-    let until = std::time::Instant::now() + Duration::from_secs(60);
-    let ended = loop {
-        if let Some(status) = child.try_wait().expect("a child") {
-            break Some(status);
-        }
-        if std::time::Instant::now() > until {
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    if ended.is_none() {
-        drop(child.kill());
-        drop(child.wait());
-    }
-    let ended = ended.expect("a choice among radio buttons ends");
-    assert!(ended.success(), "the child says what is wrong above");
+    let mut child = std::process::Command::new(std::env::current_exe().expect("this binary"));
+    child.args([
+        "gtk::radio_integration::child_chooses_among_radio_buttons",
+        "--exact",
+        "--ignored",
+        "--nocapture",
+    ]);
+    let output = super::testing::alone_on_the_display(child);
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success() && said.contains("1 passed"), "{said}");
 }

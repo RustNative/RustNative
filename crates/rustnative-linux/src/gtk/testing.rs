@@ -18,9 +18,12 @@
 //! production path.
 
 use std::any::Any;
+use std::io::Read;
+use std::process::{Command, Output, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::sync::{Mutex, OnceLock};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use gtk::glib;
@@ -88,6 +91,63 @@ pub(crate) fn on_gtk<R: Send + 'static>(body: impl FnOnce() -> R + Send + 'stati
             std::panic::resume_unwind(panic)
         }
     }
+}
+
+/// How long a test's child process may take: many times what any of them
+/// does, as no other test runs on the GTK thread meanwhile.
+pub(crate) const CHILD_LIMIT: Duration = Duration::from_secs(60);
+
+/// Runs a test's child process, which opens windows, while no test of this
+/// process has one. They share a display server, and without a window manager
+/// a window that opens takes the keyboard, which is the root window's once it
+/// has closed. GTK then holds the window a test sends real keys to for
+/// inactive: each key still arrives once, but Tab starts over at the first
+/// control and Shift+Tab at the last. GTK's own doing: a program with nothing
+/// but a window of four `GtkButton`s does it too (GTK 4.22.4 on Xvfb, no
+/// window manager; from `b`, Tab goes to `a` once another process's window
+/// has come and gone, and to `c` before).
+///
+/// A child still running at [`CHILD_LIMIT`] is killed, and the test fails.
+pub(crate) fn alone_on_the_display(mut child: Command) -> Output {
+    fn read(mut pipe: impl Read + Send + 'static) -> JoinHandle<Vec<u8>> {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            pipe.read_to_end(&mut bytes).expect("what the child says");
+            bytes
+        })
+    }
+    on_gtk(move || {
+        let mut child = child
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the child starts");
+        let stdout = read(child.stdout.take().expect("piped"));
+        let stderr = read(child.stderr.take().expect("piped"));
+        let until = Instant::now() + CHILD_LIMIT;
+        let ended = loop {
+            if let Some(status) = child.try_wait().expect("a child") {
+                break Some(status);
+            }
+            if Instant::now() > until {
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        if ended.is_none() {
+            drop(child.kill());
+        }
+        let status = child.wait().expect("a child");
+        let [stdout, stderr] = [stdout, stderr].map(|read| read.join().expect("the child's words"));
+        assert!(
+            ended.is_some(),
+            "the child was still running after {CHILD_LIMIT:?}: {}{}",
+            String::from_utf8_lossy(&stdout),
+            String::from_utf8_lossy(&stderr)
+        );
+        Output { status, stdout, stderr }
+    })
 }
 
 /// Drives an [`Application`] through the real GTK backend.
