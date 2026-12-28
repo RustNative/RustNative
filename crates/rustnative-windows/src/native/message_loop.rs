@@ -902,7 +902,8 @@ fn window_proc_impl(hwnd: HWND, message: u32, wparam: WPARAM, lparam: LPARAM) ->
             unsafe {
                 RuntimeSlot::set(hwnd, runtime_ptr);
             }
-            1
+            // It is Windows' own handling that keeps the title.
+            default()
         }
         WM_COMMAND => {
             let notification_code = u32::from(super::util::hiword(wparam));

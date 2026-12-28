@@ -575,6 +575,25 @@ fn native_dynamic_window_creation() {
     );
 }
 
+/// Every window has the title it was opened with: what its bar, the taskbar,
+/// Alt+Tab and a screen reader say of it.
+///
+/// Catches: a window procedure that answers `WM_NCCREATE` itself, after which
+/// Windows keeps no title.
+#[test]
+fn native_every_window_has_its_title() {
+    let titles = ["Notes & more", "ملاحظات 📝", "Save changes?"];
+    let main = window(titles[0]).with_menu(Menued::menu());
+    let mut application = Application::new(Menued::new(log()), main);
+    let second = application.open_window(Secondary, window(titles[1]), None);
+    let dialog = application.open_window(Secondary, window(titles[2]), Some(second));
+    // SAFETY: `application` outlives `harness`.
+    let harness = unsafe { NativeHarness::attach(&mut application) };
+    let shown =
+        [WindowId::PRIMARY, second, dialog].map(|id| super::util::window_text(harness.hwnd(id)));
+    assert_eq!(shown, titles);
+}
+
 /// Closing a secondary window destroys it without disturbing the rest of the
 /// application.
 ///
