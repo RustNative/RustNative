@@ -40,6 +40,9 @@ use rustnative_web::css::StyleSheet;
 use rustnative_web::dom::Realizer;
 use serde_json::{Value, json};
 
+#[path = "client_subset/exact.rs"]
+mod exact;
+
 #[rustnative_web::client]
 pub mod todo {
     use rustnative_core::{

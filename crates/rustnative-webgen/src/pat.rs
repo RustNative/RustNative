@@ -114,11 +114,15 @@ impl Cx<'_> {
                 Ok((and(tests), Vec::new()))
             }
             syn::Pat::Or(or) => {
-                let mut tests = Vec::new();
+                // `None` once one of them matches everything.
+                let mut tests = Some(Vec::new());
                 let mut bindings: Option<Bindings> = None;
                 for case in &or.cases {
                     let (test, case_bindings) = self.pattern(case, value, ty)?;
-                    tests.push(format!("({})", test.unwrap_or_else(|| "true".into())));
+                    tests = tests.zip(test).map(|(mut tests, test)| {
+                        tests.push(format!("({test})"));
+                        tests
+                    });
                     if !case_bindings.is_empty() {
                         if bindings.is_some() {
                             return self.fail(
@@ -130,7 +134,10 @@ impl Cx<'_> {
                         bindings = Some(case_bindings);
                     }
                 }
-                Ok((Some(tests.join(" || ")), bindings.unwrap_or_default()))
+                // In parentheses of their own: `&&` with the test beside
+                // them would take the first alternative alone.
+                let test = tests.map(|tests| format!("({})", tests.join(" || ")));
+                Ok((test, bindings.unwrap_or_default()))
             }
             syn::Pat::Tuple(tuple) => {
                 let items: Vec<Ty> = match ty {
