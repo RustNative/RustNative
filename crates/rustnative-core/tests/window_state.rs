@@ -377,6 +377,61 @@ fn state_written_in_answer_to_terminating_is_saved() {
     assert_eq!(saved, [Some(b"99".to_vec())], "the reaction reached the store");
 }
 
+/// Panics at the end.
+struct Fails;
+
+impl Component for Fails {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::label("fails", "")
+    }
+    fn update(&mut self, event: Event) {
+        assert!(!matches!(event, Event::Lifecycle(_)), "the component's own");
+    }
+}
+
+// L3-F4: a host's panic ends the run in a destructor, where a second panic
+// ends the process, and with it the test run.
+#[test]
+fn a_component_that_panics_as_a_panic_ends_the_run_keeps_nothing_from_the_others() {
+    /// Tells the application that it ends, as a backend's run does.
+    struct Run<'a>(&'a mut Application);
+    impl Drop for Run<'_> {
+        fn drop(&mut self) {
+            self.0.lifecycle(Lifecycle::Terminating).expect("the store accepts writes");
+        }
+    }
+    let store = MemoryStateStore::new();
+    let mut application = Application::with_services(
+        Fails,
+        Window::new("primary", Size::new(100, 100)),
+        Services::default().with_state_store(Arc::new(store.clone())),
+    );
+    let seen = Rc::default();
+    application.open_window(
+        Saver::new(Rc::clone(&seen)),
+        Window::new("second", Size::new(100, 100)).with_state_key("second"),
+        None,
+    );
+    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _run = Run(&mut application);
+        panic!("the host's own");
+    }));
+    let payload = ran.expect_err("the host panicked");
+    assert_eq!(payload.downcast_ref::<&str>(), Some(&"the host's own"));
+    assert_eq!(*seen.borrow(), [Lifecycle::Terminating]);
+    let saved = store.keys().iter().map(|key| store.load(key).unwrap()).collect::<Vec<_>>();
+    assert_eq!(saved, [Some(b"99".to_vec())], "the other window's answer reached the store");
+}
+
 /// The value window `window` shows.
 fn shown(application: &Application, window: WindowId) -> String {
     let Some(Node::Button(button)) = application.view_for(window) else { panic!("a button") };

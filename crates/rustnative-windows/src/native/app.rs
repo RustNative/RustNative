@@ -5,7 +5,7 @@
 use rustnative_core::Application;
 
 use super::message_loop::{register_window_classes, run_message_loop};
-use super::runtime::OwnedRegistry;
+use super::runtime::Run;
 use super::util::module_instance;
 use super::win32::best_effort;
 use crate::Error;
@@ -111,28 +111,14 @@ pub(crate) fn run_application(
     // 44); requests are answered when the primary window's loop is woken.
     let _ = application.enable_inspection_from_env();
 
-    // The panic policy is read first, before the registry takes the borrow.
-    let contains = super::message_loop::start_contains(application);
-    // SAFETY: `application` is borrowed for the whole of this function, and
-    // `registry` — along with every `Runtime` it creates, each of which
-    // captures a copy of the same borrow — is dropped before it is used
-    // again (the `Lifecycle::Terminating` below), on every path out,
-    // including a failed start: point 1 of `native::context`'s module
-    // documentation. Dropping it destroys whatever windows are still open.
-    let registry = unsafe { OwnedRegistry::new(application, std::ptr::null_mut()) };
-    // Through the one entry, under the panic guard: a window's creation
-    // sends it messages, and those are postponed rather than run under this
-    // borrow. Refused when `run` was called from inside one of this
-    // backend's callbacks. On failure `registry` is dropped, which tears
-    // down what was created.
-    super::message_loop::start(contains, &registry)?;
+    let run = Run::start(application, std::ptr::null_mut())?;
     // The first window exists, its tree realized.
     rustnative_core::perf::mark(rustnative_core::perf::StartupPhase::FirstFrame);
     if let Some(url) = launch_url {
         super::single_instance::deliver_later(url);
     }
     // Stopped (and its thread joined) once the loop has ended, before the
-    // registry is dropped.
+    // run is.
     let memory = super::memory_watch::MemoryWatcher::start();
 
     let looped = run_message_loop();
@@ -143,7 +129,7 @@ pub(crate) fn run_application(
     // The loop has ended: work queued after it is not delivered, so the
     // errors collected are all there are (re-review 2, finding 3).
     super::context::discard_postponed();
-    registry.with(|registry| {
+    run.registry.with(|registry| {
         let recorded = registry
             .error
             .take()
@@ -153,12 +139,8 @@ pub(crate) fn run_application(
             failure.get_or_insert(error);
         }
     });
-    // Destroys any window still open and drops what was postponed for it.
-    drop(registry);
-    // Every window is gone: the application is terminating. State is
-    // flushed (and components told) whether the loop ended cleanly or not,
-    // so a failure elsewhere does not also lose what the person was doing.
-    let flushed = application.lifecycle(rustnative_core::Lifecycle::Terminating);
-    super::win32::best_effort(flushed.is_ok(), "flush_state(exit)", "unsaved state is lost");
+    // Destroys any window still open, drops what was postponed for it, and
+    // tells the application.
+    drop(run);
     failure.map_or(Ok(()), Err)
 }

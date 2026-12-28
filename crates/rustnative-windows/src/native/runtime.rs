@@ -3,6 +3,7 @@
 //! with `Application::window_ids()`.
 
 use std::collections::HashMap;
+use std::marker::PhantomData;
 
 use rustnative_core::{Application, Clock as _, Event, NodeId, SystemClock, WindowId};
 use windows_sys::Win32::Foundation::HWND;
@@ -851,6 +852,74 @@ impl OwnedRegistry {
         // would be postponed rather than reach it; the view cannot outlive
         // `f` (above), so it never outlives the read.
         super::context::reading(|| f(unsafe { &*self.registry.as_ptr() }))
+    }
+}
+
+/// An application whose windows are up, whoever drives the loop:
+/// `run_application`, a host (`ExternalLoop`), or a host that lends a window
+/// (`EmbeddedRoot`). There is one way in ([`Self::start`]) and one way out,
+/// dropping it: its windows go, and then the application is told that it
+/// ends and its state is written (L3-F4), on a panic too.
+pub(crate) struct Run<'a> {
+    // Dropped first: the windows go before the application is told.
+    pub(crate) registry: OwnedRegistry,
+    _ending: Ending<'a>,
+}
+
+impl<'a> Run<'a> {
+    /// Brings `application`'s windows up, inside `embed_parent` when that is
+    /// not null. One that does not start is not told that it ends.
+    ///
+    /// # Errors
+    ///
+    /// A window could not be made, or the thread is inside one of this
+    /// backend's callbacks ([`Error::Reentered`]).
+    pub(crate) fn start(
+        application: &'a mut Application,
+        embed_parent: HWND,
+    ) -> Result<Self, Error> {
+        // The panic policy is read before the registry takes the borrow.
+        let contains = super::message_loop::start_contains(application);
+        // SAFETY: `application` is borrowed for `'a`, which the returned
+        // value cannot outlive, and nothing but the registry, its runtimes
+        // and `Ending` uses it until then: point 1 of `native::context`'s
+        // module documentation. Whoever is lent a `Run`, or what holds one,
+        // is lent it by reference and cannot forget it.
+        let registry = unsafe { OwnedRegistry::new(application, embed_parent) };
+        // Through the one entry, under the panic guard: a window's creation
+        // sends it messages, and those are postponed rather than run under
+        // this borrow. On failure `registry` is dropped, which destroys what
+        // was created and discards what was postponed for it.
+        super::message_loop::start(contains, &registry)?;
+        let application = registry.with(|registry| registry.application).ok_or(Error::Reentered)?;
+        Ok(Self { registry, _ending: Ending { application, _borrowed: PhantomData } })
+    }
+}
+
+/// Tells the application that it ends, once its windows are gone.
+struct Ending<'a> {
+    application: HostRef<Application>,
+    _borrowed: PhantomData<&'a mut Application>,
+}
+
+impl Drop for Ending<'_> {
+    fn drop(&mut self) {
+        if super::context::busy() {
+            // Torn down inside a callback, which has the application
+            // (`OwnedRegistry`'s own drop).
+            return;
+        }
+        // State is flushed, and components told, whether the loop ended
+        // cleanly or not, so a failure elsewhere does not also lose what the
+        // person was doing.
+        // SAFETY: the application is borrowed for `'a`, which has not ended;
+        // the registry, and every runtime with a copy of this reference, was
+        // dropped before this (`Run`'s field order), and no callback has it.
+        let flushed = unsafe {
+            self.application
+                .with(|application| application.lifecycle(rustnative_core::Lifecycle::Terminating))
+        };
+        best_effort(flushed.is_ok(), "flush_state(exit)", "unsaved state is lost");
     }
 }
 

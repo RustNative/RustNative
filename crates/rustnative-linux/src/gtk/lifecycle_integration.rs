@@ -3,7 +3,7 @@
 //! the desktop portal's session state, and real signals, also to a child
 //! process whose GTK thread is stuck.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::io::BufRead as _;
 use std::rc::Rc;
@@ -25,6 +25,8 @@ type Seen = Rc<RefCell<Vec<Lifecycle>>>;
 thread_local! {
     /// What to look at from inside the first draft that hears `Suspending`.
     static AT_SUSPENDING: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+    /// Whether a draft panics once it has answered.
+    static FAILS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Records the lifecycle events it hears, and saves a draft when it may not
@@ -72,6 +74,7 @@ impl Component for Draft {
             {
                 value.update(|value| *value += 1);
             }
+            assert!(!FAILS.get(), "the component's own");
         }
     }
 }
@@ -632,6 +635,37 @@ fn a_termination_signal_ends_the_run_with_its_state_saved() {
         assert_eq!(*seen.borrow(), [Lifecycle::Terminating], "told once");
         assert_eq!(saved(&store).as_deref(), Some("1"), "what it saved in answer is kept");
         assert_eq!(application.window_ids(), [WindowId::PRIMARY]);
+    });
+}
+
+// L3-F4: an application in a host's loop, or in a host's widget tree, ends
+// with the host's closure, and is told as one that has its own loop is.
+#[test]
+fn an_application_run_by_a_host_hears_of_its_end_and_its_draft_is_saved() {
+    on_gtk(|| {
+        let platform = crate::LinuxPlatform::new();
+        for how in ["a host's loop", "a host's widget", "a host that panics", "both panic"] {
+            let seen = Seen::default();
+            let store = MemoryStateStore::new();
+            let mut application = draft(&seen, &store);
+            match how {
+                "a host's loop" => platform.with_external(&mut application, |_| ()).expect(how),
+                "a host's widget" => platform.embed(&mut application, |_| ()).expect(how),
+                _ => {
+                    // A second panic that left the run's end would end this
+                    // process.
+                    FAILS.set(how == "both panic");
+                    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        platform.with_external(&mut application, |_| panic!("the host's own"))
+                    }));
+                    FAILS.set(false);
+                    let payload = ran.expect_err("the panic is the host's to have");
+                    assert_eq!(payload.downcast_ref::<&str>(), Some(&"the host's own"));
+                }
+            }
+            assert_eq!(*seen.borrow(), [Lifecycle::Terminating], "{how}: told once");
+            assert_eq!(saved(&store).as_deref(), Some("1"), "{how}: its answer is kept");
+        }
     });
 }
 

@@ -11,10 +11,11 @@
 //!
 //! Both are **closure-scoped**: the host's loop runs inside a closure that
 //! is lent the guest (`WindowsPlatform::with_external`,
-//! `WindowsPlatform::embed`), and the framework's windows are destroyed when
-//! the closure returns. The guest is never the host's to keep, so it cannot
-//! be leaked with `mem::forget` and leave windows pointing at an
-//! `Application` whose borrow has ended (L6-F54):
+//! `WindowsPlatform::embed`). When the closure returns the framework's windows
+//! are destroyed, and the application hears `Lifecycle::Terminating` and has
+//! its state written, as at the end of `Platform::run`. The guest is never the
+//! host's to keep, so it cannot be leaked with `mem::forget` and leave windows
+//! pointing at an `Application` whose borrow has ended (L6-F54):
 //!
 //! ```no_run
 //! # use rustnative_core::{Application, Component, Event, Node, Size, Window};
@@ -65,7 +66,6 @@
 //! [`ExternalLoop::finished`] and [`ExternalLoop::error`].
 
 use std::cell::Cell;
-use std::marker::PhantomData;
 
 use rustnative_core::{Application, WindowId};
 use windows_sys::Win32::Foundation::HWND;
@@ -75,7 +75,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use super::app::OleApartment;
 use super::message_loop::register_window_classes;
-use super::runtime::OwnedRegistry;
+use super::runtime::Run;
 use super::util::{is_window, module_instance};
 use super::win32::{best_effort, ignored_by_contract};
 use crate::Error;
@@ -128,18 +128,17 @@ impl Drop for HostLoop {
 /// [`crate::WindowsPlatform::with_external`] for as long as it runs; see the
 /// module documentation for the loop the host writes.
 pub struct ExternalLoop<'a> {
-    // Dropped first: the windows go before the loop marker and OLE
-    // (dropping it destroys them; see `OwnedRegistry`).
-    registry: OwnedRegistry,
+    // Dropped first: the windows go, and the application is told, before the
+    // loop marker and OLE.
+    run: Run<'a>,
     _host: HostLoop,
     _ole: OleApartment,
-    _application: PhantomData<&'a mut Application>,
 }
 
 impl<'a> ExternalLoop<'a> {
     /// Brings `application`'s windows up (inside `parent`, when it is not
-    /// null), lends them to `run`, and destroys them when `run` returns or
-    /// unwinds.
+    /// null), lends them to `run`, and when `run` returns or unwinds
+    /// destroys them and tells the application that it ends ([`Run`]).
     pub(crate) fn run<R>(
         application: &'a mut Application,
         parent: HWND,
@@ -155,22 +154,10 @@ impl<'a> ExternalLoop<'a> {
         let ole = OleApartment::enter();
         let host = HostLoop::enter();
         super::host_traits::apply(application, &super::host_traits::read());
-        // The panic policy is read before the registry takes the borrow.
-        let contains = super::message_loop::start_contains(application);
-        // SAFETY: `application` is borrowed for `'a`. The returned value
-        // owns `registry` and every `Runtime` it creates, and it lives only
-        // in `run`'s stack frame, which the borrow outlives, and is dropped
-        // there — so the drop that destroys the windows always happens
-        // (nothing outside `run` can own it, and so nothing can forget it):
-        // point 1 of `native::context`'s module documentation.
-        let registry = unsafe { OwnedRegistry::new(application, parent) };
-        let guest = Self { registry, _host: host, _ole: ole, _application: PhantomData };
-        // Through the one entry and the panic guard, as `run_application`
-        // does; refused when started from inside one of this backend's own
-        // callbacks. On failure `guest` is dropped, which destroys what was
-        // created and discards what was postponed for it.
-        super::message_loop::start(contains, &guest.registry)?;
-        Ok(guest)
+        // The guest lives only in `run`'s stack frame and is dropped there:
+        // nothing outside `run` can own it, and so nothing can forget it.
+        let run = Run::start(application, parent)?;
+        Ok(Self { run, _host: host, _ole: ole })
     }
 
     /// Offers `message`, just retrieved by the host's loop. Returns `true`
@@ -202,7 +189,8 @@ impl<'a> ExternalLoop<'a> {
     /// recorded by a message sent while it was held — could free.)
     #[must_use]
     pub fn error(&self) -> Option<Error> {
-        self.registry
+        self.run
+            .registry
             .get(|registry| {
                 registry
                     .error
@@ -218,7 +206,8 @@ impl<'a> ExternalLoop<'a> {
     /// The native window realizing `id`, while it exists.
     #[must_use]
     pub fn window(&self, id: WindowId) -> Option<HWND> {
-        self.registry
+        self.run
+            .registry
             .get(|registry| {
                 registry
                     .runtimes
@@ -325,7 +314,15 @@ impl Drop for EmbeddedRoot<'_> {
 
 #[cfg(test)]
 mod tests {
-    use rustnative_core::{Application, Component, Event, Node, Size, Window};
+    use std::cell::RefCell;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::rc::Rc;
+    use std::sync::Arc;
+
+    use rustnative_core::{
+        Application, Component, ComponentContext, Event, Lifecycle, MemoryStateStore, Node,
+        Persisted, Platform as _, Services, Size, StateStore as _, Window,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         PM_REMOVE, PeekMessageW, PostMessageW, WM_CLOSE, WM_QUIT,
     };
@@ -390,6 +387,89 @@ mod tests {
         assert!(!is_window(root), "the embedded root outlived its run");
         assert!(is_window(host.hwnd), "the host's own window stays");
         assert_eq!(HOST_LOOPS.with(Cell::get), 0);
+    }
+
+    thread_local! {
+        /// Whether a [`Draft`] panics once it has written.
+        static FAILS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Writes a draft as the application ends, and nowhere before.
+    struct Draft {
+        heard: Rc<RefCell<Vec<Lifecycle>>>,
+        text: Option<Persisted<String>>,
+    }
+
+    impl Component for Draft {
+        type Props = Rc<RefCell<Vec<Lifecycle>>>;
+        type Message = ();
+        fn new(heard: Self::Props) -> Self {
+            Self { heard, text: None }
+        }
+        fn props(&self) -> &Self::Props {
+            &self.heard
+        }
+        fn set_props(&mut self, heard: Self::Props) {
+            self.heard = heard;
+        }
+        fn view(&self) -> Node {
+            Node::label("draft", "")
+        }
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            self.text = Some(context.persisted("text", String::new()));
+            self.view()
+        }
+        fn update(&mut self, event: Event) {
+            if let Event::Lifecycle(lifecycle) = event {
+                self.heard.borrow_mut().push(lifecycle);
+                if let Some(text) = &self.text {
+                    text.set(&"written at the end".to_owned());
+                }
+                assert!(!FAILS.get(), "the component's own");
+            }
+        }
+    }
+
+    /// Catches: a draft lost because the application ran in a host's loop, or
+    /// in a host's window, and was not told of its end there (L3-F4).
+    #[test]
+    fn however_an_application_was_run_it_hears_of_its_end_and_its_draft_is_saved() {
+        let _lock = super::super::harness::exclusive();
+        let host = super::super::test_support::TestWindow::top_level_class();
+        for how in ["run", "a host's loop", "a host's window", "a host that panics", "both panic"] {
+            let store = MemoryStateStore::new();
+            let heard = Rc::default();
+            let mut application = Application::with_services(
+                Draft::new(Rc::clone(&heard)),
+                Window::new("draft", Size::new(200, 100)),
+                Services::default().with_state_store(Arc::new(store.clone())),
+            );
+            let mut platform = crate::WindowsPlatform::new();
+            match how {
+                "run" => {
+                    // SAFETY: a number; the run ends once its window is up.
+                    unsafe { PostQuitMessage(0) };
+                    platform.run(&mut application).unwrap();
+                }
+                "a host's loop" => platform.with_external(&mut application, |_| ()).unwrap(),
+                "a host's window" => platform.embed(host.hwnd, &mut application, |_| ()).unwrap(),
+                _ => {
+                    // A second panic that left the run's end would end this
+                    // process.
+                    FAILS.set(how == "both panic");
+                    let ran = catch_unwind(AssertUnwindSafe(|| {
+                        platform.with_external(&mut application, |_| panic!("the host's own"))
+                    }));
+                    FAILS.set(false);
+                    let payload = ran.expect_err("the panic is the host's to have");
+                    assert_eq!(payload.downcast_ref::<&str>(), Some(&"the host's own"));
+                }
+            }
+            assert_eq!(*heard.borrow(), [Lifecycle::Terminating], "{how}: told once");
+            let saved = store.load("main#text").unwrap().map(String::from_utf8);
+            let draft = "\"written at the end\"".to_owned();
+            assert_eq!(saved, Some(Ok(draft)), "{how}: what it wrote in answer is kept");
+        }
     }
 
     /// Started from inside one of the backend's own callbacks, a guest is

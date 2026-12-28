@@ -40,8 +40,8 @@
 //!    until the message loop has exited, so the `Application` outlives
 //!    every `Runtime`, every native window, and every message dispatched
 //!    to one.
-//! 2. `native::app::run_application` owns the single `WindowRegistry` as a
-//!    local, and it likewise outlives the message loop it then runs.
+//! 2. `native::runtime::Run` owns the single `WindowRegistry`, in the stack
+//!    frame that runs the message loop or a host's, so it outlives that loop.
 //! 3. Each `Runtime` is boxed and inserted into `WindowRegistry::runtimes`,
 //!    and is *never removed while the loop runs* — a window that closes is
 //!    only marked `destroyed` (see `WindowRegistry`'s type documentation

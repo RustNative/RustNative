@@ -88,8 +88,9 @@ impl WindowsPlatform {
     /// Brings up `application`'s windows without running a message loop
     /// and lends them to `run`, in which the host's loop drives them
     /// (guest-runtime mode, `PLAN.md` Milestone 40). See
-    /// [`crate::ExternalLoop`]. The windows are destroyed when `run` returns
-    /// or unwinds.
+    /// [`crate::ExternalLoop`]. When `run` returns or unwinds the
+    /// windows are destroyed, `application` hears `Lifecycle::Terminating`,
+    /// and its state is written.
     ///
     /// The guest exists only for `run`'s extent. The host's loop goes
     /// inside the closure:

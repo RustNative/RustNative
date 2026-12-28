@@ -12,7 +12,7 @@
 //! | `Ime` | the IME context of the focused window is told to cancel |
 //! | `Timers` | every framework timer dies with its window, destroyed in teardown |
 //! | `Registrations` | drop targets, clipboard listeners, and the low-memory watcher are revoked as their owners drop |
-//! | `PersistedState` | flushed by `Lifecycle::Terminating` (`native::app`) |
+//! | `PersistedState` | flushed by `Lifecycle::Terminating` (`native::runtime::Run`) |
 
 use rustnative_core::{Restoration, TeardownPolicy};
 use windows_sys::Win32::UI::Input::Ime::{

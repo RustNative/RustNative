@@ -10,6 +10,9 @@
 //! | the last window closed (the loop ends) | `Lifecycle::Terminating` | flushed before and after |
 //! | a changed value has waited long enough (`native::save_timer`) | nothing | written on a thread, as `Application::save_when_due` decides |
 //!
+//! An application whose windows are still up when Windows has said that the
+//! session ends hears `Lifecycle::Terminating` again as they close.
+//!
 //! "Before and after": before the event, so what was written is on disk
 //! even if Windows does not wait; after it, so what the components write
 //! in answer (a draft saved on `Terminating`) is too (L3-F4).
