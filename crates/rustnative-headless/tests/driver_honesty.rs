@@ -11,10 +11,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use rustnative_core::environment::SizeClass;
 use rustnative_core::{
-    Component, ComponentContext, Control, Event, ExtentCache, ItemExtent, LayoutStyle, Lifecycle,
-    Node, NodeId, ServiceError, Services, Size, SizeMode, StateChange, StateStore, Store, Theme,
-    VirtualListStyle, VirtualRange, Window,
+    ColumnStyle, Component, ComponentContext, Control, Event, ExtentCache, ItemExtent, LayoutStyle,
+    Lifecycle, Node, NodeId, ServiceError, Services, Size, SizeMode, StateChange, StateStore,
+    Store, Theme, VirtualListStyle, VirtualRange, Window,
 };
 use rustnative_headless::{HeadlessApp, Query};
 
@@ -60,6 +61,54 @@ fn clicking_a_check_box_toggles_it() {
     app.click(&Query::key("remember")).unwrap();
     let remember = app.find(&Query::key("remember")).unwrap();
     assert!(matches!(remember.control, Some(Control::Checkbox { checked: true, .. })));
+}
+
+/// A radio button and a switch that show what they were last told.
+struct Choices {
+    plan: bool,
+    wifi: bool,
+}
+
+impl Component for Choices {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { plan: false, wifi: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column(
+            "root",
+            [Node::radio("plan", "Plan", self.plan), Node::toggle("wifi", "Wi-Fi", self.wifi)],
+        )
+    }
+    fn update(&mut self, event: Event) {
+        match event {
+            Event::Toggled { target, on } if target.is_key("plan") => self.plan = on,
+            Event::Toggled { target, on } if target.is_key("wifi") => self.wifi = on,
+            _ => {}
+        }
+    }
+}
+
+/// L4-F3: a click turns a radio button on and never off again, and turns a
+/// switch to its other side each time.
+#[test]
+fn a_click_turns_a_radio_button_on_and_flips_a_switch() {
+    let window = Window::new("choices", Size::new(300, 200));
+    let mut app = HeadlessApp::launch(window, || Choices::new(()));
+    for (clicks, wifi) in [(1, true), (2, false), (3, true)] {
+        app.click(&Query::key("plan")).unwrap();
+        app.click(&Query::key("wifi")).unwrap();
+        let control = |key| app.find(&Query::key(key)).unwrap().control.clone();
+        let plan = Control::Radio { label: "Plan".into(), selected: true };
+        assert_eq!(control("plan"), Some(plan), "after {clicks} clicks");
+        let switch = Control::Toggle { label: "Wi-Fi".into(), on: wifi };
+        assert_eq!(control("wifi"), Some(switch), "after {clicks} clicks");
+    }
 }
 
 /// L4-F3: a control a click does not operate says so, and the refused
@@ -110,6 +159,78 @@ impl Component for Restless {
 #[should_panic(expected = "did not settle")]
 fn a_tree_that_never_settles_fails() {
     let _app = HeadlessApp::launch(Window::new("busy", Size::new(100, 100)), || Restless::new(()));
+}
+
+/// A list that is another height each time its range moves, which moves its
+/// range again.
+struct RestlessList {
+    low: bool,
+}
+
+impl Component for RestlessList {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self { low: false }
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        let height = SizeMode::Fixed(if self.low { 40 } else { 400 });
+        let style = VirtualListStyle::new(1_000, ItemExtent::Fixed(20));
+        let layout = LayoutStyle::new().height(height);
+        // Not the window's own node, which is as high as the window.
+        Node::column("page", [Node::virtual_list_with_layout("list", style, layout, [])])
+    }
+    fn update(&mut self, event: Event) {
+        if matches!(event, Event::VisibleRangeChanged { .. }) {
+            self.low = !self.low;
+        }
+    }
+}
+
+/// L4-F4: a list whose range never rests fails, as a tree that never settles.
+#[test]
+#[should_panic(expected = "a virtual list's range still moved after 8 rounds")]
+fn a_range_that_never_rests_fails() {
+    let window = Window::new("list", Size::new(300, 600));
+    let _app = HeadlessApp::launch(window, || RestlessList::new(()));
+}
+
+/// A panel that is narrow while it is wide, and wide while it is narrow.
+struct RestlessPanel;
+
+impl Component for RestlessPanel {
+    type Props = ();
+    type Message = ();
+    fn new((): ()) -> Self {
+        Self
+    }
+    fn props(&self) -> &() {
+        &()
+    }
+    fn set_props(&mut self, (): ()) {}
+    fn view(&self) -> Node {
+        Node::column("root", [])
+    }
+    fn update(&mut self, _: Event) {}
+    fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+        let narrow = context
+            .container_classes("panel")
+            .is_some_and(|classes| classes.width == SizeClass::Compact);
+        let layout = LayoutStyle::new().width(SizeMode::Fixed(if narrow { 900 } else { 100 }));
+        Node::column("root", [Node::column_with_layout("panel", [], layout, ColumnStyle::new())])
+    }
+}
+
+/// L4-F4: a container whose size never rests fails as well.
+#[test]
+#[should_panic(expected = "container sizes still changed after 4 rounds")]
+fn a_container_that_never_rests_fails() {
+    let window = Window::new("panel", Size::new(1_000, 600));
+    let _app = HeadlessApp::launch(window, || RestlessPanel::new(()));
 }
 
 /// Changes what it reads each time it renders.

@@ -428,6 +428,57 @@ fn a_child_a_sideways_row_scrolls_to_is_inside_its_content() {
     }
 }
 
+/// One of each kind of node that has a size of its own, laid out by `layout`.
+fn every_kind(layout: LayoutStyle) -> Node {
+    let text = || "A text that needs some room".to_owned();
+    let control = |key: &str, control| Node::control_with_layout(key, control, layout);
+    Node::column_with_layout(
+        "root",
+        vec![
+            Node::label_with_layout("label", text(), layout),
+            Node::button_with_layout("button", text(), layout),
+            Node::text_input_with_layout("field", text(), layout),
+            Node::tab_bar("tabs", ["One", "Two"], 0, layout),
+            control("checkbox", Control::Checkbox { label: text(), checked: true }),
+            control("radio", Control::Radio { label: text(), selected: true }),
+            control("toggle", Control::Toggle { label: text(), on: true }),
+            control("slider", Control::Slider { value: 1, min: 0, max: 2 }),
+            control("progress", Control::Progress { percent: Some(50) }),
+            control("select", Control::Select { options: vec![text()], selected: Some(0) }),
+            control("list", Control::ListBox { items: vec![text()], selected: None }),
+            control("date", Control::DatePicker { date: CalendarDate::new(2026, 12, 20).unwrap() }),
+            control("spinner", Control::Spinner { value: 1, min: 0, max: 2 }),
+            control("link", Control::Link { text: text() }),
+            control("notes", Control::MultilineText { value: text() }),
+        ],
+        LayoutStyle::new().height(SizeMode::Fill),
+        ColumnStyle::new().padding(EdgeInsets::all(0)).gap(2).align_items(Alignment::Start),
+    )
+}
+
+/// L4-F11: the injected faults were a check box's only. Each kind given less
+/// room than it needs is a fault, and what a person aims at is one for its
+/// size as well; with room, none is.
+#[test]
+fn the_checker_catches_each_kind_of_node_cut_short() {
+    let natural = faults_in(|| every_kind(LayoutStyle::new()));
+    assert!(natural.is_empty(), "{}", natural.join("\n"));
+    let short = faults_in(|| {
+        every_kind(LayoutStyle::new().width(SizeMode::Fixed(20)).height(SizeMode::Fixed(10)))
+    });
+    let named = |fault: &str| -> BTreeSet<String> {
+        let keys = short.iter().filter(|problem| problem.contains(fault));
+        keys.filter_map(|problem| Some(problem.split('`').nth(1)?.to_owned())).collect()
+    };
+    let every = every_kind(LayoutStyle::new());
+    let every = rustnative_core::TreeSnapshot::from_node(&every).unwrap();
+    let every: BTreeSet<_> =
+        every.nodes().filter_map(|node| node.id.local_key()).filter(|key| key != "root").collect();
+    assert_eq!(named(" clips: "), every);
+    let targets = ["button", "date", "field", "select", "spinner", "tabs"].map(str::to_owned);
+    assert_eq!(named(", under 24×24"), BTreeSet::from(targets));
+}
+
 // L4.9: each rule the finding said was missing, against a screen that
 // breaks it — the checker must name the fault.
 #[test]
