@@ -1594,8 +1594,8 @@ fn native_control_command(
         ("multiline", EN_CHANGE) => {
             // The text is the person's own: not written back, which would
             // move the caret.
-            runtime
-                .dispatch_or_quit(Event::TextChanged { target: id, value: window_text(control) });
+            let value = super::rendering::native_controls::written_lines(control);
+            runtime.dispatch_or_quit(Event::TextChanged { target: id, value });
             return true;
         }
         _ => None,

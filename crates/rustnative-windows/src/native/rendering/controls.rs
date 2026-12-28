@@ -361,7 +361,9 @@ fn update_text_quietly(registry: &NativeObjectRegistry, node: &TreeNode) -> Resu
                 rustnative_core::Control::Spinner { value, .. } => {
                     window_text(hwnd) != value.to_string()
                 }
-                rustnative_core::Control::MultilineText { value } => window_text(hwnd) != *value,
+                rustnative_core::Control::MultilineText { value } => {
+                    !native_controls::shows_lines(hwnd, value)
+                }
                 _ => false,
             };
             native_controls::sync(hwnd, companion, control);

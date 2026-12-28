@@ -195,7 +195,8 @@ pub enum Control {
     },
     /// Editable text of several lines.
     MultilineText {
-        /// The text.
+        /// The text, with `\n` between its lines, also where the host's own
+        /// field breaks them in another way.
         value: String,
     },
     /// A picture.

@@ -183,6 +183,81 @@ fn native_controls_are_the_systems_own_and_controlled() {
     assert_eq!(application_state(&harness).notes, "hi");
 }
 
+/// Catches: text with `\n` between its lines, as every host gives it and as
+/// it was saved on another, shown on one line; and `\r\n` told of what a
+/// person types or pastes.
+#[test]
+fn the_lines_of_a_field_end_for_the_application_as_on_every_host() {
+    use windows_sys::Win32::UI::Controls::{
+        EM_CANUNDO, EM_GETLINECOUNT, EM_GETSEL, EM_REPLACESEL, EM_SETSEL,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::WM_CHAR;
+
+    let mut settings = Settings::new(());
+    settings.notes = "a\nb".to_owned();
+    let mut application = Application::new(settings, Window::new("controls", Size::new(420, 720)));
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let field = harness.expect_control(WindowId::PRIMARY, "notes");
+    let shown = |lines, text: &str| {
+        assert_eq!(super::util::window_text(field), text);
+        assert_eq!(send(field, EM_GETLINECOUNT, 0, 0), lines, "{text:?}");
+    };
+    let selected = || {
+        let (mut start, mut end) = (0_u32, 0_u32);
+        send(field, EM_GETSEL, (&raw mut start) as usize, (&raw mut end) as isize);
+        (start, end)
+    };
+    shown(2, "a\r\nb");
+
+    // Typed at the end of the first line.
+    send(field, EM_SETSEL, 1, 1);
+    for character in "\rc".encode_utf16() {
+        send(field, WM_CHAR, usize::from(character), 0);
+        harness.pump();
+    }
+    assert_eq!(application_state(&harness).notes, "a\nc\nb");
+    shown(3, "a\r\nc\r\nb");
+    assert_eq!(selected(), (4, 4), "the caret stays after what was typed");
+    assert_ne!(send(field, EM_CANUNDO, 0, 0), 0, "and it can be undone");
+    harness.click(WindowId::PRIMARY, "remember");
+    assert_eq!(selected(), (4, 4), "nothing is written again at another render");
+
+    // Written in one piece, as pasting does, with any line break.
+    let pasted = super::util::wide("x\ny\rz\r\n");
+    send(field, EM_REPLACESEL, 1, pasted.as_ptr() as isize);
+    harness.pump();
+    assert_eq!(application_state(&harness).notes, "a\ncx\ny\nz\n\nb");
+    shown(6, "a\r\ncx\r\ny\r\nz\r\n\r\nb");
+    assert_eq!(selected(), (13, 13), "the caret is after it");
+}
+
+/// Catches: `\r\n` told of what a person has an accessibility client write.
+#[test]
+#[ignore = "a UI Automation client's call sends real input to the desktop it is on: run it on a desktop of its own; CI runs it with --ignored"]
+fn native_uia_lines_that_a_client_sets_end_for_the_application_as_on_every_host() {
+    use windows::Win32::UI::Accessibility::{IValueProvider, UIA_ValuePatternId};
+    use windows::core::{Interface, w};
+
+    let window = Window::new("controls", Size::new(420, 720));
+    let mut application = Application::new(Settings::new(()), window);
+    // SAFETY: `application` is declared first, so it outlives the harness.
+    let mut harness = unsafe { NativeHarness::attach(&mut application) };
+    let field = harness.expect_control(WindowId::PRIMARY, "notes");
+    let window = harness.hwnd(WindowId::PRIMARY) as usize;
+    let provider = harness.with_runtime_mut(WindowId::PRIMARY, |runtime| {
+        super::uia::provider_for_node(runtime, window, NodeId::from_key("notes")).unwrap()
+    });
+    // SAFETY: a provider of this thread's.
+    let provider = unsafe { provider.GetPatternProvider(UIA_ValuePatternId) }.unwrap();
+    let provider: IValueProvider = provider.cast().unwrap();
+    // SAFETY: a provider of this thread's, and a static string.
+    unsafe { provider.SetValue(w!("p\r\nq")) }.unwrap();
+    harness.pump();
+    assert_eq!(application_state(&harness).notes, "p\nq");
+    assert_eq!(super::util::window_text(field), "p\r\nq");
+}
+
 /// The component's state, read back through the inspector's view of it.
 fn application_state(harness: &NativeHarness) -> Observed {
     harness.with_runtime(WindowId::PRIMARY, |runtime| {

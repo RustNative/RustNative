@@ -21,11 +21,11 @@ use rustnative_core::{CalendarDate, Control, DrawList, RectF};
 use windows_sys::Win32::Foundation::{HWND, SYSTEMTIME};
 use windows_sys::Win32::System::SystemServices::{SS_ETCHEDHORZ, SS_NOPREFIX, SS_NOTIFY};
 use windows_sys::Win32::UI::Controls::{
-    DTM_GETSYSTEMTIME, DTM_SETSYSTEMTIME, EM_GETMODIFY, EM_SETREADONLY, GDT_VALID, ICC_BAR_CLASSES,
-    ICC_DATE_CLASSES, ICC_LINK_CLASS, ICC_PROGRESS_CLASS, ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX,
-    InitCommonControlsEx, PBM_SETMARQUEE, PBM_SETPOS, PBS_MARQUEE, PBS_SMOOTH, TBM_SETPOS,
-    TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TBS_NOTICKS, UDM_SETBUDDY, UDM_SETRANGE32,
-    UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_NOTHOUSANDS, UDS_SETBUDDYINT,
+    DTM_GETSYSTEMTIME, DTM_SETSYSTEMTIME, EM_GETMODIFY, EM_GETSEL, EM_SCROLLCARET, EM_SETREADONLY,
+    EM_SETSEL, GDT_VALID, ICC_BAR_CLASSES, ICC_DATE_CLASSES, ICC_LINK_CLASS, ICC_PROGRESS_CLASS,
+    ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX, InitCommonControlsEx, PBM_SETMARQUEE, PBM_SETPOS,
+    PBS_MARQUEE, PBS_SMOOTH, TBM_SETPOS, TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TBS_NOTICKS,
+    UDM_SETBUDDY, UDM_SETRANGE32, UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_NOTHOUSANDS, UDS_SETBUDDYINT,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -121,7 +121,7 @@ fn class_of(control: &Control) -> (&'static str, String, u32) {
         Control::Link { text } => ("SysLink", format!("<a>{}</a>", escape_link(text)), 0),
         Control::MultilineText { value } => (
             "EDIT",
-            value.clone(),
+            edit_lines(value),
             WS_BORDER
                 | WS_VSCROLL
                 | style(ES_MULTILINE)
@@ -132,6 +132,52 @@ fn class_of(control: &Control) -> (&'static str, String, u32) {
         // is never reached for them.
         _ => ("STATIC", String::new(), 0),
     }
+}
+
+/// `text` with `\n` between its lines, the one line break an application
+/// sees, whatever wrote it: what is typed into an `EDIT` has `\r\n`, and what
+/// is pasted or comes from an accessibility client may have any.
+pub(crate) fn application_lines(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\r', "\n")
+}
+
+/// `text` with `\r\n` between its lines, the one line break an `EDIT` shows.
+fn edit_lines(text: &str) -> String {
+    application_lines(text).replace('\n', "\r\n")
+}
+
+/// Whether the field `hwnd` of several lines shows `text`.
+pub(crate) fn shows_lines(hwnd: HWND, text: &str) -> bool {
+    window_text(hwnd) == edit_lines(text)
+}
+
+/// What the field `hwnd` of several lines holds, as the application has it,
+/// after something was written into it. A pasted line break that the field
+/// does not show becomes one it does, with the caret where it was; that
+/// empties the field's undo buffer, so nothing is written otherwise.
+pub(crate) fn written_lines(hwnd: HWND) -> String {
+    let shown = window_text(hwnd);
+    let right = edit_lines(&shown);
+    if right != shown {
+        let units: Vec<_> = shown.encode_utf16().collect();
+        let place = |at: u32| {
+            let before = usize::try_from(at).ok().and_then(|at| units.get(..at)).unwrap_or(&units);
+            edit_lines(&String::from_utf16_lossy(before)).encode_utf16().count()
+        };
+        let (mut start, mut end) = (0_u32, 0_u32);
+        send(hwnd, EM_GETSEL, (&raw mut start) as usize, (&raw mut end) as isize);
+        crate::native::context::quietly(|| write_text(hwnd, &right));
+        let end = isize::try_from(place(end)).unwrap_or(isize::MAX);
+        send(hwnd, EM_SETSEL, place(start), end);
+        send(hwnd, EM_SCROLLCARET, 0, 0);
+    }
+    application_lines(&shown)
+}
+
+fn write_text(hwnd: HWND, text: &str) {
+    let text = wide(text);
+    // SAFETY: a live window; NUL-terminated text alive for the call.
+    unsafe { SetWindowTextW(hwnd, text.as_ptr()) };
 }
 
 /// `text` where `&` underlines the next letter, showing each `&`.
@@ -432,9 +478,7 @@ fn sync_loudly(hwnd: HWND, companion: Option<HWND>, control: &Control) {
     }
     let caption = |text: &str| {
         if window_text(hwnd) != text {
-            let text = wide(text);
-            // SAFETY: a live window; NUL-terminated text alive for the call.
-            unsafe { SetWindowTextW(hwnd, text.as_ptr()) };
+            write_text(hwnd, text);
         }
     };
     match control {
@@ -516,7 +560,7 @@ fn sync_loudly(hwnd: HWND, companion: Option<HWND>, control: &Control) {
                 caption(text);
             }
         }
-        Control::MultilineText { value } => caption(value),
+        Control::MultilineText { value } => caption(&edit_lines(value)),
         _ => {}
     }
 }

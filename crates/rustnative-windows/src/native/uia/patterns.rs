@@ -379,7 +379,7 @@ mod com {
                 // SAFETY: UI Automation passes a valid NUL-terminated string for
                 // the duration of this call.
                 let value = unsafe { value.to_string() }.map_err(|_| invalid_operation())?;
-                set_text(&self.target, value)
+                set_text(&self.target, native_controls::application_lines(&value))
             })
         }
 
