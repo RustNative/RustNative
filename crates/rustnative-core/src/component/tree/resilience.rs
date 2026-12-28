@@ -207,7 +207,19 @@ impl ComponentTree {
         let stale = self
             .selections
             .iter()
-            .filter(|(_, selections)| selections.iter().any(Selection::is_stale))
+            .filter(|(_, selections)| {
+                // It runs the component's closure, outside its boundary: one
+                // that panics counts as changed, so that the component runs
+                // it again in its render, where the panic is its own.
+                let stale = || selections.iter().any(Selection::is_stale);
+                crate::panic::catch(true, stale).unwrap_or_else(|payload| {
+                    let message = spend(payload);
+                    crate::log::error(&format!(
+                        "rustnative-core: a selection failed as it was looked at again: {message}"
+                    ));
+                    true
+                })
+            })
             .map(|(id, _)| *id)
             .collect::<Vec<_>>();
         // `dirty` is a set of ids, so the order they are marked in is not

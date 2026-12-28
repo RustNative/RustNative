@@ -992,6 +992,39 @@ fn a_constructor_not_needed_that_panics_beside_a_failing_child_is_contained() {
 }
 
 #[test]
+fn a_selection_that_panics_as_it_is_looked_at_again_is_its_components() {
+    #[derive(Default)]
+    struct Selects;
+    impl Component for Selects {
+        unit_component!(Selects, ());
+        fn render(&mut self, context: &mut ComponentContext<'_, ()>) -> Node {
+            let store = NUMBER.with(Store::clone);
+            let number = context.select(&store, |number| {
+                act("reading", "number");
+                *number
+            });
+            Node::label("number", number.to_string())
+        }
+    }
+    alone("a_selection_that_panics_as_it_is_looked_at_again_is_its_components", || {
+        let reading = "the reading of number failed on purpose";
+        // Once: it renders again, and nothing is wrong then.
+        let (mut tree, _) = tree_of(Guarded::<Selects>::default());
+        NUMBER.with(|number| number.set(1));
+        arm("reading", "number");
+        assert_eq!(escaped(|| tree.pump_tasks()), None);
+        assert_eq!((logged(reading), labels(&tree)), (1, vec!["1".to_owned()]));
+        // Again in that render: the component's failure.
+        NUMBER.with(|number| number.set(2));
+        arm("reading", "number");
+        arm("reading", "number");
+        assert_eq!(escaped(|| tree.pump_tasks()), None);
+        assert_eq!(failures(&mut tree), [reading]);
+        assert_eq!(labels(&tree), ["fallback"]);
+    });
+}
+
+#[test]
 fn a_service_that_panics_as_the_application_goes_does_not_end_the_process() {
     alone("a_service_that_panics_as_the_application_goes_does_not_end_the_process", || {
         let services = Services::default().with_extension(Arc::new(Bomb("service")));
