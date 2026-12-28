@@ -258,6 +258,9 @@ pub(crate) fn sync_focus(runtime: &mut Runtime) {
     }
 
     if let Some(previous) = runtime.focused.take() {
+        if !super::super::message_loop::typing_done(runtime, previous) {
+            return;
+        }
         if let Err(error) = runtime.dispatch(Event::FocusLost { target: previous }) {
             runtime.error = Some(error);
             return;

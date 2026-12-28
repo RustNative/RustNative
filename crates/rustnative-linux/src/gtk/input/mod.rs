@@ -170,6 +170,11 @@ pub(crate) fn attach(
                     Ok(())
                 });
             }
+            if key == KeyCode::Enter {
+                // What it submits holds the number that was typed.
+                let root = controller.widget().and_then(|widget| widget.root());
+                super::rendering::number::done(root.and_then(|root| root.focus()));
+            }
             let shortcut = answer(id, |registry| registry.shortcut(id, key, held)).unwrap_or(false);
             if shortcut {
                 return glib::Propagation::Stop;

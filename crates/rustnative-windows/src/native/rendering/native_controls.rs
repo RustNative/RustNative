@@ -12,7 +12,7 @@
 //! Windows has no switch in Win32; a [`Control::Toggle`] is a check box
 //! (`docs/idioms/windows.md`).
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ptr::{null, null_mut};
 use std::sync::Once;
@@ -21,8 +21,8 @@ use rustnative_core::{CalendarDate, Control, DrawList, RectF};
 use windows_sys::Win32::Foundation::{HWND, SYSTEMTIME};
 use windows_sys::Win32::System::SystemServices::{SS_ETCHEDHORZ, SS_NOPREFIX, SS_NOTIFY};
 use windows_sys::Win32::UI::Controls::{
-    DTM_GETSYSTEMTIME, DTM_SETSYSTEMTIME, GDT_VALID, ICC_BAR_CLASSES, ICC_DATE_CLASSES,
-    ICC_LINK_CLASS, ICC_PROGRESS_CLASS, ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX,
+    DTM_GETSYSTEMTIME, DTM_SETSYSTEMTIME, EM_GETMODIFY, GDT_VALID, ICC_BAR_CLASSES,
+    ICC_DATE_CLASSES, ICC_LINK_CLASS, ICC_PROGRESS_CLASS, ICC_UPDOWN_CLASS, INITCOMMONCONTROLSEX,
     InitCommonControlsEx, PBM_SETMARQUEE, PBM_SETPOS, PBS_MARQUEE, PBS_SMOOTH, TBM_SETPOS,
     TBM_SETRANGEMAX, TBM_SETRANGEMIN, TBS_HORZ, TBS_NOTICKS, UDM_SETBUDDY, UDM_SETRANGE32,
     UDS_ALIGNRIGHT, UDS_ARROWKEYS, UDS_NOTHOUSANDS, UDS_SETBUDDYINT,
@@ -31,13 +31,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::IsWindowEnabled;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BM_GETCHECK, BM_SETCHECK, BM_SETDONTCLICK, BS_CHECKBOX, BS_MULTILINE, BS_RADIOBUTTON,
     CB_ADDSTRING, CB_GETCURSEL, CB_RESETCONTENT, CB_SETCURSEL, CBS_DROPDOWNLIST, CreateWindowExW,
-    ES_AUTOVSCROLL, ES_LEFT, ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, LB_ADDSTRING, LB_GETCURSEL,
-    LB_RESETCONTENT, LB_SETCURSEL, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY, SendMessageW, SetWindowTextW,
-    WS_BORDER, WS_CHILD, WS_VISIBLE, WS_VSCROLL,
+    ES_AUTOVSCROLL, ES_LEFT, ES_MULTILINE, ES_NUMBER, ES_WANTRETURN, GWL_STYLE, GetWindowLongPtrW,
+    LB_ADDSTRING, LB_GETCURSEL, LB_RESETCONTENT, LB_SETCURSEL, LBS_NOINTEGRALHEIGHT, LBS_NOTIFY,
+    SendMessageW, SetWindowLongPtrW, SetWindowTextW, WS_BORDER, WS_CHILD, WS_VISIBLE, WS_VSCROLL,
 };
 
 use super::super::util::{module_instance, wide, window_text};
-use super::super::win32::{best_effort, ignored_by_contract};
+use super::super::win32::{best_effort, ignored_by_contract, informational};
 
 /// `TBM_GETPOS` (`WM_USER`), which `windows-sys` does not name.
 const TBM_GETPOS: u32 = 0x0400;
@@ -237,6 +237,8 @@ thread_local! {
     /// The control each window last showed, so an unchanged one is not
     /// touched (and a list is not rebuilt, losing its scroll position).
     static SHOWN: RefCell<HashMap<isize, Control>> = RefCell::new(HashMap::new());
+    /// The field of [`while_typing`], or 0.
+    static TYPING: Cell<isize> = const { Cell::new(0) };
 }
 
 /// Forgets what `hwnd` showed — called when it is destroyed.
@@ -248,6 +250,48 @@ pub(crate) fn forget(hwnd: HWND) {
 #[cfg(test)]
 pub(crate) fn remembers(hwnd: HWND) -> bool {
     SHOWN.with(|shown| shown.borrow().contains_key(&(hwnd as isize)))
+}
+
+/// Whether a person has typed into `hwnd`, an `EDIT`, since a program last
+/// wrote there, as the arrows of a number field do. Windows keeps the mark.
+pub(crate) fn half_typed(hwnd: HWND) -> bool {
+    send(hwnd, EM_GETMODIFY, 0, 0) != 0
+}
+
+/// The number `text` says, or the end of the range of `i64` it is past.
+pub(crate) fn number(text: &str) -> Option<i64> {
+    let text = text.trim();
+    text.parse().ok().or_else(|| {
+        let digits = text.trim_start_matches(['-', '+']);
+        let long = !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_digit());
+        long.then_some(if text.starts_with('-') { i64::MIN } else { i64::MAX })
+    })
+}
+
+/// Runs `tell`, which tells the component a number a person is still typing
+/// into `hwnd`: what it answers is not written over what they typed.
+pub(crate) fn while_typing<R>(hwnd: HWND, tell: impl FnOnce() -> R) -> R {
+    struct Before(isize);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            TYPING.with(|typing| typing.set(self.0));
+        }
+    }
+    let _before = Before(TYPING.with(|typing| typing.replace(hwnd as isize)));
+    tell()
+}
+
+/// Lets a person type letters and signs into the number field `hwnd`, or
+/// digits alone: only where no number has a sign.
+fn digits_alone(hwnd: HWND, alone: bool) {
+    // SAFETY: a live window of this thread and a documented index.
+    let style = unsafe { GetWindowLongPtrW(hwnd, GWL_STYLE) };
+    let digits = ES_NUMBER as isize;
+    let next = if alone { style | digits } else { style & !digits };
+    if next != style {
+        // SAFETY: as above; the previous style is returned.
+        informational(unsafe { SetWindowLongPtrW(hwnd, GWL_STYLE, next) });
+    }
 }
 
 /// [`sync`], for a window whose state is not known: a new one, whose handle
@@ -407,7 +451,19 @@ fn sync_loudly(hwnd: HWND, companion: Option<HWND>, control: &Control) {
                 )]
                 send(updown, UDM_SETRANGE32, low as usize, high as isize);
             }
-            caption(&value.to_string());
+            digits_alone(hwnd, *min >= 0);
+            // What a person is typing stays until they are done
+            // (`message_loop::number_typed`), or the component itself comes
+            // to another number.
+            let same = match &previous {
+                Some(Control::Spinner { value: before, .. }) => before == value,
+                _ => false,
+            };
+            let answered = TYPING.with(Cell::get) == hwnd as isize;
+            let typing = previous.is_some() && half_typed(hwnd);
+            if !typing || !(same || answered || number(&window_text(hwnd)) == Some(*value)) {
+                caption(&value.to_string());
+            }
         }
         Control::Link { text } => {
             if window_text(hwnd).contains("<a>") || window_text(hwnd).is_empty() {

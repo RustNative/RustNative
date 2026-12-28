@@ -81,6 +81,8 @@ mod teardown;
 mod test_support;
 #[cfg(test)]
 mod told_integration;
+#[cfg(test)]
+mod typed_integration;
 pub(crate) mod uia;
 #[cfg(test)]
 mod uia_integration;

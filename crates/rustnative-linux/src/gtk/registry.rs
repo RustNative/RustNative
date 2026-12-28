@@ -9,11 +9,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use gtk::glib;
 use gtk::prelude::*;
-use rustnative_core::{Application, Event, Size, WindowId, WindowPresentation};
+use rustnative_core::{Application, Event, NodeId, Size, WindowId, WindowPresentation};
 
 use super::backend::{Flow, Work, post, post_later};
 use super::context::HostRef;
 use super::layout_widget::RnLayout;
+use super::rendering::number::{self, Typed};
 use super::rendering::realization::Renderer;
 use super::rendering::styling::StyleSheet;
 use crate::desktop::settings::SettingsPortal;
@@ -75,6 +76,14 @@ pub(crate) struct WindowRuntime {
 }
 
 impl WindowRuntime {
+    /// The number the component has for the number field `node`.
+    fn number(&self, node: NodeId) -> Option<i64> {
+        match self.renderer.snapshot.get(node)?.control {
+            Some(rustnative_core::Control::Spinner { value, .. }) => Some(value),
+            _ => None,
+        }
+    }
+
     /// Watches each virtual list's adjustments, so scrolling one recomputes
     /// its range (inside a range, nothing more happens).
     fn watch_list_scrolling(&mut self) {
@@ -354,6 +363,7 @@ impl WindowRegistry {
     pub(crate) fn handle(&mut self, work: Work) -> Result<Flow, Error> {
         match work {
             Work::Event(window, event) => self.dispatch(window, event)?,
+            Work::Number(window, node, typed) => self.number_typed(window, node, typed)?,
             Work::Pump(window) => self.pump(window)?,
             Work::Resume(window) => {
                 self.with_application(|application| application.resume_fired_for(window));
@@ -472,6 +482,31 @@ impl WindowRegistry {
             self.render(window)?;
         }
         self.after_change(window)
+    }
+
+    /// Tells the component a number that is being typed, or is done with, and
+    /// has the field show what the component decided once it is.
+    fn number_typed(&mut self, window: WindowId, node: NodeId, typed: Typed) -> Result<(), Error> {
+        let changed = |value| Event::ValueChanged { target: node, value };
+        match typed {
+            Typed::Typing(value) => {
+                number::while_typing((window, node), || self.dispatch(window, changed(value)))?;
+            }
+            Typed::Done(value, told) => {
+                // GTK tells once more what `show_again` writes while it still
+                // tells of the change before, though its signals are blocked
+                // then: the component's own number is no news to it. Nor is the
+                // one it was told while that was typed.
+                let own = self.windows.get(&window).and_then(|runtime| runtime.number(node));
+                if own != Some(value) && !told {
+                    self.dispatch(window, changed(value))?;
+                }
+                if let Some(runtime) = self.windows.get(&window) {
+                    runtime.renderer.show_again(node);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// What follows every change the application made.

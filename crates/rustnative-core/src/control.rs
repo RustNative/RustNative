@@ -171,7 +171,13 @@ pub enum Control {
         /// The date.
         date: CalendarDate,
     },
-    /// A whole number, stepped up and down.
+    /// A whole number, typed, or stepped up and down.
+    ///
+    /// A number that is being typed is told once it is one the range permits:
+    /// not the 5 on the way to 50 in a field from 10 on. What is typed stays as
+    /// it is, whatever the component makes of it, until the person presses Enter
+    /// or leaves the field: a number out of the range is then brought into it
+    /// and told, and the field shows the component's.
     Spinner {
         /// The value.
         value: i64,

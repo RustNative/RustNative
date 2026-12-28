@@ -319,7 +319,8 @@ pub enum Event {
         /// Its new state.
         on: bool,
     },
-    /// A slider or spinner was moved to `value`.
+    /// A slider or spinner was moved to `value`, or a number the spinner
+    /// permits typed ([`Spinner`](crate::Control::Spinner)).
     ValueChanged {
         /// The control.
         target: NodeId,

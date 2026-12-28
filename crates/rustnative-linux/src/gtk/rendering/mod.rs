@@ -3,6 +3,7 @@
 
 pub(crate) mod animated;
 pub(crate) mod controls;
+pub(crate) mod number;
 pub(crate) mod realization;
 pub(crate) mod secret;
 pub(crate) mod styling;

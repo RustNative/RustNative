@@ -842,6 +842,14 @@ impl Renderer {
         self.registry.get(id)?.widget.clone().downcast::<gtk::ScrolledWindow>().ok()
     }
 
+    /// Has the widget of `id` show what its node says, after a person changed
+    /// it and the component may have decided otherwise.
+    pub(crate) fn show_again(&self, id: NodeId) {
+        if let (Some(object), Some(node)) = (self.registry.get(id), self.snapshot.get(id)) {
+            controls::update(object, node);
+        }
+    }
+
     /// The widget realizing `id`.
     pub(crate) fn widget(&self, id: NodeId) -> Option<&gtk::Widget> {
         self.registry.get(id).map(|object| &object.widget)

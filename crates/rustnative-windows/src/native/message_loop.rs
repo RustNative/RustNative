@@ -385,6 +385,11 @@ fn key_down(runtime: &mut Runtime, message: &MSG) -> MessageFlow {
     }
     let held = modifiers();
     let target = focused_node(runtime);
+    // What it submits holds the number that was typed.
+    let submitted = target.filter(|_| key == rustnative_core::KeyCode::Enter);
+    if submitted.is_some_and(|field| !typing_done(runtime, field)) {
+        return MessageFlow::Consumed;
+    }
     // A command's shortcut wins over the focused control's own handling of
     // the key, as an accelerator does.
     match super::commands::shortcut(runtime, key, held, target) {
@@ -1439,6 +1444,65 @@ fn control_changed(runtime: &mut Runtime, id: rustnative_core::NodeId, event: Ev
     }
 }
 
+/// The number in the field `control` changed or, `done`, a person is done with
+/// it: they pressed Enter, or the keyboard leaves.
+///
+/// While they type, a number the field permits is told, and one it does not,
+/// the 5 on the way to 50 in a field from 10 on, is not; and what they typed
+/// stays as it is, whatever the component answers. Once they are done, or where
+/// the arrows or a client wrote the number, it is brought into the range and
+/// told, and the field shows what the component decided. False once the
+/// application failed.
+fn number_typed(
+    runtime: &mut Runtime,
+    id: rustnative_core::NodeId,
+    control: HWND,
+    done: bool,
+) -> bool {
+    use super::rendering::native_controls;
+    let node = runtime.renderer.snapshot.get(id);
+    let Some(&rustnative_core::Control::Spinner { value, min, max }) =
+        node.and_then(|node| node.control.as_ref())
+    else {
+        return true;
+    };
+    let typed = native_controls::half_typed(control);
+    if done && !typed {
+        return true;
+    }
+    let number = native_controls::number(&window_text(control));
+    // (`clamp` panics at a range without a number.)
+    let within = |number: i64| number.min(max).max(min);
+    let told = runtime.input.told_number.take();
+    let changed = |value| Event::ValueChanged { target: id, value };
+    if typed && !done {
+        let number = number.filter(|number| within(*number) == *number);
+        runtime.input.told_number = number.map(|number| (id, number));
+        return number.filter(|number| *number != value).is_none_or(|number| {
+            native_controls::while_typing(control, || runtime.dispatch_or_quit(changed(number)))
+        });
+    }
+    // Only the end of the typing is old news: the arrows can come back to the
+    // number last typed after the component went on to another.
+    let number = number.filter(|number| !done || told != Some((id, *number))).map(within);
+    match number.filter(|number| *number != value) {
+        Some(number) => control_changed(runtime, id, changed(number)),
+        None => show_again(runtime, id),
+    }
+    runtime.error.is_none()
+}
+
+/// A person is done typing in `id`, if that is a number field. False once the
+/// application failed: nothing more is told to it.
+pub(crate) fn typing_done(runtime: &mut Runtime, id: rustnative_core::NodeId) -> bool {
+    if let Some(&NativeObject::Control { hwnd, tag: "spinner", .. }) =
+        runtime.renderer.registry.get(id)
+    {
+        return number_typed(runtime, id, hwnd, true);
+    }
+    true
+}
+
 /// Makes a native control show what its node says, after something else
 /// changed it. The framework's own write: what the control sends about it is
 /// muted.
@@ -1503,11 +1567,10 @@ fn native_control_command(
             target: id,
             index: super::rendering::native_controls::selection(control, true),
         }),
-        ("spinner", EN_CHANGE) => window_text(control)
-            .trim()
-            .parse::<i64>()
-            .ok()
-            .map(|value| Event::ValueChanged { target: id, value }),
+        ("spinner", EN_CHANGE) => {
+            number_typed(runtime, id, control, false);
+            return true;
+        }
         ("multiline", EN_CHANGE) => {
             // The text is the person's own: not written back, which would
             // move the caret.

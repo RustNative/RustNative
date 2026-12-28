@@ -35,7 +35,7 @@ use rustnative_core::{
     NodeKind, Overflow, Scalar, TreeNode, WindowId,
 };
 
-use super::{HostObject, Shape, secret};
+use super::{HostObject, Shape, number, secret};
 use crate::gtk::accessibility::construct_role;
 use crate::gtk::backend::{Work, post, post_later};
 use crate::gtk::layout_widget::{RnControl, RnLayout, RnList};
@@ -403,22 +403,7 @@ fn create_control(
             signals.push((scale.clone().upcast(), handler));
             scale.upcast()
         }
-        Control::Spinner { .. } => {
-            let spin = gtk::SpinButton::new(None::<&gtk::Adjustment>, 1.0, 0);
-            let handler = spin.connect_value_changed(crate::gtk::callbacks::callback!(
-                "connect_value_changed",
-                None,
-                || (),
-                move |spin| {
-                    report(
-                        window,
-                        Event::ValueChanged { target: id, value: rounded(spin.value()) },
-                    );
-                }
-            ));
-            signals.push((spin.clone().upcast(), handler));
-            spin.upcast()
-        }
+        Control::Spinner { .. } => number::field(window, id, signals).upcast(),
         Control::Progress { percent } => {
             let bar = gtk::ProgressBar::new();
             if percent.is_none() {
@@ -979,7 +964,7 @@ fn set_range(adjustment: &gtk::Adjustment, value: i64, min: i64, max: i64) {
     clippy::cast_possible_truncation,
     reason = "a slider or spinner value, rounded, inside the i64 range its min and max came from"
 )]
-fn rounded(value: f64) -> i64 {
+pub(super) fn rounded(value: f64) -> i64 {
     value.round() as i64
 }
 

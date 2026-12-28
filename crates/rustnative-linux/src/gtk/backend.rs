@@ -43,6 +43,8 @@ use crate::Error;
 pub(crate) enum Work {
     /// Deliver an event to a window's component tree.
     Event(WindowId, Event),
+    /// The number in a field changed (`rendering::number`).
+    Number(WindowId, rustnative_core::NodeId, super::rendering::number::Typed),
     /// Run a window's ready tasks and deferred work.
     Pump(WindowId),
     /// [`Self::Pump`], queued by the window's resume: it reports the resume
@@ -102,6 +104,9 @@ impl std::fmt::Debug for Work {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Event(window, event) => write!(f, "Event({window:?}, {event:?})"),
+            Self::Number(window, node, typed) => {
+                write!(f, "Number({window:?}, {node:?}, {typed:?})")
+            }
             Self::Pump(window) => write!(f, "Pump({window:?})"),
             Self::Resume(window) => write!(f, "Resume({window:?})"),
             Self::Resized(window, size) => write!(f, "Resized({window:?}, {size:?})"),
@@ -485,6 +490,7 @@ impl Backend {
     fn run_work(&self, work: Work) {
         let window = match &work {
             Work::Event(window, _)
+            | Work::Number(window, ..)
             | Work::Pump(window)
             | Work::Resume(window)
             | Work::Resized(window, _)

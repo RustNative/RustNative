@@ -48,6 +48,9 @@ pub(crate) struct InputState {
     /// the second, with the node it was typed into (L6-F22). Dropped when
     /// focus moves.
     pub(crate) high_surrogate: Option<(Option<rustnative_core::NodeId>, u16)>,
+    /// The number field a person is typing in and the number last told of
+    /// it, which is not told again when they are done.
+    pub(crate) told_number: Option<(rustnative_core::NodeId, i64)>,
 }
 
 /// Applies the input requests components made during the dispatch that
