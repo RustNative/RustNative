@@ -30,7 +30,7 @@ use rustnative_server::functions::{server_fn, server_fn_with};
 use rustnative_server::{AppService, Path, RequestContext, ServerApp, ServerError, get};
 use rustnative_web::pwa::Pwa;
 use rustnative_web::{Client, Head, Page};
-use rustnative_web_testing::{browser_or_skip, browser_with_or_skip};
+use rustnative_web_testing::{browser_or_skip, browser_with_or_skip, find_browser};
 
 #[rustnative_web::client]
 pub mod sender {
@@ -234,16 +234,20 @@ fn wait_for(what: &str, condition: impl Fn() -> bool) {
     wait_within(what, WAIT, condition);
 }
 
-/// Waits until `condition` holds, polling every 50 ms, for about `within`.
 fn wait_within(what: &str, within: Duration, condition: impl Fn() -> bool) {
+    assert!(comes_within(within, condition), "timed out waiting for {what}");
+}
+
+/// Whether `condition` holds within about `within`, asked every 50 ms.
+fn comes_within(within: Duration, condition: impl Fn() -> bool) -> bool {
     const POLL: Duration = Duration::from_millis(50);
     for _ in 0..within.as_millis() / POLL.as_millis() {
         if condition() {
-            return;
+            return true;
         }
         pause(POLL);
     }
-    assert!(condition(), "timed out waiting for {what}");
+    condition()
 }
 
 #[test]
@@ -524,6 +528,57 @@ fn controlled_as(page: &rustnative_web_testing::Page, origin: &str, name: &str) 
     page.wait_until("document.documentElement.hasAttribute('data-rn-ready')", WAIT).unwrap();
 }
 
+/// In Safari, runs the test `name` again as `rustnative dev` runs an
+/// application, and says that it did: Safari keeps no `__Host-` cookie over
+/// `http://localhost`, so a page had no forgery token and its calls were
+/// refused, and nobody was signed in. In a development run the two cookies are
+/// called something else. The other browsers go on with the names a visitor's
+/// has.
+fn ran_as_a_development_run_in_safari(name: &str) -> bool {
+    const DEV: &str = "RUSTNATIVE_DEV";
+    let safari = find_browser().is_some_and(|browser| browser.ends_with("safaridriver"));
+    if !safari || std::env::var_os(DEV).is_some() {
+        return false;
+    }
+    let mut again = std::process::Command::new(std::env::current_exe().unwrap());
+    let output = again.args([name, "--exact", "--nocapture"]).env(DEV, "1").output().unwrap();
+    let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "in a development run: {said}");
+    assert!(said.contains("1 passed"), "no such test: {said}");
+    true
+}
+
+/// Presses Send and waits until the server `has` the call. If it does not
+/// come, says where it stopped: at the click, on its way through the worker,
+/// or at the server (a refusal, as without the forgery token's cookie).
+fn send_until(page: &rustnative_web_testing::Page, seen: &Seen, has: impl Fn() -> bool) {
+    page.eval(
+        "window.clicks = 0; document.getElementById('i0-send') \
+           .addEventListener('click', () => { window.clicks++; }, true); true",
+    )
+    .unwrap();
+    page.click("#i0-send").unwrap();
+    if comes_within(WAIT, has) {
+        return;
+    }
+    let attempts = seen.attempts.load(Ordering::SeqCst);
+    let clicks = page.eval("window.clicks").unwrap();
+    let stopped = match (clicks.as_i64(), attempts) {
+        (Some(0), _) => "the click did not arrive in the page",
+        (_, 0) => "the call did not arrive at the server",
+        _ => "the server did not run the call",
+    };
+    let there = page
+        .eval(
+            "JSON.stringify({ sent: document.getElementById('i0-sent').textContent, \
+               worker: navigator.serviceWorker.controller?.state, seen: document.visibilityState, \
+               status: performance.getEntriesByType('resource') \
+                 .filter((entry) => entry.name.includes('/_fn/')).map((entry) => entry.responseStatus) })",
+        )
+        .unwrap();
+    panic!("{stopped}: {clicks} clicks, {attempts} attempts, {there}");
+}
+
 #[test]
 fn a_call_queued_by_one_person_never_runs_for_the_next() {
     let _alone = one_at_a_time();
@@ -579,6 +634,9 @@ fn a_call_queued_by_one_person_never_runs_for_the_next() {
 #[test]
 fn a_call_whose_answer_was_lost_runs_once() {
     let _alone = one_at_a_time();
+    if ran_as_a_development_run_in_safari("a_call_whose_answer_was_lost_runs_once") {
+        return;
+    }
     // U30: the call reaches the server and runs; the network drops before
     // the answer arrives, so the worker queues it and sends it again.
     let Some(browser) = browser_or_skip("a_call_whose_answer_was_lost_runs_once") else { return };
@@ -590,8 +648,7 @@ fn a_call_whose_answer_was_lost_runs_once() {
     let page = browser.page().unwrap();
     controlled_as(&page, &origin, "alice");
 
-    page.click("#i0-send").unwrap();
-    wait_for("the call to run", || !seen.ran.lock().unwrap().is_empty());
+    send_until(&page, &seen, || !seen.ran.lock().unwrap().is_empty());
     proxy.cut();
     // The answer is lost: the worker queues the call (and Background Sync
     // may deliver it at once).
@@ -721,6 +778,11 @@ fn a_call_refused_with_no_page_open_is_told_to_the_next_page() {
 #[test]
 fn a_call_still_running_when_sent_again_runs_once_its_first_run_fails() {
     let _alone = one_at_a_time();
+    if ran_as_a_development_run_in_safari(
+        "a_call_still_running_when_sent_again_runs_once_its_first_run_fails",
+    ) {
+        return;
+    }
     // Re-review R3: the answer of the first attempt is lost while it still
     // runs; the replay is told "not yet" (`409`, `Retry-After`) and keeps
     // the call; the first run then fails (`503`), releasing the key, and
@@ -739,8 +801,7 @@ fn a_call_still_running_when_sent_again_runs_once_its_first_run_fails() {
     let page = browser.page().unwrap();
     controlled_as(&page, &origin, "alice");
 
-    page.click("#i0-send").unwrap();
-    wait_for("the first run to begin", || seen.runs.load(Ordering::SeqCst) == 1);
+    send_until(&page, &seen, || seen.runs.load(Ordering::SeqCst) == 1);
     proxy.cut();
     // The answer is lost; the browser may send the call again by itself,
     // or the worker queues it and the page asks for it when it loads:
@@ -866,6 +927,9 @@ fn an_application_below_a_prefix_has_a_worker_for_its_own_addresses() {
 #[test]
 fn kept_island_state_belongs_to_the_person_who_kept_it() {
     let _alone = one_at_a_time();
+    if ran_as_a_development_run_in_safari("kept_island_state_belongs_to_the_person_who_kept_it") {
+        return;
+    }
     // L7-F9: on a shared browser the next person starts afresh, and the
     // previous person's kept state is removed.
     let Some(browser) = browser_or_skip("kept_island_state_belongs_to_the_person_who_kept_it")

@@ -119,9 +119,11 @@ the source map the build writes (`rustnative_core::dev`).
 Under `rustnative dev` a server's session and forgery cookies are named
 `dev-session` and `dev-csrf`, with `dev-` in place of the `__Host-` they have
 everywhere else:
-Safari keeps no `__Host-` cookie over `http://localhost`. Outside a
-development run (`rustnative run web`, say) Safari over plain `http` has no
-session: use `https` there. Applications in development on `localhost` share
+Safari keeps no `__Host-` cookie over `http://localhost` or
+`http://127.0.0.1`. Outside a development run (`rustnative run web`, or a
+release build tried on this machine) Safari over plain `http` therefore signs
+nobody in, and every server call is refused with `403`, for want of the forgery
+token: use `https` there, or `rustnative dev`. Applications in development on `localhost` share
 their cookies, whatever their ports: signing in to one signs you out of
 another.
 

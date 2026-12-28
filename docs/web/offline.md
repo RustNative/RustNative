@@ -86,6 +86,14 @@ and `rn.applyUpdate()` activates it and reloads the page with its islands'
 state kept. `rn.checkUpdate()` asks for a new build at once;
 `AppService::set_version` swaps the build in place (a deploy).
 
+## Trying it in Safari
+
+Over plain `http` Safari keeps no `__Host-` cookie, on `localhost` and
+`127.0.0.1` either, so a production build tried that way signs nobody in, and
+its server calls are answered `403`, online too. Try it under `rustnative dev`,
+which names the cookies otherwise ([Cookies](../developer-loop.md#cookies)), or
+over `https`.
+
 ## Verified
 
 In headless Edge (`crates/rustnative-server/tests/offline_browser.rs`): the
